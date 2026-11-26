@@ -634,21 +634,44 @@ def _is_own_output(candidate: str, own: Optional[_OwnOutput]) -> bool:
     return os.path.normcase(os.path.abspath(candidate)) == own.path
 
 
+#: How many names a warning that lists files spells out before it counts the rest.
+#: The same number as core.committed_output.NAMED_IN_THE_MESSAGE, restated because a
+#: utils module does not import from core.
+_NAMED_IN_A_WARNING = 10
+
+
+def _named_with_count(names: Sequence[str], limit: int = _NAMED_IN_A_WARNING) -> str:
+    """*names* joined, the first *limit* of them, and how many more there were."""
+    shown = ", ".join(names[:limit])
+    if len(names) > limit:
+        shown += f" and {len(names) - limit} more"
+    return shown
+
+
+def _files_in_own_output(directory: str, committed: Collection[str] = ()) -> List[str]:
+    """The files already in ASH's output directory, this run's own aside, sorted.
+
+    *committed* holds the paths (as the walk spells them) of the files git tracks
+    there. They are put into the scan set, so they are not among the files left out.
+    """
+    found: List[str] = []
+    for root, _dirs, files in _walk_unless_link(directory):
+        found.extend(
+            os.path.join(root, name)
+            for name in files
+            if not (root == directory and name in _THIS_RUNS_FILES)
+            and os.path.join(root, name) not in committed
+        )
+    return sorted(found)
+
+
 def _count_files_in_own_output(directory: str, committed: Collection[str] = ()) -> int:
     """How many files were already in ASH's output directory, this run's own aside.
 
     *committed* holds the paths (as the walk spells them) of the files git tracks
     there. They are put into the scan set, so they are not among the files left out.
     """
-    count = 0
-    for root, _dirs, files in _walk_unless_link(directory):
-        count += sum(
-            1
-            for name in files
-            if not (root == directory and name in _THIS_RUNS_FILES)
-            and os.path.join(root, name) not in committed
-        )
-    return count
+    return len(_files_in_own_output(directory, committed))
 
 
 #: The ``ASH_INCLUSIONS`` entries :func:`_excluded_by_ash_itself` restates. A change
@@ -3906,16 +3929,23 @@ def scan_set(
         )
         for directory, found in own_output_counts.items():
             if found:
+                left_out_names = [
+                    relative_display(left, directory)
+                    for left in _files_in_own_output(directory, frozenset(all_files))
+                ]
                 ASH_LOGGER.warning(
-                    "%d %s already in ASH's output directory %s, and %s left out "
-                    "of the scan set: ASH does not scan its own output directory, "
-                    "whatever the ignore files say. Files from an earlier run are "
-                    "expected there. If these belong to the repository, write "
-                    "ASH's output outside the scanned tree with --output-dir.",
-                    found,
-                    "file was" if found == 1 else "files were",
-                    _source_dir_marker(source, directory),
-                    "it was" if found == 1 else "they were",
+                    shown_on_one_line(
+                        f"{found} {'file was' if found == 1 else 'files were'} "
+                        "already in ASH's output directory "
+                        f"{_source_dir_marker(source, directory)}, and "
+                        f"{'it was' if found == 1 else 'they were'} left out of "
+                        f"the scan set: {_named_with_count(left_out_names)}. ASH "
+                        "does not scan its own output directory, whatever the "
+                        "ignore files say. Files from an earlier run are expected "
+                        "there. If these belong to the repository, write ASH's "
+                        "output outside the scanned tree with --output-dir."
+                    ),
+                    extra=NO_MARKUP,
                 )
         ashignore_content = get_ash_ignorespec_lines(
             source,
