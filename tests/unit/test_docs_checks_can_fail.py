@@ -54,6 +54,37 @@ def _load(name: str, path: Path):
 
 dc = _load("_ash_docs_checks", CHECKS_PATH)
 
+#: The name every "unknown scanner" case plants. A scanner's name is lower-case and
+#: hyphen-separated (``ScannerManifest.name``), so a name with capitals and underscores
+#: is never one a scanner is registered under. The cases planted "gosec" until it
+#: shipped, after which each of them passed its check's "unknown" branch for no defect;
+#: ``assert_no_scanner_is_named`` is what stops a scanner shipped later from doing the
+#: same to this one without a word.
+NOT_A_SCANNER = "Not_A_Scanner"
+
+
+def assert_no_scanner_is_named(name: str) -> None:
+    """Fail, naming the scanner, when one ASH ships answers to ``name``.
+
+    The checks look a name up as written and then as ``AshConfig.get_plugin_config``
+    reads it, with case and punctuation ignored (``reduced_plugin_name``), so both
+    spellings are read here. The registry is the manifests, which every scanner has.
+    """
+    from automated_security_helper.config.ash_config import reduced_plugin_name
+    from automated_security_helper.plugin_manifests import scanner_manifests
+
+    shipped = {n for m in scanner_manifests() for n in (m.name, *m.aliases)}
+    assert shipped, "the registry ships no scanner: the control would prove nothing"
+    taken = sorted(
+        n
+        for n in shipped
+        if n == name or reduced_plugin_name(n) == reduced_plugin_name(name)
+    )
+    assert not taken, (
+        f"{name!r} is what the scanner(s) {taken} answer to: plant another name, "
+        "or the unknown-scanner case no longer reaches the unknown branch"
+    )
+
 
 def _write(root: Path, rel: str, text: str) -> Path:
     path = root / rel
@@ -1129,8 +1160,8 @@ CONFIG_DEFECTS = [
     ),
     (
         "unknown scanner",
-        f"{FENCE}yaml\nscanners:\n  gosec:\n    enabled: true\n{FENCE}\n",
-        "ships no scanner named 'gosec'",
+        f"{FENCE}yaml\nscanners:\n  {NOT_A_SCANNER}:\n    enabled: true\n{FENCE}\n",
+        f"ships no scanner named '{NOT_A_SCANNER}'",
     ),
     (
         "forbidden key",
@@ -1181,6 +1212,8 @@ def test_config_check_passes_every_valid_form(tmp_path):
     "case,text,expected", CONFIG_DEFECTS, ids=[c[0] for c in CONFIG_DEFECTS]
 )
 def test_config_check_can_fail(tmp_path, case, text, expected):
+    if NOT_A_SCANNER in text:
+        assert_no_scanner_is_named(NOT_A_SCANNER)
     page = _write(tmp_path, "docs/page.md", text)
     _assert_reports(dc.check_config_blocks([page], tmp_path), expected)
 
@@ -2520,8 +2553,8 @@ OPTION_DEFECTS = [
     ),
     (
         "unknown plugin",
-        "<!-- doctest: options of=scanners.gosec -->\n| Option | Default |\n|---|---|\n| `x` | `1` |\n",
-        "ships no scanner named 'gosec'",
+        f"<!-- doctest: options of=scanners.{NOT_A_SCANNER} -->\n| Option | Default |\n|---|---|\n| `x` | `1` |\n",
+        f"ships no scanner named '{NOT_A_SCANNER}'",
         1,
     ),
     (
@@ -2544,8 +2577,8 @@ OPTION_DEFECTS = [
     ),
     (
         "path into an unknown scanner",
-        "Set `scanners.gosec.enabled` to true.\n",
-        "ships no scanner named 'gosec'",
+        f"Set `scanners.{NOT_A_SCANNER}.enabled` to true.\n",
+        f"ships no scanner named '{NOT_A_SCANNER}'",
         1,
     ),
 ]
@@ -2562,6 +2595,8 @@ def test_option_tables_check_passes_every_valid_form(tmp_path):
     "case,text,expected,line", OPTION_DEFECTS, ids=[c[0] for c in OPTION_DEFECTS]
 )
 def test_option_tables_check_can_fail(tmp_path, case, text, expected, line):
+    if NOT_A_SCANNER in text:
+        assert_no_scanner_is_named(NOT_A_SCANNER)
     page = _write(tmp_path, "docs/page.md", text)
     _assert_reports(dc.check_option_tables([page], tmp_path), expected, line)
 
