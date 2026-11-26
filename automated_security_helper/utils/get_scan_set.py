@@ -384,7 +384,23 @@ def _warn_directory_not_listed(error: OSError) -> None:
     )
 
 
-def _walk_without_link_directories(top: str | Path, onerror=None):
+def _warn_directory_link_not_followed(full_path: str, root: str | Path) -> None:
+    """Say that a link to a directory outside the scanned tree is not descended.
+
+    Like the line for a file link that leaves the tree, it names the link and
+    never its target.
+    """
+    ASH_LOGGER.warning(
+        shown_on_one_line(
+            f"Not scanning the contents of {relative_display(full_path, root)!r}: "
+            "it is a link to a directory outside the scanned tree, so none of its "
+            "files are in the scan set."
+        ),
+        extra=NO_MARKUP,
+    )
+
+
+def _walk_without_link_directories(top: str | Path, onerror=None, on_link_leaving=None):
     """``os.walk(top)`` that never descends a link or junction to a directory.
 
     ``os.walk`` lists a symlink to a directory among the directories without
@@ -400,9 +416,19 @@ def _walk_without_link_directories(top: str | Path, onerror=None):
     that could not be listed. The walks that build the scan set pass
     :func:`_warn_directory_not_listed`; the ones that only count files do not, since
     the walk that builds the set has said so already.
+
+    *on_link_leaving* is called with the path of each such link whose target is
+    outside *top*: the link is still not descended, and the caller can say so.
     """
     for root, dirs, files in os.walk(top, onerror=onerror):
-        dirs[:] = [d for d in dirs if not _is_link_to_directory(os.path.join(root, d))]
+        kept = []
+        for d in dirs:
+            full_path = os.path.join(root, d)
+            if not _is_link_to_directory(full_path):
+                kept.append(d)
+            elif on_link_leaving is not None and not resolves_inside(full_path, top):
+                on_link_leaving(full_path)
+        dirs[:] = kept
         yield root, dirs, files
 
 
@@ -1164,7 +1190,9 @@ def _collect_ignorefiles_and_all_files(
     # interpreter (_walk_without_link_directories); the root itself is walked as
     # given, as before.
     for root, dirs, files in _walk_without_link_directories(
-        path, onerror=_warn_directory_not_listed
+        path,
+        onerror=_warn_directory_not_listed,
+        on_link_leaving=lambda link: _warn_directory_link_not_followed(link, path),
     ):
         root_path = Path(os.path.abspath(root))
         kept_dirs = []
@@ -4164,14 +4192,30 @@ def scan_set(
         # recorded list is the restricted one and every read-back returns it.
         wanted = {str(entry) for entry in restrict_to}
         source_absolute = os.path.abspath(source)
-        kept_entries = [
-            entry
-            for entry in ashscanset_list
-            if os.path.relpath(os.path.abspath(entry), source_absolute).replace(
-                os.sep, "/"
+        kept_entries = []
+        matched_names: Set[str] = set()
+        for entry in ashscanset_list:
+            walked_name = os.path.relpath(os.path.abspath(entry), source_absolute)
+            walked_name = walked_name.replace(os.sep, "/")
+            if walked_name in wanted:
+                kept_entries.append(entry)
+                matched_names.add(walked_name)
+        unmatched = sorted(wanted - matched_names)
+        if unmatched:
+            ASH_LOGGER.warning(
+                shown_on_one_line(
+                    f"{len(unmatched)} staged "
+                    f"{'file is' if len(unmatched) == 1 else 'files are'} not in "
+                    f"the scan set, so {'it is' if len(unmatched) == 1 else 'they are'}"
+                    " not scanned this run (--staged): "
+                    f"{_named_with_count(unmatched)}. A staged file is scanned only "
+                    "when the walk finds it under the name git staged it with: an "
+                    "ignore file can leave it out, it can be missing from the "
+                    "working tree, or its name on disk can differ from the index "
+                    "in case or in Unicode normalization."
+                ),
+                extra=NO_MARKUP,
             )
-            in wanted
-        ]
         left_out = len(ashscanset_list) - len(kept_entries)
         if left_out:
             ASH_LOGGER.info(
