@@ -606,11 +606,20 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
                 run_private_cache.cleanup()
 
         for cause, entries in sorted(skips.items()):
-            lock_display = entries[0][0]
-            named = ", ".join(detail for _lock, detail in entries)
+            locks = list(dict.fromkeys(lock for lock, _detail in entries))
+            if len(locks) == 1:
+                named = ", ".join(detail for _lock, detail in entries)
+            else:
+                # Skips from several lockfiles share one cause: say which
+                # lockfile each package is in, not only the first one.
+                named = "; ".join(
+                    f"{lock}: "
+                    + ", ".join(detail for owner, detail in entries if owner == lock)
+                    for lock in locks
+                )
             self.record_refused_input(
                 TreeInputRefused(
-                    path=lock_display,
+                    path=locks[0],
                     reason=(
                         f"{HARVEST_SKIPPED_RULE}: {cause}; the SBOM does not "
                         f"cover the embedded lockfiles of: {named}"
