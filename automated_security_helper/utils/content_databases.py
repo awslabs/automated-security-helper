@@ -106,6 +106,8 @@ from enum import Enum
 from types import MappingProxyType
 from typing import Mapping
 
+from automated_security_helper.utils.env_switches import switch_is_on
+
 # The declaration vocabulary lives with the declarations, in a module that is standard
 # library only for the same reason this one is. Re-exported: this module is where callers
 # have always imported them from.
@@ -197,7 +199,8 @@ def built_offline(environ: Mapping[str, str]) -> bool:
 
     The same spellings ``ASH_OFFLINE`` accepts (``core/constants.is_offline_mode``).
     """
-    return str(environ.get(OFFLINE_IMAGE_ENV, "NO")).upper() in ("YES", "TRUE", "1")
+    raw = str(environ.get(OFFLINE_IMAGE_ENV, "NO"))
+    return switch_is_on(OFFLINE_IMAGE_ENV, raw, ("YES", "TRUE", "1"))
 
 
 def content_db_staleness_override(allow_stale: bool) -> str:

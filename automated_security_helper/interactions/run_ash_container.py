@@ -75,6 +75,7 @@ from automated_security_helper.interactions.container_leftovers import (
     remove_leftovers,
 )
 from automated_security_helper.utils import subprocess_utils
+from automated_security_helper.utils.env_switches import OFF_WORDS, say_once
 from automated_security_helper.utils.repeated_keys import loads_refusing_repeated_keys
 from automated_security_helper.utils.console import (
     COMMAND_READING_RUNNERS,
@@ -1701,7 +1702,16 @@ def _gha_layer_cache_args(
         return []
     if force:
         return []
-    if os.environ.get("ASH_DISABLE_GHA_BUILD_CACHE", "").strip():
+    disable_cache = os.environ.get("ASH_DISABLE_GHA_BUILD_CACHE", "")
+    if disable_cache.strip():
+        if disable_cache.strip().upper() in OFF_WORDS:
+            say_once(
+                "ASH_DISABLE_GHA_BUILD_CACHE",
+                disable_cache,
+                "ASH_DISABLE_GHA_BUILD_CACHE names an off value, but any value "
+                "that is not blank disables the GitHub Actions layer cache, so "
+                "the cache is disabled. Unset it to use the cache.",
+            )
         return []
     if not os.environ.get("ACTIONS_RUNTIME_TOKEN"):
         return []
