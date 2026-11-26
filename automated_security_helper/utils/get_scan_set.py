@@ -2,10 +2,12 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import argparse
 import codecs
 import hashlib
 import io
 import json
+import os
 import re
 import shutil
 import stat
@@ -13,6 +15,7 @@ import subprocess  # nosec B404
 import sys
 import threading
 import uuid
+from pathlib import Path, PurePosixPath
 from typing import (
     AbstractSet,
     Any,
@@ -27,16 +30,17 @@ from typing import (
     Set,
     Tuple,
 )
+
 from igittigitt import IgnoreParser
 from igittigitt import igittigitt as _igittigitt_module
-from pathlib import Path, PurePosixPath
-import argparse
-import os
 
 from automated_security_helper.utils.atomic_write import (
     write_bytes_atomically,
     write_text_atomically,
 )
+from automated_security_helper.utils.error_text import redact_then_split
+from automated_security_helper.utils.git_command import git_argv, resolved_git
+from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
 from automated_security_helper.utils.output_dir_links import OUTPUT_GITIGNORE
 from automated_security_helper.utils.scan_output_dirs import (
     SCAN_SET_RUN_FILE_NAME,
@@ -49,9 +53,6 @@ from automated_security_helper.utils.scan_output_dirs import (
     warn_about_look_alike,
     warn_about_scanned_output_dir,
 )
-from automated_security_helper.utils.error_text import redact_then_split
-from automated_security_helper.utils.git_command import git_argv, resolved_git
-from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
 from automated_security_helper.utils.scanned_tree import (
     REASON_HARDLINK,
     REASON_LINK_LEAVES_TREE,
@@ -64,6 +65,7 @@ from automated_security_helper.utils.terminal_text import (
     shown_not_obeyed,
     shown_on_one_line,
 )
+from automated_security_helper.utils.undecodable_text import text_of_undecodable
 
 ASH_INCLUSIONS = [
     ".git",
@@ -647,6 +649,41 @@ def _named_with_count(names: Sequence[str], limit: int = _NAMED_IN_A_WARNING) ->
     if len(names) > limit:
         shown += f" and {len(names) - limit} more"
     return shown
+
+
+#: The start of a lone surrogate's record form, written with chr() so this file
+#: holds no escape of its own: a name without it and in ASCII cannot share a record
+#: form with another name.
+_ESCAPE_START = chr(92) + "ud"
+
+
+def _warn_about_record_form_twins(source: str | Path, files: Iterable[str]) -> None:
+    """Warn when two files of the scan set have one record form.
+
+    A name with a byte that is not UTF-8 is recorded with its lone surrogate
+    written as an escape's text (:func:`text_of_undecodable`); a name that spells
+    that escape is recorded the same way. Both files stay in the scan set, and every
+    record names them as one, so the run says which form is shared.
+    """
+    by_form: Dict[str, List[str]] = {}
+    for walked in files:
+        if walked.isascii() and _ESCAPE_START not in walked:
+            continue
+        relative = relative_display(walked, source)
+        by_form.setdefault(text_of_undecodable(relative), []).append(relative)
+    for form, names in by_form.items():
+        if len(names) < 2:
+            continue
+        ASH_LOGGER.warning(
+            shown_on_one_line(
+                f"{len(names)} files in the scan set have one record form, "
+                f"'{form}': in one name a byte that is not UTF-8 stands where "
+                "another spells that byte's escape. All are scanned, their "
+                "findings are reported under that one name, and an ignore path "
+                "or a suppression that names it applies to every one of them."
+            ),
+            extra=NO_MARKUP,
+        )
 
 
 def _files_in_own_output(directory: str, committed: Collection[str] = ()) -> List[str]:
@@ -4146,6 +4183,9 @@ def scan_set(
                 extra=NO_MARKUP,
             )
         ashscanset_list = kept_entries
+
+    if not imported:
+        _warn_about_record_form_twins(source, ashscanset_list)
 
     if output and not imported and (run_id is not None or write_lists):
         # One step: scanners that run in threads each reach this point with their
