@@ -53,6 +53,7 @@ from automated_security_helper.utils.content_db_staleness import (
     scanners_in_error_for_a_stale_database,
     stale_content_databases,
 )
+from automated_security_helper.utils.log import ASH_LOGGER
 from automated_security_helper.utils.sarif_utils import is_result_suppressed
 from automated_security_helper.utils.terminal_text import shown_on_one_line
 
@@ -1062,15 +1063,33 @@ def scanners_that_could_not_stop(
         return rows
     for scanner, reports in reports_by_scanner.items():
         if not isinstance(reports, dict):
+            ASH_LOGGER.warning(
+                f"additional_reports[{scanner!r}] is a {type(reports).__name__}, "
+                "not an object; the stop check cannot read it"
+            )
             continue
         reason = None
-        for report in reports.values():
+        for key, report in reports.items():
+            where = f"additional_reports[{scanner!r}][{key!r}]"
             if not isinstance(report, dict):
+                ASH_LOGGER.warning(
+                    f"{where} is a {type(report).__name__}, not an object; "
+                    "the stop check cannot read it"
+                )
                 continue
             recorded = report.get("could_not_stop")
             if isinstance(recorded, str) and recorded:
                 reason = recorded
                 break
+            if recorded is not None:
+                # A record of a tool that could not be stopped, in a shape that is
+                # no reason: said, so it is not passed over unseen. The run's
+                # outcome is unchanged.
+                kind = "empty text" if recorded == "" else type(recorded).__name__
+                ASH_LOGGER.warning(
+                    f"The could_not_stop record of {where} is not a reason "
+                    f"(found {kind}); it does not fail the run"
+                )
         if reason is not None:
             rows.append((scanner, reason))
     return rows
