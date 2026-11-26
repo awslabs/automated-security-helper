@@ -40,7 +40,8 @@ from automated_security_helper.schemas.sarif_schema_model import (
     SarifReport,
 )
 from automated_security_helper.utils.display_text import escape_controls
-from automated_security_helper.utils.log import VERBOSE_LEVEL
+from automated_security_helper.utils.log import ASH_LOGGER, VERBOSE_LEVEL
+from automated_security_helper.utils.repeated_keys import repeated_yaml_key
 from automated_security_helper.utils.get_scan_set import (
     file_links_leaving_tree,
     honors_ignore_files,
@@ -148,6 +149,18 @@ def _excludes(path: Path, root: Path) -> bool:
         # RecursionError: nesting deeper than the parser's stack. Unreadable as
         # a policy, so it counts, like any file that cannot be parsed.
         return True
+    try:
+        repeat = repeated_yaml_key(yaml.compose(text, Loader=yaml.SafeLoader))
+    except (yaml.YAMLError, RecursionError, ValueError):
+        repeat = None
+    if repeat is not None:
+        # Report only: snyk's own reading of a repeated key is not known, and
+        # the judgment below is by the last writing.
+        ASH_LOGGER.warning(
+            f"The snyk policy file {relative_display(path, root)}: "
+            f"{repeat.describe()}. ASH judges whether it excludes files by the "
+            "last writing; snyk may read the file otherwise."
+        )
     exclude = policy.get("exclude") if isinstance(policy, dict) else None
     return isinstance(exclude, dict) and any(
         exclude.get(section) for section in _POLICY_SECTIONS
