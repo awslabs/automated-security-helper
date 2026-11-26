@@ -6849,40 +6849,64 @@ class _WrittenSarifUnread(Exception):
     """The written SARIF report cannot be read as a whole; the text says why."""
 
 
-def _read_written_sarif(path: Path) -> Tuple[Dict[str, Any], Optional[str]]:
-    """The written SARIF report as a mapping with a ``runs`` list, or why it is
-    not one. A key written twice is refused, as for any results file, because
-    JSON keeps only its last value and the count would be of the wrong one."""
+def _read_written_sarif(
+    path: Path,
+) -> Tuple[Dict[str, Any], Optional[str], Optional[str]]:
+    """The written SARIF report as a mapping with a ``runs`` list, why it is not
+    one, and the repeated key it writes, if any: ``(document, why_unread,
+    repeated_key)``.
+
+    A key written twice does not make the report unreadable. JSON keeps only the
+    last copy, the exit code has always counted that copy, and falling back to
+    the scan's own count instead could count fewer results than it did, so the
+    last copy is read and the repeat is returned to be named."""
+    repeated_key: Optional[str] = None
     try:
         with open(path, encoding="utf-8") as f:
             text = f.read()
-        document = loads_refusing_repeated_keys(text)
-    except RepeatedKeyError as error:
-        return {}, str(error)
+        try:
+            document = loads_refusing_repeated_keys(text)
+        except RepeatedKeyError as error:
+            repeated_key = str(error)
+            document = json.loads(text)
     except UnicodeDecodeError:
-        return {}, "it is not UTF-8"
+        return {}, "it is not UTF-8", None
     except RecursionError:
-        return {}, "it is nested deeper than the parser follows"
+        return {}, "it is nested deeper than the parser follows", None
     except ValueError:
-        return {}, "it is not JSON"
+        return {}, "it is not JSON", None
     except OSError as error:
-        return {}, f"it cannot be read ({type(error).__name__})"
+        return {}, f"it cannot be read ({type(error).__name__})", None
     if not isinstance(document, dict):
-        return {}, "it is not a JSON object"
+        return {}, "it is not a JSON object", None
     if not isinstance(document.get("runs"), list):
-        return {}, "it holds no list of runs"
-    return document, None
+        return {}, "it holds no list of runs", None
+    return document, None, repeated_key
 
 
-def _warn_of_unread_sarif_elements(path: Path, skipped: List[str]) -> None:
-    """Name the elements of the written report the exit code could not count."""
-    shown = ", ".join(skipped[:10])
-    if len(skipped) > 10:
-        shown += f", and {len(skipped) - 10} more"
+def _warn_of_a_repeated_sarif_key(path: Path, repeated_key: str) -> None:
+    """Say that the exit code counted the last copy of a key the report repeats."""
     ASH_LOGGER.warning(
         shown_on_one_line(
-            f"The exit code counts the scan's findings, not {path.name}: "
-            f"{len(skipped)} element(s) of it could not be read: {shown}"
+            f"{path.name} writes a key twice ({repeated_key}); the exit code "
+            f"counts the last copy of it, as it always has"
+        ),
+        extra=NO_MARKUP,
+    )
+
+
+def _warn_of_invalid_sarif_elements(path: Path, named: List[str]) -> None:
+    """Name the elements of the written report that are not valid results.
+
+    They are not dropped: the exit code counts each of them, so naming them
+    never lowers the count."""
+    shown = ", ".join(named[:10])
+    if len(named) > 10:
+        shown += f", and {len(named) - 10} more"
+    ASH_LOGGER.warning(
+        shown_on_one_line(
+            f"{path.name} holds {len(named)} element(s) that are not valid "
+            f"results: {shown}. The exit code still counts them"
         ),
         extra=NO_MARKUP,
     )
@@ -6978,13 +7002,23 @@ def _gating_actionable_count(
         and report_sarif_written_this_run is not False
     ):
         try:
-            sarif_json, why_unread = _read_written_sarif(sarif_file)
+            sarif_json, why_unread, repeated_key = _read_written_sarif(sarif_file)
             if why_unread is not None:
                 # The count stays the model's, and the exit code's source is said.
                 raise _WrittenSarifUnread(why_unread)
+            if repeated_key is not None:
+                _warn_of_a_repeated_sarif_key(sarif_file, repeated_key)
 
             sarif_active = 0
-            skipped_elements: List[str] = []
+            # Elements that are not valid results, named in one warning. Each is
+            # still counted: a non-object result reads as a result with no level
+            # (MEDIUM) and no suppression, as it always has.
+            invalid_elements: List[str] = []
+            # Elements whose reading raised. Before the report was named, one of
+            # them sent the whole count to the model's; each now counts as one
+            # finding of unknown severity, and the count is never below the
+            # model's (see below).
+            unreadable = 0
             # The --min-severity question is answered on the file the count is
             # taken from. The model's own results can hold other findings: a
             # report phase over saved results writes this run's report from
@@ -6994,18 +7028,32 @@ def _gating_actionable_count(
             file_has_qualifying = False
             for run_number, sarif_run in enumerate(sarif_json["runs"]):
                 if not isinstance(sarif_run, dict):
-                    skipped_elements.append(f"runs[{run_number}]")
+                    # No results can be taken from it, and it cannot be judged:
+                    # it counts as one finding of unknown severity.
+                    invalid_elements.append(f"runs[{run_number}]")
+                    unreadable += 1
+                    sarif_active += 1
+                    file_has_qualifying = True
                     continue
                 run_results = sarif_run.get("results", [])
-                if not isinstance(run_results, list):
-                    skipped_elements.append(f"runs[{run_number}].results")
+                if not isinstance(run_results, (list, str, dict)):
+                    invalid_elements.append(f"runs[{run_number}].results")
+                    unreadable += 1
+                    sarif_active += 1
+                    file_has_qualifying = True
                     continue
+                if not isinstance(run_results, list):
+                    # A string or an object is walked as it always has been,
+                    # character by character or key by key, each read as a
+                    # result with no level; the run's results are named once.
+                    invalid_elements.append(f"runs[{run_number}].results")
                 for result_number, r in enumerate(run_results):
-                    # One result that cannot be read is skipped and named; the
-                    # others are still counted.
+                    if isinstance(run_results, list) and not isinstance(r, dict):
+                        # Counted below as it always was, and named.
+                        invalid_elements.append(
+                            f"runs[{run_number}].results[{result_number}]"
+                        )
                     try:
-                        if not isinstance(r, dict):
-                            raise TypeError("not an object")
                         # A suppression hides the result only when it is in
                         # effect: one whose state is rejected or underReview
                         # (SARIF 3.35.4) was never an approval, so the finding
@@ -7030,22 +7078,36 @@ def _gating_actionable_count(
                             _SEVERITY_RANK.get(_resolve_result_severity(r), 1)
                             >= min_sev_rank
                         )
-                    except Exception:
-                        skipped_elements.append(
+                    except (AttributeError, TypeError, KeyError, ValueError):
+                        # What a malformed mapping raises. The result cannot be
+                        # judged, so it counts as one finding that qualifies:
+                        # it is never dropped.
+                        invalid_elements.append(
                             f"runs[{run_number}].results[{result_number}]"
                         )
+                        unreadable += 1
+                        sarif_active += 1
+                        file_has_qualifying = True
                         continue
                     sarif_active += 1
                     if qualifies:
                         file_has_qualifying = True
-            if skipped_elements:
-                # As before, the count stays the model's when the report cannot
-                # be counted in full: a count of fewer results could loosen the
-                # gate. What is new is that the elements are named.
-                _warn_of_unread_sarif_elements(sarif_file, skipped_elements)
+            if unreadable:
+                # Before the elements were named, one that raised sent the count
+                # to the model's whole, and the --min-severity check then judged
+                # the model's own results. Here the count is the larger of that
+                # and what the report holds with each unreadable element
+                # counted, and it is not zeroed by that check, so it is never
+                # below what it was.
+                actionable_findings = max(
+                    actionable_findings, sarif_active + non_sarif_actionable
+                )
+                counted_in_file = True
             else:
                 actionable_findings = sarif_active + non_sarif_actionable
                 counted_in_file = file_has_qualifying or non_sarif_qualifying
+            if invalid_elements:
+                _warn_of_invalid_sarif_elements(sarif_file, invalid_elements)
         except _WrittenSarifUnread as unread:
             ASH_LOGGER.warning(
                 shown_on_one_line(

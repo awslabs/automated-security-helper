@@ -1,9 +1,18 @@
 """The count the exit code is derived from, when the written SARIF report is out of spec.
 
-The model counts ONE actionable finding. The report this run wrote holds THREE
-error-level results, so a count of 3 shows the report was read and a count of 1
-shows the model's count stood. A report that cannot be counted in full keeps the
-model's count, as before, and now says which element or what about the file.
+The model counts ONE actionable finding, a HIGH one that sits in its own SARIF.
+The report this run wrote holds THREE error-level results, so a count of 3 shows
+the report was read and a count of 1 shows the model's count stood.
+
+The count is never lower than it was before the report's elements were named:
+
+* a result that is not an object is still counted (as a result with no level),
+  and is named;
+* a result that cannot be judged counts as one finding, and the count is never
+  below the model's;
+* a report that cannot be read as a whole keeps the model's count, and says why;
+* a key the report writes twice is counted as its last copy, as it always was,
+  and is named.
 """
 
 import json
@@ -19,6 +28,7 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
     cut_inside,
     json_text,
     json_text_with_repeated_member,
+    with_member,
     with_value_at,
     without_member,
 )
@@ -61,14 +71,26 @@ def _report_document() -> dict:
     }
 
 
-def _setup(tmp_path, monkeypatch, report):
+def _setup(tmp_path, monkeypatch, report, *, model_has_a_finding=True):
     """A model that counts one actionable finding, and the report written by
-    this run (*report*: a document, text or bytes)."""
+    this run (*report*: a document, text or bytes).
+
+    With *model_has_a_finding* the model's own SARIF holds that finding (a HIGH
+    one), so the --min-severity check over the model's results keeps the count
+    it is handed. Without it the model's SARIF is the default empty run, and
+    that check zeroes any count that stands as the model's."""
     from automated_security_helper.config.ash_config import AshConfig
     from automated_security_helper.core.unified_metrics import ScannerMetrics
     from automated_security_helper.models.asharp_model import (
         AshAggregatedResults,
         ScannerStatusInfo,
+    )
+    from automated_security_helper.schemas.sarif_schema_model import (
+        Result,
+        Run,
+        SarifReport,
+        Tool,
+        ToolComponent,
     )
 
     AshConfig.model_rebuild()
@@ -80,6 +102,16 @@ def _setup(tmp_path, monkeypatch, report):
             "global_settings": {"severity_threshold": "LOW"},
         }
     )
+    if model_has_a_finding:
+        results.sarif = SarifReport(
+            version="2.1.0",
+            runs=[
+                Run(
+                    tool=Tool(driver=ToolComponent(name="ASH", version="1.0")),
+                    results=[Result.model_validate(_finding(0))],
+                )
+            ],
+        )
     results.scanner_results["bandit"] = ScannerStatusInfo()
     record_reports_written(results, [("ash.sarif", "sarif")])
     metric = ScannerMetrics(
@@ -119,33 +151,100 @@ def test_a_valid_report_is_counted_in_full_with_no_warning(
     assert_no_ash_warning(capture)
 
 
+def test_the_model_holding_its_finding_is_what_keeps_the_models_count(
+    tmp_path, monkeypatch
+):
+    """Control for the rows below that expect the model's count of 1: the count
+    the model's own results keep is 1, and the same count is zeroed when the
+    model's SARIF holds no finding. A row that expects 1 therefore shows the
+    model's count stood, and a row that expects 0 shows it was zeroed."""
+    results, _ = _setup(tmp_path, monkeypatch, "not json")
+    assert _count(tmp_path, results) == 1
+
+    results, _ = _setup(
+        tmp_path / "empty", monkeypatch, "not json", model_has_a_finding=False
+    )
+    assert _count(tmp_path / "empty", results) == 0
+
+
+# (mutation of the report, the elements the warning names, the count).
+# The first three read a malformed element as before (a result that is not an
+# object still counts, as a result with no level); the others cannot be judged.
 ELEMENT_ROWS = {
+    # Two HIGH results and one that reads as a MEDIUM one: 3, as it always was.
     "result-not-an-object": (
         lambda doc: with_value_at(doc, "/runs/0/results/1", "not a result " + CANARY),
         "runs[0].results[1]",
+        3,
     ),
+    # A result no scanner could read: it counts as one finding. 3, where the
+    # model's count alone is 1.
+    "result-that-cannot-be-judged": (
+        lambda doc: with_member(doc, "/runs/0/results/1", "suppressions", 7),
+        "runs[0].results[1]",
+        3,
+    ),
+    # A run that is no object cannot be read; it counts as one finding and the
+    # count is not below the model's.
     "run-not-an-object": (
         lambda doc: with_value_at(doc, "/runs/0", "not a run " + CANARY),
         "runs[0]",
+        1,
     ),
-    "results-not-a-list": (
+    "results-a-number": (
+        lambda doc: with_value_at(doc, "/runs/0/results", 7),
+        "runs[0].results",
+        1,
+    ),
+    # An empty object is walked as it always was: no results, none counted.
+    "results-an-empty-object": (
         lambda doc: with_value_at(doc, "/runs/0/results", {}),
         "runs[0].results",
+        0,
     ),
 }
 
 
 @pytest.mark.parametrize(
-    "mutate, locator", list(ELEMENT_ROWS.values()), ids=list(ELEMENT_ROWS)
+    "mutate, locator, expected", list(ELEMENT_ROWS.values()), ids=list(ELEMENT_ROWS)
 )
-def test_an_element_that_cannot_be_read_is_named_and_the_models_count_stands(
-    tmp_path, monkeypatch, capture, mutate, locator
+def test_an_element_that_is_not_a_valid_result_is_named_and_still_counted(
+    tmp_path, monkeypatch, capture, mutate, locator, expected
 ):
     results, _ = _setup(tmp_path, monkeypatch, mutate(_report_document()))
 
-    assert _count(tmp_path, results) == 1
+    assert _count(tmp_path, results) == expected
     assert_ash_warning_naming(capture, "ash.sarif", locator)
     assert_not_echoed(ash_messages(capture))
+
+
+# With the model's own SARIF empty, the model's count is zeroed by the
+# --min-severity check, so a count that is still above 0 shows the report's
+# elements were counted and not set aside.
+@pytest.mark.parametrize(
+    "mutate, locator, expected",
+    [
+        ELEMENT_ROWS["result-not-an-object"],
+        ELEMENT_ROWS["result-that-cannot-be-judged"],
+        ELEMENT_ROWS["run-not-an-object"],
+    ],
+    ids=["result-not-an-object", "result-that-cannot-be-judged", "run-not-an-object"],
+)
+def test_a_bad_element_never_lets_the_count_fall_to_zero_when_the_report_has_findings(
+    tmp_path, monkeypatch, capture, mutate, locator, expected
+):
+    results, _ = _setup(
+        tmp_path,
+        monkeypatch,
+        mutate(_report_document()),
+        model_has_a_finding=False,
+    )
+
+    count = _count(tmp_path, results)
+
+    assert count == expected
+    assert count > 0, "the gate passed over a report that holds actionable findings"
+    assert_ash_warning_naming(capture, "ash.sarif", locator)
 
 
 WHOLE_FILE_ROWS = {
@@ -162,10 +261,6 @@ WHOLE_FILE_ROWS = {
         ),
         "not UTF-8",
     ),
-    "repeated-key": (
-        lambda doc: json_text_with_repeated_member(doc, "/runs/0/results", []),
-        "key 'results'",
-    ),
 }
 
 
@@ -181,8 +276,28 @@ def test_a_report_that_cannot_be_read_as_a_whole_is_named_and_the_models_count_s
     assert_ash_warning_naming(capture, "ash.sarif", said)
 
 
+def test_a_key_the_report_writes_twice_is_counted_as_its_last_copy_and_named(
+    tmp_path, monkeypatch, capture
+):
+    """JSON keeps the last copy of a key, and the exit code has always counted
+    that copy. The first copy of `results` is empty and the last holds the three
+    findings: counting the scan's own count (1) instead would be fewer."""
+    document = _report_document()
+    text = json_text_with_repeated_member(
+        with_value_at(document, "/runs/0/results", []),
+        "/runs/0/results",
+        document["runs"][0]["results"],
+    )
+    results, _ = _setup(tmp_path, monkeypatch, text)
+
+    assert _count(tmp_path, results) == 3
+    assert_ash_warning_naming(capture, "ash.sarif", "key 'results'")
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="links need a privilege")
 def test_a_link_at_the_report_name_is_not_read(tmp_path, monkeypatch):
+    """The report at the link's target holds three findings and the model's
+    count is one: a count of 1 shows the link was not opened."""
     results, sarif_file = _setup(tmp_path, monkeypatch, _report_document())
     real = sarif_file.with_name("earlier-run.sarif")
     sarif_file.rename(real)
