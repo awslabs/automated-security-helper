@@ -497,6 +497,9 @@ class TestThePythonTools:
         from automated_security_helper.plugin_modules.ash_builtin.scanners import (
             cfn_lint_scanner,
         )
+        from automated_security_helper.plugin_modules.ash_ggshield_plugins import (
+            ggshield_scanner,
+        )
         from automated_security_helper.plugin_modules.ash_guarddog_plugins import (
             guarddog_scanner,
         )
@@ -522,6 +525,7 @@ class TestThePythonTools:
             "cfn-lint": lambda: (
                 cfn_lint_scanner.CfnLintScannerConfigOptions().tool_version
             ),
+            "ggshield": lambda: ggshield_scanner.GGSHIELD_DEFAULT_VERSION_CONSTRAINT,
             "guarddog": lambda: guarddog_scanner.GUARDDOG_DEFAULT_VERSION_CONSTRAINT,
             "zizmor": lambda: zizmor_scanner.ZizmorScannerConfigOptions().tool_version,
         }[tool]()
@@ -570,9 +574,24 @@ class TestThePythonTools:
         expected = sorted(
             set(opt_in_scanner_modules().values())
             - {
+                # The Dockerfile's comment above ASH_ALPHA_PLUGIN_MODULES: "trivy-repo,
+                # snyk and ferret are not in the list: their tools come another way."
                 "automated_security_helper.plugin_modules.ash_ferret_plugins",
                 "automated_security_helper.plugin_modules.ash_snyk_plugins",
                 "automated_security_helper.plugin_modules.ash_trivy_plugins",
+                # The Dockerfile's comment on the ggshield step: "CredSweeper is NOT
+                # in the image: its 1.19.7 wheel depends on pyjks, whose twofish
+                # 0.3.0 dependency is an sdist-only C extension, and this image
+                # carries no compiler".
+                "automated_security_helper.plugin_modules.ash_credsweeper_plugins",
+                # Image bundling waits on a toolchain decision, "the same class as
+                # secretlint's Node and dependency-check's Java"
+                # (test_credsweeper_is_a_pinned_tool.py).
+                "automated_security_helper.plugin_modules.ash_dependency_check_plugins",
+                "automated_security_helper.plugin_modules.ash_secretlint_plugins",
+                # KicsScanner.setup_custom_install_commands: "kics has no pinned
+                # download rows yet", so there is nothing for the install to take.
+                "automated_security_helper.plugin_modules.ash_kics_plugins",
             }
         )
         assert sorted(declared[0].split(",")) == expected
