@@ -66,7 +66,16 @@ import tarfile
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Dict,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 
 from automated_security_helper.utils.atomic_write import write_bytes_atomically
 from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
@@ -401,14 +410,31 @@ def _usable_member(member: tarfile.TarInfo) -> bool:
     or climbs with ``..`` is not read at all -- defense in depth on top of the
     placement rule, which never uses member paths for filesystem placement.
     """
+    return _member_refusal(member) is None
+
+
+_ABSOLUTE = "its path is absolute"
+_CLIMBS = "its path climbs with .."
+
+
+def _member_refusal(member: tarfile.TarInfo) -> Optional[str]:
+    """Why an archive member is not READ as a lockfile candidate, or None."""
+    if member.issym() or member.islnk():
+        return "it is a link"
     if not member.isreg():
-        return False
+        return "it is not a regular file"
     posix = PurePosixPath(member.name)
     if posix.is_absolute():
-        return False
+        return _ABSOLUTE
     if ".." in posix.parts:
-        return False
-    return True
+        return _CLIMBS
+    return None
+
+
+def _report_member(archive_path: Path, text: str) -> None:
+    ASH_LOGGER.warning(
+        shown_on_one_line(f"sdist {archive_path.name}: {text}"), extra=NO_MARKUP
+    )
 
 
 def harvest_lockfiles_from_sdist(
@@ -432,28 +458,57 @@ def harvest_lockfiles_from_sdist(
         files returns an empty list, which the caller reports as a skip.
     """
     wanted = set(wanted_basenames)
-    chosen: Dict[str, Tuple[int, tarfile.TarInfo]] = {}
+    # basename -> (depth, archive order, member)
+    chosen: Dict[str, Tuple[int, int, tarfile.TarInfo]] = {}
+    # basename -> (depth, archive order, name) of the first-ranked member left
+    # out; a path outside the package stands in for nothing, so it is not kept.
+    left_out: Dict[str, Tuple[int, int, str]] = {}
+    read_paths: Set[PurePosixPath] = set()
     written: List[str] = []
     with tarfile.open(archive_path, mode="r:*") as archive:
-        for member in archive:
-            if not _usable_member(member):
-                continue
+        for order, member in enumerate(archive):
             posix = PurePosixPath(member.name)
             if posix.name not in wanted:
                 continue
-            if member.size > MAX_LOCKFILE_MEMBER_BYTES:
-                ASH_LOGGER.debug(
-                    f"sdist member '{member.name}' is larger than "
+            depth = len(posix.parts)
+            refusal = _member_refusal(member)
+            if refusal is not None:
+                _report_member(
+                    archive_path, f"member '{member.name}' is not read: {refusal}"
+                )
+            elif member.size > MAX_LOCKFILE_MEMBER_BYTES:
+                refusal = "oversized"
+                _report_member(
+                    archive_path,
+                    f"member '{member.name}' is larger than "
                     f"{MAX_LOCKFILE_MEMBER_BYTES} bytes and is not harvested",
-                    extra=NO_MARKUP,
+                )
+            if refusal is not None:
+                if refusal not in (_ABSOLUTE, _CLIMBS):
+                    held_out = left_out.get(posix.name)
+                    if held_out is None or (depth, order) < held_out[:2]:
+                        left_out[posix.name] = (depth, order, member.name)
+                continue
+            if posix in read_paths:
+                _report_member(
+                    archive_path,
+                    f"member '{member.name}' appears more than once; "
+                    "later copies are not read",
                 )
                 continue
-            depth = len(posix.parts)
+            read_paths.add(posix)
             held = chosen.get(posix.name)
             if held is None or depth < held[0]:
-                chosen[posix.name] = (depth, member)
+                chosen[posix.name] = (depth, order, member)
         for basename in sorted(chosen):
-            _depth, member = chosen[basename]
+            depth, order, member = chosen[basename]
+            out = left_out.get(basename)
+            if out is not None and out[:2] < (depth, order):
+                _report_member(
+                    archive_path,
+                    f"member '{member.name}' is harvested as {basename} in place "
+                    f"of '{out[2]}', which was left out",
+                )
             handle = archive.extractfile(member)
             if handle is None:
                 continue
