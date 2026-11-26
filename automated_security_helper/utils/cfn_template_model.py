@@ -713,6 +713,31 @@ def _warn_on_template_problems(
             ),
             extra=NO_MARKUP,
         )
+    if isinstance(template.get("Resources"), Mapping):
+        return
+    if "Resources" in template:
+        why = "its top-level Resources is not a mapping"
+    else:
+        why = "it declares AWSTemplateFormatVersion but has no top-level Resources key"
+        variant = next(
+            (
+                key
+                for key in template
+                if isinstance(key, str) and key.isascii() and key.lower() == "resources"
+            ),
+            None,
+        )
+        if variant is not None:
+            why += (
+                f"; its top-level key '{variant}' differs from Resources only in case"
+            )
+    ASH_LOGGER.warning(
+        shown_on_one_line(
+            f"Template {template_path} has no Resources mapping, so no rule will "
+            f"be evaluated against it: {why}"
+        ),
+        extra=NO_MARKUP,
+    )
 
 
 def get_model_from_template_text(
