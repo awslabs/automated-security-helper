@@ -792,7 +792,13 @@ def manifest_line_for(manifest_text: str, dependency: str) -> int | None:
         rf"(?<![A-Za-z0-9_.\-/@]){re.escape(dependency)}(?![A-Za-z0-9_\-])",
         re.IGNORECASE,
     )
-    for index, text in enumerate(manifest_text.splitlines(), start=1):
+    # Lines are counted at the line feed, as the scanners and editors count
+    # them: str.splitlines also breaks at form feed, vertical tab, the
+    # separator controls, NEL, U+2028, U+2029 and a lone CR, which would shift
+    # every later dependency's line.
+    for index, text in enumerate(
+        manifest_text.replace("\r\n", "\n").split("\n"), start=1
+    ):
         if pattern.search(text):
             return index
     return None
