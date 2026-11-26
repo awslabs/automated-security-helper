@@ -452,6 +452,9 @@ def _tool_ash_declared(text: str) -> Optional[int]:
     match = _TOOL_ASH_PATTERN.search(text)
     if match is not None:
         return match.start()
+    inline = _ash_key_in_a_tool_inline_table(text)
+    if inline is not None:
+        return inline
     scanned_to = 0
     for header in _TOOL_TABLE_HEADER.finditer(text):
         if header.start() < scanned_to:
@@ -465,6 +468,56 @@ def _tool_ash_declared(text: str) -> Optional[int]:
         key = _ASH_KEY_LINE.search(text, header.end(), table_end)
         if key is not None:
             return key.start()
+    return None
+
+
+_TOOL_INLINE_OPEN = re.compile(rf"^[ \t]*{_TOOL_KEY}[ \t]*=[ \t]*\{{", re.MULTILINE)
+_ASH_IN_TABLE = re.compile(rf"{_ASH_KEY}[ \t]*[.=]")
+
+
+def _ash_key_in_a_tool_inline_table(text: str) -> Optional[int]:
+    """The offset of an ``ash`` key written directly inside a top-level
+    ``tool = { ... }`` inline table, wherever its lines break, or None.
+
+    The text did not parse, so this reads characters, not TOML: it follows the
+    braces and brackets, skips comments and strings, and tests for the key at
+    the start of each entry of the table itself, not of a table nested in it. An
+    unclosed table is read to the end of the text, which refuses more, not
+    less."""
+    scanned_to = 0
+    for opening in _TOOL_INLINE_OPEN.finditer(text):
+        if opening.start() < scanned_to:
+            continue
+        index = opening.end()
+        depth = 1
+        at_entry = True
+        while index < len(text) and depth > 0:
+            char = text[index]
+            if at_entry and char not in " \t\r\n,#":
+                at_entry = False
+                if depth == 1 and _ASH_IN_TABLE.match(text, index):
+                    return index
+            if char == "#":
+                newline = text.find("\n", index)
+                index = len(text) if newline < 0 else newline
+                continue
+            if char in "\"'":
+                if text.startswith(char * 3, index):
+                    closing = text.find(char * 3, index + 3)
+                    index = len(text) if closing < 0 else closing + 3
+                else:
+                    newline = text.find("\n", index)
+                    line = text[index : len(text) if newline < 0 else newline]
+                    index += _end_of_string(line, 0)
+                continue
+            if char in "{[":
+                depth += 1
+            elif char in "}]":
+                depth -= 1
+            elif char == "," and depth == 1:
+                at_entry = True
+            index += 1
+        scanned_to = index
     return None
 
 

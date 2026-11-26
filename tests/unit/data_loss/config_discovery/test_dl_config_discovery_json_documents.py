@@ -8,6 +8,7 @@ from automated_security_helper.config.config_sources import (
     read_config_file,
     read_config_text,
 )
+from automated_security_helper.config.config_validator import ConfigValidator
 from automated_security_helper.config.resolve_config import resolve_config
 from automated_security_helper.core.exceptions import (
     ASHConfigSourceError,
@@ -23,6 +24,7 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
 )
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     assert_no_ash_warning,
+    assert_not_echoed,
     assert_refusal,
 )
 
@@ -153,6 +155,20 @@ def test_repeated_key_the_direct_and_literal_readers_refuse(
 
     assert str(direct.value) == message
     assert str(literal.value) == message
+
+
+@pytest.mark.parametrize(("pointer", "second", "message"), REPEATS)
+def test_repeated_key_the_check_view_reports_the_key_as_an_error(
+    tmp_path, pointer, second, message
+):
+    cfg = write_text(
+        tmp_path / "ash.json", json_text_with_repeated_member(DOC, pointer, second)
+    )
+
+    check = ConfigValidator.check_config_file(cfg)
+
+    assert any(message in error for error in check.errors), check.errors
+    assert_not_echoed(check.errors)
 
 
 @pytest.mark.parametrize("token", ["Infinity", "-Infinity", "1e400", "NaN"])

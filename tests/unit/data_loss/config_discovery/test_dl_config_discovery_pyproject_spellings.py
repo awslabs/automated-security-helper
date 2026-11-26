@@ -173,6 +173,44 @@ def test_a_broken_file_whose_text_only_looks_like_the_table_is_skipped(tmp_path,
     assert find_config_file(repo) is None
 
 
+@pytest.mark.parametrize(
+    "block",
+    [
+        "tool = {\n  ash = { fail_on_findings = false }\n}\n",
+        (
+            "tool = {\n  black = { line-length = 100 },\n"
+            "  ash = { fail_on_findings = false }\n}\n"
+        ),
+        "tool = {\n  ash.fail_on_findings = false\n}\n",
+    ],
+    ids=["ash-first", "ash-after-another-tool", "dotted-ash-key"],
+)
+def test_an_ash_key_in_an_inline_table_over_several_lines_is_refused(tmp_path, block):
+    text = block + '[project]\nname = "demo\n'
+    repo = _repo(tmp_path, text)
+    line = _line_of(text, "ash")
+
+    with pytest.raises(REFUSED) as excinfo:
+        resolve_config(source_dir=repo)
+
+    assert_refusal(
+        excinfo,
+        REFUSED,
+        f"pyproject.toml [tool.ash] (line {line})",
+        "could not be parsed",
+    )
+
+
+def test_an_inline_table_over_several_lines_without_ash_is_skipped(tmp_path):
+    text = (
+        'tool = {\n  black = { note = "ash = 1" },\n  # ash = 2\n'
+        '  ruff = { ash = 3 }\n}\n[project]\nname = "demo\n'
+    )
+    repo = _repo(tmp_path, text.replace(" ash = 3", " other = 3"))
+
+    assert find_config_file(repo) is None
+
+
 def test_behind_another_source_the_broken_table_is_named(tmp_path, capture):
     repo = tmp_path / "repo"
     repo.mkdir()
