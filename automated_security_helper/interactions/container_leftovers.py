@@ -47,7 +47,15 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from automated_security_helper.utils import subprocess_utils
 from automated_security_helper.utils.error_text import text_without_values
-from automated_security_helper.utils.log import ASH_LOGGER
+from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
+from automated_security_helper.utils.repeated_keys import (
+    RepeatedKeyError,
+    loads_refusing_repeated_keys,
+)
+
+#: Records already reported in this process, by (file name, reason): a record
+#: that stays on disk is read at every sweep and is said once.
+_RECORDS_SAID: set = set()
 
 #: Names the state directory outright; otherwise ``~/.ash/state/containers``.
 STATE_DIR_ENV = "ASH_STATE_DIR"
@@ -509,24 +517,82 @@ def discard_record(path: Optional[Path]) -> None:
         os.close(fd)
 
 
-def _read_record(fd: int, file_name: str) -> Optional[Dict[str, Any]]:
-    """Read the record in ``file_name`` from the open state directory."""
+def _parse_record_file(fd: int, file_name: str) -> Tuple[Optional[Any], Optional[str]]:
+    """The JSON a record file holds, or ``(None, reason)``.
+
+    The reason is None when the file is gone (a race with another start: nothing
+    to say). It never holds a value from the file. A key written twice is
+    refused, since the last one would otherwise name another run's container.
+    """
     try:
         handle = os.open(file_name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
         with os.fdopen(handle, encoding="utf-8") as stream:
-            record = json.load(stream)
-    except (OSError, ValueError):
-        return None
+            return loads_refusing_repeated_keys(stream.read()), None
+    except FileNotFoundError:
+        return None, None
+    except UnicodeDecodeError:
+        return None, "is not UTF-8 text"
+    except OSError:
+        return None, "cannot be opened as a plain file"
+    except RepeatedKeyError as e:
+        return None, f"is refused: {e}"
+    except ValueError:
+        return None, "is not JSON text"
+
+
+def _record_or_reason(
+    fd: int, file_name: str
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """Read the record in ``file_name``: ``(record, None)``, or ``(None, reason)``."""
+    record, reason = _parse_record_file(fd, file_name)
+    if reason is not None or record is None:
+        return None, reason
     if not isinstance(record, dict):
-        return None
+        return None, "is not a JSON object"
     if record.get("kind", _KIND_CONTAINER) != _KIND_CONTAINER:
-        return None
+        return (
+            None,
+            "is a record of a kind this version does not sweep (its kind field)",
+        )
     name, pid = record.get("name"), record.get("creator_pid")
     if not isinstance(name, str) or not _NAME_PATTERN.fullmatch(name):
-        return None
+        return (
+            None,
+            "names no container in the shape ASH names its containers (its name field)",
+        )
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
-        return None
-    return record
+        return None, "names no creating process id (its creator_pid field)"
+    return record, None
+
+
+def _read_record(fd: int, file_name: str) -> Optional[Dict[str, Any]]:
+    """Read the record in ``file_name`` from the open state directory."""
+    return _record_or_reason(fd, file_name)[0]
+
+
+def _say_once(file_name: str, key: str, message: str) -> None:
+    if (file_name, key) in _RECORDS_SAID:
+        return
+    _RECORDS_SAID.add((file_name, key))
+    ASH_LOGGER.warning(message, extra=NO_MARKUP)
+
+
+def _usable_start(file_name: str, record: Dict[str, Any]) -> Optional[str]:
+    """The record's creator_start when it is text, else None, said once.
+
+    A start that is not text equals no process's start time, so a live creator
+    would read as gone; with none, the process id alone says whether it lives.
+    """
+    start = record.get("creator_start")
+    if start is None or isinstance(start, str):
+        return start
+    _say_once(
+        file_name,
+        "creator_start",
+        f"The record {file_name!r} holds a creator_start that is not text, so "
+        "whether its creating process is alive is told by the process id alone.",
+    )
+    return None
 
 
 def _removed(runner_command: Sequence[str], name: str) -> Union[bool, str]:
@@ -629,8 +695,17 @@ def _records_in(fd: int) -> List[Tuple[str, str]]:
         f for f in names if f.startswith("ash-scan-") and f.endswith(".json")
     )
     for file_name in files:
-        record = _read_record(fd, file_name)
+        record, reason = _record_or_reason(fd, file_name)
         if record is None:
+            if reason is not None:
+                _say_once(
+                    file_name,
+                    reason,
+                    f"Leaving the leftover-container record {file_name!r}: it "
+                    f"{reason}, so the sweep does not remove the container it "
+                    "names. It is forgotten once it is older than "
+                    f"{RECORD_MAX_AGE_SECONDS // 86400} days.",
+                )
             _forget_if_aged(fd, file_name)
             continue
         if _forget_if_aged(fd, file_name, record):
@@ -641,7 +716,7 @@ def _records_in(fd: int) -> List[Tuple[str, str]]:
             # cannot name itself (or a record that could not) matches nothing.
             ASH_LOGGER.debug(f"Leaving {file_name}: it is another host's record")
             continue
-        if _creator_alive(record["creator_pid"], record.get("creator_start")):
+        if _creator_alive(record["creator_pid"], _usable_start(file_name, record)):
             continue
         found.append((file_name, record["name"]))
     return found
@@ -884,6 +959,19 @@ def record_env_dir(directory: Path) -> Optional[Path]:
     return state / file_name
 
 
+def _say_env_dir_record(file_name: str, reason: Optional[str]) -> None:
+    """Say once that a private-directory record was left unread. A file that is
+    gone (no reason) is a race with another start and says nothing."""
+    if reason is None:
+        return
+    _say_once(
+        file_name,
+        reason,
+        f"Leaving the private-directory record {file_name!r}: it {reason}, so "
+        "the directory it names is left to the age bound.",
+    )
+
+
 def _env_dir_records(fd: int) -> Dict[Tuple[str, str], Tuple[str, Dict[str, Any]]]:
     """The env-dir records, by ``(parent, name)`` of the directory each names.
 
@@ -908,14 +996,16 @@ def _env_dir_records(fd: int) -> Dict[Tuple[str, str], Tuple[str, Dict[str, Any]
         f for f in names if f.startswith(_ENV_DIR_RECORD_PREFIX) and f.endswith(".json")
     )
     for file_name in files:
-        try:
-            handle = os.open(file_name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
-            with os.fdopen(handle, encoding="utf-8") as stream:
-                record = json.load(stream)
-        except (OSError, ValueError):
-            _forget_if_aged(fd, file_name)
-            continue
-        if not isinstance(record, dict) or record.get("kind") != _KIND_ENV_DIR:
+        record, reason = _parse_record_file(fd, file_name)
+        if reason is None and record is not None:
+            if not isinstance(record, dict):
+                reason = "is not a JSON object"
+            elif record.get("kind") != _KIND_ENV_DIR:
+                reason = (
+                    "is a record of a kind this version does not sweep (its kind field)"
+                )
+        if reason is not None or record is None:
+            _say_env_dir_record(file_name, reason)
             _forget_if_aged(fd, file_name)
             continue
         target = record.get("dir")
@@ -928,12 +1018,24 @@ def _env_dir_records(fd: int) -> Dict[Tuple[str, str], Tuple[str, Dict[str, Any]
             or isinstance(pid, bool)
             or pid <= 0
         ):
+            _say_env_dir_record(
+                file_name,
+                "names no directory or no creating process id "
+                "(its dir or creator_pid field)",
+            )
             _forget_if_aged(fd, file_name, record)
             continue
         parent, name = os.path.split(target)
         if parent in parents and _ENV_DIR_NAME.fullmatch(name):
-            found[(parent, name)] = (file_name, record)
+            start = _usable_start(file_name, record)
+            found[(parent, name)] = (file_name, {**record, "creator_start": start})
         else:
+            if not _ENV_DIR_NAME.fullmatch(name):
+                _say_env_dir_record(
+                    file_name,
+                    "names no directory in the shape ASH names its private "
+                    "directories (its dir field)",
+                )
             _forget_if_aged(fd, file_name, record)
     return found
 
