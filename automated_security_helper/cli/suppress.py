@@ -229,6 +229,9 @@ def add(
 
     lock = _load_lock(root)
     try:
+        # A lock holding keys the save would not write back is left as it is,
+        # before either file is touched.
+        lock.refuse_rewrite()
         # In memory first: a file whose entry is out of date is refused before
         # the config is touched.
         entry = lock.bind(key, LockScope(rule_id, symbol))
@@ -360,6 +363,10 @@ def refresh(
         else:
             echo(shown_on_one_line(f"unchanged: {key}"))
     if changed or dropped or lock.from_legacy:
+        try:
+            lock.refuse_rewrite()
+        except AshLockError as e:
+            _fail(str(e))
         try:
             lock.save()
         except OSError as e:
