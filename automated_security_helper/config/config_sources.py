@@ -371,10 +371,34 @@ SOURCE_KIND_PYPROJECT = "pyproject"
 
 _PATCH_OPS = CONFIG_SOURCE_OPS
 _URL_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
-# The `tool` and `ash` keys as TOML lets them be written: bare, or as a basic or
-# a literal string (`"tool"`, `'ash'`), which name the same key.
-_TOOL_KEY = r"""(?:tool|"tool"|'tool')"""
-_ASH_KEY = r"""(?:ash|"ash"|'ash')"""
+# TOML's escape character, as a pattern.
+_TOML_ESCAPE = re.escape(chr(92))
+
+
+def _escape_hex_digits(code: int, width: int) -> str:
+    # Either case: TOML reads an escape's hex digits case-insensitively.
+    return "".join(
+        f"[{digit}{digit.upper()}]" if digit.isalpha() else digit
+        for digit in f"{code:0{width}x}"
+    )
+
+
+def _key_spellings(word: str) -> str:
+    """``word`` as a TOML key: bare, a literal string, or a basic string in which
+    any letter may be written as its short or its long escape; all of them name
+    the same key."""
+    letters = "".join(
+        f"(?:{re.escape(letter)}"
+        f"|{_TOML_ESCAPE}u{_escape_hex_digits(ord(letter), 4)}"
+        f"|{_TOML_ESCAPE}U{_escape_hex_digits(ord(letter), 8)})"
+        for letter in word
+    )
+    return rf"""(?:{word}|"{letters}"|'{word}')"""
+
+
+# The `tool` and `ash` keys as TOML lets them be written.
+_TOOL_KEY = _key_spellings("tool")
+_ASH_KEY = _key_spellings("ash")
 # A [tool.ash] or [tool.ash.*] header, a [[tool.ash.*]] array-of-tables header,
 # a top-level dotted `tool.ash...` key, or a top-level `tool = { ... }` inline
 # table that holds an `ash` key. Only consulted for a pyproject.toml that
