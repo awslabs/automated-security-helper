@@ -100,6 +100,20 @@ _ALLOWED_HELPER_CALLS = {
     ): "the bounded head of the run's stderr log, searched for config path "
     "spellings and answered as two booleans; the text is never kept, quoted "
     "or logged",
+    (
+        "plugin_modules/ash_kics_plugins/kics_scanner.py",
+        "KicsScanner._query_severities",
+    ): "bounded+1 read of KICS's own JSON report at _JSON_READ_LIMIT + 1, refused "
+    "over the cap and parsed as JSON; structured results, not log text: the "
+    "query id -> severity table is only looked up (a severity outside "
+    "KICS_SEVERITY_MAP is replaced by the rule-level fallback), and a failed "
+    "read logs the exception's class name, never its text",
+    (
+        "plugin_modules/ash_polaris_plugins/polaris_scanner.py",
+        "PolarisScanner._index_target",
+    ): "one YAML file of the scanned tree at MAX_INDEXED_FILE_BYTES + 1, skipped "
+    "over the cap and composed into nodes to index (kind, name, namespace) -> "
+    "line; operator input, not tool output, and no file text is shown or logged",
 }
 
 # Reviewed sized .read(n) sites. Each reads bytes that are hashed, copied,
