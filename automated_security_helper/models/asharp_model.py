@@ -3,7 +3,6 @@
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
-import json
 from pathlib import Path
 import re
 import uuid
@@ -1390,6 +1389,7 @@ class AshAggregatedResults(RecordModel):
 
         notes: List[str] = []
         unreadable: List[Any] = []
+        removed_entries: Dict[str, int] = {}
         try:
             config = AshConfig.model_validate(
                 v, context={TOLERATE_STORED_CONFIG: notes}
@@ -1398,7 +1398,9 @@ class AshAggregatedResults(RecordModel):
             # A results file keeps an environment reference as the file wrote
             # it, and a fixed-choice field (severity_threshold) cannot hold one.
             # Read with that field's default; any other refusal still fails.
-            kept, unreadable = without_unreadable_references(v, error)
+            kept, unreadable = without_unreadable_references(
+                v, error, removed_entries=removed_entries
+            )
             if not unreadable:
                 raise
             notes = []
@@ -1444,11 +1446,20 @@ class AshAggregatedResults(RecordModel):
             # In configure.md's words (Read values from the environment): the
             # command warns that the field reads as its default, then a command
             # that acts on it refuses or takes its own value.
+            left_out = removed_entries.get(field)
+            list_note = (
+                f" The field is a list, so all its {left_out} "
+                f"{'entry is' if left_out == 1 else 'entries are'} left out "
+                "with it, not only the one that holds the reference."
+                if left_out is not None
+                else ""
+            )
             ASH_LOGGER.warning(
                 f"The recorded configuration holds {reference} for {field}, a "
                 "value the scan read from the environment, and the field cannot "
-                "hold a reference, so it reads as its default. A command that "
-                "acts on it takes the value from its own configuration.",
+                f"hold a reference, so it reads as its default.{list_note} A "
+                "command that acts on it takes the value from its own "
+                "configuration.",
                 extra={"markup": False},
             )
         config._unreadable_references = unreadable
@@ -1949,22 +1960,35 @@ class AshAggregatedResults(RecordModel):
             target_info.severity_counts.suppressed = count
 
     @classmethod
-    def from_json(cls, json_data: Union[str, Dict[str, Any]]) -> "AshAggregatedResults":
+    def from_json(
+        cls,
+        json_data: Union[str, Dict[str, Any]],
+        *,
+        source: str | Path | None = None,
+    ) -> "AshAggregatedResults":
         """Parse JSON data into an AshAggregatedResults instance.
 
         Args:
             json_data: Either a JSON string or dictionary containing the report data.
                 Must include metadata and findings fields.
+            source: The file the data came from, named in the warnings a read
+                gives about what it ignored (a top-level key the model does not
+                read, a key a record drops).
 
         Returns:
             AshAggregatedResults instance populated with the report data.
 
         Raises:
             ValidationError: If the JSON data is missing required fields or has invalid values.
+            RepeatedKeyError: If a JSON string writes a key twice in one object.
         """
-        if isinstance(json_data, str):
-            return cls.model_validate_json(json_data)
-        return cls.model_validate(json_data)
+        document = (
+            json_data if isinstance(json_data, dict) else results_document(json_data)
+        )
+        with warning_of_dropped_keys(source, document) as context:
+            if isinstance(json_data, str):
+                return cls.model_validate_json(json_data, context=context)
+            return cls.model_validate(json_data, context=context)
 
     def save_model(self, output_dir: Path) -> None:
         """Save AshAggregatedResults as JSON alongside aggregated results.
@@ -2095,11 +2119,15 @@ class AshAggregatedResults(RecordModel):
         # UTF-8, as every writer of this file writes it: the platform's locale
         # encoding read it wrong, or refused it, on Windows.
         with open(json_path, encoding="utf-8") as f:
-            json_data = json.load(f)
+            json_data = loads_refusing_repeated_keys(f.read())
 
         # As ash report, ash merge and --use-existing read a results file: one
-        # warning says how many keys the records dropped, and from which file.
-        with warning_of_dropped_keys(json_path) as context:
+        # warning says how many keys the records dropped, and from which file,
+        # and one names the top-level keys the model does not read.
+        document = (
+            results_document(json_data) if isinstance(json_data, str) else json_data
+        )
+        with warning_of_dropped_keys(json_path, document) as context:
             if isinstance(json_data, str):
                 return cls.model_validate_json(json_data, context=context)
             return cls.model_validate(json_data, context=context)
