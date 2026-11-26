@@ -64,8 +64,30 @@ class ImageExcludes:
     left_to_the_filter: List[str] = field(default_factory=list)
 
 
+#: The start of a lone surrogate's record-form escape, written with chr() so this
+#: file holds no escape of its own. ASH's matcher reads that text back as the
+#: surrogate; a tool glob would read its backslash as an escape of its own.
+_ESCAPE_START = chr(92) + "ud"
+
+
+def _read_differently_by_the_tools(pattern: str) -> bool:
+    """Whether the tools' glob library would read *pattern* unlike ASH's matcher.
+
+    ASH's matcher compares path parts with fnmatch, which reads a brace as text and
+    a ``^`` right after ``[`` as text. The library the tools match with (doublestar)
+    reads braces as alternatives and ``[^`` as a negated class, and the escape text
+    of a lone surrogate means nothing to it. Such an entry is left to the report
+    filter, which applies every ignore path.
+    """
+    return (
+        "{" in pattern or "}" in pattern or "[^" in pattern or _ESCAPE_START in pattern
+    )
+
+
 def _globs_for(pattern: str) -> List[str]:
     """The tool globs for one ignore path pattern, or [] when it has none."""
+    if _read_differently_by_the_tools(pattern):
+        return []
     text = pattern.replace("\\", "/")
     if names_no_path(text) or any(ch in text for ch in _UNCARRIABLE):
         return []
