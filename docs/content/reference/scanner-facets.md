@@ -42,7 +42,7 @@ The facet vocabulary, in declaration order: `rule_id`, `severity`, `file_path`, 
 | [`trivy`](#trivy) | 15 | 0 | 3 | 2 |
 | [`zizmor`](#zizmor) | 10 | 0 | 10 | 0 |
 | [`betterleaks`](#betterleaks) | 9 | 1 | 10 | 0 |
-| [`credsweeper`](#credsweeper) | 9 | 1 | 10 | 0 |
+| [`credsweeper`](#credsweeper) | 10 | 1 | 9 | 0 |
 | [`dependency-check`](#dependency-check) | 1 | 0 | 6 | 13 |
 | [`ferret-scan`](#ferret-scan) | 8 | 0 | 12 | 0 |
 | [`ggshield`](#ggshield) | 9 | 0 | 11 | 0 |
@@ -582,7 +582,7 @@ Ranges are written in the grammar native to the runtime: `python` uses PEP 440 s
 | `fix_available` | `n/a` |  | credential findings carry no fix state |
 | `remediation_text` | `n/a` |  | the report carries no remediation text |
 | `snippet` | `mapped` | region.snippet.text, the constant REDACTED written by the converter; the report's "line" and "value" are never read |  |
-| `references` | `n/a` |  | the report carries no reference URLs |
+| `references` | `mapped` | (no native references) the converter writes the tool's information URI as every rule's helpUri, read into the flat references when the result carries no relatedLocations |  |
 | `tags` | `mapped` | (no native tags) the converter writes secret and security |  |
 | `extras` | `mapped` | finding "severity" and "ml_probability", written as properties credsweeper_rule_severity and credsweeper_ml_probability, with "confidence" as credsweeper_confidence |  |
 

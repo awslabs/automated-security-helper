@@ -394,8 +394,10 @@ class CredSweeperScanner(ScannerPluginBase[CredSweeperScannerConfig]):
             'converter; the report\'s "line" and "value" are never read',
         ),
         references=FacetDecl(
-            state=FacetState.NA,
-            reason="the report carries no reference URLs",
+            state=FacetState.MAPPED,
+            native_field="(no native references) the converter writes the tool's "
+            "information URI as every rule's helpUri, read into the flat "
+            "references when the result carries no relatedLocations",
         ),
         tags=FacetDecl(
             state=FacetState.MAPPED,

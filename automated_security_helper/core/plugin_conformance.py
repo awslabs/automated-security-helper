@@ -443,6 +443,26 @@ def _prep_checkov(
     yield report, [r for run in report.runs or [] for r in run.results or []]
 
 
+def _prep_credsweeper(
+    transcript: ToolTranscript, base: Path, file: Path
+) -> Iterator[tuple[SarifReport, list[Result]]]:
+    """The recorded CredSweeper JSON report through the scanner's own converter.
+
+    ``_post_process_sarif`` only restates the level and kind the converter already
+    writes (and drops results under ASH's own output directory, which a recording has
+    none of), so the converter's output is the whole read. The report paths are
+    relative to the scan root, so the source directory matters only for an absolute
+    one, and the recordings hold none.
+    """
+    convert = resolve_ref(
+        "automated_security_helper.plugin_modules.ash_credsweeper_plugins."
+        "credsweeper_scanner:convert_credsweeper_report"
+    )
+    document = convert(json.loads(file.read_text(encoding="utf-8")), base)
+    report = SarifReport.model_validate(document)
+    yield report, [r for run in report.runs or [] for r in run.results or []]
+
+
 def _prep_detect_secrets(
     transcript: ToolTranscript, base: Path, file: Path
 ) -> Iterator[tuple[SarifReport, list[Result]]]:
@@ -663,6 +683,7 @@ PREPS: Mapping[str, Prep] = {
     "cfn-lint": _prep_cfn_lint,
     "cfn-nag": _prep_cfn_nag,
     "checkov": _prep_checkov,
+    "credsweeper": _prep_credsweeper,
     "detect-secrets": _prep_detect_secrets,
     "ferret-scan": _prep_ferret_scan,
     "gitleaks": _prep_gitleaks,

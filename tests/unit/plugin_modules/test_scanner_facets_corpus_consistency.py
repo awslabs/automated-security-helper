@@ -200,12 +200,9 @@ CORPORA: Mapping[str, Optional[CorpusSpec]] = {
         "cfn_nag", sarif=("captured/cfn_nag-0.8.10-*.sarif",), prep="cfn-nag"
     ),
     "checkov": CorpusSpec("checkov", sarif=("captured/*.sarif",), prep="checkov"),
-    "credsweeper": CorpusSpec(
-        "credsweeper",
-        missing="the committed captures are CredSweeper's native JSON "
-        "(captured/*.json); a prep through the scanner's converter is still "
-        "to author",
-    ),
+    # The committed captures are CredSweeper's native JSON (captured/*.json), read
+    # through the scanner's own converter.
+    "credsweeper": CorpusSpec("credsweeper", prep="credsweeper"),
     # The committed captured/template-shaped.sarif is written to the adapter's
     # shape, not captured from a dependency-check run, so it is not evidence of
     # the tool (the snyk-code row's reasoning).
@@ -399,6 +396,28 @@ def _prep_checkov(spec: CorpusSpec) -> Iterator[tuple[SarifReport, list[Result]]
             attach_checkov_guidelines(sarif, checkov_guidelines(side))
             report = SarifReport.model_validate(sarif)
             yield report, [r for run in report.runs or [] for r in run.results or []]
+
+
+def _prep_credsweeper(spec: CorpusSpec) -> Iterator[tuple[SarifReport, list[Result]]]:
+    """The committed CredSweeper JSON reports through the scanner's own converter.
+
+    ``_post_process_sarif`` only restates the level and kind the converter already
+    writes (and drops results under ASH's own output directory, which a capture has
+    none of), so the converter's output is the whole read. The report paths are
+    relative to the scan root, so the source directory matters only for an absolute
+    one, and the captures hold none.
+    """
+    from automated_security_helper.plugin_modules.ash_credsweeper_plugins.credsweeper_scanner import (
+        convert_credsweeper_report,
+    )
+
+    captured = _FIXTURES / spec.directory / "captured"
+    for path in sorted(captured.glob("*.json")):
+        document = convert_credsweeper_report(
+            json.loads(path.read_text(encoding="utf-8")), captured
+        )
+        report = SarifReport.model_validate(document)
+        yield report, [r for run in report.runs or [] for r in run.results or []]
 
 
 def _prep_detect_secrets(
@@ -663,6 +682,7 @@ _PREPS: Mapping[
     "cfn-lint": _prep_cfn_lint,
     "cfn-nag": _prep_cfn_nag,
     "checkov": _prep_checkov,
+    "credsweeper": _prep_credsweeper,
     "detect-secrets": _prep_detect_secrets,
     "ferret-scan": _prep_ferret_scan,
     "gitleaks": _prep_gitleaks,
