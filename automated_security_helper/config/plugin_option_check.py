@@ -364,10 +364,12 @@ def refuse_unknown_plugin_options(
         for key in sections:
             if (segment_name, key) not in checked:
                 # NO_MARKUP: the key is data the file wrote.
-                ASH_LOGGER.debug(
+                ASH_LOGGER.warning(
                     redact_values(
                         f"Options in {segment_name}.{key} were not checked: no "
-                        f"loaded {plugin_type} plugin reads that section.",
+                        f"loaded {plugin_type} plugin reads that section, so the "
+                        "scan does not use its settings. Check the section's "
+                        "name, or load the plugin it is for.",
                         environment_values,
                     ),
                     extra=NO_MARKUP,
