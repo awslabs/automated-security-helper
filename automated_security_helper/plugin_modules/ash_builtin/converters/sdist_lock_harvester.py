@@ -528,6 +528,10 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
         self.results_dir.mkdir(parents=True, exist_ok=True)
         results: List[Path] = []
         sources: Dict[Path, str] = {}
+        # (name, version) -> the sdist sha256 harvested for it. Two lock entries
+        # of one name and version share one harvest directory, so a second entry
+        # pinning different bytes cannot be harvested without replacing the first.
+        harvested_pins: Dict[Tuple[str, str], Optional[str]] = {}
         # cause -> [(lock display, "name version (sha prefix)"), ...]; one
         # grouped record per cause below.
         skips: Dict[str, List[Tuple[str, str]]] = {}
@@ -589,6 +593,7 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
                             offline=offline,
                             results=results,
                             sources=sources,
+                            harvested_pins=harvested_pins,
                             skip=skip,
                         )
                     except Exception as error:
@@ -627,6 +632,7 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
         offline: bool,
         results: List[Path],
         sources: Dict[Path, str],
+        harvested_pins: Dict[Tuple[str, str], Optional[str]],
         skip,
     ) -> None:
         """Harvest one flagged package, or record why it was skipped."""
@@ -637,6 +643,15 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
             skip(
                 package,
                 "its lock entry pins no sdist by sha256, so no fetch is authorized",
+            )
+            return
+        earlier = harvested_pins.get((package.name, package.version))
+        if earlier is not None and earlier != package.sdist_sha256:
+            skip(
+                package,
+                "a lock entry with the same name and version was already "
+                "harvested from a different sdist pin, and the two cannot share "
+                "one harvest directory",
             )
             return
         cached = self._cached_lockfiles(cache_root, package, ecosystems)
@@ -656,6 +671,7 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
                     sources,
                 )
             )
+            harvested_pins[(package.name, package.version)] = package.sdist_sha256
             return
         if offline:
             skip(
@@ -722,6 +738,7 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
                 sources,
             )
         )
+        harvested_pins[(package.name, package.version)] = package.sdist_sha256
 
     @staticmethod
     def _confined_entry(cache_root: Path, package: FlaggedPackage) -> Path:
