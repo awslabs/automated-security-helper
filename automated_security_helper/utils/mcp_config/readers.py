@@ -200,6 +200,12 @@ def _entry(
     )
 
 
+def _on_line(pointer: str, parsed: Any) -> str:
+    """`` (line N)`` for the key at ``pointer``, else its value, else nothing."""
+    span = parsed.key_spans.get(pointer) or parsed.spans.get(pointer)
+    return f" (line {span.line})" if span is not None else ""
+
+
 def _repeat_notes(repeats: Any) -> List[str]:
     """One line for each key the document writes more than once.
 
@@ -260,15 +266,30 @@ def parse_mcp_config_text(
 
     document = parsed.value
     if not isinstance(document, dict):
+        if notes is not None:
+            notes.append("the document is not an object, so no server is read")
         return []
     servers = document.get(fmt.servers_key)
+    base = pointer_join("", fmt.servers_key)
     if not isinstance(servers, dict):
+        # An absent servers key is a config with no servers; a key that is
+        # present and not an object leaves every server of the file unread.
+        if notes is not None and fmt.servers_key in document:
+            notes.append(
+                f"{base} is not an object, so none of its servers is read"
+                f"{_on_line(base, parsed)}"
+            )
         return []
 
-    base = pointer_join("", fmt.servers_key)
     entries: List[McpServerEntry] = []
     for name, raw in servers.items():
         if not isinstance(raw, dict):
+            if notes is not None:
+                pointer = pointer_join(base, str(name))
+                notes.append(
+                    f"{pointer} is not an object, so the server is not read"
+                    f"{_on_line(pointer, parsed)}"
+                )
             continue
         entries.append(
             _entry(
