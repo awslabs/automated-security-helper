@@ -1,0 +1,301 @@
+"""`ash config update --set` rewrites the whole file: what it must keep or say."""
+
+import json
+import textwrap
+from pathlib import Path
+
+import pytest
+import yaml
+
+from tests.unit.data_loss.config_rewrites.dl_config_rewrites import (
+    COMMENTED_CONFIG,
+    SCHEMA_LINE_CONFIG,
+    SUPPRESSION_IDS,
+    rule_fields,
+    run_config,
+    suppressions_of,
+)
+from tests.unit.data_loss.dl_kit.dl_mutations import CANARY, write_text
+from tests.unit.data_loss.dl_kit.dl_oracle import (
+    assert_ash_warning_naming,
+    assert_bytes_unchanged,
+    assert_no_ash_warning,
+    assert_not_echoed,
+    ash_messages,
+)
+
+pytestmark = pytest.mark.unit
+
+INVALID_CONFIG_EXIT = 3
+
+PLUGIN_SECTIONS = textwrap.dedent(
+    """\
+    project_name: demo
+    scanners:
+      bandit:
+        enabled: true
+      checkov:
+        enabled: true
+      grype:
+        enabled: true
+    """
+)
+
+
+@pytest.fixture
+def cfg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    return tmp_path / ".ash.yaml"
+
+
+def _update(cfg: Path, *sets: str, extra=()):
+    args = ["update", "--config", str(cfg), *extra]
+    for value in sets:
+        args += ["--set", value]
+    return run_config(args)
+
+
+def _expected_suppressions():
+    return [
+        ("B101", "src/one.py", "reviewed one"),
+        ("B102", "src/two.py", "reviewed two"),
+        ("B103", "src/three.py", "reviewed three"),
+    ]
+
+
+def test_a_rewrite_reports_the_comments_and_the_build_section_it_removes(cfg, capture):
+    write_text(cfg, COMMENTED_CONFIG)
+    result = _update(cfg, "project_name=renamed")
+    assert result.exit_code == 0, result.output
+    assert_ash_warning_naming(
+        capture,
+        ".ash.yaml",
+        "3 comment lines",
+        "lines 1, 4 and 6",
+        "'build' section (line 16)",
+    )
+    assert_not_echoed(ash_messages(capture))
+    assert_not_echoed([result.output])
+    data = yaml.safe_load(cfg.read_text(encoding="utf-8"))
+    assert data["project_name"] == "renamed"
+    assert "build" not in data
+    assert rule_fields(suppressions_of(cfg)) == _expected_suppressions()
+
+
+def test_an_append_onto_a_mapping_is_refused_and_the_file_is_untouched(cfg):
+    write_text(cfg, COMMENTED_CONFIG)
+    before = cfg.read_bytes()
+    result = _update(cfg, 'global_settings+={"severity_threshold": "' + CANARY + '"}')
+    assert result.exit_code == INVALID_CONFIG_EXIT, result.output
+    assert "global_settings" in result.output
+    assert "holds a mapping, not a list" in result.output
+    assert "Appended to global_settings" not in result.output
+    assert_not_echoed([result.output])
+    assert_bytes_unchanged(cfg, before)
+
+
+def test_an_append_onto_a_mapping_keeps_the_other_global_settings(cfg):
+    write_text(cfg, COMMENTED_CONFIG)
+    _update(cfg, 'global_settings+={"severity_threshold": "LOW"}')
+    data = yaml.safe_load(cfg.read_text(encoding="utf-8"))
+    assert [e["rule_id"] for e in data["global_settings"]["suppressions"]] == list(
+        SUPPRESSION_IDS
+    )
+
+
+def test_an_append_onto_the_suppressions_list_still_applies(cfg):
+    write_text(cfg, COMMENTED_CONFIG)
+    entry = {"rule_id": "B104", "path": "src/four.py", "reason": "reviewed four"}
+    result = _update(cfg, f"global_settings.suppressions+={json.dumps([entry])}")
+    assert result.exit_code == 0, result.output
+    assert [e["rule_id"] for e in suppressions_of(cfg)] == [
+        *SUPPRESSION_IDS,
+        "B104",
+    ]
+
+
+def test_an_append_onto_a_key_the_file_lacks_is_not_refused_as_a_mapping(cfg):
+    write_text(cfg, "project_name: demo\n")
+    result = _update(cfg, 'external_reports_to_include+=["/work/one.sarif"]')
+    assert "holds a mapping" not in result.output
+
+
+def test_a_section_no_plugin_declares_is_written_with_a_warning(cfg, capture):
+    write_text(cfg, PLUGIN_SECTIONS)
+    result = _update(cfg, "scanners.banditt.enabled=false")
+    assert result.exit_code == 0, result.output
+    assert_ash_warning_naming(capture, "scanners.banditt", "no plugin")
+    data = yaml.safe_load(cfg.read_text(encoding="utf-8"))
+    assert data["scanners"]["banditt"]["enabled"] is False
+    for name in ("bandit", "checkov", "grype"):
+        assert data["scanners"][name]["enabled"] is True
+
+
+def test_a_section_a_plugin_declares_is_written_without_a_warning(cfg, capture):
+    write_text(cfg, "project_name: demo\n")
+    result = _update(cfg, "scanners.checkov.enabled=false")
+    assert result.exit_code == 0, result.output
+    assert "no plugin" not in " ".join(ash_messages(capture))
+
+
+def test_a_comment_free_rewrite_with_no_build_section_says_nothing(cfg, capture):
+    write_text(cfg, "project_name: demo\n")
+    result = _update(cfg, "project_name=renamed")
+    assert result.exit_code == 0, result.output
+    assert "rewrite removed" not in " ".join(ash_messages(capture))
+
+
+def test_a_first_line_schema_comment_is_kept_and_not_reported(cfg, capture):
+    write_text(
+        cfg,
+        "# yaml-language-server: $schema=https://example.invalid/AshConfig.json\n"
+        "project_name: demo\n",
+    )
+    result = _update(cfg, "project_name=renamed")
+    assert result.exit_code == 0, result.output
+    assert "rewrite removed" not in " ".join(ash_messages(capture))
+
+
+def test_a_custom_schema_line_is_not_reported_when_kept(cfg, capture):
+    write_text(cfg, SCHEMA_LINE_CONFIG)
+    result = _update(cfg, "project_name=renamed")
+    assert result.exit_code == 0, result.output
+    removed = " ".join(m for m in ash_messages(capture) if "rewrite removed" in m)
+    assert "1 comment" not in removed
+
+
+def test_a_dry_run_writes_nothing_and_reports_nothing(cfg, capture):
+    write_text(cfg, COMMENTED_CONFIG)
+    before = cfg.read_bytes()
+    result = _update(cfg, "project_name=renamed", extra=["--dry-run"])
+    assert result.exit_code == 0, result.output
+    assert_bytes_unchanged(cfg, before)
+    assert "rewrite removed" not in " ".join(ash_messages(capture))
+
+
+def test_a_json_config_reports_its_build_section_without_a_line(
+    tmp_path, capture, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / ".ash.json"
+    write_text(
+        path,
+        json.dumps({"project_name": "demo", "build": {"build_mode": "ONLINE"}}),
+    )
+    result = run_config(
+        ["update", "--config", str(path), "--set", "project_name=renamed"]
+    )
+    assert result.exit_code == 0, result.output
+    assert_ash_warning_naming(capture, ".ash.json", "the 'build' section")
+
+
+def test_a_value_the_model_refuses_is_refused_and_the_file_is_untouched(cfg):
+    write_text(cfg, COMMENTED_CONFIG)
+    before = cfg.read_bytes()
+    result = _update(cfg, f"global_settings.severity_threshold={CANARY}")
+    assert result.exit_code == INVALID_CONFIG_EXIT, result.output
+    assert "severity_threshold" in result.output
+    assert_not_echoed([result.output])
+    assert_bytes_unchanged(cfg, before)
+
+
+def test_an_out_of_range_value_is_refused_and_the_file_is_untouched(cfg):
+    write_text(cfg, COMMENTED_CONFIG)
+    before = cfg.read_bytes()
+    result = _update(cfg, "mcp_resource_management.max_concurrent_scans=101")
+    assert result.exit_code == INVALID_CONFIG_EXIT, result.output
+    assert "max_concurrent_scans" in result.output
+    assert_bytes_unchanged(cfg, before)
+
+
+def test_a_file_the_model_refuses_is_refused_and_untouched(cfg):
+    text = "project_name: demo\nfail_on_incomplete_scanners: sometimes\n"
+    write_text(cfg, text)
+    before = cfg.read_bytes()
+    result = _update(cfg, "project_name=renamed")
+    assert result.exit_code == INVALID_CONFIG_EXIT, result.output
+    assert_bytes_unchanged(cfg, before)
+
+
+def test_an_unknown_top_level_key_in_the_file_is_kept_without_a_report(cfg, capture):
+    write_text(cfg, "project_name: demo\nlegacy_option: true\n")
+    result = _update(cfg, "project_name=renamed")
+    assert result.exit_code == 0, result.output
+    data = yaml.safe_load(cfg.read_text(encoding="utf-8"))
+    assert data["legacy_option"] is True
+    assert "legacy_option" not in " ".join(ash_messages(capture))
+
+
+def test_an_unknown_top_level_set_key_is_refused(cfg):
+    write_text(cfg, COMMENTED_CONFIG)
+    before = cfg.read_bytes()
+    result = _update(cfg, f"projct_name={CANARY}")
+    assert result.exit_code == INVALID_CONFIG_EXIT, result.output
+    assert "projct_name" in result.output
+    assert_not_echoed([result.output])
+    assert_bytes_unchanged(cfg, before)
+
+
+def test_an_environment_reference_in_the_file_is_refused_and_untouched(cfg):
+    write_text(cfg, "project_name: ${ASH_DEMO_TOKEN}\n")
+    before = cfg.read_bytes()
+    result = _update(cfg, "fail_on_findings=false")
+    assert result.exit_code == 1, result.output
+    assert_bytes_unchanged(cfg, before)
+
+
+def test_an_environment_reference_in_a_set_value_is_refused(cfg):
+    write_text(cfg, COMMENTED_CONFIG)
+    before = cfg.read_bytes()
+    result = _update(cfg, "project_name=${ASH_DEMO_TOKEN}")
+    assert result.exit_code == INVALID_CONFIG_EXIT, result.output
+    assert_bytes_unchanged(cfg, before)
+
+
+def test_a_file_changed_while_the_command_runs_is_refused(cfg, monkeypatch):
+    from automated_security_helper.cli import config as cli_config
+
+    write_text(cfg, COMMENTED_CONFIG)
+    real = cli_config.read_config_bytes
+    calls = {"n": 0}
+
+    def changing(path):
+        calls["n"] += 1
+        data = real(path)
+        return data if calls["n"] == 1 else data + b"\n# changed\n"
+
+    monkeypatch.setattr(cli_config, "read_config_bytes", changing)
+    before = cfg.read_bytes()
+    result = _update(cfg, "project_name=renamed")
+    assert result.exit_code == INVALID_CONFIG_EXIT, result.output
+    assert "changed" in result.output
+    assert_bytes_unchanged(cfg, before)
+
+
+def test_an_oversized_file_is_refused_and_untouched(cfg):
+    from automated_security_helper.core.constants import ASH_CONFIG_MAX_FILE_BYTES
+
+    text = "project_name: demo\n# " + "x" * (ASH_CONFIG_MAX_FILE_BYTES + 1) + "\n"
+    write_text(cfg, text)
+    before = cfg.read_bytes()
+    result = _update(cfg, "project_name=renamed")
+    assert result.exit_code != 0, result.output
+    assert_bytes_unchanged(cfg, before)
+
+
+def test_a_file_that_does_not_decode_is_refused_and_untouched(cfg):
+    undecodable = bytes([0xFF, 0xFE, 0xFA])
+    data = b"project_name: demo\nglobal_settings:\n  suppressions:\n    - rule_id: "
+    cfg.write_bytes(data + undecodable + b"\n")
+    before = cfg.read_bytes()
+    result = _update(cfg, "project_name=renamed")
+    assert result.exit_code != 0, result.output
+    assert_bytes_unchanged(cfg, before)
+
+
+def test_a_plain_set_of_a_declared_key_logs_no_plugin_warning(cfg, capture):
+    write_text(cfg, "project_name: demo\n")
+    result = _update(cfg, "fail_on_findings=false")
+    assert result.exit_code == 0, result.output
+    assert_no_ash_warning(capture)

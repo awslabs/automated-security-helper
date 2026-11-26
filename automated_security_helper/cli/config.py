@@ -57,8 +57,11 @@ from automated_security_helper.config.config_writer import (
     _as_reference,
     _AsWrittenYamlDumper,
     render_config_file,
+    warn_of_rewrite_removals,
 )
+from automated_security_helper.config.plugin_section_names import PLUGIN_SEGMENT_KEYS
 from automated_security_helper.config.config_sources import (
+    resolve_override_segment,
     EXTENDS_KEY,
     PATCH_KEY,
     describe_config_path,
@@ -104,6 +107,8 @@ from automated_security_helper.models.workspace import WorkspaceExitCode
 from automated_security_helper.utils.directory_refusals import source_dir_refusal
 from automated_security_helper.utils.error_text import error_text
 from automated_security_helper.utils.log import (
+    ASH_LOGGER,
+    NO_MARKUP,
     escape_markup,
     get_logger,
     show_debug_locals,
@@ -1454,6 +1459,73 @@ def _refuse_an_unknown_top_level_key(key_path: str) -> None:
     )
 
 
+def _refuse_an_append_onto_a_mapping(dumped: Dict[str, Any], key_path: str) -> None:
+    """Refuse a ``--set 'key+=...'`` whose key holds a mapping, not a list.
+
+    An append to a list adds an item; the same ``+=`` on a mapping replaces the
+    whole mapping with the given value, so ``global_settings+={...}`` dropped
+    every other global setting and every suppression. The key is walked as the
+    override engine walks it. Only the key is named, never the value.
+    """
+    if not key_path.endswith("+"):
+        return
+    name = key_path[:-1]
+    segments = name.split(".")
+    if any(
+        not s or not s.isprintable() or any(c.isspace() for c in s) for s in segments
+    ):
+        return  # the existing key checks give their own refusal
+    current: Any = dumped
+    parent: Optional[str] = None
+    for segment in segments:
+        if not isinstance(current, dict):
+            return
+        try:
+            resolved = resolve_override_segment(current, parent, segment)
+        except ASHConfigValidationError:
+            return  # the apply refuses it with its own message
+        if resolved not in current:
+            return
+        current, parent = current[resolved], resolved
+    if isinstance(current, dict):
+        raise ASHConfigValidationError(
+            f"--set '{name}+=' appends, and '{name}' holds a mapping, not a list: "
+            "the append would replace every setting under it. Set the keys under "
+            f"it one at a time ('{name}.<key>=<value>')."
+        )
+
+
+def _warn_of_a_section_no_plugin_declares(
+    dumped: Dict[str, Any], key_path: str
+) -> None:
+    """Say so when a ``--set`` adds a plugin section no declared plugin owns.
+
+    A section under ``scanners``, ``reporters`` or ``converters`` that no plugin
+    declares is kept (a plugin loaded from ``ash_plugin_modules`` may read it),
+    but a typo in a plugin name lands here and does nothing. Only the key is
+    named, never the value.
+    """
+    segments = key_path.removesuffix("+").split(".")
+    if len(segments) < 2:
+        return
+    try:
+        top = resolve_override_segment(dumped, None, segments[0])
+        sections = dumped.get(top)
+        if top not in PLUGIN_SEGMENT_KEYS or not isinstance(sections, dict):
+            return
+        section = resolve_override_segment(sections, top, segments[1])
+    except ASHConfigValidationError:
+        return
+    if section in sections:
+        return
+    ASH_LOGGER.warning(
+        f"--set '{key_path.removesuffix('+')}' adds the section '{top}.{section}', "
+        f"which no plugin ASH declares under '{top}' uses; a scan reads it "
+        "only if a plugin listed in ash_plugin_modules reads that name",
+        extra=NO_MARKUP,
+    )
+
+
 @config_app.command()
 def update(
     ctx: typer.Context,
@@ -1637,12 +1709,14 @@ def _update_config_file(
         apply_config_overrides,
     )
 
+    dumped = config.model_dump()
     try:
         for mod in modifications:
             key_path, separator, value = mod.partition("=")
             if separator and key_path.strip():
                 _refuse_an_unknown_top_level_key(key_path)
                 _refuse_a_reference_shaped_value(key_path, value)
+                _refuse_an_append_onto_a_mapping(dumped, key_path)
         updated_config = apply_config_overrides(config, list(modifications))
     except ASHConfigValidationError as e:
         secho(
@@ -1657,6 +1731,7 @@ def _update_config_file(
             logger.info(f"Appended to {key_path[:-1]}")
         else:
             logger.info(f"Applied a modification to {key_path}")
+        _warn_of_a_section_no_plugin_declares(dumped, key_path)
 
     # A config a scan refuses for its plugin modules is not written: get,
     # validate and validate-plugin-dependencies refuse the same entries with
@@ -1734,6 +1809,9 @@ def _update_config_file(
     if not dry_run:
         try:
             _write_config_text(config_path, updated_text)
+            warn_of_rewrite_removals(
+                config_path, current_bytes.decode("utf-8-sig"), updated_text
+            )
             secho(
                 shown_on_one_line(
                     f"Successfully updated config file: {config_path.absolute()}"

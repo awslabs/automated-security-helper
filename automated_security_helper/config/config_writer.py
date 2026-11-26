@@ -12,8 +12,11 @@ gets JSON, which the loader can parse.
 from __future__ import annotations
 
 import json
+import re
+from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import yaml
 
@@ -25,7 +28,11 @@ from automated_security_helper.config.ash_config import (
     ReporterConfigSegment,
     ScannerConfigSegment,
 )
-from automated_security_helper.config.config_sources import is_json_file
+from automated_security_helper.config.config_sources import (
+    describe_config_path,
+    is_json_file,
+)
+from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
 from automated_security_helper.utils.report_yaml import NoCommandLineDumper
 
 SCHEMA_COMMENT = "# yaml-language-server: $schema=https://raw.githubusercontent.com/awslabs/automated-security-helper/refs/heads/main/automated_security_helper/schemas/AshConfig.json"
@@ -374,3 +381,163 @@ def render_config_file(
             ),
         ]
     )
+
+
+_BYTE_ORDER_MARK = chr(0xFEFF)
+# The line breaks YAML counts lines by: CRLF, CR, LF, NEL, LS and PS.
+_YAML_BREAK = re.compile(
+    "\r\n|[" + "\r\n" + chr(0x85) + chr(0x2028) + chr(0x2029) + "]"
+)
+_SHOWN_LINES = 5
+
+
+def _joined(parts: List[str]) -> str:
+    if len(parts) <= 1:
+        return "".join(parts)
+    return ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
+@dataclass(frozen=True)
+class RewriteRemovals:
+    """What a whole-file rewrite removes from the text it replaces.
+
+    ``comment_lines`` are 1-based lines of the old text whose comment the new
+    text does not hold; ``sections`` are the old text's top-level keys the new
+    text holds under no spelling, each with its 1-based line (None in JSON).
+    """
+
+    comment_lines: Tuple[int, ...] = ()
+    sections: Tuple[Tuple[str, Optional[int]], ...] = ()
+
+    def __bool__(self) -> bool:
+        return bool(self.comment_lines or self.sections)
+
+    def describe(self) -> str:
+        """The removals as a sentence part; names lines and keys, never a value."""
+        parts: List[str] = []
+        lines = list(self.comment_lines)
+        if lines:
+            shown = [str(line) for line in lines[:_SHOWN_LINES]]
+            if len(lines) > _SHOWN_LINES:
+                shown.append(f"{len(lines) - _SHOWN_LINES} more")
+            noun = "comment line" if len(lines) == 1 else "comment lines"
+            marker = "line" if len(lines) == 1 else "lines"
+            parts.append(f"{len(lines)} {noun} ({marker} {_joined(shown)})")
+        for key, line in self.sections:
+            where = f" (line {line})" if line is not None else ""
+            parts.append(f"the '{key}' section{where}")
+        return _joined(parts)
+
+
+def _comments_of(text: str) -> List[Tuple[int, str]]:
+    """Each comment of a YAML text: its 1-based line and its text from the '#'."""
+    text = text.removeprefix(_BYTE_ORDER_MARK)
+    starts = [0]
+    for line_break in _YAML_BREAK.finditer(text):
+        starts.append(line_break.end())
+    lines = _YAML_BREAK.split(text)
+    spans: List[Tuple[int, int]] = []
+    try:
+        for token in yaml.scan(text, Loader=yaml.SafeLoader):
+            if isinstance(token, yaml.ScalarToken):
+                spans.append((token.start_mark.index, token.end_mark.index))
+    except yaml.YAMLError:
+        return [
+            (number, line.strip())
+            for number, line in enumerate(lines, 1)
+            if line.strip().startswith("#")
+        ]
+    found: List[Tuple[int, str]] = []
+    for number, line in enumerate(lines, 1):
+        base = starts[number - 1]
+        for column, character in enumerate(line):
+            if character != "#":
+                continue
+            if column and line[column - 1] not in " \t":
+                continue
+            if any(begin <= base + column < end for begin, end in spans):
+                continue
+            found.append((number, line[column:].rstrip()))
+            break
+    return found
+
+
+def _field_for_key() -> Dict[str, str]:
+    spellings: Dict[str, str] = {}
+    for name, info in AshConfig.model_fields.items():
+        for spelling in (name, name.replace("_", "-"), info.alias):
+            if spelling:
+                spellings[spelling] = name
+    return spellings
+
+
+def _top_level_keys(text: str, as_json: bool) -> List[Tuple[str, Optional[int]]]:
+    if as_json:
+        document = json.loads(text.removeprefix(_BYTE_ORDER_MARK))
+        if not isinstance(document, dict):
+            return []
+        return [(str(key), None) for key in document]
+    node = yaml.compose(text.removeprefix(_BYTE_ORDER_MARK), Loader=yaml.SafeLoader)
+    if not isinstance(node, yaml.MappingNode):
+        return []
+    return [
+        (key.value, key.start_mark.line + 1)
+        for key, _ in node.value
+        if isinstance(key, yaml.ScalarNode)
+    ]
+
+
+def rewrite_removals(
+    config_path: Path, old_text: str, new_text: str, *, sections: bool = True
+) -> RewriteRemovals:
+    """What replacing ``old_text`` by ``new_text`` removes: comments and sections.
+
+    A comment of the old text counts unless the new text holds the same comment
+    text (a kept schema line). A section is a top-level key of the old text that
+    the new text holds under no spelling of the same field. ``sections=False``
+    leaves the section check out, for a rewrite that dumps every key it parsed.
+    """
+    as_json = is_json_file(config_path)
+    removed_comments: Tuple[int, ...] = ()
+    if not as_json:
+        kept = Counter(text for _, text in _comments_of(new_text))
+        lost: List[int] = []
+        for number, text in _comments_of(old_text):
+            if kept[text] > 0:
+                kept[text] -= 1
+            else:
+                lost.append(number)
+        removed_comments = tuple(lost)
+    removed_sections: List[Tuple[str, Optional[int]]] = []
+    if sections:
+        try:
+            fields = _field_for_key()
+            now = {
+                fields.get(key, key) for key, _ in _top_level_keys(new_text, as_json)
+            }
+            removed_sections = [
+                (key, line)
+                for key, line in _top_level_keys(old_text, as_json)
+                if fields.get(key, key) not in now
+            ]
+        except (ValueError, yaml.YAMLError):
+            removed_sections = []
+    return RewriteRemovals(removed_comments, tuple(removed_sections))
+
+
+def warn_of_rewrite_removals(
+    config_path: Path, old_text: str, new_text: str, *, sections: bool = True
+) -> None:
+    """Say, at WARNING, what a rewrite of ``config_path`` removed from its text.
+
+    The rewrite writes the file from its parsed settings, so comments and the
+    sections the model does not write are gone; the message names lines and
+    keys, never a value. Nothing is logged when nothing was removed.
+    """
+    removed = rewrite_removals(config_path, old_text, new_text, sections=sections)
+    if removed:
+        ASH_LOGGER.warning(
+            f"{describe_config_path(config_path)} was rewritten from its parsed "
+            f"settings; the rewrite removed {removed.describe()}",
+            extra=NO_MARKUP,
+        )
