@@ -119,13 +119,21 @@ def test_a_negation_glob_that_leaves_the_package_is_reported(capture):
     assert_ash_warning_naming(capture, "member glob", "negation")
 
 
-def test_undecodable_bytes_are_read_as_replacement_and_named(capture):
+def test_undecodable_bytes_keep_the_drop_and_are_named(capture):
     data = (
         ("# " + CANARY).encode() + UNDECODABLE_UTF8 + b"\n" + yaml_text(_DOC).encode()
     )
     copied = _copy(data)
-    assert copied == {"auditConfig": _AUDIT, "packages": _GLOBS}
-    assert_ash_warning_naming(capture, "pnpm-workspace.yaml", "not UTF-8", "line 1")
+    # An auditConfig ignore list narrows the audit: the file keeps today's drop
+    # and is reported.
+    assert copied == {"packages": ["."]}
+    assert_ash_warning_naming(
+        capture,
+        "pnpm-workspace.yaml",
+        "not UTF-8",
+        "line 1",
+        "auditConfig ignore entries are not applied",
+    )
     assert_not_echoed(ash_messages(capture))
 
 

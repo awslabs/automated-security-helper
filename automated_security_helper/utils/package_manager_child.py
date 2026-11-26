@@ -611,23 +611,24 @@ def _pnpm_workspace_copy(data: Optional[bytes], *, ignore_suppressions: bool) ->
     try:
         text = body.decode("utf-8")
     except UnicodeDecodeError as error:
-        # Node reads an invalid byte as U+FFFD and parses on, as it does for the
-        # manifest above; the file's auditConfig and globs still cross.
+        # An auditConfig ignore list narrows what the audit reports, so a file
+        # that cannot be decoded keeps the reading it always had (nothing of it
+        # crosses) and is reported, rather than being read past the bad byte.
         line = body.count(b"\n", 0, error.start) + 1
         ASH_LOGGER.warning(
             f"npm-audit: {shown} holds bytes that are not UTF-8 (the first on "
-            f"line {line}); they are read as U+FFFD, the replacement character, "
-            "so its auditConfig and packages list still reach the private copy.",
+            f"line {line}), so nothing of it reaches the private copy: its "
+            "auditConfig ignore entries are not applied to this audit.",
             extra={"markup": False},
         )
-        text = body.decode("utf-8", errors="replace")
+        return yaml.safe_dump(default).encode("utf-8")
     try:
         document = yaml.safe_load(text)
     except (ValueError, RecursionError, yaml.YAMLError) as error:
         ASH_LOGGER.warning(
             f"npm-audit: {shown} could not be read as YAML "
             f"({_yaml_read_cause(error)}), so nothing of it reaches the private "
-            "copy: an auditConfig ignore list in it does not apply to this audit.",
+            "copy: its auditConfig ignore entries are not applied to this audit.",
             extra={"markup": False},
         )
         return yaml.safe_dump(default).encode("utf-8")

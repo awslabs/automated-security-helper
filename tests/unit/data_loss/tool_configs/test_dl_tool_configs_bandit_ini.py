@@ -62,11 +62,24 @@ def test_control_the_fixture_reads_all_three_entries(tmp_path, capture):
     assert_no_ash_warning(capture)
 
 
-def test_a_line_with_no_delimiter_keeps_the_other_entries(tmp_path, capture):
+def test_a_line_with_no_delimiter_is_named_and_no_entry_is_applied(tmp_path, capture):
+    # An exclude list narrows the scan: after a parse error the file's entries
+    # stay unapplied, as before, and the bad line is named.
     scanner, source = _build(tmp_path, _HEAD + CANARY + "\n" + _EXCLUDE)
     capture.clear()
-    assert scanner._ini_excludes(source) == _globs(source)
-    assert_ash_warning_naming(capture, ".bandit", "line 3")
+    assert scanner._ini_excludes(source) == []
+    assert_ash_warning_naming(
+        capture, ".bandit", "line 3", "none of its exclude entries are applied"
+    )
+    assert_not_echoed(ash_messages(capture))
+
+
+def test_every_bad_line_is_named(tmp_path, capture):
+    text = _HEAD + CANARY + "\n" + _EXCLUDE + CANARY + "x\n"
+    scanner, source = _build(tmp_path, text)
+    capture.clear()
+    assert scanner._ini_excludes(source) == []
+    assert_ash_warning_naming(capture, ".bandit", "lines 3, 5")
     assert_not_echoed(ash_messages(capture))
 
 

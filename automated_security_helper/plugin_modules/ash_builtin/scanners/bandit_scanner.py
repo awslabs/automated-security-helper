@@ -200,6 +200,11 @@ def _ini_error_place(exc: BaseException, path: Path) -> str:
         return f"section [{exc.section}] is written again on line {exc.lineno}"
     if isinstance(exc, configparser.MissingSectionHeaderError):
         return f"line {exc.lineno} comes before any [section] header"
+    if isinstance(exc, configparser.ParsingError):
+        lines = [str(number) for number, _ in exc.errors]
+        if len(lines) == 1:
+            return f"line {lines[0]} does not parse"
+        return f"lines {', '.join(lines)} do not parse"
     if isinstance(exc, configparser.InterpolationError):
         return (
             f"the value of {exc.option!r} in [{exc.section}] has a '%' that is "
@@ -1758,37 +1763,22 @@ class BanditScanner(ScannerPluginBase[BanditScannerConfig]):
         if "," in anchor or _holds_a_line_break(anchor):
             return []
         parser = configparser.ConfigParser()
-        unparsed: List[int] = []
         try:
             with open(self._ini_file, encoding="utf-8") as handle:
-                try:
-                    parser.read_file(handle)
-                except configparser.MissingSectionHeaderError:
-                    raise
-                except configparser.ParsingError as exc:
-                    # configparser reads on past a line it cannot parse and
-                    # raises at the end with every such line; what the other
-                    # lines set is kept.
-                    unparsed = [lineno for lineno, _ in exc.errors]
+                parser.read_file(handle)
             raw = parser.get("bandit", "exclude", fallback="")
         except (OSError, UnicodeDecodeError, configparser.Error) as exc:
+            # The file's exclude entries are not applied: an exclude list
+            # narrows the scan, so keeping the entries of a file that does not
+            # parse would scan less than the file as a whole allows.
             self._warn_about_ini_once(
                 "",
                 "unreadable",
                 f"Could not read the exclude setting of the configured .bandit "
-                f"file ({_ini_error_place(exc, self._ini_file)}), so bandit gets "
-                f"no entries from it: {type(exc).__name__}.",
+                f"file ({_ini_error_place(exc, self._ini_file)}), so none of its "
+                f"exclude entries are applied: {type(exc).__name__}.",
             )
             return []
-        if unparsed:
-            lines = ", ".join(str(number) for number in unparsed)
-            self._warn_about_ini_once(
-                "",
-                "unparsed lines",
-                "The configured .bandit file has lines that do not parse "
-                f"(line {lines}); they are left out, and the exclude setting is "
-                "read from its other lines.",
-            )
         entries: List[str] = []
         unpassable = 0
         for entry in raw.split(","):

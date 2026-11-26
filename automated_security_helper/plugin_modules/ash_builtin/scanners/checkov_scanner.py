@@ -1518,12 +1518,17 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
         return parsed if isinstance(parsed, dict) else {}
 
     @staticmethod
-    def _file_list(values: Any, key: str, name: str) -> Optional[List[str]]:
+    def _file_list(
+        values: Any, key: str, name: str, *, whole_list: bool = False
+    ) -> Optional[List[str]]:
         """The text entries of a list-valued key of the config file.
 
         A value that is neither a list nor a string gives None (nothing is
         passed). An entry that is not text, or is blank, is left out and named
-        by position; the other entries are kept.
+        by position; the other entries are kept. With ``whole_list`` an entry
+        that is not text leaves the whole list unapplied instead (None): the
+        list narrows what checkov scans, so keeping the entries around a bad
+        one would scan less than the default does today.
         """
         if values is None:
             return None
@@ -1537,17 +1542,26 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
             )
             return None
         kept: List[str] = []
+        unapplied = False
         for position, item in enumerate(values, start=1):
             if isinstance(item, str) and item.strip():
                 kept.append(item)
                 continue
             reason = "is empty" if isinstance(item, str) else "is not text"
+            if whole_list and not isinstance(item, str):
+                unapplied = True
+                consequence = (
+                    f"so the file's {key!r} list is not applied and checkov "
+                    "runs with its default"
+                )
+            else:
+                consequence = "so it is not passed to checkov; the other entries are"
             ASH_LOGGER.warning(
                 f"In the checkov config file {name}, entry {position} of {key!r} "
-                f"{reason}, so it is not passed to checkov; the other entries are.",
+                f"{reason}, {consequence}.",
                 extra=NO_MARKUP,
             )
-        return kept
+        return None if unapplied else kept
 
     def _process_config_options(self):
         # Checkov config path
@@ -1672,7 +1686,7 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
             self.args.extra_args.append(ToolExtraArg(key="--output", value=item))
         frameworks = list(self.config.options.frameworks)
         file_frameworks = self._file_list(
-            file_values.get("framework"), "framework", file_name
+            file_values.get("framework"), "framework", file_name, whole_list=True
         )
         if frameworks == ["all"] and file_frameworks:
             # The option is at its default and the operator's file names the

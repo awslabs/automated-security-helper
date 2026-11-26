@@ -95,14 +95,18 @@ def test_control_the_fixture_is_folded_as_written(tmp_path, capture):
         pytest.param("{note: " + CANARY + "}", id="mapping"),
     ],
 )
-def test_a_non_text_framework_entry_is_named_and_the_rest_stay(
+def test_a_non_text_framework_entry_is_named_and_the_list_is_not_applied(
     tmp_path, capture, token
 ):
+    # The framework list narrows what checkov scans, so one bad entry leaves
+    # the whole list unapplied (--framework all, as before) and is named.
     scanner = _build(
         tmp_path, _list_text("framework", ["terraform", token, "kubernetes"])
     )
-    assert _values(scanner, "--framework") == ["terraform", "kubernetes"]
-    assert_ash_warning_naming(capture, ".checkov.yaml", "'framework'", "entry 2")
+    assert _values(scanner, "--framework") == ["all"]
+    assert_ash_warning_naming(
+        capture, ".checkov.yaml", "'framework'", "entry 2", "list is not applied"
+    )
     assert_not_echoed(ash_messages(capture))
 
 
@@ -211,11 +215,11 @@ def test_a_file_nested_past_the_reader_is_named_not_raised(tmp_path, capture):
     bad=st.integers(min_value=0, max_value=5),
     token=st.sampled_from(["", "yes", "5", "{note: " + CANARY + "}"]),
 )
-def test_the_bad_entry_decides_nothing_about_the_others(tmp_path, names, bad, token):
+def test_a_bad_entry_leaves_the_whole_framework_list_unapplied(
+    tmp_path, names, bad, token
+):
     index = bad % len(names)
     items = list(names)
     items[index] = token
     scanner = _build(example_dir(tmp_path), _list_text("framework", items))
-    assert _values(scanner, "--framework") == [
-        n for i, n in enumerate(names) if i != index
-    ]
+    assert _values(scanner, "--framework") == ["all"]
