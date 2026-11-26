@@ -32,6 +32,7 @@ import os
 import re
 from typing import (
     Any,
+    Callable,
     Dict,
     FrozenSet,
     Iterable,
@@ -60,6 +61,11 @@ TOLERATE_STORED_CONFIG = "tolerate_stored_config"
 #: covered: they cannot mark themselves inert, so a kept key there would be
 #: silently unread, the original defect class.
 WARN_UNKNOWN_KEYS = "warn_unknown_keys"
+
+#: The document a config load validates, in the validation context, so a warning
+#: about one of its entries can name the entry's place (``locate`` of
+#: ``refuse_unknown_keys``). pydantic hands a validator no location of its own.
+ENTRY_DOCUMENT = "entry_document"
 
 #: The v4 flip, in one place. False on the 3.x line: an unknown key in a
 #: suppression or ignore-path entry warns and disables the entry, and
@@ -385,9 +391,18 @@ def error_names_an_undeclared_key(error: Mapping[str, Any]) -> bool:
 
 
 def refuse_unknown_keys(
-    model_cls: type[BaseModel], data: Any, info: Optional[ValidationInfo], where: str
+    model_cls: type[BaseModel],
+    data: Any,
+    info: Optional[ValidationInfo],
+    where: str,
+    locate: Optional[Callable[[], Optional[str]]] = None,
 ) -> Any:
     """The body of a ``mode="before"`` model validator that refuses unknown keys.
+
+    ``locate``, when given, is called only on the warn path and returns the
+    entry's place in the document (``global_settings.suppressions[1]``) or None;
+    the warning then names it, so N entries with one typo give N different
+    texts instead of N equal ones. The refusal and the tolerance are unchanged.
 
     Raises ``ValueError``, which pydantic reports at the location of the model
     in the config (``global_settings.suppressions.0``,
@@ -416,8 +431,12 @@ def refuse_unknown_keys(
         # model keeps the keys as extras, which marks the entry as one that
         # never applies (IgnorePathWithReason.has_unknown_keys), the same
         # fail-closed direction the stored-config tolerance takes.
+        place = where
+        located = locate() if locate is not None else None
+        if located is not None:
+            place = f"{where} at {located}"
         warnings.append(
-            unknown_keys_message(unknown, suggestible, where) + WARN_UNKNOWN_KEYS_TAIL
+            unknown_keys_message(unknown, suggestible, place) + WARN_UNKNOWN_KEYS_TAIL
         )
         return data
     raise ValueError(unknown_keys_message(unknown, suggestible, where))

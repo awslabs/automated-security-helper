@@ -207,20 +207,20 @@ def test_undecodable_bytes_elsewhere_on_the_file_change_nothing(tree, capture):
     assert_no_ash_warning(capture)
 
 
-def test_a_missing_file_is_named_and_the_others_still_apply(tree, capture):
+def test_a_missing_file_holds_no_directive_and_the_others_still_apply(tree, capture):
     os.remove(tree / "src/b.py")
     assert _find(tree) == []
-    assert_ash_warning_naming(capture, "Could not read", "src/b", "not applied")
+    assert_no_ash_warning(capture)
     state = _pass(tree)
     assert state["src/a.py"] is True
     assert state["src/c.py"] is True
     assert state["src/b.py"] is False
 
 
-def test_a_file_name_with_a_nul_is_named(tree, capture):
+def test_a_file_name_with_a_nul_names_no_file(tree, capture):
     bad = tree / ("src/b" + chr(0) + ".py")
     assert find_inline_suppressions(bad, scan_root=tree) == []
-    assert_ash_warning_naming(capture, "Could not read", "not applied")
+    assert_no_ash_warning(capture)
 
 
 def test_a_file_name_with_a_lone_surrogate_is_named_escaped(tree, capture):

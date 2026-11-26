@@ -23,6 +23,7 @@ from automated_security_helper.models.core import (
 from automated_security_helper.utils.path_matching import (
     _path_pattern_matches,
     ignore_path_pattern,
+    names_no_path,
 )
 from automated_security_helper.models.flat_vulnerability import FlatVulnerability
 from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
@@ -601,12 +602,45 @@ def active_ignore_paths(
     ``where`` is the list's location, which names an entry in a message
     (_has_expired): pass it for a list other than ``global_settings.ignore_paths``.
     """
-    return [
-        entry
+    active = [
+        (index, entry)
         for index, entry in enumerate(ignore_paths or [])
         if not _has_expired(entry, f"{where}[{index}]")
         and not _has_unknown_keys(entry, f"{where}[{index}]")
     ]
+    for index, entry in active:
+        _warn_if_names_no_file(entry, f"{where}[{index}]")
+    return [entry for _, entry in active]
+
+
+#: The entries _warn_if_names_no_file has warned about, by ``id()`` (weak, as
+#: _WARNED_UNREADABLE_EXPIRATION).
+_WARNED_NO_FILE: "weakref.WeakValueDictionary[int, Any]" = weakref.WeakValueDictionary()
+
+
+def _warn_if_names_no_file(entry: IgnorePathWithReason, where: str) -> None:
+    """Warn once that an entry's path names no file, so it matches nothing.
+
+    ``""``, ``"."``, ``"./"`` and a path of separators only match no path. The
+    entry is kept as written and its matching is unchanged; the message names the
+    place, never the path.
+    """
+    path = entry.path
+    if not isinstance(path, str):
+        return
+    if not (names_no_path(path) or names_no_path(path.rstrip("/\\"))):
+        return
+    if _WARNED_NO_FILE.get(id(entry)) is entry:
+        return
+    try:
+        _WARNED_NO_FILE[id(entry)] = entry
+    except TypeError:
+        pass
+    ASH_LOGGER.warning(
+        f"{where} has a path that names no file ('', '.', './' or only "
+        "separators), so it matches nothing; write the directory or the pattern "
+        "it is meant to cover."
+    )
 
 
 _Entry = TypeVar("_Entry", bound=IgnorePathWithReason)
@@ -939,6 +973,11 @@ def find_inline_suppressions(
         # file's suppressions with it. The inline suppressions in it are not
         # applied, which shows as findings, so the file is named once.
         shown = _shown_name(file_path)
+        if isinstance(exc, FileNotFoundError):
+            # A file that is not there holds no directive to lose (a collector
+            # merging shards has no source tree at all).
+            ASH_LOGGER.debug(f"Could not read {shown} for inline suppressions: {exc}")
+            return suppressions
         if shown not in _WARNED_UNREAD_SOURCE:
             _WARNED_UNREAD_SOURCE.add(shown)
             why = (
