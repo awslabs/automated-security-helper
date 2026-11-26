@@ -27,6 +27,7 @@ def scan_context(tmp_path: Path, *, config=None) -> PluginContext:
 def operator_file(tmp_path: Path, name: str, content: Union[str, bytes]) -> Path:
     """Write an operator-owned file outside the scanned tree."""
     path = tmp_path / "operator" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
     if isinstance(content, bytes):
         return write_bytes(path, content)
     return write_text(path, content)
