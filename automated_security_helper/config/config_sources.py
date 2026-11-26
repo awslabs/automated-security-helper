@@ -229,6 +229,7 @@ import functools
 import inspect
 import io
 import json
+import math
 import os
 import re
 import secrets
@@ -319,6 +320,10 @@ from automated_security_helper.utils.link_chain import (
 )
 from automated_security_helper.utils.link_locations import link_locations
 from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
+from automated_security_helper.utils.repeated_keys import (
+    RepeatedKeyError,
+    loads_refusing_repeated_keys,
+)
 
 # tomllib is stdlib only from Python 3.11; requires-python starts at 3.10. There
 # it is tomli, the parser tomllib was taken from, which pyproject.toml declares
@@ -1318,6 +1323,9 @@ def parse_error_kind(error: BaseException) -> str:
     """
     if isinstance(error, UnicodeDecodeError):
         return f"(not UTF-8 at byte offset {error.start})"
+    if isinstance(error, (RepeatedKeyError, _NonFiniteJsonNumber)):
+        # Built from keys and pointers only, never a value.
+        return f"({error})"
     kind = type(error).__name__
     if isinstance(error, json.JSONDecodeError):
         reason = error.msg
@@ -2413,6 +2421,76 @@ def toml_config_table(path: Path, text: str) -> Any:
     return document
 
 
+class _NonFiniteJsonNumber(ValueError):
+    """A JSON config's number that is NaN or infinite (NaN, Infinity,
+    -Infinity, or one past the float range such as 1e400). JSON has no such
+    number; Python's json reads one. The message gives where, never the token."""
+
+
+class _StopAtNonFinite(Exception):
+    """Raised inside ``json.loads`` at the first non-finite number."""
+
+
+class _NonFiniteMarker:
+    """Stands in for a non-finite number while its place is looked for."""
+
+
+_NON_FINITE = _NonFiniteMarker()
+
+
+def _refuse_non_finite(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise _StopAtNonFinite
+    return value
+
+
+def _marked_number(text: str) -> Any:
+    value = float(text)
+    return value if math.isfinite(value) else _NON_FINITE
+
+
+def _pointer_of_first(document: Any, marker: Any) -> Optional[str]:
+    """The RFC 6901 pointer of the first ``marker`` in ``document``, in key and
+    index order, or None."""
+    if document is marker:
+        return ""
+    if isinstance(document, dict):
+        children: List[Tuple[Any, Any]] = list(document.items())
+    elif isinstance(document, list):
+        children = list(enumerate(document))
+    else:
+        return None
+    for key, child in children:
+        found = _pointer_of_first(child, marker)
+        if found is not None:
+            segment = key if isinstance(key, int) else repr(str(key))[1:-1]
+            return "/" + str(segment).replace("~", "~0").replace("/", "~1") + found
+    return None
+
+
+def _json_document(text: str) -> Any:
+    """The document a JSON config's text parses to, refusing a key an object
+    writes twice (``RepeatedKeyError``: the key and its object's pointer) and a
+    number JSON does not have (``_NonFiniteJsonNumber``: its pointer)."""
+    try:
+        return loads_refusing_repeated_keys(
+            text, parse_constant=_refuse_non_finite, parse_float=_refuse_non_finite
+        )
+    except _StopAtNonFinite:
+        pass
+    # Outside the handler: parsed again with each such number read as a marker,
+    # so the refusal can say where the first one is.
+    marked = loads_refusing_repeated_keys(
+        text, parse_constant=_marked_number, parse_float=_marked_number
+    )
+    place = _pointer_of_first(marked, _NON_FINITE)
+    where = "the top level" if not place else place
+    raise _NonFiniteJsonNumber(
+        f"the number at {where} is not finite: JSON has no NaN or Infinity"
+    )
+
+
 def _read_config_file(
     path: Path,
     expect: Optional[FileIdentity],
@@ -2422,7 +2500,7 @@ def _read_config_file(
         # utf-8-sig: a leading byte order mark is dropped, as YAML and TOML drop
         # it; Windows PowerShell 5 writes one.
         return (
-            json.loads(read_config_bytes(path, expect=expect).decode("utf-8-sig")),
+            _json_document(read_config_bytes(path, expect=expect).decode("utf-8-sig")),
             [],
         )
     delivered = (refuse_env or config_is_client_delivered)(path)
@@ -2586,7 +2664,7 @@ def parse_config_text(
 def _parse_text_by_format(path: Path, text: str) -> Any:
     """The document ``text`` parses to, in the format ``path``'s name says."""
     if is_json_file(path):
-        return json.loads(text)
+        return _json_document(text)
     if is_toml_file(path):
         document = _toml_document(path, text)
         try:
@@ -2839,7 +2917,7 @@ def parse_config_text_literally(
     rest."""
     path = Path(path)
     if is_json_file(path):
-        return json.loads(text)
+        return _json_document(text)
     if is_toml_file(path):
         return _toml_document(path, text)
 
