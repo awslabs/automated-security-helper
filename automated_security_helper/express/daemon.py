@@ -1073,21 +1073,42 @@ class ExpressDaemon:
             frame = connection.reader.read_frame()
         except (BlockingIOError, InterruptedError):
             return
-        except (OSError, runtime.ExpressProtocolError):
+        except runtime.ExpressProtocolError as exc:
+            _log(
+                f"scan pid {connection.child_pid}: its client sent a frame that "
+                f"is not this protocol ({exc}); stopping the scan as for a hang-up"
+            )
+            frame = None
+        except OSError:
             frame = None
         if frame is None:
             # The client died or hung up. Nobody is watching the scan, so it
             # is told to stop rather than left running unowned.
             self._discard(connection, kill=True)
             return
-        if frame.get("op") == runtime.ExpressOp.SIGNAL:
-            signum = frame.get("signum")
-            if connection.child_pid is not None and signum in (
-                int(signal.SIGINT),
-                int(signal.SIGTERM),
-                int(getattr(signal, "SIGHUP", signal.SIGTERM)),
-            ):
-                _signal_scan(connection.child_pid, int(signum))
+        if frame.get("op") != runtime.ExpressOp.SIGNAL:
+            _log(
+                f"scan pid {connection.child_pid}: ignored a frame from its "
+                "client: its op is not signal"
+            )
+            return
+        signum = frame.get("signum")
+        forwardable = (
+            int(signal.SIGINT),
+            int(signal.SIGTERM),
+            int(getattr(signal, "SIGHUP", signal.SIGTERM)),
+        )
+        # A whole number only: True equals 1 and 15.0 equals 15, and either
+        # would have been forwarded as a signal the client never named.
+        if type(signum) is not int or signum not in forwardable:
+            _log(
+                f"scan pid {connection.child_pid}: ignored a signal frame from "
+                "its client: its signum is not SIGINT, SIGTERM or SIGHUP as a "
+                "whole number"
+            )
+            return
+        if connection.child_pid is not None:
+            _signal_scan(connection.child_pid, signum)
 
     def _discard(self, connection: _Connection, kill: bool) -> None:
         try:
