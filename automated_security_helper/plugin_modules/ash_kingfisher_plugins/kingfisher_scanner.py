@@ -112,7 +112,7 @@ from typing import (
     Tuple,
 )
 
-from pydantic import Field, PrivateAttr, model_validator
+from pydantic import Field, model_validator
 
 from automated_security_helper.base import scanner_operational_facets as opsf
 from automated_security_helper.base.options import ScannerOptionsBase
@@ -142,7 +142,6 @@ from automated_security_helper.schemas.sarif_schema_model import (
     PropertyBag,
     SarifReport,
 )
-from automated_security_helper.utils.config_trust import set_by_operator
 from automated_security_helper.utils.download_utils import (
     pinned_tool_install_commands,
 )
@@ -164,7 +163,7 @@ NOTHING_FOUND_EXIT_CODE = 0
 FINDINGS_EXIT_CODE = 200
 VALIDATED_EXIT_CODE = 205
 
-#: The option path ``set_by_operator`` is asked about.
+#: The option path ``_operator_gated`` is asked about.
 _VALIDATE_OPTION_PATH = "scanners.kingfisher.options.validate_credentials"
 
 
@@ -423,9 +422,6 @@ class KingfisherScanner(ScannerPluginBase[KingfisherScannerConfig]):
         )
     )
 
-    # Whether the tree-set validate_credentials refusal was already logged.
-    _validate_refusal_logged: bool = PrivateAttr(default=False)
-
     def model_post_init(self, context: Any) -> None:
         if self.config is None:
             self.config = KingfisherScannerConfig()
@@ -486,19 +482,15 @@ class KingfisherScanner(ScannerPluginBase[KingfisherScannerConfig]):
         """Whether Kingfisher may validate findings against provider APIs."""
         if not self._options().validate_credentials:
             return False
-        config = self.context.config if self.context is not None else None
-        if set_by_operator(config, _VALIDATE_OPTION_PATH, True):
-            return True
-        if not self._validate_refusal_logged:
-            self._validate_refusal_logged = True
-            self._plugin_log(
-                f"{_VALIDATE_OPTION_PATH} is true in a config inside a git checkout "
-                "or the scanned directory, or from an MCP client, so it is ignored: "
-                "Kingfisher runs with --no-validate and sends no credential "
-                f"anywhere. {KEEP_A_SETTING}",
-                level=logging.WARNING,
-            )
-        return False
+        return self._operator_gated(
+            _VALIDATE_OPTION_PATH,
+            True,
+            False,
+            f"{_VALIDATE_OPTION_PATH} is true in a config inside a git checkout "
+            "or the scanned directory, or from an MCP client, so it is ignored: "
+            "Kingfisher runs with --no-validate and sends no credential "
+            f"anywhere. {KEEP_A_SETTING}",
+        )
 
     def _scan_path(self, target: Path) -> str:
         """The path Kingfisher is given: ``.`` for the source, absolute otherwise.
