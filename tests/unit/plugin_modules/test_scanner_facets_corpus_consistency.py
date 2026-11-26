@@ -87,6 +87,7 @@ from automated_security_helper.base.scanner_facets import (
     FacetState,
 )
 from automated_security_helper.models.flat_vulnerability import FlatVulnerability
+from automated_security_helper.plugin_manifests import scanner_manifests
 from automated_security_helper.schemas.sarif_schema_model import Result, SarifReport
 from automated_security_helper.utils.scanner_names import SCANNER_TOOL_TYPES
 from automated_security_helper.utils.scanner_tool_types import _class_config_name
@@ -763,7 +764,11 @@ def test_the_gate_carries_no_waiver_but_the_register() -> None:
 def test_the_registry_and_the_corpus_table_agree() -> None:
     assert not _REMAINING_LOAD_ERRORS, _REMAINING_LOAD_ERRORS
     names = {_name(cls) for cls in SCANNER_CLASSES}
-    assert len(SCANNER_CLASSES) == 30, sorted(c.__name__ for c in SCANNER_CLASSES)
+    # The import-time enumeration is the manifest registry: a scanner lost at
+    # import (or a manifest with no scanner) fails here without a count to bump.
+    assert len(SCANNER_CLASSES) == len(scanner_manifests()), sorted(
+        c.__name__ for c in SCANNER_CLASSES
+    )
     assert names == set(CORPORA) == set(SCANNER_TOOL_TYPES), (
         f"registry {sorted(names)} / corpus table {sorted(CORPORA)}: a scanner "
         "needs a CORPORA row (a corpus, or None with the fixture to author)"
