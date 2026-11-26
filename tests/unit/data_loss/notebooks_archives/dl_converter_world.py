@@ -25,7 +25,10 @@ from automated_security_helper.plugin_modules.ash_builtin.converters.jupyter_con
     JupyterConverterConfig,
 )
 from automated_security_helper.utils import uv_tool_runner
-from automated_security_helper.utils.scan_output_dirs import converted_sources_of
+from automated_security_helper.utils.scan_output_dirs import (
+    CONVERTED_SOURCES_FILE_NAME,
+    converted_sources_of,
+)
 from tests.unit.converters.nbconvert_routes import (
     staged_notebook,
     use_stand_in_nbconvert,
@@ -243,14 +246,14 @@ def archive_converter(context: PluginContext, **limits: Any) -> ArchiveConverter
 
 
 def files_extracted(converter: ArchiveConverter) -> Dict[str, bytes]:
-    """Every file the converter extracted, keyed by its path below the
-    archive's target directory."""
+    """Every file the converter extracted, keyed by its file name (the member
+    names of these cases are unique); the converter's record of its sources is
+    not one."""
     root = Path(converter.results_dir)
     found: Dict[str, bytes] = {}
     if not root.exists():
         return found
     for path in sorted(root.rglob("*")):
-        if path.is_file() and path.name != "converted-sources.json":
-            relative = path.relative_to(root)
-            found["/".join(relative.parts[1:] or relative.parts)] = path.read_bytes()
+        if path.is_file() and path.name != CONVERTED_SOURCES_FILE_NAME:
+            found[path.name] = path.read_bytes()
     return found
