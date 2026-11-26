@@ -43,16 +43,16 @@ The facet vocabulary, in declaration order: `rule_id`, `severity`, `file_path`, 
 | [`zizmor`](#zizmor) | 10 | 0 | 10 | 0 |
 | [`betterleaks`](#betterleaks) | 9 | 1 | 10 | 0 |
 | [`credsweeper`](#credsweeper) | 9 | 1 | 10 | 0 |
-| [`dependency-check`](#dependency-check) | 7 | 0 | 13 | 0 |
+| [`dependency-check`](#dependency-check) | 1 | 0 | 6 | 13 |
 | [`ferret-scan`](#ferret-scan) | 8 | 0 | 12 | 0 |
 | [`ggshield`](#ggshield) | 9 | 0 | 11 | 0 |
-| [`gosec`](#gosec) | 8 | 2 | 10 | 0 |
+| [`gosec`](#gosec) | 9 | 1 | 10 | 0 |
 | [`guarddog`](#guarddog) | 12 | 0 | 8 | 0 |
 | [`hadolint`](#hadolint) | 7 | 0 | 13 | 0 |
-| [`kics`](#kics) | 6 | 6 | 8 | 0 |
+| [`kics`](#kics) | 7 | 5 | 8 | 0 |
 | [`kingfisher`](#kingfisher) | 9 | 0 | 11 | 0 |
 | [`polaris`](#polaris) | 7 | 2 | 11 | 0 |
-| [`secretlint`](#secretlint) | 7 | 1 | 12 | 0 |
+| [`secretlint`](#secretlint) | 8 | 0 | 12 | 0 |
 | [`snyk-code`](#snyk-code) | 0 | 0 | 6 | 14 |
 | [`trivy-repo`](#trivy-repo) | 15 | 0 | 3 | 2 |
 
@@ -592,24 +592,24 @@ Ranges are written in the grammar native to the runtime: `python` uses PEP 440 s
 
 | Facet | State | Native field | Reason |
 |-------|-------|--------------|--------|
-| `rule_id` | `mapped` | result ruleId (the CVE id) |  |
-| `severity` | `mapped` | rule properties security-severity (CVSS v3/v4 base score), else cvssv2_severity; rated by the adapter because every native result level is warning |  |
-| `file_path` | `mapped` | locations[].physicalLocation.artifactLocation.uri |  |
+| `rule_id` | `unconfirmed` |  | UNCONFIRMED: no SARIF from a real dependency-check run is committed, and captured/template-shaped.sarif is written by hand to the shape of the tool's sarifReport.vsl template at v13.0.0, which is not a read of the tool; a `dependency-check --format=SARIF` capture under dependency-check/captured/ settles it (candidate field: result "ruleId", the CVE id) |
+| `severity` | `unconfirmed` |  | UNCONFIRMED: no SARIF from a real dependency-check run is committed, and captured/template-shaped.sarif is written by hand to the shape of the tool's sarifReport.vsl template at v13.0.0, which is not a read of the tool; a `dependency-check --format=SARIF` capture under dependency-check/captured/ settles it (candidate fields: rule properties security-severity, the CVSS v3/v4 base score, else cvssv2_severity; every result level in the authored shape is warning, so the adapter rates the report) |
+| `file_path` | `unconfirmed` |  | UNCONFIRMED: no SARIF from a real dependency-check run is committed, and captured/template-shaped.sarif is written by hand to the shape of the tool's sarifReport.vsl template at v13.0.0, which is not a read of the tool; a `dependency-check --format=SARIF` capture under dependency-check/captured/ settles it (candidate field: locations[].physicalLocation.artifactLocation.uri, an absolute file:// URI in the authored shape) |
 | `line_range` | `n/a` |  | findings name an analyzed dependency file, not a line in it |
 | `column` | `n/a` |  | findings name an analyzed dependency file, not a position |
-| `message` | `mapped` | result message.text |  |
+| `message` | `unconfirmed` |  | UNCONFIRMED: no SARIF from a real dependency-check run is committed, and captured/template-shaped.sarif is written by hand to the shape of the tool's sarifReport.vsl template at v13.0.0, which is not a read of the tool; a `dependency-check --format=SARIF` capture under dependency-check/captured/ settles it (candidate field: result "message.text") |
 | `resource_id` | `n/a` |  | findings name a dependency, not a deployable resource |
 | `resource_type` | `n/a` |  | findings name a dependency, not a deployable resource |
-| `package_name` | `n/a` |  | output not read; a sample run would settle it |
-| `package_version` | `n/a` |  | output not read; a sample run would settle it |
-| `package_path` | `n/a` |  | output not read; a sample run would settle it |
-| `taxonomy_cve` | `mapped` | result ruleId (the CVE id) |  |
-| `taxonomy_cwe` | `n/a` |  | output not read; a sample run would settle it |
-| `fingerprints` | `mapped` | partialFingerprints["vulnerabilityHash"] |  |
-| `fix_available` | `n/a` |  | output not read; a sample run would settle it |
-| `remediation_text` | `n/a` |  | output not read; a sample run would settle it |
+| `package_name` | `unconfirmed` |  | UNCONFIRMED: no SARIF from a real dependency-check run is committed, and captured/template-shaped.sarif is written by hand to the shape of the tool's sarifReport.vsl template at v13.0.0, which is not a read of the tool; a `dependency-check --format=SARIF` capture under dependency-check/captured/ settles it (the authored shape carries no package name; a capture shows whether the real report names the analyzed dependency) |
+| `package_version` | `unconfirmed` |  | UNCONFIRMED: no SARIF from a real dependency-check run is committed, and captured/template-shaped.sarif is written by hand to the shape of the tool's sarifReport.vsl template at v13.0.0, which is not a read of the tool; a `dependency-check --format=SARIF` capture under dependency-check/captured/ settles it (the authored shape carries no package version; a capture shows whether the real report gives the analyzed dependency's version) |
+| `package_path` | `unconfirmed` |  | UNCONFIRMED: no SARIF from a real dependency-check run is committed, and captured/template-shaped.sarif is written by hand to the shape of the tool's sarifReport.vsl template at v13.0.0, which is not a read of the tool; a `dependency-check --format=SARIF` capture under dependency-check/captured/ settles it (the authored shape carries no package path beyond the analyzed file's uri; a capture shows whether the real report gives one) |
+| `taxonomy_cve` | `unconfirmed` |  | UNCONFIRMED: no SARIF from a real dependency-check run is committed, and captured/template-shaped.sarif is written by hand to the shape of the tool's sarifReport.vsl template at v13.0.0, which is not a read of the tool; a `dependency-check --format=SARIF` capture under dependency-check/captured/ settles it (candidate field: result "ruleId", the CVE id) |
+| `taxonomy_cwe` | `unconfirmed` |  | UNCONFIRMED: no SARIF from a real dependency-check run is committed, and captured/template-shaped.sarif is written by hand to the shape of the tool's sarifReport.vsl template at v13.0.0, which is not a read of the tool; a `dependency-check --format=SARIF` capture under dependency-check/captured/ settles it (the authored shape carries no CWE; a capture shows whether the real report names one on a rule) |
+| `fingerprints` | `unconfirmed` |  | UNCONFIRMED: no SARIF from a real dependency-check run is committed, and captured/template-shaped.sarif is written by hand to the shape of the tool's sarifReport.vsl template at v13.0.0, which is not a read of the tool; a `dependency-check --format=SARIF` capture under dependency-check/captured/ settles it (candidate field: partialFingerprints["vulnerabilityHash"], which the template writes; the authored values are placeholders) |
+| `fix_available` | `unconfirmed` |  | UNCONFIRMED: no SARIF from a real dependency-check run is committed, and captured/template-shaped.sarif is written by hand to the shape of the tool's sarifReport.vsl template at v13.0.0, which is not a read of the tool; a `dependency-check --format=SARIF` capture under dependency-check/captured/ settles it (the authored shape carries no fix or fixed-version field; a capture shows whether the real report does) |
+| `remediation_text` | `unconfirmed` |  | UNCONFIRMED: no SARIF from a real dependency-check run is committed, and captured/template-shaped.sarif is written by hand to the shape of the tool's sarifReport.vsl template at v13.0.0, which is not a read of the tool; a `dependency-check --format=SARIF` capture under dependency-check/captured/ settles it (the authored shape carries no remediation text beyond a rule's fullDescription; a capture shows whether the real report has a separate one) |
 | `snippet` | `n/a` |  | findings name a file, not a source region |
-| `references` | `n/a` |  | output not read; a sample run would settle it |
+| `references` | `unconfirmed` |  | UNCONFIRMED: no SARIF from a real dependency-check run is committed, and captured/template-shaped.sarif is written by hand to the shape of the tool's sarifReport.vsl template at v13.0.0, which is not a read of the tool; a `dependency-check --format=SARIF` capture under dependency-check/captured/ settles it (the authored shape carries no helpUri or related location; a capture shows whether the real report links the advisory) |
 | `tags` | `n/a` |  | the template writes no tags; the adapter adds sca, vulnerability and security while rating the report, after the native read this register describes |
 | `extras` | `mapped` | result PropertyBag issue_severity, written by the adapter |  |
 
@@ -691,7 +691,7 @@ Ranges are written in the grammar native to the runtime: `python` uses PEP 440 s
 | `remediation_text` | `n/a` |  | the rule help text repeats the description with the severity and confidence; gosec publishes no remediation field |
 | `snippet` | `mapped` | region.snippet.text |  |
 | `references` | `n/a` |  | the SARIF rules carry no helpUri; the only URLs are the tool's informationUri and the CWE taxonomy's own |
-| `tags` | `mappable-dropped` | rules[].properties "tags" (security, &lt;SEVERITY&gt;) | the tags sit on the rule, not the result, so the result's own tags column is empty in gosec's output; the severity tag is read to rate each result, and the adapter appends security and sast to the result itself |
+| `tags` | `mapped` | rules[].properties "tags" (security, &lt;SEVERITY&gt;), read into the flat tags when the result carries none of its own | gosec writes the tags on the rule, not the result; the severity tag is also read to rate each result, and the adapter appends security and sast to the result itself, which then take precedence over the rule's tags in a scan |
 | `extras` | `mapped` | result properties "issue_severity" written by the adapter |  |
 
 ## `guarddog`
@@ -771,7 +771,7 @@ Ranges are written in the grammar native to the runtime: `python` uses PEP 440 s
 | `fix_available` | `n/a` |  | KICS reports expected and actual values, not a fix state |
 | `remediation_text` | `mappable-dropped` | JSON report queries[].files[].expected_value (e.g. 'acl' should equal to 'private') | the JSON report is read for severity only |
 | `snippet` | `n/a` |  | KICS regions carry no snippet in either report (captured positive.sarif and positive.json) |
-| `references` | `mappable-dropped` | SARIF rule helpUri (the provider documentation page for the resource the query checks) | the shared pipeline does not read a rule's helpUri into the flat references column; observed 0 of 5 results over the captured reports |
+| `references` | `mapped` | SARIF rule helpUri (the provider documentation page for the resource the query checks), read into the flat references when the result carries no relatedLocations |  |
 | `tags` | `n/a` |  | KICS writes no tags in either report; the adapter adds the 'iac' tag after the read, so the raw output carries none |
 | `extras` | `mapped` | SARIF result message.properties (platform, riskScore) and rule properties.riskScore; the adapter adds issue_severity |  |
 
@@ -852,7 +852,7 @@ Ranges are written in the grammar native to the runtime: `python` uses PEP 440 s
 | `fix_available` | `n/a` |  | secret findings carry no fix state |
 | `remediation_text` | `n/a` |  | the SARIF rules carry id, shortDescription and helpUri only |
 | `snippet` | `n/a` |  | the formatter writes no region.snippet, so no secret text reaches the report |
-| `references` | `mappable-dropped` | rules[] "helpUri" (a link to the rule documentation) | the rule documentation link is not read into the flat references column today |
+| `references` | `mapped` | rules[] "helpUri" (a link to the rule documentation), read into the flat references when the result carries no relatedLocations |  |
 | `tags` | `n/a` |  | the native SARIF carries no tags; the adapter writes the generic tags secret and security itself in \_post_process_sarif, which are not a native field |
 | `extras` | `mapped` | result properties "issue_severity" written by the adapter |  |
 

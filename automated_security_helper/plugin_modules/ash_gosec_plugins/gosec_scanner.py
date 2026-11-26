@@ -242,12 +242,13 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
             "tool's informationUri and the CWE taxonomy's own",
         ),
         tags=FacetDecl(
-            state=FacetState.DROPPED,
-            native_field='rules[].properties "tags" (security, <SEVERITY>)',
-            reason="the tags sit on the rule, not the result, so the result's own "
-            "tags column is empty in gosec's output; the severity tag is read to "
-            "rate each result, and the adapter appends security and sast to the "
-            "result itself",
+            state=FacetState.MAPPED,
+            native_field='rules[].properties "tags" (security, <SEVERITY>), read '
+            "into the flat tags when the result carries none of its own",
+            reason="gosec writes the tags on the rule, not the result; the "
+            "severity tag is also read to rate each result, and the adapter "
+            "appends security and sast to the result itself, which then take "
+            "precedence over the rule's tags in a scan",
         ),
         extras=FacetDecl(
             state=FacetState.MAPPED,

@@ -284,6 +284,16 @@ class DependencyCheckScannerConfig(ScannerPluginConfigBase):
     ] = DependencyCheckScannerConfigOptions()
 
 
+#: Why every dependency-check cell the tool's own output would settle is unconfirmed.
+_UNCONFIRMED_NO_CAPTURE = (
+    "UNCONFIRMED: no SARIF from a real dependency-check run is committed, and "
+    "captured/template-shaped.sarif is written by hand to the shape of the tool's "
+    "sarifReport.vsl template at v13.0.0, which is not a read of the tool; a "
+    "`dependency-check --format=SARIF` capture under dependency-check/captured/ "
+    "settles it"
+)
+
+
 @ash_scanner_plugin
 class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
     """Known-vulnerability analysis of third-party dependencies with Dependency-Check."""
@@ -301,21 +311,31 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
 
     #: The facets register row (base/scanner_facets.py). Declaration only. The
     #: report shape is read from the tool's sarifReport.vsl template at v13.0.0,
-    #: not from a run (no Java host was available), so cells the template does not
-    #: settle are declared N/A as unread.
+    #: not from a run (no Java host was available): captured/template-shaped.sarif
+    #: is written by hand to that template, so it is not a read of the tool and
+    #: the corpus gate does not observe it. Every cell the tool's own output would
+    #: settle is UNCONFIRMED, with the template's field as the candidate, and a
+    #: `dependency-check --format=SARIF` capture under dependency-check/captured/
+    #: settles them. The cells that follow from a finding naming a dependency file
+    #: (no line, column, snippet or deployable resource) stay N/A.
     facets: ClassVar[ScannerFacets] = ScannerFacets(
         rule_id=FacetDecl(
-            state=FacetState.MAPPED, native_field="result ruleId (the CVE id)"
+            state=FacetState.UNCONFIRMED,
+            reason=_UNCONFIRMED_NO_CAPTURE
+            + ' (candidate field: result "ruleId", the CVE id)',
         ),
         severity=FacetDecl(
-            state=FacetState.MAPPED,
-            native_field="rule properties security-severity (CVSS v3/v4 base score), "
-            "else cvssv2_severity; rated by the adapter because every native result "
-            "level is warning",
+            state=FacetState.UNCONFIRMED,
+            reason=_UNCONFIRMED_NO_CAPTURE
+            + " (candidate fields: rule properties security-severity, the CVSS "
+            "v3/v4 base score, else cvssv2_severity; every result level in the "
+            "authored shape is warning, so the adapter rates the report)",
         ),
         file_path=FacetDecl(
-            state=FacetState.MAPPED,
-            native_field="locations[].physicalLocation.artifactLocation.uri",
+            state=FacetState.UNCONFIRMED,
+            reason=_UNCONFIRMED_NO_CAPTURE
+            + " (candidate field: locations[].physicalLocation.artifactLocation.uri, "
+            "an absolute file:// URI in the authored shape)",
         ),
         line_range=FacetDecl(
             state=FacetState.NA,
@@ -325,7 +345,11 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
             state=FacetState.NA,
             reason="findings name an analyzed dependency file, not a position",
         ),
-        message=FacetDecl(state=FacetState.MAPPED, native_field="result message.text"),
+        message=FacetDecl(
+            state=FacetState.UNCONFIRMED,
+            reason=_UNCONFIRMED_NO_CAPTURE
+            + ' (candidate field: result "message.text")',
+        ),
         resource_id=FacetDecl(
             state=FacetState.NA,
             reason="findings name a dependency, not a deployable resource",
@@ -335,37 +359,62 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
             reason="findings name a dependency, not a deployable resource",
         ),
         package_name=FacetDecl(
-            state=FacetState.NA, reason="output not read; a sample run would settle it"
+            state=FacetState.UNCONFIRMED,
+            reason=_UNCONFIRMED_NO_CAPTURE
+            + " (the authored shape carries no package name; a capture shows "
+            "whether the real report names the analyzed dependency)",
         ),
         package_version=FacetDecl(
-            state=FacetState.NA, reason="output not read; a sample run would settle it"
+            state=FacetState.UNCONFIRMED,
+            reason=_UNCONFIRMED_NO_CAPTURE
+            + " (the authored shape carries no package version; a capture shows "
+            "whether the real report gives the analyzed dependency's version)",
         ),
         package_path=FacetDecl(
-            state=FacetState.NA, reason="output not read; a sample run would settle it"
+            state=FacetState.UNCONFIRMED,
+            reason=_UNCONFIRMED_NO_CAPTURE
+            + " (the authored shape carries no package path beyond the analyzed "
+            "file's uri; a capture shows whether the real report gives one)",
         ),
         taxonomy_cve=FacetDecl(
-            state=FacetState.MAPPED,
-            native_field="result ruleId (the CVE id)",
+            state=FacetState.UNCONFIRMED,
+            reason=_UNCONFIRMED_NO_CAPTURE
+            + ' (candidate field: result "ruleId", the CVE id)',
         ),
         taxonomy_cwe=FacetDecl(
-            state=FacetState.NA, reason="output not read; a sample run would settle it"
+            state=FacetState.UNCONFIRMED,
+            reason=_UNCONFIRMED_NO_CAPTURE
+            + " (the authored shape carries no CWE; a capture shows whether the "
+            "real report names one on a rule)",
         ),
         fingerprints=FacetDecl(
-            state=FacetState.MAPPED,
-            native_field='partialFingerprints["vulnerabilityHash"]',
+            state=FacetState.UNCONFIRMED,
+            reason=_UNCONFIRMED_NO_CAPTURE
+            + ' (candidate field: partialFingerprints["vulnerabilityHash"], which '
+            "the template writes; the authored values are placeholders)",
         ),
         fix_available=FacetDecl(
-            state=FacetState.NA, reason="output not read; a sample run would settle it"
+            state=FacetState.UNCONFIRMED,
+            reason=_UNCONFIRMED_NO_CAPTURE
+            + " (the authored shape carries no fix or fixed-version field; a "
+            "capture shows whether the real report does)",
         ),
         remediation_text=FacetDecl(
-            state=FacetState.NA, reason="output not read; a sample run would settle it"
+            state=FacetState.UNCONFIRMED,
+            reason=_UNCONFIRMED_NO_CAPTURE
+            + " (the authored shape carries no remediation text beyond a rule's "
+            "fullDescription; a capture shows whether the real report has a "
+            "separate one)",
         ),
         snippet=FacetDecl(
             state=FacetState.NA,
             reason="findings name a file, not a source region",
         ),
         references=FacetDecl(
-            state=FacetState.NA, reason="output not read; a sample run would settle it"
+            state=FacetState.UNCONFIRMED,
+            reason=_UNCONFIRMED_NO_CAPTURE
+            + " (the authored shape carries no helpUri or related location; a "
+            "capture shows whether the real report links the advisory)",
         ),
         tags=FacetDecl(
             state=FacetState.NA,

@@ -302,12 +302,10 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
             "(captured positive.sarif and positive.json)",
         ),
         references=FacetDecl(
-            state=FacetState.DROPPED,
+            state=FacetState.MAPPED,
             native_field="SARIF rule helpUri (the provider documentation page "
-            "for the resource the query checks)",
-            reason="the shared pipeline does not read a rule's helpUri into the "
-            "flat references column; observed 0 of 5 results over the captured "
-            "reports",
+            "for the resource the query checks), read into the flat references "
+            "when the result carries no relatedLocations",
         ),
         tags=FacetDecl(
             state=FacetState.NA,

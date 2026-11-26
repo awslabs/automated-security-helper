@@ -244,10 +244,10 @@ class SecretlintScanner(ScannerPluginBase[SecretlintScannerConfig]):
             "reaches the report",
         ),
         references=FacetDecl(
-            state=FacetState.DROPPED,
-            native_field='rules[] "helpUri" (a link to the rule documentation)',
-            reason="the rule documentation link is not read into the flat "
-            "references column today",
+            state=FacetState.MAPPED,
+            native_field='rules[] "helpUri" (a link to the rule documentation), '
+            "read into the flat references when the result carries no "
+            "relatedLocations",
         ),
         tags=FacetDecl(
             state=FacetState.NA,
