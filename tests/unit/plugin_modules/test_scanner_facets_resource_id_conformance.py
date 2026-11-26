@@ -443,14 +443,22 @@ def test_a_mapped_resource_id_is_written_and_its_example_is_in_the_fixture(
 #: totality test, so the claim "the native output carries it" is always read.
 #: A key of ``None`` means the id lives in message prose (cfn-guard), so the
 #: value is read as a substring of the fixture text instead of under a key.
-#: Empty since cfn-lint, cfn-nag, trivy and trivy-repo moved to MAPPED (their
-#: native-field example is read from the same fixtures by the must-attach rows
-#: above); the machinery stays for the next cell declared DROPPED.
+#: The rows are kics (``search_key``) and polaris (``Namespace``, one of the
+#: three keys, with ``Kind`` and ``Name``, that name the object whose id the
+#: adapter folds into the message). cfn-lint, cfn-nag, trivy and trivy-repo moved
+#: to MAPPED, and their native-field example is read from the same fixtures by
+#: the must-attach rows above; the machinery stays for the next cell declared
+#: DROPPED.
 _DROPPED_FIXTURES: dict[str, tuple[str, str | None, str]] = {
     "KicsScanner": (
         "kics/captured/positive.json",
         "search_key",
         "aws_s3_bucket[b].acl=public-read",
+    ),
+    "PolarisScanner": (
+        "polaris/captured/positive.json",
+        "Namespace",
+        "demo",
     ),
 }
 
