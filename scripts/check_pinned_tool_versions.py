@@ -10,7 +10,9 @@ itself to an exact version and SHA256: the release binaries in ``TOOL_VERSIONS``
 the Python scanners the container image installs with ``uv tool install`` (the
 ``THIRD_PARTY_LICENSES`` entries with a ``distribution``), the license files fetched
 at each tool's release commit, the cfn-nag gem and the Bundler the image installs it
-with. Nothing told anyone when one of
+with. A tool that an alpha plugin installs from its own pinned release (Polaris) keeps
+its version and digests in the plugin's module, and only its license entry is in
+``tool_downloads.py``. Nothing told anyone when one of
 those fell behind. Dependabot reads lockfiles and manifests; a Python dict is
 neither, so it never sees these pins, and the module's own guidance describes a bump
 as a manual edit of both digest tables. A pin that nobody is reminded about stays
@@ -18,8 +20,9 @@ where it was set, including past the upstream release that fixes a vulnerability
 the scanner exists to find.
 
 This script reads the pins from the module itself and asks each upstream for its
-latest release: the GitHub releases API for the release binaries and the rules
-bundles, PyPI's JSON API for the uv-tool pins, and the RubyGems API for the gems. It
+latest release: the GitHub releases API for the release binaries, the rules
+bundles and the tools a plugin module pins, PyPI's JSON API for the uv-tool pins, and
+the RubyGems API for the gems. It
 prints pinned against latest, and for each pin that is behind, every value a bump has
 to change: the module's entries, the Dockerfile ARG, and each tracked file that
 repeats one of the pin's digests. ``.github/workflows/ash-pinned-tool-versions.yml``
@@ -32,6 +35,14 @@ file. A pin kept in a new module-level name would not be;
 ``tests/unit/test_pinned_tool_version_check.py`` fails on any module global named
 like a version pin that ``PIN_SOURCES`` below does not name, and on any Dockerfile
 ``ARG <NAME>_VERSION`` that no pin owns.
+
+A tool pinned by its plugin's own module has no row in those tables, so the one thing
+declared here is where to look: ``MODULE_PINS`` names the module and the globals in it
+that hold the release tag, the release URL, the asset file names and the digests. The
+values are read from the module's source and never imported, because the module
+imports the package and this script runs on a bare interpreter. A new plugin pin is
+added to ``MODULE_PINS`` on purpose, like a new name in ``PIN_SOURCES``; until it is,
+its license entry is refused.
 
 Each pin is one of ``PIN_KINDS``, and each kind has its own bump steps. A license
 entry that no download pin names is refused, because what a bump of it changes is
@@ -122,6 +133,10 @@ Known limitations
 * A pin newer than upstream's latest is reported as ``ahead`` and does not fail.
   That happens when a release is yanked or demoted after it was pinned, and it is a
   reason to look, not something this script can decide.
+* A module pin is read from its module's source as literals. A global that is missing,
+  is built when the module is imported, or has another shape than the pin needs is
+  refused (exit 2), not guessed at. A tool a plugin pins in its module, with no license
+  entry and no ``MODULE_PINS`` row, is not looked at: nothing here names it.
 * A lookup that fails (network, rate limit, renamed project) is reported as
   ``error`` and exits 2 whatever the flags. A pin whose upstream could not be read
   has not been shown to be current, and reporting it as current would be the
@@ -219,6 +234,10 @@ BUNDLED_LIBRARY = "bundled-library"
 # THIRD_PARTY_LICENSES with none of the above, held to one version by a Dockerfile
 # ``ARG <TOOL>_VERSION=``: a dependency of a uv tool, such as the pygit2 GuardDog needs
 DOCKERFILE_ARG = "dockerfile-arg"
+# A release binary pinned by the plugin module that installs it, declared in MODULE_PINS:
+# the version, asset file names and digests are that module's, and only the tool's
+# THIRD_PARTY_LICENSES entry is in tool_downloads.py.
+MODULE_PIN = "module-pin"
 PIN_KINDS = (
     RELEASE_BINARY,
     UV_TOOL,
@@ -226,6 +245,7 @@ PIN_KINDS = (
     GEM,
     BUNDLED_LIBRARY,
     DOCKERFILE_ARG,
+    MODULE_PIN,
 )
 
 # The gem CFN_NAG_GEM_VERSION is the version of; see assets/Gemfile.
@@ -235,6 +255,44 @@ BUNDLER_GEM = "bundler"
 
 # Each gem pin, by gem name, and the tool_downloads.py global holding its version.
 GEM_PINS = {CFN_NAG_GEM: "CFN_NAG_GEM_VERSION", BUNDLER_GEM: "BUNDLER_VERSION"}
+
+
+@dataclass(frozen=True)
+class ModulePin:
+    """Where a tool that its own plugin module pins keeps what a bump changes.
+
+    ``file`` is the module's path from the repository root. The other fields name
+    module-level globals in it. ``version`` holds the release tag the install
+    downloads and ``release_base`` the URL prefix it downloads from
+    (``<release_base>/<tag>/<asset>``). ``assets`` is the table of release asset file
+    names. ``archive_digests`` holds the SHA256 of each archive by asset file name, and
+    ``executable_digests`` the SHA256 of the executable inside each archive, for a
+    module that pins it too.
+    """
+
+    file: str
+    version: str
+    release_base: str
+    assets: str
+    archive_digests: str
+    executable_digests: str | None = None
+
+
+# Each tool a plugin module pins for itself, by tool name. An alpha plugin must not need
+# an edit to tool_downloads.py to exist, so Polaris keeps its release in its own module
+# and has no row in TOOL_VERSIONS; its THIRD_PARTY_LICENSES entry is all tool_downloads.py
+# holds. A license entry no other table claims is refused until its module is declared
+# here, and a declared module this script cannot read is refused too.
+MODULE_PINS: dict[str, ModulePin] = {
+    "polaris": ModulePin(
+        file="automated_security_helper/plugin_modules/ash_polaris_plugins/polaris_install.py",
+        version="POLARIS_VERSION",
+        release_base="_RELEASE_BASE",
+        assets="ASSETS",
+        archive_digests="ARCHIVE_SHA256",
+        executable_digests="MEMBER_SHA256",
+    ),
+}
 
 GITHUB = "github-release"
 PYPI = "pypi"
@@ -283,7 +341,9 @@ class Pin:
     ``project`` is ``owner/repo`` for a GitHub release, the distribution name for
     PyPI and the gem name for RubyGems. ``pinned_in`` names the module tables that
     carry this tool's version, which is what a bump has to edit. ``kind`` is one of
-    ``PIN_KINDS``, and decides which steps ``bump_steps`` gives.
+    ``PIN_KINDS``, and decides which steps ``bump_steps`` gives. ``source`` is the file
+    that holds the pin when that is not ``tool_downloads.py`` (a ``MODULE_PIN``'s
+    module), and None for every other kind.
     """
 
     tool: str
@@ -292,6 +352,7 @@ class Pin:
     project: str
     pinned_in: tuple[str, ...]
     kind: str
+    source: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -361,17 +422,143 @@ def _license_project(tool: str, entry: Any) -> str:
     )
 
 
-def enumerate_pins(pins: Any, dockerfile: Path = DOCKERFILE) -> list[Pin]:
+@dataclass(frozen=True)
+class _ModuleValues:
+    """What a plugin module pins for one tool, as ``_read_module_pin`` reads it."""
+
+    version: str
+    release_base: str
+    assets: tuple[str, ...]
+    archive_digests: dict[str, str]
+    executable_digests: dict[str, str]
+
+
+def _module_literal(tool: str, spec: ModulePin, tree: ast.Module, name: str) -> Any:
+    """The value of module-level ``name`` in ``tree``, which must be one literal.
+
+    A name that is bound more than once, or by an augmented assignment, is refused:
+    the module's source does not say which value the import ends with, and a pin read
+    wrong is as bad as one skipped.
+    """
+    # The value each statement binds to ``name``; None for an augmented assignment,
+    # which has no value of its own to read.
+    bound: list[ast.expr | None] = []
+    for statement in tree.body:
+        targets: list[ast.expr]
+        value: ast.expr | None
+        if isinstance(statement, ast.Assign):
+            targets, value = list(statement.targets), statement.value
+        elif isinstance(statement, ast.AnnAssign) and statement.value is not None:
+            targets, value = [statement.target], statement.value
+        elif isinstance(statement, ast.AugAssign):
+            targets, value = [statement.target], None
+        else:
+            continue
+        if any(isinstance(t, ast.Name) and t.id == name for t in targets):
+            bound.append(value)
+    if not bound:
+        raise PinEnumerationError(
+            f"{spec.file} has no module-level {name}, so the {tool} pin would go "
+            "unchecked. Teach MODULE_PINS the new name, or restore it."
+        )
+    node = bound[0]
+    if len(bound) > 1 or node is None:
+        raise PinEnumerationError(
+            f"{spec.file}: {name} is not assigned once as a plain literal, so this "
+            f"script cannot tell what value the {tool} pin ends with"
+        )
+    try:
+        return ast.literal_eval(node)
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError) as exc:
+        raise PinEnumerationError(
+            f"{spec.file}: {name} is not a literal, so this script cannot read the "
+            f"{tool} pin from the module's source ({type(exc).__name__}: {exc})"
+        ) from exc
+
+
+def _string_table(value: Any) -> bool:
+    return isinstance(value, dict) and all(
+        isinstance(k, str) and isinstance(v, str) for k, v in value.items()
+    )
+
+
+def _read_module_pin(tool: str, spec: ModulePin, path: Path) -> _ModuleValues:
+    """What the module at ``path`` pins for ``tool``, read from its source.
+
+    The module imports the package, whose ``__init__`` needs third-party imports, and
+    this script runs on a bare interpreter, so the source is parsed and every global
+    ``spec`` names is read as a literal.
+
+    Raises:
+        PinEnumerationError: when the file cannot be read, a named global is missing
+            or is not a literal of the shape the pin needs. A pin this script cannot
+            read is refused, not skipped.
+    """
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    except (OSError, SyntaxError, ValueError) as exc:  # not UTF-8 is a ValueError
+        raise PinEnumerationError(
+            f"MODULE_PINS says {tool} is pinned in {spec.file}, which cannot be "
+            f"read: {type(exc).__name__}: {exc}"
+        ) from exc
+
+    def literal(name: str, wanted: str, shaped: Callable[[Any], bool]) -> Any:
+        value = _module_literal(tool, spec, tree, name)
+        if not shaped(value):
+            raise PinEnumerationError(
+                f"{spec.file}: {name} is a {type(value).__name__}, not {wanted}, so "
+                f"this script cannot read the {tool} pin from it"
+            )
+        return value
+
+    version = literal(
+        spec.version,
+        "a version string",
+        lambda v: isinstance(v, str) and bool(v.strip()),
+    )
+    release_base = literal(
+        spec.release_base, "a URL string", lambda v: isinstance(v, str)
+    )
+    assets = literal(
+        spec.assets,
+        "a table of asset file names",
+        lambda v: (
+            isinstance(v, dict)
+            and bool(v)
+            and all(isinstance(name, str) for name in v.values())
+        ),
+    )
+    digests = "a table of SHA256 digests by asset file name"
+    archive_digests = literal(spec.archive_digests, digests, _string_table)
+    executable_digests: dict[str, str] = (
+        literal(spec.executable_digests, digests, _string_table)
+        if spec.executable_digests
+        else {}
+    )
+    return _ModuleValues(
+        version=version,
+        release_base=release_base,
+        assets=tuple(assets.values()),
+        archive_digests=archive_digests,
+        executable_digests=executable_digests,
+    )
+
+
+def enumerate_pins(
+    pins: Any, dockerfile: Path = DOCKERFILE, repo_root: Path = REPO_ROOT
+) -> list[Pin]:
     """Every pin ``pins`` carries, one per tool, sorted by tool name.
 
     A license entry that no table names is a pin only when ``dockerfile`` has an
-    ``ARG <TOOL>_VERSION=`` for it.
+    ``ARG <TOOL>_VERSION=`` for it, or when ``MODULE_PINS`` declares the module under
+    ``repo_root`` that pins it.
 
     Raises:
         PinEnumerationError: when a pin cannot be attributed to an upstream, when
-            two tables disagree about one tool's version, or when a pin is of no
-            kind in ``PIN_KINDS``. All are refused rather than skipped, because a
-            skipped pin is a pin nobody is told about.
+            two tables disagree about one tool's version, when a declared module
+            cannot be read, or when a pin is of no kind in ``PIN_KINDS``. All are
+            refused rather than skipped, because a skipped pin is a pin nobody is told
+            about.
     """
     tool_versions: dict[str, str] = pins.TOOL_VERSIONS
     licenses: dict[str, Any] = pins.THIRD_PARTY_LICENSES
@@ -381,7 +568,9 @@ def enumerate_pins(pins: Any, dockerfile: Path = DOCKERFILE) -> list[Pin]:
     gems = frozenset(GEM_PINS)
 
     result: list[Pin] = []
-    for tool in sorted(set(tool_versions) | set(licenses) | set(bundles)):
+    for tool in sorted(
+        set(tool_versions) | set(licenses) | set(bundles) | set(MODULE_PINS)
+    ):
         entry = licenses.get(tool)
         downloads = [
             name
@@ -392,6 +581,24 @@ def enumerate_pins(pins: Any, dockerfile: Path = DOCKERFILE) -> list[Pin]:
             if tool in table
         ]
         pinned_in: list[str] = []
+        source: Path | None = None
+
+        # A declared module is the pin. Another table that pins the tool too would be
+        # read in its place, and one of the two would go stale with nobody told.
+        declared = MODULE_PINS.get(tool)
+        if declared is not None:
+            elsewhere = list(downloads)
+            if entry is not None and entry.distribution:
+                elsewhere.append("THIRD_PARTY_LICENSES (a distribution)")
+            if entry is not None and getattr(entry, "bundled_in", None):
+                elsewhere.append("THIRD_PARTY_LICENSES (bundled_in)")
+            if tool in gems:
+                elsewhere.append("GEM_PINS")
+            if elsewhere:
+                raise PinEnumerationError(
+                    f"{tool} is declared in MODULE_PINS and is also pinned in "
+                    f"{elsewhere[0]}; pick one."
+                )
 
         if entry is not None and entry.distribution:
             if downloads:
@@ -440,6 +647,15 @@ def enumerate_pins(pins: Any, dockerfile: Path = DOCKERFILE) -> list[Pin]:
             kind = RULES_BUNDLE
             pinned_in.append("RULES_BUNDLES")
             project = _github_project(bundles[tool].url, f"RULES_BUNDLES[{tool!r}].url")
+        elif declared is not None:
+            source = repo_root / declared.file
+            module = _read_module_pin(tool, declared, source)
+            version = module.version
+            kind = MODULE_PIN
+            pinned_in.append(f"{Path(declared.file).stem}.{declared.version}")
+            project = _github_project(
+                module.release_base, f"{declared.release_base} in {declared.file}"
+            )
         elif getattr(entry, "bundled_in", None):
             result.append(
                 Pin(
@@ -465,9 +681,10 @@ def enumerate_pins(pins: Any, dockerfile: Path = DOCKERFILE) -> list[Pin]:
             recorded = entry.version if entry is not None else None
             raise PinEnumerationError(
                 f"THIRD_PARTY_LICENSES[{tool!r}] records {recorded}, but {tool} is "
-                "not in TOOL_VERSIONS or RULES_BUNDLES and has no distribution, so this "
-                "script cannot tell what a bump of it changes. Give it a kind in "
-                "PIN_KINDS, with its own steps in bump_steps, or pin it with a "
+                "not in TOOL_VERSIONS, RULES_BUNDLES or MODULE_PINS and has no "
+                "distribution, so this script cannot tell what a bump of it changes. "
+                "Give it a kind in PIN_KINDS, with its own steps in bump_steps, "
+                "declare the module that pins it in MODULE_PINS, or pin it with a "
                 f"Dockerfile ARG {_arg_stem(tool)}_VERSION."
             )
 
@@ -488,6 +705,7 @@ def enumerate_pins(pins: Any, dockerfile: Path = DOCKERFILE) -> list[Pin]:
                 project=project,
                 pinned_in=tuple(pinned_in),
                 kind=kind,
+                source=source,
             )
         )
 
@@ -1107,16 +1325,15 @@ def _major(bare_version: str) -> str | None:
     return match.group(0) if match else None
 
 
-def _release_binary_steps(pins: Any, pin: Pin, latest: str) -> list[str]:
-    tool = pin.tool
-    old_bare = pin.version.lstrip("v")
-    table = pins._ASSET_TABLES.get(tool, {})
-    filenames = list(table.values())
-    # The version is declared by the plugin that owns the tool, in its Provisioning block;
-    # TOOL_VERSIONS in tool_downloads.py is derived from it and has no row to edit.
-    steps = [f'ToolPin("{tool}") in {PROVISIONING_FILE} -> {latest}']
-    table_name = _global_name(pins, table) or "asset filenames"
-    new_bare = latest.lstrip("v")
+def _asset_name_steps(
+    table_name: str, tool: str, filenames: list[str], old_bare: str, new_bare: str
+) -> list[str]:
+    """The steps for release asset file names that move with the version.
+
+    ``table_name`` is how the step names the table holding ``filenames``;
+    ``old_bare`` and ``new_bare`` are the versions without their ``v``.
+    """
+    steps = []
     # Each name is judged on its own: one that carries no version (an unversioned
     # binary beside versioned archives) must not drop the step for the others.
     versioned = [name for name in filenames if old_bare in name]
@@ -1142,6 +1359,21 @@ def _release_binary_steps(pins: Any, pin: Pin, latest: str) -> list[str]:
                 f"carry only the major version, v{old_major} -> v{new_major}; check "
                 "each still exists upstream"
             )
+    return steps
+
+
+def _release_binary_steps(pins: Any, pin: Pin, latest: str) -> list[str]:
+    tool = pin.tool
+    old_bare = pin.version.lstrip("v")
+    table = pins._ASSET_TABLES.get(tool, {})
+    filenames = list(table.values())
+    # The version is declared by the plugin that owns the tool, in its Provisioning block;
+    # TOOL_VERSIONS in tool_downloads.py is derived from it and has no row to edit.
+    steps = [f'ToolPin("{tool}") in {PROVISIONING_FILE} -> {latest}']
+    table_name = _global_name(pins, table) or "asset filenames"
+    steps += _asset_name_steps(
+        table_name, tool, filenames, old_bare, latest.lstrip("v")
+    )
     taken_at = getattr(pins, "_DIGESTS_TAKEN_AT", {})
     if tool in taken_at:
         steps.append(f'_DIGESTS_TAKEN_AT["{tool}"] -> {latest}')
@@ -1313,6 +1545,57 @@ def _bundled_library_steps(pins: Any, pin: Pin, latest: str) -> list[str]:
     return steps
 
 
+def _module_spec(pin: Pin) -> tuple[ModulePin, Path]:
+    """The ``MODULE_PINS`` row of a ``MODULE_PIN`` and the module file it names.
+
+    Raises:
+        ValueError: for a pin built by hand with no row or no module file;
+            ``enumerate_pins`` never returns one.
+    """
+    spec = MODULE_PINS.get(pin.tool)
+    if spec is None or pin.source is None:
+        raise ValueError(
+            f"{pin.tool} is a {pin.kind!r} pin, but MODULE_PINS names no module for it"
+        )
+    return spec, pin.source
+
+
+def _module_for(pin: Pin) -> tuple[ModulePin, _ModuleValues]:
+    """The declaration and the values of a ``MODULE_PIN``, read from its module."""
+    spec, source = _module_spec(pin)
+    return spec, _read_module_pin(pin.tool, spec, source)
+
+
+def _module_pin_steps(pins: Any, pin: Pin, latest: str) -> list[str]:
+    """A tool its plugin module pins: that module's own tables, then its license entry.
+
+    The module holds the release tag, the asset file names and both digest tables, so
+    each is named with the file it is in. The license entry's values follow, as for any
+    pin that has one.
+    """
+    spec, module = _module_for(pin)
+    steps = [f"{spec.version} in {spec.file} -> {latest}"]
+    steps += _asset_name_steps(
+        f"{spec.assets} in {spec.file}",
+        pin.tool,
+        list(module.assets),
+        pin.version.lstrip("v"),
+        latest.lstrip("v"),
+    )
+    steps.append(
+        f"{spec.archive_digests} in {spec.file}: {len(module.archive_digests)} archive "
+        "digest(s), keyed by the new asset file names, from the release's checksums "
+        "file or the asset's GitHub `digest` field"
+    )
+    if spec.executable_digests:
+        steps.append(
+            f"{spec.executable_digests} in {spec.file}: "
+            f"{len(module.executable_digests)} executable digest(s), keyed by the new "
+            "asset file names, hashed from each verified archive's extracted member"
+        )
+    return steps + _license_steps(pins, pin.tool, latest)
+
+
 # One function per kind in PIN_KINDS; a test keeps the two in step.
 _KIND_STEPS: dict[str, Callable[[Any, Pin, str], list[str]]] = {
     RELEASE_BINARY: _release_binary_steps,
@@ -1321,6 +1604,7 @@ _KIND_STEPS: dict[str, Callable[[Any, Pin, str], list[str]]] = {
     GEM: _gem_steps,
     BUNDLED_LIBRARY: _bundled_library_steps,
     DOCKERFILE_ARG: _dockerfile_arg_steps,
+    MODULE_PIN: _module_pin_steps,
 }
 
 
@@ -1339,6 +1623,10 @@ def _pinned_digests(pins: Any, pin: Pin) -> list[str]:
             if value:
                 values.append(value)
         values += getattr(pins, "_COMPANION_DIGESTS", {}).get(archive, {}).values()
+    if pin.kind == MODULE_PIN:
+        _, module = _module_for(pin)
+        values += module.archive_digests.values()
+        values += module.executable_digests.values()
     entry = pins.THIRD_PARTY_LICENSES.get(pin.tool)
     if entry is not None:
         values.append(entry.commit)
@@ -1353,12 +1641,14 @@ _GREP_RECORD = re.compile(rb"([^\0]+)\0(\d+)\0[^\n]*(?:\n|$)")
 
 
 def _copy_steps(pins: Any, pin: Pin, repo_root: Path) -> list[str]:
-    """One step per tracked file outside the pins module that repeats a pinned digest.
+    """One step per tracked file that repeats a pinned digest, outside the pins module.
 
-    nix's package expressions (in SRI form), a CI install check and test fixtures
-    carry copies of some digests, and a bump has to change those too. They are found
-    with ``git grep`` over the tracked files, as hex and as the ``sha256-<base64>``
-    string nix writes, so a copy added later is named without editing this script.
+    A module pin's own file is left out as well: it holds the digests, and its steps
+    name its tables. nix's package expressions (in SRI form), a CI install check and
+    test fixtures carry copies of some digests, and a bump has to change those too.
+    They are found with ``git grep`` over the tracked files, as hex and as the
+    ``sha256-<base64>`` string nix writes, so a copy added later is named without
+    editing this script.
     """
     spellings: list[str] = []
     for digest in _pinned_digests(pins, pin):
@@ -1376,7 +1666,12 @@ def _copy_steps(pins: Any, pin: Pin, repo_root: Path) -> list[str]:
     argv = ["git", "-C", str(repo_root), "grep", "-n", "-z", "--no-color", "-I", "-F"]
     for spelling in spellings:
         argv += ["-e", spelling]
-    argv += ["--", ".", f":(exclude){PINS_FILE}"]
+    # The pins module holds the digests, and so does a module pin's own file; neither
+    # is a copy of them, and a bump edits each by the steps above.
+    homes = [PINS_FILE]
+    if pin.kind == MODULE_PIN:
+        homes.append(_module_spec(pin)[0].file)
+    argv += ["--", ".", *(f":(exclude){home}" for home in homes)]
     try:
         found = subprocess.run(  # nosec B603 B607 - git, fixed arguments, this checkout
             argv, capture_output=True, timeout=60, check=False

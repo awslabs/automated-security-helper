@@ -728,6 +728,15 @@ PINS_REL = PINS_FILE.relative_to(REPO_ROOT).as_posix()
 GEMFILE_REL = "automated_security_helper/assets/Gemfile"
 GEMFILE_LOCK = REPO_ROOT / f"{GEMFILE_REL}.lock"
 
+#: The tools a plugin module pins for itself, and the module that does. This file's own
+#: reading, apart from the script's ``MODULE_PINS``: a declaration the script loses or
+#: changes fails a test here rather than moving with it.
+_MODULE_PINNED = {
+    "polaris": (
+        "automated_security_helper/plugin_modules/ash_polaris_plugins/polaris_install.py"
+    ),
+}
+
 
 def _kind(pins: Any, tool: str) -> str:
     """The kind of pin ``tool`` is, read from the module's tables."""
@@ -742,9 +751,52 @@ def _kind(pins: Any, tool: str) -> str:
         return "uv-tool"
     if entry is not None and getattr(entry, "bundled_in", None):
         return "bundled-library"
+    if tool in _MODULE_PINNED:
+        return "module-pin"
     if entry is not None and _dockerfile_args(tool):
         return "dockerfile-arg"
     return "unknown"
+
+
+def _pinning_module(tool: str) -> Any:
+    """The plugin module that pins ``tool``, imported: the package is installed here."""
+    name = _MODULE_PINNED[tool].removesuffix(".py").replace("/", ".")
+    return importlib.import_module(name)
+
+
+def _module_pin_tables(tool: str, version: str) -> dict[str, list[str]]:
+    """What the module that pins ``tool`` holds that a bump replaces, found by shape.
+
+    ``version`` is the name holding the pinned tag, ``assets`` the table whose values
+    are release file names carrying the bare version, and ``digests`` each table keyed
+    by those file names. Read from the imported module and by shape, not from the
+    script's declaration, so a table added to the module later is a name the steps
+    have to carry.
+    """
+    module = _pinning_module(tool)
+    bare = version.lstrip("v")
+    tables = {
+        name: value
+        for name, value in vars(module).items()
+        if not name.startswith("__") and isinstance(value, dict) and value
+    }
+    assets = {
+        name
+        for name, table in tables.items()
+        if all(isinstance(v, str) and bare in v for v in table.values())
+    }
+    files = {v for name in assets for v in tables[name].values()}
+    return {
+        "version": sorted(
+            name
+            for name, value in vars(module).items()
+            if not name.startswith("__") and value == version
+        ),
+        "assets": sorted(assets),
+        "digests": sorted(
+            name for name, table in tables.items() if set(table) <= files
+        ),
+    }
 
 
 def _archives(pins: Any, tool: str) -> list[str]:
@@ -767,6 +819,12 @@ def _pinned_digests(pins: Any, tool: str) -> set[str]:
     for key, value in pins._THIRD_PARTY_HASHES.items():
         if key == f"{tool} commit" or key.startswith(f"{tool}/"):
             values.add(value)
+    if tool in _MODULE_PINNED:
+        module = _pinning_module(tool)
+        for name in _module_pin_tables(tool, pins.THIRD_PARTY_LICENSES[tool].version)[
+            "digests"
+        ]:
+            values.update(getattr(module, name).values())
     return values
 
 
@@ -890,6 +948,11 @@ def _needles(pins: Any, tool: str, version: str) -> list[str]:
         if constant:
             needles.append(constant)
         needles += ["rules_bundles.extract_bundle", "contents_digest"]
+    if kind == "module-pin":
+        # The module's own file, and every name in it that a bump replaces.
+        needles.append(_MODULE_PINNED[tool])
+        for names in _module_pin_tables(tool, version).values():
+            needles += names
     for archive in _archives(pins, tool):
         for table in ("_DIGESTS", "_EXECUTABLE_DIGESTS", "_BUNDLE_CONTENTS_DIGESTS"):
             if archive in getattr(pins, table, {}):
@@ -958,6 +1021,7 @@ class TestBumpStepsNameEveryValueABumpChanges:
             "bundled-library",
             "dockerfile-arg",
             "gem",
+            "module-pin",
             "release-binary",
             "rules-bundle",
             "uv-tool",
@@ -967,7 +1031,9 @@ class TestBumpStepsNameEveryValueABumpChanges:
         # library's shipped pins are the GuardDog plugin's dependency closure
         # (pygit2's libgit2, libssh2, OpenSSL and PCRE, and yara-python's yara);
         # TestBundledLibrariesAreListedButNotLookedUp also covers that kind on
-        # planted entries, so it holds whether or not those pins are present.
+        # planted entries, so it holds whether or not those pins are present. The
+        # one module pin is Polaris, which its plugin pins in its own module;
+        # test_pinned_tool_module_pins.py covers that kind on planted modules.
         assert set(checker.PIN_KINDS) == set(kinds.values())
         assert set(checker._KIND_STEPS) == set(checker.PIN_KINDS)
 
@@ -1052,6 +1118,11 @@ class TestBumpStepsNameEveryValueABumpChanges:
         bundler = _needles(pins, "bundler", expected["bundler"])
         assert "BUNDLER_VERSION" in bundler and "BUNDLED WITH" in bundler, bundler
         assert any(n.startswith("Dockerfile:") for n in bundler), bundler
+        polaris = _needles(pins, "polaris", expected["polaris"])
+        assert _MODULE_PINNED["polaris"] in polaris, polaris
+        assert {"POLARIS_VERSION", "ASSETS", "ARCHIVE_SHA256", "MEMBER_SHA256"} <= set(
+            polaris
+        ), polaris
 
     @pytest.mark.unit
     def test_the_bundler_pin_and_its_copies_agree(self, pins: Any) -> None:
@@ -1092,6 +1163,17 @@ class TestBumpStepsNameEveryValueABumpChanges:
         monkeypatch.setattr(pins, "_GRYPE_SIGNATURES", {"grype": "sig"}, raising=False)
         pin = {p.tool: p for p in checker.enumerate_pins(pins)}["grype"]
         assert "_GRYPE_SIGNATURES" in _unnamed(pins, pin, _steps_text(pins, pin))
+
+    @pytest.mark.integration
+    def test_a_new_table_in_the_pinning_module_is_caught(
+        self, pins: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Negative control: a table added to a module pin's module later needs a step."""
+        module = _pinning_module("polaris")
+        signatures = dict.fromkeys(module.ASSETS.values(), "sig")
+        monkeypatch.setattr(module, "SIGNATURES", signatures, raising=False)
+        pin = {p.tool: p for p in checker.enumerate_pins(pins)}["polaris"]
+        assert "SIGNATURES" in _unnamed(pins, pin, _steps_text(pins, pin))
 
     @pytest.mark.unit
     def test_every_dockerfile_version_arg_belongs_to_a_pin(self, pins: Any) -> None:
