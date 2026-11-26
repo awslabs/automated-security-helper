@@ -149,6 +149,16 @@ def undecodables_of_texts(value: Any) -> Any:
             undecodables_of_texts(key): undecodables_of_texts(item)
             for key, item in value.items()
         }
+        if len(decoded) != len(value):
+            _say_names_collided(
+                [undecodables_of_texts(key) for key in value],
+                "keys of one mapping",
+                "read back as one name",
+                "the mapping keeps the value of the last of them and drops the "
+                "earlier ones. One spelled a byte's escape and another held the "
+                "byte itself.",
+                only_repeated=True,
+            )
         unchanged = all(
             new_key is key and new_item is item
             for (key, item), (new_key, new_item) in zip(value.items(), decoded.items())
@@ -183,13 +193,25 @@ def texts_of_undecodable(value: Any) -> Any:
         return path_in_record_form(value)
     if isinstance(value, dict):
         changed = None
+        collided: List[Any] = []
         for index, (key, item) in enumerate(value.items()):
             new_key = texts_of_undecodable(key)
             new_item = texts_of_undecodable(item)
             if changed is None and (new_key is not key or new_item is not item):
                 changed = dict(list(value.items())[:index])
             if changed is not None:
+                if new_key in changed:
+                    collided.append(new_key)
                 changed[new_key] = new_item
+        if collided:
+            _say_names_collided(
+                collided,
+                "keys of one mapping",
+                "have one record form",
+                "the mapping keeps the value of the last of them and drops the "
+                "earlier ones. One holds a byte that is not UTF-8 and another "
+                "spells that byte's escape.",
+            )
         return value if changed is None else changed
     if isinstance(value, (list, tuple, set, frozenset)):
         items = [texts_of_undecodable(item) for item in value]
@@ -197,8 +219,52 @@ def texts_of_undecodable(value: Any) -> Any:
             return value
         if isinstance(value, list):
             return items
-        return _rebuilt(value, items)
+        rebuilt = _rebuilt(value, items)
+        if isinstance(value, (set, frozenset)) and len(rebuilt) < len(items):
+            _say_names_collided(
+                items,
+                "members of one set",
+                "have one record form",
+                "the set holds it once. One holds a byte that is not UTF-8 and "
+                "another spells that byte's escape.",
+                only_repeated=True,
+            )
+        return rebuilt
     return value
+
+
+def _say_names_collided(
+    names: List[Any],
+    what: str,
+    verb: str,
+    outcome: str,
+    *,
+    only_repeated: bool = False,
+    owner: str = "",
+) -> None:
+    """Warn, once per form, that several names have one record form.
+
+    *names* are the forms (the keys, as they came out of the walk). With
+    *only_repeated* they are every member's form and a form is named when two or
+    more members share it; otherwise each entry is a form that was met again, and
+    the first occurrence is counted too. Only the form is named, never a value.
+    """
+    # Deferred: the module imports nothing of ASH at load, so no cycle can arise.
+    from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
+    from automated_security_helper.utils.terminal_text import shown_on_one_line
+
+    counts: dict[Any, int] = {}
+    for name in names:
+        counts[name] = counts.get(name, 0) + 1
+    for form, seen in counts.items():
+        total = seen if only_repeated else seen + 1
+        if total < 2:
+            continue
+        shown = form if isinstance(form, str) else repr(form)
+        ASH_LOGGER.warning(
+            shown_on_one_line(f"{total} {what}{owner} {verb}, '{shown}', so {outcome}"),
+            extra=NO_MARKUP,
+        )
 
 
 def _rebuilt(value: Any, items: List[Any]) -> Any:
@@ -258,6 +324,17 @@ def _record_fields(model: BaseModel) -> None:
         # collision whose first key was already the record form compared equal and
         # the raw name stayed in the bag.
         renamed = {texts_of_undecodable(key): value for key, value in extra.items()}
+        if len(renamed) != len(extra):
+            _say_names_collided(
+                [texts_of_undecodable(key) for key in extra],
+                "extra field names",
+                "have one record form",
+                "the record keeps the value set last and drops the earlier ones. "
+                "One holds a byte that is not UTF-8 and another spells that "
+                "byte's escape.",
+                only_repeated=True,
+                owner=f" of {type(model).__name__}",
+            )
         if len(renamed) != len(extra) or any(
             new_key is not key for new_key, key in zip(renamed, extra)
         ):
