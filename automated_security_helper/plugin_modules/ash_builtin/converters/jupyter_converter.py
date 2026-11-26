@@ -889,7 +889,10 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
             return False
 
     def _notebooks_in_scan_set(self) -> List[str]:
-        """Every ``.ipynb`` in the scan set, found without invoking nbconvert.
+        """Every notebook in the scan set, found without invoking nbconvert.
+
+        A name ending in ``.ipynb`` in any case counts, as the archive converter reads
+        a member's suffix, so a capital suffix does not hide a notebook.
 
         Extracted from ``convert`` so ``candidate_input_count`` can answer from the same
         predicate rather than a second copy of it. A second copy is the specific thing to
@@ -916,7 +919,7 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
                 None if workspace_output_dir is None else str(workspace_output_dir)
             ),
         )
-        return [f for f in ipynb_files if f.endswith(".ipynb")]
+        return [f for f in ipynb_files if f.lower().endswith(".ipynb")]
 
     def _would_hand_to_nbconvert(self, ipynb_file: str) -> bool:
         """Whether convert() would launch nbconvert on this notebook: its content,
