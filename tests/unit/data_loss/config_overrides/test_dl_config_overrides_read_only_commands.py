@@ -1,0 +1,165 @@
+"""The commands that read a configuration with overrides never rewrite the file,
+and a refused override is refused by every one of them.
+
+``config get`` and ``config validate-plugin-dependencies`` only read; ``config
+update --set`` writes, so a refusal must leave its file byte for byte as it was.
+"""
+
+import pytest
+from typer.testing import CliRunner
+
+from automated_security_helper.cli.config import config_app
+from tests.unit.data_loss.config_yaml_model.dl_config_documents import write_document
+from tests.unit.data_loss.dl_kit.dl_oracle import assert_bytes_unchanged
+
+pytestmark = pytest.mark.unit
+
+runner = CliRunner()
+
+
+@pytest.fixture
+def config_file(tmp_path, monkeypatch):
+    path = write_document(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    return path
+
+
+def _get(path, tmp_path, override):
+    return runner.invoke(
+        config_app,
+        [
+            "get",
+            "--config",
+            str(path),
+            "--source-dir",
+            str(tmp_path),
+            "--config-overrides",
+            override,
+        ],
+    )
+
+
+def _update(path, tmp_path, setting):
+    return runner.invoke(
+        config_app,
+        ["update", "--config", str(path), "--set", setting],
+    )
+
+
+@pytest.mark.parametrize(
+    "override, needle",
+    [
+        pytest.param(
+            'global_settings+={"severity_threshold":"LOW"}',
+            "holds a mapping",
+            id="get-append-onto-a-mapping",
+        ),
+        pytest.param(
+            "output_formats=[sarif,,html]",
+            "empty item at position 2",
+            id="get-empty-list-item",
+        ),
+        pytest.param(
+            "fail_on_findings=maybe", "fail_on_findings", id="get-bad-override"
+        ),
+    ],
+)
+def test_config_get_refuses_a_bad_override_and_prints_no_config(
+    config_file, tmp_path, override, needle
+):
+    before = config_file.read_bytes()
+
+    result = _get(config_file, tmp_path, override)
+
+    assert result.exit_code == 3, result.output
+    assert needle in result.output
+    assert "project_name: demo" not in result.output
+    assert_bytes_unchanged(config_file, before)
+
+
+def test_config_get_applies_a_good_override_read_only(config_file, tmp_path):
+    before = config_file.read_bytes()
+
+    result = _get(config_file, tmp_path, "global_settings.severity_threshold=LOW")
+
+    assert result.exit_code == 0, result.output
+    assert "severity_threshold: LOW" in result.output
+    assert_bytes_unchanged(config_file, before)
+
+
+@pytest.mark.parametrize(
+    "setting, needle",
+    [
+        pytest.param(
+            'global_settings+={"severity_threshold":"LOW"}',
+            "holds a mapping",
+            id="update-append-onto-a-mapping",
+        ),
+        pytest.param(
+            'mcp_resource_management={"max_concurrent_scans":5,"max_concurrent_scans":2}',
+            "appears more than once",
+            id="update-repeated-json-key",
+        ),
+        pytest.param(
+            "output_formats=[sarif,,html]",
+            "empty item at position 2",
+            id="update-empty-list-item",
+        ),
+    ],
+)
+def test_config_update_refuses_a_bad_setting_and_leaves_the_file(
+    config_file, tmp_path, setting, needle
+):
+    before = config_file.read_bytes()
+
+    result = _update(config_file, tmp_path, setting)
+
+    assert result.exit_code == 3, result.output
+    assert needle in result.output
+    assert_bytes_unchanged(config_file, before)
+
+
+def test_validate_plugin_dependencies_refuses_a_bad_override(config_file, tmp_path):
+    before = config_file.read_bytes()
+
+    result = runner.invoke(
+        config_app,
+        [
+            "validate-plugin-dependencies",
+            str(config_file),
+            "--config-overrides",
+            "fail_on_findings=maybe",
+        ],
+    )
+
+    assert result.exit_code == 3, result.output
+    assert_bytes_unchanged(config_file, before)
+
+
+def test_validate_plugin_dependencies_names_an_empty_project_name(
+    config_file, tmp_path
+):
+    before = config_file.read_bytes()
+
+    result = runner.invoke(
+        config_app,
+        [
+            "validate-plugin-dependencies",
+            str(config_file),
+            "--config-overrides",
+            "project_name=",
+        ],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "does not name a project" in result.output
+    assert_bytes_unchanged(config_file, before)
+
+
+def test_a_respelled_top_level_segment_is_refused_by_get(config_file, tmp_path):
+    before = config_file.read_bytes()
+
+    result = _get(config_file, tmp_path, "Reporters.aws-security-hub.enabled=false")
+
+    assert result.exit_code == 3, result.output
+    assert_bytes_unchanged(config_file, before)

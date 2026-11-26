@@ -174,6 +174,7 @@ from automated_security_helper.config.sandbox_grants import (
     working_directory,
 )
 from automated_security_helper.config.config_validator import (
+    ConfigValidator,
     _string_leaves,
     describe_validation_error,
     environment_record_of_references,
@@ -187,6 +188,10 @@ from automated_security_helper.core.constants import (
     ASH_RC_FILE_NAMES,
 )
 from automated_security_helper.core.enums import SandboxMode
+from automated_security_helper.utils.repeated_keys import (
+    RepeatedKeyError,
+    loads_refusing_repeated_keys,
+)
 from automated_security_helper.core.exceptions import (
     ASHConfigFileNotFoundError,
     ASHConfigInputNotPermittedError,
@@ -274,6 +279,26 @@ def _discovered_config_not_permitted(
     )
 
 
+def _refuse_unreadable_override_values(config_overrides: Sequence[str]) -> None:
+    for override in config_overrides:
+        key, separator, value = override.partition("=")
+        if not separator or not key.strip():
+            # The apply refuses a malformed override with its own words.
+            continue
+        try:
+            _parse_config_value(value)
+        except _OverrideValueRefused as refused:
+            raise ASHConfigValidationError(
+                f"Invalid config override: '{_override_key_as_written(override)}': "
+                f"{refused}"
+            ) from None
+        except (RecursionError, ValueError) as error:
+            raise ASHConfigValidationError(
+                f"Invalid config override: '{_override_key_as_written(override)}': "
+                f"its value could not be read ({type(error).__name__})"
+            ) from None
+
+
 def _anchored_operator_overrides(config_overrides: Sequence[str]) -> List[str]:
     """The operator's ``--config-overrides``, each relative operator path taken
     from the working directory ASH runs in (``anchor_override_paths``).
@@ -284,7 +309,13 @@ def _anchored_operator_overrides(config_overrides: Sequence[str]) -> List[str]:
     operator's (``config/operator_paths.py``). An override that holds one
     refuses the load, naming its key and never its value; one that holds none
     is used as written.
+
+    Every value is read first, once: a value that cannot be read (an object
+    that repeats a key, a list with an empty item, a number past the
+    interpreter's digit limit, nesting past its recursion limit) refuses the
+    load naming its key, before anything anchors or reads it a second time.
     """
+    _refuse_unreadable_override_values(config_overrides)
     cwd = working_directory()
     if cwd is not None:
         return anchor_override_paths(config_overrides, cwd)
@@ -511,10 +542,7 @@ def _apply_config_override(
     final_key = resolve_override_segment(current, parent, keys[-1], environment_values)
     resolved_keys.append(final_key)
 
-    # Parse the value
-    parsed_value = _parse_config_value(value)
-
-    # Handle append mode for lists. The log lines name the key, never the value,
+    # The log lines and refusals below name the key, never the value,
     # which can be a credential an override passes; a key segment can itself be
     # a section key the config read from the environment (the trusted replay
     # folds an override onto the file's own key), so the path is redacted too.
@@ -525,6 +553,26 @@ def _apply_config_override(
     # where a message quotes it, which these lines do not, so such a value can
     # print where the file used it as its own key.
     logged_path = redact_values(key_path, environment_values)
+
+    # Parse the value
+    try:
+        parsed_value = _parse_config_value(value)
+    except _OverrideValueRefused as refused:
+        raise ASHConfigValidationError(
+            f"Invalid config override: '{logged_path}': {refused}"
+        ) from None
+
+    # An append adds to a list. Onto a mapping it used to replace the whole
+    # mapping with the value, and `global_settings+={...}` reset the suppressions
+    # and ignore paths written beside it; it is refused instead.
+    if append_mode and isinstance(current.get(final_key), dict):
+        raise ASHConfigValidationError(
+            f"Invalid config override: '{logged_path}+': '{logged_path}' holds a "
+            "mapping, not a list; an append adds to a list, so set its keys one "
+            f"at a time ('{logged_path}.<key>=<value>')"
+        )
+
+    # Handle append mode for lists.
     if append_mode and final_key in current and isinstance(current[final_key], list):
         if isinstance(parsed_value, list):
             current[final_key].extend(parsed_value)
@@ -592,6 +640,14 @@ def _split_list_items(body: str) -> List[str]:
     return items
 
 
+class _OverrideValueRefused(ASHConfigValidationError):
+    """An override's value cannot be read without guessing what it means.
+
+    Raised with words about the value's shape only, never its text. The caller
+    that knows the key puts it in front.
+    """
+
+
 def _parse_config_value(value: str) -> Any:
     """
     Parse a configuration value string into the appropriate Python type.
@@ -612,12 +668,28 @@ def _parse_config_value(value: str) -> Any:
     if bracketed.startswith("[") and bracketed.endswith("]"):
         try:
             # Try to parse as JSON
-            return json.loads(bracketed)
+            return loads_refusing_repeated_keys(bracketed)
+        except RepeatedKeyError as repeat:
+            raise _OverrideValueRefused(
+                f"its JSON value repeats a key: {repeat}"
+            ) from None
         except json.JSONDecodeError:
             # If not valid JSON, try a simpler approach for basic lists: the
-            # items split at the top-level commas, each parsed as a value.
+            # items split at the top-level commas, each parsed as a value. An
+            # empty item (two commas in a row, a comma before the first item) is
+            # refused: dropping it kept a typo as a valid-looking shorter list.
+            # One trailing comma is allowed, as Python and JavaScript allow it.
             items = _split_list_items(bracketed[1:-1])
-            return [_parsed_list_item(item) for item in items if item]
+            if items[-1] == "":
+                items = items[:-1]
+            for position, item in enumerate(items, start=1):
+                if item == "":
+                    raise _OverrideValueRefused(
+                        f"the list has an empty item at position {position} (two "
+                        "commas in a row, or a comma before the first item); "
+                        "write '' for an empty text"
+                    ) from None
+            return [_parsed_list_item(item) for item in items]
 
     # An object is read as JSON only: {"key": "value"}. Text in braces that is
     # not JSON (the YAML flow form {key: value}) is kept as a string, which a
@@ -625,7 +697,11 @@ def _parse_config_value(value: str) -> Any:
     if bracketed.startswith("{") and bracketed.endswith("}"):
         try:
             # Try to parse as JSON
-            return json.loads(bracketed)
+            return loads_refusing_repeated_keys(bracketed)
+        except RepeatedKeyError as repeat:
+            raise _OverrideValueRefused(
+                f"its JSON value repeats a key: {repeat}"
+            ) from None
         except json.JSONDecodeError:
             # If not valid JSON, return as string
             return value
@@ -864,6 +940,22 @@ def apply_config_overrides(config: AshConfig, config_overrides: List[str]) -> As
     # attributes). Without them a run whose overrides were applied here, as to
     # the ASH_CONFIG configuration, printed and recorded those values.
     rebuilt.__pydantic_private__ = copy.deepcopy(config.__pydantic_private__)
+    # An override that lands on a top-level key the model does not have is
+    # dropped by the rebuild above, with its whole value. The config file's own
+    # unknown keys are said at load; this says an override's, naming the
+    # override's key and never its value.
+    for index, (landed_on, _value, _appended) in enumerate(applied):
+        text = ConfigValidator.unknown_top_level_field_warning(
+            landed_on[0], redact_values(landed_on[0], environment_values)
+        )
+        if text is None:
+            continue
+        said = (
+            f"--config-overrides '{redact_values(keys[index], environment_values)}': "
+            f"{text}"
+        )
+        if said not in rebuilt._resolution_warnings:
+            rebuilt._resolution_warnings.append(said)
     # The rebuild's unknown-entry-key warnings, minus the ones the load already
     # recorded (a file entry re-warns identically here): what is left is an
     # override's own bad entry, which must surface rather than be kept quietly.
@@ -1052,6 +1144,25 @@ def _unknown_entry_keys_are_fatal(
     return fatal
 
 
+def _unknown_top_level_warnings(data: Any) -> List[str]:
+    """One text per top-level key of *data* that a scan ignores, in document order.
+
+    The model ignores an unknown top-level key together with everything under
+    it (a misspelled ``global_settings`` drops every suppression written below
+    it), and said nothing. A key read from the environment is named by its
+    reference, never its value.
+    """
+    if not isinstance(data, dict):
+        return []
+    texts: List[str] = []
+    for key in data:
+        shown = getattr(key, "shown", None) or str(key)
+        text = ConfigValidator.unknown_top_level_field_warning(key, shown)
+        if text is not None and text not in texts:
+            texts.append(text)
+    return texts
+
+
 def _entry_warn_context(
     data: Any, config_overrides: Optional[List[str]] = None
 ) -> Tuple[Dict[str, Any], List[str]]:
@@ -1072,7 +1183,7 @@ def _entry_warn_context(
     one route cannot refuse a file another route loads with a warning.
     """
     context: Dict[str, Any] = {"strict_file_load": True}
-    warned: List[str] = []
+    warned: List[str] = _unknown_top_level_warnings(data)
     if not _unknown_entry_keys_are_fatal(data, config_overrides):
         context[WARN_UNKNOWN_KEYS] = warned
     return context, warned
