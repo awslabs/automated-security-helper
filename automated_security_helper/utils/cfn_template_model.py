@@ -19,11 +19,18 @@ from pydantic import BaseModel, ConfigDict, Field
 from typing import TYPE_CHECKING, Annotated, Any, Dict, cast
 
 from automated_security_helper.models.vocab import TargetType
-from automated_security_helper.utils.log import ASH_LOGGER
+from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
+from automated_security_helper.utils.repeated_keys import (
+    RepeatedKey,
+    RepeatedKeyError,
+    loads_refusing_repeated_keys,
+    repeated_yaml_key,
+)
 from automated_security_helper.utils.scanned_tree import (
     TreeInputRefused,
     open_in_scanned_tree,
 )
+from automated_security_helper.utils.terminal_text import shown_on_one_line
 
 if TYPE_CHECKING:
     from automated_security_helper.base.plugin_context import PluginContext
@@ -319,11 +326,24 @@ def _construct_merged_mapping(loader: _TemplateLoader, node: yaml.MappingNode) -
 _TemplateLoader.add_constructor(TAG_MAP, _construct_merged_mapping)
 
 
-def _load_template_yaml(text: str) -> Any:
-    """``cfn_tools.load_yaml`` through :class:`_TemplateLoader`."""
+def _load_template_yaml(text: str, repeats: "list[RepeatedKey] | None" = None) -> Any:
+    """``cfn_tools.load_yaml`` through :class:`_TemplateLoader`.
+
+    When ``repeats`` is a list, the first key any mapping of the composed
+    document writes twice is appended to it, found before construction (which
+    folds merge keys in, so a merge override is never read as a repeat) and
+    only once construction has succeeded.
+    """
     loader = _TemplateLoader(text)
     try:
-        return loader.get_single_data()
+        node = loader.get_single_node()
+        if node is None:
+            return None
+        found = repeated_yaml_key(node) if repeats is not None else None
+        data = loader.construct_document(node)
+        if found is not None and repeats is not None:
+            repeats.append(found)
+        return data
     finally:
         loader.dispose()
 
@@ -656,6 +676,45 @@ def undecodable_candidate_is_a_template(
     )
 
 
+def _warn_on_template_problems(
+    template: Any,
+    text: str,
+    template_path: Path | str,
+    read_as_json: bool,
+    yaml_repeats: "list[RepeatedKey]",
+) -> None:
+    """Name what the template model drops or cannot see, at WARNING.
+
+    Only a document that looks like a template is named: a top-level mapping
+    with a ``Resources`` or an ``AWSTemplateFormatVersion`` key, so a
+    package.json or a Helm values file pays nothing. Nothing here changes what
+    the model reads; the messages hold keys, pointers and line numbers, never a
+    value.
+    """
+    if not isinstance(template, Mapping):
+        return
+    if "Resources" not in template and "AWSTemplateFormatVersion" not in template:
+        return
+    repeat: RepeatedKey | None = None
+    if read_as_json:
+        try:
+            loads_refusing_repeated_keys(_without_bom(text))
+        except RepeatedKeyError as error:
+            repeat = error.repeat
+        except (ValueError, RecursionError):
+            pass
+    elif yaml_repeats:
+        repeat = yaml_repeats[0]
+    if repeat is not None:
+        ASH_LOGGER.warning(
+            shown_on_one_line(
+                f"Template {template_path} writes a key more than once, and the "
+                f"template model keeps only the last writing: {repeat.describe()}"
+            ),
+            extra=NO_MARKUP,
+        )
+
+
 def get_model_from_template_text(
     text: str, template_path: Path | str
 ) -> CloudFormationTemplateModel | None:
@@ -691,6 +750,8 @@ def get_model_from_template_text(
     if _root_is_a_sequence(text):
         return None
     template: Any = _NOT_READ
+    yaml_repeats: list[RepeatedKey] = []
+    read_as_json = False
     if _starts_a_json_object(text):
         try:
             template = json.loads(_without_bom(text))
@@ -702,11 +763,12 @@ def get_model_from_template_text(
             # below for the tab case.
             template = _NOT_READ
         else:
+            read_as_json = True
             if _nested_past(template, JSON_NESTING_LIMIT):
                 raise TemplateDocumentError(_JSON_TOO_DEEP) from None
     if template is _NOT_READ:
         try:
-            template = _load_template_yaml(text)
+            template = _load_template_yaml(text, yaml_repeats)
         except RecursionError:
             raise TemplateDocumentError(
                 "it is nested past the YAML loader's recursion limit"
@@ -725,8 +787,13 @@ def get_model_from_template_text(
                 return get_model_from_template_text(
                     text.replace("\t", " "), template_path
                 )
+            read_as_json = True
             if _nested_past(template, JSON_NESTING_LIMIT):
                 raise TemplateDocumentError(_JSON_TOO_DEEP) from None
+
+    _warn_on_template_problems(
+        template, text, template_path, read_as_json, yaml_repeats
+    )
 
     # The one question that separates "not CloudFormation" from "CloudFormation this
     # model cannot represent". cfn_tools' loader returns an ODict, which is a dict
