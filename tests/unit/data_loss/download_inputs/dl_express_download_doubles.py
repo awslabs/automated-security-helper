@@ -1,7 +1,7 @@
 """Doubles for the download tests: installed tools with receipts, and a fake
 HTTP response. Nothing here opens a network connection.
 
-    from tests.unit.data_loss.downloads.dl_express_download_doubles import installed_tool
+    from tests.unit.data_loss.download_inputs.dl_express_download_doubles import installed_tool
 """
 
 import hashlib

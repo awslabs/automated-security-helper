@@ -28,7 +28,9 @@ from tests.unit.data_loss.dl_kit.dl_oracle import (
     assert_no_ash_warning,
     assert_not_echoed,
 )
-from tests.unit.data_loss.downloads.dl_express_download_doubles import installed_tool
+from tests.unit.data_loss.download_inputs.dl_express_download_doubles import (
+    installed_tool,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("receipt_home")]
 
