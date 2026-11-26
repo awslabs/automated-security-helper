@@ -4,7 +4,6 @@
 import contextlib
 import contextvars
 import functools
-import json
 import logging
 import os
 import platform
@@ -76,6 +75,7 @@ from automated_security_helper.interactions.container_leftovers import (
     remove_leftovers,
 )
 from automated_security_helper.utils import subprocess_utils
+from automated_security_helper.utils.repeated_keys import loads_refusing_repeated_keys
 from automated_security_helper.utils.console import (
     COMMAND_READING_RUNNERS,
     CommandSafeStream,
@@ -335,7 +335,8 @@ def get_ash_revision(quiet: bool = False) -> str | None:
         try:
             # Read as UTF-8, as _recorded_direct_url reads the same file: the two
             # LOCAL decisions then read the same bytes the same way.
-            direct_url_json = json.loads(
+            # A key written twice is refused: the last one would win unseen.
+            direct_url_json = loads_refusing_repeated_keys(
                 direct_url_json_path.read_text(encoding="utf-8")
             )
             if isinstance(direct_url_json, dict) and "url" in direct_url_json:
@@ -367,11 +368,16 @@ def get_ash_revision(quiet: bool = False) -> str | None:
                     direct_url_json["vcs_info"], dict
                 ):
                     vcs_info = direct_url_json["vcs_info"]
-                    revision = (
-                        vcs_info.get("requested_revision")
-                        or vcs_info.get("commit_id")
-                        or ASH_REPO_LATEST_REVISION
+                    requested = vcs_info.get("requested_revision") or vcs_info.get(
+                        "commit_id"
                     )
+                    if not requested:
+                        warning(
+                            "direct_url.json records a git source with no "
+                            "requested_revision or commit_id, so the image installs "
+                            "the revision this package's build recorded."
+                        )
+                    revision = requested or ASH_REPO_LATEST_REVISION
                     if not isinstance(revision, str):
                         raise TypeError(
                             "the vcs_info revision in direct_url.json is not a string"
@@ -385,6 +391,13 @@ def get_ash_revision(quiet: bool = False) -> str | None:
                         "direct_url.json exists but lacks vcs_info, falling back to latest revision"
                     )
                     return_val = ASH_REPO_LATEST_REVISION
+            else:
+                warning(
+                    f"direct_url.json at {direct_url_json_path.as_posix()} is not a "
+                    "JSON object with a url, so the revision this package's build "
+                    "recorded is not used either; the image installs this version's "
+                    "release tag when it has one."
+                )
         # OSError: a record that cannot be read. ValueError covers JSONDecodeError and
         # a record that is not UTF-8.
         except (OSError, ValueError, KeyError, TypeError) as e:
@@ -1429,8 +1442,22 @@ def _recorded_direct_url() -> object:
     if direct_url_json_path is None:
         return None
     try:
-        return json.loads(direct_url_json_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        return loads_refusing_repeated_keys(
+            direct_url_json_path.read_text(encoding="utf-8")
+        )
+    except OSError:
+        return None
+    except ValueError as error:
+        reason = (
+            "it is not UTF-8 text"
+            if isinstance(error, UnicodeDecodeError)
+            else str(error)
+        )
+        ASH_LOGGER.warning(
+            f"direct_url.json at {direct_url_json_path.as_posix()} could not be "
+            f"read as an install record ({reason}), so no ASH source tree it names "
+            "is used."
+        )
         return None
 
 
@@ -1460,10 +1487,11 @@ def _local_source_tree() -> Path:
     checkout = _checkout_root()
     if _is_checkout(checkout):
         return checkout
-    recorded = _recorded_source_tree()
+    record = _recorded_direct_url()
+    recorded = _source_tree_in(record)
     if recorded is not None:
         return recorded
-    directory = _directory_in(_recorded_direct_url())
+    directory = _directory_in(record)
     other_name = _project_name(directory) if directory is not None else None
     if other_name is not None:
         # ASH's own dist-info recorded this directory, and it now holds another
