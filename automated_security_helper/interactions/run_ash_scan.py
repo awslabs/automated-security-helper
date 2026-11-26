@@ -137,7 +137,11 @@ from automated_security_helper.interactions.run_ash_nix import (
     nix_executable_for_this_run,
     run_ash_nix,
 )
-from automated_security_helper.models.asharp_model import AshAggregatedResults
+from automated_security_helper.models.asharp_model import (
+    AshAggregatedResults,
+    results_document,
+    warning_of_dropped_keys,
+)
 from automated_security_helper.models.workspace import (
     ProjectRunStatus,
     WorkspaceExitCode,
@@ -1104,7 +1108,11 @@ def _read_back_inner_results(
     try:
         with open(output_file, mode="r", encoding="utf-8") as f:
             content = f.read()
-        return AshAggregatedResults.model_validate_json(content)
+        # A key written twice is refused as any malformed results file is, and a
+        # top-level key a newer image wrote that this ASH does not read is named.
+        document = results_document(content)
+        with warning_of_dropped_keys(output_file, document) as context:
+            return AshAggregatedResults.model_validate_json(content, context=context)
     except (ValidationError, ValueError) as e:
         # UnicodeDecodeError is a ValueError, so the read is inside the handler.
         logger.error(

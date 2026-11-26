@@ -71,6 +71,11 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
 from automated_security_helper.core.exceptions import ASHValidationError
 from automated_security_helper.utils.atomic_write import write_text_atomically
+from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
+from automated_security_helper.utils.repeated_keys import (
+    RepeatedKeyError,
+    loads_refusing_repeated_keys,
+)
 
 PathLike = Union[str, "os.PathLike[str]"]
 
@@ -398,6 +403,18 @@ class InnerRunRefusal:
 _MAX_OUTCOME_BYTES = 1 << 20
 
 
+def _not_read(path: Path, why: str) -> None:
+    """Say why the refusal record is not read as this run's, and give None.
+
+    Names the file and the reason, never anything the record held. The caller
+    reports the run as not completed either way."""
+    ASH_LOGGER.warning(
+        f"{path.as_posix()} is not read as this run's refusal record: {why}",
+        extra=NO_MARKUP,
+    )
+    return None
+
+
 def read_refusal_outcome(
     output_dir: PathLike, run_id: str
 ) -> Optional[InnerRunRefusal]:
@@ -417,34 +434,48 @@ def read_refusal_outcome(
     )
     try:
         fd = os.open(path, flags)
-    except OSError:
+    except FileNotFoundError:
         return None
+    except OSError as error:
+        return _not_read(path, f"it cannot be opened ({type(error).__name__})")
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return None
+            return _not_read(path, "it is not a regular file")
         with open(fd, "rb") as handle:
             fd = -1
             # Read as bytes, so the cap is the bytes it names: a text-mode read
             # of the same count took characters, up to four bytes each.
             data = handle.read(_MAX_OUTCOME_BYTES + 1)
-    except (OSError, ValueError):
-        return None
+    except (OSError, ValueError) as error:
+        return _not_read(path, f"it cannot be read ({type(error).__name__})")
     finally:
         if fd != -1:
             os.close(fd)
     if len(data) > _MAX_OUTCOME_BYTES:
-        return None
+        return _not_read(
+            path,
+            f"it is larger than {_MAX_OUTCOME_BYTES} bytes, more than any refusal "
+            "record ASH writes",
+        )
     try:
-        record = json.loads(data.decode("utf-8"))
-    except (ValueError, RecursionError):
-        # ValueError: not UTF-8, or not JSON. RecursionError: a record nested
-        # deeper than the parser can follow, which is no record this ASH wrote.
-        return None
-    if not (
-        isinstance(record, dict)
-        and record.get("type") == InnerRunRecordType.REPORT_PATH_REFUSED
-        and _run_id_of(record) == run_id
-    ):
+        record = loads_refusing_repeated_keys(data.decode("utf-8"))
+    except RepeatedKeyError as error:
+        return _not_read(path, str(error))
+    except UnicodeDecodeError:
+        return _not_read(path, "it is not UTF-8")
+    except RecursionError:
+        # A record nested deeper than the parser can follow is no record this
+        # ASH wrote.
+        return _not_read(path, "it is nested deeper than the parser follows")
+    except ValueError:
+        return _not_read(path, "it is not JSON")
+    if not isinstance(record, dict):
+        return _not_read(path, "it is not a JSON object")
+    if record.get("type") != InnerRunRecordType.REPORT_PATH_REFUSED:
+        # A record of another kind. The silence of another run's record or of
+        # one with no run id below is by design: a leftover is not this run's.
+        return _not_read(path, "it is not a refusal record")
+    if _run_id_of(record) != run_id:
         return None
     metadata = record.get("metadata") or {}
     recorded_dir = metadata.get("output_dir")
