@@ -1,0 +1,189 @@
+"""A zip delivery whose members collide: two members that would extract to one
+path are refused by name, the previous delivery is kept, and the archive is
+never delivered with one of them silently lost.
+"""
+
+import io
+import sys
+import warnings
+import zipfile
+
+import pytest
+
+from automated_security_helper.cli.mcp import source_delivery as sd
+from tests.unit.data_loss.dl_kit.dl_oracle import (
+    assert_mapping_survives,
+    assert_no_ash_warning,
+    assert_refusal,
+)
+from tests.unit.data_loss.mcp_deliveries.dl_express_delivery_doubles import (
+    deliver_zip,
+    read_tree,
+    with_name_bytes_replaced,
+    zip_bytes,
+)
+
+pytestmark = pytest.mark.unit
+
+SESSION = "dl-zip-session"
+
+README = ("README.md", b"hello\n")
+APP_ONE = ("src/app.py", b"print('one')  # dlcanary\n")
+GUIDE = ("docs/guide.md", b"guide\n")
+
+
+@pytest.fixture
+def previous(tmp_path):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    deliver_zip(
+        zip_bytes([("README.md", b"old\n")]),
+        session_id=SESSION,
+        workspace_root=workspace,
+    )
+    bound = sd.get_session_source_dir(SESSION)
+    yield workspace, bound
+    sd.clear_source(SESSION, workspace_root=workspace)
+
+
+def assert_previous_kept(workspace, bound) -> None:
+    assert sd.get_session_source_dir(SESSION) == bound
+    assert read_tree(bound) == {"README.md": b"old\n"}
+    assert list((workspace / SESSION / "incoming").glob("*.zip")) == []
+
+
+def duplicate_members(second_name: str) -> bytes:
+    """README, the first app.py, a second member under *second_name*, then the
+    guide. An exact repeat makes zipfile warn about the duplicate name, which
+    is the point of the fixture, so that warning is expected here."""
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore", message="Duplicate name", category=UserWarning
+        )
+        return zip_bytes([README, APP_ONE, (second_name, b"print('two')\n"), GUIDE])
+
+
+def test_the_unmutated_archive_is_delivered_whole(previous, capture):
+    workspace, _ = previous
+    data = zip_bytes([README, APP_ONE, GUIDE])
+    bound = deliver_zip(data, session_id=SESSION, workspace_root=workspace)
+    assert_mapping_survives(
+        dict((README, APP_ONE, GUIDE)),
+        read_tree(bound),
+        bad_key=None,
+    )
+    assert_no_ash_warning(capture)
+
+
+def test_a_member_repeated_exactly_refuses_the_archive_by_name(previous):
+    workspace, bound = previous
+    data = duplicate_members("src/app.py")
+    with pytest.raises(ValueError) as excinfo:
+        deliver_zip(data, session_id=SESSION, workspace_root=workspace)
+    assert_refusal(excinfo, ValueError, "'src/app.py'", "both extract to")
+    assert_previous_kept(workspace, bound)
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        pytest.param("./src/app.py", id="bad-path-dot-prefix"),
+        pytest.param("src//app.py", id="bad-path-empty-segment"),
+        pytest.param("src/./app.py", id="bad-path-dot-segment"),
+    ],
+)
+def test_a_member_spelled_another_way_to_one_path_refuses_the_archive(
+    previous, spelling
+):
+    workspace, bound = previous
+    data = duplicate_members(spelling)
+    with pytest.raises(ValueError) as excinfo:
+        deliver_zip(data, session_id=SESSION, workspace_root=workspace)
+    assert_refusal(excinfo, ValueError, "'src/app.py'", "both extract to")
+    assert_previous_kept(workspace, bound)
+
+
+def test_a_name_cut_at_a_nul_collides_with_the_name_before_it(previous):
+    workspace, bound = previous
+    data = zip_bytes([README, APP_ONE, ("src/app.pyQx", b"print('two')\n"), GUIDE])
+    data = with_name_bytes_replaced(
+        data, b"src/app.pyQx", b"src/app.py" + bytes([0]) + b"x"
+    )
+    with pytest.raises(ValueError) as excinfo:
+        deliver_zip(data, session_id=SESSION, workspace_root=workspace)
+    assert_refusal(excinfo, ValueError, "'src/app.py'", "both extract to")
+    assert_previous_kept(workspace, bound)
+
+
+@pytest.mark.skipif(
+    sys.platform in ("darwin", "win32"),
+    reason="only case-folding volumes merge the two names",
+)
+def test_names_that_differ_only_in_case_are_both_kept_where_the_volume_keeps_both(
+    previous,
+):
+    workspace, _ = previous
+    data = zip_bytes(
+        [README, ("docs/Notes.md", b"first\n"), ("docs/notes.md", b"second\n")]
+    )
+    bound = deliver_zip(data, session_id=SESSION, workspace_root=workspace)
+    tree = read_tree(bound)
+    assert tree["docs/Notes.md"] == b"first\n"
+    assert tree["docs/notes.md"] == b"second\n"
+
+
+@pytest.mark.skipif(
+    sys.platform not in ("darwin", "win32"),
+    reason="only case-folding volumes merge the two names",
+)
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason=(
+        "whether names that differ only in letter case are refused on every "
+        "platform or only where the volume folds them is the owner's call"
+    ),
+)
+def test_names_that_differ_only_in_case_are_refused_naming_both(previous):
+    workspace, bound = previous
+    data = zip_bytes(
+        [README, ("docs/Notes.md", b"first\n"), ("docs/notes.md", b"second\n")]
+    )
+    with pytest.raises(ValueError) as excinfo:
+        deliver_zip(data, session_id=SESSION, workspace_root=workspace)
+    assert_refusal(excinfo, ValueError, "'docs/Notes.md'", "'docs/notes.md'")
+    assert_previous_kept(workspace, bound)
+
+
+def test_a_member_with_an_empty_name_refuses_the_archive(previous):
+    workspace, bound = previous
+    data = zip_bytes([README, ("", b"x"), GUIDE])
+    with pytest.raises(ValueError) as excinfo:
+        deliver_zip(data, session_id=SESSION, workspace_root=workspace)
+    assert_refusal(excinfo, ValueError, "empty name")
+    assert_previous_kept(workspace, bound)
+
+
+def test_a_member_name_that_is_not_utf8_refuses_the_archive(previous):
+    workspace, bound = previous
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr(README[0], README[1])
+        info = zipfile.ZipInfo("docs/gQide.md")
+        info.flag_bits |= 0x800
+        archive.writestr(info, b"x")
+        archive.writestr(GUIDE[0], GUIDE[1])
+    data = with_name_bytes_replaced(
+        buffer.getvalue(), b"docs/gQide.md", b"docs/g" + bytes([0xFF]) + b"ide.md"
+    )
+    with pytest.raises(ValueError):
+        deliver_zip(data, session_id=SESSION, workspace_root=workspace)
+    assert_previous_kept(workspace, bound)
+
+
+def test_an_archive_cut_before_its_end_record_is_refused(previous):
+    workspace, bound = previous
+    data = zip_bytes([README, APP_ONE, GUIDE])
+    with pytest.raises((zipfile.BadZipFile, ValueError)):
+        deliver_zip(data[:-30], session_id=SESSION, workspace_root=workspace)
+    assert_previous_kept(workspace, bound)

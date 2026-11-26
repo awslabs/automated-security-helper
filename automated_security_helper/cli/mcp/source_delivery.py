@@ -2193,6 +2193,34 @@ def _with_the_disk_advice(
     return f"{text}{' ' if text.endswith('.') else '. '}{advice}"
 
 
+#: git clone's report of repository paths a case- or normalization-folding
+#: volume merged (git runs with LC_MESSAGES=C, so the text is English).
+_COLLIDED_PATHS_MARKER = "the following paths have collided"
+
+
+def _report_collided_paths(stderr: str) -> None:
+    """Name the repository paths git could not all write to this volume.
+
+    git exits 0 and writes one file of each colliding group, so the delivered
+    tree lacks the others and nothing else says so. The paths are file names,
+    never file content.
+    """
+    _, marker, tail = stderr.partition(_COLLIDED_PATHS_MARKER)
+    if not marker:
+        return
+    paths = [
+        line.strip()
+        for line in tail.splitlines()
+        if line[:1] in (" ", "\t") and line.strip()
+    ]
+    _logger.warning(
+        "git delivered one file of each group of repository paths that differ "
+        "only in case or Unicode normalization on this volume; the delivered "
+        "tree lacks the others of: %s",
+        ", ".join(paths) or "(git named none)",
+    )
+
+
 def _clone(
     url: str,
     ref: Optional[str],
@@ -2291,6 +2319,7 @@ def _clone(
                 "has no commits or does not exist. Name a ref to deliver.",
                 McpErrorType.GIT_CLONE_FAILED.value,
             )
+        _report_collided_paths(result.stderr)
         return
 
     # A shallow clone is single-branch, so a ref off the default branch is not in
@@ -2920,6 +2949,7 @@ def _finalize_zip_upload(
                 raise ValueError(f"too many files in zip: {len(infos)} > {_MAX_FILES}")
 
             total_uncompressed = 0
+            extracted_as: dict[str, str] = {}
             for info in infos:
                 # The name as the archive spells it. On Windows the reader
                 # rewrites a backslash in ``filename`` to ``/`` (ZipInfo keeps
@@ -2927,6 +2957,25 @@ def _finalize_zip_upload(
                 # by ``filename`` was refused on POSIX and admitted on Windows
                 # as a nested path; one spelling is judged on every platform.
                 _validate_zip_member(info.orig_filename)
+                if not info.is_dir():
+                    # Two members that extract to one path would be written one
+                    # over the other, the later winning, with nothing said. The
+                    # path is judged as extraction builds it: empty and "."
+                    # components are dropped, so "./a", "a//b" and "a/./b" are
+                    # the same files as "a" and "a/b".
+                    extracted_key = "/".join(
+                        part
+                        for part in info.filename.split("/")
+                        if part not in ("", ".")
+                    )
+                    if extracted_key in extracted_as:
+                        raise ValueError(
+                            f"zip entries {extracted_as[extracted_key]!r} and "
+                            f"{info.filename!r} both extract to "
+                            f"{extracted_key!r}; refusing the archive rather "
+                            "than keep one of them"
+                        )
+                    extracted_as[extracted_key] = info.filename
                 total_uncompressed += info.file_size
                 if total_uncompressed > _MAX_EXTRACTED_BYTES:
                     raise ValueError(
