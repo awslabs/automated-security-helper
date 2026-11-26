@@ -5,6 +5,7 @@
 
 import json
 import re
+from collections import Counter
 from typing import Annotated, Literal, TYPE_CHECKING, Any, ClassVar, Dict, List, Tuple
 
 from pydantic import Field, PrivateAttr, ValidationInfo, field_validator
@@ -302,12 +303,22 @@ class UnusedSuppressionsReporter(ReporterPluginBase[UnusedSuppressionsReporterCo
         # Identify unused suppressions
         used_ids = set(used_suppressions)
         unused_suppressions = []
-        for suppression in all_suppressions:
+        # Entries that count as used only because they share an id with another
+        # entry (two entries that differ only inside one engine block have one
+        # id), so the report cannot say which of them a finding used.
+        written_counts = Counter(written.values())
+        resolved_counts = Counter(s.id for s in all_suppressions)
+        undecided: List[tuple] = []
+        for index, suppression in enumerate(all_suppressions):
             if suppressions_ignored:
                 break
             if written[id(suppression)] in used_ids:
+                if written_counts[written[id(suppression)]] > 1:
+                    undecided.append((index, suppression))
                 continue
             if suppression.id in used_ids and suppression.id not in written_ids:
+                if resolved_counts[suppression.id] > 1:
+                    undecided.append((index, suppression))
                 continue
             unused_suppressions.append(suppression)
 
@@ -338,6 +349,28 @@ class UnusedSuppressionsReporter(ReporterPluginBase[UnusedSuppressionsReporterCo
         if suppressions_ignored:
             report_data["summary"]["evaluated"] = False
             report_data["not_evaluated"] = self.NOT_EVALUATED
+        elif undecided:
+            # Counted as used (the three numbers are unchanged), and listed here
+            # so that `ash config lint --fix-unused`, which reads only
+            # unused_suppressions, never comments one of them out.
+            report_data["undecided_suppressions"] = [
+                {
+                    **self._suppression_to_dict(s, recorded.get(id(s))),
+                    "location": f"global_settings.suppressions[{index}]",
+                }
+                for index, s in undecided
+            ]
+            report_data["summary"]["undecided_suppressions"] = len(undecided)
+            places = ", ".join(
+                f"global_settings.suppressions[{index}]" for index, _ in undecided
+            )
+            ASH_LOGGER.warning(
+                f"The unused-suppressions report cannot tell {places} apart: "
+                "they share one suppression id (they differ only inside an "
+                "engine block, or not at all), so a finding that used one counts "
+                "for all of them. They are listed under undecided_suppressions, "
+                "not as unused."
+            )
 
         # A suppression is matched against the findings a scanner reports. A
         # scanner that did not run (its tool missing, an error, or excluded for
@@ -401,6 +434,12 @@ class UnusedSuppressionsReporter(ReporterPluginBase[UnusedSuppressionsReporterCo
             markdown_output = self._generate_markdown_report(
                 report_data, unused_suppressions, recorded
             )
+            # A lone surrogate in a reason cannot be written as UTF-8 and used to
+            # raise out of the write, losing the whole report: it is written as
+            # an escape instead.
+            markdown_output = markdown_output.encode(
+                "utf-8", "backslashreplace"
+            ).decode("utf-8")
 
             # Write the markdown file separately
             if hasattr(self.context, "output_dir"):
@@ -427,8 +466,12 @@ class UnusedSuppressionsReporter(ReporterPluginBase[UnusedSuppressionsReporterCo
             # Return JSON as the primary output
             return json_output
         elif output_format == "markdown":
-            return self._generate_markdown_report(
-                report_data, unused_suppressions, recorded
+            return (
+                self._generate_markdown_report(
+                    report_data, unused_suppressions, recorded
+                )
+                .encode("utf-8", "backslashreplace")
+                .decode("utf-8")
             )
         else:
             return json.dumps(report_data, indent=2, default=str)
@@ -528,6 +571,26 @@ class UnusedSuppressionsReporter(ReporterPluginBase[UnusedSuppressionsReporterCo
         for field in (*PACKAGE_SUPPRESSION_FIELDS, "symbol", "image"):
             if getattr(suppression, field) is not None:
                 data[field] = shown(field)
+        # The scope is part of the entry's id, so the report carries it: without
+        # it the id rebuilt from this dict is the unscoped twin's, and the
+        # linter's fixer comments out the twin (a used entry) instead of this one.
+        if suppression.resource_id is not None:
+            data["resource_id"] = shown("resource_id")
+        scope = suppression.scope
+        if scope is not None:
+            written_scope = (recorded or {}).get("scope")
+            if not isinstance(written_scope, dict):
+                written_scope = {}
+            scope_data: Dict[str, Any] = {}
+            for field in ("resource_id", "resource_type"):
+                value = written_scope.get(field, getattr(scope, field, None))
+                if value is not None:
+                    scope_data[field] = value
+            # Engine names only: the id carries names only, and a block's
+            # values can be read from the environment.
+            if scope.engines:
+                scope_data["engines"] = {name: {} for name in sorted(scope.engines)}
+            data["scope"] = scope_data
         return data
 
     @staticmethod
