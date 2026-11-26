@@ -41,14 +41,16 @@ _EXCLUSIONS = {
 
 
 #: The default of each option a client-delivered config may not set, per scanner;
-#: see ``ScannerManifest.denied_option_defaults``. snyk-code's and trivy-repo's
-#: whole sections are denied, so every one of their options is listed; for the
-#: others the denied options are the ones named in the default ``denied_paths`` and
-#: the ones its ``/scanners/*/options/offline`` and ``tool_version`` globs reach
-#: (hadolint has no ``tool_version`` option). A list default is compared with
-#: ``==``, so a delivered list holding the same items in another order is not the
-#: default. ``test_the_plugin_option_defaults_are_the_plugins`` derives the rows from
-#: the default ``denied_paths`` and checks each value against the plugin's model.
+#: see ``ScannerManifest.denied_option_defaults``. Every scanner here has a row.
+#: snyk-code's and trivy-repo's whole sections are denied, so every one of their
+#: options is listed; for the others the denied options are the ones named in the
+#: default ``denied_paths`` and the ones its ``/scanners/*/options/offline`` and
+#: ``tool_version`` globs reach (a scanner whose model has no ``tool_version``
+#: option lists none). A list default is compared with ``==``, so a delivered list
+#: holding the same items in another order is not the default.
+#: ``test_the_plugin_option_defaults_are_the_plugins`` derives the rows from the
+#: default ``denied_paths`` and the options model each manifest names, and checks
+#: each value against that model.
 _DENIED_OPTION_DEFAULTS: dict[str, dict[str, Any]] = {
     "betterleaks": {
         "config_file": None,
@@ -56,7 +58,8 @@ _DENIED_OPTION_DEFAULTS: dict[str, dict[str, Any]] = {
         "honor_tree_ignore_files": False,
         "offline": False,
     },
-    "credsweeper": {"tool_version": None},
+    "credsweeper": {"offline": False, "tool_version": None},
+    "dependency-check": {"offline": False},
     "ferret-scan": {
         "checks": "all",
         "confidence_levels": "all",
@@ -73,7 +76,8 @@ _DENIED_OPTION_DEFAULTS: dict[str, dict[str, Any]] = {
         "use_default_config": True,
         "validator_budget": None,
     },
-    "ggshield": {"tool_version": None},
+    "ggshield": {"offline": False, "tool_version": None},
+    "gosec": {"offline": False},
     "guarddog": {
         "ecosystems": ["pypi", "npm", "go", "github_action", "rubygems", "crates"],
         "exclude_rules": [],
@@ -84,6 +88,10 @@ _DENIED_OPTION_DEFAULTS: dict[str, dict[str, Any]] = {
         "verify": False,
     },
     "hadolint": {"config_file": None, "offline": False},
+    "kics": {"offline": False},
+    "kingfisher": {"offline": False},
+    "polaris": {"offline": False},
+    "secretlint": {"offline": False},
     "snyk-code": {
         "honor_tree_exclusions": False,
         "offline": False,

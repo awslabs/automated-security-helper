@@ -1556,42 +1556,25 @@ def _denied_plugin_option_defaults() -> Dict[tuple, Any]:
     Mapped to the option's default from the plugin's own model. These scanners
     have no section in the trusted base, so nothing else says what their
     default is. Read with the runtime-override matcher, so a glob entry such as
-    ``/scanners/*/options/tool_version`` counts.
+    ``/scanners/*/options/tool_version`` counts. The scanners are the manifests
+    that do not load by default, each with the options model its manifest names,
+    so a scanner merged later is read without an edit here.
     """
+    from automated_security_helper.base.plugin_manifest import resolve_ref
     from automated_security_helper.config.ash_config import RuntimeOverridesConfig
     from automated_security_helper.config.runtime_patch import (
         _denied_path_reason,
         known_plugin_keys,
     )
-    from automated_security_helper.plugin_modules.ash_ferret_plugins.ferret_scanner import (
-        FerretScannerConfigOptions,
-    )
-    from automated_security_helper.plugin_modules.ash_guarddog_plugins.guarddog_scanner import (
-        GuardDogScannerConfigOptions,
-    )
-    from automated_security_helper.plugin_modules.ash_betterleaks_plugins.betterleaks_scanner import (
-        BetterleaksScannerConfigOptions,
-    )
-    from automated_security_helper.plugin_modules.ash_hadolint_plugins.hadolint_scanner import (
-        HadolintScannerConfigOptions,
-    )
-    from automated_security_helper.plugin_modules.ash_snyk_plugins.snyk_code_scanner import (
-        SnykCodeScannerConfigOptions,
-    )
-    from automated_security_helper.plugin_modules.ash_trivy_plugins.trivy_repo_scanner import (
-        TrivyRepoScannerConfigOptions,
-    )
+    from automated_security_helper.plugin_manifests import scanner_manifests
 
     denied = RuntimeOverridesConfig().denied_paths
     keys = known_plugin_keys(None)
     found: Dict[tuple, Any] = {}
     for scanner, model in (
-        ("ferret-scan", FerretScannerConfigOptions()),
-        ("guarddog", GuardDogScannerConfigOptions()),
-        ("hadolint", HadolintScannerConfigOptions()),
-        ("betterleaks", BetterleaksScannerConfigOptions()),
-        ("snyk-code", SnykCodeScannerConfigOptions()),
-        ("trivy-repo", TrivyRepoScannerConfigOptions()),
+        (manifest.name, resolve_ref(manifest.options_model)())
+        for manifest in scanner_manifests()
+        if not manifest.default_enabled
     ):
         for option in type(model).model_fields:
             pointer = f"/scanners/{scanner}/options/{option}"

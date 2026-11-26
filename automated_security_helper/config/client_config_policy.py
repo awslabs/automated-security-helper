@@ -530,20 +530,21 @@ class _OptionDefaults(Mapping[Tuple[str, str], Any]):
 
 
 #: Defaults of the denied options of scanners that come from a plugin package
-#: (betterleaks, ferret-scan, guarddog, hadolint, snyk-code, trivy-repo). The trusted config
+#: (every scanner that does not load by default). The trusted config
 #: carries a built-in scanner's defaults, so a delivered value equal to one is
 #: accepted as no change; it need not carry a plugin's section at all, so
 #: without this a delivered file that wrote such a default would be refused.
 #: Used only where the trusted config has no value of its own. snyk-code's and
 #: trivy-repo's whole sections are denied (``ALWAYS_DENIED_PATHS``), so every
-#: one of their options is listed. For ferret-scan, guarddog and hadolint the
-#: denied options are listed: those named in the default ``denied_paths`` and
+#: one of their options is listed. For every other such scanner the denied
+#: options are listed: those named in the default ``denied_paths`` and
 #: the ones the ``/scanners/*/options/offline`` and ``tool_version`` globs reach
-#: (hadolint has no ``tool_version`` option). A list default is compared with
-#: ``==``, so a delivered list holding the same items in another order is not
-#: the default.
+#: (a scanner whose model has no ``tool_version`` option lists none). A list
+#: default is compared with ``==``, so a delivered list holding the same items in
+#: another order is not the default.
 #: ``test_the_plugin_option_defaults_are_the_plugins`` derives the list from the
-#: default ``denied_paths`` and checks each value against the plugin's model.
+#: default ``denied_paths`` and the options model each such manifest names, and
+#: checks each value against that model.
 #: Declared by each such scanner's manifest (``denied_option_defaults``), where the
 #: values sit beside the plugin that owns them, and read here by scanner name and
 #: option. A scanner whose plugin loads by default (``default_enabled``) declares
