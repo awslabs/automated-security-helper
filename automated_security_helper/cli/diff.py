@@ -44,7 +44,7 @@ def _refuse(reason: str, path: Path | None = None) -> NoReturn:
 
 def _load_results(path: Path) -> AshAggregatedResults:
     try:
-        return parse_full_scan_results(read_regular_file(path))
+        return parse_full_scan_results(read_regular_file(path), source=path)
     except ScanResultsRefused as exc:
         _refuse(exc.reason, path)
 

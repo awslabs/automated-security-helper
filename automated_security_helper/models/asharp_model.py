@@ -1708,6 +1708,16 @@ class AshAggregatedResults(RecordModel):
             if isinstance(results, list):
                 for index, finding in enumerate(results):
                     if not isinstance(finding, dict):
+                        # Named by its scanner, position and type, never its value.
+                        ASH_LOGGER.warning(
+                            shown_on_one_line(
+                                f"Entry {index} of the additional report of scanner "
+                                f"{scanner_name} is not an object "
+                                f"({type(finding).__name__}), so it is left out of "
+                                "the flat findings"
+                            ),
+                            extra=NO_MARKUP,
+                        )
                         continue
                     try:
                         flat_vuln = FlatVulnerability.from_additional_report(
