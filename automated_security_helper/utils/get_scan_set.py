@@ -53,6 +53,7 @@ from automated_security_helper.utils.error_text import redact_then_split
 from automated_security_helper.utils.git_command import git_argv, resolved_git
 from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
 from automated_security_helper.utils.scanned_tree import (
+    REASON_HARDLINK,
     REASON_LINK_LEAVES_TREE,
     TreeInputRefused,
     open_in_scanned_tree,
@@ -1806,8 +1807,15 @@ def get_ash_ignorespec_with_attribution(
     lines: list[str],
     source_dir: str | Path,
     debug: bool = False,
+    *,
+    skipped_negations: Optional[List[Tuple[str, Path]]] = None,
 ) -> tuple[IgnoreParser, dict[str, list[int]]]:
     """:func:`get_ash_ignorespec`, plus a record of which ignore file each rule came from.
+
+    A negation rule that cannot be compiled is skipped, which leaves the files an
+    earlier rule excluded excluded. When *skipped_negations* is a list, the marker
+    and the base directory of each such rule are appended to it, for
+    :func:`report_ignore_file_exclusions`.
 
     The parser compiles every rule into one ordered list, because that ordering
     *is* git's precedence and splitting it per file would break it. That leaves no
@@ -1939,8 +1947,11 @@ def get_ash_ignorespec_with_attribution(
         except _IGNORE_RULE_ERRORS as error:
             # One pattern the parser refuses used to raise out of here and abort
             # the scan, while the pruning pre-pass tolerated the same pattern.
-            # Skipped and said: the rule applies to nothing, so the scan set is
-            # larger, never smaller. The rule is the repository's text, shown
+            # Skipped and said: the rule applies to nothing. A positive rule that
+            # is skipped leaves the scan set larger; a negation that is skipped
+            # leaves what an earlier rule excluded excluded, so the files it would
+            # have brought back are named afterwards
+            # (report_ignore_file_exclusions). The rule is the repository's text, shown
             # and not obeyed. The whole message is shown here, once, on one
             # line, with the rule quoted so its edges are visible: the sinks
             # keep tab, newline and carriage return of a plain message as they
@@ -1955,11 +1966,83 @@ def get_ash_ignorespec_with_attribution(
                 ),
                 extra=NO_MARKUP,
             )
+            if skipped_negations is not None and rule.lstrip().startswith("!"):
+                skipped_negations.append((current_marker, current_base_path))
             continue
         rule_ids_by_marker.setdefault(current_marker, []).extend(
             id(rule) for rule in parser.rules[added_from:]
         )
     return parser, rule_ids_by_marker
+
+
+def _hard_link_refusals(
+    lines: Sequence[str], root: Path
+) -> List[Tuple[str, str, Path]]:
+    """``("hardlink", marker, base)`` for each ignore file the report lists as
+    refused for a second hard link (a SKIPPED line, :func:`_skip_ignore_file`)."""
+    found: List[Tuple[str, str, Path]] = []
+    for line in lines:
+        if not line.startswith(SKIPPED_MARKER_PREFIX):
+            continue
+        body = line[len(SKIPPED_MARKER_PREFIX) :]
+        marker, separator, reason = body.partition(": ")
+        if not separator or REASON_HARDLINK not in reason:
+            continue
+        if marker.startswith(SOURCE_DIR_TOKEN):
+            relative = marker[len(SOURCE_DIR_TOKEN) :].lstrip("/")
+            parent = PurePosixPath(relative).parent
+            base = root if str(parent) == "." else root / parent
+        elif Path(marker).is_absolute():
+            base = Path(marker).parent
+        else:
+            base = root
+        found.append(("hardlink", marker, _confine_base_path(base, root, marker)))
+    return found
+
+
+def _warn_about_files_a_refused_source_may_have_kept(
+    path: str | Path,
+    paths_by_marker: Dict[str, List[str]],
+    sources: Sequence[Tuple[str, str, Path]],
+) -> None:
+    """One warning per refused source: the files below its directory that other
+    rules left out, which a negation in it may have brought back.
+
+    Over-approximate by design: every excluded file below the directory is named,
+    and the sentence says only what is true of each of them.
+    """
+    seen: set[Tuple[str, str]] = set()
+    for kind, marker, base in sources:
+        if (kind, marker) in seen:
+            continue
+        seen.add((kind, marker))
+        candidates = sorted(
+            {
+                relative_display(excluded, path)
+                for other, excluded_files in paths_by_marker.items()
+                if other not in (ASH_INCLUSIONS_MARKER, BUNDLED_CDK_MARKER)
+                for excluded in excluded_files
+                if Path(os.path.abspath(excluded)).is_relative_to(base)
+            }
+        )
+        if not candidates:
+            continue
+        noun = "file" if len(candidates) == 1 else "files"
+        if kind == "negation":
+            text = (
+                f"{marker} has a negation rule that could not be compiled (see "
+                f"the warning above), so it brings back none of the "
+                f"{len(candidates)} {noun} below its directory that other rules "
+                f"leave out of the scan set: {_named_with_count(candidates)}"
+            )
+        else:
+            text = (
+                f"{marker} was skipped (it has more than one hard link), so no "
+                f"negation in it brings back any of the {len(candidates)} {noun} "
+                "below its directory that other ignore files leave out of the "
+                f"scan set: {_named_with_count(candidates)}"
+            )
+        ASH_LOGGER.warning(shown_on_one_line(text), extra=NO_MARKUP)
 
 
 def report_ignore_file_exclusions(
@@ -1972,8 +2055,15 @@ def report_ignore_file_exclusions(
     pruned_counts: Optional[Dict[str, int]] = None,
     honored: bool = True,
     skipped_ignore_files: int = 0,
+    skipped_rule_sources: Sequence[Tuple[str, str, Path]] = (),
 ) -> dict[str, int]:
     """Log how many files each ignore file removed from the scan set.
+
+    *skipped_rule_sources* holds ``(kind, marker, base)`` for each negation that
+    could not be compiled (kind ``"negation"``) and each ignore file refused for a
+    second hard link (kind ``"hardlink"``): what git would have read there may have
+    brought files back, so the files below *base* that other rules left out are
+    named in one warning per source.
 
     Making nested ignore files work means ASH scans *less* than it used to: a
     vendored directory that ships its own ``.gitignore`` now takes its own source
@@ -2048,6 +2138,10 @@ def report_ignore_file_exclusions(
             continue
         counts[marker] = counts.get(marker, 0) + 1
         paths_by_marker.setdefault(marker, []).append(excluded_file)
+
+    _warn_about_files_a_refused_source_may_have_kept(
+        path, paths_by_marker, skipped_rule_sources
+    )
 
     for ignorefile, pruned in (pruned_counts or {}).items():
         marker = _source_dir_marker(path, ignorefile)
@@ -3960,8 +4054,12 @@ def scan_set(
                 "honored for this scan (honor_ignore_files: false), so they remove "
                 "nothing from the scan set."
             )
+        refused_negations: List[Tuple[str, Path]] = []
         spec, rule_ids_by_marker = get_ash_ignorespec_with_attribution(
-            ashignore_content, source, debug=debug
+            ashignore_content,
+            source,
+            debug=debug,
+            skipped_negations=refused_negations,
         )
         ashscanset_list = get_files_not_matching_spec(
             source,
@@ -3995,6 +4093,10 @@ def scan_set(
                 for line in ashignore_content
                 if line.startswith(SKIPPED_MARKER_PREFIX)
             ),
+            skipped_rule_sources=[
+                ("negation", marker, base) for marker, base in refused_negations
+            ]
+            + _hard_link_refusals(ashignore_content, Path(os.path.abspath(source))),
         )
         if exclusions is not None:
             removed = _files_removed_by_ignore_files(
