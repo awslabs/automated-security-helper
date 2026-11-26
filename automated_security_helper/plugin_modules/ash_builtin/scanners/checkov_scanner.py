@@ -60,6 +60,7 @@ from automated_security_helper.utils.link_exclusions import (
 )
 from automated_security_helper.utils.error_text import text_without_values
 from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
+from automated_security_helper.utils.repeated_keys import repeated_yaml_key
 from automated_security_helper.plugin_modules.ash_builtin.scanners import (
     checkov_vcs_frameworks,
 )
@@ -155,6 +156,28 @@ _CHECKOV_UNSAFE_SKIP_PATH_CHARS = frozenset("()")
 _CHECKOV_VCS_CONF_DIR_ENV = dict(
     checkov_vcs_frameworks.vcs_conf_dir_env_vars(_VCS_CONFIGURATION_FRAMEWORKS)
 )
+
+
+def _yaml_read_cause(error: BaseException, path: Path) -> str:
+    """Why a YAML file was not read: a place or a cause, never the file's text."""
+    mark = getattr(error, "problem_mark", None)
+    if mark is not None:
+        return f"line {mark.line + 1}, column {mark.column + 1}"
+    if isinstance(error, UnicodeDecodeError):
+        try:
+            data = Path(path).read_bytes()
+            line = data.count(b"\n", 0, error.start) + 1
+            return f"it is not UTF-8 text from line {line}"
+        except OSError:
+            return "it is not UTF-8 text"
+    if isinstance(error, RecursionError):
+        return "it nests deeper than ASH's YAML reader follows"
+    if isinstance(error, ValueError):
+        return (
+            "it holds a value ASH's YAML reader cannot read, such as a date "
+            "that names no day"
+        )
+    return "it cannot be opened"
 
 
 def _known_ignore_skip_pattern(entry: str) -> str:
@@ -1468,17 +1491,63 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
         that cannot be parsed changes nothing: checkov reads it itself and
         reports it.
         """
+        name = Path(config_file).name
         try:
             with open(config_file, encoding="utf-8") as handle:
-                parsed = yaml.safe_load(handle)
-        except (OSError, UnicodeDecodeError, yaml.YAMLError) as error:
-            ASH_LOGGER.debug(
-                f"Could not read the checkov config file {config_file} for its "
-                f"framework and skip-path values: {error}",
+                text = handle.read()
+            parsed = yaml.safe_load(text)
+        except (OSError, ValueError, RecursionError, yaml.YAMLError) as error:
+            ASH_LOGGER.warning(
+                f"ASH could not read the checkov config file {name} "
+                f"({_yaml_read_cause(error, Path(config_file))}), so its framework, "
+                "skip-framework and skip-path values are not folded onto the "
+                "command line; checkov reads the file itself.",
                 extra=NO_MARKUP,
             )
             return {}
+        try:
+            repeat = repeated_yaml_key(yaml.compose(text, Loader=yaml.SafeLoader))
+        except (ValueError, RecursionError, yaml.YAMLError):
+            repeat = None
+        if repeat is not None:
+            ASH_LOGGER.warning(
+                f"The checkov config file {name}: {repeat.describe()}. ASH reads "
+                "the last writing.",
+                extra=NO_MARKUP,
+            )
         return parsed if isinstance(parsed, dict) else {}
+
+    @staticmethod
+    def _file_list(values: Any, key: str, name: str) -> Optional[List[str]]:
+        """The text entries of a list-valued key of the config file.
+
+        A value that is neither a list nor a string gives None (nothing is
+        passed). An entry that is not text, or is blank, is left out and named
+        by position; the other entries are kept.
+        """
+        if values is None:
+            return None
+        if isinstance(values, str):
+            values = [values]
+        if not isinstance(values, list):
+            ASH_LOGGER.warning(
+                f"The {key!r} value in the checkov config file {name} is neither "
+                "a list nor a string, so none of it is passed to checkov.",
+                extra=NO_MARKUP,
+            )
+            return None
+        kept: List[str] = []
+        for position, item in enumerate(values, start=1):
+            if isinstance(item, str) and item.strip():
+                kept.append(item)
+                continue
+            reason = "is empty" if isinstance(item, str) else "is not text"
+            ASH_LOGGER.warning(
+                f"In the checkov config file {name}, entry {position} of {key!r} "
+                f"{reason}, so it is not passed to checkov; the other entries are.",
+                extra=NO_MARKUP,
+            )
+        return kept
 
     def _process_config_options(self):
         # Checkov config path
@@ -1525,6 +1594,7 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
         source_dir = Path(self.context.source_dir)
         context_config = getattr(self.context, "config", None)
         file_values: dict = {}
+        file_name = ""
         for index, conf_path in enumerate(possible_config_paths):
             configured = index == 0 and configured_file is not None
             if not resolved_path(conf_path, source_dir).exists():
@@ -1579,6 +1649,7 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
                     ToolExtraArg(key="--config-file", value=candidate.as_posix())
                 )
                 file_values = self._config_file_values(candidate.as_posix())
+                file_name = candidate.name
                 break
             if configured:
                 # Refused: the configured value takes no discovered
@@ -1600,15 +1671,10 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
         for item in dict.fromkeys([*self.config.options.additional_formats, "json"]):
             self.args.extra_args.append(ToolExtraArg(key="--output", value=item))
         frameworks = list(self.config.options.frameworks)
-        file_frameworks = file_values.get("framework")
-        if isinstance(file_frameworks, str):
-            file_frameworks = [file_frameworks]
-        if (
-            frameworks == ["all"]
-            and isinstance(file_frameworks, list)
-            and file_frameworks
-            and all(isinstance(item, str) for item in file_frameworks)
-        ):
+        file_frameworks = self._file_list(
+            file_values.get("framework"), "framework", file_name
+        )
+        if frameworks == ["all"] and file_frameworks:
             # The option is at its default and the operator's file names the
             # frameworks: the file's would have been overridden by the default
             # on the command line, so the file's are passed instead.
@@ -1616,16 +1682,16 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
         for item in frameworks:
             self.args.extra_args.append(ToolExtraArg(key="--framework", value=item))
         skip_frameworks: list[str] = list(self.config.options.skip_frameworks)
-        file_skip_frameworks = file_values.get("skip-framework")
-        if isinstance(file_skip_frameworks, str):
-            file_skip_frameworks = [file_skip_frameworks]
         for item in (
-            file_skip_frameworks if isinstance(file_skip_frameworks, list) else []
+            self._file_list(
+                file_values.get("skip-framework"), "skip-framework", file_name
+            )
+            or []
         ):
             # Passed on the command line too, since the command line's
             # --skip-framework list replaces the file's whole, and this scanner
             # passes one on almost every run (the VCS frameworks below).
-            if isinstance(item, str) and item.strip() and item not in skip_frameworks:
+            if item not in skip_frameworks:
                 skip_frameworks.append(item)
         if "all" in frameworks:
             # Checkov's "all" includes VCS server-configuration frameworks that
@@ -1641,16 +1707,14 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
             self.args.extra_args.append(
                 ToolExtraArg(key="--skip-framework", value=item)
             )
-        file_skips = file_values.get("skip-path")
-        if isinstance(file_skips, str):
-            file_skips = [file_skips]
-        for item in file_skips if isinstance(file_skips, list) else []:
+        for item in (
+            self._file_list(file_values.get("skip-path"), "skip-path", file_name) or []
+        ):
             # Passed on the command line too, since the command line's --skip-path
             # list replaces the file's whole.
-            if isinstance(item, str) and item.strip():
-                self.args.extra_args.append(
-                    ToolExtraArg(key=f"--skip-path={item}", value=None)
-                )
+            self.args.extra_args.append(
+                ToolExtraArg(key=f"--skip-path={item}", value=None)
+            )
 
         for item in KNOWN_IGNORE_PATHS:
             self.args.extra_args.append(
