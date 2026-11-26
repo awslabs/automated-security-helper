@@ -180,6 +180,10 @@ from automated_security_helper.utils.converter_refusals import inert_text
 from automated_security_helper.utils.directory_refusals import output_dir_unmakeable
 from automated_security_helper.utils.error_text import error_text, log_unexpected_error
 from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP, escape_markup
+from automated_security_helper.utils.repeated_keys import (
+    RepeatedKeyError,
+    loads_refusing_repeated_keys,
+)
 from automated_security_helper.utils.output_dir_links import (
     OUTPUT_RESULT_FILES,
     OUTPUT_WORKING_DIRS,
@@ -6841,6 +6845,49 @@ def _is_a_regular_report_file(path: Path) -> bool:
         return False
 
 
+class _WrittenSarifUnread(Exception):
+    """The written SARIF report cannot be read as a whole; the text says why."""
+
+
+def _read_written_sarif(path: Path) -> Tuple[Dict[str, Any], Optional[str]]:
+    """The written SARIF report as a mapping with a ``runs`` list, or why it is
+    not one. A key written twice is refused, as for any results file, because
+    JSON keeps only its last value and the count would be of the wrong one."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        document = loads_refusing_repeated_keys(text)
+    except RepeatedKeyError as error:
+        return {}, str(error)
+    except UnicodeDecodeError:
+        return {}, "it is not UTF-8"
+    except RecursionError:
+        return {}, "it is nested deeper than the parser follows"
+    except ValueError:
+        return {}, "it is not JSON"
+    except OSError as error:
+        return {}, f"it cannot be read ({type(error).__name__})"
+    if not isinstance(document, dict):
+        return {}, "it is not a JSON object"
+    if not isinstance(document.get("runs"), list):
+        return {}, "it holds no list of runs"
+    return document, None
+
+
+def _warn_of_unread_sarif_elements(path: Path, skipped: List[str]) -> None:
+    """Name the elements of the written report the exit code could not count."""
+    shown = ", ".join(skipped[:10])
+    if len(skipped) > 10:
+        shown += f", and {len(skipped) - 10} more"
+    ASH_LOGGER.warning(
+        shown_on_one_line(
+            f"The exit code counts the scan's findings, not {path.name}: "
+            f"{len(skipped)} element(s) of it could not be read: {shown}"
+        ),
+        extra=NO_MARKUP,
+    )
+
+
 def _gating_actionable_count(
     results: AshAggregatedResults,
     opts: ScanOptions,
@@ -6931,10 +6978,13 @@ def _gating_actionable_count(
         and report_sarif_written_this_run is not False
     ):
         try:
-            with open(sarif_file, encoding="utf-8") as f:
-                sarif_json = json.load(f)  # nosec
+            sarif_json, why_unread = _read_written_sarif(sarif_file)
+            if why_unread is not None:
+                # The count stays the model's, and the exit code's source is said.
+                raise _WrittenSarifUnread(why_unread)
 
             sarif_active = 0
+            skipped_elements: List[str] = []
             # The --min-severity question is answered on the file the count is
             # taken from. The model's own results can hold other findings: a
             # report phase over saved results writes this run's report from
@@ -6942,35 +6992,78 @@ def _gating_actionable_count(
             # Judging the model's results against a count made from the file
             # read a run whose only finding sat in the file as having none.
             file_has_qualifying = False
-            for sarif_run in sarif_json.get("runs", []):
-                for r in sarif_run.get("results", []):
-                    # A suppression hides the result only when it is in effect:
-                    # one whose state is rejected or underReview (SARIF 3.35.4)
-                    # was never an approval, so the finding counts and the scan
-                    # exits non-zero, as the per-scanner counts, the flat finding
-                    # and the workspace verdict already read it.
-                    if is_result_suppressed(r):
-                        continue
-                    # The one actionability rule, with the shared lookup: the
-                    # same threshold and the same severity reading the
-                    # --min-severity filter below applies to the model's results.
-                    if not _result_fails_its_scanner_threshold(
-                        r, threshold_for, sarif_run
-                    ):
+            for run_number, sarif_run in enumerate(sarif_json["runs"]):
+                if not isinstance(sarif_run, dict):
+                    skipped_elements.append(f"runs[{run_number}]")
+                    continue
+                run_results = sarif_run.get("results", [])
+                if not isinstance(run_results, list):
+                    skipped_elements.append(f"runs[{run_number}].results")
+                    continue
+                for result_number, r in enumerate(run_results):
+                    # One result that cannot be read is skipped and named; the
+                    # others are still counted.
+                    try:
+                        if not isinstance(r, dict):
+                            raise TypeError("not an object")
+                        # A suppression hides the result only when it is in
+                        # effect: one whose state is rejected or underReview
+                        # (SARIF 3.35.4) was never an approval, so the finding
+                        # counts and the scan exits non-zero, as the per-scanner
+                        # counts, the flat finding and the workspace verdict
+                        # already read it.
+                        if is_result_suppressed(r):
+                            continue
+                        # The one actionability rule, with the shared lookup:
+                        # the same threshold and the same severity reading the
+                        # --min-severity filter below applies to the model's
+                        # results.
+                        if not _result_fails_its_scanner_threshold(
+                            r, threshold_for, sarif_run
+                        ):
+                            continue
+                        # Rank as _severity_filters_finding ranks a model
+                        # result: the one severity rule
+                        # (utils.severity_ladder.result_severity) reads a
+                        # result's JSON form too.
+                        qualifies = (
+                            _SEVERITY_RANK.get(_resolve_result_severity(r), 1)
+                            >= min_sev_rank
+                        )
+                    except Exception:
+                        skipped_elements.append(
+                            f"runs[{run_number}].results[{result_number}]"
+                        )
                         continue
                     sarif_active += 1
-                    # Rank as _severity_filters_finding ranks a model result:
-                    # the one severity rule (utils.severity_ladder.result_severity)
-                    # reads a result's JSON form too.
-                    if (
-                        _SEVERITY_RANK.get(_resolve_result_severity(r), 1)
-                        >= min_sev_rank
-                    ):
+                    if qualifies:
                         file_has_qualifying = True
-            actionable_findings = sarif_active + non_sarif_actionable
-            counted_in_file = file_has_qualifying or non_sarif_qualifying
-        except Exception:  # nosec B110
-            pass  # Fall through to the unified-metrics count
+            if skipped_elements:
+                # As before, the count stays the model's when the report cannot
+                # be counted in full: a count of fewer results could loosen the
+                # gate. What is new is that the elements are named.
+                _warn_of_unread_sarif_elements(sarif_file, skipped_elements)
+            else:
+                actionable_findings = sarif_active + non_sarif_actionable
+                counted_in_file = file_has_qualifying or non_sarif_qualifying
+        except _WrittenSarifUnread as unread:
+            ASH_LOGGER.warning(
+                shown_on_one_line(
+                    f"The exit code counts the scan's findings, not "
+                    f"{sarif_file.name}: {unread}"
+                ),
+                extra=NO_MARKUP,
+            )
+        except Exception as error:  # nosec B110
+            # Fall through to the unified-metrics count, saying so.
+            ASH_LOGGER.warning(
+                shown_on_one_line(
+                    f"The exit code counts the scan's findings, not "
+                    f"{sarif_file.name}: it could not be counted "
+                    f"({type(error).__name__})"
+                ),
+                extra=NO_MARKUP,
+            )
 
     if min_sev_rank > 0 and actionable_findings > 0:
         if counted_in_file is not None:
