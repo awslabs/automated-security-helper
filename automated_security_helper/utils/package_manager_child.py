@@ -86,6 +86,7 @@ silently missing a file the tool would read in place.
 
 from __future__ import annotations
 
+import codecs
 import json
 import os
 import re
@@ -101,6 +102,7 @@ from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 from automated_security_helper.utils.log import ASH_LOGGER
 from automated_security_helper.utils.process_env import snapshot_environ
+from automated_security_helper.utils.repeated_keys import repeated_yaml_key
 
 #: pnpm's workspace settings file: pnpm 10 keeps ``auditConfig`` there as well as
 #: under ``pnpm`` in the manifest.
@@ -601,23 +603,76 @@ def _pnpm_workspace_copy(data: Optional[bytes], *, ignore_suppressions: bool) ->
     """
     import yaml
 
+    shown = "the repository's pnpm-workspace.yaml"
     default: Dict[str, object] = {"packages": ["."]}
     if data is None or ignore_suppressions:
         return yaml.safe_dump(default).encode("utf-8")
+    body = data[3:] if data.startswith(codecs.BOM_UTF8) else data
     try:
-        document = yaml.safe_load(data.decode("utf-8-sig"))
-    except (ValueError, RecursionError, yaml.YAMLError):
+        text = body.decode("utf-8")
+    except UnicodeDecodeError as error:
+        # Node reads an invalid byte as U+FFFD and parses on, as it does for the
+        # manifest above; the file's auditConfig and globs still cross.
+        line = body.count(b"\n", 0, error.start) + 1
+        ASH_LOGGER.warning(
+            f"npm-audit: {shown} holds bytes that are not UTF-8 (the first on "
+            f"line {line}); they are read as U+FFFD, the replacement character, "
+            "so its auditConfig and packages list still reach the private copy.",
+            extra={"markup": False},
+        )
+        text = body.decode("utf-8", errors="replace")
+    try:
+        document = yaml.safe_load(text)
+    except (ValueError, RecursionError, yaml.YAMLError) as error:
+        ASH_LOGGER.warning(
+            f"npm-audit: {shown} could not be read as YAML "
+            f"({_yaml_read_cause(error)}), so nothing of it reaches the private "
+            "copy: an auditConfig ignore list in it does not apply to this audit.",
+            extra={"markup": False},
+        )
         return yaml.safe_dump(default).encode("utf-8")
-    if not isinstance(document, dict) or "auditConfig" not in document:
+    if document is not None and not isinstance(document, dict):
+        ASH_LOGGER.warning(
+            f"npm-audit: {shown} is not a mapping, so nothing of it reaches the "
+            "private copy.",
+            extra={"markup": False},
+        )
+    if not isinstance(document, dict):
+        return yaml.safe_dump(default).encode("utf-8")
+    try:
+        repeat = repeated_yaml_key(yaml.compose(text, Loader=yaml.SafeLoader))
+    except (ValueError, RecursionError, yaml.YAMLError):
+        repeat = None
+    if repeat is not None:
+        ASH_LOGGER.warning(
+            f"npm-audit: {shown}: {repeat.describe()}. ASH reads the last "
+            "writing, so what the earlier ones set does not reach the private copy.",
+            extra={"markup": False},
+        )
+    if "auditConfig" not in document:
         return yaml.safe_dump(default).encode("utf-8")
     copied: Dict[str, object] = {
         "auditConfig": document["auditConfig"],
         "packages": ["."],
     }
     packages = document.get("packages")
-    if isinstance(packages, list) and all(isinstance(p, str) for p in packages):
+    if packages is not None and not isinstance(packages, list):
+        ASH_LOGGER.warning(
+            f"npm-audit: the packages value in {shown} is not a list, so the "
+            "private copy names the package itself.",
+            extra={"markup": False},
+        )
+    if isinstance(packages, list):
         inside = []
-        for glob in packages:
+        for position, glob in enumerate(packages, start=1):
+            if not isinstance(glob, str):
+                ASH_LOGGER.warning(
+                    f"npm-audit: entry {position} of the packages list in {shown} "
+                    "is not text, so the private copy leaves it out; the other "
+                    "globs are kept.",
+                    extra={"markup": False},
+                )
+                continue
             refusal = _member_glob_refusal(glob)
             if refusal is None:
                 inside.append(glob)
@@ -629,7 +684,7 @@ def _pnpm_workspace_copy(data: Optional[bytes], *, ignore_suppressions: bool) ->
                 if glob.startswith("!")
                 else ""
             )
-            ASH_LOGGER.debug(
+            ASH_LOGGER.warning(
                 f"npm-audit: the pnpm-workspace.yaml member glob {glob!r} "
                 f"{refusal}, so the private copy leaves it out{widens}",
                 extra={"markup": False},
@@ -637,6 +692,19 @@ def _pnpm_workspace_copy(data: Optional[bytes], *, ignore_suppressions: bool) ->
         if inside:
             copied["packages"] = inside
     return yaml.safe_dump(copied).encode("utf-8")
+
+
+def _yaml_read_cause(error: BaseException) -> str:
+    """Why a YAML text was not read: a place or a cause, never the text."""
+    mark = getattr(error, "problem_mark", None)
+    if mark is not None:
+        return f"line {mark.line + 1}, column {mark.column + 1}"
+    if isinstance(error, RecursionError):
+        return "it nests deeper than ASH's YAML reader follows"
+    return (
+        "it holds a value ASH's YAML reader cannot read, such as a date that "
+        "names no day"
+    )
 
 
 def _member_glob_stays_inside(glob: str) -> bool:
