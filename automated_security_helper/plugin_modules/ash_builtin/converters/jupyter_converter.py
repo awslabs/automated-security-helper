@@ -52,6 +52,10 @@ from automated_security_helper.utils.get_scan_set import (
     scan_set,
 )
 from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
+from automated_security_helper.utils.repeated_keys import (
+    RepeatedKeyError,
+    loads_refusing_repeated_keys,
+)
 from automated_security_helper.utils.normalizers import get_normalized_filename
 from automated_security_helper.utils.suppression_matcher import (
     active_ignore_paths,
@@ -213,6 +217,9 @@ def _parse_notebook(
     an input error, which a reviewed suppression can accept, rather than a tool
     failure, which nothing can. The reason is ASH's own words and quotes nothing
     from the file: a failed input's reason reaches the results and the reports.
+    A notebook that writes a key twice, at any depth, is refused with the key and
+    where it repeats, since readers disagree on which of the two values is the
+    notebook's.
 
     The structure check follows the declared nbformat version, because nbconvert
     reads every version with ``as_version=4``: a version 4 or later file keeps
@@ -231,7 +238,12 @@ def _parse_notebook(
     except UnicodeDecodeError:
         return None, "its text is not UTF-8"
     try:
-        notebook = json.loads(text)
+        notebook = loads_refusing_repeated_keys(text)
+    except RepeatedKeyError as repeated:
+        # Readers disagree on a notebook that writes a key twice: json.loads and
+        # nbformat keep the last, a reader that keeps the first gets other cells.
+        # The key and where it repeats name the place; no value is quoted.
+        return None, str(repeated)
     except ValueError:
         return None, "its text is not JSON"
     except RecursionError:
@@ -1032,7 +1044,10 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
 
     @staticmethod
     def _stage_notebook(
-        content: bytes, staged: Path, notebook: Optional[Dict[str, Any]] = None
+        content: bytes,
+        staged: Path,
+        notebook: Optional[Dict[str, Any]] = None,
+        display: Optional[str] = None,
     ) -> str:
         """Write the notebook nbconvert will read, and choose its exporter.
 
@@ -1079,6 +1094,17 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
                     ):
                         del language_info["file_extension"]
                         removed = True
+                        if display is not None:
+                            ASH_LOGGER.warning(
+                                shown_on_one_line(
+                                    f"Converting '{display}': "
+                                    "/metadata/language_info/file_extension is not "
+                                    "a plain extension, so the copy nbconvert reads "
+                                    "leaves it out and the converted file takes "
+                                    "nbconvert's default extension"
+                                ),
+                                extra=NO_MARKUP,
+                            )
                 if removed:
                     content = json.dumps(notebook).encode("utf-8")
         staged.write_bytes(content)
@@ -1485,7 +1511,12 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
                     run_dir.mkdir()
                     output_dir = Path(nbconvert_out)
                     staged_notebook = run_dir.joinpath(f"{_STAGED_NAME}.ipynb")
-                    exporter = self._stage_notebook(content, staged_notebook, parsed)
+                    exporter = self._stage_notebook(
+                        content,
+                        staged_notebook,
+                        parsed,
+                        relative_display(ipynb_file, self.context.source_dir),
+                    )
                     with confinement:
                         self._run_nbconvert(
                             staged_notebook, output_dir, ipynb_file, exporter
