@@ -651,7 +651,17 @@ def _run_on_daemon(
                         return ("exit", 1)
                     if "exit" in frame:
                         code = frame["exit"]
-                        return ("exit", code if isinstance(code, int) else 1)
+                        # A whole number a process can exit with. A boolean is
+                        # an int to Python (False would read as success), and
+                        # 256 or -1 would be cut to another status by the OS.
+                        if type(code) is int and 0 <= code <= 255:
+                            return ("exit", code)
+                        _note(
+                            "ash express: the daemon reported an exit code that "
+                            "is not a whole number from 0 to 255; the scan's "
+                            "exit code is reported as 1."
+                        )
+                        return ("exit", 1)
             except KeyboardInterrupt:
                 # The second Ctrl-C (or second SIGTERM): the cold run's
                 # die-now ending, at once, with that signal's exit code.
