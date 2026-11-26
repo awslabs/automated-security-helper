@@ -52,7 +52,7 @@ from pathlib import Path
 from time import monotonic as _monotonic
 from typing import Any, Callable, Dict, List, Optional
 
-from automated_security_helper.utils.log import ASH_LOGGER
+from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
 from automated_security_helper.utils.redacted_model import (
     EnvResolvedScalar,
     without_env_scalars,
@@ -79,11 +79,24 @@ def _discover_external_scanner_plugin_packages() -> list:
             from importlib.metadata import packages_distributions
 
         pkg_dist = packages_distributions()
-    except Exception:
+    except Exception as error:
         # packages_distributions() reads installed metadata, which can be missing
         # or unreadable in a frozen or vendored install. Discovery coming back
         # empty is not fatal, and must not be: the vendored packages are loaded
-        # either way.
+        # either way. The loss is said, though: the library does not say which
+        # distribution broke, so the warning names the read and its cost, and the
+        # traceback (where the distribution shows) goes to the debug log. The
+        # error's own text can carry a value read from the environment, so only
+        # its type is in the warning.
+        ASH_LOGGER.warning(
+            "Could not read the installed distributions' metadata "
+            f"({type(error).__name__}), so scanner plugins installed as "
+            "ash_*_plugins distributions are left out of this scanner list; the "
+            "plugin packages ASH ships are listed as usual"
+        )
+        from automated_security_helper.utils.error_text import traceback_text
+
+        ASH_LOGGER.debug(traceback_text(error), extra=NO_MARKUP)
         pkg_dist = {}
 
     # A distribution whose metadata carries no readable Name appears here as
