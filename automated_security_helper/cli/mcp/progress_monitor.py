@@ -6,11 +6,10 @@ Background scan-progress monitor for the ASH MCP server.
 """
 
 import asyncio
-import json
 import os
 import stat
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
 
 from mcp.server.mcpserver import Context
 
@@ -22,6 +21,7 @@ from automated_security_helper.core.resource_management.scan_registry import (
     MCScanStatus,
 )
 from automated_security_helper.utils.log import ASH_LOGGER
+from automated_security_helper.utils.repeated_keys import loads_refusing_repeated_keys
 from automated_security_helper.utils.terminal_text import raw_controls_on_one_line
 
 logger = ASH_LOGGER
@@ -123,7 +123,7 @@ def _build_findings_summary(severity_counts: dict) -> str:
     )
 
 
-def _findings_in(final_results: dict) -> Tuple[int, dict]:
+def _findings_in(final_results: dict) -> Tuple[int, dict, List[str]]:
     """The finding count and per-severity counts of a ``mcp_get_scan_results`` reply.
 
     The reply carries the aggregated results' ``summary_stats``: its
@@ -132,25 +132,51 @@ def _findings_in(final_results: dict) -> Tuple[int, dict]:
     ``severity_counts``, which is what this monitor used to read, so every
     completed scan was announced as having no findings whatever it found.
 
-    ``total`` is read when it is a number; otherwise the non-suppressed
-    severities are summed, which is how the model derives it.
+    ``total`` is read when it is a whole number of zero or more; otherwise the
+    non-suppressed severities are summed, which is how the model derives it.
+
+    The third item names what could not be read, so a count that is missing
+    from the summary is never announced as a clean scan. A reply that carries
+    no ``summary_stats``, ``severity_counts`` or ``total`` at all names nothing.
     """
+    problems: List[str] = []
     stats = final_results.get("summary_stats")
+    if stats is None:
+        return 0, {}, problems
     if not isinstance(stats, dict):
-        return 0, {}
-    severity_counts = stats.get("severity_counts")
-    if not isinstance(severity_counts, dict):
-        severity_counts = {}
+        problems.append(f"summary_stats is a {type(stats).__name__}, not an object")
+        return 0, {}, problems
+    raw_counts = stats.get("severity_counts")
+    severity_counts: Dict[str, int] = {}
+    if raw_counts is not None:
+        if not isinstance(raw_counts, dict):
+            problems.append(
+                "severity_counts of summary_stats is a "
+                f"{type(raw_counts).__name__}, not an object"
+            )
+        else:
+            severity_counts, unreadable = _readable_counts(raw_counts)
+            if unreadable:
+                problems.append(
+                    f"severity count(s) {', '.join(unreadable)} of summary_stats "
+                    "are not non-negative whole numbers"
+                )
     total = stats.get("total")
-    if isinstance(total, bool) or not isinstance(total, int):
+    if total is not None and (
+        isinstance(total, bool) or not isinstance(total, int) or total < 0
+    ):
+        problems.append(
+            "total of summary_stats is not a non-negative whole number; "
+            "the severities were summed instead"
+        )
+        total = None
+    if total is None:
         total = sum(
             count
             for severity, count in severity_counts.items()
-            if isinstance(count, int)
-            and not isinstance(count, bool)
-            and str(severity).lower() != "suppressed"
+            if str(severity).lower() != "suppressed"
         )
-    return total, severity_counts
+    return total, severity_counts, problems
 
 
 async def _handle_scan_completed(
@@ -182,15 +208,41 @@ async def _handle_scan_completed(
         output_dir=str(output_dir), **_in_session(session_id)
     )
     if not final_results.get("success", False):
-        return connection_alive
+        # A scan that completed but whose results were refused is not silent: the
+        # client is told the results could not be read, and why.
+        refused = (
+            f"Scan completed, but its results could not be read: "
+            f"{final_results.get('error') or 'no reason was given'}"
+        )
+        logger.warning(refused)
+        return await _safe_send(
+            connection_alive,
+            lambda: ctx.warning(raw_controls_on_one_line(refused)),  # ty: ignore[deprecated]
+            "Failed to send completion warning",
+        )
 
-    findings_count, severity_counts = _findings_in(final_results)
+    findings_count, severity_counts, problems = _findings_in(final_results)
+
+    if problems:
+        unreadable_message = (
+            "Scan completed, but its finding counts could not be read: "
+            + "; ".join(problems)
+        )
+        logger.warning(unreadable_message)
+        connection_alive = await _safe_send(
+            connection_alive,
+            lambda: ctx.warning(raw_controls_on_one_line(unreadable_message)),  # ty: ignore[deprecated]
+            "Failed to send completion warning",
+        )
 
     if findings_count > 0:
         summary = (
             f"Scan completed with {findings_count} findings: "
             + _build_findings_summary(severity_counts)
         )
+    elif problems:
+        # Counts that could not be read are never announced as a clean scan.
+        return connection_alive
     else:
         summary = "Scan completed with no findings."
 
@@ -303,22 +355,68 @@ def _read_scanner_severity(result_path: Path) -> dict:
         raise OSError(
             f"{result_path} is larger than {_MAX_SCANNER_RESULTS_BYTES} bytes"
         )
-    scanner_data = json.loads(raw.decode("utf-8"))
+    # A key written twice in one object is refused by name: json.loads keeps the
+    # last of two equal keys, so one count would silently replace the other.
+    scanner_data = loads_refusing_repeated_keys(raw.decode("utf-8"))
     if not isinstance(scanner_data, dict):
+        raise ValueError(
+            f"{result_path} holds a {type(scanner_data).__name__}, not an object"
+        )
+    counts = scanner_data.get("severity_counts")
+    if counts is None:
         return {}
-    counts = scanner_data.get("severity_counts", {})
-    return counts if isinstance(counts, dict) else {}
+    if not isinstance(counts, dict):
+        raise ValueError(
+            f"severity_counts in {result_path} is a {type(counts).__name__}, "
+            "not an object"
+        )
+    return counts
+
+
+def _readable_counts(severity_counts: dict) -> Tuple[Dict[str, int], List[str]]:
+    """The buckets that are whole numbers of zero or more, and the other buckets' names.
+
+    A negative bucket would cancel a positive one and a boolean or a fraction
+    would be shown as a count, so each is left out and named (through ``repr``,
+    never its value) rather than summed.
+    """
+    readable: Dict[str, int] = {}
+    unreadable: List[str] = []
+    for key, count in severity_counts.items():
+        if (
+            isinstance(key, str)
+            and isinstance(count, int)
+            and not isinstance(count, bool)
+            and count >= 0
+        ):
+            readable[key] = count
+        else:
+            unreadable.append(repr(str(key)))
+    return readable, unreadable
 
 
 def _format_scanner_message(
-    scanner_name: str, target_type: str, severity_counts: dict
+    scanner_name: str,
+    target_type: str,
+    severity_counts: dict,
+    unreadable: Sequence[str] = (),
 ) -> str:
-    """Build the human-readable progress message for a single completed scanner."""
+    """Build the human-readable progress message for a single completed scanner.
+
+    A scanner with a count that could not be read is never "No issues found":
+    the message says which counts were left out.
+    """
+    prefix = f"{scanner_name} completed {target_type} scan: "
     finding_count = sum(severity_counts.values())
+    parts = []
     if finding_count > 0:
-        findings_summary = _build_findings_summary(severity_counts)
-        return f"{scanner_name} completed {target_type} scan: {findings_summary}"
-    return f"{scanner_name} completed {target_type} scan: No issues found"
+        parts.append(_build_findings_summary(severity_counts))
+    if unreadable:
+        parts.append(f"severity count(s) {', '.join(unreadable)} could not be read")
+        return prefix + "; ".join(parts)
+    if finding_count > 0:
+        return prefix + parts[0]
+    return f"{prefix}No issues found"
 
 
 async def _emit_scanner_progress(
@@ -376,8 +474,23 @@ async def _process_scanner_result(
     completed_scanners.add(scanner_key)
 
     try:
-        severity_counts = _read_scanner_severity(result_path)
-        message = _format_scanner_message(scanner_name, target_type, severity_counts)
+        severity_counts, unreadable = _readable_counts(
+            _read_scanner_severity(result_path)
+        )
+        if unreadable:
+            unreadable_message = (
+                f"Severity count(s) {', '.join(unreadable)} in {result_path} could "
+                "not be read; the progress message leaves them out"
+            )
+            logger.warning(unreadable_message)
+            connection_alive = await _safe_send(
+                connection_alive,
+                lambda: ctx.warning(raw_controls_on_one_line(unreadable_message)),  # ty: ignore[deprecated]
+                "Failed to send warning message",
+            )
+        message = _format_scanner_message(
+            scanner_name, target_type, severity_counts, unreadable
+        )
         progress = min(
             len(completed_scanners) / total_scanners_estimate, _PROGRESS_CEILING
         )
