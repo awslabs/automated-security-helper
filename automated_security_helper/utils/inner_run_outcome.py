@@ -471,6 +471,11 @@ def existing_results_problem(results: object) -> Optional[str]:
                 f"({checkpoint.get('message') or 'its reports were refused'}), so it "
                 "holds no complete scan"
             )
+    if _rows_count_findings_with_no_sarif_report(results):
+        return (
+            "records findings in its scanner rows but holds no SARIF report, so "
+            "its findings cannot be reported"
+        )
     if (
         getattr(results, "scanner_results", None)
         or getattr(results, "workspace", None) is not None
@@ -481,6 +486,21 @@ def existing_results_problem(results: object) -> Optional[str]:
         "holds no scanner results and no findings, as a run that stopped before "
         "its scan recorded anything leaves"
     )
+
+
+def _rows_count_findings_with_no_sarif_report(results: object) -> bool:
+    """Whether the file left out its ``sarif`` key while a scanner row counts
+    findings: the model's default report would then stand in for the one the
+    file lacks, and the findings would be reported as none."""
+    if getattr(results, "workspace", None) is not None:
+        return False
+    if "sarif" in getattr(results, "model_fields_set", {"sarif"}):
+        return False
+    for row in (getattr(results, "scanner_results", None) or {}).values():
+        count = getattr(row, "finding_count", 0)
+        if isinstance(count, int) and count > 0:
+            return True
+    return False
 
 
 def _holds_findings(results: object) -> bool:

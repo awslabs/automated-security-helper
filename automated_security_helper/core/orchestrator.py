@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Main entry point for ASH multi-scanner execution."""
 
-import json
+import hashlib
 import shutil
 import threading
 from contextlib import contextmanager
@@ -78,9 +78,11 @@ from automated_security_helper.core.exceptions import (
 )
 from automated_security_helper.models.asharp_model import (
     AshAggregatedResults,
+    results_document,
     warning_of_dropped_keys,
 )
 from automated_security_helper.models.asharp_model import InputNotScanned
+from automated_security_helper.utils.repeated_keys import loads_refusing_repeated_keys
 from automated_security_helper.models.core import IgnoreFileExclusions
 from automated_security_helper.core.enums import ExportFormat
 from automated_security_helper.models.vocab import SeverityThresholdText
@@ -581,6 +583,9 @@ class ASHScanOrchestrator(BaseModel):
     # it raised: this scan then replaced the previous results as it wrote, and a
     # restore at its end would put back not them but whatever older set the
     # directory held, so nothing is put back; the held set is dropped on success.
+    #: The digest of the existing results' text the first read said everything
+    #: about, so the second read of the same bytes counts and says nothing.
+    _existing_results_digest: Optional[str] = PrivateAttr(default=None)
     _previous_results_set_aside: bool = PrivateAttr(default=False)
 
     # This scan's ID. The scan set is written to the output directory under it, and
@@ -914,19 +919,33 @@ class ASHScanOrchestrator(BaseModel):
             # UTF-8, as every writer of the results file writes it; the locale
             # encoding read it as cp1252 on Windows and failed, or re-saved it as
             # mojibake, on non-ASCII text in the findings.
-            with warning_of_dropped_keys(self.existing_results_path) as context:
-                try:
-                    existing_text = Path(self.existing_results_path).read_text(
-                        encoding="utf-8"
-                    )
-                except (OSError, UnicodeDecodeError) as e:
-                    # The same refusal execute_scan gives for a file that goes
-                    # away or cannot be read after this point, not a bare OSError
-                    # that no entry point reads as one.
-                    values = config_environment_values(config)
-                    raise ASHValidationError(
-                        f"Failed to load existing results: {error_text(e, values)}"
-                    ) from e
+            try:
+                existing_text = Path(self.existing_results_path).read_text(
+                    encoding="utf-8"
+                )
+            except (OSError, UnicodeDecodeError) as e:
+                # The same refusal execute_scan gives for a file that goes
+                # away or cannot be read after this point, not a bare OSError
+                # that no entry point reads as one.
+                values = config_environment_values(config)
+                raise ASHValidationError(
+                    f"Failed to load existing results: {error_text(e, values)}"
+                ) from e
+            try:
+                # A key written twice refuses the file, as any other malformed
+                # results file does.
+                existing_document = results_document(existing_text)
+            except ValueError as e:
+                values = config_environment_values(config)
+                raise ASHValidationError(
+                    f"Failed to load existing results: {error_text(e, values)}"
+                ) from e
+            self._existing_results_digest = hashlib.sha256(
+                existing_text.encode("utf-8")
+            ).hexdigest()
+            with warning_of_dropped_keys(
+                self.existing_results_path, existing_document
+            ) as context:
                 try:
                     asharp_model = AshAggregatedResults.model_validate_json(
                         existing_text,
@@ -1877,10 +1896,22 @@ class ASHScanOrchestrator(BaseModel):
                 problem = None
                 try:
                     with open(self.existing_results_path, "r", encoding="utf-8") as f:
-                        model_data = json.load(f)
+                        existing_text = f.read()
+                    model_data = loads_refusing_repeated_keys(existing_text)
+                    said_before = (
+                        hashlib.sha256(existing_text.encode("utf-8")).hexdigest()
+                        == self._existing_results_digest
+                    )
 
                     # Load the model from the existing results
-                    asharp_model = AshAggregatedResults.from_json(model_data)
+                    with warning_of_dropped_keys(
+                        self.existing_results_path,
+                        model_data,
+                        said_before=said_before,
+                    ) as context:
+                        asharp_model = AshAggregatedResults.model_validate(
+                            model_data, context=context
+                        )
                     # Results that hold no scan, or record a refused run, would be
                     # reported as a clean scan. Read before the run records go.
                     problem = existing_results_problem(asharp_model)
