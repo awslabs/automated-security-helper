@@ -90,7 +90,9 @@ def test_a_second_entry_with_the_same_name_and_version_is_named_not_merged(
     assert "ash-sbom-harvest-skipped" in record.reason
     assert "already harvested" in record.reason
     assert f"samepkg 1.0.0 ({sha256_of(S2)[:12]}...)" in record.reason
-    assert_ash_warning_naming(capture, "sub/uv.lock", "already harvested", "samepkg 1.0.0")
+    assert_ash_warning_naming(
+        capture, "sub/uv.lock", "already harvested", "samepkg 1.0.0"
+    )
     assert served.calls == [URL_A, URL_S1, URL_C]
 
 

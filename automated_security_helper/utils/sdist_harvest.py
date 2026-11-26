@@ -70,6 +70,7 @@ from typing import TYPE_CHECKING, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from automated_security_helper.utils.atomic_write import write_bytes_atomically
 from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
+from automated_security_helper.utils.terminal_text import shown_on_one_line
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from automated_security_helper.schemas.cyclonedx_bom_1_6_schema import (
@@ -231,6 +232,22 @@ def is_platform_wheel_filename(filename: str) -> bool:
     return parts[-1] != "any"
 
 
+def _report_unread(lock_display: str, where: str, name: object, what: str) -> None:
+    """Name a lock element the harvest cannot read: its place, never its value.
+
+    The package name is shown only when it is a valid package identifier, so no
+    control or path character reaches the line.
+    """
+    shown = (
+        f" ('{name}')"
+        if isinstance(name, str) and PACKAGE_IDENTIFIER_RE.fullmatch(name)
+        else ""
+    )
+    ASH_LOGGER.warning(
+        shown_on_one_line(f"{lock_display}: {where}{shown} {what}"), extra=NO_MARKUP
+    )
+
+
 def flagged_packages_in_uv_lock(
     lock_bytes: bytes, lock_display: str
 ) -> List[FlaggedPackage]:
@@ -264,21 +281,59 @@ def flagged_packages_in_uv_lock(
     if not isinstance(packages, list):
         raise ValueError(f"{lock_display} has no package list a uv.lock would have")
     flagged: List[FlaggedPackage] = []
-    for entry in packages:
+    for position, entry in enumerate(packages, start=1):
         if not isinstance(entry, dict):
+            _report_unread(
+                lock_display,
+                f"package entry {position}",
+                None,
+                "is left out of the sdist harvest: it is not a table",
+            )
             continue
         name = entry.get("name")
         version = entry.get("version")
-        if not isinstance(name, str) or not isinstance(version, str):
-            continue
         wheels = entry.get("wheels")
-        if not isinstance(wheels, list):
+        if "wheels" in entry:
+            problem = None
+            if not isinstance(wheels, list):
+                problem = "its wheels value is not an array"
+            elif not isinstance(name, str):
+                problem = "its name is missing or not a string"
+            elif not isinstance(version, str):
+                problem = "its version is missing or not a string"
+            if problem is not None:
+                _report_unread(
+                    lock_display,
+                    f"package entry {position}",
+                    name,
+                    f"is left out of the sdist harvest: {problem}",
+                )
+                continue
+        if (
+            not isinstance(name, str)
+            or not isinstance(version, str)
+            or not isinstance(wheels, list)
+        ):
             continue
         has_platform_wheel = False
-        for wheel in wheels:
+        for wheel_position, wheel in enumerate(wheels, start=1):
             if not isinstance(wheel, dict):
+                _report_unread(
+                    lock_display,
+                    f"wheel {wheel_position} of package entry {position}",
+                    name,
+                    "is not read: it is not a table",
+                )
                 continue
             url = wheel.get("url")
+            if "url" in wheel and not isinstance(url, str):
+                _report_unread(
+                    lock_display,
+                    f"wheel {wheel_position} of package entry {position}",
+                    name,
+                    "is not read: its url is not a string",
+                )
+                continue
             if isinstance(url, str) and is_platform_wheel_filename(
                 url.rsplit("/", 1)[-1]
             ):
@@ -308,6 +363,14 @@ def flagged_packages_in_uv_lock(
                     )
             if isinstance(size_value, int) and size_value >= 0:
                 sdist_size = size_value
+            elif "size" in sdist:
+                _report_unread(
+                    lock_display,
+                    f"package entry {position}",
+                    name,
+                    "keeps no sdist size claim: its sdist size is not a "
+                    "non-negative integer",
+                )
         if not (
             PACKAGE_IDENTIFIER_RE.fullmatch(name)
             and PACKAGE_IDENTIFIER_RE.fullmatch(version)
