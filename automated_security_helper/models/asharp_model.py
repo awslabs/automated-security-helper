@@ -69,6 +69,10 @@ from automated_security_helper.utils.undecodable_text import (
 )
 from automated_security_helper.utils.get_ash_version import get_ash_version
 from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
+from automated_security_helper.utils.repeated_keys import (
+    RepeatedKeyError,
+    loads_refusing_repeated_keys,
+)
 from automated_security_helper.utils.secret_masking import (
     SecretValueShape,
     mask_secrets_in_results,
@@ -2186,8 +2190,61 @@ def _resolve_forward_refs() -> None:
 # tests/unit/plugins/test_entry_module_import_order.py.
 
 
+#: The context key under which the top-level keys a results file holds and the
+#: model does not define are counted, beside the record keys.
+_DROPPED_TOP_LEVEL_KEYS = "dropped_top_level_keys"
+
+#: A key name longer than this is reported by its length, not shown.
+_SHOWN_KEY_LIMIT = 64
+
+
+def results_document(text: Union[str, bytes]) -> Any:
+    """A results file's JSON, parsed only to check it beside the model's own validation.
+
+    Raises RepeatedKeyError (a ValueError) when one object writes a key twice: JSON
+    keeps only the last of the two, so the file does not say which section, finding
+    or row its producer meant. Returns None when the text is not JSON this parser
+    reads (not UTF-8, cut short, nested past the interpreter's limit); the model's
+    validation then refuses it with the description every reader already gives.
+    """
+    try:
+        return loads_refusing_repeated_keys(text)
+    except RepeatedKeyError:
+        raise
+    except (ValueError, RecursionError):
+        return None
+
+
+def _top_level_keys_of_results() -> frozenset:
+    """Every name a results file's top level can use for a field of the model."""
+    names: set = set()
+    for name, field in AshAggregatedResults.model_fields.items():
+        names.add(name)
+        if field.alias:
+            names.add(field.alias)
+        validation_alias = field.validation_alias
+        if isinstance(validation_alias, str):
+            names.add(validation_alias)
+        else:
+            for choice in getattr(validation_alias, "choices", ()):
+                if isinstance(choice, str):
+                    names.add(choice)
+    return frozenset(names)
+
+
+def _shown_key(key: str) -> str:
+    if len(key) > _SHOWN_KEY_LIMIT:
+        return f"a key of {len(key)} characters"
+    return f"'{key}'"
+
+
 @contextmanager
-def warning_of_dropped_keys(source: str | Path) -> Iterator[Dict[str, int]]:
+def warning_of_dropped_keys(
+    source: str | Path | None,
+    document: Any = None,
+    *,
+    said_before: bool = False,
+) -> Iterator[Dict[str, int]]:
     """The validation context for reading a results file, as ash report, ash merge
     and --use-existing do:
     ``AshAggregatedResults.model_validate_json(text, context=context)``.
@@ -2196,16 +2253,50 @@ def warning_of_dropped_keys(source: str | Path) -> Iterator[Dict[str, int]]:
     define. When the file's records held others, one warning after the read says
     how many were dropped and from which file. It names neither a key nor its
     value, which come from the file.
+
+    *document* is the file's parsed JSON (``results_document``). When it holds
+    top-level keys the model does not define, which the read ignores, a second
+    warning names each one (a name longer than 64 characters by its length) and
+    the file, and never a value. *source* None says "results that name no file".
+    *said_before* counts without logging: a second read of a file the first read
+    already reported.
     """
-    context: Dict[str, int] = {_DROPPED_RECORD_KEYS: 0}
+    context: Dict[str, int] = {_DROPPED_RECORD_KEYS: 0, _DROPPED_TOP_LEVEL_KEYS: 0}
+    ignored: list = []
+    if isinstance(document, dict):
+        defined = _top_level_keys_of_results()
+        ignored = [
+            key for key in document if isinstance(key, str) and key not in defined
+        ]
+        context[_DROPPED_TOP_LEVEL_KEYS] = len(ignored)
     yield context
+    if said_before:
+        return
     dropped = context[_DROPPED_RECORD_KEYS]
     if dropped:
         noun = "key" if dropped == 1 else "keys"
+        where = f"'{source}'" if source is not None else "results that name no file"
         ASH_LOGGER.warning(
             shown_on_one_line(
                 f"Dropped {dropped} {noun} that a refused-input record or a "
-                f"failed-input record does not define from '{source}'"
+                f"failed-input record does not define from {where}"
+            )
+        )
+    if ignored:
+        count = len(ignored)
+        noun = "key" if count == 1 else "keys"
+        pronoun = "it" if count == 1 else "them"
+        head = (
+            f"The results in '{source}'"
+            if source is not None
+            else "Results that name no file"
+        )
+        ASH_LOGGER.warning(
+            shown_on_one_line(
+                f"{head} hold {count} top-level {noun} this version of ASH does "
+                f"not read: {', '.join(_shown_key(key) for key in ignored)}. "
+                "Nothing made from these results (a report, a comparison, merged "
+                f"or rewritten results) carries {pronoun}."
             )
         )
 
