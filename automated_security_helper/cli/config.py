@@ -2317,6 +2317,18 @@ def lint(
     # had been declined for the same file.
 
 
+def _text_being_replaced(config_path: Path) -> Optional[str]:
+    """The text a rewrite of ``config_path`` is about to replace, or None.
+
+    None when the file does not exist or cannot be read: there is then nothing
+    for the rewrite to remove that the report could name.
+    """
+    try:
+        return read_config_bytes(config_path).decode("utf-8-sig", errors="replace")
+    except (OSError, ASHConfigValidationError):
+        return None
+
+
 def _apply_fixes(
     config_path: Path,
     fixable: List[Any],
@@ -2365,7 +2377,13 @@ def _apply_fixes(
         # that cannot be written, as update reports it; the error escaped as a
         # traceback.
         try:
+            replaced_text = _text_being_replaced(config_path)
             _write_config_bytes(config_path, fixed_content.encode("utf-8"))
+            if replaced_text is not None:
+                # The fix dumps every key it parsed, so only comments can go.
+                warn_of_rewrite_removals(
+                    config_path, replaced_text, fixed_content, sections=False
+                )
         except OSError as e:
             secho(
                 shown_on_one_line(f"Error writing config file: {error_text(e)}"),
@@ -2934,12 +2952,13 @@ def wizard(
     try:
         config_path.parent.mkdir(exist_ok=True, parents=True)
         _ensure_output_gitignore(config_path)
-        _write_config_text(
-            config_path,
-            render_config_file(
-                config_path, ash_config, comments, keep_from=existing_data
-            ),
+        replaced_text = _text_being_replaced(config_path)
+        written_text = render_config_file(
+            config_path, ash_config, comments, keep_from=existing_data
         )
+        _write_config_text(config_path, written_text)
+        if replaced_text is not None:
+            warn_of_rewrite_removals(config_path, replaced_text, written_text)
     except OSError as e:
         secho(
             shown_on_one_line(f"Error writing config file: {error_text(e)}"),

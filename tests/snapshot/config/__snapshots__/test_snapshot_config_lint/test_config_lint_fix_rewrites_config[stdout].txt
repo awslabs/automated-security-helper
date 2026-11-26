@@ -36,6 +36,7 @@ Found 20 issue(s):
   • Collapse the reason onto a single line
   • Remove expired suppression
   • Rename scanners.'cdk_nag' to the canonical form 'cdk-nag'
+<TMP>/demo-project/.ash.yaml was rewritten from its parsed settings; the rewrite removed 4 comment lines (lines 26, 27, 28 and 29)
 
 ✅ Fixed 8 issue(s) in <TMP>/demo-project/.ash.yaml
 
