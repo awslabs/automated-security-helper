@@ -42,6 +42,7 @@ from automated_security_helper.schemas.cyclonedx_bom_1_6_schema import (
     CycloneDXReport,
 )
 from tests.unit.cli.test_merge import as_loaded, build_shards
+from tests.unit.data_loss.dl_kit.dl_oracle import assert_ash_warning_naming
 
 pytestmark = pytest.mark.unit
 
@@ -369,7 +370,7 @@ def test_a_merge_that_adds_nothing_keeps_the_lowest_indexed_serial_number(order)
     assert merged.version == FIRST_VERSION
 
 
-def test_the_other_top_level_lists_come_from_the_lowest_indexed_shard():
+def test_the_other_top_level_lists_come_from_the_lowest_indexed_shard(capture):
     shards = _shards(
         2,
         {
@@ -382,6 +383,10 @@ def test_the_other_top_level_lists_come_from_the_lowest_indexed_shard():
     )
 
     assert _merge(shards).properties is None
+    # What the rule leaves out is named, not dropped without a line.
+    assert_ash_warning_naming(
+        capture, "not carried from the second SBOM", "properties (1 entry)"
+    )
 
 
 @pytest.mark.parametrize("holder", [0, 1, 2], ids=["first", "middle", "last"])
