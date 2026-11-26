@@ -1,0 +1,188 @@
+"""Assertions for out-of-spec input tests: what must survive, what must be said.
+
+Every failure message lists what WAS seen, so a red test explains itself.
+Import by dotted path:
+
+    from tests.unit.data_loss.dl_kit.dl_oracle import assert_ash_warning_naming
+
+``capture`` is the fixture of tests/unit/conftest.py: it routes the ``ash``
+logger at WARNING into caplog. Plain caplog sees nothing from that logger.
+"""
+
+import logging
+import operator
+from pathlib import Path
+from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
+
+import pytest
+
+from tests.unit.data_loss.dl_kit.dl_mutations import CANARY
+
+
+def _fail(message: str) -> None:
+    raise AssertionError(message)
+
+
+def ash_warnings(capture: Any) -> list[logging.LogRecord]:
+    """The records on the ``ash`` logger (or a child of it) at WARNING or higher."""
+    return [
+        record
+        for record in capture.records
+        if record.levelno >= logging.WARNING
+        and (record.name == "ash" or record.name.startswith("ash."))
+    ]
+
+
+def ash_messages(capture: Any) -> list[str]:
+    """The message of every captured record, any level, any logger."""
+    return [record.getMessage() for record in capture.records]
+
+
+def _seen(records: Sequence[logging.LogRecord]) -> str:
+    if not records:
+        return "none"
+    return "; ".join(
+        f"{record.levelname} {record.name}: {record.getMessage()}" for record in records
+    )
+
+
+def assert_no_ash_warning(capture: Any) -> None:
+    found = ash_warnings(capture)
+    if found:
+        _fail(
+            f"expected no WARNING or higher record from the ash logger; seen: {_seen(found)}"
+        )
+
+
+def assert_ash_warning_naming(capture: Any, *needles: str) -> logging.LogRecord:
+    """The first WARNING-or-higher ``ash`` record whose message holds every needle."""
+    found = ash_warnings(capture)
+    for record in found:
+        message = record.getMessage()
+        if all(needle in message for needle in needles):
+            return record
+    _fail(
+        "no WARNING or higher record from the ash logger names "
+        f"{list(needles)!r}; seen: {_seen(found)}"
+    )
+    raise AssertionError  # unreachable; keeps the return type honest
+
+
+def assert_not_echoed(texts: Iterable[str], value: str = CANARY) -> None:
+    """No text holds *value*: a message that names an element must not repeat
+    the element's value."""
+    for position, text in enumerate(texts):
+        if value in str(text):
+            _fail(f"the value {value!r} is echoed in text {position}: {str(text)!r}")
+
+
+def _describe(position: int, element_key: Any) -> str:
+    return f"position {position} (key {element_key!r})"
+
+
+def assert_siblings_survive(
+    expected: Sequence[Any],
+    actual: Sequence[Any],
+    *,
+    bad_index: Optional[int],
+    key: Callable[[Any], Any] = lambda element: element,
+    same: Callable[[Any, Any], bool] = operator.eq,
+) -> None:
+    """Every sibling of the bad one is in *actual*, in order, unchanged.
+
+    ``bad_index`` None: *actual* matches *expected* element by element.
+    Otherwise every expected element except ``expected[bad_index]`` appears in
+    *actual*, in order, matched by ``key()`` and equal by ``same()``; *actual*
+    may hold at most one more element, and only one whose ``key()`` equals the
+    bad element's (the bad element kept as written).
+    """
+    problems: list[str] = []
+    wanted = [
+        (index, element) for index, element in enumerate(expected) if index != bad_index
+    ]
+    pool = list(enumerate(actual))
+    if bad_index is not None:
+        bad_key = key(expected[bad_index])
+        for slot, (position, element) in enumerate(pool):
+            if key(element) == bad_key:
+                del pool[slot]
+                break
+    matched_positions: list[int] = []
+    for index, element in wanted:
+        want_key = key(element)
+        for slot, (position, candidate) in enumerate(pool):
+            if key(candidate) == want_key:
+                del pool[slot]
+                matched_positions.append(position)
+                if not same(element, candidate):
+                    problems.append(
+                        f"changed: expected {_describe(index, want_key)} differs in actual "
+                        f"position {position}: expected {element!r}, actual {candidate!r}"
+                    )
+                break
+        else:
+            problems.append(
+                f"missing: expected {_describe(index, want_key)} is not in actual"
+            )
+    for position, candidate in pool:
+        problems.append(f"unexpected: actual {_describe(position, key(candidate))}")
+    if matched_positions != sorted(matched_positions):
+        problems.append(
+            f"reordered: the survivors appear in actual at positions {matched_positions}"
+        )
+    if problems:
+        _fail(
+            "; ".join(problems)
+            + f"\nexpected keys: {[key(e) for e in expected]!r}"
+            + f"\nactual keys: {[key(a) for a in actual]!r}"
+        )
+
+
+def assert_mapping_survives(
+    expected: Mapping, actual: Mapping, *, bad_key: Optional[str]
+) -> None:
+    """Every key of *expected* except *bad_key* is in *actual* with an equal
+    value; *bad_key* may be absent or kept exactly as written; no other key is
+    added."""
+    problems: list[str] = []
+    for name, value in expected.items():
+        if name == bad_key:
+            if name in actual and actual[name] != value:
+                problems.append(
+                    f"changed: the bad key {name!r} was rewritten to {actual[name]!r}"
+                )
+        elif name not in actual:
+            problems.append(f"missing: key {name!r}")
+        elif actual[name] != value:
+            problems.append(
+                f"changed: key {name!r}: expected {value!r}, actual {actual[name]!r}"
+            )
+    for name in actual:
+        if name not in expected:
+            problems.append(f"unexpected: key {name!r}")
+    if problems:
+        _fail(
+            "; ".join(problems)
+            + f"\nexpected keys: {list(expected)!r}\nactual keys: {list(actual)!r}"
+        )
+
+
+def assert_refusal(excinfo: "pytest.ExceptionInfo", kind: type, *needles: str) -> None:
+    """The refusal is a *kind*, names every needle, and does not echo the canary."""
+    text = str(excinfo.value)
+    if not issubclass(excinfo.type, kind):
+        _fail(f"expected a {kind.__name__}, got {excinfo.type.__name__}: {text}")
+    missing = [needle for needle in needles if needle not in text]
+    if missing:
+        _fail(f"the refusal does not name {missing!r}; it reads: {text}")
+    if CANARY in text:
+        _fail(f"the refusal echoes the value {CANARY!r}; it reads: {text}")
+
+
+def assert_bytes_unchanged(path: Path, before: bytes) -> None:
+    """The file still holds exactly *before*: it was not rewritten."""
+    now = path.read_bytes()
+    if now != before:
+        _fail(
+            f"{path.name} was rewritten: {len(before)} bytes before, {len(now)} bytes now"
+        )
