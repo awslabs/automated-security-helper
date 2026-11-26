@@ -22667,17 +22667,26 @@ def test_betterleaks_is_pinned_where_the_page_says_with_both_digests_on_every_pl
 
 _HOMEPAGE = "index.md"
 _HOMEPAGE_ALPHA_SENTENCE = (
-    "Six more scanners ship with ASH as alpha plugins: "
-    "[Betterleaks](docs/plugins/alpha/betterleaks-plugin.md) and "
-    "[Ferret Scan](docs/plugins/alpha/ferret-scan-plugin.md) for secrets, "
+    "More scanners ship with ASH as alpha plugins: "
+    "[Betterleaks](docs/plugins/alpha/betterleaks-plugin.md), "
+    "[CredSweeper](docs/plugins/alpha/credsweeper-plugin.md), "
+    "[Ferret Scan](docs/plugins/alpha/ferret-scan-plugin.md), "
+    "[ggshield](docs/plugins/alpha/ggshield-plugin.md), "
+    "[Kingfisher](docs/plugins/alpha/kingfisher-plugin.md) and "
+    "[Secretlint](docs/plugins/alpha/secretlint-plugin.md) for secrets, "
+    "[Dependency-Check](docs/plugins/alpha/dependency_check-plugin.md) for "
+    "vulnerable dependencies, "
+    "[gosec](docs/plugins/alpha/gosec-plugin.md) for Go source, "
     "[GuardDog](docs/plugins/alpha/guarddog-plugin.md) for malicious packages, "
     "[hadolint](docs/plugins/alpha/hadolint-plugin.md) for Dockerfiles, "
+    "[KICS](docs/plugins/alpha/kics-plugin.md) for infrastructure as code, "
+    "[Polaris](docs/plugins/alpha/polaris-plugin.md) for Kubernetes manifests, "
     "[Snyk Code](docs/plugins/alpha/snyk-plugin.md) for SAST, and "
     "[Trivy](docs/plugins/alpha/trivy-plugin.md) for repository scanning. "
     "A scan runs one only when its module is named in `ash_plugin_modules` or "
     "`--ash-plugin-modules`. See the "
     "[alpha plugins](docs/plugins/alpha/index.md) and the "
-    "[scanners reference](reference/scanners.md) for all 23 scanners."
+    "[scanners reference](reference/scanners.md) for every scanner."
 )
 
 
@@ -22698,30 +22707,64 @@ def test_the_homepage_says_asha_ships_six_alpha_scanners_and_links_each(
 ) -> None:
     """index.md (Scanners).
 
-    The sentence is on the page. Its count of six is the number of scanners the
-    vendored alpha plugin packages declare, which is every in-tree alpha
-    module; its 23 is built in plus alpha; and each link it carries resolves to
-    a page under docs/content, the alpha index and the scanners reference
-    included.
+    The sentence is on the page and states no count, so a scanner merged later cannot
+    make it wrong: it names and links each alpha scanner instead, and this test reads
+    which those are from the code. The alpha scanners are the scanners of the plugin
+    modules a scan loads only when they are named, as the manifest registry and the
+    plugin modules themselves both say. The sentence links one page for each of
+    them, by the scanner's name, and none for a scanner that does not ship; the alpha
+    index and the scanners reference are the two links beside those; every link
+    resolves to a page under docs/content; and the scanners reference has a row for
+    every scanner the code ships, built in or alpha, which is what "every scanner" in
+    the sentence says.
     """
+    from automated_security_helper.plugin_manifests import scanner_manifests
     from automated_security_helper.plugins.enablement import modules_needing_naming
 
     assert_on_page(_HOMEPAGE, _HOMEPAGE_ALPHA_SENTENCE)
     builtin, alpha = _shipped_scanner_split(tmp_path, monkeypatch)
-    assert len(modules_needing_naming()) == len(alpha) == 6, (
-        len(modules_needing_naming()),
+    assert builtin and alpha, (sorted(builtin), sorted(alpha))
+    needing_naming = set(modules_needing_naming())
+    registered_alpha = {
+        manifest.name
+        for manifest in scanner_manifests()
+        if manifest.plugin_module in needing_naming
+    }
+    assert registered_alpha == alpha, sorted(registered_alpha ^ alpha)
+    links = re.findall(r"\]\(([^)#]+\.md)", _HOMEPAGE_ALPHA_SENTENCE)
+    beside = ["docs/plugins/alpha/index.md", "reference/scanners.md"]
+    scanner_pages = [link for link in links if link not in beside]
+    assert all(link in links for link in beside), links
+    assert len(links) == len(set(links)) == len(alpha) + len(beside), (
+        links,
         sorted(alpha),
     )
-    assert len(builtin) + len(alpha) == 23, (len(builtin), len(alpha))
-    links = re.findall(r"\]\(([^)#]+\.md)", _HOMEPAGE_ALPHA_SENTENCE)
-    assert len(links) == 8, links
     for link in links:
         assert (CONTENT / link).is_file(), link
-    # Each alpha scanner's own page is one of the links, by its name.
-    linked = " ".join(links)
-    for name in alpha:
-        stem = name.split("-")[0]
-        assert stem in linked, (name, links)
+
+    # Each alpha scanner's own page is one of the links, by its name, and each page
+    # the sentence links is one alpha scanner's: the stem of a page's file name is the
+    # scanner's name, or the start of it ("snyk-plugin.md" is snyk-code's).
+    def pages_named_for(name: str) -> List[str]:
+        stems = {
+            link: Path(link).name.removesuffix("-plugin.md").replace("_", "-")
+            for link in scanner_pages
+        }
+        return [
+            link
+            for link, stem in stems.items()
+            if name == stem or name.startswith(f"{stem}-")
+        ]
+
+    for name in sorted(alpha):
+        assert len(pages_named_for(name)) == 1, (name, scanner_pages)
+    linked_for = [link for name in sorted(alpha) for link in pages_named_for(name)]
+    assert sorted(linked_for) == sorted(scanner_pages), (linked_for, scanner_pages)
+    reference = {
+        row["Scanner"].strip("`")
+        for row in _coverage_table(SCANNERS_PAGE, "# Scanners reference")
+    }
+    assert reference == builtin | alpha, sorted(reference ^ (builtin | alpha))
 
 
 @pytest.mark.unit
@@ -22731,7 +22774,7 @@ def test_the_plugins_overview_names_every_alpha_scanner_and_no_other(
     """plugins/index.md (Where plugins come from).
 
     The alpha plugins row lists exactly the scanners the alpha plugin
-    modules ship, so a seventh module fails this test until the row names it.
+    modules ship, so a module merged later fails this test until the row names it.
     """
     _builtin, alpha = _shipped_scanner_split(tmp_path, monkeypatch)
     assert alpha

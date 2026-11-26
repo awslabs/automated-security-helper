@@ -4,7 +4,7 @@
 """The index pages of the docs site say what is under them, and what they say is true.
 
 Three pages of the site are hubs: ``reference/index.md`` (a table of the reference pages
-and the generator of each), ``docs/plugins/alpha/index.md`` (the six alpha
+and the generator of each), ``docs/plugins/alpha/index.md`` (the alpha
 plugins that ship inside ASH) and ``personas/index.md`` (the three roles and the pages
 for them). Each lists pages and names things in the code, and none had a mechanism that
 reads the list, so a page added under a hub, or a generator renamed, left the hub
@@ -19,10 +19,12 @@ What is pinned, and what is not:
   maps to that page in ``REFERENCE_PAGES`` of the freshness test, and is the generator
   the page's own banner names; a row that says "written by hand" is a page with no
   banner. Not pinned: the one-line description of what a page lists.
-- alpha/index.md: the six plugins in the list are the six ``alpha`` pages beside
-  it, and the three that name a module (``ash_*_plugins``) name a package that exists
-  under ``automated_security_helper/plugin_modules``. Not pinned: the submission
-  guidelines, which are policy, and the tools each plugin runs.
+- alpha/index.md: the plugins in the list are the ``alpha`` pages beside it, one for
+  each alpha scanner the manifest registry ships (its count is read from the registry,
+  not kept here), and each entry that names a module (``ash_*_plugins``) names the
+  package that holds that scanner, which exists under
+  ``automated_security_helper/plugin_modules``. Not pinned: the submission guidelines,
+  which are policy, and the tools each plugin runs.
 - personas/index.md: the three roles in the table are the three role pages, and every
   link on the page names a page that exists. Not pinned: the argument about pace of
   iteration, which is prose.
@@ -33,6 +35,7 @@ from __future__ import annotations
 import re
 import sys
 from pathlib import Path
+from typing import Iterable
 
 import pytest
 
@@ -88,6 +91,36 @@ def missing_links(page: str) -> list[str]:
         for target in relative_pages(page_text(page))
         if not (base / target).resolve().is_file()
     ]
+
+
+def alpha_scanners() -> dict[str, str]:
+    """``{scanner name: its plugin module's package}`` for every alpha scanner ASH ships.
+
+    Read from the manifest registry: the scanners of the plugin modules a scan loads
+    only when they are named. No list of them is kept beside the registry, so a scanner
+    merged later is one more entry here and the tests below ask the page for it.
+    """
+    from automated_security_helper.plugin_manifests import scanner_manifests
+    from automated_security_helper.plugins.enablement import modules_needing_naming
+
+    needing_naming = set(modules_needing_naming())
+    return {
+        manifest.name: manifest.plugin_module.rsplit(".", 1)[-1]
+        for manifest in scanner_manifests()
+        if manifest.plugin_module in needing_naming
+    }
+
+
+def scanners_of_page(page: str, scanners: Iterable[str]) -> list[str]:
+    """The scanners among ``scanners`` that the alpha page ``page`` is named for.
+
+    A page's file name is its scanner's name with underscores for hyphens, and with
+    the words after the first dropped for two of them: ``dependency_check-plugin.md``
+    is ``dependency-check``'s and ``snyk-plugin.md`` is ``snyk-code``'s. So the stem
+    of the file name, read with hyphens, is a scanner's name or the start of one.
+    """
+    stem = Path(page).name.removesuffix("-plugin.md").replace("_", "-")
+    return [name for name in scanners if name == stem or name.startswith(f"{stem}-")]
 
 
 # --------------------------------------------------------------------------- #
@@ -173,25 +206,51 @@ def test_every_generated_reference_page_is_in_the_index_and_no_other_is() -> Non
 
 
 def test_the_community_index_lists_the_plugins_that_ship_in_ash() -> None:
-    assert_on_page(COMMUNITY_INDEX, "These six ship inside ASH.")
+    assert_on_page(COMMUNITY_INDEX, "These plugins ship inside ASH.")
     text = page_text(COMMUNITY_INDEX)
     listed = re.findall(r"^- \*\*\[[^\]]+\]\(([^)]+)\)\*\*", text, re.MULTILINE)
-    assert len(listed) == 6, listed
+    scanners = alpha_scanners()
+    assert scanners, "the registry ships no alpha scanner: the probe found nothing"
+    # The list is the alpha pages beside it, and one entry for each alpha scanner the
+    # registry ships: a scanner merged without its page and entry, or an entry for one
+    # that does not ship, leaves the two sides different.
+    assert len(listed) == len(set(listed)) == len(scanners), (listed, sorted(scanners))
     community = CONTENT / "docs" / "plugins" / "alpha"
     pages = {p.name for p in community.glob("*-plugin.md")}
     assert set(listed) == pages, (sorted(set(listed) ^ pages), "lists vs pages")
+    for page in listed:
+        assert len(scanners_of_page(page, scanners)) == 1, (page, sorted(scanners))
+    covered = [name for page in listed for name in scanners_of_page(page, scanners)]
+    assert sorted(covered) == sorted(scanners), (covered, sorted(scanners))
+
+
+#: One entry of the alpha list, and the module it names in parentheses, if it names one.
+_ENTRY = re.compile(
+    r"^- \*\*\[[^\]]+\]\((?P<page>[^)]+)\)\*\*(?: \(`(?P<module>[^`]+)`\))?",
+    re.MULTILINE,
+)
 
 
 def test_the_community_index_modules_exist() -> None:
     text = page_text(COMMUNITY_INDEX)
-    modules = re.findall(r"`(ash_[a-z]+_plugins)`", text)
-    assert sorted(modules) == [
-        "ash_betterleaks_plugins",
-        "ash_guarddog_plugins",
-        "ash_hadolint_plugins",
-    ]
-    for module in modules:
+    # Every module the page names is a package ASH ships (the AWS reporters' included,
+    # which the opening paragraph names), whichever way the page names it.
+    modules = set(re.findall(r"`(ash_[a-z0-9_]+_plugins)`", text))
+    assert modules, "the page names no plugin module: the probe found nothing"
+    for module in sorted(modules):
         assert (PLUGIN_MODULES / module / "__init__.py").is_file(), module
+    # An entry that names a module names the one its own scanner ships in.
+    scanners = alpha_scanners()
+    named = {
+        match.group("page"): match.group("module")
+        for match in _ENTRY.finditer(text)
+        if match.group("module")
+    }
+    assert named, "no entry names its module: the probe found nothing"
+    for page, module in named.items():
+        found = scanners_of_page(page, scanners)
+        assert len(found) == 1, (page, found)
+        assert module == scanners[found[0]], (page, module, scanners[found[0]])
 
 
 def test_the_community_index_links_resolve() -> None:
