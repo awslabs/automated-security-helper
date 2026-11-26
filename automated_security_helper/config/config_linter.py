@@ -80,6 +80,7 @@ from automated_security_helper.config.plugin_section_names import (
     declared_section_names,
     folded_section_name,
 )
+from automated_security_helper.utils.repeated_keys import loads_refusing_repeated_keys
 from automated_security_helper.utils.unknown_keys import (
     INTERNAL_FIELD_MESSAGE,
     INTERNAL_SECTION_FIELDS,
@@ -953,7 +954,10 @@ class ConfigLinter:
         one the fix refuses never crashes the check.
         """
         with open(report_path, "r", encoding="utf-8") as f:
-            report_data = json.load(f)
+            # A key written twice (``unused_suppressions`` listed twice, say)
+            # kept only its last value, and the first list was dropped with no
+            # word: it is refused, naming the key (a ValueError, as the rest).
+            report_data = loads_refusing_repeated_keys(f.read())
         if not isinstance(report_data, dict):
             raise ValueError(
                 f"{report_path} does not hold a JSON object "
@@ -2467,8 +2471,20 @@ class ConfigLinter:
         # extends base or a patch operation supplies, or one the config no longer
         # holds, is reported but is not something the fixer can comment out.
         own_ids = cls._own_suppression_ids(config_data, result.file_references)
-        for unused in unused_suppressions:
+        for position, unused in enumerate(unused_suppressions):
             if not isinstance(unused, dict):
+                result.issues.append(
+                    LintIssue(
+                        severity=LintSeverity.WARNING,
+                        category=LintCategory.SUPPRESSION_UNUSED,
+                        message=(
+                            f"The unused suppressions report's "
+                            f"'unused_suppressions[{position}]' is not a "
+                            f"suppression (a {type(unused).__name__}), so it "
+                            "matches no suppression of this file"
+                        ),
+                    )
+                )
                 continue
             unused_id = cls._make_suppression_id(unused)
             shown = shown_by_id.get(unused_id)
