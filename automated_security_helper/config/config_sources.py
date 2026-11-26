@@ -4727,6 +4727,32 @@ def _shown_fold_key(key: str, path: Path, data: Any, text: Optional[str]) -> str
     return key
 
 
+def _report_folded_sections(
+    state: "_ChainState",
+    folded_away: Sequence[Tuple[str, str, str, Tuple[Tuple[str, ...], ...]]],
+    real: Path,
+    unfolded: Any,
+    text: Optional[str],
+    read: List[EnvironmentReference],
+) -> None:
+    """Name the values a variant spelling of a plugin section lost to the
+    declared spelling, which the fold reads (plugin_section_names)."""
+    from automated_security_helper.config.config_validator import redact_values
+
+    values = _values_of(read)
+    for segment, variant, target, paths in folded_away:
+        shown = _shown_fold_key(variant, real, unfolded, text)
+        keys = ", ".join(".".join(path) if path else "whole value" for path in paths)
+        verb = "is" if len(paths) == 1 else "are"
+        message = (
+            f"Config {state.shown(real)}: {segment}.{shown} and {segment}.{target} "
+            f"are two spellings of the {target} section; where both set a key the "
+            f"scan reads {segment}.{target}, so {segment}.{shown}'s {keys} {verb} "
+            "not read. Keep one spelling."
+        )
+        _log_merge_report(redact_values(message, values))
+
+
 #: A reference in a ``patch`` operation's value: the operation's index, the
 #: path inside the value, and the reference.
 _OpReference = Tuple[int, Tuple[Any, ...], EnvironmentReference]
@@ -5289,8 +5315,10 @@ def _resolve(
     # file's references are recorded and before the merge below: the record,
     # the display and `extends` all see one spelling
     # (plugin_section_names). The linter reads the file unfolded itself.
+    unfolded = data
+    folded_away: List[Tuple[str, str, str, Tuple[Tuple[str, ...], ...]]] = []
     try:
-        data = fold_known_plugin_sections(data)
+        data = fold_known_plugin_sections(data, dropped=folded_away)
     except AmbiguousPluginSpellings as exc:
         # A colliding key can itself be read from the environment; the refusal
         # names such a key by its written form, never by the value it gave.
@@ -5315,6 +5343,10 @@ def _resolve(
         real, data, state.reader, state.texts.get(real), parsed_as=parsed_as
     )
     state.read.extend(read)
+    if folded_away and state.reader is not read_config_file_literally:
+        _report_folded_sections(
+            state, folded_away, real, unfolded, state.texts.get(real), read
+        )
     own_references, from_ops = _split_references(read, data)
     # This file's references and, after the loop below, its bases': the ones
     # its patch can move.
