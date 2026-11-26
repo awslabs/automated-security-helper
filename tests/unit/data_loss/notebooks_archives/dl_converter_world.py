@@ -150,15 +150,25 @@ def nbconvert_double(
     exit_code: int = 0,
     reported: Sequence[int] = (),
     dropped: Sequence[int] = (),
+    bare_report: bool = False,
+    only: str = "middle",
 ) -> RecordingRunner:
     """A nbconvert that converts the staged copy, leaves out the code cells at
     the indexes in *dropped*, and says on stderr that the cells in *reported*
     do not validate. The text it prints holds the CANARY where nbformat quotes
-    the offending value."""
+    the offending value. The exit code, the report and the dropped cells apply
+    to the notebook whose first cell id starts with *only*; every other
+    notebook is converted cleanly."""
 
     def answer(cmd: list, kwargs: dict) -> subprocess.CompletedProcess:
+        staged = staged_notebook(cmd)
+        nb = json.loads(staged.read_text("utf-8"))
+        cells = nb.get("cells", [])
+        is_target = bool(cells) and str(cells[0].get("id", "")).startswith(only)
         stderr = ""
-        if reported:
+        if is_target and bare_report:
+            stderr = "[NbConvertApp] ERROR | Notebook JSON is invalid: " + CANARY + "\n"
+        if is_target and reported:
             stderr = (
                 "[NbConvertApp] ERROR | Notebook JSON is invalid: '"
                 + CANARY
@@ -166,22 +176,24 @@ def nbconvert_double(
             )
             for index in reported:
                 stderr += f"On instance['cells'][{index}]:\n    '{CANARY}'\n"
-        staged = staged_notebook(cmd)
-        nb = json.loads(staged.read_text("utf-8"))
         flags = {
             cmd[i]: cmd[i + 1] for i in range(len(cmd) - 1) if cmd[i].startswith("--")
         }
         text = ""
-        for index, cell in enumerate(nb.get("cells", [])):
-            if index in dropped or cell.get("cell_type") != "code":
+        for index, cell in enumerate(cells):
+            if (is_target and index in dropped) or cell.get("cell_type") != "code":
                 continue
             source = cell.get("source", "")
             text += source if isinstance(source, str) else "".join(source)
         out = Path(flags["--output-dir"]) / (
             flags["--output"].format(notebook_name=staged.stem) + ".py"
         )
-        out.write_text(text, encoding="utf-8")
-        return subprocess.CompletedProcess(cmd, exit_code, "", stderr)
+        # A lone surrogate in a cell cannot be written as UTF-8; a real nbconvert
+        # fails there, which is the exit code the case sets.
+        out.write_text(text, encoding="utf-8", errors="replace")
+        return subprocess.CompletedProcess(
+            cmd, exit_code if is_target else 0, "", stderr
+        )
 
     return RecordingRunner(answer)
 

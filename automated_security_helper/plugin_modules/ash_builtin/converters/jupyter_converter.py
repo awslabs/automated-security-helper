@@ -109,6 +109,26 @@ _STAGED_NAME = "notebook"
 #: separator or ``..`` would place the output outside the directory it was given.
 _PLAIN_EXTENSION = re.compile(r"\.[A-Za-z0-9_+-]{1,16}")
 
+#: nbformat's line when a notebook nbconvert read does not validate; nbconvert logs it
+#: and converts the notebook anyway, leaving out what it cannot render.
+_NBFORMAT_INVALID = "Notebook JSON is invalid"
+#: How nbformat's message places a cell: ``instance['cells'][3]``.
+_NBFORMAT_CELL = re.compile(r"\['cells'\]\[(\d+)\]")
+
+
+def _invalid_cells(stderr: object) -> Optional[List[str]]:
+    """The ``/cells/N`` pointers nbformat names in nbconvert's stderr, in cell order
+    (``[]`` when it names none), or None when nbconvert reported no validation error.
+
+    Only positions are read: the message quotes the offending value, and none of
+    that text is returned.
+    """
+    if not isinstance(stderr, str) or _NBFORMAT_INVALID not in stderr:
+        return None
+    indexes = sorted({int(found) for found in _NBFORMAT_CELL.findall(stderr)})
+    return [f"/cells/{index}" for index in indexes]
+
+
 #: The most bytes of UTF-8 the folded part of a converted file's name may take.
 #: A file name is 255 bytes at most on the common filesystems; the rest of the
 #: name is "-converted", the exporter's extension and, where one is added, the
@@ -698,8 +718,35 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
             getattr(verdict, "version", None),
         )
 
+    def _report_invalid_notebook(self, display: Optional[str], stderr: object) -> None:
+        """Say so when nbconvert exited 0 on a notebook nbformat reports invalid.
+
+        nbconvert keeps what it can read of such a notebook, so the run reads as a
+        success while a cell may be missing from the converted file. The warning
+        names the notebook and the cells nbformat names, never a value; the report
+        itself goes to the debug log, as a failed run's does.
+        """
+        cells = _invalid_cells(stderr)
+        if cells is None or display is None:
+            return
+        where = ", ".join(cells) if cells else "a place it did not name"
+        shown = relative_display(display, self.context.source_dir)
+        ASH_LOGGER.warning(
+            shown_on_one_line(
+                f"nbconvert converted '{shown}' although nbformat reports it invalid "
+                f"at {where}; the converted file may lack what nbconvert could not read"
+            ),
+            extra=NO_MARKUP,
+        )
+        ASH_LOGGER.debug(f"nbconvert stderr: {stderr}", extra=NO_MARKUP)
+
     def _execute_nbconvert_via_uv(
-        self, cmd: List[str], timeout: int = 60, cwd: Optional[Path] = None
+        self,
+        cmd: List[str],
+        timeout: int = 60,
+        cwd: Optional[Path] = None,
+        *,
+        display: Optional[str] = None,
     ) -> bool:
         """Execute jupyter nbconvert command via UV tool runner.
 
@@ -728,7 +775,7 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
         if cwd is None:
             with tempfile.TemporaryDirectory(prefix="ash-nbconvert-cwd-") as empty:
                 return self._execute_nbconvert_via_uv(
-                    cmd, timeout=timeout, cwd=Path(empty)
+                    cmd, timeout=timeout, cwd=Path(empty), display=display
                 )
         try:
             from automated_security_helper.utils.uv_tool_runner import (
@@ -797,6 +844,7 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
             # and it converted nothing ASH can rely on.
             if run_succeeded(result):
                 ASH_LOGGER.debug("jupyter execution via UV succeeded")
+                self._report_invalid_notebook(display, getattr(result, "stderr", None))
                 return True
             if isinstance(result, PostRunErrorProcess):
                 # ASH's failure after the start, whatever the code: no verdict
@@ -1174,7 +1222,9 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
 
         sandboxed = sandbox_requested(self.context)
         if not sandboxed and self.use_uv_tool and self._nbconvert_route in (None, "uv"):
-            if self._execute_nbconvert_via_uv(cmd, timeout=60, cwd=run_dir):
+            if self._execute_nbconvert_via_uv(
+                cmd, timeout=60, cwd=run_dir, display=display
+            ):
                 return
             # uv was the check's choice, so no jupyter-nbconvert from PATH runs in
             # its place: a second run after nbconvert failed on the notebook would
@@ -1266,6 +1316,7 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
             raise subprocess.CalledProcessError(
                 result.returncode, direct, result.stdout, result.stderr
             )
+        self._report_invalid_notebook(display, getattr(result, "stderr", None))
 
     def _output_base(self, ipynb_file: str, taken: Dict[str, str]) -> Path:
         """``<results_dir>/<name>-converted``, where this notebook's output goes.
