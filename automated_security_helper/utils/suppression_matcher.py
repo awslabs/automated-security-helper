@@ -25,7 +25,7 @@ from automated_security_helper.utils.path_matching import (
     ignore_path_pattern,
 )
 from automated_security_helper.models.flat_vulnerability import FlatVulnerability
-from automated_security_helper.utils.log import ASH_LOGGER
+from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
 from automated_security_helper.utils.scanned_tree import (
     TreeInputRefused,
     open_in_scanned_tree,
@@ -936,8 +936,21 @@ def find_inline_suppressions(
         # layer gives a path before opening it: an embedded NUL, and a lone
         # surrogate the file-system encoding cannot encode (UnicodeEncodeError).
         # Either is one unreadable file, not a reason to drop every other
-        # file's suppressions with it.
-        ASH_LOGGER.debug(f"Could not read {file_path} for inline suppressions: {exc}")
+        # file's suppressions with it. The inline suppressions in it are not
+        # applied, which shows as findings, so the file is named once.
+        shown = _shown_name(file_path)
+        if shown not in _WARNED_UNREAD_SOURCE:
+            _WARNED_UNREAD_SOURCE.add(shown)
+            why = (
+                exc.strerror
+                if isinstance(exc, OSError) and exc.strerror
+                else type(exc).__name__
+            )
+            ASH_LOGGER.warning(
+                f"Could not read {shown} for inline suppressions ({why}); "
+                "the inline suppressions in it are not applied.",
+                extra=NO_MARKUP,
+            )
         return suppressions
 
     # Lines are counted as a scanner's SARIF startLine counts them: by line
@@ -949,9 +962,11 @@ def find_inline_suppressions(
     # separators), which once attached every later directive to a line number
     # the SARIF results never carry.
     text = text.replace("\r\n", "\n")
+    shown_file = _shown_name(file_path)
     for line_num_0, line in enumerate(text.split("\n")):
         line_num = line_num_0 + 1  # 1-based
 
+        applied_rule: Optional[str] = None
         matched = False
         for pattern in _INLINE_PATTERNS:
             match = _search_comment(pattern, line)
@@ -965,23 +980,98 @@ def find_inline_suppressions(
                         reason=reason or "Inline suppression",
                     )
                 )
+                applied_rule = rule_id
                 matched = True
                 break
-        if matched:
-            continue
-
-        for pattern in _NEXT_LINE_PATTERNS:
-            match = _search_comment(pattern, line)
-            if match:
-                rule_id = match.group(1)
-                reason = _reason(match)
-                suppressions.append(
-                    InlineSuppression(
-                        line_number=line_num + 1,
-                        rule_id=rule_id,
-                        reason=reason or "Inline suppression (next-line)",
+        if not matched:
+            for pattern in _NEXT_LINE_PATTERNS:
+                match = _search_comment(pattern, line)
+                if match:
+                    rule_id = match.group(1)
+                    reason = _reason(match)
+                    suppressions.append(
+                        InlineSuppression(
+                            line_number=line_num + 1,
+                            rule_id=rule_id,
+                            reason=reason or "Inline suppression (next-line)",
+                        )
                     )
-                )
-                break
+                    applied_rule = rule_id
+                    break
+        _warn_unread_directives(shown_file, line_num, line, applied_rule)
 
     return suppressions
+
+
+#: Files already reported as unreadable for inline suppressions, by shown name.
+_WARNED_UNREAD_SOURCE: Set[str] = set()
+
+#: (file, line, reason) of directive problems already reported, so a file read
+#: for every finding in it says each once.
+_WARNED_DIRECTIVES: Set[Tuple[str, int, str]] = set()
+
+#: Any ``ash-ignore`` marker, whatever follows the word: where a directive was
+#: meant to begin.
+_ANY_DIRECTIVE_MARKER = re.compile(
+    r"(?:#|//)[ \t]*(ash-ignore[\w-]*)[ \t]*:", re.IGNORECASE
+)
+
+_DIRECTIVE_WORDS = ("ash-ignore", "ash-ignore-next-line")
+
+
+def _shown_name(file_path: Any) -> str:
+    """A file name that any log handler can write: a lone surrogate is escaped."""
+    return str(file_path).encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def _warn_unread_directives(
+    shown_file: str, line_number: int, line: str, applied_rule: Optional[str]
+) -> None:
+    """Report a directive on ``line`` that is not applied, or not as written.
+
+    The returned suppressions are not changed; this only says why a comment
+    that looks like a directive does nothing (or less than it says). The rule id,
+    the reason and the directive word are never put in a message. A marker
+    inside a quoted string is not a directive and draws nothing.
+    """
+    if "#" not in line and "//" not in line:
+        return
+    markers = list(_ANY_DIRECTIVE_MARKER.finditer(line))
+    if not markers:
+        return
+    spans = _quoted_spans(line)
+    outside = [
+        m for m in markers if not any(begin <= m.start() < end for begin, end in spans)
+    ]
+    reasons: List[str] = []
+    known = [m for m in outside if m.group(1).lower() in _DIRECTIVE_WORDS]
+    if len(known) > 1:
+        reasons.append(
+            "a second directive on the line is not read; put each directive on "
+            "its own line"
+        )
+    for m in outside:
+        if m.group(1).lower() not in _DIRECTIVE_WORDS:
+            reasons.append(
+                "the directive word is not ash-ignore or ash-ignore-next-line"
+            )
+        elif not re.match(r"[ \t]*\S", line[m.end() :]):
+            reasons.append("it names no rule id")
+    if applied_rule is not None:
+        if any(c in applied_rule for c in ",*?"):
+            reasons.append(
+                "its rule id holds ',', '*' or '?', and rule ids are matched "
+                "exactly; write one directive per rule id"
+            )
+        if chr(0xFFFD) in applied_rule:
+            reasons.append("its rule id holds bytes that are not UTF-8")
+    for why in dict.fromkeys(reasons):
+        marker = (shown_file, line_number, why)
+        if marker in _WARNED_DIRECTIVES:
+            continue
+        _WARNED_DIRECTIVES.add(marker)
+        ASH_LOGGER.warning(
+            f"Inline suppression in {shown_file} line {line_number} is not "
+            f"applied: {why}.",
+            extra=NO_MARKUP,
+        )
