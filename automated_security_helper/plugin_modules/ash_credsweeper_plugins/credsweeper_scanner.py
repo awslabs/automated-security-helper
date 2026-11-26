@@ -136,11 +136,6 @@ _COMMAND = "credsweeper"
 #: it. ``options.tool_version`` overrides it.
 CREDSWEEPER_DEFAULT_VERSION_CONSTRAINT = ">=1.19.6,<2.0.0"
 
-#: PyPI lists ``requires_python >=3.11`` for 1.19.6 and a ``zstandard`` dependency
-#: marked ``python_version < "3.14"``. Capped at 3.13 so uv does not pick an
-#: interpreter some dependency may publish no wheel for.
-CREDSWEEPER_PYTHON_REQUEST = ">=3.11,<3.14"
-
 #: The text written in place of a credential in a result's snippet.
 REDACTED = "REDACTED"
 
@@ -451,7 +446,30 @@ class CredSweeperScanner(ScannerPluginBase[CredSweeperScannerConfig]):
                 python_only=False,
                 use_uv_tool=True,
             ),
-            runtime_compat=opsf.RuntimeCompatFacet(rows=()),
+            runtime_compat=opsf.RuntimeCompatFacet(
+                rows=(
+                    opsf.RuntimeCompatRow(
+                        runtime=opsf.RuntimeName.PYTHON,
+                        # The request has never depended on the tool version,
+                        # so the row covers every version, an operator's
+                        # options.tool_version override included.
+                        tool_versions="",
+                        # >=3.11 is the floor PyPI lists for credsweeper; <3.14
+                        # is the cap the reason gives.
+                        runtime_request=">=3.11,<3.14",
+                        resolution=opsf.CompatResolution.PIN,
+                        reason=(
+                            "PyPI lists requires_python >=3.11 for credsweeper "
+                            "1.19.6 and a zstandard dependency marked "
+                            'python_version < "3.14", so the request stops at '
+                            "3.13 and uv does not pick an interpreter some "
+                            "dependency may publish no wheel for; this is a "
+                            "precaution taken from that package metadata, and "
+                            "no failed install on 3.14 is recorded"
+                        ),
+                    ),
+                ),
+            ),
             platforms=opsf.PlatformsFacet(
                 provisionable=(),
                 note="a PyPI package run through uv; ASH provisions no binary for it",
@@ -525,9 +543,6 @@ class CredSweeperScanner(ScannerPluginBase[CredSweeperScannerConfig]):
         configured = getattr(options, "tool_version", None)
         return configured or CREDSWEEPER_DEFAULT_VERSION_CONSTRAINT
 
-    def _get_tool_python_request(self) -> str | None:
-        return CREDSWEEPER_PYTHON_REQUEST
-
     def _install_hint(self) -> str:
         return (
             "`ash dependencies install --config-overrides "
@@ -575,9 +590,9 @@ class CredSweeperScanner(ScannerPluginBase[CredSweeperScannerConfig]):
 
     def _record_missing_reason(self) -> None:
         requirement = f"credsweeper{self._get_tool_version_constraint() or ''}"
-        install = (
-            f"uv tool install --python '{CREDSWEEPER_PYTHON_REQUEST}' '{requirement}'"
-        )
+        python_request = self._get_tool_python_request()
+        python_option = f"--python '{python_request}' " if python_request else ""
+        install = f"uv tool install {python_option}'{requirement}'"
         if self._is_offline_mode():
             reason = (
                 "credsweeper is not installed, and ASH does not install tools in "
@@ -787,7 +802,6 @@ class CredSweeperScanner(ScannerPluginBase[CredSweeperScannerConfig]):
 __all__ = [
     "CONFIDENCE_MAP",
     "CREDSWEEPER_DEFAULT_VERSION_CONSTRAINT",
-    "CREDSWEEPER_PYTHON_REQUEST",
     "CredSweeperScanner",
     "CredSweeperScannerConfig",
     "CredSweeperScannerConfigOptions",

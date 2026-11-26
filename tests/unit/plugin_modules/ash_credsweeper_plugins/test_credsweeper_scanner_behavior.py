@@ -463,7 +463,27 @@ class TestInstall:
             scanner._get_tool_version_constraint()
             == cs.CREDSWEEPER_DEFAULT_VERSION_CONSTRAINT
         )
-        assert scanner._get_tool_python_request() == cs.CREDSWEEPER_PYTHON_REQUEST
+        (row,) = CredSweeperScanner.operational_facets.runtime_compat.rows
+        assert (
+            scanner._get_tool_python_request() == row.runtime_request == ">=3.11,<3.14"
+        )
+
+    def test_the_python_request_is_the_same_under_a_configured_tool_version(
+        self, tree, tmp_path
+    ):
+        scanner = _scanner(tree, tmp_path, tool_version="==1.19.6")
+        assert scanner._get_tool_python_request() == ">=3.11,<3.14"
+
+    def test_the_interpreter_request_comes_from_the_register_row(self):
+        assert "_get_tool_python_request" not in vars(CredSweeperScanner)
+
+    def test_the_missing_tool_install_command_carries_the_request(self, tree, tmp_path):
+        scanner = _scanner(tree, tmp_path)
+        scanner._record_missing_reason()
+        assert (
+            "uv tool install --python '>=3.11,<3.14' 'credsweeper>=1.19.6,<2.0.0'"
+            in (scanner.dependency_unavailable_reason or "")
+        )
 
     def test_the_constraint_is_a_bounded_range_not_floating(self):
         assert "<" in cs.CREDSWEEPER_DEFAULT_VERSION_CONSTRAINT

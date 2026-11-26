@@ -361,19 +361,22 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
                 covers_note="a community scanner; it declares no covers display string",
             ),
             runtime=opsf.RuntimeFacet(
-                kind=opsf.RuntimeKind.PINNED_BINARY,
-                external_programs=(),
+                kind=opsf.RuntimeKind.USER_INSTALLED_CLI,
+                external_programs=("kics",),
                 invocations=opsf.Invocations.PER_TARGET,
                 invocation_note="one kics scan per target (source, converted)",
-                tool_versions_key="kics",
                 python_only=False,
                 use_uv_tool=False,
             ),
             runtime_compat=opsf.RuntimeCompatFacet(rows=()),
             platforms=opsf.PlatformsFacet(
-                provisionable=opsf.PLATFORMS_ALL,
-                note="the release publishes all six platform archives; the "
-                "pinned download rows are the integration lane's central edit",
+                provisionable=(),
+                note="the user's installed kics, absent from TOOL_VERSIONS, so "
+                "ASH provisions no platform. The pin is deferred: the change "
+                "that pinned gosec, kingfisher, credsweeper and ggshield left "
+                'kics out because "its pinned queries/libraries assets need a '
+                "tree-unpack install step the download table cannot express "
+                'yet"',
             ),
             severity=opsf.SeverityFacet(
                 severity_class=opsf.SeverityClass.NATIVE,
@@ -422,7 +425,7 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
                 "scan",
             ),
             provenance=opsf.ProvenanceFacet(
-                source=opsf.ProvenanceSource.PINNED_RELEASE_BINARY,
+                source=opsf.ProvenanceSource.USER_INSTALLED,
                 selection_surfaces=("ash_kics_plugins in ash_plugin_modules",),
                 upstream_license="Apache-2.0 (source: the pinned KICS v2.1.20 "
                 "LICENSE, read in the release archive)",

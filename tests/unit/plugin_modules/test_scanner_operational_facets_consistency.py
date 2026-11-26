@@ -178,20 +178,30 @@ def test_content_database_join_agrees_both_ways(cls) -> None:
 
 
 def test_the_service_upload_scanner_is_the_one_that_skips_offline() -> None:
-    """E4: snyk-code uploads the source, so its row can never read as a
-    ruleset fetch, and its declared offline outcome is not_run."""
-    uploads = [
+    """E4: snyk-code and ggshield are the two service-upload scanners. Each
+    sends what it scans to a vendor service (Snyk's, and GitGuardian's: the
+    network row in ggshield_scanner.py says the content of every file ggshield
+    reads is sent to the GitGuardian API), so neither row can read as a ruleset
+    fetch, and each declares offline outcome not_run. npm-audit and
+    dependency-check also skip offline, but their fetch kind is a content fetch
+    (an advisory feed, a vulnerability database), not an upload."""
+    uploads = sorted(
         _ops(c).scanner_name
         for c in SCANNER_CLASSES
         if _ops(c).network.fetch_kind is opsf.FetchKind.SERVICE_UPLOAD
-    ]
-    assert uploads == ["snyk-code"], uploads
+    )
+    assert uploads == ["ggshield", "snyk-code"], uploads
     skipped = sorted(
         _ops(c).scanner_name
         for c in SCANNER_CLASSES
         if _ops(c).network.offline_outcome is opsf.OfflineOutcome.NOT_RUN
     )
-    assert skipped == ["npm-audit", "snyk-code"], skipped
+    assert skipped == [
+        "dependency-check",
+        "ggshield",
+        "npm-audit",
+        "snyk-code",
+    ], skipped
 
 
 # ---------------------------------------------------------------------------
