@@ -1009,6 +1009,30 @@ def _negations_that_unprune(
     return negations
 
 
+def _negation_rules_in(ignore_file: Path, scan_root: Path) -> List[str]:
+    """The negation rules of one ignore file found in the tree, for the pruning pre-pass.
+
+    A directory the root ``.gitignore`` excludes may be re-included by a negation in
+    an ignore file below the root, for a path under that file's own directory (git
+    gives such a file precedence there). The pre-pass reads these as it reaches each
+    directory, so it does not prune a directory the full spec keeps. Only negations:
+    the pre-pass can then only prune less, and the full spec still decides every
+    file. A file that is refused or cannot be read contributes nothing here; the
+    full spec reports or raises for it.
+    """
+    try:
+        with io.TextIOWrapper(
+            open_in_scanned_tree(ignore_file, scan_root),
+            errors=IGNORE_FILE_ERRORS,
+            newline=IGNORE_FILE_NEWLINE,
+        ) as handle:
+            lines = ignore_file_lines(handle)
+    except (TreeInputRefused, OSError):
+        return []
+    rules = (gitignore_rule_for_igittigitt(ignore_file_line(line)) for line in lines)
+    return [rule for rule in rules if rule.lstrip().startswith("!")]
+
+
 def _warn_about_scanned_earlier_output_dirs(
     reached: List[Tuple[str, Path]], scan_set_files: List[str]
 ) -> None:
@@ -1268,6 +1292,15 @@ def _collect_ignorefiles_and_all_files(
             # This prevents descending into .venv/, node_modules/, etc.
             # and picking up their internal .gitignore files.
             dirs_to_remove = []
+            if honor_ignore_files and root_path != root_absolute:
+                for ignore_name in sorted(IGNORE_FILE_NAMES.intersection(files)):
+                    for negation in _negation_rules_in(
+                        Path(root) / ignore_name, root_absolute
+                    ):
+                        try:
+                            root_ignore_parser.add_rule(negation, base_path=root_path)
+                        except _IGNORE_RULE_ERRORS:
+                            pass
             for d in dirs:
                 dir_path = Path(root) / d
                 # The directory itself, as git decides whether to descend: a
