@@ -58,14 +58,36 @@ def confine_default_scanners(
         named.append(DEFAULT_SCANNERS_FIELD)
     if config.default_scanners != wanted:
         config.default_scanners = wanted.model_copy(deep=True)
-    if not named:
+    unknown = (
+        [
+            f"{DEFAULT_SCANNERS_FIELD}.{key}"
+            for key in dict.fromkeys(repository.selection_unknown)
+        ]
+        if repository is not None
+        else []
+    )
+    if not named and not unknown:
         return
-    paths = ", ".join(named)
+    from automated_security_helper.config.config_validator import redact_values
+
+    paths = ", ".join(named + unknown)
     files = ", ".join(describe_config_path(path) for path in in_tree)
-    ASH_LOGGER.warning(
+    not_keys = ""
+    if unknown:
+        verb = (
+            "is not a default_scanners key"
+            if len(unknown) == 1
+            else "are not default_scanners keys"
+        )
+        not_keys = f" {', '.join(unknown)} {verb}."
+    message = (
         f"Ignoring {paths} from {files}: the default scanners are the "
-        f"operator's choice, and {source.reason}. The operator's selection, or "
-        f"none, applies instead. {source.remedy}"
+        f"operator's choice, and {source.reason}.{not_keys} The operator's "
+        f"selection, or none, applies instead. {source.remedy}"
+    )
+    # An unknown key can be one the file read from the environment.
+    ASH_LOGGER.warning(
+        redact_values(message, getattr(config, "_environment_values", None) or [])
     )
 
 
