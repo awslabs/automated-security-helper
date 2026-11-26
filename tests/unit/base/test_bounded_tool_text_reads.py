@@ -112,8 +112,9 @@ _ALLOWED_HELPER_CALLS = {
         "plugin_modules/ash_polaris_plugins/polaris_scanner.py",
         "PolarisScanner._index_target",
     ): "one YAML file of the scanned tree at MAX_INDEXED_FILE_BYTES + 1, skipped "
-    "over the cap and composed into nodes to index (kind, name, namespace) -> "
-    "line; operator input, not tool output, and no file text is shown or logged",
+    "over the cap and composed into nodes to index (kind, name) -> "
+    "[(namespace, uri, line)]; operator input, not tool output, and no file text "
+    "is shown or logged",
 }
 
 # Reviewed sized .read(n) sites. Each reads bytes that are hashed, copied,
