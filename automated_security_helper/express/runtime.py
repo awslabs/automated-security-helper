@@ -795,6 +795,36 @@ def send_frame(sock: socket.socket, frame: dict[str, Any]) -> None:
     sock.sendall(data)
 
 
+class _RepeatedKeyInFrame(Exception):
+    """A frame object wrote one key twice (the fast path's private signal)."""
+
+
+def _frame_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    frame = dict(pairs)
+    if len(frame) != len(pairs):
+        raise _RepeatedKeyInFrame
+    return frame
+
+
+def _repeated_key_text(line: bytes) -> str:
+    """Where a refused frame repeats a key, in words (never a value)."""
+    # Imported only when a frame repeats a key: this module is on the thin
+    # client's import path, which loads the standard library and the light
+    # express modules only, and the shared helper imports yaml.
+    from automated_security_helper.utils.repeated_keys import (
+        RepeatedKeyError,
+        loads_refusing_repeated_keys,
+    )
+
+    try:
+        loads_refusing_repeated_keys(line)
+    except RepeatedKeyError as exc:
+        return str(exc)
+    except (ValueError, RecursionError):
+        pass
+    return "a key appears more than once"
+
+
 class FrameReader:
     """Reads newline-delimited JSON frames off a stream socket.
 
@@ -834,7 +864,11 @@ class FrameReader:
         if len(line) > MAX_FRAME_BYTES:
             raise ExpressProtocolError("frame exceeds the size cap")
         try:
-            frame = json.loads(line)
+            frame = json.loads(line, object_pairs_hook=_frame_object)
+        except _RepeatedKeyInFrame:
+            raise ExpressProtocolError(
+                f"frame repeats a key: {_repeated_key_text(line)}"
+            ) from None
         except ValueError as exc:
             raise ExpressProtocolError(f"frame is not JSON: {exc}") from None
         except RecursionError:
