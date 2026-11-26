@@ -316,7 +316,7 @@ def _parse_roots(raw: Optional[str]) -> Tuple[Path, ...]:
     cwd and everything beneath it.
 
     An entry that cannot be resolved grants nothing and is left out, with a
-    warning that names no path: ``Path.resolve`` raises ``RuntimeError`` for a
+    warning that names the entry's position and no path: ``Path.resolve`` raises ``RuntimeError`` for a
     symbolic link that leads back to itself on Python 3.12 and older, and
     ``expanduser`` raises it for a ``~`` entry when no home directory can be found
     (an ``OSError`` for what the file system refuses). Raised from here it would
@@ -333,16 +333,21 @@ def _parse_roots(raw: Optional[str]) -> Tuple[Path, ...]:
         return ()
 
     roots: List[Path] = []
-    for entry in raw.split(os.pathsep):
+    pieces = raw.split(os.pathsep)
+    for position, entry in enumerate(pieces, start=1):
         entry = entry.strip()
         if not entry:
             continue
         try:
             roots.append(Path(entry).expanduser().resolve())
         except (OSError, RuntimeError) as exc:
+            # The position counts every piece of the split, the empty ones
+            # included, so it is the entry's place in the variable as written.
             _logger.warning(
-                "MCP sandbox: a grant entry could not be resolved and grants "
-                "nothing (%s)",
+                "MCP sandbox: grant entry %d of %d could not be resolved and "
+                "grants nothing (%s)",
+                position,
+                len(pieces),
                 type(exc).__name__,
             )
     return tuple(roots)
