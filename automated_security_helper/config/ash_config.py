@@ -92,6 +92,11 @@ from automated_security_helper.models.core import (
 )
 from automated_security_helper.utils.config_trust import ConfigProvenance
 from automated_security_helper.utils.log import ASH_LOGGER
+from automated_security_helper.utils.repeated_keys import (
+    KeyPairs as _KeyPairs,
+    repeated_json_key,
+    repeated_yaml_key,
+)
 from automated_security_helper.utils.report_yaml import NoCommandLineDumper
 from automated_security_helper.utils.scanner_names import canonical_scanner_name
 
@@ -3886,15 +3891,6 @@ def _insert_lines(lines: list, at: int, added: list, eol: str) -> None:
     lines[at:at] = _ending_with(added, eol)
 
 
-class _KeyPairs(dict):
-    """A JSON object as parsed, with its key/value pairs kept in order,
-    repeats included: a dict keeps only the last of two equal keys."""
-
-    def __init__(self, pairs: list) -> None:
-        super().__init__(pairs)
-        self.pairs = list(pairs)
-
-
 def _pairs_of(node: Any, is_json: bool) -> Optional[list]:
     """The (key, value) pairs of a parsed JSON object or a composed YAML
     mapping, repeats included, or None for anything else."""
@@ -3911,21 +3907,8 @@ def _pairs_of(node: Any, is_json: bool) -> Optional[list]:
 def _any_repeated_json_key(node: Any) -> Optional[str]:
     """A key any object in a parsed JSON document (its pairs kept) writes
     more than once, or None."""
-    if isinstance(node, _KeyPairs):
-        keys = [key for key, _ in node.pairs]
-        for key in keys:
-            if keys.count(key) > 1:
-                return key
-        for _, value in node.pairs:
-            found = _any_repeated_json_key(value)
-            if found is not None:
-                return found
-    elif isinstance(node, list):
-        for value in node:
-            found = _any_repeated_json_key(value)
-            if found is not None:
-                return found
-    return None
+    found = repeated_json_key(node)
+    return None if found is None else found.key
 
 
 def _any_repeated_yaml_key(node: Any, seen: Optional[set] = None) -> Optional[str]:
@@ -3934,29 +3917,8 @@ def _any_repeated_yaml_key(node: Any, seen: Optional[set] = None) -> Optional[st
     which keeps only the last of two equal keys wherever they sit, as the
     JSON save does (_any_repeated_json_key). An alias is the node it names,
     so a node can be reached twice, and a recursive alias reaches itself."""
-    if seen is None:
-        seen = set()
-    if id(node) in seen:
-        return None
-    seen.add(id(node))
-    if isinstance(node, yaml.MappingNode):
-        keys = [
-            key.value if isinstance(key, yaml.ScalarNode) else None
-            for key, _ in node.value
-        ]
-        for key in keys:
-            if key is not None and keys.count(key) > 1:
-                return key
-        for _, value in node.value:
-            found = _any_repeated_yaml_key(value, seen)
-            if found is not None:
-                return found
-    elif isinstance(node, yaml.SequenceNode):
-        for value in node.value:
-            found = _any_repeated_yaml_key(value, seen)
-            if found is not None:
-                return found
-    return None
+    found = repeated_yaml_key(node)
+    return None if found is None else found.key
 
 
 def _repeated_key(text: str, is_json: bool, any_depth: bool = False) -> Optional[str]:
