@@ -82,13 +82,17 @@ from automated_security_helper.base.tool_transcript import (
     ToolTranscript,
     TranscriptFile,
     is_sha256,
-    load_transcript_file,
     parse_transcript_file,
     stale_transcripts,
     verify_digests,
 )
 from automated_security_helper.models.flat_vulnerability import FlatVulnerability
 from automated_security_helper.schemas.sarif_schema_model import Result, SarifReport
+from automated_security_helper.utils.log import ASH_LOGGER
+from automated_security_helper.utils.repeated_keys import (
+    RepeatedKeyError,
+    loads_refusing_repeated_keys,
+)
 from automated_security_helper.utils.scanner_names import SCANNER_TOOL_TYPES
 from automated_security_helper.utils.scanner_tool_types import scanner_tool_type
 
@@ -160,11 +164,17 @@ class BarReport:
 def discover_transcript_files(root: Path) -> list[tuple[Path, TranscriptFile]]:
     """Every ``transcripts.json`` under *root*, with its directory, in path order.
 
-    Strict: a file that cannot be read raises. The harness itself discovers through
-    :func:`discover_transcripts`, which reports such a file instead.
+    Strict: a file that cannot be read raises, one that writes a key twice included
+    (which of the two values it means cannot be told). The harness itself discovers
+    through :func:`discover_transcripts`, which reports such a file instead.
     """
     return [
-        (path.parent, load_transcript_file(path))
+        (
+            path.parent,
+            parse_transcript_file(
+                loads_refusing_repeated_keys(path.read_text(encoding="utf-8"))
+            ),
+        )
         for path in sorted(root.rglob(TRANSCRIPT_FILE_NAME))
     ]
 
@@ -238,7 +248,18 @@ def discover_transcripts(root: Path) -> Discovery:
     for path in sorted(root.rglob(TRANSCRIPT_FILE_NAME)):
         shown = path.relative_to(root).as_posix()
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = loads_refusing_repeated_keys(path.read_text(encoding="utf-8"))
+        except RepeatedKeyError as error:
+            # Which of the two values the file means cannot be told, so it is not
+            # read at all; every scanner is told, since the first value's recordings
+            # are the ones a last-wins read would have lost.
+            unreadable.append(
+                UnreadableTranscriptFile(
+                    f"{shown} cannot be read: {error}, and which of the values it "
+                    "means cannot be told"
+                )
+            )
+            continue
         # RecursionError: a file nested deeper than the interpreter's limit is one
         # damaged file, never the end of the walk (the contract above).
         except (OSError, ValueError, RecursionError) as error:
@@ -794,6 +815,16 @@ def observe_transcripts(
                 f"{transcript.id}: its results could not be read ({_describe(error)})"
             )
     has_current = any(t.retention == "current" for t, _f in read)
+    if has_current:
+        # The row stays green, but a recording the facets are judged without is said
+        # aloud; one marked not observable is the recorder's own declaration.
+        for transcript in unread_current:
+            if transcript.observable:
+                ASH_LOGGER.warning(
+                    f"{scanner}: the current recording {transcript.id} is left out "
+                    "of the facets it is judged over (native bytes with no adapter "
+                    "prep and no SARIF entry); its other current recordings are read"
+                )
     if not has_current:
         for transcript in unread_current:
             why = (
