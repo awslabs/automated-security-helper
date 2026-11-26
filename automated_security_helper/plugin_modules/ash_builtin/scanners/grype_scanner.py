@@ -358,16 +358,81 @@ def _declared_grype_db_bound(
         try:
             import yaml
 
-            loaded = yaml.safe_load(grype_config.read_text(encoding="utf-8")) or {}
+            from automated_security_helper.utils.repeated_keys import (
+                repeated_yaml_key,
+            )
+
+            named = shown if shown is not None else grype_config
+            text = grype_config.read_text(encoding="utf-8")
+            loaded = yaml.safe_load(text) or {}
+            repeat = repeated_yaml_key(yaml.compose(text, Loader=yaml.SafeLoader))
+            if repeat is not None:
+                ASH_LOGGER.warning(
+                    text_without_values(
+                        f"{named}: {repeat.describe()}. ASH reads the last writing "
+                        "for its db settings.",
+                        values,
+                    )
+                )
+            if not isinstance(loaded, dict):
+                ASH_LOGGER.warning(
+                    text_without_values(
+                        f"{named} is not a mapping, so ASH reads no db settings "
+                        "from it.",
+                        values,
+                    )
+                )
             # Lowercased, as viper reads them: a differently cased key in the
             # user's file is the same setting to grype.
-            db_section = _lowercase_keys(loaded).get("db")
+            lowered = _lowercase_keys(loaded)
+            db_section = lowered.get("db")
+            if db_section is not None and not isinstance(db_section, dict):
+                ASH_LOGGER.warning(
+                    text_without_values(
+                        f"The db setting of {named} is not a mapping, so ASH sees "
+                        "no db.max-allowed-built-age or db.validate-age in it and "
+                        "exports its database age bound.",
+                        values,
+                    )
+                )
+            for key in lowered:
+                if key.startswith("db."):
+                    ASH_LOGGER.warning(
+                        text_without_values(
+                            f"{named} spells the key {key!r}, which ASH does not "
+                            "read as a db setting, so ASH exports its database age "
+                            "bound.",
+                            values,
+                        )
+                    )
             user_config_keys = set(_lowercase_keys(db_section))
         except Exception as exc:  # nosec B110 - an unreadable config is grype's to report
             named = shown if shown is not None else grype_config
-            ASH_LOGGER.debug(
+            mark = getattr(exc, "problem_mark", None)
+            if mark is not None:
+                cause = f"line {mark.line + 1}, column {mark.column + 1}"
+            elif isinstance(exc, UnicodeDecodeError):
+                try:
+                    data = grype_config.read_bytes()
+                    line = data.count(b"\n", 0, exc.start) + 1
+                    cause = f"it is not UTF-8 text from line {line}"
+                except OSError:
+                    cause = "it is not UTF-8 text"
+            elif isinstance(exc, RecursionError):
+                cause = "it nests deeper than ASH's YAML reader follows"
+            elif isinstance(exc, ValueError):
+                cause = (
+                    "it holds a value ASH's YAML reader cannot read, such as a "
+                    "date that names no day"
+                )
+            else:
+                cause = "it cannot be opened"
+            ASH_LOGGER.warning(
                 text_without_values(
-                    f"Could not read {named} for db settings: {exc}", values
+                    f"Could not read {named} for its db settings ({cause}); ASH "
+                    "exports its database age bound, which grype puts above any "
+                    "db.max-allowed-built-age or db.validate-age the file sets.",
+                    values,
                 )
             )
     config_key_for_env = {
