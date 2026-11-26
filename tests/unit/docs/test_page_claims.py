@@ -22788,3 +22788,508 @@ def test_the_plugins_overview_names_every_alpha_scanner_and_no_other(
     assert row, "the alpha plugins row no longer has the listed form"
     named = set(re.findall(r"`([^`]+)`", row.group(1)))
     assert named == alpha, (sorted(named - alpha), sorted(alpha - named))
+
+
+# --------------------------------------------------------------------------- #
+# The alpha scanners' own pages
+# --------------------------------------------------------------------------- #
+#
+# Each page below is held the way the Betterleaks page is: a few of its sentences
+# are pinned with assert_on_page, and the scanner module that makes each one true
+# is read for it, a constant, a table or the argv it builds, so a page reworded or a
+# module changed fails here. The comments name the line of the module a pin rests on.
+
+CREDSWEEPER_PLUGIN = "docs/plugins/alpha/credsweeper-plugin.md"
+DEPENDENCY_CHECK_PLUGIN = "docs/plugins/alpha/dependency_check-plugin.md"
+GGSHIELD_PLUGIN = "docs/plugins/alpha/ggshield-plugin.md"
+GOSEC_PLUGIN = "docs/plugins/alpha/gosec-plugin.md"
+KICS_PLUGIN = "docs/plugins/alpha/kics-plugin.md"
+KINGFISHER_PLUGIN = "docs/plugins/alpha/kingfisher-plugin.md"
+POLARIS_PLUGIN = "docs/plugins/alpha/polaris-plugin.md"
+SECRETLINT_PLUGIN = "docs/plugins/alpha/secretlint-plugin.md"
+
+
+def _alpha_scanner(
+    scanner_class: Any, tmp_path: Path, config: Any = None
+) -> Tuple[Any, Path, Path]:
+    """(scanner, source directory, a report path) for ``scanner_class``, built as a scan
+    builds it, over an empty source directory under ``tmp_path``."""
+    from automated_security_helper.base.plugin_context import PluginContext
+    from automated_security_helper.config.ash_config import AshConfig
+
+    source = tmp_path / "src"
+    source.mkdir(parents=True, exist_ok=True)
+    context = PluginContext(
+        source_dir=source,
+        output_dir=tmp_path / "output",
+        work_dir=tmp_path / "output" / "converted",
+        config=AshConfig(project_name="page-claims"),
+    )
+    built = (
+        scanner_class(context=context)
+        if config is None
+        else scanner_class(context=context, config=config)
+    )
+    return built, source, tmp_path / "output" / "report.json"
+
+
+@pytest.mark.unit
+def test_the_credsweeper_page_names_the_install_range_the_ratings_and_the_hashed_report(
+    tmp_path: Path,
+) -> None:
+    """credsweeper-plugin.md (Installing CredSweeper, What is scanned, Severity).
+
+    The version constraint and the Python range the page gives are the module's own.
+    The severity table is its confidence map, and a confidence it does not name, or
+    none, is rated HIGH. A run is given ``--hashed``, so the report the tool writes
+    holds no credential text, and ``--no-error``, so a completed scan exits 0.
+    """
+    assert_on_page(
+        CREDSWEEPER_PLUGIN,
+        "The default version constraint is `>=1.19.6,<2.0.0`, installed into a "
+        "Python in `>=3.11,<3.14`.",
+    )
+    assert_on_page(
+        CREDSWEEPER_PLUGIN,
+        "| strong | HIGH | error | | moderate | MEDIUM | warning | | weak | LOW | note |",
+    )
+    assert_on_page(
+        CREDSWEEPER_PLUGIN,
+        "A finding with no confidence, or one not in the table, is HIGH: the more "
+        "severe choice when the tool's rating cannot be read.",
+    )
+    assert_on_page(
+        CREDSWEEPER_PLUGIN,
+        "ASH passes `credsweeper --hashed`, so the report the tool writes holds no "
+        "credential text,",
+    )
+    from automated_security_helper.plugin_modules.ash_credsweeper_plugins.credsweeper_scanner import (
+        CREDSWEEPER_DEFAULT_VERSION_CONSTRAINT,
+        CREDSWEEPER_PYTHON_REQUEST,
+        CredSweeperScanner,
+        rate_confidence,
+    )
+
+    # credsweeper_scanner.py:137 and :142, the constraint and the Python request.
+    assert CREDSWEEPER_DEFAULT_VERSION_CONSTRAINT == ">=1.19.6,<2.0.0"
+    assert CREDSWEEPER_PYTHON_REQUEST == ">=3.11,<3.14"
+    # :148-164, the confidence map and the rating of one it does not name.
+    rated = [rate_confidence(name) for name in ("strong", "moderate", "weak")]
+    assert rated == [("HIGH", "error"), ("MEDIUM", "warning"), ("LOW", "note")]
+    assert rate_confidence(None) == ("HIGH", "error")
+    assert rate_confidence("unheard-of") == ("HIGH", "error")
+    # :612-623, the argv of one run.
+    scanner, source, report = _alpha_scanner(CredSweeperScanner, tmp_path)
+    argv = scanner._build_arguments(source, report)
+    assert argv[:2] == ["credsweeper", "--path=."], argv
+    assert "--hashed" in argv and "--no-error" in argv, argv
+
+
+@pytest.mark.unit
+def test_the_dependency_check_page_names_the_release_the_cvss_bands_and_the_exit_rule() -> (
+    None
+):
+    """dependency_check-plugin.md (the opening paragraph, Severity, Exit status).
+
+    The pinned release is the module's. The table of CVSS bands is the module's
+    ``severity_for_score`` at each edge of a band; a rule with only a CVSS v2 word
+    is rated by it, and one with neither is MEDIUM with level ``warning``. Only an
+    exit code of 0 is a finished run.
+    """
+    assert_on_page(DEPENDENCY_CHECK_PLUGIN, "ASH pins release v13.0.0.")
+    assert_on_page(
+        DEPENDENCY_CHECK_PLUGIN,
+        "| 9.0 to 10.0 | CRITICAL | error | | 7.0 to 8.9 | HIGH | error | "
+        "| 4.0 to 6.9 | MEDIUM | warning | | 0.1 to 3.9 | LOW | note | "
+        "| 0.0 | INFO | note |",
+    )
+    assert_on_page(
+        DEPENDENCY_CHECK_PLUGIN,
+        "With no v3 or v4 score, the CVSS v2 word names the rating: HIGH, MEDIUM or "
+        "LOW. With neither, the result is MEDIUM with level `warning`, which is what "
+        "the tool wrote.",
+    )
+    assert_on_page(
+        DEPENDENCY_CHECK_PLUGIN,
+        "Any other exit code fails the scan even when a report is on disk: 14 means "
+        "an analyzer did not finish, so the report may be partial, and 11 to 13 are "
+        "database, report and fatal analysis errors.",
+    )
+    from automated_security_helper.plugin_modules.ash_dependency_check_plugins.dependency_check_scanner import (
+        DEPENDENCY_CHECK_VERSION,
+        DependencyCheckScanner,
+        rate_rule,
+        severity_for_score,
+    )
+
+    # dependency_check_scanner.py:145, the pinned release.
+    assert DEPENDENCY_CHECK_VERSION == "13.0.0"
+    # :234-244, the band each edge of the table falls in.
+    bands = {
+        10.0: ("CRITICAL", "error"),
+        9.0: ("CRITICAL", "error"),
+        8.9: ("HIGH", "error"),
+        7.0: ("HIGH", "error"),
+        6.9: ("MEDIUM", "warning"),
+        4.0: ("MEDIUM", "warning"),
+        3.9: ("LOW", "note"),
+        0.1: ("LOW", "note"),
+        0.0: ("INFO", "note"),
+    }
+    assert {score: severity_for_score(score) for score in bands} == bands
+    # :258-269, a rule with a v3 or v4 score, with a v2 word only, and with neither.
+    assert rate_rule({"security-severity": "7.5"}) == ("HIGH", "error")
+    assert rate_rule({"cvssv2_severity": "LOW"}) == ("LOW", "note")
+    assert rate_rule({}) == ("MEDIUM", "warning")
+    # :310, only 0 is a finished run.
+    assert DependencyCheckScanner.success_exit_codes == {0}
+
+
+@pytest.mark.unit
+def test_the_ggshield_page_names_the_release_the_off_switch_the_key_gate_and_the_exit_codes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ggshield-plugin.md (the opening paragraph, Enabling it, Exit status).
+
+    The pinned release is the module's. The scanner is off until it is enabled, and
+    even enabled it does not run without ``GITGUARDIAN_API_KEY``: with the variable
+    unset or blank the module gives a reason that names it, and with a value it gives
+    none. ggshield's exit codes 0 and 1 are both a finished run.
+    """
+    assert_on_page(GGSHIELD_PLUGIN, "ASH pins ggshield 1.56.1.")
+    assert_on_page(
+        GGSHIELD_PLUGIN,
+        "It stays off until you enable it, and it does not run without an API key.",
+    )
+    assert_on_page(GGSHIELD_PLUGIN, "A blank value counts as unset.")
+    assert_on_page(
+        GGSHIELD_PLUGIN,
+        "ggshield exits 0 when it finds nothing and 1 when it finds secrets; ASH "
+        "accepts both.",
+    )
+    from automated_security_helper.plugin_modules.ash_ggshield_plugins.ggshield_scanner import (
+        API_KEY_ENV,
+        GGSHIELD_DEFAULT_VERSION_CONSTRAINT,
+        GgshieldScanner,
+        GgshieldScannerConfig,
+    )
+
+    # ggshield_scanner.py:153, the pinned release.
+    assert GGSHIELD_DEFAULT_VERSION_CONSTRAINT == "==1.56.1"
+    # :203, off until the operator turns it on.
+    assert GgshieldScannerConfig().enabled is False
+    # :496-506, the reason a missing key gives, and the blank value read as unset.
+    assert API_KEY_ENV == "GITGUARDIAN_API_KEY"
+    scanner, _source, _report = _alpha_scanner(GgshieldScanner, tmp_path)
+    monkeypatch.delenv(API_KEY_ENV, raising=False)
+    assert API_KEY_ENV in (scanner._api_key_missing_reason() or "")
+    monkeypatch.setenv(API_KEY_ENV, "   ")
+    assert API_KEY_ENV in (scanner._api_key_missing_reason() or "")
+    monkeypatch.setenv(API_KEY_ENV, "a-key-that-is-set")
+    assert scanner._api_key_missing_reason() is None
+    # :429, success is 0 and 1.
+    assert GgshieldScanner.success_exit_codes == {0, 1}
+
+
+@pytest.mark.unit
+def test_the_gosec_page_names_the_command_it_runs_and_the_test_files_it_skips(
+    tmp_path: Path,
+) -> None:
+    """gosec-plugin.md (What is scanned, Configuration).
+
+    gosec is run over ``./...`` from the source directory, with ``-nosec=true`` so a
+    ``#nosec`` comment in the scanned tree hides nothing, and with no ``-tests``
+    unless ``include_tests`` is on, which it is not by default.
+    """
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "gosec is run from the source directory over `./...`, so it scans the Go "
+        "packages of the module there.",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "ASH runs `gosec -fmt=sarif -out=<report> -nosec=true -- ./...`.",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "`-nosec=true` makes gosec ignore `#nosec` comments, so every finding "
+        "reaches ASH",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "Test files (`_test.go`) are skipped unless `include_tests` is on.",
+    )
+    from automated_security_helper.plugin_modules.ash_gosec_plugins.gosec_scanner import (
+        GosecScanner,
+        GosecScannerConfig,
+        GosecScannerConfigOptions,
+    )
+
+    # gosec_scanner.py:414-425, the argv of one run, and :101-109, include_tests off.
+    scanner, source, report = _alpha_scanner(GosecScanner, tmp_path)
+    assert scanner._build_arguments(source, report) == [
+        "gosec",
+        "-fmt=sarif",
+        f"-out={report.as_posix()}",
+        "-nosec=true",
+        "--",
+        "./...",
+    ]
+    assert GosecScannerConfigOptions().include_tests is False
+    with_tests, source, report = _alpha_scanner(
+        GosecScanner,
+        tmp_path,
+        config=GosecScannerConfig(
+            options=GosecScannerConfigOptions(include_tests=True)
+        ),
+    )
+    assert "-tests=true" in with_tests._build_arguments(source, report)
+
+
+@pytest.mark.unit
+def test_the_kics_page_names_the_flags_the_exit_rule_and_the_severity_table(
+    tmp_path: Path,
+) -> None:
+    """kics-plugin.md (Configuration, Severity, Exit status).
+
+    KICS is run with its own secret detection off, with the tree's ``.gitignore`` not
+    excluding anything, and with ``--ignore-on-exit=results`` so that only an engine
+    error is a non-zero exit, and any exit but 0 fails the scan. The severity table is
+    the module's map, and the fallback when the JSON report cannot be read is its
+    level-to-severity map, ``error`` rated CRITICAL. (The install section of this
+    page is not pinned here.)
+    """
+    assert_on_page(
+        KICS_PLUGIN,
+        "A `.gitignore` in the tree does not exclude paths from the scan "
+        "(`kics scan --exclude-gitignore`).",
+    )
+    assert_on_page(
+        KICS_PLUGIN,
+        "KICS' own secret detection is off (`kics scan --disable-secrets`); use the "
+        "secret scanners.",
+    )
+    assert_on_page(
+        KICS_PLUGIN,
+        "Only an engine error exits non-zero (126 for an engine error, 70 for a "
+        "remediation error, 130 for an interrupt), and any exit other than 0 fails "
+        "the scan even when a report is on disk.",
+    )
+    assert_on_page(
+        KICS_PLUGIN,
+        "| CRITICAL | CRITICAL | `error` | `fail` | | HIGH | HIGH | `error` | `fail` "
+        "| | MEDIUM | MEDIUM | `warning` | `fail` | | LOW | LOW | `note` | `fail` "
+        "| | INFO | INFO | `none` | `informational` | | TRACE | INFO | `none` | "
+        "`informational` |",
+    )
+    assert_on_page(
+        KICS_PLUGIN,
+        "That level cannot tell CRITICAL from HIGH, so `error` becomes CRITICAL, the "
+        "more severe reading; `warning` becomes MEDIUM, `note` LOW and `none` INFO.",
+    )
+    from automated_security_helper.plugin_modules.ash_kics_plugins.kics_scanner import (
+        KICS_SEVERITY_MAP,
+        RULE_LEVEL_FALLBACK,
+        KicsScanner,
+    )
+
+    # kics_scanner.py:520-547, the argv of one run, and :209, only 0 succeeds.
+    scanner, source, _report = _alpha_scanner(KicsScanner, tmp_path)
+    output = tmp_path / "output"
+    argv = scanner._build_arguments(
+        source, output, output / "kics-no-config.json", tmp_path / "assets"
+    )
+    assert argv[:2] == ["kics", "scan"], argv
+    for flag in (
+        "--disable-secrets",
+        "--exclude-gitignore",
+        "--ignore-on-exit=results",
+    ):
+        assert flag in argv, (flag, argv)
+    assert KicsScanner.success_exit_codes == {0}
+    # :154-161, the severity map, as the table on the page reads it.
+    shown = {
+        severity: (ash, getattr(level, "value", level), getattr(kind, "value", kind))
+        for severity, (ash, level, kind) in KICS_SEVERITY_MAP.items()
+    }
+    assert shown == {
+        "CRITICAL": ("CRITICAL", "error", "fail"),
+        "HIGH": ("HIGH", "error", "fail"),
+        "MEDIUM": ("MEDIUM", "warning", "fail"),
+        "LOW": ("LOW", "note", "fail"),
+        "INFO": ("INFO", "none", "informational"),
+        "TRACE": ("INFO", "none", "informational"),
+    }
+    # :165-170, the fallback by the rule's level.
+    assert RULE_LEVEL_FALLBACK == {
+        "error": "CRITICAL",
+        "warning": "MEDIUM",
+        "note": "LOW",
+        "none": "INFO",
+    }
+
+
+@pytest.mark.unit
+def test_the_kingfisher_page_names_the_pin_the_exit_codes_and_that_validation_is_off(
+    tmp_path: Path,
+) -> None:
+    """kingfisher-plugin.md (Installing Kingfisher, Live validation).
+
+    The release the page says ASH pins is the one in ``utils/tool_downloads.py``. The
+    exit codes 0, 200 and 205 are a finished run. Validation against the issuer's API
+    is off by default, which is a run with ``--no-validate``.
+    """
+    assert_on_page(
+        KINGFISHER_PLUGIN,
+        "ASH pins Kingfisher v2.19.1 in `utils/tool_downloads.py`",
+    )
+    assert_on_page(
+        KINGFISHER_PLUGIN,
+        "With validation on, Kingfisher exits 205 when a credential is confirmed "
+        "live; ASH treats that as a successful scan, as it does 0 (nothing found) "
+        "and 200 (something found).",
+    )
+    assert_on_page(
+        KINGFISHER_PLUGIN,
+        "Validation is Kingfisher's default: it contacts the issuer of each "
+        "credential it matched (a cloud provider, a SaaS API) to see whether the "
+        "credential works. ASH turns it off, because that sends what may be a live "
+        "secret from the scanned tree to a third party, and the scanned repository "
+        "must not be able to cause that.",
+    )
+    from automated_security_helper.plugin_modules.ash_kingfisher_plugins.kingfisher_scanner import (
+        KingfisherScanner,
+        KingfisherScannerConfigOptions,
+    )
+    from automated_security_helper.utils.tool_downloads import TOOL_VERSIONS
+
+    # tool_downloads.py:638, the pinned release.
+    assert TOOL_VERSIONS["kingfisher"] == "v2.19.1"
+    # kingfisher_scanner.py:161-165 and :206-209, the exit codes of a finished run.
+    assert KingfisherScanner.success_exit_codes == {0, 200, 205}
+    # :171-184, validation off by default, and :513-532, the flag that says so.
+    assert KingfisherScannerConfigOptions().validate_credentials is False
+    scanner, source, report = _alpha_scanner(KingfisherScanner, tmp_path)
+    argv = scanner._build_arguments(source, report)
+    assert argv[:2] == ["kingfisher", "scan"], argv
+    assert "--no-validate" in argv, argv
+
+
+@pytest.mark.unit
+def test_the_polaris_page_names_the_pin_the_ratings_and_that_the_tree_sets_no_config(
+    tmp_path: Path,
+) -> None:
+    """polaris-plugin.md (Installing Polaris, Configuration, Severity).
+
+    The release and the per-platform archive and executable digests the page says the
+    install module holds are there, one of each for every asset. ``danger`` is rated
+    HIGH and ``warning`` MEDIUM. The plugin has no option of its own, passes no
+    Polaris config file, and turns exemptions off.
+    """
+    assert_on_page(
+        POLARIS_PLUGIN,
+        "ASH pins Polaris v10.2.6 in the plugin's own install module "
+        "(`ash_polaris_plugins/polaris_install.py`: the version, one release asset "
+        "per platform, a SHA256 for each archive and for the executable inside it, "
+        "taken from the release's `checksums.txt`).",
+    )
+    assert_on_page(
+        POLARIS_PLUGIN,
+        "Polaris `danger` is HIGH (SARIF level `error`); `warning` is MEDIUM (level "
+        "`warning`).",
+    )
+    assert_on_page(
+        POLARIS_PLUGIN,
+        "The plugin has no options of its own, only the shared ones "
+        "(`severity_threshold`, `scan_timeout`, `offline`). It passes no Polaris "
+        "config file,",
+    )
+    from automated_security_helper.base.options import ScannerOptionsBase
+    from automated_security_helper.plugin_modules.ash_polaris_plugins.polaris_install import (
+        ARCHIVE_SHA256,
+        ASSETS,
+        MEMBER_SHA256,
+        POLARIS_VERSION,
+        pinned_asset,
+    )
+    from automated_security_helper.plugin_modules.ash_polaris_plugins.polaris_scanner import (
+        POLARIS_SEVERITY_MAP,
+        PolarisScanner,
+        PolarisScannerConfigOptions,
+    )
+
+    # polaris_install.py:35-67, the release, and a digest of both kinds per asset.
+    assert POLARIS_VERSION == "v10.2.6"
+    assert ASSETS, "the install module pins no asset"
+    assert set(ARCHIVE_SHA256) == set(MEMBER_SHA256) == set(ASSETS.values())
+    for (platform_name, arch), filename in sorted(ASSETS.items()):
+        url, archive, member, _install_as = pinned_asset(platform_name, arch)
+        assert url.endswith(f"/{POLARIS_VERSION}/{filename}"), url
+        assert archive and member and archive != member, (platform_name, arch)
+    # polaris_scanner.py:116-119, the ratings.
+    assert POLARIS_SEVERITY_MAP == {
+        "danger": ("HIGH", "error"),
+        "warning": ("MEDIUM", "warning"),
+    }
+    # :174-180, no option beyond the shared ones, and :437-448, the argv of one run.
+    assert set(PolarisScannerConfigOptions.model_fields) == set(
+        ScannerOptionsBase.model_fields
+    )
+    scanner, source, report = _alpha_scanner(PolarisScanner, tmp_path)
+    argv = scanner._build_arguments(source, report)
+    assert argv[:3] == ["polaris", "audit", "--audit-path=."], argv
+    assert "--disallow-exemptions=true" in argv, argv
+    assert not [token for token in argv if token.startswith("--config")], argv
+
+
+@pytest.mark.unit
+def test_the_secretlint_page_names_the_pin_the_rating_table_and_the_exit_rule(
+    tmp_path: Path,
+) -> None:
+    """secretlint-plugin.md (the opening paragraph, Severity, Exit status).
+
+    The pinned release is the module's. The table rates the SARIF level ``error``
+    CRITICAL, ``warning`` MEDIUM and ``note`` LOW, and a level it does not name is
+    rated CRITICAL. ASH always passes ``--output``, with which only 0 is a finished
+    run.
+    """
+    assert_on_page(SECRETLINT_PLUGIN, "ASH pins version 14.0.1.")
+    assert_on_page(
+        SECRETLINT_PLUGIN,
+        "| `error` | CRITICAL | | `warning` | MEDIUM | | `note` | LOW |",
+    )
+    assert_on_page(
+        SECRETLINT_PLUGIN,
+        "a level not in this table is rated CRITICAL, the more severe choice.",
+    )
+    assert_on_page(
+        SECRETLINT_PLUGIN,
+        "ASH always passes `--output`, so only 0 is a successful run, and any other "
+        "code fails the scan even if a report is on disk.",
+    )
+    from automated_security_helper.plugin_modules.ash_secretlint_plugins.secretlint_scanner import (
+        SECRETLINT_VERSION,
+        SEVERITY_MAP,
+        UNKNOWN_LEVEL_RATING,
+        SecretlintScanner,
+    )
+
+    # secretlint_scanner.py:122, the pinned release.
+    assert SECRETLINT_VERSION == "14.0.1"
+    # :137-144, the rating of each level, and of one the table does not name.
+    rated = {
+        level: (getattr(sarif, "value", sarif), severity)
+        for level, (sarif, severity) in SEVERITY_MAP.items()
+    }
+    assert rated == {
+        "error": ("error", "CRITICAL"),
+        "warning": ("warning", "MEDIUM"),
+        "note": ("note", "LOW"),
+    }
+    assert UNKNOWN_LEVEL_RATING == SEVERITY_MAP["error"]
+    # :365, only 0 succeeds, and :410-426, the argv that makes a finding exit 0.
+    assert SecretlintScanner.success_exit_codes == {0}
+    scanner, source, report = _alpha_scanner(SecretlintScanner, tmp_path)
+    argv = scanner._build_arguments(source, report)
+    assert f"--output={report.as_posix()}" in argv, argv
+    assert "--no-maskSecrets" not in argv, argv
