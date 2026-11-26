@@ -5356,6 +5356,65 @@ def _spawn_failure_response(
 #: What a run does with one of its output streams.
 OutputPreference = Literal["return", "write", "both", "none"]
 
+#: What the "replace" error handler writes for a byte it cannot decode (U+FFFD),
+#: built with chr so no escape sits in this source.
+_REPLACEMENT_CHARACTER = chr(0xFFFD)
+
+
+def _replaced_characters(
+    streams: Iterable[Tuple[str, Any]], errors: Optional[str], *, late: bool
+) -> Dict[str, int]:
+    """How many replacement characters each captured stream holds.
+
+    Only the "replace" handler turns bytes that cannot be decoded into U+FFFD, so
+    the count is empty for any other handler the caller asked for. A late read (a
+    timeout's partial output, a failed wait's) falls back to "replace" when the
+    caller's handler was strict or none (``_late_decoded``), so it counts then too.
+
+    The bytes are gone by the time the text is here, so a tool that prints U+FFFD
+    itself is counted as well; the count says "this many replacement characters
+    reached ASH", which is what a scanner reading the text meets.
+    """
+    if not (errors == "replace" or (late and errors in (None, "strict"))):
+        return {}
+    return {
+        name: text.count(_REPLACEMENT_CHARACTER)
+        for name, text in streams
+        if isinstance(text, str) and _REPLACEMENT_CHARACTER in text
+    }
+
+
+def _note_replaced_characters(
+    answer: Dict[str, Any],
+    replaced: Dict[str, int],
+    cmd_str: str,
+    encoding: Optional[str],
+    stdout_preference: str,
+    values: Tuple[str, ...],
+) -> None:
+    """Record the count on the response; say so once when stdout holds replacements.
+
+    stderr is diagnostics (a tool that prints its console code page there would
+    warn on every call), so a stderr count is recorded and not logged. stdout is
+    where scanners take their results from, so a replacement there means a name
+    in the results may no longer match the file it names. Never the text, never
+    the bytes.
+    """
+    if not replaced:
+        return
+    answer["replaced_characters"] = dict(replaced)
+    count = replaced.get("stdout")
+    if count and stdout_preference != "none":
+        codec = encoding or locale.getpreferredencoding(False)
+        message = (
+            f"{count} character{'s' if count != 1 else ''} of the output of "
+            f"{cmd_str} could not be decoded as {codec} and "
+            f"{'were' if count != 1 else 'was'} replaced with U+FFFD"
+        )
+        ASH_LOGGER.warning(
+            shown_on_one_line(_logged_without(message, values)), extra=NO_MARKUP
+        )
+
 
 def run_command_with_output_handling(
     command: List[str],
@@ -5533,6 +5592,18 @@ def run_command_with_output_handling(
                 # fallback and the watch carry it: one bound for one field.
                 if started.stderr is not None:
                     waited["stderr"] = started.stderr
+                _note_replaced_characters(
+                    waited,
+                    _replaced_characters(
+                        (("stdout", started.stdout), ("stderr", started.stderr)),
+                        errors,
+                        late=True,
+                    ),
+                    cmd_str,
+                    encoding,
+                    stdout_preference,
+                    values,
+                )
                 return waited
             # Caught here, around the spawn alone, so an OSError from writing the
             # stream logs below is not reported as a command that never ran. Any
@@ -5608,6 +5679,18 @@ def run_command_with_output_handling(
         for stream_name, preference, text in streams:
             if text and preference in ["return", "both"]:
                 response[stream_name] = text
+        _note_replaced_characters(
+            response,
+            _replaced_characters(
+                (("stdout", result.stdout), ("stderr", result.stderr)),
+                errors,
+                late=False,
+            ),
+            cmd_str,
+            encoding,
+            stdout_preference,
+            values,
+        )
         write_clauses = _write_stream_logs(None, results_dir, class_name, streams)
         if write_clauses:
             # Raised into the outer post-run handler, which turns it into the
@@ -5668,7 +5751,7 @@ def run_command_with_output_handling(
         ASH_LOGGER.error(
             shown_on_one_line(_logged_without(error_msg, values)), extra=NO_MARKUP
         )
-        return {
+        timed_out_response = {
             "error": error_msg,
             "returncode": TIMEOUT_RETURNCODE if not_stopped is None else None,
             "timed_out": True,
@@ -5694,6 +5777,17 @@ def run_command_with_output_handling(
                 else {}
             ),
         }
+        # Counted over the partial reads as decoded, before the timeout sentence
+        # joins the stderr (which is ASH's own text, not the tool's).
+        _note_replaced_characters(
+            timed_out_response,
+            _replaced_characters(partial.items(), errors, late=True),
+            cmd_str,
+            encoding,
+            stdout_preference,
+            values,
+        )
+        return timed_out_response
 
     except Exception as e:
         if ran is None:
@@ -5770,6 +5864,18 @@ def run_command_with_output_handling(
                     answer["stdout"] = started.stdout
                 if started.stderr is not None:
                     answer["stderr"] = started.stderr
+                _note_replaced_characters(
+                    answer,
+                    _replaced_characters(
+                        (("stdout", started.stdout), ("stderr", started.stderr)),
+                        errors,
+                        late=True,
+                    ),
+                    cmd_str,
+                    encoding,
+                    stdout_preference,
+                    values,
+                )
                 return answer
             return _spawn_failure_response(
                 cmd_str, e, results_dir, class_name, stderr_preference, values
