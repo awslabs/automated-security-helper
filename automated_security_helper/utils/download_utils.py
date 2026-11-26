@@ -24,6 +24,10 @@ import urllib.parse
 import urllib.request
 
 from automated_security_helper.utils.log import ASH_LOGGER
+from automated_security_helper.utils.repeated_keys import (
+    RepeatedKeyError,
+    loads_refusing_repeated_keys,
+)
 from automated_security_helper.utils import subprocess_utils
 from automated_security_helper.utils.subprocess_utils import run_command
 from automated_security_helper.base.plugin_base import CustomCommand
@@ -1251,7 +1255,15 @@ def read_receipt(destination: Path, installed_as: str) -> Optional[dict]:
                     "trusted to say what was installed"
                 )
                 return None
-            data = json.loads(handle.read().decode("utf-8"))
+            data = loads_refusing_repeated_keys(handle.read().decode("utf-8"))
+    except RepeatedKeyError as e:
+        # Not skipped silently and not read as the later copy: a receipt that
+        # writes a key twice does not say which digest was installed.
+        ASH_LOGGER.warning(
+            f"Ignoring install receipt at {path}: {e}, so it cannot be "
+            "trusted to say what was installed"
+        )
+        return None
     except (OSError, ValueError):
         ASH_LOGGER.debug(f"Ignoring unreadable install receipt at {path}")
         return None
