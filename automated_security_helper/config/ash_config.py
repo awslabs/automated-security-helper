@@ -79,7 +79,10 @@ from automated_security_helper.utils.unknown_keys import (
     TOLERATE_STORED_CONFIG,
     UNKNOWN_ENTRY_KEYS_ARE_FATAL_BY_DEFAULT,
 )
-from automated_security_helper.core.exceptions import ASHConfigUnsetVariableError
+from automated_security_helper.core.exceptions import (
+    ASHConfigSourceError,
+    ASHConfigUnsetVariableError,
+)
 from automated_security_helper.core.enums import ExportFormat, SandboxMode
 from automated_security_helper.utils.content_databases import StalenessPolicy
 from automated_security_helper.models.asharp_model import AshAggregatedResults
@@ -92,8 +95,11 @@ from automated_security_helper.models.core import (
 )
 from automated_security_helper.utils.config_trust import ConfigProvenance
 from automated_security_helper.utils.log import ASH_LOGGER
+from automated_security_helper.base.options import _warn_once
 from automated_security_helper.utils.repeated_keys import (
     KeyPairs as _KeyPairs,
+    RepeatedKey,
+    refuse_repeated_mapping_keys,
     repeated_json_key,
     repeated_yaml_key,
 )
@@ -409,8 +415,135 @@ def _load_single_document(loader_class: type, stream: Any) -> Any:
         loader.dispose()
 
 
+class RepeatedConfigKeyError(ASHConfigSourceError):
+    """A config file writes one key twice in one mapping.
+
+    A repeated key would let the entry written last replace the first without a
+    word, so the file is refused instead. The text names the key, where it
+    repeats and both lines, never a value. ``repeat`` is the structured form.
+    """
+
+    def __init__(self, repeat: RepeatedKey) -> None:
+        super().__init__(repeat.describe())
+        self.repeat = repeat
+
+
+_ENV_TAG = "!ENV"
+_MERGE_TAG = "tag:yaml.org,2002:merge"
+
+
+def _warn_of_keys_read_as_one(constructor: Any, key_nodes: list) -> None:
+    """Warn of keys a mapping writes differently that read as one key.
+
+    ``${VAR}: x`` whose variable holds the name of another key, and ``yes:``
+    beside ``true:``, which both build True. The entry written last is the
+    one used, as before; this only says so. A key written as the same text
+    twice is refused elsewhere. A key that came from the environment is named
+    by its reference, and the plain key's text is left out so the warning does
+    not tell the reader what the variable holds.
+    """
+    groups: dict = {}
+    for key_node in key_nodes:
+        if not isinstance(key_node, yaml.ScalarNode) or key_node.tag == _MERGE_TAG:
+            continue
+        try:
+            constructed = constructor.construct_object(key_node, deep=False)
+            groups.setdefault(constructed, []).append(key_node)
+        except TypeError:
+            # An unhashable key cannot collide with another.
+            continue
+    for nodes in groups.values():
+        first = nodes[0]
+        second = next((n for n in nodes[1:] if n.value != first.value), None)
+        if second is None:
+            continue
+        mark = first.start_mark
+        named = mark.name is not None and not str(mark.name).startswith("<")
+        where = f"{mark.name}: " if named else ""
+        first_line = first.start_mark.line + 1
+        second_line = second.start_mark.line + 1
+        last_line = nodes[-1].start_mark.line + 1
+        references = [n for n in nodes if n.tag == _ENV_TAG]
+        if references:
+            others = [n for n in nodes if n not in references] or [
+                n for n in nodes if n is not references[0]
+            ]
+            shown = ", ".join(
+                f"{n.value!r} (line {n.start_mark.line + 1})" for n in references
+            )
+            other_lines = ", ".join(str(n.start_mark.line + 1) for n in others)
+            message = (
+                f"{where}the key {shown} is read as the same key as another key "
+                f"of that mapping (line {other_lines}); only the entry written "
+                f"last (line {last_line}) is used"
+            )
+        else:
+            message = (
+                f"{where}the keys {first.value!r} (line {first_line}) and "
+                f"{second.value!r} (line {second_line}) of one mapping are read "
+                f"as the same key; only the entry written last (line "
+                f"{last_line}) is used"
+            )
+        _warn_once(
+            "a mapping key read twice",
+            f"{mark.name}:{first_line}:{second_line}",
+            message,
+        )
+
+
+class _KeysReadAsOneWarning:
+    """Mixin for a loader class: say so when two keys read as one."""
+
+    def construct_mapping(self, node, deep=False):
+        # Taken before the constructor's own merge-key handling rewrites them.
+        keys = (
+            [key for key, _ in node.value] if isinstance(node, yaml.MappingNode) else []
+        )
+        mapping = super().construct_mapping(node, deep=deep)  # type: ignore[misc]
+        _warn_of_keys_read_as_one(self, keys)
+        return mapping
+
+
+class _FragmentLoader(_KeysReadAsOneWarning, _NoAliasSafeLoader):
+    """The loader for a config fragment: a key written twice is refused."""
+
+    def construct_mapping(self, node, deep=False):
+        if isinstance(node, yaml.MappingNode):
+            # Before the merge keys are folded in; see refuse_repeated_mapping_keys.
+            refuse_repeated_mapping_keys(self, node, compare="text")
+        return super().construct_mapping(node, deep=deep)
+
+
+def _load_refusing_repeats(loader_class: type, stream: Any) -> Any:
+    """``_load_single_document`` that refuses a mapping writing a key twice.
+
+    The repeat is looked for in the composed document, before anything is
+    constructed (constructing folds merge keys in, which would read as repeats),
+    and raised after construction, so every refusal a construction makes (an
+    environment reference that may not be read, an unset variable) comes first.
+    Keys are compared by their written text, so ``1:`` and ``'1':`` repeat each
+    other, and two ``<<`` merge keys in one mapping are a repeat here.
+    """
+    loader = loader_class(stream)
+    try:
+        node = loader.get_single_node()
+        if node is None:
+            return None
+        repeat = repeated_yaml_key(node)
+        data = loader.construct_document(node)
+        if repeat is not None:
+            raise RepeatedConfigKeyError(repeat)
+        return data
+    finally:
+        loader.dispose()
+
+
 def load_config_yaml(stream: Any) -> Any:
     """Parse YAML that configures ASH: safe tags only, and no aliases.
+
+    A mapping that writes one key twice is refused (a ``ConstructorError`` that
+    names the key and the line of its first writing), not read with the last
+    writing winning.
 
     Every reader of an ASH config file, workspace policy, MCP profile or
     client-supplied config fragment parses with this, or with
@@ -426,7 +559,7 @@ def load_config_yaml(stream: Any) -> Any:
     config that repeats a value can write it out where it is used. Anchors with
     no alias referring to them are harmless and still parse.
     """
-    return _load_single_document(_NoAliasSafeLoader, stream)
+    return _load_single_document(_FragmentLoader, stream)
 
 
 class EnvReferenceNotResolved(Exception):
@@ -463,7 +596,7 @@ def load_yaml_config(
     """
 
     # Use a local subclass to avoid mutating the global SafeLoader
-    class _AshConfigLoader(_NoAliasSafeLoader):
+    class _AshConfigLoader(_KeysReadAsOneWarning, _NoAliasSafeLoader):
         def compose_scalar_node(self, anchor):
             # The tag is known only from the event: a node the implicit resolver
             # tagged !ENV and one the file tagged look the same once composed.
@@ -509,7 +642,7 @@ def load_yaml_config(
     _AshConfigLoader.add_constructor("!ENV", constructor_env_variables)
     # !ENV is bounded to ASH_CONFIG_ENV_VAR_PREFIX/ASH_CONFIG_ENV_VAR_ALLOWLIST by
     # resolve_env_references above.
-    return _load_single_document(_AshConfigLoader, stream)
+    return _load_refusing_repeats(_AshConfigLoader, stream)
 
 
 class TaggedReference(str):

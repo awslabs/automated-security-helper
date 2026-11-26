@@ -1,0 +1,293 @@
+"""A configuration file that writes one key twice is refused, not read with the
+last writing winning, and two keys that read as one are reported.
+
+Every test starts from a valid document, writes ONE key a second time, and
+checks that the load refuses it naming the file, the key and both lines, never
+a value.
+"""
+
+import io
+
+import pytest
+import yaml
+from typer.testing import CliRunner
+
+from automated_security_helper.base.options import (
+    reset_refused_tool_version_warnings,
+)
+from automated_security_helper.cli.config import config_app
+from automated_security_helper.config.ash_config import (
+    RepeatedConfigKeyError,
+    load_config_yaml,
+    load_yaml_config,
+)
+from automated_security_helper.config.resolve_config import resolve_config
+from automated_security_helper.core.exceptions import (
+    ASHConfigSourceError,
+    ASHConfigValidationError,
+)
+from tests.unit.data_loss.config_yaml_model.dl_config_documents import (
+    DOCUMENT,
+    line_of,
+    survivors,
+    survivors_of,
+    write_config,
+)
+from tests.unit.data_loss.dl_kit.dl_mutations import (
+    CANARY,
+    cut_inside,
+    yaml_text,
+    yaml_text_with_repeated_key,
+)
+from tests.unit.data_loss.dl_kit.dl_oracle import (
+    assert_ash_warning_naming,
+    assert_bytes_unchanged,
+    assert_no_ash_warning,
+    assert_not_echoed,
+    assert_refusal,
+    ash_messages,
+)
+
+pytestmark = pytest.mark.unit
+
+runner = CliRunner()
+
+_TOP = (
+    "/global_settings",
+    {
+        "severity_threshold": "HIGH",
+        "suppressions": [{"rule_id": "B999", "path": "dlcanary.py", "reason": "r"}],
+    },
+    "global_settings:",
+    "key 'global_settings' appears more than once at the top level",
+)
+_NESTED = (
+    "/global_settings/suppressions",
+    [{"rule_id": "B105", "path": "dlcanary.py", "reason": "r"}],
+    "suppressions:",
+    "key 'suppressions' appears more than once in the mapping at /global_settings",
+)
+_PLUGIN = (
+    "/scanners/bandit",
+    {"enabled": False, "name": "dlcanary"},
+    "bandit:",
+    "key 'bandit' appears more than once in the mapping at /scanners",
+)
+_IN_ITEM = (
+    "/global_settings/suppressions/1/reason",
+    "dlcanary",
+    "reason:",
+    (
+        "key 'reason' appears more than once in the mapping at "
+        "/global_settings/suppressions/1"
+    ),
+)
+
+_REPEATS = [
+    pytest.param(*_TOP, id="repeated-key-top"),
+    pytest.param(*_NESTED, id="repeated-key-nested"),
+    pytest.param(*_PLUGIN, id="repeated-key-plugin"),
+    pytest.param(*_IN_ITEM, id="repeated-key-in-item"),
+]
+
+
+@pytest.fixture(autouse=True)
+def _warned_afresh():
+    reset_refused_tool_version_warnings()
+    yield
+    reset_refused_tool_version_warnings()
+
+
+def _lines(text, needle):
+    return line_of(text, needle, 1), line_of(text, needle, 2)
+
+
+@pytest.mark.parametrize("pointer, second, start, message", _REPEATS)
+def test_a_repeated_key_in_a_scan_config_is_refused(
+    tmp_path, monkeypatch, pointer, second, start, message
+):
+    text = yaml_text_with_repeated_key(DOCUMENT, pointer, second)
+    path = write_config(tmp_path, text)
+    first, again = _lines(text, start)
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(ASHConfigSourceError) as excinfo:
+        resolve_config(path, source_dir=tmp_path, fallback_to_default=False)
+
+    assert_refusal(excinfo, ASHConfigSourceError, ".ash.yaml", message)
+    assert f"(lines {first} and {again})" in str(excinfo.value)
+    assert_not_echoed([str(excinfo.value)])
+
+
+def test_the_scan_loader_names_the_key_and_both_lines():
+    text = yaml_text_with_repeated_key(DOCUMENT, _NESTED[0], _NESTED[1])
+    first, again = _lines(text, "suppressions:")
+
+    with pytest.raises(RepeatedConfigKeyError) as excinfo:
+        load_yaml_config(io.StringIO(text))
+
+    assert isinstance(excinfo.value, ASHConfigSourceError)
+    assert str(excinfo.value) == (
+        "key 'suppressions' appears more than once in the mapping at "
+        f"/global_settings (lines {first} and {again})"
+    )
+    assert excinfo.value.repeat.pointer == "/global_settings"
+    assert_not_echoed([str(excinfo.value)])
+
+
+@pytest.mark.parametrize("env", ["written", "keep", "resolve"])
+def test_every_reading_mode_refuses_a_repeated_key(env):
+    text = yaml_text_with_repeated_key(DOCUMENT, _NESTED[0], _NESTED[1])
+
+    with pytest.raises(RepeatedConfigKeyError) as excinfo:
+        load_yaml_config(io.StringIO(text), env=env)
+
+    assert "key 'suppressions' appears more than once" in str(excinfo.value)
+
+
+def test_the_fragment_loader_refuses_a_repeated_key():
+    text = yaml_text_with_repeated_key(DOCUMENT, _NESTED[0], _NESTED[1])
+    first, again = _lines(text, "suppressions:")
+
+    with pytest.raises(yaml.YAMLError) as excinfo:
+        load_config_yaml(text)
+
+    assert (
+        f"found key 'suppressions' a second time (first written at line {first})"
+        in (str(excinfo.value))
+    )
+    assert f"line {again}" in str(excinfo.value)
+    assert_not_echoed([str(excinfo.value)])
+
+
+def test_a_repeated_key_in_the_file_the_environment_names_is_refused(
+    tmp_path, monkeypatch
+):
+    text = yaml_text_with_repeated_key(DOCUMENT, _NESTED[0], _NESTED[1])
+    path = write_config(tmp_path, text)
+    monkeypatch.setenv("ASH_CONFIG", str(path))
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(ASHConfigSourceError) as excinfo:
+        resolve_config(None, source_dir=tmp_path, fallback_to_default=False)
+
+    assert_refusal(excinfo, ASHConfigSourceError, ".ash.yaml", "appears more than once")
+
+
+def test_a_repeated_key_in_a_base_file_is_refused_naming_the_base(
+    tmp_path, monkeypatch
+):
+    base_text = yaml_text_with_repeated_key(DOCUMENT, _NESTED[0], _NESTED[1])
+    write_config(tmp_path, base_text, name="base.yaml")
+    path = write_config(tmp_path, "extends: base.yaml\nproject_name: demo\n")
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(ASHConfigSourceError) as excinfo:
+        resolve_config(path, source_dir=tmp_path, fallback_to_default=False)
+
+    assert_refusal(excinfo, ASHConfigSourceError, "base.yaml", "appears more than once")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("get", id="cli-get"),
+        pytest.param("validate", id="cli-validate"),
+        pytest.param("lint", id="cli-lint"),
+    ],
+)
+def test_the_config_commands_refuse_a_repeated_key(tmp_path, monkeypatch, command):
+    text = yaml_text_with_repeated_key(DOCUMENT, _NESTED[0], _NESTED[1])
+    path = write_config(tmp_path, text)
+    before = path.read_bytes()
+    monkeypatch.chdir(tmp_path)
+    args = [command, "--config", str(path)]
+    if command == "get":
+        args += ["--source-dir", str(tmp_path)]
+
+    result = runner.invoke(config_app, args)
+
+    assert result.exit_code == 3, result.output
+    assert "appears more than once in the mapping at /global_settings" in result.output
+    assert "global_settings" in result.output
+    assert_bytes_unchanged(path, before)
+
+
+def test_a_reference_that_resolves_onto_a_written_key_is_kept_and_reported(
+    monkeypatch, capture
+):
+    monkeypatch.setenv("ASH_VAR_K", "project_name")
+    monkeypatch.setenv("ASH_VAR_V", "v")
+    text = "project_name: ${ASH_VAR_V}\n${ASH_VAR_K}: z\n"
+
+    data = load_yaml_config(io.StringIO(text))
+
+    assert data == {"project_name": "z"}
+    record = assert_ash_warning_naming(capture, "${ASH_VAR_K}", "line 2", "line 1")
+    assert "'project_name'" not in record.getMessage()
+
+
+def test_two_spellings_of_one_value_are_kept_and_reported_by_both_loaders(capture):
+    text = "labels:\n  yes: a\n  true: b\n"
+
+    assert load_yaml_config(io.StringIO(text)) == {"labels": {True: "b"}}
+    assert_ash_warning_naming(capture, "'yes' (line 2)", "'true' (line 3)")
+    reset_refused_tool_version_warnings()
+    assert load_config_yaml(text) == {"labels": {True: "b"}}
+    assert_ash_warning_naming(capture, "'yes' (line 2)", "'true' (line 3)")
+
+
+def test_a_document_with_no_repeat_loads_as_it_always_did(
+    tmp_path, monkeypatch, capture
+):
+    text = yaml_text(DOCUMENT)
+    path = write_config(tmp_path, text)
+    monkeypatch.chdir(tmp_path)
+
+    assert load_yaml_config(io.StringIO(text)) == yaml.safe_load(text)
+    assert load_config_yaml(text) == yaml.safe_load(text)
+    config = resolve_config(path, source_dir=tmp_path, fallback_to_default=False)
+
+    assert survivors(config) == survivors_of(DOCUMENT)
+    assert_no_ash_warning(capture)
+
+
+def test_a_merge_key_is_not_a_repeat():
+    text = "a:\n  <<: {x: 1, y: 2}\n  x: 3\n"
+
+    assert load_config_yaml(text) == {"a": {"x": 3, "y": 2}}
+    assert load_yaml_config(io.StringIO(text)) == {"a": {"x": 3, "y": 2}}
+
+
+def test_a_number_and_a_text_with_the_same_spelling_are_a_repeat():
+    text = "1: a\n'1': b\n"
+
+    with pytest.raises(RepeatedConfigKeyError):
+        load_yaml_config(io.StringIO(text))
+    with pytest.raises(yaml.YAMLError):
+        load_config_yaml(text)
+
+
+def test_a_document_cut_inside_a_value_is_refused_by_the_scan(tmp_path, monkeypatch):
+    quoted = yaml_text(DOCUMENT).replace("project_name: demo", 'project_name: "demo"')
+    path = write_config(tmp_path, cut_inside(quoted, "demo"))
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(ASHConfigValidationError) as excinfo:
+        resolve_config(path, source_dir=tmp_path, fallback_to_default=False)
+
+    assert_refusal(
+        excinfo, ASHConfigValidationError, ".ash.yaml", "could not be parsed"
+    )
+
+
+def test_a_repeated_key_does_not_echo_the_second_value(tmp_path, monkeypatch, capture):
+    second = {"enabled": False, "name": CANARY}
+    text = yaml_text_with_repeated_key(DOCUMENT, "/scanners/bandit", second)
+    path = write_config(tmp_path, text)
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(ASHConfigSourceError) as excinfo:
+        resolve_config(path, source_dir=tmp_path, fallback_to_default=False)
+
+    assert_not_echoed([str(excinfo.value)] + ash_messages(capture))

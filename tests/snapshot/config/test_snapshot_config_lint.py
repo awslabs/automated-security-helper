@@ -30,7 +30,7 @@ pytestmark = pytest.mark.unit
 # Everything except a parse failure and an unused suppression, which need their own
 # fixtures: a parse failure stops the lint, and unused suppressions need a report.
 EVERY_ISSUE = """\
-fail_on_findings: true
+fail_on_findings: false
 fail_on_incomplete_scanners: sometimes
 build:
   build_mode: ONLINE
@@ -84,7 +84,8 @@ global_settings:
       rule_id: B108
       symbol: Handler.run
       reason: A file type with no symbol grammar
-fail_on_findings: false
+mcp_resource_management: {max_concurrent_scans: 2}
+mcp-resource-management: {max_concurrent_scans: 4}
 """
 
 BROKEN = "project_name: [unclosed\n"
