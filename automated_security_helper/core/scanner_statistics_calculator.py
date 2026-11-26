@@ -27,7 +27,7 @@ Example usage:
     ```
 """
 
-from typing import Dict, Any, Optional, Tuple
+from typing import Dict, Any, List, Optional, Tuple
 
 from automated_security_helper.core.constants import ASH_DEFAULT_SEVERITY_LEVEL
 from automated_security_helper.core import status_order
@@ -58,6 +58,10 @@ from automated_security_helper.utils.severity_ladder import (
 #: The ladder's own levels, the same set the executor writes
 #: (``scanner_executor._GRADED_LEVELS``): defined once, in the ladder.
 _RECORDED_LEVELS = frozenset(SEVERITY_THRESHOLDS)
+
+#: Keys of a severity_counts mapping that total the buckets beside them and are
+#: not buckets themselves (the progress views read them the same way).
+_SEVERITY_SUMMARY_KEYS = frozenset({"total", "actionable"})
 
 
 class ScannerStatisticsCalculator:
@@ -617,18 +621,70 @@ class ScannerStatisticsCalculator:
         """
         total = ScannerSeverityCount()
         reports = ScannerStatisticsCalculator._own_reports(asharp_model, scanner_name)
-        for report in reports.values():
-            if not ScannerStatisticsCalculator._holds_a_dict_result(
-                report
-            ) or not isinstance(report.get("severity_counts"), dict):
+        for key, report in reports.items():
+            if not ScannerStatisticsCalculator._holds_a_dict_result(report):
                 continue
-            try:
-                counts = ScannerSeverityCount.model_validate(report["severity_counts"])
-            except ValueError:
+            recorded = report.get("severity_counts")
+            if recorded is None:
                 continue
+            where = f"additional_reports[{scanner_name!r}][{key!r}]"
+            if not isinstance(recorded, dict):
+                ASH_LOGGER.warning(
+                    f"The severity counts of {where} are a "
+                    f"{type(recorded).__name__}, not an object; that report adds "
+                    "nothing to the scanner's counts"
+                )
+                continue
+            counts, left_out, not_severities = (
+                ScannerStatisticsCalculator._read_dict_counts(recorded)
+            )
+            if left_out:
+                names = ", ".join(repr(str(name)) for name in left_out)
+                ASH_LOGGER.warning(
+                    f"Severity count(s) {names} of {where} are not non-negative "
+                    "whole numbers; they are left out of the scanner's counts"
+                )
+            if not_severities:
+                names = ", ".join(repr(str(name)) for name in not_severities)
+                ASH_LOGGER.warning(
+                    f"{where} records count(s) {names} that are not severities; "
+                    "they are not counted"
+                )
             for field in SEVERITY_COUNT_FIELDS:
                 setattr(total, field, getattr(total, field) + getattr(counts, field))
         return total
+
+    @staticmethod
+    def _read_dict_counts(
+        counts: Dict[Any, Any],
+    ) -> Tuple[ScannerSeverityCount, List[Any], List[Any]]:
+        """(the readable buckets summed, the buckets left out, names that are not severities).
+
+        Each severity bucket is validated alone, so a value read before ("2",
+        2.0) reads the same; a boolean, a value that does not validate and a
+        negative number are left out and named, and the report's other buckets
+        still count.
+        """
+        total = ScannerSeverityCount()
+        left_out: List[Any] = []
+        not_severities: List[Any] = []
+        for name, value in counts.items():
+            if name in SEVERITY_COUNT_FIELDS:
+                try:
+                    if isinstance(value, bool):
+                        raise ValueError("a boolean is not a count")
+                    bucket = ScannerSeverityCount.model_validate({name: value})
+                except ValueError:
+                    left_out.append(name)
+                    continue
+                number = getattr(bucket, name)
+                if number < 0:
+                    left_out.append(name)
+                    continue
+                setattr(total, name, getattr(total, name) + number)
+            elif name not in _SEVERITY_SUMMARY_KEYS:
+                not_severities.append(name)
+        return total, left_out, not_severities
 
     @staticmethod
     def dict_result_counts(
@@ -669,9 +725,7 @@ class ScannerStatisticsCalculator:
             counts = report.get("severity_counts")
             if not isinstance(counts, dict):
                 return True
-            try:
-                ScannerSeverityCount.model_validate(counts)
-            except ValueError:
+            if ScannerStatisticsCalculator._read_dict_counts(counts)[1]:
                 return True
         return False
 
