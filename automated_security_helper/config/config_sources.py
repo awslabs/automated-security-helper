@@ -318,7 +318,7 @@ from automated_security_helper.utils.link_chain import (
     names_a_windows_share,
 )
 from automated_security_helper.utils.link_locations import link_locations
-from automated_security_helper.utils.log import ASH_LOGGER
+from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
 
 # tomllib is stdlib only from Python 3.11; requires-python starts at 3.10. There
 # it is tomli, the parser tomllib was taken from, which pyproject.toml declares
@@ -3485,25 +3485,119 @@ def _settings_of(model: type[BaseModel]) -> Dict[str, _Setting]:
     return settings
 
 
-def _fold(values: List[Any], setting: _Setting) -> Any:
-    """One document's spellings of ``setting``, read as the model reads them."""
+@dataclass(frozen=True)
+class _Dropped:
+    """What one merge left out: entries of a list it replaced, or a spelling it
+    folded away. Reported by ``_merge_drop_text``; the merge's result is the
+    documented rule's and does not change."""
+
+    #: The key path of the setting, one ``(key, shown)`` pair per segment.
+    #: ``shown`` is False for a key the model does not read as a field, which a
+    #: report that cannot tell whether the environment chose it leaves unnamed.
+    where: Tuple[Tuple[Any, bool], ...]
+    #: A list replaced: the entries of the old list the new one does not hold,
+    #: the number the old list held, and their positions in it.
+    count: int = 0
+    total: int = 0
+    positions: Tuple[int, ...] = ()
+    #: A spelling folded away: the one left out, the one read, and the keys the
+    #: left-out value set (empty when it is not a mapping).
+    spelling: str = ""
+    kept: str = ""
+    keys: Tuple[str, ...] = ()
+
+
+def _fold(
+    pairs: List[Tuple[str, Any]],
+    setting: _Setting,
+    where: Tuple[Tuple[Any, bool], ...] = (),
+    found: Optional[List[_Dropped]] = None,
+) -> Any:
+    """One document's spellings of ``setting``, read as the model reads them.
+
+    ``pairs`` holds each spelling the document writes with its value. The
+    spellings a whole setting leaves out are appended to ``found``.
+    """
     if setting.whole:
-        return values[-1]
-    folded = values[0]
-    for value in values[1:]:
-        folded = deep_merge(folded, value, setting.model)
+        if found is not None and len(pairs) > 1:
+            kept = pairs[-1][0]
+            for spelling, value in pairs[:-1]:
+                if value is None or (isinstance(value, dict) and not value):
+                    continue
+                keys = (
+                    tuple(str(key) for key in value) if isinstance(value, dict) else ()
+                )
+                found.append(
+                    _Dropped(
+                        where + ((setting.written, True),),
+                        spelling=spelling,
+                        kept=kept,
+                        keys=keys,
+                    )
+                )
+        return pairs[-1][1]
+    folded = pairs[0][1]
+    for _, value in pairs[1:]:
+        folded = deep_merge(folded, value, setting.model, drops=[])
     return folded
 
 
-def deep_merge(base: Any, overlay: Any, model: Optional[type[BaseModel]] = None) -> Any:
+def _spelling_drops_of(document: Any) -> List[_Dropped]:
+    """The spellings one document's top level writes twice, as ``_fold`` leaves
+    them out; for a file no merge reads."""
+    found: List[_Dropped] = []
+    if not isinstance(document, dict):
+        return found
+    for setting in dict.fromkeys(_settings_of(AshConfig).values()):
+        pairs = [(key, document[key]) for key in setting.spellings if key in document]
+        if len(pairs) > 1:
+            _fold(pairs, setting, (), found)
+    return found
+
+
+def deep_merge(
+    base: Any,
+    overlay: Any,
+    model: Optional[type[BaseModel]] = None,
+    *,
+    drops: Optional[List[_Dropped]] = None,
+) -> Any:
     """Merge `overlay` over `base` under the rules in the module docstring.
 
     ``model`` is the config model both mappings are read as (``AshConfig`` for
     a whole config document). With it, a setting is merged under the spellings
     the model reads (see "Spellings"); without it, keys that differ only in
     ``-`` versus ``_`` are one key.
+
+    What the merge leaves out is collected into ``drops`` when the caller hands
+    one in (the extends chain, which names the file that wrote it). With none, a
+    merge over a whole config document reports it as the overlay's.
     """
+    found: List[_Dropped] = [] if drops is None else drops
+    merged = _merged(base, overlay, model, (), found)
+    if drops is None and model is AshConfig and found:
+        _report_merge_drops(found)
+    return merged
+
+
+def _merged(
+    base: Any,
+    overlay: Any,
+    model: Optional[type[BaseModel]],
+    where: Tuple[Tuple[Any, bool], ...],
+    found: List[_Dropped],
+) -> Any:
     if not isinstance(base, dict) or not isinstance(overlay, dict):
+        if isinstance(base, list) and isinstance(overlay, list):
+            left = [
+                position for position, entry in enumerate(base) if entry not in overlay
+            ]
+            if left:
+                found.append(
+                    _Dropped(
+                        where, count=len(left), total=len(base), positions=tuple(left)
+                    )
+                )
         return copy.deepcopy(overlay)
     if None in overlay:
         # A null key is what a key written as a reference to a set but empty
@@ -3521,14 +3615,15 @@ def deep_merge(base: Any, overlay: Any, model: Optional[type[BaseModel]] = None)
     # reads: settled here, so no other key of the overlay reaches them below.
     settled: set[str] = set()
     for setting in dict.fromkeys(settings.values()):
-        upper = [rest.pop(key) for key in setting.spellings if key in rest]
+        upper = [(key, rest.pop(key)) for key in setting.spellings if key in rest]
         if not upper:
             continue
         settled.update(setting.spellings)
-        lower = [merged.pop(key) for key in setting.spellings if key in merged]
-        value = _fold(upper, setting)
+        lower = [(key, merged.pop(key)) for key in setting.spellings if key in merged]
+        here = where + ((setting.written, True),)
+        value = _fold(upper, setting, where, found)
         merged[setting.written] = (
-            deep_merge(_fold(lower, setting), value, setting.model)
+            _merged(_fold(lower, setting), value, setting.model, here, found)
             if lower
             else copy.deepcopy(value)
         )
@@ -3552,8 +3647,10 @@ def deep_merge(base: Any, overlay: Any, model: Optional[type[BaseModel]] = None)
                 continue
             lower_value: Any = merged.pop(same[0])
             for other in same[1:]:
-                lower_value = deep_merge(lower_value, merged.pop(other))
-            merged[key] = deep_merge(lower_value, rest.pop(key))
+                lower_value = _merged(lower_value, merged.pop(other), None, (), [])
+            merged[key] = _merged(
+                lower_value, rest.pop(key), None, where + ((key, False),), found
+            )
     # The rest: a key the model does not read as a field. Keys that differ
     # only in '-' versus '_' are one key here, as they always were, so an
     # overlay's unread spelling of a field still reaches the base's spelling of
@@ -3572,12 +3669,129 @@ def deep_merge(base: Any, overlay: Any, model: Optional[type[BaseModel]] = None)
         target = _resolve_dict_key(base_keys, key)
         if target in merged:
             field = settings.get(target)
-            merged[target] = deep_merge(
-                merged[target], value, field.model if field else None
+            merged[target] = _merged(
+                merged[target],
+                value,
+                field.model if field else None,
+                where + ((target, field is not None or model is None),),
+                found,
             )
         else:
             merged[target] = copy.deepcopy(value)
     return merged
+
+
+#: The texts one resolution has already reported about what a merge left out.
+#: ``resolve_config_document`` starts a fresh set, so a document merged twice
+#: (the load and the record of it) reports once; with none set, each is logged.
+_MERGE_REPORTED: ContextVar[Optional[Set[str]]] = ContextVar(
+    "ash_config_merge_reported", default=None
+)
+
+
+def _positions_text(positions: Sequence[int]) -> str:
+    shown = [str(position) for position in positions]
+    if len(shown) == 1:
+        return f"position {shown[0]}"
+    return f"positions {', '.join(shown[:-1])} and {shown[-1]}"
+
+
+def _pointer_of(drop: _Dropped, *, name_every_key: bool) -> str:
+    """The setting's path as an RFC 6901 pointer.
+
+    ``name_every_key`` is False where the keys cannot be known not to have come
+    from the environment: a key the model does not read as a field is then
+    shown as ``<key>``.
+    """
+    return "".join(
+        "/" + (_escape(str(key)) if shown or name_every_key else "<key>")
+        for key, shown in drop.where
+    )
+
+
+def _spelling_drop_text(drop: _Dropped, subject: str, *, name_every_key: bool) -> str:
+    """A document that writes two spellings of one setting, as a sentence about ``subject``."""
+    place = ""
+    if len(drop.where) > 1:
+        parent = _Dropped(drop.where[:-1])
+        place = f" under {_pointer_of(parent, name_every_key=name_every_key)}"
+    text = (
+        f"{subject} writes both {drop.spelling} and {drop.kept}{place}; the scan "
+        f"reads {drop.kept} and leaves out "
+    )
+    if drop.keys:
+        return f"{text}what {drop.spelling} sets ({', '.join(drop.keys)}). Keep one spelling."
+    return f"{text}{drop.spelling}'s value. Keep one spelling."
+
+
+def _list_count_text(drop: _Dropped) -> str:
+    noun = "entry" if drop.total == 1 else "entries"
+    return (
+        f"{drop.count} of the {drop.total} {noun} there are not read "
+        f"({_positions_text(drop.positions)})"
+    )
+
+
+def _log_merge_report(text: str) -> None:
+    reported = _MERGE_REPORTED.get()
+    if reported is not None:
+        if text in reported:
+            return
+        reported.add(text)
+    # NO_MARKUP: the text holds keys a file wrote.
+    ASH_LOGGER.warning(text, extra=NO_MARKUP)
+
+
+def _report_merge_drops(found: Sequence[_Dropped]) -> None:
+    """Name what an overlay's merge left out (``deep_merge`` with no collector)."""
+    for drop in found:
+        if drop.spelling:
+            text = _spelling_drop_text(drop, "The overlay config", name_every_key=False)
+        else:
+            pointer = _pointer_of(drop, name_every_key=False)
+            text = (
+                f"The overlay config replaces the list at {pointer} of the config "
+                f"it is layered over: {_list_count_text(drop)}."
+            )
+        _log_merge_report(text)
+
+
+def _report_chain_drops(
+    state: "_ChainState",
+    found: Sequence[_Dropped],
+    file: Path,
+    base: Optional[Path] = None,
+) -> None:
+    """Name what merging a file of the chain left out, in the file's own terms.
+
+    ``base`` is the base being merged in, or None for the file's own keys.
+    """
+    if not found or state.reader is read_config_file_literally:
+        return
+    from automated_security_helper.config.config_validator import redact_values
+
+    shown_file = state.shown(file)
+    if base is None:
+        subject = f"Config {shown_file}"
+    else:
+        subject = f"Base config {state.shown(base)}, extended by {shown_file},"
+    values = _values_of(state.read)
+    for drop in found:
+        if drop.spelling:
+            text = _spelling_drop_text(drop, subject, name_every_key=True)
+        else:
+            pointer = _pointer_of(drop, name_every_key=True)
+            earlier = (
+                "that the configs it extends set"
+                if base is None
+                else "that an earlier base set"
+            )
+            text = (
+                f"{subject} replaces the list at {pointer} {earlier}: "
+                f"{_list_count_text(drop)}. To add to that list instead, use a "
+                f"patch add at {pointer}/-."
+            )
+        _log_merge_report(redact_values(text, values))
 
 
 def _unescape(segment: str) -> str:
@@ -5061,6 +5275,10 @@ def _resolve(
         state.named.append(named)
         if owned is not None and operator_file:
             _owned_plugin_keys(data, owned)
+        if not stack:
+            # The config itself, which no merge reads: a base is reported by
+            # the merge of the file that extends it.
+            _report_chain_drops(state, _spelling_drops_of(data), real)
         return state.confined(real, named, data), data, owned
 
     # The `extends` entries this file read from the environment, as resolved.
@@ -5133,15 +5351,21 @@ def _resolve(
                     f"{state.shown(real)}, must be a mapping once its own "
                     f"'{PATCH_KEY}' is applied, got {type(base_document).__name__}"
                 )
-            merged = deep_merge(merged, base_document, AshConfig)
+            drops: List[_Dropped] = []
+            merged = deep_merge(merged, base_document, AshConfig, drops=drops)
+            _report_chain_drops(state, drops, real, base_path)
             if unconfined is not None:
-                unconfined = deep_merge(unconfined, base_unconfined, AshConfig)
+                unconfined = deep_merge(
+                    unconfined, base_unconfined, AshConfig, drops=[]
+                )
             if owned is not None and base_owned:
                 for segment_key, keys in base_owned.items():
                     owned.setdefault(segment_key, set()).update(keys)
-        merged = deep_merge(merged, own, AshConfig)
+        own_drops: List[_Dropped] = []
+        merged = deep_merge(merged, own, AshConfig, drops=own_drops)
+        _report_chain_drops(state, own_drops, real)
         if unconfined is not None:
-            unconfined = deep_merge(unconfined, own, AshConfig)
+            unconfined = deep_merge(unconfined, own, AshConfig, drops=[])
         if owned is not None and operator_file:
             _owned_plugin_keys(own, owned)
         if ops is not None:
@@ -5334,6 +5558,8 @@ def resolve_config_document(
         confine=confine,
         repository_file=repository_file,
     )
+    if reader is not read_config_file_literally:
+        _MERGE_REPORTED.set(set())
     data: Any = None
     blind_for: Optional[ASHConfigSourceError] = None
     # The root is read as the file its caller checked (`expect`), or as the file
