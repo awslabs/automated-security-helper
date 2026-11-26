@@ -501,6 +501,19 @@ SHIPPED_DEFAULT_DENIED_PATHS = (
     SHIPPED_DEFAULT_DENIED_PATHS[-1]
     | {"/global_settings/history", "/global_settings/history/**"},
 )
+#: The default after the whole sections of dependency-check, ggshield and kingfisher
+#: joined it: each sends something about the scanned repository off the host (package
+#: lookups, the content of every file, a credential it validates), so a client's
+#: runtime override may neither configure, enable nor disable one.
+SHIPPED_DEFAULT_DENIED_PATHS = (
+    *SHIPPED_DEFAULT_DENIED_PATHS,
+    SHIPPED_DEFAULT_DENIED_PATHS[-1]
+    | {
+        "/scanners/dependency-check/**",
+        "/scanners/ggshield/**",
+        "/scanners/kingfisher/**",
+    },
+)
 
 
 class _OptionDefaults(Mapping[Tuple[str, str], Any]):
@@ -534,14 +547,14 @@ class _OptionDefaults(Mapping[Tuple[str, str], Any]):
 #: carries a built-in scanner's defaults, so a delivered value equal to one is
 #: accepted as no change; it need not carry a plugin's section at all, so
 #: without this a delivered file that wrote such a default would be refused.
-#: Used only where the trusted config has no value of its own. snyk-code's and
-#: trivy-repo's whole sections are denied (``ALWAYS_DENIED_PATHS``), so every
-#: one of their options is listed. For every other such scanner the denied
-#: options are listed: those named in the default ``denied_paths`` and
-#: the ones the ``/scanners/*/options/offline`` and ``tool_version`` globs reach
-#: (a scanner whose model has no ``tool_version`` option lists none). A list
-#: default is compared with ``==``, so a delivered list holding the same items in
-#: another order is not the default.
+#: Used only where the trusted config has no value of its own. The whole sections
+#: of dependency-check, ggshield, kingfisher, snyk-code and trivy-repo are denied
+#: (``ALWAYS_DENIED_PATHS``), so every one of their options is listed. For every
+#: other such scanner the denied options are listed: those named in the default
+#: ``denied_paths`` and the ones the ``/scanners/*/options/offline`` and
+#: ``tool_version`` globs reach (a scanner whose model has no ``tool_version``
+#: option lists none). A list default is compared with ``==``, so a delivered list
+#: holding the same items in another order is not the default.
 #: ``test_the_plugin_option_defaults_are_the_plugins`` derives the list from the
 #: default ``denied_paths`` and the options model each such manifest names, and
 #: checks each value against that model.

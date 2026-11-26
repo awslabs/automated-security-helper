@@ -67,7 +67,7 @@ scanners:
       severity_threshold: null
 ```
 
-Nothing in the options can point the tool at a file or hide a finding, so none is operator-only.
+Nothing in the options can point the tool at a file or hide a finding, so none is operator-only. An MCP client cannot configure Dependency-Check at all: its whole section, `/scanners/dependency-check/**`, is denied to every client, as for each scanner that can send data off the host. The analyzers ASH leaves on look up the libraries they find at Maven Central and RetireJS, and ASH has no record of what those lookups carry.
 
 ## Severity
 

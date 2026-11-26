@@ -1231,7 +1231,7 @@ def _assert_denied_paths_hold(policy: Any, expected: List[str]) -> None:
 
     ``RuntimeOverridesConfig`` adds each entry of ``ALWAYS_DENIED_PATHS`` that a
     profile's own list leaves out, at the list's end
-    (``_keep_the_always_denied_paths``): 25 entries at this base. The list a
+    (``_keep_the_always_denied_paths``): 30 entries at this base. The list a
     profile writes is therefore a subset of the policy's, never equal to it, and
     any entry in the policy beyond the expected ones has to be a shipped one.
     """

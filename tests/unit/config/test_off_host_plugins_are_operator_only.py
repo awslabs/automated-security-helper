@@ -98,6 +98,24 @@ OFF_HOST: Dict[Plugin, str] = {
         "each candidate secret, to the service that issued it, when the "
         "verification filter is configured (detect_secrets_scanner.py:245-268)"
     ),
+    ("scanners", "ggshield"): (
+        "the content of every file it scans, to the GitGuardian API, by "
+        "`ggshield secret scan path`; its register declares a service upload "
+        "(ggshield_scanner.py:7-8, :345-346, :433-434, :605-617)"
+    ),
+    ("scanners", "kingfisher"): (
+        "each candidate credential it finds, to the provider that issued it, "
+        "when `validate_credentials` is set; ASH passes `--no-validate` "
+        "otherwise (kingfisher_scanner.py:32-35, :79-80, :521-522)"
+    ),
+    ("scanners", "dependency-check"): (
+        "package lookups at Maven Central and RetireJS, made by the analyzers "
+        "ASH leaves on, besides the NVD database download; only OSS Index, which "
+        "sends package coordinates, is turned off by `--disableOssIndex`. The "
+        "module does not say what a lookup carries; its register declares "
+        "package metadata fetched, as npm-audit's does "
+        "(dependency_check_scanner.py:41-42, :91-92, :436-437, :585)"
+    ),
     ("reporters", "s3"): "the results, to an S3 bucket (s3_reporter.py:230, :305)",
     ("reporters", "aws-security-hub"): (
         "requests to Security Hub and STS with the operator's credentials "
@@ -150,6 +168,31 @@ LOCAL: Dict[Plugin, str] = {
     ("scanners", "hadolint"): (
         "reads the Dockerfiles in the scan set (hadolint_scanner.py:391-448); "
         "declares no network (:284)"
+    ),
+    ("scanners", "credsweeper"): (
+        "reads the files; its rules and model ship in the package, ASH passes no "
+        "validation option, and it declares no network "
+        "(credsweeper_scanner.py:74, :313-314, :418-430)"
+    ),
+    ("scanners", "gosec"): (
+        "reads the Go source; makes no network call itself, ASH passes no "
+        "-ai-api-* flag and never runs `go mod download` "
+        "(gosec_scanner.py:36-40, :265-279, :414-424)"
+    ),
+    ("scanners", "kics"): (
+        "reads the infrastructure-as-code files and the queries installed beside "
+        "its binary; its crash reporter can reach sentry.io, which the sandbox, "
+        "granting no network, prevents (kics_scanner.py:58-59, :204-206, :328-340)"
+    ),
+    ("scanners", "polaris"): (
+        "reads the Kubernetes YAML in the scan set with `--audit-path`; talks to "
+        "no cluster and makes no network call (polaris_scanner.py:8-10, :66-69, "
+        ":302-314, :437-448)"
+    ),
+    ("scanners", "secretlint"): (
+        "reads the files; its rules are in the npm packages and scanning makes no "
+        "network call, only the install does "
+        "(secretlint_scanner.py:49-51, :268-280, :410-426)"
     ),
     ("reporters", "asff"): "writes a file",
     ("reporters", "csv"): "writes a file",

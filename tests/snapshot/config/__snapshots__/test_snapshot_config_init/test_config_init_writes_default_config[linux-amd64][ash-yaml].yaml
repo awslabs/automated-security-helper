@@ -115,7 +115,10 @@ global_settings:
       - /reporters/s3/**
       - /reporters/bedrock-summary-reporter/**
       - /reporters/gitlab-sast/options/exclude_suppressed
+      - /scanners/dependency-check/**
       - /scanners/detect-secrets/**
+      - /scanners/ggshield/**
+      - /scanners/kingfisher/**
       - /scanners/npm-audit/**
       - /scanners/opengrep/**
       - /scanners/semgrep/**

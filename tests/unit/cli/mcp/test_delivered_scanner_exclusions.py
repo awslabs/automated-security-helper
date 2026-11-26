@@ -958,7 +958,10 @@ def test_the_operators_own_entries_are_not_moved(case: Case) -> None:
 #: Each scanner the floor covers, an option of it that excludes nothing with a
 #: value other than its default, and the exclusion it also delivers, if it has one.
 OFF_HOST_SCANNERS = [
+    ("dependency-check", "offline", True, None),
     ("detect-secrets", "baseline_file", ".secrets.baseline", None),
+    ("ggshield", "install_timeout", 600, None),
+    ("kingfisher", "validate_credentials", True, None),
     ("npm-audit", "offline", True, None),
     ("opengrep", "config", "p/default", ("exclude", ["client-dir"])),
     ("semgrep", "config", "p/default", ("exclude", ["client-dir"])),

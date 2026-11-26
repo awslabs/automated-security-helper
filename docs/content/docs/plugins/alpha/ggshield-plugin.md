@@ -67,7 +67,7 @@ scanners:
       severity_threshold: null
 ```
 
-The plugin has no option that reads a file from the scanned tree or hides findings, so no option is restricted to the operator.
+The plugin has no option that reads a file from the scanned tree or hides findings, so no option is restricted to the operator. An MCP client cannot configure ggshield at all, because the scanner uploads the files it scans: its whole section, `/scanners/ggshield/**`, is denied to every client, as for each scanner that can send data off the host.
 
 ## Exit status
 

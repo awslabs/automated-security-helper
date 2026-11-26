@@ -544,6 +544,14 @@ _DENIED_CASES: Dict[str, tuple[Dict[str, Any], Dict[str, Any]]] = {
     # The scanners that send data off the host, each refused whole: an option the
     # narrower detect-secrets entries leave open, metrics turned on, a scanner
     # turned off, and an add-on scanner's section added.
+    "/scanners/dependency-check/**": (
+        {
+            "op": "add",
+            "path": "/scanners/dependency-check",
+            "value": {"enabled": True, "options": {}},
+        },
+        {"scanners": {"dependency-check": {"enabled": True, "options": {}}}},
+    ),
     "/scanners/detect-secrets/**": (
         {
             "op": "replace",
@@ -555,6 +563,22 @@ _DENIED_CASES: Dict[str, tuple[Dict[str, Any], Dict[str, Any]]] = {
                 "detect-secrets": {"options": {"skip_generated_lockfiles": False}}
             }
         },
+    ),
+    "/scanners/ggshield/**": (
+        {
+            "op": "add",
+            "path": "/scanners/ggshield",
+            "value": {"enabled": True, "options": {}},
+        },
+        {"scanners": {"ggshield": {"enabled": True, "options": {}}}},
+    ),
+    "/scanners/kingfisher/**": (
+        {
+            "op": "add",
+            "path": "/scanners/kingfisher",
+            "value": {"enabled": True, "options": {}},
+        },
+        {"scanners": {"kingfisher": {"enabled": True, "options": {}}}},
     ),
     "/scanners/npm-audit/**": (
         {"op": "replace", "path": "/scanners/npm_audit/enabled", "value": False},
@@ -1373,15 +1397,19 @@ def test_override_yaml_is_refused_by_every_shipped_denied_path(
     added_section = patch_op["path"] + "/"
     if entry.startswith(added_section):
         covering = first_denied_under(added_section)
-    # The override restates the profile, which configures no ferret-scan,
-    # guarddog, hadolint, snyk-code or trivy-repo section, so its patch adds that
-    # whole section and the first denied entry under it is the one named.
+    # The override restates the profile, which configures no betterleaks,
+    # dependency-check, ferret-scan, ggshield, guarddog, hadolint, kingfisher,
+    # snyk-code or trivy-repo section, so its patch adds that whole section and the
+    # first denied entry under it is the one named.
     section = "/".join(entry.split("/")[:3]) + "/"
     plugin_section = section in (
         "/scanners/betterleaks/",
+        "/scanners/dependency-check/",
         "/scanners/ferret-scan/",
+        "/scanners/ggshield/",
         "/scanners/guarddog/",
         "/scanners/hadolint/",
+        "/scanners/kingfisher/",
         "/scanners/snyk-code/",
         "/scanners/trivy-repo/",
     )
