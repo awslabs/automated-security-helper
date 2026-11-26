@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "transcripts": [
+    {
+      "adapter_prep": "polaris",
+      "also_for": [],
+      "argv": [
+        "polaris",
+        "audit",
+        "--audit-path=in/pos",
+        "--format=json",
+        "--only-show-failed-tests=true",
+        "--set-exit-code-on-danger=true",
+        "--disallow-exemptions=true",
+        "--output-file=pos.json"
+      ],
+      "env_allowlist": [],
+      "exit_code": 3,
+      "fixture_tree": {
+        "paths": [
+          "captured/in/pos"
+        ],
+        "sha256": "9aef606bbadb2d141766fb105433a1c806e8e1181fd88528651cfb8b451f3021"
+      },
+      "id": "polaris-10.2.6-positive-json",
+      "live_input": false,
+      "note": "a Deployment web in namespace demo with a privileged nginx:latest container; four danger-level failures; Polaris v10.2.6 (linux/amd64 release archive) run from the directory that holds in/; the committed JSON was re-serialized by the repository's JSON formatter (two-space indent, sorted keys) with no value changed; positive.sarif beside it is ASH's converter output, not the tool's",
+      "observable": true,
+      "pin_stamp": null,
+      "provenance": "attested",
+      "reason": null,
+      "recorded_on": "2026-11-25",
+      "results": [
+        {
+          "format": "json",
+          "path": "captured/positive.json",
+          "sha256": "590d720f762f65a040faa4f26eef3c3d6e6d73f12c71dc08dccde99f72225ef0"
+        }
+      ],
+      "retention": "current",
+      "scanner": "polaris",
+      "side_reports": [],
+      "stderr_tail": null,
+      "tool": {
+        "name": "polaris",
+        "version": "10.2.6"
+      }
+    },
+    {
+      "adapter_prep": "polaris",
+      "also_for": [],
+      "argv": [
+        "polaris",
+        "audit",
+        "--audit-path=in/neg",
+        "--format=json",
+        "--only-show-failed-tests=true",
+        "--set-exit-code-on-danger=true",
+        "--disallow-exemptions=true",
+        "--output-file=neg.json"
+      ],
+      "env_allowlist": [],
+      "exit_code": 0,
+      "fixture_tree": {
+        "paths": [
+          "captured/in/neg"
+        ],
+        "sha256": "53e1c8916fc00e89d5d416e4f3052186ef7b55d42b616644156888a8615419fe"
+      },
+      "id": "polaris-10.2.6-negative-json",
+      "live_input": false,
+      "note": "a YAML file that is not a Kubernetes object, so Results is empty; Polaris v10.2.6 (linux/amd64 release archive) run from the directory that holds in/; the committed JSON was re-serialized by the repository's JSON formatter (two-space indent, sorted keys) with no value changed; positive.sarif beside it is ASH's converter output, not the tool's",
+      "observable": true,
+      "pin_stamp": null,
+      "provenance": "attested",
+      "reason": null,
+      "recorded_on": "2026-11-25",
+      "results": [
+        {
+          "format": "json",
+          "path": "captured/negative.json",
+          "sha256": "63ee68988ecfbbcde375f652d5b4192e29d000e84340bb5e40eefedd50020807"
+        }
+      ],
+      "retention": "current",
+      "scanner": "polaris",
+      "side_reports": [],
+      "stderr_tail": null,
+      "tool": {
+        "name": "polaris",
+        "version": "10.2.6"
+      }
+    }
+  ],
+  "unrecorded": []
+}

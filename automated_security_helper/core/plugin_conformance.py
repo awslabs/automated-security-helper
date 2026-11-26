@@ -658,6 +658,49 @@ def _prep_grype(
         yield report, [r for run in report.runs or [] for r in run.results or []]
 
 
+def _prep_polaris(
+    transcript: ToolTranscript, base: Path, file: Path
+) -> Iterator[tuple[SarifReport, list[Result]]]:
+    """The recorded ``polaris audit`` JSON through the scanner's converter, over the
+    tree it audited.
+
+    The converter places each object by indexing the YAML under the audited tree, so
+    the transcript's fixture tree is that tree. The scanner is built only to index it,
+    the way the converter's own regeneration test does, with its output directory in
+    a scratch directory away from the tree.
+    """
+    import tempfile
+
+    from automated_security_helper.base.plugin_context import PluginContext
+    from automated_security_helper.config.ash_config import AshConfig
+
+    if transcript.fixture_tree is None:
+        raise ValueError(
+            "a polaris transcript names the tree its report was written for "
+            "(fixture_tree), because the converter locates each object in it"
+        )
+    cls = resolve_ref(
+        "automated_security_helper.plugin_modules.ash_polaris_plugins."
+        "polaris_scanner:PolarisScanner"
+    )
+    # The scanner's model carries forward references to AshConfig; resolve them the
+    # way the grype prep does.
+    AshConfig.model_rebuild()
+    source = base / transcript.fixture_tree.paths[0]
+    with tempfile.TemporaryDirectory(prefix="conformance-polaris-") as scratch:
+        scanner = cls(
+            context=PluginContext(
+                source_dir=source, output_dir=Path(scratch) / "output"
+            )
+        )
+        index = scanner._index_target(source)
+    document = cls.convert_polaris_output(
+        json.loads(file.read_text(encoding="utf-8")), index
+    )
+    report = SarifReport.model_validate(document)
+    yield report, [r for run in report.runs or [] for r in run.results or []]
+
+
 def _prep_snyk_code(
     transcript: ToolTranscript, base: Path, file: Path
 ) -> Iterator[tuple[SarifReport, list[Result]]]:
@@ -690,6 +733,7 @@ PREPS: Mapping[str, Prep] = {
     "grype": _prep_grype,
     "guarddog": _prep_guarddog,
     "npm-audit": _prep_npm_audit,
+    "polaris": _prep_polaris,
     "snyk-code": _prep_snyk_code,
     "trivy": _prep_trivy,
 }
