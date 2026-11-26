@@ -178,7 +178,7 @@ def test_a_lone_surrogate_in_the_digest_reinstalls_and_says_so(store, capture):
     assert_neighbors_read(destination, receipts)
 
 
-def test_undecodable_bytes_make_the_receipt_read_as_absent(store):
+def test_undecodable_bytes_make_the_receipt_read_as_absent_and_say_so(store, capture):
     destination, receipts = store
     url = url_of("tool-b").encode("utf-8")
     data = (
@@ -188,15 +188,63 @@ def test_undecodable_bytes_make_the_receipt_read_as_absent(store):
     )
     rewrite_b(destination, data=data)
     assert download_utils.read_receipt(destination, "tool-b") is None
+    assert_ash_warning_naming(
+        capture, "tool-b", "its bytes are not UTF-8 text", "installed again"
+    )
     assert_neighbors_read(destination, receipts)
 
 
-def test_a_receipt_cut_inside_a_member_reads_as_absent(store):
+def test_a_receipt_cut_inside_a_member_reads_as_absent_and_says_so(store, capture):
     destination, receipts = store
     rewrite_b(
         destination, cut_inside(json_text(receipts["tool-b"]), '"installed_sha256"')
     )
     assert download_utils.read_receipt(destination, "tool-b") is None
+    assert_ash_warning_naming(capture, "tool-b", "it is not valid JSON")
+    assert_neighbors_read(destination, receipts)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("[]", id="wrong-type-list"),
+        pytest.param('"x"', id="wrong-type-string"),
+        pytest.param("3", id="wrong-type-number"),
+        pytest.param("null", id="wrong-type-null"),
+    ],
+)
+def test_a_receipt_that_is_not_an_object_reads_as_absent_and_says_so(
+    store, capture, text
+):
+    destination, receipts = store
+    rewrite_b(destination, text)
+    assert download_utils.read_receipt(destination, "tool-b") is None
+    assert_ash_warning_naming(capture, "tool-b", "it is not a JSON object")
+    assert_neighbors_read(destination, receipts)
+
+
+def test_an_empty_receipt_reads_as_absent_and_says_so(store, capture):
+    destination, receipts = store
+    rewrite_b(destination, "")
+    assert download_utils.read_receipt(destination, "tool-b") is None
+    assert_ash_warning_naming(capture, "tool-b", "it is not valid JSON")
+    assert_neighbors_read(destination, receipts)
+
+
+def test_a_receipt_nested_past_the_parser_reads_as_absent_and_says_so(store, capture):
+    destination, receipts = store
+    rewrite_b(destination, "[" * 200000 + "]" * 200000)
+    assert download_utils.read_receipt(destination, "tool-b") is None
+    assert_ash_warning_naming(capture, "tool-b", "it is nested too deeply to read")
+    assert_neighbors_read(destination, receipts)
+
+
+def test_a_receipt_cut_short_never_echoes_its_content(store, capture):
+    destination, receipts = store
+    text = json_text(with_value_at(receipts["tool-b"], "/url", CANARY))
+    rewrite_b(destination, cut_inside(text, '"installed_sha256"'))
+    assert download_utils.read_receipt(destination, "tool-b") is None
+    assert_not_echoed(ash_messages(capture))
     assert_neighbors_read(destination, receipts)
 
 

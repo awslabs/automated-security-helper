@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import socket
 import struct
@@ -87,6 +88,9 @@ DEFAULT_IDLE_SECONDS = 30 * 60
 #: Environment variable that overrides :data:`DEFAULT_IDLE_SECONDS` for
 #: ``ash express start`` and for the daemon an autostart spawns.
 IDLE_ENV = "ASH_EXPRESS_IDLE_SECONDS"
+
+#: Idle values already reported as unusable, so a loop names one once.
+_warned_idle_values: set = set()
 
 #: How long the client gives an autostarted daemon to come up before it gives
 #: up and runs cold. The daemon binds its socket before the warm imports, so
@@ -632,7 +636,8 @@ def idle_seconds(environ: Optional[Mapping[str, str]] = None) -> int:
 
     A value that is not a positive integer is ignored rather than refused --
     the daemon's lifetime is not worth failing a scan over -- and the default
-    stands.
+    stands, named once in a warning (an unset or blank variable is the plain
+    way to ask for the default and is not named).
     """
     if environ is None:
         # Seconds of inactivity after which an idle express daemon exits.
@@ -644,8 +649,17 @@ def idle_seconds(environ: Optional[Mapping[str, str]] = None) -> int:
     try:
         value = int(raw)
     except (TypeError, ValueError):
-        return DEFAULT_IDLE_SECONDS
-    return value if value > 0 else DEFAULT_IDLE_SECONDS
+        value = 0
+    if value > 0:
+        return value
+    if str(raw).strip() and raw not in _warned_idle_values:
+        _warned_idle_values.add(raw)
+        # The "ash" logger by name: this module stays on the standard library.
+        logging.getLogger("ash").warning(
+            f"{IDLE_ENV} is not a whole number of seconds above 0; the default "
+            f"of {DEFAULT_IDLE_SECONDS} seconds is used"
+        )
+    return DEFAULT_IDLE_SECONDS
 
 
 def request_environment(
