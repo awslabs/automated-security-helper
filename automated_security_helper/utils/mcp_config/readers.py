@@ -200,8 +200,37 @@ def _entry(
     )
 
 
+def _repeat_notes(repeats: Any) -> List[str]:
+    """One line for each key the document writes more than once.
+
+    The records are grouped by pointer in document order: the first gives the line of
+    the earlier writing and of the later one, each further record adds its later line.
+    The value read is the last, as ``json.loads`` reads it. A line names the pointer
+    and the lines, never a value.
+    """
+    lines_by_pointer: Dict[str, List[int]] = {}
+    for repeat in repeats:
+        lines = lines_by_pointer.setdefault(repeat.pointer, [repeat.earlier.line])
+        lines.append(repeat.later.line)
+    notes: List[str] = []
+    for pointer, lines in lines_by_pointer.items():
+        joined = (
+            " and ".join(str(n) for n in lines)
+            if len(lines) == 2
+            else ", ".join(str(n) for n in lines[:-1]) + f" and {lines[-1]}"
+        )
+        notes.append(
+            f"{pointer} is written more than once (lines {joined}); "
+            f"only the one at line {lines[-1]} is read"
+        )
+    return notes
+
+
 def parse_mcp_config_text(
-    text: str, rel_path: str, fmt: Optional[McpConfigFormat] = None
+    text: str,
+    rel_path: str,
+    fmt: Optional[McpConfigFormat] = None,
+    notes: Optional[List[str]] = None,
 ) -> List[McpServerEntry]:
     """Read the servers out of one config file's text.
 
@@ -209,6 +238,10 @@ def parse_mcp_config_text(
     format. Returns ``[]`` for a path that is not a target. Raises
     :class:`McpConfigParseError` for a target that is not valid; the error names a
     line and column and never quotes the text.
+
+    When ``notes`` is given, one line is appended for each element the reading leaves
+    out or changes; each names the pointer and the line and never quotes a value. What
+    is returned does not depend on ``notes``.
     """
     fmt = fmt or detect_format(rel_path)
     if fmt is None:
@@ -221,6 +254,9 @@ def parse_mcp_config_text(
             parsed = parse_json_with_spans(text)
     except JsonSpanError as exc:
         raise McpConfigParseError(source_file, exc.reason, exc.line, exc.col) from None
+
+    if notes is not None:
+        notes.extend(_repeat_notes(getattr(parsed, "repeats", ())))
 
     document = parsed.value
     if not isinstance(document, dict):
@@ -249,7 +285,10 @@ def parse_mcp_config_text(
 
 
 def parse_mcp_config_file(
-    path: Path, rel_path: str, fmt: Optional[McpConfigFormat] = None
+    path: Path,
+    rel_path: str,
+    fmt: Optional[McpConfigFormat] = None,
+    notes: Optional[List[str]] = None,
 ) -> List[McpServerEntry]:
     """Read one config file from disk; see :func:`parse_mcp_config_text`.
 
@@ -270,7 +309,7 @@ def parse_mcp_config_file(
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         raise McpConfigParseError(source_file, "file is not UTF-8") from None
-    return parse_mcp_config_text(text, rel_path, fmt)
+    return parse_mcp_config_text(text, rel_path, fmt, notes)
 
 
 def format_by_id(format_id: str) -> McpConfigFormat:

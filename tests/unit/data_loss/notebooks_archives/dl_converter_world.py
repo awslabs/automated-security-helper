@@ -46,7 +46,7 @@ def plugin_context(tmp_path: Path, monkeypatch) -> PluginContext:
     """A context whose directories, and whose staging temp directory, live
     under *tmp_path*."""
     scratch = tmp_path / "tmp"
-    scratch.mkdir(exist_ok=True)
+    scratch.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(tempfile, "tempdir", str(scratch))
     context = PluginContext(
         source_dir=tmp_path / "src",
