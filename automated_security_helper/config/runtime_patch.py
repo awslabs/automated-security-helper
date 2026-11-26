@@ -1328,6 +1328,35 @@ def check_runtime_ops(
             _check_off_host_reporter(op)
 
 
+def _refuse_an_add_the_configuration_drops(patch_ops: List[Dict[str, Any]]) -> None:
+    """Refuse an ``add`` at a top-level key the configuration does not declare.
+
+    The configuration ignores a top-level key it has no field for, so such an
+    ``add`` applies to the patched copy and is dropped when the copy is rebuilt:
+    the call returned a configuration without what the client asked for, with
+    no word. Every other bad op is refused; this one is too. Only the key is
+    named, never the value. A nested key is not checked here: plugin sections
+    below ``scanners``, ``reporters`` and ``converters`` are kept on purpose.
+    """
+    known = {
+        spelling
+        for name, info in AshConfig.model_fields.items()
+        for spelling in (name, info.alias)
+        if spelling
+    }
+    for op in patch_ops:
+        if op.get("op") != "add":
+            continue
+        segments = _path_segments(op.get("path", ""))
+        if len(segments) == 1 and segments[0] not in known:
+            raise RuntimePatchDeniedError(
+                op,
+                f"'{segments[0]}' is not a top-level field of the configuration, "
+                "which ignores a top-level key it does not declare, so the op "
+                "would change nothing",
+            )
+
+
 def apply_runtime_patch(
     base: AshConfig,
     patch_ops: List[Dict[str, Any]],
@@ -1347,6 +1376,7 @@ def apply_runtime_patch(
     _refuse_a_malformed_op(patch_ops)
     _refuse_a_key_read_from_the_environment(base, patch_ops)
     check_runtime_ops(patch_ops, allowlist=allowlist, config=base)
+    _refuse_an_add_the_configuration_drops(patch_ops)
     patch_ops, _ = _without_turn_offs(patch_ops, base)
 
     # One op at a time, in order, as jsonpatch applies a patch, so a refusal can
