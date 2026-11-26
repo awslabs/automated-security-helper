@@ -492,7 +492,10 @@ def _has_expired(entry: IgnorePathWithReason, where: str) -> bool:
         entry: The suppression or ignore path.
         where: Its location, such as ``global_settings.ignore_paths[0]``.
     """
-    if not entry.expires:
+    # Only None is "no expiry". An empty string kept from a results file is an
+    # unreadable date (the load warns that the entry does not apply), so it goes
+    # to the parse below and is left out with its warning.
+    if entry.expires is None:
         return False
     try:
         expired = expiration_has_passed(entry.expires)
@@ -626,7 +629,7 @@ def _expiring_within(
         # ``is True``: a record built outside the model carries no such flag.
         if getattr(entry, "has_unknown_keys", False) is True:
             continue
-        if entry.expires:
+        if entry.expires is not None:
             try:
                 expiration_date = datetime.strptime(entry.expires, "%Y-%m-%d").date()
                 days_until_expiration = (expiration_date - today).days
