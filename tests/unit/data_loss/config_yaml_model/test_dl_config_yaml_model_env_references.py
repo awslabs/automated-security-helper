@@ -100,10 +100,12 @@ def test_a_delivered_file_that_reads_the_environment_is_refused_before_it_is_par
 ):
     monkeypatch.setenv("ASH_VAR_V", "v")
 
+    # The key is written twice, so a parse before the environment check would
+    # refuse the repeat first, and this would be a different error.
     with pytest.raises(ASHConfigEnvNotResolvedError):
         parse_config_text(
             tmp_path / ".ash.yaml",
-            "project_name: ${ASH_VAR_V}\n",
+            "project_name: p\nproject_name: ${ASH_VAR_V}\n",
             refuse_env=lambda _path: True,
         )
 
