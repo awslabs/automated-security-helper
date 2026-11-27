@@ -93,11 +93,15 @@ DEPENDENCY_CHECK_SENDS = (
 )
 #: Words of the two audit runs that ASH turns off, which the text must not hold.
 DEPENDENCY_CHECK_TURNED_OFF_RUNS = ("yarn", "pnpm")
+#: The two alpha packages whose scanners declare a fetch from resources the scanned
+#: repository names: trivy-repo's module sources and guarddog's ``verify`` downloads.
+TRIVY = "automated_security_helper.plugin_modules.ash_trivy_plugins"
+GUARDDOG = "automated_security_helper.plugin_modules.ash_guarddog_plugins"
 #: The alpha packages an in-tree config can still add.
 ALPHA = [
-    "automated_security_helper.plugin_modules.ash_trivy_plugins",
+    TRIVY,
     "automated_security_helper.plugin_modules.ash_ferret_plugins",
-    "automated_security_helper.plugin_modules.ash_guarddog_plugins",
+    GUARDDOG,
     "automated_security_helper.plugin_modules.ash_hadolint_plugins",
 ]
 BUILTIN = "automated_security_helper.plugin_modules.ash_builtin"
@@ -626,30 +630,70 @@ _REVIEWED_NETWORK_SCANNERS = {
     ),
 }
 
-#: What a plugin declares that sends something derived from the scan off the host,
-#: as the derivation below reads it. A reporter says so with ``sends_off_host =
-#: True``. A scanner says so in the network row of its operational facets
+#: Every ``Fetched`` member, placed in one of the two mappings below with what its
+#: request carries. ``test_every_fetched_member_is_classified_as_a_send_or_not`` fails
+#: for a member that is in neither or in both, so a member added to the vocabulary is
+#: placed here when it is added. ``_SENDING_FETCHES``, what the derivation reads, is
+#: the keys of the first mapping.
+#:
+#: A send moves data ASH reads from the scan off the host, and a plugin that declares
+#: one makes its package listed. A reporter says so with ``sends_off_host = True``. A
+#: scanner says so in the network row of its operational facets
 #: (base/scanner_operational_facets.py): ``SOURCE_UPLOAD`` under a service upload,
 #: ``PACKAGE_METADATA``, ``ISSUER_VERIFICATION`` or ``VENDOR_REPORT``. A row that
 #: names one declares the send whether or not ASH turns it off, so KICS, whose three
 #: sends ASH switches off, and Kingfisher, whose validation only the operator can turn
-#: on, are derived like the scanners that always send. The other fetches are not in
-#: this list. A fetch of a vulnerability database, a ruleset registry, a bundle of
-#: checks, an advisory feed, a platform's policies or an image's digest asks for a
-#: resource that ASH, the tool or the operator chose, so its request carries nothing
-#: from the scan. Two fetches ask for resources the scanned repository names:
-#: ``MODULE_SOURCES`` (trivy-repo fetches the source of each Terraform module the
-#: repository's files name, and a ``git::`` source runs the host's git against the
-#: address the repository chose) and ``PACKAGE_DOWNLOADS`` (guarddog's ``verify``
-#: downloads every dependency the scanned manifest names). They are not in this list
-#: either, so ``ash_trivy_plugins`` and ``ash_guarddog_plugins`` are not derived and
-#: the table does not list them.
-_SENDING_FETCHES = (
-    opsf.Fetched.SOURCE_UPLOAD,
-    opsf.Fetched.PACKAGE_METADATA,
-    opsf.Fetched.ISSUER_VERIFICATION,
-    opsf.Fetched.VENDOR_REPORT,
+#: on, are derived like the scanners that always send.
+_FETCHED_SENDS: Dict[opsf.Fetched, str] = {
+    opsf.Fetched.SOURCE_UPLOAD: "the scanned source, uploaded to a service",
+    opsf.Fetched.PACKAGE_METADATA: (
+        "the packages the scanned manifests name, sent to a registry or a service "
+        "to be looked up"
+    ),
+    opsf.Fetched.ISSUER_VERIFICATION: (
+        "a candidate credential found in the scan, sent to the provider that issued it"
+    ),
+    opsf.Fetched.VENDOR_REPORT: (
+        "something derived from the scan, sent to the tool's own vendor"
+    ),
+}
+#: A fetch brings a resource to the host, and the derivation does not read it. Its
+#: request asks for a resource that ASH, the tool or the operator chose, so it carries
+#: nothing from the scan, except for the two in ``_FETCHES_THE_REPOSITORY_NAMES``.
+_FETCHED_NOT_SENDS: Dict[opsf.Fetched, str] = {
+    opsf.Fetched.RULESET_REGISTRY: "rules, from a ruleset registry",
+    opsf.Fetched.VULN_DB: "a vulnerability database, downloaded by the tool or by ASH",
+    opsf.Fetched.CHECKS_BUNDLE: "a bundle of checks, downloaded by the tool",
+    opsf.Fetched.ADVISORY_FEED: (
+        "advisories; a scanner that sends package names to get them declares "
+        "PACKAGE_METADATA as well, as npm-audit's row does"
+    ),
+    opsf.Fetched.PLATFORM_POLICIES: "policies, from the tool's platform",
+    opsf.Fetched.IMAGE_DIGEST: (
+        "the digest of the image reference submitted as the scan target: one "
+        "manifest read, no layer (utils/image_digest_resolver.py)"
+    ),
+    opsf.Fetched.MODULE_SOURCES: (
+        "the source of each Terraform module the scanned repository's files name (a "
+        "registry module, an archive, or a git address), declared by trivy-repo and "
+        "by the built-in trivy"
+    ),
+    opsf.Fetched.PACKAGE_DOWNLOADS: (
+        "every dependency the scanned manifest names, downloaded by guarddog's verify"
+    ),
+}
+#: The two fetches that ask for resources the scanned repository names. A ``git::``
+#: module source runs the host's git against the address the repository chose, and
+#: ``verify`` downloads whatever the manifest lists. The derivation does not read
+#: them, and the table does not list the packages that declare them:
+#: ``ash_trivy_plugins`` (``MODULE_SOURCES``) and ``ash_guarddog_plugins``
+#: (``PACKAGE_DOWNLOADS``).
+_FETCHES_THE_REPOSITORY_NAMES = (
+    opsf.Fetched.MODULE_SOURCES,
+    opsf.Fetched.PACKAGE_DOWNLOADS,
 )
+#: What the derivation reads, in the order it reads it.
+_SENDING_FETCHES = tuple(_FETCHED_SENDS)
 #: The key a reporter's ``sends_off_host`` goes under in a package's declared sends.
 _REPORTER_SENDS = "sends_off_host"
 #: For each kind of declared send, the words a table text may name it with. A text
@@ -907,7 +951,7 @@ def test_every_plugin_package_that_sends_data_off_the_host_is_listed(
     A fetch the derivation does not read is not a send of data from the scan. Two of
     them ask for resources the scanned repository names: ``ash_trivy_plugins`` declares
     ``MODULE_SOURCES`` and ``ash_guarddog_plugins`` declares ``PACKAGE_DOWNLOADS``, and
-    the table does not list either package (see ``_SENDING_FETCHES``).
+    the table does not list either package (see ``_FETCHES_THE_REPOSITORY_NAMES``).
 
     The import walk and the sandbox declarations stay as cross-checks of the
     declarations: a reporter that reaches the network by an import sets
@@ -1002,6 +1046,86 @@ def test_each_text_names_the_sends_its_plugins_declare(shipped_declarations):
 def test_every_declared_send_has_words_a_text_may_name_it_with():
     assert set(_SEND_WORDS) == {_REPORTER_SENDS, *(f.value for f in _SENDING_FETCHES)}
     assert all(_SEND_WORDS.values())
+
+
+def _classification_gaps(
+    members: Iterable[str], sends: Iterable[str], not_sends: Iterable[str]
+) -> Tuple[Set[str], Set[str]]:
+    """The members that neither mapping names, and the members that both name."""
+    sent, fetched = set(sends), set(not_sends)
+    return set(members) - sent - fetched, sent & fetched
+
+
+@pytest.mark.unit
+def test_every_fetched_member_is_classified_as_a_send_or_not():
+    """Each ``Fetched`` member is in ``_FETCHED_SENDS`` or in ``_FETCHED_NOT_SENDS``, and
+    in only one of them.
+
+    The derivation reads ``_SENDING_FETCHES``, the keys of the first mapping, so a
+    member that sends and is in neither would never be derived, and a package that
+    declares it would stay out of the table with every other test green. A member added
+    to the vocabulary fails here until it is placed, and a member in both fails too.
+    """
+    members = [member.value for member in opsf.Fetched]
+    assert members, "the vocabulary lists no member: the check read nothing"
+    neither, both = _classification_gaps(
+        members,
+        (fetched.value for fetched in _FETCHED_SENDS),
+        (fetched.value for fetched in _FETCHED_NOT_SENDS),
+    )
+    assert not neither, f"Fetched members that are neither a send nor not: {neither}"
+    assert not both, f"Fetched members that are both a send and not: {both}"
+    assert all(_FETCHED_SENDS.values()) and all(_FETCHED_NOT_SENDS.values())
+
+
+@pytest.mark.unit
+def test_the_classification_check_reports_a_member_in_neither_mapping_or_in_both():
+    """Control: the check above reports a member the vocabulary gained that neither
+    mapping names, and one that both name, and reports nothing for the shipped
+    classification."""
+    members = [member.value for member in opsf.Fetched]
+    sends = [fetched.value for fetched in _FETCHED_SENDS]
+    not_sends = [fetched.value for fetched in _FETCHED_NOT_SENDS]
+    assert _classification_gaps(members, sends, not_sends) == (set(), set())
+    assert _classification_gaps([*members, "new_kind"], sends, not_sends) == (
+        {"new_kind"},
+        set(),
+    )
+    vuln_db = opsf.Fetched.VULN_DB.value
+    assert _classification_gaps(members, [*sends, vuln_db], not_sends) == (
+        set(),
+        {vuln_db},
+    )
+
+
+@pytest.mark.unit
+def test_the_two_fetches_the_repository_names_are_classified_as_fetches():
+    """The two fetches that ask for resources the scanned repository names are in
+    ``_FETCHED_NOT_SENDS``: the derivation does not read them, and the table does not
+    list the packages that declare them. A member moved into ``_FETCHED_SENDS`` fails
+    here until the text that names the two fetches as outside the derivation changes."""
+    assert _FETCHES_THE_REPOSITORY_NAMES, "no fetch is named: the check read nothing"
+    assert set(_FETCHES_THE_REPOSITORY_NAMES) <= set(_FETCHED_NOT_SENDS)
+
+
+@pytest.mark.integration
+def test_the_packages_that_declare_a_fetch_the_repository_names_are_not_in_the_table(
+    shipped_declarations,
+):
+    """Outside ``ash_builtin``, the packages whose scanners declare ``MODULE_SOURCES``
+    or ``PACKAGE_DOWNLOADS`` are ``ash_trivy_plugins`` and ``ash_guarddog_plugins``,
+    and the table lists neither. A third package that declares either fetch, or one of
+    these two that stopped, fails here until the text that names them changes."""
+    named = {fetched.value for fetched in _FETCHES_THE_REPOSITORY_NAMES}
+    declaring = {
+        package
+        for package, record in shipped_declarations.items()
+        if package != BUILTIN
+        for row in record["network_rows"].values()
+        if row is not None and named & set(row["fetches"])
+    }
+    assert declaring == {TRIVY, GUARDDOG}, sorted(declaring)
+    assert not declaring & set(OFF_HOST_PLUGIN_PACKAGES), sorted(declaring)
 
 
 #: The test-only scanners the control plants, one per package: the fetch kind and
@@ -1118,6 +1242,32 @@ def _plant_packages(root: Path) -> Dict[str, bool]:
         (root / package).mkdir()
         (root / package / "__init__.py").write_text(source, encoding="utf-8")
     return expected
+
+
+@pytest.mark.unit
+def test_the_planted_scanners_agree_with_the_classification():
+    """A planted scanner is flagged exactly when it declares a send, so the control
+    moves with the classification: a member moved between the two mappings fails here
+    until the planted scanner that declares it changes. The flagged scanners declare
+    every send between them, so a send added to the vocabulary needs a planted scanner
+    before this passes, and the unflagged ones include a fetch the repository names."""
+    for package, (_kind, fetches, flagged) in _PLANTED_SCANNERS.items():
+        declares_a_send = any(fetched in _FETCHED_SENDS for fetched in fetches)
+        assert flagged == declares_a_send, package
+    planted_sends = {
+        fetched
+        for _kind, fetches, flagged in _PLANTED_SCANNERS.values()
+        if flagged
+        for fetched in fetches
+    }
+    assert planted_sends == set(_FETCHED_SENDS), sorted(planted_sends)
+    unflagged = {
+        fetched
+        for _kind, fetches, flagged in _PLANTED_SCANNERS.values()
+        if not flagged
+        for fetched in fetches
+    }
+    assert unflagged & set(_FETCHES_THE_REPOSITORY_NAMES), sorted(unflagged)
 
 
 @pytest.mark.integration
