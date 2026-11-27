@@ -213,8 +213,16 @@ def test_nothing_is_removed_when_git_cannot_list_the_index(
 
 def test_a_record_git_tracks_is_never_pruned(tmp_path, capture, monkeypatch):
     directory = history_dir(tmp_path)
-    for second in (1, 2, 3, 4):
+    for second in (1, 2, 4):
         write_record(directory, run_record(second))
+    # Record 3 cannot be read. A prune that looked for the kept records holding a
+    # place although it removed nothing would name it, so the last assertion fails
+    # if that look is made.
+    write_record(
+        directory,
+        text=cut_inside(json_text(run_record(3)), '"B101"'),
+        name=_name(3),
+    )
     monkeypatch.setattr(
         scan_history, "_tracked_record_names", lambda directory: {_name(1)}
     )
