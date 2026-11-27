@@ -36,7 +36,9 @@ from tests.unit.data_loss.scan_set.dl_scan_set_tree import (
 pytestmark = pytest.mark.unit
 
 ODD = b"caf" + bytes([0xE9]) + b".py"
-SIBLINGS = [b"README.md", b"app.py", b"lib/util.py"]
+# In an order no sort of these names gives (not byte order, not case-folded order,
+# not either reversed), so a reader that sorts what git printed shows.
+SIBLINGS = [b"lib/util.py", b"README.md", b"app.py"]
 WITH_ODD = nul_joined(b"app.py", ODD, b"lib/util.py")
 
 
@@ -51,7 +53,7 @@ def test_control_siblings_alone_come_back_in_git_order(tmp_path, monkeypatch, ca
     changed = gss.get_changed_files("main", cwd=tmp_path)
     staged = gss.get_staged_files(cwd=tmp_path)
 
-    expected = _paths("README.md", "app.py", "lib/util.py")
+    expected = _paths("lib/util.py", "README.md", "app.py")
     assert changed == expected
     assert staged == expected
     assert_no_ash_warning(capture)
