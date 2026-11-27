@@ -158,14 +158,19 @@ def nbconvert_double(
     reported: Sequence[int] = (),
     dropped: Sequence[int] = (),
     bare_report: bool = False,
+    outside: bool = False,
+    printed: str = CANARY,
+    writes_nothing: bool = False,
     only: str = "middle",
 ) -> RecordingRunner:
     """A nbconvert that converts the staged copy, leaves out the code cells at
     the indexes in *dropped*, and says on stderr that the cells in *reported*
-    do not validate. The text it prints holds the CANARY where nbformat quotes
-    the offending value. The exit code, the report and the dropped cells apply
-    to the notebook whose first cell id starts with *only*; every other
-    notebook is converted cleanly."""
+    do not validate (*bare_report*: that the notebook does not, naming no place;
+    *outside*: naming a place in the notebook's metadata). The text it prints
+    holds *printed*, the CANARY unless a case sets another, where nbformat quotes
+    the offending value. The exit code, the report, the dropped cells and
+    *writes_nothing* (exit 0 with no output file) apply to the notebook whose
+    first cell id starts with *only*; every other notebook is converted cleanly."""
 
     def answer(cmd: list, kwargs: dict) -> subprocess.CompletedProcess:
         staged = staged_notebook(cmd)
@@ -175,14 +180,23 @@ def nbconvert_double(
         stderr = ""
         if is_target and bare_report:
             stderr = "[NbConvertApp] ERROR | Notebook JSON is invalid: " + CANARY + "\n"
+        if is_target and outside:
+            stderr = (
+                "[NbConvertApp] ERROR | Notebook JSON is invalid: '"
+                + printed
+                + "' is a required property\n\n"
+                + "On instance['metadata']['kernelspec']:\n    '"
+                + printed
+                + "'\n"
+            )
         if is_target and reported:
             stderr = (
                 "[NbConvertApp] ERROR | Notebook JSON is invalid: '"
-                + CANARY
+                + printed
                 + "' is not one of ['code', 'markdown', 'raw']\n\n"
             )
             for index in reported:
-                stderr += f"On instance['cells'][{index}]:\n    '{CANARY}'\n"
+                stderr += f"On instance['cells'][{index}]:\n    '{printed}'\n"
         flags = {
             cmd[i]: cmd[i + 1] for i in range(len(cmd) - 1) if cmd[i].startswith("--")
         }
@@ -197,7 +211,8 @@ def nbconvert_double(
         )
         # A lone surrogate in a cell cannot be written as UTF-8; a real nbconvert
         # fails there, which is the exit code the case sets.
-        out.write_text(text, encoding="utf-8", errors="replace")
+        if not (is_target and writes_nothing):
+            out.write_text(text, encoding="utf-8", errors="replace")
         return subprocess.CompletedProcess(
             cmd, exit_code if is_target else 0, "", stderr
         )
