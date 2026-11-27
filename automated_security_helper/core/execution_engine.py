@@ -22,6 +22,7 @@ from typing import (
 )
 
 
+from automated_security_helper.base.options import warning_scope
 from automated_security_helper.base.plugin_config import (
     declared_plugin_name,
     plugin_config_key,
@@ -1049,6 +1050,21 @@ class ScanExecutionEngine:
         return scan_duration
 
     def execute_phases(
+        self,
+        phases: List[ExecutionPhase] | None = None,
+    ) -> AshAggregatedResults:
+        """Execute the specified phases in the correct order.
+
+        The whole run is one warning scope: a plugin option that is checked when
+        its plugin is built (a reporter or scanner loaded from a module keeps a
+        plain mapping through config resolution) is warned once for this scan,
+        not once for the life of the process, so the next scan in a long-running
+        server is told about its own bad value too.
+        """
+        with warning_scope():
+            return self._execute_phases(phases)
+
+    def _execute_phases(
         self,
         phases: List[ExecutionPhase] | None = None,
     ) -> AshAggregatedResults:
