@@ -288,6 +288,39 @@ def test_a_refusal_record_that_cannot_be_read_gives_none_and_says_why(
     assert_not_echoed(ash_messages(capture))
 
 
+def _one_line_warning(capture) -> str:
+    """The one warning the unreadable record says, which must be one line."""
+    message = assert_ash_warning_naming(
+        capture, "is not read as this run's"
+    ).getMessage()
+    assert "\n" not in message and "\r" not in message, repr(message)
+    return message
+
+
+def test_a_key_that_holds_a_newline_is_said_on_one_line(tmp_path, capture):
+    text = (
+        '{"type": "%s", "bad\\n::error::key": 1, "bad\\n::error::key": 2, '
+        '"metadata": {"run_id": "%s"}}'
+    ) % (InnerRunRecordType.REPORT_PATH_REFUSED.value, RUN_ID)
+    _record_file(tmp_path, text)
+
+    assert read_refusal_outcome(tmp_path, RUN_ID) is None
+
+    _one_line_warning(capture)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a newline in a name needs posix")
+def test_a_directory_name_that_holds_a_newline_is_said_on_one_line(tmp_path, capture):
+    directory = tmp_path / "out\n::warning::planted"
+    directory.mkdir()
+    _record_file(directory, "not json")
+
+    assert read_refusal_outcome(directory, RUN_ID) is None
+
+    message = _one_line_warning(capture)
+    assert "not JSON" in message
+
+
 def test_a_record_of_another_run_is_none_and_silent(tmp_path, capture):
     metadata = {**BASE_RECORD["metadata"], "run_id": "f" * 32}
     _record_file(tmp_path, {**BASE_RECORD, "metadata": metadata})

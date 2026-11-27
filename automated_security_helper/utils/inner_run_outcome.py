@@ -76,6 +76,7 @@ from automated_security_helper.utils.repeated_keys import (
     RepeatedKeyError,
     loads_refusing_repeated_keys,
 )
+from automated_security_helper.utils.terminal_text import shown_on_one_line
 
 PathLike = Union[str, "os.PathLike[str]"]
 
@@ -408,8 +409,12 @@ def _not_read(path: Path, why: str) -> None:
 
     Names the file and the reason, never anything the record held. The caller
     reports the run as not completed either way."""
+    # Shown on one line: *why* can quote a key the record wrote, and a key
+    # holding a newline would start a line the file chose.
     ASH_LOGGER.warning(
-        f"{path.as_posix()} is not read as this run's refusal record: {why}",
+        shown_on_one_line(
+            f"{path.as_posix()} is not read as this run's refusal record: {why}"
+        ),
         extra=NO_MARKUP,
     )
     return None
