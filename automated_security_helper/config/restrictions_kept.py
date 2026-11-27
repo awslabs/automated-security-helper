@@ -44,8 +44,10 @@ settings that default would run or send more than the operator chose. An
 off-host scanner the operator turns off (the eight ``/scanners/<name>/**``
 sections of ``ALWAYS_DENIED_PATHS``) stays off. A delivered file cannot write
 those sections, so it always leaves them out, and an in-tree file that sets
-``enabled: true`` is named in a warning. Such a config may still turn one of
-them off.
+``enabled: true`` is named in a warning and may still turn one of them off. A
+section such a file writes as one value or a list instead of a mapping holds no
+switch and reads as on, so it is replaced by one that turns the scanner off, and
+named.
 
 mcp-config's five checks resolve to the operator's value or the config's,
 whichever is on. Its two prefix lists keep only the entries under one of the
@@ -326,7 +328,30 @@ def _keep_off(
     kind: PluginKind,
     name: str,
 ) -> List[str]:
-    """Keep the plugin ``name`` off in the config where the operator turned it off."""
+    """Keep the plugin ``name`` off in the config where the operator turned it off.
+
+    A section the config wrote as one value or a list holds no switch, and the run
+    reads it as on, so it is replaced by a mapping that turns the plugin off, and
+    named.
+    """
+    from automated_security_helper.base.plugin_config import section_enabled
+
+    if section_enabled(trusted_config.get_plugin_config(kind, name)):
+        return []
+    return _turn_off(config, landings, kind, name)
+
+
+def _turn_off(
+    config: "AshConfig", landings: Sequence[Landing], kind: PluginKind, name: str
+) -> List[str]:
+    """Turn the plugin ``name`` off in the config; return what was named.
+
+    A section the config leaves out is written as one that turns the plugin off. A
+    section it wrote as one value or a list instead of a mapping holds no switch and
+    reads as on, so it is replaced by a mapping that turns the plugin off, and
+    named. A section it wrote as a mapping or a model has its ``enabled`` set off,
+    and is named when the config wrote ``enabled``.
+    """
     from automated_security_helper.base.plugin_config import section_enabled
     from automated_security_helper.config.ash_config import (
         plugin_key_lookup_names,
@@ -336,8 +361,6 @@ def _keep_off(
         _scanner_sections,
     )
 
-    if section_enabled(trusted_config.get_plugin_config(kind, name)):
-        return []
     group = kind.section
     segment = getattr(config, group)
     if kind == PluginKind.SCANNER:
@@ -362,6 +385,16 @@ def _keep_off(
         # A value an override the trusted base could not take set is the
         # operator's own; there is nothing of the base's to put in its place.
         if _covered(landings, path) or not section_enabled(section):
+            continue
+        if not isinstance(section, dict) and not hasattr(section, "enabled"):
+            # One value or a list: it holds no switch, and section_enabled reads it
+            # as on. Only a plugin's section can be one, kept in the segment's
+            # extras; a typed section is a model after load. The config wrote the
+            # key and never wrote ``enabled``, so the key is named.
+            extra = getattr(segment, "__pydantic_extra__", None)
+            if isinstance(extra, dict) and key in extra:
+                extra[key] = {"enabled": False}
+                ignored.append(f"{group}.{key}")
             continue
         if isinstance(section, dict):
             wrote = "enabled" in section
