@@ -256,22 +256,60 @@ def test_keys_ash_does_not_read_are_another_tools_and_change_nothing(
             id="repeated-key-entry-path",
         ),
         pytest.param(
-            "/settings/files.exclude",
-            {"dist": True},
-            ("'files.exclude' appears more than once", "in the object at /settings"),
-            id="repeated-key-in-settings",
+            "/folders/1/name",
+            "Web again",
+            ("'name' appears more than once", "in the object at /folders/1"),
+            id="repeated-key-entry-name",
         ),
     ],
 )
-def test_a_repeated_key_is_refused_naming_the_key_and_where(
+def test_a_repeated_key_in_folders_is_refused_naming_the_key_and_where(
     tmp_path, pointer, second, needles
 ):
-    text = json_text_with_repeated_member(DEFINITION, pointer, second)
+    document = with_member(DEFINITION, "/folders/1", "name", "Web")
+    text = json_text_with_repeated_member(document, pointer, second)
     path = write_definition(tmp_path / "ws", text=text)
 
     excinfo = _refused(path)
 
     assert_refusal(excinfo, WorkspaceDefinitionError, "dev.code-workspace", *needles)
+
+
+@pytest.mark.parametrize(
+    ("document", "pointer", "second"),
+    [
+        pytest.param(
+            DEFINITION,
+            "/settings/files.exclude",
+            {"dist": True},
+            id="repeated-key-in-settings",
+        ),
+        pytest.param(
+            with_member(
+                DEFINITION, "", "launch", {"version": "0.2.0", "configurations": []}
+            ),
+            "/launch/version",
+            "0.1.0",
+            id="repeated-key-in-launch",
+        ),
+        pytest.param(
+            with_member(DEFINITION, "", "tasks", {"version": "2.0.0", "tasks": []}),
+            "/tasks/version",
+            "2.1.0",
+            id="repeated-key-in-tasks",
+        ),
+    ],
+)
+def test_a_repeated_key_in_a_section_ash_never_reads_is_read_as_json_reads_it(
+    tmp_path, capture, document, pointer, second
+):
+    text = json_text_with_repeated_member(document, pointer, second)
+    path = write_definition(tmp_path / "ws", text=text)
+
+    definition = load_workspace_file(path)
+
+    assert_siblings_survive(list(PROJECTS), _folders(definition), bad_index=None)
+    assert_no_ash_warning(capture)
 
 
 def test_a_repeated_folders_key_never_reaches_the_resolver_checks(
