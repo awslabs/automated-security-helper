@@ -2471,7 +2471,10 @@ def _last_wins_first_run_results(target: Path) -> Any:
     """
     try:
         document = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    # RecursionError is not a ValueError: ``json`` raises it for a report nested
+    # past the interpreter's limit, and it would end the project's whole scan
+    # here instead of reading as None, as the docstring says.
+    except (OSError, ValueError, RecursionError):
         return None
     runs = document.get("runs") if isinstance(document, dict) else None
     if not isinstance(runs, list) or not runs or not isinstance(runs[0], dict):
@@ -2503,10 +2506,11 @@ def _verdict_results(
     where the file would be read (``linked_report_path``: the project's own scan
     already refused a link where its reporter writes, so one found here appeared
     after it, and the model is the honest reading), or a file that cannot be
-    read or parsed. The recorded name is this run's by construction: the
-    project's orchestrator runs with ``existing_results_path=None``, and a model
-    loaded from a file has the record stripped, so the identity check a single
-    scan makes for ``--use-existing`` has nothing to guard here.
+    read or parsed (one nested deeper than the parser reads included). The
+    recorded name is this run's by construction: the project's orchestrator runs
+    with ``existing_results_path=None``, and a model loaded from a file has the
+    record stripped, so the identity check a single scan makes for
+    ``--use-existing`` has nothing to guard here.
 
     The report was written before :func:`_tag_policy_origin_findings` tagged the
     model, so the file's entries are tagged here the same way; otherwise the
@@ -2555,7 +2559,12 @@ def _verdict_results(
         # only the last of two equal keys, so a second ``runs`` would drop every
         # result of the first with no line.
         document = loads_refusing_repeated_keys(target.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
+    # RecursionError is not a ValueError: ``json`` raises it for a report nested
+    # past the interpreter's limit, with or without a repeated key (the helper's
+    # second read of the text reaches the deep part). It ended the project's
+    # whole scan, recorded FAILED with the exception's name, where every other
+    # report this cannot read is counted from the scan's own results.
+    except (OSError, ValueError, RecursionError) as error:
         if isinstance(error, RepeatedKeyError):
             # The refusal falls back to the scan's own results, but a report
             # that repeats a key and, read the way JSON reads it (the last value
@@ -2565,9 +2574,16 @@ def _verdict_results(
             _refuse_uncountable_results(
                 _last_wins_first_run_results(target), project, target
             )
+        # The cause of a report nested too deep is said in this module's words,
+        # not the parser's, so the line names the report and why it was not read.
+        cause = (
+            "it is nested deeper than the parser reads"
+            if isinstance(error, RecursionError)
+            else error_text(error)
+        )
         ASH_LOGGER.warning(
             f"Project '{project.key}': could not read its SARIF report "
-            f"{target.name} to count its verdict ({error_text(error)}); counted "
+            f"{target.name} to count its verdict ({cause}); counted "
             f"from the scan's own results instead.",
             extra=NO_MARKUP,
         )

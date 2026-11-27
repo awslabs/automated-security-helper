@@ -9,12 +9,15 @@ Import by dotted path:
     )
 """
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Optional
 
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     json_text,
+    json_text_with_repeated_member,
+    with_member,
     without_member,
     write_bytes,
     write_text,
@@ -164,3 +167,46 @@ def verdict_inputs(
     }
     project = SimpleNamespace(key="api", policy_scanners=[])
     return results, run, project_output, project
+
+
+DEEP_TEXT = "[" * 5000 + "]" * 5000
+"""Text nested far past what a JSON parser reads before it gives up."""
+
+_DEEP_MARKER = "dldeeppart"
+
+
+def deep_report_text(report: Any, *, repeated: Optional[tuple] = None) -> str:
+    """*report* as JSON text with ``DEEP_TEXT`` as the last member of its first
+    run, and, when *repeated* is a ``(pointer, second value)`` pair, the member
+    at that pointer written twice before it."""
+    document = with_member(report, "/runs/0", "nested", _DEEP_MARKER)
+    if repeated is None:
+        text = json_text(document)
+    else:
+        text = json_text_with_repeated_member(document, *repeated)
+    return text.replace(json.dumps(_DEEP_MARKER), DEEP_TEXT)
+
+
+def parse_overflows_on_deep_text(monkeypatch) -> str:
+    """Make ``json.loads`` raise RecursionError for a text that holds
+    ``DEEP_TEXT``; return it.
+
+    CPython 3.10 to 3.13 raise it for text nested that deep, and 3.14's
+    stack-sized guard reads far deeper, so a row about that refusal would depend
+    on the interpreter. A parser reads left to right: each object that closes
+    before the deep part reaches ``object_pairs_hook`` first, and a hook that
+    refuses raises before the overflow does. That is read here from the text with
+    the deep part made shallow, and then the overflow is raised. Every other text
+    is parsed as before. An object that closes AFTER the deep part is read here
+    too, which a real parser never reaches, so a repeated key belongs before it.
+    """
+    real_loads = json.loads
+
+    def loads(text, *args, **kwargs):
+        if isinstance(text, str) and DEEP_TEXT in text:
+            real_loads(text.replace(DEEP_TEXT, "[]"), *args, **kwargs)
+            raise RecursionError("maximum recursion depth exceeded")
+        return real_loads(text, *args, **kwargs)
+
+    monkeypatch.setattr(json, "loads", loads)
+    return DEEP_TEXT
