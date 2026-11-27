@@ -2936,16 +2936,19 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
         is left out and counted on the record, with the place of the map it was in
         and not its name, and the other entries are converted: reading it as an
         object crashed the conversion, and the scan ended in ERROR over one
-        entry. The same count is made for every entry of the map, so the record
-        says how many of them were read. The report is not changed.
+        entry. Such an entry is one result read and one left out. The results of
+        the other entries are counted where they are converted: one for each
+        installed copy an advisory covers and one for each copy of a transitive
+        result, so the two numbers the record tells are both results. The report
+        is not changed.
         """
         entries = report.get("vulnerabilities")
         if not isinstance(entries, dict):
             return report
-        self._ingest_record.results_read += len(entries)
         readable = {
             name: entry for name, entry in entries.items() if isinstance(entry, dict)
         }
+        self._ingest_record.results_read += len(entries) - len(readable)
         for _ in range(len(entries) - len(readable)):
             self._ingest_record.note(
                 "left_out",
@@ -3155,16 +3158,19 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
                             # installed copy its results would have covered goes
                             # with it, so each is counted: one note for an
                             # advisory on several copies read as one result lost.
-                            for _ in range(
-                                self._copies_a_rule_takes_with_it(
-                                    pkg_name,
-                                    via,
-                                    entry_nodes,
-                                    disagreeing,
-                                    lock_rel,
-                                    lock_index,
-                                )
-                            ):
+                            # The copies are read in the same unit, so the line
+                            # that tells how many were left out tells it against
+                            # as many results as the tool reported.
+                            covered = self._copies_a_rule_takes_with_it(
+                                pkg_name,
+                                via,
+                                entry_nodes,
+                                disagreeing,
+                                lock_rel,
+                                lock_index,
+                            )
+                            self._ingest_record.results_read += covered
+                            for _ in range(covered):
                                 self._leave_out_an_advisory(error, via_place, vuln_id)
                             continue
                         rules_dict[vuln_id] = rule
@@ -3172,7 +3178,10 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
                     # Create a result for each installed copy (node), or one
                     # for the package by name when npm lists no node: the
                     # advisory is counted in the report's metadata, so a rule
-                    # with no result silently dropped a finding.
+                    # with no result silently dropped a finding. Each copy the
+                    # advisory covers is one result read, and an advisory that
+                    # covers none is itself one (_copies_a_rule_takes_with_it).
+                    covered = 0
                     for node_path in entry_nodes:
                         # package_path holds the real install path; the result
                         # is located at the lockfile (below).
@@ -3194,6 +3203,7 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
                             disagreeing,
                         ):
                             continue
+                        covered += 1
                         # The place the dedupe keys on (one result per rule and
                         # package copy); the reported location is the lockfile.
                         uri = _synthetic_uri(pkg_location)
@@ -3261,6 +3271,7 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
                             continue
                         emitted[(vuln_id, uri)] = result
                         results.append(result)
+                    self._ingest_record.results_read += max(covered, 1)
 
                 # Handle transitive-only vulnerabilities: all via entries
                 # are strings referencing other packages, so no Result was
@@ -3319,6 +3330,7 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
                         lockfile=lock_shown,
                     )
                     transitive_copies = dependency_only if has_dict_via else entry_nodes
+                    self._ingest_record.results_read += len(transitive_copies)
                     for node_path in transitive_copies:
                         pkg_location, identity = self._node_place(
                             pkg_name, node_path, lock_rel, lock_index
