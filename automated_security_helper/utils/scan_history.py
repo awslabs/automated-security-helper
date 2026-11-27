@@ -101,6 +101,13 @@ _RECORD_NAME = re.compile(
 #: A record larger than this is not read: a history of fifty is meant to be small.
 _MAX_RECORD_BYTES = 64 * 1024 * 1024
 
+#: Why a record of another ``record_version`` is not read. Pruning tells it from a
+#: corrupt record by this text: a newer ASH may have written it, so it is never
+#: advised for removal (:func:`_advice_for_held_records`).
+_ANOTHER_VERSION = (
+    f"its record_version is not {RECORD_VERSION} (a newer ASH may have written it)"
+)
+
 
 class HistoryRefused(RuntimeError):
     """The history cannot be written or read here; the text says why."""
@@ -304,10 +311,14 @@ def prune_history(
     """Remove all but the newest *keep_runs* run records; the names removed.
 
     Only files named as run records are counted or removed. A record that is
-    corrupt still holds its place in the count: pruning reads names, not
-    content. Three guards keep a prune from deleting what is not a disposable
-    old record, because this is the one place ASH deletes files it did not
-    write in this run:
+    corrupt still holds its place in the count: what is counted, and what is
+    removed, goes by name and not by content. After a removal the kept records
+    are read (at most *keep_runs* of them, :func:`_places_held_by_no_readable_run`)
+    only to name those that hold a place without being a readable run, and the
+    warning never advises removing one that another ``record_version`` wrote.
+    Three guards keep a prune from deleting what is not a disposable old record,
+    because this is the one place ASH deletes files it did not write in this
+    run:
 
     * *keep_name*, when given, is never removed however it sorts: the record
       the caller just wrote stays even when records under future-dated names
@@ -367,9 +378,8 @@ def prune_history(
                 f"Pruning {directory} to keep_runs={keep_runs} removed "
                 f"{', '.join(removed)} while {len(held)} kept record(s) hold a "
                 f"place in the count: "
-                f"{'; '.join(f'{name} {why}' for name, why in held)}. Each one "
-                "keeps a readable run out of the history; remove it, or raise "
-                "keep_runs.",
+                f"{'; '.join(f'{name} {why}' for name, why, _ in held)}. "
+                f"{_advice_for_held_records(held)}",
                 extra=NO_MARKUP,
             )
         ASH_LOGGER.info(
@@ -381,16 +391,17 @@ def prune_history(
 
 def _places_held_by_no_readable_run(
     directory: Path, names: list[str], keep_runs: int, keep_name: str | None
-) -> list[tuple[str, str]]:
+) -> list[tuple[str, str, bool]]:
     """The kept names that hold one of *keep_runs*' places without being a
-    readable run of this series, each with why.
+    readable run of this series, each with why, and whether it is held for its
+    ``record_version``.
 
     A record that cannot be read, or one named with a start second after the
     record this call keeps, which sorts newest and is never pruned. Reads at
     most *keep_runs* records, each under the read cap.
     """
     kept_match = _RECORD_NAME.match(keep_name) if keep_name else None
-    held: list[tuple[str, str]] = []
+    held: list[tuple[str, str, bool]] = []
     for name in names[max(0, len(names) - keep_runs) :]:
         if name == keep_name:
             continue
@@ -402,8 +413,34 @@ def _places_held_by_no_readable_run(
                 "is dated after this run, so it sorts newest and is never pruned"
             )
         if why:
-            held.append((name, " and ".join(why)))
+            held.append((name, " and ".join(why), problem == _ANOTHER_VERSION))
     return held
+
+
+def _advice_for_held_records(held: list[tuple[str, str, bool]]) -> str:
+    """The closing sentences of the warning about records that hold a place.
+
+    A record another ``record_version`` wrote is never advised for removal: a
+    newer ASH may have written it, and in a CI that runs two ASH versions that
+    would delete the newer one's history. Raising keep_runs is the advice for it.
+    Every other held record keeps the advice for a corrupt one: remove it, or
+    raise keep_runs.
+    """
+    another_version = [name for name, _, version in held if version]
+    if not another_version:
+        return (
+            "Each one keeps a readable run out of the history; remove it, or "
+            "raise keep_runs."
+        )
+    advice = "Each one keeps a readable run out of the history."
+    removable = [name for name, _, version in held if not version]
+    if removable:
+        advice += f" Remove {', '.join(removable)}, or raise keep_runs."
+    them = "it" if len(another_version) == 1 else "them"
+    return (
+        f"{advice} A newer ASH may have written {', '.join(another_version)}, so "
+        f"raise keep_runs rather than removing {them}."
+    )
 
 
 def write_run_record(
@@ -548,10 +585,7 @@ def _record_shape_problem(data: Any, expected_id: str) -> str:
     if not isinstance(data, dict):
         return "it is not a JSON object"
     if data.get("record_version") != RECORD_VERSION:
-        return (
-            f"its record_version is not {RECORD_VERSION} "
-            "(a newer ASH may have written it)"
-        )
+        return _ANOTHER_VERSION
     if not isinstance(data.get("report_id"), str):
         return "its report_id is not text"
     findings = data.get("findings")
