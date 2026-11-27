@@ -12,6 +12,7 @@ The tests run on every platform without Node.js or Secretlint installed.
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -28,8 +29,11 @@ from automated_security_helper.plugin_modules.ash_secretlint_plugins.secretlint_
     SecretlintScanner,
     SecretlintScannerConfig,
     SecretlintScannerConfigOptions,
+    ignore_file_is_a_link_leaving,
+    scan_glob_names_a_path,
 )
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
+from automated_security_helper.utils.link_exclusions import links_leaving_target
 from automated_security_helper.utils.sandbox.policy import SandboxRequirements
 
 pytestmark = pytest.mark.unit
@@ -307,6 +311,222 @@ class TestInvocation:
         )
         _run(scanner, FakeSecretlint(), monkeypatch)
         assert any(".secretlintignore" in m and "not reported" in m for m in logged)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
+)
+class TestLinks:
+    """Secretlint drops every link it walks; two reads still go through one.
+
+    v14.0.1 never follows a link while it walks (``secretlint/src/search.ts`` L104,
+    ``@secretlint/walker/src/walk.ts`` L355). It reads the scan root's
+    ``.secretlintignore`` with ``readFileSync`` and no file-type check
+    (``ignore-stack.ts`` L123), and it reads a glob that names an existing path as
+    that path (``walk.ts`` L167-169, L436-438).
+    """
+
+    @pytest.fixture
+    def outside(self, tmp_path) -> Path:
+        """A directory beside the tree: a file, a directory, and one holding ``*``."""
+        outside = tmp_path / "outside"
+        (outside / "dir").mkdir(parents=True)
+        (outside / "starred").mkdir()
+        (outside / "secret.txt").write_text("outside\n", encoding="utf-8")
+        (outside / "starred" / "*").write_text("outside\n", encoding="utf-8")
+        return outside
+
+    @staticmethod
+    def _link(root: Path, rel: str, leads_to: Path) -> None:
+        link = root / rel
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(leads_to, target_is_directory=leads_to.is_dir())
+
+    @staticmethod
+    def _converted(tmp_path: Path) -> Path:
+        converted = tmp_path / "out" / "converted"
+        converted.mkdir(parents=True)
+        (converted / "a.txt").write_text("x\n", encoding="utf-8")
+        return converted
+
+    @pytest.mark.parametrize(
+        "rel, leads_to",
+        [
+            ("link_out.txt", "secret.txt"),
+            ("creds", "dir"),
+            (".venv/bin/python", "secret.txt"),
+            ("deep/er/link_dir", "dir"),
+            ("sub/.secretlintignore", "secret.txt"),
+            (".secretlintignore.bak", "secret.txt"),
+            ("**", "dir"),
+        ],
+        ids=[
+            "file",
+            "directory",
+            "virtual environment interpreter",
+            "nested directory",
+            "nested ignore file",
+            "root ignore file with a suffix",
+            "a link named ** with no * in it",
+        ],
+    )
+    def test_a_walked_link_is_run_on_and_never_named(
+        self, tree, tmp_path, outside, on_path, monkeypatch, rel, leads_to
+    ):
+        self._link(tree, rel, outside / leads_to)
+        fake = FakeSecretlint()
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert [link.path for link in links_leaving_target(tree)] == [rel]
+        assert _findings(report) == POSITIVE_EXPECTED
+        assert len(fake.calls) == 1
+        assert not [arg for arg in fake.argv if arg.endswith(rel)]
+
+    @pytest.mark.parametrize(
+        "leads_to",
+        ["secret.txt", "dir", "missing"],
+        ids=["file", "directory", "dangling"],
+    )
+    def test_a_root_ignore_file_that_is_a_link_leaving_the_tree_is_refused(
+        self, tree, tmp_path, outside, on_path, monkeypatch, leads_to
+    ):
+        self._link(tree, ".secretlintignore", outside / leads_to)
+        fake = FakeSecretlint()
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        text = str(refused.value)
+        assert "'.secretlintignore': link leaves the scanned tree" in text, text
+        assert "as ignore rules" in text
+        assert fake.calls == []
+
+    def test_a_root_ignore_file_that_is_a_link_inside_the_tree_is_run_on(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        (tree / "rules.txt").write_text("secrets/\n", encoding="utf-8")
+        (tree / ".secretlintignore").symlink_to(tree / "rules.txt")
+        fake = FakeSecretlint()
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert links_leaving_target(tree) == []
+        assert _findings(report) == POSITIVE_EXPECTED
+        assert len(fake.calls) == 1
+
+    def test_a_converted_targets_ignore_link_is_refused(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        converted = self._converted(tmp_path)
+        self._link(converted, ".secretlintignore", outside / "secret.txt")
+        fake = FakeSecretlint()
+
+        with pytest.raises(ScannerError) as refused:
+            _run(
+                _scanner(tree, tmp_path),
+                fake,
+                monkeypatch,
+                target=converted,
+                target_type="converted",
+            )
+
+        assert "'.secretlintignore': link leaves the scanned tree" in str(refused.value)
+        assert fake.calls == []
+
+    def test_the_source_directorys_ignore_link_is_refused_for_a_converted_target(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        """The run's working directory is the source directory, whose ignore file is
+        read whatever directory the glob names."""
+        self._link(tree, ".secretlintignore", outside / "secret.txt")
+        converted = self._converted(tmp_path)
+        fake = FakeSecretlint()
+
+        with pytest.raises(ScannerError) as refused:
+            _run(
+                _scanner(tree, tmp_path),
+                fake,
+                monkeypatch,
+                target=converted,
+                target_type="converted",
+            )
+
+        named = (tree.absolute() / ".secretlintignore").as_posix()
+        assert f"'{named}': link leaves the scanned tree" in str(refused.value)
+        assert fake.calls == []
+
+    @pytest.mark.parametrize("how", ["real", "link"])
+    def test_a_glob_that_names_an_existing_path_is_refused(
+        self, tree, tmp_path, outside, on_path, monkeypatch, how
+    ):
+        if how == "real":
+            (tree / "**").mkdir()
+            (tree / "**" / "*").write_text("in the tree\n", encoding="utf-8")
+        else:
+            self._link(tree, "**", outside / "starred")
+        fake = FakeSecretlint()
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert "'**/*' exists below it" in str(refused.value)
+        assert fake.calls == []
+
+    def test_the_glob_of_a_converted_target_is_checked_below_that_target(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        converted = self._converted(tmp_path)
+        (converted / "**").mkdir()
+        (converted / "**" / "*").write_text("x\n", encoding="utf-8")
+        fake = FakeSecretlint()
+
+        with pytest.raises(ScannerError) as refused:
+            _run(
+                _scanner(tree, tmp_path),
+                fake,
+                monkeypatch,
+                target=converted,
+                target_type="converted",
+            )
+
+        assert "'**/*' exists below it" in str(refused.value)
+        assert fake.calls == []
+
+    def test_a_directory_named_with_stars_that_holds_no_star_is_run_on(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        (tree / "**").mkdir()
+        (tree / "**" / "x.txt").write_text("in the tree\n", encoding="utf-8")
+        fake = FakeSecretlint()
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert _findings(report) == POSITIVE_EXPECTED
+        assert len(fake.calls) == 1
+
+    def test_the_ignore_file_check_judges_where_the_link_leads(self, tmp_path, outside):
+        root = tmp_path / "root"
+        root.mkdir()
+        assert not ignore_file_is_a_link_leaving(root)
+        (root / "rules.txt").write_text("a\n", encoding="utf-8")
+        (root / ".secretlintignore").write_text("b\n", encoding="utf-8")
+        assert not ignore_file_is_a_link_leaving(root)
+        (root / ".secretlintignore").unlink()
+        (root / ".secretlintignore").symlink_to(root / "rules.txt")
+        assert not ignore_file_is_a_link_leaving(root)
+        (root / ".secretlintignore").unlink()
+        (root / ".secretlintignore").symlink_to(outside / "secret.txt")
+        assert ignore_file_is_a_link_leaving(root)
+
+    def test_the_glob_check_needs_the_whole_path_to_exist(self, tmp_path):
+        root = tmp_path / "root"
+        root.mkdir()
+        assert not scan_glob_names_a_path(root)
+        (root / "**").mkdir()
+        assert not scan_glob_names_a_path(root)
+        (root / "**" / "*").write_text("x\n", encoding="utf-8")
+        assert scan_glob_names_a_path(root)
 
 
 class TestReport:

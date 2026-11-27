@@ -42,13 +42,17 @@ the kinds below, so a new one cannot be added without deciding which:
   cites). So it refuses a target holding a ``.git`` link that leaves it, at any depth,
   and is run on every other tree. ``LINK_CASES`` holds the trees, and the scanner's
   own behavior test runs the tool on them.
-- dependency-check, ggshield, gosec, kics, polaris and secretlint refuse such a
-  target too, and the tool is not started. No module, README or capture of them
-  records how the tool treats a link, so no "follows no link" claim can be made for
-  them (polaris reads through one, and ASH only drops its results afterwards). They
-  share snyk-code's refusal text (``utils/link_exclusions.links_leaving_refusal``);
-  a scanner whose tool is later measured not to follow such links can move to
-  ``FOLLOWS_NO_LINK``.
+- secretlint drops every link its walk meets (read from its v14.0.1 source, which its
+  scanner module cites), but it reads the scan root's ``.secretlintignore`` through a
+  link, and it reads a glob that names an existing path as that path. So it refuses a
+  target whose root ignore file is a link leaving it, and one that holds the path
+  ``**/*``, and is run on every other tree. ``LINK_CASES`` holds the trees.
+- dependency-check, ggshield, gosec, kics and polaris refuse such a target too, and
+  the tool is not started. No module, README or capture of them records how the tool
+  treats a link, so no "follows no link" claim can be made for them (polaris reads
+  through one, and ASH only drops its results afterwards). They share snyk-code's
+  refusal text (``utils/link_exclusions.links_leaving_refusal``); a scanner whose tool
+  is later measured not to follow such links can move to ``FOLLOWS_NO_LINK``.
 """
 
 from __future__ import annotations
@@ -134,6 +138,11 @@ LINK_HANDLING = {
     # opens what a .git link leads to (kingfisher_scanner.py, "Links leaving the
     # tree": the v2.19.1 source, read and not run). The trees are LINK_CASES's.
     "kingfisher": REFUSES_A_REACHABLE_LINK,
+    # Secretlint's walker drops every link, but the scan root's .secretlintignore is
+    # read through one and a glob that names an existing path is read as that path
+    # (secretlint_scanner.py, "Links leaving the tree": the v14.0.1 source, read and
+    # not run). The trees are LINK_CASES's.
+    "secretlint": REFUSES_A_REACHABLE_LINK,
     # No module, README or capture of these records how the tool treats a link
     # leaving its target, so no "follows no link" claim can be made: each refuses
     # the target, through utils/link_exclusions.py (unmeasured_link_refusal).
@@ -141,7 +150,6 @@ LINK_HANDLING = {
     "ggshield": REFUSES_THE_TARGET,
     "gosec": REFUSES_THE_TARGET,
     "kics": REFUSES_THE_TARGET,
-    "secretlint": REFUSES_THE_TARGET,
     # Polaris reads through such a link (polaris_scanner.py, module docstring) and
     # ASH only drops the results afterwards (_index_target), which none of the other
     # three kinds is: the tool still reads the file. So it refuses the target too.
@@ -484,6 +492,26 @@ LINK_CASES: dict[str, dict[str, LinkCase]] = {
             {"gitdata/HEAD": "ref: refs/heads/main\n"}, {".git": "gitdata"}, None
         ),
     },
+    "secretlint": {
+        "a root ignore file linking to a file": LinkCase(
+            {}, {".secretlintignore": "outside/config.yml"}, ".secretlintignore"
+        ),
+        "a root ignore file linking to a directory": LinkCase(
+            {}, {".secretlintignore": "outside"}, ".secretlintignore"
+        ),
+        "a path the glob names": LinkCase({"**/*": "x\n"}, {}, "**/*"),
+        "a link to a file": LinkCase({}, {"link_out.py": "outside/secret.py"}, None),
+        "a link to a directory": LinkCase({}, {"creds": "outside"}, None),
+        "a virtual environment's interpreter": LinkCase(
+            {}, {".venv/bin/python": "outside/secret.py"}, None
+        ),
+        "a nested ignore file linking out": LinkCase(
+            {}, {"sub/.secretlintignore": "outside/config.yml"}, None
+        ),
+        "a root ignore file linking inside the tree": LinkCase(
+            {"rules.txt": "a\n"}, {".secretlintignore": "rules.txt"}, None
+        ),
+    },
 }
 
 
@@ -615,7 +643,9 @@ def test_a_link_is_refused_only_when_its_tool_reads_it(
         return
 
     refusal = _refusal(scanner, source)
-    assert f"'{case.refused}': link leaves the scanned tree" in refusal, refusal
+    assert f"'{case.refused}'" in refusal, refusal
+    if case.links:
+        assert "link leaves the scanned tree" in refusal, refusal
 
 
 # ---------------------------------------------------------------------------

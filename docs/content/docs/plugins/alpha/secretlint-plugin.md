@@ -32,7 +32,7 @@ Secretlint is a Node.js tool and requires Node.js 22 or later. The ASH container
 
 ## What is scanned
 
-**Links leaving the tree**: how Secretlint treats a link has not been measured, so ASH does not run it on a directory holding a link, to a file or to a directory, whose target is outside that directory. secretlint is then `ERROR`, the error names the link, and Secretlint is not started. Remove the link, or exclude secretlint for that scan. The check reads no ignore file, so a link in a directory a `.gitignore` excludes, such as the interpreter link in a virtual environment, counts.
+**Links leaving the tree**: Secretlint drops every link it walks, to a file or to a directory, so ASH gives it no exclusion for one and refuses nothing for one, with two exceptions. Secretlint reads the scan root's `.secretlintignore` through a link, as ignore rules that could hide findings, and it reads a glob that names an existing path as that path alone, so ASH does not run it on a directory whose `.secretlintignore` is a link leaving it, or that holds the path `**/*`: secretlint is then `ERROR`, the error names the path, and Secretlint is not started. Remove the link or rename the path, or exclude secretlint for that scan. This is read from the source of Secretlint 14.0.1, not measured with a run.
 
 Secretlint is handed the glob `**/*` from the source directory (an absolute glob for a converted target) and walks it itself. ASH passes:
 

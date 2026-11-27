@@ -45,6 +45,10 @@ scanners:
       severity_threshold: null
 ```
 
+## Links leaving the tree
+
+Secretlint drops every link it walks, so ASH gives it no exclusion for one and refuses nothing for one, except that the scanned directory's `.secretlintignore` is read through a link and a glob that names an existing path is read as that path. ASH does not run Secretlint on a directory whose `.secretlintignore` is a link leaving it, or that holds the path `**/*`, and the error names the path.
+
 ## Documentation
 
 Severity, ignore files, suppressions and offline use: [the Secretlint plugin page](https://awslabs.github.io/automated-security-helper/docs/plugins/community/secretlint-plugin/).
