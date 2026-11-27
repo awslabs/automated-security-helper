@@ -1537,6 +1537,13 @@ _REVIEWED_OPTIONS: Dict[tuple, str] = {
     ("guarddog", "verify_parallelism"): (
         "how many dependencies verify downloads at once; throughput, not findings"
     ),
+    ("gosec", "include_tests"): (
+        "off by default, as in gosec; on also scans the Go test files and reports more"
+    ),
+    ("kingfisher", "validate_credentials"): (
+        "the operator's alone: the kingfisher section is denied to a client, and a "
+        "config inside the scanned tree that turns it on is ignored with a warning"
+    ),
     ("mcp-config", "require_local"): "off by default; on reports more",
     # The next two rows claim that, against the default (an empty list), a list
     # reports more, and that no check but its own reads it. They claim nothing about
@@ -1594,6 +1601,30 @@ def _scanner_option_models() -> Dict[str, Any]:
     from automated_security_helper.plugin_modules.ash_trivy_plugins import (
         trivy_repo_scanner,
     )
+    from automated_security_helper.plugin_modules.ash_credsweeper_plugins import (
+        credsweeper_scanner,
+    )
+    from automated_security_helper.plugin_modules.ash_dependency_check_plugins import (
+        dependency_check_scanner,
+    )
+    from automated_security_helper.plugin_modules.ash_ggshield_plugins import (
+        ggshield_scanner,
+    )
+    from automated_security_helper.plugin_modules.ash_gosec_plugins import (
+        gosec_scanner,
+    )
+    from automated_security_helper.plugin_modules.ash_kics_plugins import (
+        kics_scanner,
+    )
+    from automated_security_helper.plugin_modules.ash_kingfisher_plugins import (
+        kingfisher_scanner,
+    )
+    from automated_security_helper.plugin_modules.ash_polaris_plugins import (
+        polaris_scanner,
+    )
+    from automated_security_helper.plugin_modules.ash_secretlint_plugins import (
+        secretlint_scanner,
+    )
 
     return {
         "actionlint": actionlint_scanner.ActionlintScannerConfigOptions,
@@ -1619,6 +1650,14 @@ def _scanner_option_models() -> Dict[str, Any]:
         "guarddog": guarddog_scanner.GuardDogScannerConfigOptions,
         "hadolint": hadolint_scanner.HadolintScannerConfigOptions,
         "betterleaks": betterleaks_scanner.BetterleaksScannerConfigOptions,
+        "credsweeper": credsweeper_scanner.CredSweeperScannerConfigOptions,
+        "dependency-check": dependency_check_scanner.DependencyCheckScannerConfigOptions,
+        "ggshield": ggshield_scanner.GgshieldScannerConfigOptions,
+        "gosec": gosec_scanner.GosecScannerConfigOptions,
+        "kics": kics_scanner.KicsScannerConfigOptions,
+        "kingfisher": kingfisher_scanner.KingfisherScannerConfigOptions,
+        "polaris": polaris_scanner.PolarisScannerConfigOptions,
+        "secretlint": secretlint_scanner.SecretlintScannerConfigOptions,
     }
 
 
