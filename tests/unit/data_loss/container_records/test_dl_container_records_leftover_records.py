@@ -354,7 +354,11 @@ def test_a_bad_env_dir_record_is_named_and_no_directory_is_deleted(
     needles = {row[0]: row[2] for row in _BAD_ENV_DIR_RECORDS}[request.node.callspec.id]
     state, parent, written = _env_fixture(tmp_path, monkeypatch)
     _directory, b_file, b_record = written["b"]
-    write_text(b_file, json_text(make(b_record, written)))
+    # b's creator is gone in the record each row starts from, so a sweep that took
+    # the refused record for b's directory would delete it. A row that sets the
+    # start itself, or replaces the record, keeps its own.
+    gone = with_value_at(b_record, "/creator_start", GONE_START)
+    write_text(b_file, json_text(make(gone, written)))
 
     _assert_env_dirs_all_kept(written)
 
@@ -419,11 +423,19 @@ def test_an_unknown_field_in_an_env_dir_record_is_ignored(
     tmp_path, monkeypatch, capture
 ):
     state, parent, written = _env_fixture(tmp_path, monkeypatch)
-    _directory, b_file, b_record = written["b"]
-    write_text(b_file, json_text(with_member(b_record, "", "note", "x")))
+    directory, b_file, b_record = written["b"]
+    # b's creator is gone, so the record is used (and the directory swept) only if
+    # the unknown field leaves it readable.
+    gone = with_value_at(b_record, "/creator_start", GONE_START)
+    write_text(b_file, json_text(with_member(gone, "", "note", "x")))
 
-    _assert_env_dirs_all_kept(written)
+    removed = container_leftovers.sweep_env_dirs()
+    results = list(removed)
 
+    assert results == [directory.name]
+    assert not directory.exists()
+    for letter in ("a", "c"):
+        assert (written[letter][0] / "container.env").exists()
     assert_no_ash_warning(capture)
 
 
@@ -498,6 +510,7 @@ def test_an_env_dir_record_under_its_own_name_with_a_gone_creator_is_swept(
     results = list(removed)
 
     assert results == [directory.name]
+    assert not directory.exists()
     assert_no_ash_warning(capture)
 
 
