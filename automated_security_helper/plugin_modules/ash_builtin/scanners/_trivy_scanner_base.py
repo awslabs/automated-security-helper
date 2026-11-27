@@ -1495,6 +1495,30 @@ class TrivyScannerBase(ScannerPluginBase[C], Generic[C]):
                 f"The {section!r} setting of the trivy config file {name} is not a "
                 "mapping, so ASH takes no setting from it.",
             )
+        # Report only: ASH reads these keys by exact name and trivy may read
+        # another spelling, so a differently spelled key is named, not read.
+        if isinstance(document, dict) and section not in document:
+            for spelled in document:
+                lowered = str(spelled).lower()
+                if lowered in (section, label):
+                    canonical = section if lowered == section else label
+                    self._warn_config_file_once(
+                        config_file,
+                        f"spelling:{spelled}",
+                        f"The trivy config file {name} spells a key {spelled!r}, "
+                        f"which ASH reads only as {canonical!r}, so ASH takes "
+                        "nothing from it; trivy may read it.",
+                    )
+        elif isinstance(table, dict) and key not in table:
+            for spelled in table:
+                if str(spelled).lower() == key:
+                    self._warn_config_file_once(
+                        config_file,
+                        f"spelling:{section}.{spelled}",
+                        f"The trivy config file {name} spells a key {spelled!r} "
+                        f"under {section!r}, which ASH reads only as {key!r}, so "
+                        "ASH takes nothing from it; trivy may read it.",
+                    )
         listed = table.get(key) if isinstance(table, dict) else None
         if isinstance(listed, str):
             listed = _split_list_string(listed)
@@ -1519,8 +1543,20 @@ class TrivyScannerBase(ScannerPluginBase[C], Generic[C]):
                     "to trivy.",
                 )
                 continue
-            if entry:
-                kept.append(entry)
+            if not entry:
+                continue
+            try:
+                os.fsencode(entry)
+            except UnicodeEncodeError:
+                self._warn_config_file_once(
+                    config_file,
+                    f"entry:{label}:{position}",
+                    f"Entry {position} of {label} in the trivy config file {name} "
+                    "holds a character no command-line argument can carry, so it "
+                    "is not given back to trivy.",
+                )
+                continue
+            kept.append(entry)
         return kept
 
     def _warn_config_file_once(self, config_file: str, subject: str, message: str):
