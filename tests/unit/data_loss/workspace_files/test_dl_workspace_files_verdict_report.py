@@ -31,6 +31,7 @@ from tests.unit.data_loss.dl_kit.dl_oracle import (
     assert_no_ash_warning,
     assert_not_echoed,
     ash_messages,
+    ash_warnings,
 )
 from tests.unit.data_loss.workspace_files.dl_workspace_fixtures import (
     sarif_report,
@@ -123,24 +124,41 @@ def test_a_report_with_an_empty_runs_list_falls_back_to_the_scans_results(
     assert_ash_warning_naming(capture, "carries no run")
 
 
+def _results_set_to(value):
+    """REPORT with its first run's ``results`` written as *value*."""
+    return with_value_at(REPORT, "/runs/0/results", value)
+
+
 @pytest.mark.parametrize(
     "report",
     [
-        pytest.param(
-            with_value_at(REPORT, "/runs/0/results", {"r": 1}), id="wrong-type"
-        ),
-        pytest.param(without_member(REPORT, "/runs/0/results"), id="missing-field"),
+        pytest.param(_results_set_to({"r": 1}), id="mapping"),
+        pytest.param(_results_set_to(CANARY), id="text"),
+        pytest.param(without_member(REPORT, "/runs/0/results"), id="missing"),
+        pytest.param(_results_set_to(None), id="null"),
+        pytest.param(_results_set_to(False), id="false"),
+        pytest.param(_results_set_to(0), id="zero"),
+        pytest.param(_results_set_to(""), id="empty-text"),
     ],
 )
-def test_a_first_run_with_no_results_list_counts_none_and_says_so(
+def test_a_first_run_with_no_results_list_counts_the_scans_results_and_says_so(
     tmp_path, capture, report
 ):
     entries = _read(tmp_path, text=json_text(report))
 
-    assert entries == []
+    # What the first run holds in place of a list cannot be counted, so the
+    # scan's own results are counted: none is lost to a zero, and the report is
+    # named once.
+    assert _ids(entries) == MODEL_IDS
+    assert len(ash_warnings(capture)) == 1
     assert_ash_warning_naming(
-        capture, "Project 'api'", "ash.sarif", "has no results list"
+        capture,
+        "Project 'api'",
+        "ash.sarif",
+        "runs[0].results",
+        "counted from the scan's own results",
     )
+    assert_not_echoed(ash_messages(capture))
 
 
 @pytest.mark.parametrize("value", [True, 7], ids=["true", "non-zero-number"])
@@ -154,20 +172,6 @@ def test_a_first_run_whose_results_cannot_be_iterated_fails_naming_the_field(
 
     assert "runs[0].results" in str(excinfo.value)
     assert_ash_warning_naming(capture, "Project 'api'", "runs[0].results")
-
-
-@pytest.mark.parametrize(
-    "value", [None, False, 0, ""], ids=["null", "false", "zero", "empty"]
-)
-def test_a_first_run_whose_results_read_as_zero_still_count_zero_and_say_so(
-    tmp_path, capture, value
-):
-    report = with_value_at(REPORT, "/runs/0/results", value)
-
-    entries = _read(tmp_path, text=json_text(report))
-
-    assert entries == []
-    assert_ash_warning_naming(capture, "Project 'api'", "has no results list")
 
 
 def test_a_project_whose_first_run_results_is_true_is_recorded_as_failed(

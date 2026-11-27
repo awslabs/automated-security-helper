@@ -2440,11 +2440,15 @@ def _refuse_uncountable_results(
 ) -> None:
     """Fail the project when a report's first run holds results it cannot count.
 
-    A non-zero value that cannot be iterated (``true``, a number): the project
-    failed on it before this check existed, and it still does, now with a
-    reason that names the field. It is never counted as zero or replaced by the
-    scan's own results, either of which could pass a project this report cannot
-    vouch for.
+    ``true`` or a non-zero number as ``runs[0].results``: the project failed on
+    it before this check existed, and it still does, now with a reason that
+    names the field. It is never counted as zero or replaced by the scan's own
+    results, either of which could pass a project this report cannot vouch for.
+
+    Every other value that is not a list (absent, null, ``false``, zero, text, a
+    mapping) is not refused here: :func:`_verdict_results` reads the report as
+    unusable for a count and counts the scan's own results instead, with a
+    warning.
     """
     if listed and not isinstance(listed, (list, dict, str)):
         message = (
@@ -2512,7 +2516,11 @@ def _verdict_results(
     into one list, as this once did, would have counted a second run's findings
     that the carried run's ``tool`` and ``rules`` say nothing about. A file with
     no run is unusable as a count and falls back to the model, as an unreadable
-    one does. The run carried into the unified file is the model's (its ``tool``,
+    one does, and so does a first run whose ``results`` is not a list (absent,
+    null, ``false``, zero, text, a mapping): read as no results, it would pass a
+    project the scan found findings in. ``true`` or a non-zero number there fails
+    the project (:func:`_refuse_uncountable_results`), and an empty list is a real
+    zero. The run carried into the unified file is the model's (its ``tool``,
     ``rules`` and ``invocations``) with these results in it: the SARIF reporter
     writes the model's rule table in the model's order and sets each result's
     ``ruleIndex`` to its position there (the rule-index pass in
@@ -2548,7 +2556,7 @@ def _verdict_results(
         if isinstance(error, RepeatedKeyError):
             # The refusal falls back to the scan's own results, but a report
             # that repeats a key and, read the way JSON reads it (the last value
-            # wins), holds a non-zero ``runs[0].results`` that cannot be counted
+            # wins), holds ``true`` or a non-zero number as ``runs[0].results``
             # failed the project before the repeated-key refusal existed. It
             # must not complete through the fallback.
             _refuse_uncountable_results(
@@ -2585,14 +2593,19 @@ def _verdict_results(
             extra=NO_MARKUP,
         )
     listed = runs[0].get("results")
+    # ``true`` or a non-zero number fails the project here. Any other value that
+    # is not a list (absent, null, ``false``, zero, text, a mapping) leaves the
+    # report unusable as a count, as an unreadable one is, so the scan's own
+    # results are counted instead; an empty list is a real zero.
     _refuse_uncountable_results(listed, project, target)
     if not isinstance(listed, list):
         ASH_LOGGER.warning(
             f"Project '{project.key}': the first run of its SARIF report "
-            f"{target.name} has no results list, so no result is counted from it.",
+            f"{target.name} has no results list (runs[0].results) to count its "
+            "verdict from; counted from the scan's own results instead.",
             extra=NO_MARKUP,
         )
-        listed = []
+        return model_results
     entries: List[Dict[str, Any]] = [
         entry for entry in listed if isinstance(entry, dict)
     ]
