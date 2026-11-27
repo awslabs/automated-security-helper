@@ -152,9 +152,17 @@ def _shape_key(shape: SecretValueShape) -> Tuple[int, str, str, bool]:
 
 
 def shapes_of_secret_values(values: Iterable[str]) -> List[SecretValueShape]:
-    """The shapes of the values that are masked wherever they occur, in a stable order."""
+    """The shapes of the values that are masked wherever they occur, in a stable order.
+
+    A value longer than ``MAX_PROPAGATED_VALUE_LENGTH`` has no shape (the shape
+    would be refused when read back); the value itself is still masked by value.
+    """
     return sorted(
-        {secret_value_shape(value) for value in values if _propagates(value)},
+        {
+            secret_value_shape(value)
+            for value in values
+            if _propagates(value) and len(value) <= MAX_PROPAGATED_VALUE_LENGTH
+        },
         key=_shape_key,
     )
 
@@ -1203,6 +1211,9 @@ class _SecretIndex:
         self._by_basename: Dict[str, List[str]] = {}
         self.values: Set[str] = set()
         self.shapes: Set[SecretValueShape] = set()
+        #: How many of the shapes handed in (not the ones ASH built from its own
+        #: values) ``add_shapes`` refused, for the caller to report.
+        self.refused_shapes = 0
         #: The secret findings themselves, whose own snippets are masked whole.
         self.secret_results: List[Any] = []
         #: (uri, first line, last line, values) of each secret finding's location:
@@ -1237,22 +1248,26 @@ class _SecretIndex:
                 self.values.add(value)
                 self._plan = None
 
-    def add_shapes(self, shapes: Iterable[Any]) -> None:
+    def add_shapes(self, shapes: Iterable[Any]) -> int:
         """Add shapes of values whose tokens are masked wherever they occur.
 
         A shape read from a results file is checked against what
         ``_mask_secret_value`` would have shown for its length, and against the
         lengths a shape can have (``MIN_PROPAGATED_VALUE_LENGTH`` to
         ``MAX_PROPAGATED_VALUE_LENGTH``); one that does not match was not written
-        by ASH and is ignored.
+        by ASH and is ignored. Returns how many of ``shapes`` were ignored, so a
+        caller can say so; the ignoring itself is unchanged.
         """
+        refused = 0
         for shape in shapes:
             if isinstance(shape, dict):
                 try:
                     shape = SecretValueShape.model_validate(shape)
                 except ValueError:
+                    refused += 1
                     continue
             if not isinstance(shape, SecretValueShape):
+                refused += 1
                 continue
             if (
                 not MIN_PROPAGATED_VALUE_LENGTH
@@ -1261,9 +1276,11 @@ class _SecretIndex:
                 or (len(shape.prefix), len(shape.suffix))
                 != _visible_lengths(shape.length)
             ):
+                refused += 1
                 continue
             self.shapes.add(shape)
             self._plan = None
+        return refused
 
     def add_local_values(
         self, uri: str, start: Optional[int], end: Optional[int], values: Set[str]
@@ -2885,7 +2902,7 @@ def _mask_report(
     # Indexed before the messages are masked, which removes the values from them.
     index = _index_secrets(sarif_report) if has_runs else _SecretIndex()
     index.add_values(values)
-    index.add_shapes(shapes)
+    index.refused_shapes = index.add_shapes(shapes)
     index.add_shapes(secret_value_shape(value) for value in index.values)
     if not has_runs:
         return index
@@ -2977,6 +2994,27 @@ def exposed_secret_values(results: Any) -> Set[str]:
     return set(recorded or ())
 
 
+def _report_refused_shapes(count: int, where: str) -> None:
+    """Say how many shapes were left out of a masking; never what they held.
+
+    The refusal itself (a shape ASH did not write steers nothing) is unchanged: the
+    tokens such a shape could stand for are simply not masked by it, which is the
+    cost the message names.
+    """
+    if count < 1:
+        return
+    from automated_security_helper.utils.log import ASH_LOGGER
+
+    one = count == 1
+    ASH_LOGGER.warning(
+        f"Left {count} secret value {'shape' if one else 'shapes'} out of the "
+        f"masking of {where}: ASH does not write "
+        f"{'a shape' if one else 'shapes'} of that form, so the tokens "
+        f"{'it' if one else 'they'} could stand for are not masked by "
+        f"{'it' if one else 'them'}"
+    )
+
+
 def _record(results: Any, index: _SecretIndex) -> None:
     """Keep the index's values on ``results`` (privately) and its shapes (serialized)."""
     try:
@@ -2994,6 +3032,8 @@ def mask_secrets_in_results(
     results: Any,
     values: Iterable[str] = (),
     shapes: Iterable[Any] = (),
+    *,
+    source: Optional[str] = None,
 ) -> Any:
     """Mask, in place, every secret value the findings of an aggregated result set expose.
 
@@ -3008,13 +3048,26 @@ def mask_secrets_in_results(
     (``secret_value_shapes``). What this masking found is recorded on
     ``results`` for the next one: the raw values privately
     (``exposed_secret_values``), their shapes in ``secret_value_shapes``.
-    Returns ``results``.
+    A shape that is refused (see ``_SecretIndex.add_shapes``) is counted and
+    named in one warning, by ``source`` when the caller names the file the
+    shapes came from, else by the result set's report id. Returns ``results``.
     """
     known_values = set(values) | exposed_secret_values(results)
     known_shapes = list(shapes) + list(
         getattr(results, "secret_value_shapes", None) or []
     )
     index = _mask_report(getattr(results, "sarif", None), known_values, known_shapes)
+    if index.refused_shapes:
+        report_id = getattr(getattr(results, "metadata", None), "report_id", None)
+        _report_refused_shapes(
+            index.refused_shapes,
+            source
+            or (
+                f"the results with report id {report_id}"
+                if report_id
+                else "these results"
+            ),
+        )
     additional = getattr(results, "additional_reports", None)
     if isinstance(additional, dict):
         _mask_additional_reports(additional, index)
@@ -3236,16 +3289,23 @@ def source_snippet_masker(results: Any) -> _SourceSnippetMasker:
 
 
 def mask_secret_values_in_tree(
-    tree: Any, values: Iterable[str], shapes: Iterable[Any] = ()
+    tree: Any,
+    values: Iterable[str],
+    shapes: Iterable[Any] = (),
+    *,
+    source: Optional[str] = None,
 ) -> Any:
     """Mask, in place, ``values`` and tokens of ``shapes`` in every string of ``tree``.
 
     For results already reduced to plain JSON data (a workspace's spooled SARIF
-    runs). Identifiers (``_SKIPPED_FIELDS``) are left alone. Returns ``tree``.
+    runs). Identifiers (``_SKIPPED_FIELDS``) are left alone. A shape that is
+    refused is counted and named in a warning (by ``source`` when given).
+    Returns ``tree``.
     """
     index = _SecretIndex()
     index.add_values(values)
-    index.add_shapes(shapes)
+    index.refused_shapes = index.add_shapes(shapes)
+    _report_refused_shapes(index.refused_shapes, source or "these results")
     index.add_shapes(secret_value_shape(value) for value in index.values)
     if index.values or index.shapes:
         _mask_tree(tree, index, set())
@@ -3410,7 +3470,9 @@ def mask_secret_values_in_text(text: str, values: Iterable[str]) -> str:
     return pattern.sub(lambda match: replacements[match.group(0)], text)
 
 
-def mask_secret_shapes_in_text(text: str, shapes: Iterable[Any]) -> str:
+def mask_secret_shapes_in_text(
+    text: str, shapes: Iterable[Any], *, source: Optional[str] = None
+) -> str:
     """``text`` with each token of ``shapes`` masked, as the tree masker masks them.
 
     The counterpart of ``mask_secret_values_in_text`` for a process that holds
@@ -3418,15 +3480,18 @@ def mask_secret_shapes_in_text(text: str, shapes: Iterable[Any]) -> str:
     ``ash merge`` of shard results, not the values. ``shapes`` are
     ``SecretValueShape`` objects or their serialized dicts, read as
     ``_SecretIndex.add_shapes`` reads them: a shape ASH did not write is
-    ignored. A token of a shape is masked only when it could be a value the
-    shape stands for; an ordinary word of the shape is kept (``_mask_token``).
+    ignored, and said so in a warning that names ``source`` (the file the shapes
+    came from, when the caller has it). A token of a shape is masked only when it
+    could be a value the shape stands for; an ordinary word of the shape is kept
+    (``_mask_token``).
 
     A shape is matched in the plain spelling of a value only: an encoding that
     changes a value's length (a JSON escape) leaves no token of the shape to
     find, unlike the values masker, which spells each value in every encoding.
     """
     index = _SecretIndex()
-    index.add_shapes(shapes)
+    index.refused_shapes = index.add_shapes(shapes)
+    _report_refused_shapes(index.refused_shapes, source or "these results")
     if not index.shapes:
         return text
     return index.mask_values(text)

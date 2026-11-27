@@ -68,6 +68,7 @@ from typing import Iterator
 from automated_security_helper.core.committed_output import PREVIOUS_RUN_FILE_NAMES
 from automated_security_helper.utils.log import ASH_LOGGER
 from automated_security_helper.utils.scan_output_dirs import WORKING_DIR_NAMES
+from automated_security_helper.utils.terminal_text import shown_on_one_line
 
 #: What a scan writes at the top of its output directory and replaces on the next
 #: scan: the working directories and the files beside them, the same names the
@@ -168,9 +169,19 @@ class PreviousResults:
         """Whether path is a directory made here. A link or a file in its place
         was not made here; it is removed, never followed."""
         if path.is_symlink() or (path.exists() and not path.is_dir()):
+            ASH_LOGGER.warning(
+                f"{path} is {'a link' if path.is_symlink() else 'not a directory'}, "
+                "which a scan does not leave there; it is removed without following it"
+            )
             _remove(path)
             return False
         return path.is_dir()
+
+    def _holds_results(self) -> bool:
+        """Whether the held set holds at least one result entry. ASH never writes
+        one that holds none (a set aside moves result entries into it and renames
+        it into place only after), so a directory without any was not written here."""
+        return any(path.name in RESULT_ENTRIES for path in self.held.iterdir())
 
     def _holding(self) -> bool:
         """Whether a held set exists."""
@@ -217,16 +228,41 @@ class PreviousResults:
         if self._real_dir(staging):
             self._put_back(staging)
         if self._holding():
-            leftovers = list(self._top_level())
-            if leftovers:
-                ASH_LOGGER.info(
-                    f"{self.held} holds the results of the last scan that finished in "
-                    "this directory; removing what an interrupted scan left beside it"
+            if not self._holds_results():
+                # Not a set ASH wrote: trusting it would remove the real previous
+                # results at the top level for nothing.
+                others = [path.name for path in self.held.iterdir()]
+                detail = (
+                    ""
+                    if not others
+                    else f" (only {len(others)} other "
+                    f"{'entry' if len(others) == 1 else 'entries'}: "
+                    f"{', '.join(sorted(others))})"
                 )
-            for path in leftovers:
-                _remove(path)
-            self._remove_marker()
-            return
+                # One pass over the whole message, raw names inside.
+                ASH_LOGGER.warning(
+                    shown_on_one_line(
+                        f"{self.held} holds no scan results{detail}, so it is not "
+                        "taken for the previous results; it is removed and the "
+                        f"results in {self.output_dir} are set aside"
+                    )
+                )
+                _remove(self.held)
+            else:
+                leftovers = list(self._top_level())
+                if leftovers:
+                    count = len(leftovers)
+                    ASH_LOGGER.warning(
+                        f"{self.held} is taken for the results of the last scan that "
+                        f"finished in {self.output_dir}, so the {count} result "
+                        f"{'entry' if count == 1 else 'entries'} beside it "
+                        f"{'is' if count == 1 else 'are'} removed as an interrupted "
+                        f"scan's: {', '.join(path.name for path in leftovers)}"
+                    )
+                for path in leftovers:
+                    _remove(path)
+                self._remove_marker()
+                return
         entries = list(self._top_level())
         if not entries:
             self._remove_marker()
@@ -305,7 +341,40 @@ class PreviousResults:
             target = self.output_dir / path.name
             if path.name in RESULT_ENTRIES and not _exists(target):
                 path.rename(target)
+        self._say_what_is_removed(
+            staging,
+            [
+                path.name
+                for path in staging.iterdir()
+                if path.name not in RESULT_ENTRIES
+            ],
+            [path.name for path in staging.iterdir() if path.name in RESULT_ENTRIES],
+        )
         _remove(staging)
+
+    def _say_what_is_removed(
+        self, directory: Path, not_results: list[str], copies: list[str]
+    ) -> None:
+        """One warning per kind for what a put-back or restore removes from
+        *directory* instead of moving: names that are not scan results, and copies
+        of entries already at the top level (whose top-level entry is kept)."""
+        if not_results:
+            count = len(not_results)
+            ASH_LOGGER.warning(
+                shown_on_one_line(
+                    f"Removed {count} {'entry' if count == 1 else 'entries'} of "
+                    f"{directory} that {'is' if count == 1 else 'are'} not scan "
+                    f"results: {', '.join(sorted(not_results))}"
+                )
+            )
+        if copies:
+            count = len(copies)
+            ASH_LOGGER.warning(
+                f"Removed the copies in {directory} of {', '.join(sorted(copies))}, "
+                f"which {'is' if count == 1 else 'are'} already at the top of "
+                f"{self.output_dir}; the top-level "
+                f"{'entry is' if count == 1 else 'entries are'} kept"
+            )
 
     def _unstage(self, staging: Path) -> None:
         """Move what a failed set_aside had staged back to the top level.
@@ -483,17 +552,22 @@ class PreviousResults:
         restore, or a set aside finishing a leftover: what is there is newer or
         already put back). With *mark* the restore is marked and logged.
         """
+        not_results: list[str] = []
+        copies: list[str] = []
         for path in list(self.restoring.iterdir()):
             target = self.output_dir / path.name
             if path.name not in RESULT_ENTRIES:
+                not_results.append(path.name)
                 _remove(path)
                 continue
             if _exists(target):
                 if not replace_existing:
+                    copies.append(path.name)
                     _remove(path)
                     continue
                 _remove(target)
             path.rename(target)
+        self._say_what_is_removed(self.restoring, not_results, copies)
         if mark:
             # Before the directory goes, and only when there is no marker: every
             # caller that marks has written one already (restore() writes it

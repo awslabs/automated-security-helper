@@ -302,7 +302,9 @@ def refuse_unmet_selection_marker(
                 for key in wanted
             )
         )
-    except ValueError:
+    except (ValueError, RecursionError):
+        # RecursionError: a marker nested past the parser's depth is one more
+        # marker that cannot be read, never a traceback.
         ok = False
     if not ok:
         raise ASHConfigValidationError(
