@@ -20,6 +20,7 @@ from automated_security_helper.utils.install_providers import (
     forced_binaries_record_path,
     read_forced_binaries,
     record_forced_binaries,
+    recorded_forced_binary,
     validate_forced_binary,
 )
 from automated_security_helper.utils.subprocess_utils import ALLOW_IN_TREE_TOOLS_ENV
@@ -70,11 +71,27 @@ def scene(tmp_path, monkeypatch):
     return tools, path, document
 
 
+def _where_present(name: str):
+    """A name install_providers gains when the record says why it is unusable.
+
+    None where the module does not have it, so a case that holds with or without
+    the name can still run its other checks.
+    """
+    return getattr(ip, name, None)
+
+
+def _required(name: str):
+    """The same name, for a case that measures it: the case fails here, naming it."""
+    found = getattr(ip, name, None)
+    assert found is not None, f"install_providers has no {name}"
+    return found
+
+
 def _siblings_on_record(tools, bad: str | None) -> None:
     for key in _NAMES:
         if key == bad:
             continue
-        found = ip.forced_binary_on_record(key)
+        found = recorded_forced_binary(key)
         assert isinstance(found, ForcedBinary), (key, found)
         assert found.path == tools[key]
         assert found.sha256 == forced(key, tools[key]).sha256
@@ -83,7 +100,9 @@ def _siblings_on_record(tools, bad: str | None) -> None:
 def test_the_record_as_written_reads_back_whole_with_no_warning(scene, capture):
     tools, path, _ = scene
 
-    assert ip.forced_binaries_record_problem() is None
+    problem_of = _where_present("forced_binaries_record_problem")
+    if problem_of is not None:
+        assert problem_of() is None
     assert set(read_forced_binaries()) == set(_NAMES)
     _siblings_on_record(tools, None)
     assert_no_ash_warning(capture)
@@ -139,16 +158,18 @@ _DOCUMENT_PROBLEMS = [
 
 @pytest.mark.parametrize(("damage", "needle"), _DOCUMENT_PROBLEMS)
 def test_a_record_that_cannot_be_read_says_why(scene, damage, needle):
+    problem_of = _required("forced_binaries_record_problem")
+    on_record = _required("forced_binary_on_record")
     tools, path, document = scene
     write_bytes(path, damage(document, tools))
 
-    problem = ip.forced_binaries_record_problem()
+    problem = problem_of()
 
     assert problem is not None and needle in problem
     assert str(path) in problem
     # The reader's contract is kept: no force is used, and nothing raises.
     assert read_forced_binaries() == {}
-    assert ip.forced_binary_on_record("checkov") == problem
+    assert on_record("checkov") == problem
 
 
 @pytest.mark.parametrize(("damage", "needle"), _DOCUMENT_PROBLEMS)
@@ -156,10 +177,12 @@ def test_a_run_over_a_record_that_cannot_be_read_keeps_its_bytes(
     scene, capture, damage, needle
 ):
     tools, path, document = scene
-    # A value the record carries that no message may repeat.
+    # A value the record carries that no message may repeat: in an entry, and
+    # at the top level, which every damage below keeps one way or the other.
     document = with_value_at(
         document, "/binaries/checkov/recorded_by", "set by " + CANARY
     )
+    document = with_member(document, "", "note", "kept by hand " + CANARY)
     write_bytes(path, damage(document, tools))
     before = path.read_bytes()
     assert CANARY.encode() in before
@@ -203,10 +226,11 @@ _ENTRY_PROBLEMS = [
 def test_an_entry_that_cannot_be_used_is_named_and_its_siblings_are_kept(
     scene, damage, needle
 ):
+    on_record = _required("forced_binary_on_record")
     tools, path, document = scene
     write_text(path, json_text(damage(document, tools)))
 
-    reason = ip.forced_binary_on_record("semgrep")
+    reason = on_record("semgrep")
 
     assert isinstance(reason, str)
     assert reason.startswith(f"its entry in {path}")
@@ -216,12 +240,13 @@ def test_an_entry_that_cannot_be_used_is_named_and_its_siblings_are_kept(
 
 @_ON_POSIX
 def test_a_path_with_a_lone_surrogate_is_named_and_raises_nothing(scene):
+    on_record = _required("forced_binary_on_record")
     tools, path, document = scene
     write_text(
         path, json_text_with_lone_surrogate_at(document, "/binaries/semgrep/path")
     )
 
-    reason = ip.forced_binary_on_record("semgrep")
+    reason = on_record("semgrep")
 
     assert isinstance(reason, str)
     assert "names a path this system cannot open" in reason
@@ -229,10 +254,12 @@ def test_a_path_with_a_lone_surrogate_is_named_and_raises_nothing(scene):
 
 
 def test_a_file_that_was_deleted_after_it_was_recorded_is_the_changed_file(scene):
+    on_record = _required("forced_binary_on_record")
+    changed = _required("FORCED_FILE_CHANGED")
     tools, _, _ = scene
     tools["semgrep"].unlink()
 
-    assert ip.forced_binary_on_record("semgrep") == ip.FORCED_FILE_CHANGED
+    assert on_record("semgrep") == changed
     _siblings_on_record(tools, "semgrep")
 
 
@@ -405,6 +432,9 @@ def test_a_forced_file_whose_content_changed_is_no_longer_the_validated_one(scen
     tools["checkov"].write_text("#!/bin/sh\necho replaced\n", encoding="utf-8")
     tools["checkov"].chmod(0o755)
 
-    assert ip.forced_binary_on_record("checkov") == ip.FORCED_FILE_CHANGED
+    assert recorded_forced_binary("checkov") is None
+    on_record = _where_present("forced_binary_on_record")
+    if on_record is not None:
+        assert on_record("checkov") == _required("FORCED_FILE_CHANGED")
     _siblings_on_record(tools, "checkov")
     assert forced_binaries_record_path() == path
