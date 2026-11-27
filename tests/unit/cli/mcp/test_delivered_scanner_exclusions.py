@@ -961,6 +961,7 @@ OFF_HOST_SCANNERS = [
     ("dependency-check", "offline", True, None),
     ("detect-secrets", "baseline_file", ".secrets.baseline", None),
     ("ggshield", "install_timeout", 600, None),
+    ("kics", "scan_timeout", 3600, None),
     ("kingfisher", "validate_credentials", True, None),
     ("npm-audit", "offline", True, None),
     ("opengrep", "config", "p/default", ("exclude", ["client-dir"])),

@@ -70,6 +70,7 @@ FLOOR = [
     "/scanners/dependency-check/**",
     "/scanners/detect-secrets/**",
     "/scanners/ggshield/**",
+    "/scanners/kics/**",
     "/scanners/kingfisher/**",
     "/scanners/npm-audit/**",
     "/scanners/opengrep/**",

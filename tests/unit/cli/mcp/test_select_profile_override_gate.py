@@ -572,6 +572,14 @@ _DENIED_CASES: Dict[str, tuple[Dict[str, Any], Dict[str, Any]]] = {
         },
         {"scanners": {"ggshield": {"enabled": True, "options": {}}}},
     ),
+    # Written at ``enabled``, which no other entry reaches: a write at the section
+    # itself is an ancestor of ``/scanners/*/options/offline``, so that entry
+    # refuses it whether or not this one is in the list, and a patch at
+    # ``enabled`` is refused by this entry alone.
+    "/scanners/kics/**": (
+        {"op": "add", "path": "/scanners/kics/enabled", "value": True},
+        {"scanners": {"kics": {"enabled": True}}},
+    ),
     "/scanners/kingfisher/**": (
         {
             "op": "add",
@@ -1398,7 +1406,7 @@ def test_override_yaml_is_refused_by_every_shipped_denied_path(
     if entry.startswith(added_section):
         covering = first_denied_under(added_section)
     # The override restates the profile, which configures no betterleaks,
-    # dependency-check, ferret-scan, ggshield, guarddog, hadolint, kingfisher,
+    # dependency-check, ferret-scan, ggshield, guarddog, hadolint, kics, kingfisher,
     # snyk-code or trivy-repo section, so its patch adds that whole section and the
     # first denied entry under it is the one named.
     section = "/".join(entry.split("/")[:3]) + "/"
@@ -1409,6 +1417,7 @@ def test_override_yaml_is_refused_by_every_shipped_denied_path(
         "/scanners/ggshield/",
         "/scanners/guarddog/",
         "/scanners/hadolint/",
+        "/scanners/kics/",
         "/scanners/kingfisher/",
         "/scanners/snyk-code/",
         "/scanners/trivy-repo/",

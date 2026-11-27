@@ -42,7 +42,7 @@ _EXCLUSIONS = {
 
 #: The default of each option a client-delivered config may not set, per scanner;
 #: see ``ScannerManifest.denied_option_defaults``. Every scanner here has a row.
-#: The whole sections of dependency-check, ggshield, kingfisher, snyk-code and
+#: The whole sections of dependency-check, ggshield, kics, kingfisher, snyk-code and
 #: trivy-repo are denied, so every one of their options is listed; for the others
 #: the denied options are the ones named in the default ``denied_paths`` and the
 #: ones its ``/scanners/*/options/offline`` and ``tool_version`` globs reach (a
@@ -99,7 +99,11 @@ _DENIED_OPTION_DEFAULTS: dict[str, dict[str, Any]] = {
         "verify": False,
     },
     "hadolint": {"config_file": None, "offline": False},
-    "kics": {"offline": False},
+    "kics": {
+        "offline": False,
+        "scan_timeout": 1800,
+        "severity_threshold": None,
+    },
     "kingfisher": {
         "offline": False,
         "scan_timeout": 1800,

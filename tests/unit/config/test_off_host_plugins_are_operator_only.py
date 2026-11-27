@@ -116,6 +116,15 @@ OFF_HOST: Dict[Plugin, str] = {
         "package metadata fetched, as npm-audit's does "
         "(dependency_check_scanner.py:41-42, :91-92, :436-437, :585)"
     ),
+    ("scanners", "kics"): (
+        "crash reports, to sentry.io, from KICS' crash reporter; the module says "
+        "the reporter can reach it, not what a report carries, and its register "
+        "leaves the send unconfirmed (kics_scanner.py:58-61, :339-342). The "
+        "sandbox grants KICS no network only when it is on: `sandbox.mode` "
+        "defaults to `off`, which makes no sandbox, and nothing in ASH turns "
+        "the reporter off (ash_config.py:1710, :1723-1724, :1735; "
+        "scope.py:499-501)"
+    ),
     ("reporters", "s3"): "the results, to an S3 bucket (s3_reporter.py:230, :305)",
     ("reporters", "aws-security-hub"): (
         "requests to Security Hub and STS with the operator's credentials "
@@ -178,11 +187,6 @@ LOCAL: Dict[Plugin, str] = {
         "reads the Go source; makes no network call itself, ASH passes no "
         "-ai-api-* flag and never runs `go mod download` "
         "(gosec_scanner.py:36-40, :265-279, :414-424)"
-    ),
-    ("scanners", "kics"): (
-        "reads the infrastructure-as-code files and the queries installed beside "
-        "its binary; its crash reporter can reach sentry.io, which the sandbox, "
-        "granting no network, prevents (kics_scanner.py:58-59, :204-206, :328-340)"
     ),
     ("scanners", "polaris"): (
         "reads the Kubernetes YAML in the scan set with `--audit-path`; talks to "

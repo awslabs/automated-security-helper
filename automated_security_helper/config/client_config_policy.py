@@ -514,6 +514,14 @@ SHIPPED_DEFAULT_DENIED_PATHS = (
         "/scanners/kingfisher/**",
     },
 )
+#: The default after the whole section of kics joined it: its crash reporter can
+#: reach sentry.io, and the scanner sandbox that grants no network is off by
+#: default, so a client's runtime override may neither configure, enable nor
+#: disable it.
+SHIPPED_DEFAULT_DENIED_PATHS = (
+    *SHIPPED_DEFAULT_DENIED_PATHS,
+    SHIPPED_DEFAULT_DENIED_PATHS[-1] | {"/scanners/kics/**"},
+)
 
 
 class _OptionDefaults(Mapping[Tuple[str, str], Any]):
@@ -548,10 +556,10 @@ class _OptionDefaults(Mapping[Tuple[str, str], Any]):
 #: accepted as no change; it need not carry a plugin's section at all, so
 #: without this a delivered file that wrote such a default would be refused.
 #: Used only where the trusted config has no value of its own. The whole sections
-#: of dependency-check, ggshield, kingfisher, snyk-code and trivy-repo are denied
-#: (``ALWAYS_DENIED_PATHS``), so every one of their options is listed. For every
-#: other such scanner the denied options are listed: those named in the default
-#: ``denied_paths`` and the ones the ``/scanners/*/options/offline`` and
+#: of dependency-check, ggshield, kics, kingfisher, snyk-code and trivy-repo are
+#: denied (``ALWAYS_DENIED_PATHS``), so every one of their options is listed. For
+#: every other such scanner the denied options are listed: those named in the
+#: default ``denied_paths`` and the ones the ``/scanners/*/options/offline`` and
 #: ``tool_version`` globs reach (a scanner whose model has no ``tool_version``
 #: option lists none). A list default is compared with ``==``, so a delivered list
 #: holding the same items in another order is not the default.

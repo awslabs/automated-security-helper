@@ -56,7 +56,9 @@ Every option is one ``--flag=value`` token, so no path is read as a flag.
   URIs come out source-relative.
 
 KICS makes no network call that ASH depends on. Its crash reporter can reach
-sentry.io; the scanner sandbox grants no network, so it cannot.
+sentry.io. The scanner sandbox, when it is on, grants no network, so there the
+reporter cannot; the sandbox is off by default (``sandbox.mode: off``), and ASH
+passes KICS nothing that turns the reporter off.
 
 Not controllable (limits)
 -------------------------
@@ -335,8 +337,9 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
                 source="kics_scanner.py offline_strategy, sandbox_requirements; "
                 "the queries are installed beside the binary",
                 unconfirmed="KICS' crash reporter can reach sentry.io; the "
-                "sandbox grants no network, so it cannot, and a run outside the "
-                "sandbox was not observed with a packet capture",
+                "sandbox, when it is on, grants no network, so the reporter "
+                "cannot there; the sandbox is off by default, and a run outside "
+                "it was not observed with a packet capture",
             ),
             output=opsf.OutputFacet(
                 native_formats=(opsf.OutputFormat.SARIF,),

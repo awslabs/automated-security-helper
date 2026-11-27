@@ -1259,8 +1259,9 @@ ARCHIVE_LIMIT_RUNTIME_PATHS: Tuple[str, ...] = tuple(
 #: ggshield, which sends each file's content to the GitGuardian API), dependency
 #: lists (npm-audit) or package lookups (dependency-check), candidate secrets
 #: (detect-secrets, and kingfisher when its validation is on), usage metrics
-#: (semgrep, opengrep) or usage data (trivy, trivy-repo), or that call the GitHub
-#: API with the token in ASH's environment (zizmor's online audits).
+#: (semgrep, opengrep), usage data (trivy, trivy-repo) or crash reports (kics),
+#: or that call the GitHub API with the token in ASH's environment (zizmor's
+#: online audits).
 #: tests/unit/config/test_off_host_plugins_are_operator_only.py lists what each one
 #: sends and classifies every plugin.
 #:
@@ -1286,6 +1287,7 @@ ALWAYS_DENIED_PATHS = (
     "/scanners/dependency-check/**",
     "/scanners/detect-secrets/**",
     "/scanners/ggshield/**",
+    "/scanners/kics/**",
     "/scanners/kingfisher/**",
     "/scanners/npm-audit/**",
     "/scanners/opengrep/**",
@@ -1345,7 +1347,7 @@ class RuntimeOverridesConfig(RedactedSection):
                 "sections of the plugins that send data off the host: the s3, "
                 "aws-security-hub, cloudwatch-logs and bedrock-summary-reporter "
                 "reporters and the dependency-check, detect-secrets, ggshield, "
-                "kingfisher, npm-audit, opengrep, semgrep, snyk-code, trivy, "
+                "kics, kingfisher, npm-audit, opengrep, semgrep, snyk-code, trivy, "
                 "trivy-repo and zizmor scanners) are added to it."
             )
         ),
@@ -1548,12 +1550,13 @@ class RuntimeOverridesConfig(RedactedSection):
         # The scanners that send data off the host, whole, for the same reason: the
         # source (snyk-code, ggshield), dependency lists (npm-audit) or package
         # lookups (dependency-check), candidate secrets (detect-secrets, and
-        # kingfisher when its validation is on), usage metrics (semgrep, opengrep)
-        # or usage data (trivy, trivy-repo), or the GitHub token (zizmor's online
-        # audits). Also in ALWAYS_DENIED_PATHS.
+        # kingfisher when its validation is on), usage metrics (semgrep, opengrep),
+        # usage data (trivy, trivy-repo) or crash reports (kics), or the GitHub
+        # token (zizmor's online audits). Also in ALWAYS_DENIED_PATHS.
         "/scanners/dependency-check/**",
         "/scanners/detect-secrets/**",
         "/scanners/ggshield/**",
+        "/scanners/kics/**",
         "/scanners/kingfisher/**",
         "/scanners/npm-audit/**",
         "/scanners/opengrep/**",

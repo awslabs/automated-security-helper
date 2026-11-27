@@ -62,6 +62,8 @@ KICS has no plugin options beyond these. ASH fixes what KICS reads so the scanne
 - KICS' own secret detection is off (`kics scan --disable-secrets`); use the secret scanners.
 - The queries are the ones installed with KICS, never a directory from the tree.
 
+An MCP client cannot configure KICS at all, because its crash reporter can reach a Sentry endpoint: its whole section, `/scanners/kics/**`, is denied to every client, as for each scanner that can send data off the host.
+
 ## Severity
 
 KICS rates every query CRITICAL, HIGH, MEDIUM, LOW, INFO or TRACE. Its SARIF report carries only a level on each rule, with CRITICAL and HIGH both `error` and INFO `none`, so ASH reads the exact severity from the JSON report KICS writes in the same run and rates each result by its query:
@@ -103,7 +105,7 @@ Package-scoped and symbol-scoped suppressions do not apply: no KICS finding name
 
 ## Offline and air-gapped use
 
-The queries are installed with the binary and `kics scan` reads only the files it is given, so it behaves the same offline. Install it before going offline. KICS' crash reporter can contact a Sentry endpoint; the scanner sandbox grants no network, so it cannot.
+The queries are installed with the binary and `kics scan` reads only the files it is given, so it behaves the same offline. Install it before going offline. KICS' crash reporter can contact a Sentry endpoint. The scanner sandbox, when it is on, grants no network, so there the reporter cannot; the sandbox is off by default, and ASH passes KICS nothing that turns the reporter off.
 
 ## License
 
