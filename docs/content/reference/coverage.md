@@ -157,7 +157,7 @@ the files on disk and not the git history.
 
 ### Source code
 
-bandit, semgrep, opengrep, checkov, and snyk-code read the source directory themselves.
+bandit, semgrep, opengrep, checkov, gosec, and snyk-code read the source directory themselves.
 semgrep and opengrep always use ASH's bundled rules. Online they add the ruleset in
 their `config` option, `p/ci` by default (`scanners.semgrep.options.config`); offline
 they add the rules cached in the directory `SEMGREP_RULES_CACHE_DIR` or

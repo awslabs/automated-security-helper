@@ -18199,6 +18199,38 @@ def test_the_coverage_table_columns_match_each_scanner(
     )
 
 
+@pytest.mark.unit
+def test_the_coverage_prose_names_every_sast_scanner_that_reads_the_directory() -> None:
+    """coverage.md (By scanner; Source code).
+
+    The Source code paragraph says which scanners read the source directory
+    themselves. Each scanner it names has a By scanner row that reads the whole
+    directory, and every SAST scanner whose row does is named, so a scanner added to that
+    table without a word in the paragraph, as gosec was, fails this test. The control is
+    that the table has SAST rows that read the whole directory.
+    """
+    subject = "bandit, semgrep, opengrep, checkov, gosec, and snyk-code"
+    assert_on_page(COVERAGE_PAGE, f"{subject} read the source directory themselves.")
+    by_scanner = {
+        row["Scanner"]: row for row in _coverage_table(COVERAGE_PAGE, "## By scanner")
+    }
+    named = _coverage_names(subject)
+    assert named and named <= set(by_scanner), sorted(named - set(by_scanner))
+    not_whole = {
+        name: by_scanner[name]["What it reads"]
+        for name in sorted(named)
+        if not by_scanner[name]["What it reads"].startswith("Whole directory")
+    }
+    assert not not_whole, not_whole
+    whole_sast = {
+        name
+        for name, row in by_scanner.items()
+        if row["Type"] == "SAST" and row["What it reads"].startswith("Whole directory")
+    }
+    assert whole_sast, "no SAST row reads the whole directory: the probe found nothing"
+    assert whole_sast <= named, sorted(whole_sast - named)
+
+
 # --------------------------------------------------------------------------- #
 # The CI tutorial and the scan workflow
 # --------------------------------------------------------------------------- #
