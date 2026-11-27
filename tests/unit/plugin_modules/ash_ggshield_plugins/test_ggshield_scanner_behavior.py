@@ -43,6 +43,7 @@ from automated_security_helper.plugin_modules.ash_ggshield_plugins.ggshield_scan
     link_exclusion_pattern,
 )
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
+from automated_security_helper.utils import link_exclusions
 from automated_security_helper.utils.link_exclusions import (
     LinkLeavingTree,
     links_leaving_target,
@@ -975,6 +976,128 @@ class TestLinks:
 
         assert "star*.txt" not in str(raised.value)
         assert fake.calls == []
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
+)
+@pytest.mark.usefixtures("deps_ok")
+class TestLinksOnWindows:
+    """On Windows ggshield is not run on a tree that holds a link leaving it.
+
+    Its walk is ``path.rglob("*")`` (``utils/files.py`` L121), which recurses through a
+    Windows junction on CPython 3.9 to 3.11, and ASH gives uv no ``--python`` for it.
+    Its ``--exclude`` is matched against ``str(PurePosixPath(path))``, which reads
+    ``C:\\/...`` for a Windows path on those versions, so the ``//<absolute posix path>``
+    pattern ASH writes for a link to a file matches nothing there. A link can then
+    neither be left out nor be kept from being entered, and ggshield uploads what it
+    reads, so every link leaving the tree, to a file or to a directory, refuses the
+    target.
+
+    These tests make a Linux host act as Windows by replacing the one function that
+    reads the platform. ``TestLinks`` holds the outcomes for the host as it is, and the
+    last test here holds the same tree under a function that says it is not Windows.
+    """
+
+    @pytest.fixture(autouse=True)
+    def windows(self, monkeypatch):
+        """The host acts as Windows. ``raising=False`` keeps a function that was renamed
+        from failing here, in the fixture: the tests then fail on the missing refusal."""
+        monkeypatch.setattr(
+            link_exclusions, "windows_host", lambda: True, raising=False
+        )
+
+    @pytest.fixture
+    def outside(self, tmp_path) -> Path:
+        """A directory beside the tree, holding a file and a directory."""
+        outside = tmp_path / "outside"
+        (outside / "dir").mkdir(parents=True)
+        (outside / "secret.txt").write_text("outside\n", encoding="utf-8")
+        return outside
+
+    @staticmethod
+    def _refusal(source: Path, tmp_path: Path, monkeypatch) -> str:
+        """What the scanner says when it refuses ``source``; ggshield is not started."""
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+        with pytest.raises(ScannerError) as raised:
+            _run(_scanner(source, tmp_path), fake, monkeypatch)
+        assert fake.calls == []
+        return str(raised.value)
+
+    def test_a_link_to_a_file_leaving_the_tree_refuses_the_target(
+        self, tree, outside, tmp_path, monkeypatch
+    ):
+        (tree / "link_out.txt").symlink_to(outside / "secret.txt")
+
+        message = self._refusal(tree, tmp_path, monkeypatch)
+
+        assert "'link_out.txt': link leaves the scanned tree" in message
+        assert "Windows" in message
+        assert "--exclude-scanners ggshield" in message
+
+    def test_a_link_to_a_directory_leaving_the_tree_refuses_the_target(
+        self, tree, outside, tmp_path, monkeypatch
+    ):
+        (tree / "services" / "link_dir").symlink_to(
+            outside / "dir", target_is_directory=True
+        )
+
+        message = self._refusal(tree, tmp_path, monkeypatch)
+
+        assert "'services/link_dir': link leaves the scanned tree" in message
+        assert "junction" in message
+        assert "--exclude-scanners ggshield" in message
+
+    def test_the_first_link_in_path_order_is_the_one_named(
+        self, tree, outside, tmp_path, monkeypatch
+    ):
+        (tree / "services" / "a_dir").symlink_to(
+            outside / "dir", target_is_directory=True
+        )
+        (tree / "b_out.txt").symlink_to(outside / "secret.txt")
+
+        message = self._refusal(tree, tmp_path, monkeypatch)
+
+        assert "'b_out.txt'" in message
+        assert "services/a_dir" not in message
+
+    def test_a_converted_target_is_refused_the_same_way(self, tree, outside, tmp_path):
+        (tree / "link_out.txt").symlink_to(outside / "secret.txt")
+
+        with pytest.raises(ScannerError, match="'link_out.txt'"):
+            _scanner(tree, tmp_path)._execute_scan(tree, "converted", [])
+
+    def test_a_tree_with_no_link_leaving_it_is_run_on(
+        self, tree, tmp_path, monkeypatch
+    ):
+        """A link that stays inside is tree content, on Windows as anywhere."""
+        (tree / "inside.txt").symlink_to(tree / "app.py")
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert links_leaving_target(tree) == []
+        assert len(fake.calls) == 1
+        assert _exclusions(fake.argv) == []
+
+    def test_the_same_tree_is_run_with_the_link_named_when_the_host_is_not_windows(
+        self, tree, outside, tmp_path, monkeypatch
+    ):
+        (tree / "link_out.txt").symlink_to(outside / "secret.txt")
+        (tree / "services" / "link_dir").symlink_to(
+            outside / "dir", target_is_directory=True
+        )
+        monkeypatch.setattr(
+            link_exclusions, "windows_host", lambda: False, raising=False
+        )
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert len(fake.calls) == 1
+        assert _exclusions(fake.argv) == [
+            f"--exclude=/{tree.resolve().as_posix()}/link_out.txt"
+        ]
 
 
 class TestReport:

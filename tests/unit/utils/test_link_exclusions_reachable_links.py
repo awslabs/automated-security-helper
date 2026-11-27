@@ -581,3 +581,15 @@ def test_the_bounds_hold_a_tree_with_a_hundred_links_to_one_directory(tmp_path):
     source = _source_with_links_to_one_directory(tmp_path, links=100)
 
     assert len(_asked(source, through_directory_links=True)) == 101
+
+
+# ---------------------------------------------------------------------------
+# The platform the Windows rules read
+# ---------------------------------------------------------------------------
+
+
+def test_the_function_the_windows_rules_read_says_no_off_windows():
+    """ggshield and credsweeper take their Windows rules from this one function, and a
+    test makes another host act as Windows by replacing it. This file is skipped on
+    Windows, so it answers here for a host that is not."""
+    assert link_exclusions.windows_host() is False

@@ -34,6 +34,7 @@ from automated_security_helper.plugin_modules.ash_credsweeper_plugins.credsweepe
     rate_confidence,
 )
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
+from automated_security_helper.utils import link_exclusions
 from automated_security_helper.utils.link_exclusions import (
     LinkLeavingTree,
     links_leaving_target,
@@ -363,7 +364,8 @@ class TestLinks:
     entry ``os.path.islink`` calls a link while it walks ``--path``, to a file or to a
     directory, and has no option that follows one. It reads through a link in one way:
     a file named directly as ``--path`` (L35-39). So what ASH passes there is a
-    directory, and nothing else about the argv depends on a link.
+    directory, and nothing else about the argv depends on a link. That holds off
+    Windows; ``TestLinksOnWindows`` holds the rule for a junction there.
     """
 
     @pytest.fixture
@@ -435,6 +437,123 @@ class TestLinks:
         assert links_leaving_target(tree) == expected
         assert isinstance(report, SarifReport)
         assert len(fake.calls) == 1
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
+)
+class TestLinksOnWindows:
+    """On Windows credsweeper is not run on a tree holding a link to a directory that
+    leaves it.
+
+    credsweeper skips what ``os.path.islink`` calls a link (``file_path_extractor.py``
+    L41-47). On Windows that is false for a junction, which the ``os.walk`` of Python
+    3.10 and 3.11 enters, and the interpreter request ASH gives uv (``>=3.11,<3.14``)
+    admits 3.11, so a junction that leaves the tree is read. A link to a file is still
+    skipped, since a symlink is a link there. The tests make a Linux host act as Windows
+    by replacing the one function that reads the platform; ``TestLinks`` holds the
+    outcomes for the host as it is, and the last test here holds the same tree under a
+    function that says it is not Windows.
+    """
+
+    @pytest.fixture(autouse=True)
+    def windows(self, monkeypatch):
+        """The host acts as Windows. ``raising=False`` keeps a function that was renamed
+        from failing here, in the fixture: the tests then fail on the missing refusal."""
+        monkeypatch.setattr(
+            link_exclusions, "windows_host", lambda: True, raising=False
+        )
+
+    @pytest.fixture
+    def outside(self, tmp_path) -> Path:
+        """A directory beside the tree, holding a file and a directory."""
+        outside = tmp_path / "outside"
+        (outside / "dir").mkdir(parents=True)
+        (outside / "secret.txt").write_text("outside\n", encoding="utf-8")
+        return outside
+
+    def test_a_link_to_a_directory_leaving_the_tree_refuses_the_target(
+        self, tree, outside, tmp_path, monkeypatch
+    ):
+        (tree / "services" / "link_dir").symlink_to(
+            outside / "dir", target_is_directory=True
+        )
+        fake = FakeCredSweeper()
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        message = str(refused.value)
+        assert "'services/link_dir': link leaves the scanned tree" in message
+        assert "Windows" in message
+        assert "junction" in message
+        assert "--exclude-scanners credsweeper" in message
+        assert fake.calls == []
+
+    def test_the_first_link_to_a_directory_is_the_one_named(
+        self, tree, outside, tmp_path, monkeypatch
+    ):
+        (tree / "services" / "b_dir").symlink_to(
+            outside / "dir", target_is_directory=True
+        )
+        (tree / "a_dir").symlink_to(outside / "dir", target_is_directory=True)
+        (tree / "a_file.txt").symlink_to(outside / "secret.txt")
+        fake = FakeCredSweeper()
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        message = str(refused.value)
+        assert "'a_dir'" in message
+        assert "'services/b_dir'" not in message and "'a_file.txt'" not in message
+
+    def test_a_converted_target_is_refused_the_same_way(self, tree, outside, tmp_path):
+        (tree / "link_dir").symlink_to(outside / "dir", target_is_directory=True)
+
+        with pytest.raises(ScannerError, match="'link_dir'"):
+            _scanner(tree, tmp_path)._execute_scan(tree, "converted", [])
+
+    def test_a_link_to_a_file_leaving_the_tree_is_run_on(
+        self, tree, outside, tmp_path, monkeypatch
+    ):
+        """credsweeper skips a symlink to a file on Windows too."""
+        (tree / "link_out.txt").symlink_to(outside / "secret.txt")
+        fake = FakeCredSweeper()
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert links_leaving_target(tree) == [LinkLeavingTree("link_out.txt", False)]
+        assert isinstance(report, SarifReport)
+        assert len(fake.calls) == 1
+
+    def test_a_link_to_a_directory_that_stays_inside_is_run_on(
+        self, tree, tmp_path, monkeypatch
+    ):
+        (tree / "in_dir").symlink_to(tree / "services", target_is_directory=True)
+        fake = FakeCredSweeper()
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert links_leaving_target(tree) == []
+        assert isinstance(report, SarifReport)
+        assert len(fake.calls) == 1
+
+    def test_the_same_tree_is_run_when_the_host_is_not_windows(
+        self, tree, outside, tmp_path, monkeypatch
+    ):
+        (tree / "services" / "link_dir").symlink_to(
+            outside / "dir", target_is_directory=True
+        )
+        monkeypatch.setattr(
+            link_exclusions, "windows_host", lambda: False, raising=False
+        )
+        fake = FakeCredSweeper()
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert isinstance(report, SarifReport)
+        assert len(fake.calls) == 1
+        assert not [a for a in fake.argv if "link_dir" in a]
 
 
 class TestScan:
