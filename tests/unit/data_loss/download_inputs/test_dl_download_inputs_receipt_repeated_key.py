@@ -279,3 +279,19 @@ def test_a_named_pipe_at_the_receipt_path_reads_as_absent(store):
     os.mkfifo(path)
     assert download_utils.read_receipt(destination, "tool-b") is None
     assert_neighbors_read(destination, receipts)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symbolic links")
+def test_a_link_at_the_receipt_path_reads_as_absent_and_says_so(store, capture):
+    destination, receipts = store
+    path = download_utils.receipt_path(destination, "tool-b")
+    copy = destination.parent / "receipt-copy.json"
+    copy.write_bytes(path.read_bytes())
+    os.chmod(copy, 0o600)
+    os.unlink(path)
+    os.symlink(copy, path)
+    assert download_utils.read_receipt(destination, "tool-b") is None
+    assert_ash_warning_naming(
+        capture, "tool-b", "it could not be opened", "installed again"
+    )
+    assert_neighbors_read(destination, receipts)
