@@ -49,13 +49,13 @@ Flags ASH passes, each as one `--flag=value` token:
 - `--scan=.`: the target. `--scan` takes its value and has no `--` form.
 - `--disableOssIndex`: OSS Index sends package coordinates to a third party and needs an account, so it is off.
 - `dependency-check --disableMSBuild`: the MSBuild project analyzer, on by default, looks for `Directory.Build.props` and `Directory.Packages.props` in the directory of each `.csproj` and `.vbproj` file and in every parent directory up to the filesystem root, and follows the relative `<Import>` paths in them. That search reads above the scan root and ASH cannot bound it, so the analyzer is off, and .NET project files (`.csproj` and `.vbproj`) are not analyzed.
-- `--disableYarnAudit`, `--disablePnpmAudit`, `--disableBundleAudit`, `--disableMixAudit`, `--disableGolangMod` and `--disableAssembly`: dependency-check starts no package-manager tool inside the scanned tree. Each of these six analyzers starts a program of its own, and that program reads its settings and project files from the scanned directory, where ASH cannot bound what they ask of it. What each would have started:
-  - Yarn audit: `yarn --version`, then `yarn audit` (`yarn npm audit` from yarn 2), in the directory of each `yarn.lock`.
-  - pnpm audit: `pnpm --help`, then `pnpm audit`, in the directory of each pnpm lock file.
-  - Bundler audit: `bundle-audit version`, then `bundle-audit check`, in the directory of each `Gemfile.lock`.
-  - Mix audit: `mix_audit --version`, then `mix_audit`, in the directory of each `mix.lock`. The tool leaves it off until `--enableExperimental`.
-  - Go modules: `go mod edit`, then `go list -m all`, in the directory of each `go.mod`. The tool leaves it off until `--enableExperimental`.
-  - .NET assemblies: `dotnet --info`, then the tool's GrokAssembly helper over each `.dll` and `.exe`.
+- `--disableYarnAudit`, `--disablePnpmAudit`, `--disableBundleAudit`, `--disableMixAudit`, `--disableGolangMod` and `--disableAssembly`: dependency-check starts none of `yarn`, `pnpm`, `bundle-audit`, `mix_audit`, `go` and `dotnet`, the programs those six analyzers run. Each of these six analyzers starts a program of its own, and that program reads its settings and project files from the scanned directory, where ASH cannot bound what they ask of it. What each would have started, and where: ASH runs the tool from the source directory, so the tool's working directory is the source directory.
+  - Yarn audit: `yarn --version` in the tool's working directory, then `yarn audit` (`yarn npm audit` from yarn 2) in the directory of each `yarn.lock`.
+  - pnpm audit: `pnpm --help` in the tool's working directory, then `pnpm audit` in the directory of each pnpm lock file.
+  - Bundler audit: `bundle-audit version` in the tool's temporary directory, then `bundle-audit check` in the directory of each `Gemfile.lock`.
+  - Mix audit: `mix_audit --version` in the tool's temporary directory, then `mix_audit` in the directory of each `mix.lock`. The tool leaves it off until `--enableExperimental`.
+  - Go modules: `go mod edit` in the tool's temporary directory, then `go list -json -m -mod=readonly all` in the directory of each `go.mod`. The tool leaves it off until `--enableExperimental`.
+  - .NET assemblies: `dotnet --info` (only when no dotnet path is set), then `dotnet` on the tool's GrokAssembly helper, once on its own and then over each `.dll` and `.exe`, all in the tool's working directory.
 
   ASH passes all six flags, the two experimental ones included, so a change to the tool's defaults cannot turn them on. The yarn and pnpm analyzers are the ones that read `yarn.lock` and pnpm lock files, so those files are not analyzed. The npm analyzers stay on, because they start no program: the npm audit request is listed under [What it sends](#what-it-sends).
 - `--exclude=**/<directory>/**`: ASH's own output directory when it is inside the source tree, so the copies of files ASH converted are not analyzed.

@@ -1127,12 +1127,77 @@ class TestWhatDependencyCheckSends:
         "text",
         [
             *PROGRAM_STARTING_FLAGS,
-            "starts no package-manager tool inside the scanned tree",
+            (
+                "starts none of ``yarn``, ``pnpm``, ``bundle-audit``, ``mix_audit``, "
+                "``go`` and ``dotnet``, the programs those six analyzers run"
+            ),
             "--enableExperimental",
         ],
     )
     def test_the_module_text_names_each_analyzer_that_starts_a_program(self, text):
         assert text in " ".join((ds.__doc__ or "").split())
+
+    #: What each of the six analyzers would start and where, as the module text words
+    #: it (Dependency-Check v13.0.0, the ``ProcessBuilder`` calls). The first command
+    #: of each runs in the tool's working directory, which is the source directory
+    #: under ASH, or in the tool's temporary directory; a later one runs in the
+    #: directory of the file the analyzer analyzes, except for the assembly analyzer,
+    #: which starts all three of its commands in the working directory.
+    ANALYZER_COMMANDS = (
+        (
+            "``YarnAuditAnalyzer``: ``yarn --version`` in the tool's working "
+            "directory, then ``yarn audit`` (``yarn npm audit`` from yarn 2) in the "
+            "directory of each ``yarn.lock``."
+        ),
+        (
+            "``PnpmAuditAnalyzer``: ``pnpm --help`` in the tool's working directory, "
+            "then ``pnpm audit`` in the directory of each pnpm lock file."
+        ),
+        (
+            "``RubyBundleAuditAnalyzer``: ``bundle-audit version`` in the tool's "
+            "temporary directory, then ``bundle-audit check`` in the directory of "
+            "each ``Gemfile.lock``."
+        ),
+        (
+            "``ElixirMixAuditAnalyzer``: ``mix_audit --version`` in the tool's "
+            "temporary directory, then ``mix_audit`` in the directory of each "
+            "``mix.lock``."
+        ),
+        (
+            "``GolangModAnalyzer``: ``go mod edit`` in the tool's temporary "
+            "directory, then ``go list -json -m -mod=readonly all`` in the directory "
+            "of each ``go.mod``."
+        ),
+        (
+            "``AssemblyAnalyzer``: ``dotnet --info`` (only when no dotnet path is "
+            "set), then ``dotnet`` on the tool's GrokAssembly helper, once on its own "
+            "and then over each ``.dll`` and ``.exe``, all in the tool's working "
+            "directory."
+        ),
+    )
+
+    @pytest.mark.parametrize("sentence", ANALYZER_COMMANDS)
+    def test_the_module_text_says_what_each_analyzer_would_start_and_where(
+        self, sentence
+    ):
+        assert sentence in " ".join((ds.__doc__ or "").split())
+
+    def test_the_module_text_says_the_tools_working_directory_is_the_source_directory(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        """The commands that start in the tool's working directory start in the source
+        directory because the scanner sets no directory of its own for the tool."""
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeDependencyCheck(tree, clean=True)
+        _run(scanner, fake, monkeypatch)
+        assert fake.calls[0]["cwd"] is None, "the run starts in the source directory"
+        assert "_subprocess_cwd" not in vars(DependencyCheckScanner)
+        text = " ".join((ds.__doc__ or "").split())
+        assert (
+            "ASH runs the tool from the source directory, so the tool's working "
+            "directory, named below, is the source directory"
+        ) in text
+        assert "go list -m all" not in text
 
     def test_the_module_text_does_not_list_the_yarn_and_pnpm_audits_among_the_sends_that_stay(
         self,

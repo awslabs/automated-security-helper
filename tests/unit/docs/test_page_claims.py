@@ -23247,12 +23247,13 @@ def test_the_dependency_check_page_lists_the_six_analyzers_that_start_a_program(
     """dependency_check-plugin.md (What is scanned).
 
     Six analyzers of the tool start a program of their own in the scanned directory,
-    and ASH turns each off, so dependency-check starts no package-manager tool inside
-    the scanned tree. The page names the flag of each and what the analyzer would have
-    started, says the two experimental ones are off in the tool too and that the npm
-    analyzers stay on, and says the yarn and pnpm lock files are not analyzed. The argv
-    of one run is read for the six flags, the module's text for the same six, and the
-    control is that NodeAudit's flag is in neither.
+    and ASH turns each off, so dependency-check starts none of the programs they run:
+    ``yarn``, ``pnpm``, ``bundle-audit``, ``mix_audit``, ``go`` and ``dotnet``. The
+    page names the flag of each and what the analyzer would have started and where,
+    says the two experimental ones are off in the tool too and that the npm analyzers
+    stay on, and says the yarn and pnpm lock files are not analyzed. The argv of one
+    run is read for the six flags, the module's text for the same six and for each
+    program, and the control is that NodeAudit's flag is in neither.
     """
     monkeypatch.delenv("NVD_API_KEY", raising=False)
     from automated_security_helper.plugin_modules.ash_dependency_check_plugins import (
@@ -23278,35 +23279,42 @@ def test_the_dependency_check_page_lists_the_six_analyzers_that_start_a_program(
         DEPENDENCY_CHECK_PLUGIN,
         "`--disableYarnAudit`, `--disablePnpmAudit`, `--disableBundleAudit`, "
         "`--disableMixAudit`, `--disableGolangMod` and `--disableAssembly`: "
-        "dependency-check starts no package-manager tool inside the scanned tree. Each "
-        "of these six analyzers starts a program of its own, and that program reads "
-        "its settings and project files from the scanned directory, where ASH cannot "
-        "bound what they ask of it. What each would have started:",
+        "dependency-check starts none of `yarn`, `pnpm`, `bundle-audit`, `mix_audit`, "
+        "`go` and `dotnet`, the programs those six analyzers run. Each of these six "
+        "analyzers starts a program of its own, and that program reads its settings "
+        "and project files from the scanned directory, where ASH cannot bound what "
+        "they ask of it. What each would have started, and where: ASH runs the tool "
+        "from the source directory, so the tool's working directory is the source "
+        "directory.",
     )
     for sentence in (
         (
-            "Yarn audit: `yarn --version`, then `yarn audit` (`yarn npm audit` from "
-            "yarn 2), in the directory of each `yarn.lock`."
+            "Yarn audit: `yarn --version` in the tool's working directory, then `yarn "
+            "audit` (`yarn npm audit` from yarn 2) in the directory of each "
+            "`yarn.lock`."
         ),
         (
-            "pnpm audit: `pnpm --help`, then `pnpm audit`, in the directory of each "
-            "pnpm lock file."
+            "pnpm audit: `pnpm --help` in the tool's working directory, then `pnpm "
+            "audit` in the directory of each pnpm lock file."
         ),
         (
-            "Bundler audit: `bundle-audit version`, then `bundle-audit check`, in the "
-            "directory of each `Gemfile.lock`."
+            "Bundler audit: `bundle-audit version` in the tool's temporary directory, "
+            "then `bundle-audit check` in the directory of each `Gemfile.lock`."
         ),
         (
-            "Mix audit: `mix_audit --version`, then `mix_audit`, in the directory of "
-            "each `mix.lock`. The tool leaves it off until `--enableExperimental`."
+            "Mix audit: `mix_audit --version` in the tool's temporary directory, then "
+            "`mix_audit` in the directory of each `mix.lock`. The tool leaves it off "
+            "until `--enableExperimental`."
         ),
         (
-            "Go modules: `go mod edit`, then `go list -m all`, in the directory of "
-            "each `go.mod`. The tool leaves it off until `--enableExperimental`."
+            "Go modules: `go mod edit` in the tool's temporary directory, then `go "
+            "list -json -m -mod=readonly all` in the directory of each `go.mod`. The "
+            "tool leaves it off until `--enableExperimental`."
         ),
         (
-            ".NET assemblies: `dotnet --info`, then the tool's GrokAssembly helper "
-            "over each `.dll` and `.exe`."
+            ".NET assemblies: `dotnet --info` (only when no dotnet path is set), then "
+            "`dotnet` on the tool's GrokAssembly helper, once on its own and then over "
+            "each `.dll` and `.exe`, all in the tool's working directory."
         ),
         (
             "ASH passes all six flags, the two experimental ones included, so a "
@@ -23322,6 +23330,11 @@ def test_the_dependency_check_page_lists_the_six_analyzers_that_start_a_program(
     text = " ".join((module.__doc__ or "").split())
     for flag in flags:
         assert flag in text, flag
+    # The programs the six analyzers run, which the page and the module's text name.
+    page = _normalize(_page_text(DEPENDENCY_CHECK_PLUGIN))
+    for program in ("yarn", "pnpm", "bundle-audit", "mix_audit", "go", "dotnet"):
+        assert f"``{program}``" in text, program
+        assert f"`{program}`" in page, program
     assert "``--disableNodeAudit`` is never passed" in text
 
 

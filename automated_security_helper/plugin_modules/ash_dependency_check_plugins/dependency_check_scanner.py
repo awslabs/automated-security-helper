@@ -55,23 +55,30 @@ directory and the source target is ``.``.
   analyzed.
 * ``--disableYarnAudit``, ``--disablePnpmAudit``, ``--disableBundleAudit``,
   ``--disableMixAudit``, ``--disableGolangMod`` and ``--disableAssembly``:
-  dependency-check starts no package-manager tool inside the scanned tree. Six analyzers
-  start a program of their own, and they are the only analyzers that do (Dependency-Check
-  v13.0.0, the ``ProcessBuilder`` calls under
-  core/src/main/java/org/owasp/dependencycheck/analyzer/):
+  dependency-check starts none of ``yarn``, ``pnpm``, ``bundle-audit``, ``mix_audit``,
+  ``go`` and ``dotnet``, the programs those six analyzers run. The six start a program
+  of their own, and they are the only analyzers that do (Dependency-Check v13.0.0, the
+  ``ProcessBuilder`` calls under
+  core/src/main/java/org/owasp/dependencycheck/analyzer/). ASH runs the tool from the
+  source directory, so the tool's working directory, named below, is the source
+  directory:
 
-  - ``YarnAuditAnalyzer``: ``yarn --version``, then ``yarn audit`` (``yarn npm audit``
-    from yarn 2), in the directory of each ``yarn.lock``. On by default.
-  - ``PnpmAuditAnalyzer``: ``pnpm --help``, then ``pnpm audit``, in the directory of each
-    pnpm lock file. On by default.
-  - ``RubyBundleAuditAnalyzer``: ``bundle-audit version``, then ``bundle-audit check``,
-    in the directory of each ``Gemfile.lock``. On by default.
-  - ``ElixirMixAuditAnalyzer``: ``mix_audit --version``, then ``mix_audit``, in the
-    directory of each ``mix.lock``. Experimental.
-  - ``GolangModAnalyzer``: ``go mod edit``, then ``go list -m all``, in the directory of
-    each ``go.mod``. Experimental.
-  - ``AssemblyAnalyzer``: ``dotnet --info``, then the tool's GrokAssembly helper over each
-    ``.dll`` and ``.exe``. On by default.
+  - ``YarnAuditAnalyzer``: ``yarn --version`` in the tool's working directory, then
+    ``yarn audit`` (``yarn npm audit`` from yarn 2) in the directory of each
+    ``yarn.lock``. On by default.
+  - ``PnpmAuditAnalyzer``: ``pnpm --help`` in the tool's working directory, then
+    ``pnpm audit`` in the directory of each pnpm lock file. On by default.
+  - ``RubyBundleAuditAnalyzer``: ``bundle-audit version`` in the tool's temporary
+    directory, then ``bundle-audit check`` in the directory of each ``Gemfile.lock``.
+    On by default.
+  - ``ElixirMixAuditAnalyzer``: ``mix_audit --version`` in the tool's temporary
+    directory, then ``mix_audit`` in the directory of each ``mix.lock``. Experimental.
+  - ``GolangModAnalyzer``: ``go mod edit`` in the tool's temporary directory, then
+    ``go list -json -m -mod=readonly all`` in the directory of each ``go.mod``.
+    Experimental.
+  - ``AssemblyAnalyzer``: ``dotnet --info`` (only when no dotnet path is set), then
+    ``dotnet`` on the tool's GrokAssembly helper, once on its own and then over each
+    ``.dll`` and ``.exe``, all in the tool's working directory. On by default.
 
   Each of those programs reads its settings and project files from the scanned
   directory, and ASH cannot bound what they ask of it, so the six analyzers are off. The
