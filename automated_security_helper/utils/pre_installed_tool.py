@@ -105,6 +105,7 @@ from typing import (
     TypeGuard,
     Union,
 )
+from automated_security_helper.utils.env_switches import say_once
 from automated_security_helper.utils.error_text import ESCAPE_CODES, text_without_values
 from automated_security_helper.utils.output_excerpt import head_and_tail
 from automated_security_helper.utils.process_env import environ_for_parsed_output
@@ -279,7 +280,8 @@ def _verdict_store_dir() -> Optional[Path]:
 
     None on Windows (the records are read and written through directory
     descriptors, as ``container_leftovers.state_dir`` explains), when the
-    override names an off value, and when there is no home.
+    override names an off value or a path that is not absolute, and when there
+    is no home.
     """
     if sys.platform == "win32":
         return None
@@ -287,7 +289,17 @@ def _verdict_store_dir() -> Optional[Path]:
     if named:
         if named.lower() in {"0", "off", "none"}:
             return None
-        return Path(os.path.expanduser(named))
+        expanded = os.path.expanduser(named)
+        if not os.path.isabs(expanded):
+            say_once(
+                _VERDICT_STORE_DIR_ENV,
+                named,
+                f"{_VERDICT_STORE_DIR_ENV} does not name an absolute directory, so "
+                "it is not used and tool verdicts are not kept between runs. Name "
+                "an absolute directory, or 0, off or none to turn this off.",
+            )
+            return None
+        return Path(expanded)
     try:
         return Path.home() / ".ash" / "state" / "tool-verdicts"
     except RuntimeError:
