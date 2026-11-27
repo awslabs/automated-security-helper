@@ -13,6 +13,8 @@ import subprocess
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional
 
+import pytest
+
 from tests.unit.data_loss.dl_kit.dl_mutations import write_text
 
 
@@ -55,13 +57,18 @@ class GitAnswer:
 
 
 def _refuse_a_process(*args: Any, **kwargs: Any) -> Any:
-    raise AssertionError("a process was started")
+    # pytest.fail raises a BaseException. An AssertionError was caught by the broad
+    # ``except Exception`` around the spawn in scan_output_dirs._index_listing and
+    # answered as "git could not be run", the failure path several cases expect.
+    pytest.fail("a process was started")
 
 
 def answer_ls_files(monkeypatch, outcome: Any, pathspec_tail: str) -> list[list[str]]:
     """Answer the index listing with *outcome* (a GitAnswer, or an exception to raise).
 
-    Returns the list the recorded argvs are appended to.
+    Returns the list the recorded argvs are appended to. A command that is not the
+    listing of *pathspec_tail* fails the test, in a way the code under test cannot
+    handle (see :func:`_refuse_a_process`).
     """
     from automated_security_helper.utils import subprocess_utils
 
@@ -70,8 +77,10 @@ def answer_ls_files(monkeypatch, outcome: Any, pathspec_tail: str) -> list[list[
     def stand_in(command, **kwargs):
         argv = [str(part) for part in command]
         calls.append(argv)
-        assert "ls-files" in argv, argv
-        assert argv[-1].endswith(pathspec_tail), argv
+        if "ls-files" not in argv:
+            pytest.fail(str(argv))
+        if not argv[-1].endswith(pathspec_tail):
+            pytest.fail(str(argv))
         if isinstance(outcome, BaseException):
             raise outcome
         return outcome
