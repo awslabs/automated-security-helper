@@ -414,9 +414,18 @@ def test_the_chained_merge_example_keeps_the_overriding_value():
             8,
             id="after-a-chain",
         ),
-        # Seen first while another mapping flattens, before its own turn: only
-        # the check inside flatten_mapping can refuse these.
+        # A node reachable only as a merge source is never built as a mapping
+        # of its own, so only the check inside flatten_mapping can refuse these
+        # two (one merge source, and one inside a merge list).
         pytest.param("a:\n  <<: {x: 1, x: 2}\n  y: 3\n", 2, id="merge-only-source"),
+        pytest.param(
+            "q:\n  <<: [&x {k: 1, k: 2}]\n",
+            2,
+            id="merge-only-source-in-a-merge-list",
+        ),
+        # This node is also a value of ``outer``, so it is built on its own one
+        # round after ``q`` flattens; the check inside construct_mapping alone
+        # refuses it, before flatten_mapping has changed anything.
         pytest.param(
             "outer:\n  x: &x\n    k: 1\n    k: 2\nq:\n  <<: *x\n",
             3,
