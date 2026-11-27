@@ -21,6 +21,7 @@ from automated_security_helper.utils.secret_masking import (
     _mask_secret_value,
     mask_secret_shapes_in_text,
     secret_value_shape,
+    shapes_of_secret_values,
 )
 from tests.unit.data_loss.dl_kit.dl_mutations import CANARY
 from tests.unit.data_loss.dl_kit.dl_oracle import (
@@ -119,6 +120,15 @@ def test_a_results_file_whose_shape_is_refused_is_named_by_its_report_id(capture
     assert sorted(recorded, key=repr) == sorted([SHAPES[0], SHAPES[2]], key=repr)
     assert_ash_warning_naming(capture, results.metadata.report_id, LEFT_OUT)
     assert_not_echoed(ash_messages(capture))
+
+
+def test_the_shape_ash_builds_for_a_value_over_the_limit_is_never_reported(capture):
+    too_long = (V0 * 300)[: MAX_PROPAGATED_VALUE_LENGTH + 1]
+    built = shapes_of_secret_values([V0, too_long])
+    assert [shape.length for shape in built] == [len(V0)]
+    out = mask_secret_shapes_in_text(TEXT, built)
+    assert out == f"a={_mask_secret_value(V0)} b={V1} c={V2}"
+    assert_no_ash_warning(capture)
 
 
 def test_a_caller_named_source_is_named(capture):

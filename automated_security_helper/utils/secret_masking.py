@@ -152,9 +152,17 @@ def _shape_key(shape: SecretValueShape) -> Tuple[int, str, str, bool]:
 
 
 def shapes_of_secret_values(values: Iterable[str]) -> List[SecretValueShape]:
-    """The shapes of the values that are masked wherever they occur, in a stable order."""
+    """The shapes of the values that are masked wherever they occur, in a stable order.
+
+    A value longer than ``MAX_PROPAGATED_VALUE_LENGTH`` has no shape (the shape
+    would be refused when read back); the value itself is still masked by value.
+    """
     return sorted(
-        {secret_value_shape(value) for value in values if _propagates(value)},
+        {
+            secret_value_shape(value)
+            for value in values
+            if _propagates(value) and len(value) <= MAX_PROPAGATED_VALUE_LENGTH
+        },
         key=_shape_key,
     )
 
