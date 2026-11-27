@@ -457,6 +457,47 @@ def test_a_clients_file_has_its_values_withheld(tmp_path, capture):
     assert_not_echoed(ash_messages(capture))
 
 
+@pytest.mark.parametrize(
+    "load",
+    [
+        pytest.param(
+            lambda root, path: load_workspace_policy(path, quote_values=False),
+            id="loaded-with-values-withheld",
+        ),
+        pytest.param(
+            lambda root, path: resolve_workspace_policy(
+                root, explicit=path, client_supplied=lambda candidate: True
+            ),
+            id="resolved-as-a-clients-file",
+        ),
+    ],
+)
+def test_a_repeated_key_in_a_clients_file_names_neither_the_key_nor_where(
+    tmp_path, capture, load
+):
+    root = tmp_path / "ws"
+    key = "key-" + CANARY
+    document = with_member(POLICY, "/workspace", key, "first")
+    text = json_text_with_repeated_member(document, "/workspace/" + key, "second")
+    path = write_policy(root, text=text)
+
+    with pytest.raises(WorkspaceDefinitionError) as excinfo:
+        load(root, path)
+
+    assert_refusal(
+        excinfo,
+        WorkspaceDefinitionError,
+        "ash-workspace.json",
+        "could not be parsed",
+        "an object in it writes a key twice",
+        "not shown because an MCP client supplied the file",
+    )
+    refusal = str(excinfo.value)
+    assert "appears more than once" not in refusal
+    assert "in the object at" not in refusal
+    assert_not_echoed(ash_messages(capture))
+
+
 def test_yaml_aliases_are_refused(tmp_path):
     text = (
         "workspace:\n"
