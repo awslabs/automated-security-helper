@@ -68,14 +68,21 @@ Links leaving the tree
       (``modload/init.go`` L1597-1622), reads imports from under ``vendor/`` the same
       way. ``-exclude-dir`` only filters gosec's own list of root packages
       (``helpers.go`` L525-529), so nothing gosec offers stops that read, and ASH
-      cannot tell which packages are imported. A directory link is therefore refused
-      unless an element of its path below the target cannot be part of an import path:
+      cannot tell which packages are imported. An import path is joined to the
+      directory of the module that holds it, the module root: the directory of the
+      nearest ``go.mod`` at or above the importing package, and not the directory
+      gosec is given. A directory link is therefore refused unless an element of its
+      path below its module root cannot be part of an import path:
       one with a character outside ``A-Z a-z 0-9 - . _ ~ +``, or ending in a dot (an
       element of only dots ends in one too), which ``module.CheckImportPath`` refuses
       (``x/mod`` ``module.go`` L270 and L421-428, called at ``import.go`` L295-296).
       ASH applies only those two tests, so a name that fails another test of that
       function is refused as well. A directory such as ``.x``, ``_x`` or ``testdata``
-      is importable, and one in the path does not exempt the link.
+      is importable, and one in the path does not exempt the link. ASH looks for the
+      nearest ``go.mod`` from the link's own directory up to the target, and counts
+      the elements below it. With none there the root is at or above the target, and
+      every element below the target counts, which never exempts a link the true root
+      would not.
     * The go command is the tool here that follows a link to a directory inside the
       tree: an import path is joined to a directory with no test of what is on the
       way, so a package is reached through such a link as through any directory. gosec's
@@ -208,6 +215,41 @@ def _can_be_an_import_path_element(element: str) -> bool:
     )
 
 
+#: The file the go command takes as the mark of a module's root.
+GO_MOD = "go.mod"
+
+
+def _holds_go_mod(directory: Path) -> bool:
+    """Whether ``directory`` lists an entry named ``go.mod`` (a link counts)."""
+    try:
+        with os.scandir(directory) as entries:
+            return any(entry.name == GO_MOD for entry in entries)
+    except OSError:
+        return False
+
+
+def _elements_below_the_module_root(
+    link: LinkLeavingTree, target: Path
+) -> Tuple[str, ...]:
+    """The elements of the link's path that an import path would hold.
+
+    The go command joins an import path to the module root, the directory of the
+    nearest ``go.mod`` at or above the importing package, and not to the directory
+    gosec is given, so a directory above that root is no part of an import path. The
+    root is the nearest directory from the link's own up to ``target`` that holds a
+    ``go.mod``, and the elements are the ones below it. With no ``go.mod`` there
+    the root is at or above ``target``, and ASH counts every element below
+    ``target``, which exempts a link no more often than the true root would.
+    """
+    directories = [Path(target)]
+    for parent in link.parents:
+        directories.append(directories[-1] / parent)
+    for depth in range(len(directories) - 1, 0, -1):
+        if _holds_go_mod(directories[depth]):
+            return (*link.parents[depth:], link.name)
+    return (*link.parents, link.name)
+
+
 def gosec_reads_link(link: LinkLeavingTree, target: Path) -> bool:
     """Whether gosec's toolchain reads ``link``, a link leaving ``target``.
 
@@ -216,11 +258,11 @@ def gosec_reads_link(link: LinkLeavingTree, target: Path) -> bool:
     (``go.mod``, ``go.sum``, ``go.work``, ``go.work.sum`` and
     ``vendor/modules.txt``). Neither opens any other file link. A link to a
     directory is read when an import can cross it: unless an element of its path
-    below ``target`` cannot be part of an import path, as ASH cannot tell which
+    below its module root cannot be part of an import path, as ASH cannot tell which
     packages are imported (see "Links leaving the tree" in the module docstring).
     """
     if link.is_directory:
-        elements = (*link.parents, link.name)
+        elements = _elements_below_the_module_root(link, target)
         return all(_can_be_an_import_path_element(element) for element in elements)
     name = link.name
     if name in GO_COMMAND_FILES:
