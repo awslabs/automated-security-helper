@@ -583,7 +583,7 @@ Options, under `scanners.credsweeper.options`. An option not listed here refuses
 - Install: custom command by `ash dependencies install`, for darwin/amd64, darwin/arm64, linux/amd64, linux/arm64
 - Offline strategy: `skip_offline`
 - Network in the sandbox, by default: yes, unless the scan is offline
-- Environment passed into the sandbox: `JAVA_*`, `NVD_API_KEY`
+- Environment passed into the sandbox: `JAVA_*`, `NVD_API_KEY`, `SCARF_NO_ANALYTICS`, `DO_NOT_TRACK`
 - Environment set under sandbox-exec: none
 
 Options, under `scanners.dependency-check.options`. An option not listed here refuses the configuration.
@@ -763,7 +763,7 @@ Options, under `scanners.hadolint.options`. An option not listed here refuses th
 - Install: none declared
 - Offline strategy: `bundled`
 - Network in the sandbox, by default: no
-- Environment passed into the sandbox: none beyond the baseline
+- Environment passed into the sandbox: `DISABLE_CRASH_REPORT`, `KICS_DESCRIPTIONS_ENDPOINT`
 - Environment set under sandbox-exec: none
 
 Options, under `scanners.kics.options`. An option not listed here refuses the configuration.
@@ -797,7 +797,7 @@ Options, under `scanners.kingfisher.options`. An option not listed here refuses 
 | <a id="scanners.kingfisher.options.severity_threshold"></a>`severity_threshold` | one of `ALL`, `LOW`, `MEDIUM`, `HIGH`, `CRITICAL`, or null | `null` | Minimum severity level to consider findings as failures. This is a scanner-level override of the default severity-level within ASH of MEDIUM. |
 | <a id="scanners.kingfisher.options.scan_timeout"></a>`scan_timeout` | integer or null, at least 1 | `1800` | Maximum time in seconds to allow this scanner's tool invocation to run before it is killed. Set to null to leave the scanner unbounded, which risks a scan that never completes. |
 | <a id="scanners.kingfisher.options.offline"></a>`offline` | boolean | `false` | Run this scanner offline even when ASH runs online. False follows ASH's own mode; it never puts a scanner online under --offline. |
-| <a id="scanners.kingfisher.options.validate_credentials"></a>`validate_credentials` | boolean | `false` | Let Kingfisher validate each finding against the provider's live API. Off by default: ASH runs `kingfisher scan --no-validate`, because validation sends the candidate credential to a third party. The scanner sandbox grants no network, so validation only works outside it. Used only when the operator sets it, with --config-overrides or in a config file outside every git checkout and the scanned directory: a config file inside one, or one an MCP client delivered, does not choose it. Set by such a config, it is ignored with a warning. |
+| <a id="scanners.kingfisher.options.validate_credentials"></a>`validate_credentials` | boolean | `false` | Let Kingfisher validate each finding against the provider's live API. Off by default: ASH runs `kingfisher scan --no-validate`, because validation sends the candidate credential to a third party. The scanner sandbox grants no network when it is on, and `sandbox.mode` is off by default, so validation requests go out once the operator turns validation on. Used only when the operator sets it, with --config-overrides or in a config file outside every git checkout and the scanned directory: a config file inside one, or one an MCP client delivered, does not choose it. Set by such a config, it is ignored with a warning. |
 
 ## `polaris`
 
