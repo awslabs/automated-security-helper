@@ -49,7 +49,7 @@ KICS has no other options here: ASH fixes the queries, the config and the ignore
 
 ## Links leaving the tree
 
-KICS opens a link to a file when its name ends in a file type it scans (`.json`, `.yaml`, `.yml`, `.tf`, `.tfvars`, `.bicep`, `.dockerfile`, `.ubi8`, `.debian`, `.proto`, `.sh`, `.cfg`, `.conf` or `.ini`), reads one whose name has no extension, and follows every link below a Helm chart (a directory holding `Chart.yaml`). It has no option that leaves one link out. ASH does not run it on a directory holding such a link leaving it, and the error names the link. A link to a directory outside a chart, and a link to a file with any other extension, is not opened, so ASH leaves it alone.
+KICS can read any link that leaves the scanned directory. It opens a path that a JSON or YAML value in the tree names, joined to the directory of the file that holds the value, through a link of any name, to a file or to a directory, so a value `creds/config.json` reads through a link `creds`. On its own walk it opens a link to a file whose name ends in a file type it scans (`.json`, `.yaml`, `.yml`, `.tf`, `.tfvars`, `.bicep`, `.dockerfile`, `.ubi8`, `.debian`, `.proto`, `.sh`, `.cfg`, `.conf` or `.ini`) or has no extension. And it follows every link below a Helm chart (a directory holding `Chart.yaml`), so a link leaving the tree in a directory that a link below a chart leads to is read as well. It has no option that leaves one link out. ASH does not run it on a directory holding any link that leaves it, and the error names the link (and the path KICS reads it by, when that is another). A link that stays inside the directory is not affected.
 
 ## Central registration still owed
 

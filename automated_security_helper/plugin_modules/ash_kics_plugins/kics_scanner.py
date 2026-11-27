@@ -143,11 +143,10 @@ suppressions are the reported route; the docs page says so.
 
 Links leaving the tree
 ----------------------
-KICS reads through some links and not others, and ``_refuse_links_leaving`` refuses a
-target holding one it reads, naming the link, before KICS starts. This is a reading of
-the v2.1.20 source (Checkmarx/kics, commit e1f23cad9640f55b963f22a116b04906b8c16ac6),
-of Go go1.25.0 and of Helm v3.19.4, not a run of the tool. Paths are in KICS unless
-named.
+KICS can read any link that leaves the target, and ``_refuse_links_leaving`` refuses a
+target holding one, naming the link, before KICS starts. This is a reading of the
+v2.1.20 source (Checkmarx/kics, commit e1f23cad9640f55b963f22a116b04906b8c16ac6), of Go
+go1.25.0 and of Helm v3.19.4, not a run of the tool. Paths are in KICS unless named.
 
 * The scan walk is ``filepath.Walk`` (``pkg/engine/provider/filesystem.go`` L156),
   which does not follow a link (Go ``path/filepath/path.go`` L363 and L418): a link,
@@ -186,6 +185,12 @@ named.
   link (above), so it is Helm's loader that does this, and ``_refuse_links_leaving``
   puts each link to the rule below at every path Helm can reach it by
   (``through_directory_links``).
+* A path a file names is opened too. The file resolver joins a JSON or YAML string
+  value to the directory of the file that holds it and opens the result (``file.go``
+  L402, L478 and L483-485). A value such as ``creds/config.json``, in ``t.yaml`` beside
+  a link ``creds`` to a directory, therefore reads ``config.json`` through the link,
+  and a value may name a link to a file of any name or extension. That read does not
+  go by the walk's list of extensions, and the scanned tree chooses its values.
 * No option keeps one link out. KICS has no flag about links
   (``internal/console/assets/scan-flags.json``). ``--exclude-paths`` stats each value,
   which follows a link, and keeps the result under the value's base name
@@ -195,14 +200,17 @@ named.
   does not exclude it, and naming its target does not either. The analyzer's own
   match of a path (``analyzer.go`` L792) comes after the read ``GetExtension`` makes.
 
-A link is therefore refused when it is below a chart, or when it is a link to a file
-whose name has no extension or has one of those above. The extension is compared
-without regard to case, since KICS's own comparison was not read. Every other link, to
-a file with another extension and to a directory outside a chart, is left alone. Not
-covered: the analyzer's own list of extensions was not read, and is taken to be the
-parsers'; and a ``.helmignore`` that would leave a link out of a chart does not excuse
-it. A file a JSON or YAML value, or a Terraform sibling, names is opened only when it
-has a parser's extension, which the rule above covers.
+A link leaving the target is therefore refused whatever it is: to a file or to a
+directory, of any name or extension, at any depth, in a chart or outside one. ASH
+cannot tell by a link which file a value will name, and the walk's list of extensions
+(first bullet) does not bound what the resolver opens. The refusal does not depend on
+that list or on how KICS compares an extension, and a ``.helmignore`` that would leave
+a link out of a chart does not excuse it, since a value can still name it. No option
+leaves one link out (last bullet). A link that stays inside the target is not
+refused. Because Helm follows a link to a directory, ``_refuse_links_leaving`` still
+asks about every path a link is reached by (``through_directory_links``); with every
+link refused at its own path that adds nothing today, and it keeps a narrower rule
+from missing a link that is read under the name of another.
 
 Severity
 --------
@@ -377,66 +385,16 @@ def kics_environment(parent: Mapping[str, str]) -> Dict[str, str]:
     return env
 
 
-#: The extensions KICS opens a link to a file for (KICS v2.1.20, the parsers'
-#: ``SupportedExtensions``; see "Links leaving the tree" in the module docstring), in
-#: lower case. ``Dockerfile`` and ``tfvars`` are opened by their whole name, and a
-#: name with no extension at all is read to tell whether it is a Dockerfile, so
-#: ``kics_reads_link`` also takes both.
-KICS_FILE_EXTENSIONS = (
-    ".json",
-    ".yaml",
-    ".yml",
-    ".tf",
-    ".tfvars",
-    ".bicep",
-    ".dockerfile",
-    ".ubi8",
-    ".debian",
-    ".proto",
-    ".sh",
-    ".cfg",
-    ".conf",
-    ".ini",
-)
-
-#: A directory holding this file is rendered as a Helm chart, which follows every
-#: link below it.
-HELM_CHART_FILE = "Chart.yaml"
-
-
-def _extension(name: str) -> str:
-    """Go's ``filepath.Ext``, in lower case: the suffix from the last dot, else empty."""
-    dot = name.rfind(".")
-    return name[dot:].lower() if dot >= 0 else ""
-
-
-def _inside_a_helm_chart(link: LinkLeavingTree, target: Path) -> bool:
-    """Whether a directory from ``target`` down to the link's own holds ``Chart.yaml``."""
-    directory = Path(target)
-    for parent in ("", *link.parents):
-        directory = directory / parent
-        if os.path.lexists(directory / HELM_CHART_FILE):
-            return True
-    return False
-
-
 def kics_reads_link(link: LinkLeavingTree, target: Path) -> bool:
-    """Whether KICS reads ``link``, a link leaving ``target``.
+    """Whether KICS reads ``link``, a link leaving ``target``: every one.
 
-    A link below a Helm chart is read, to a file or to a directory, whatever its name:
-    the chart's loader follows links. Outside a chart, a link to a directory is not
-    entered or opened, and a link to a file is read when its name has no extension,
-    which KICS reads whole to tell whether it holds a Dockerfile, or has one that a
-    parser lists. The extension is compared without regard to case, which is the safe
-    side of a comparison KICS's own source was not read for. See "Links leaving the
-    tree" in the module docstring.
+    A JSON or YAML value that names a path is joined to the directory of the file that
+    holds it and opened, through a link to a file or to a directory of any name, and a
+    Helm chart's loader follows every link below it. ASH cannot tell by a link, its
+    name or its kind, which file a value in the tree will name, and KICS has no option
+    that leaves one link out. See "Links leaving the tree" in the module docstring.
     """
-    if _inside_a_helm_chart(link, target):
-        return True
-    if link.is_directory:
-        return False
-    extension = _extension(link.name)
-    return extension == "" or extension in KICS_FILE_EXTENSIONS
+    return True
 
 
 class KicsScannerConfigOptions(ScannerOptionsBase):
@@ -851,27 +809,26 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
     # ------------------------------------------------------------------
 
     def _refuse_links_leaving(self, target: Path) -> None:
-        """Refuse a target holding a link leaving it that KICS reads.
+        """Refuse a target holding a link leaving it.
 
-        KICS reads a link to a file whose name has no extension or one a parser
-        lists, and every link below a Helm chart, and it has no option that leaves
-        one out (see "Links leaving the tree" in the module docstring). The links
-        come from ``links_leaving_target``, which reads no ignore file and finds a
-        link to a file or to a directory at any depth. ``--exclude-paths`` for ASH's
-        output directory is passed as before, and does not excuse a link inside it,
-        since KICS's analyzer reads through links under an excluded directory.
+        KICS can read any such link, and it has no option that leaves one out (see
+        "Links leaving the tree" in the module docstring). The links come from
+        ``links_leaving_target``, which reads no ignore file and finds a link to a
+        file or to a directory at any depth. ``--exclude-paths`` for ASH's output
+        directory is passed as before, and does not excuse a link inside it, since
+        KICS's analyzer reads through links under an excluded directory.
 
         Raises:
-            ScannerError: Naming the first such link. KICS is then not run on
-                ``target``.
+            ScannerError: Naming the first such link, in path order. KICS is then not
+                run on ``target``.
         """
         refusal = reachable_link_refusal(
             target,
             "kics",
-            "kics opens a link whose name ends in a file type it scans, reads one "
-            "whose name has no extension, and follows every link inside a Helm chart. "
-            "It has no option that leaves one out. Rename or remove the link, or use "
-            "--exclude-scanners kics.",
+            "kics opens any path a JSON or YAML value in the tree names, through a "
+            "link of any name, to a file or to a directory, and follows every link "
+            "inside a Helm chart. It has no option that leaves one link out. Rename "
+            "or remove the link, or use --exclude-scanners kics.",
             kics_reads_link,
             through_directory_links=True,
         )
@@ -893,9 +850,8 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
         ``global_ignore_paths`` is not translated into KICS options: it is applied to
         every scanner's SARIF by ``apply_suppressions_to_sarif``.
 
-        A target holding a link that leaves it and that KICS reads is refused first,
-        before the binary and its assets are looked for, with no exit code
-        (``_refuse_links_leaving``). A link KICS does not read does not stop the scan.
+        A target holding a link that leaves it is refused first, before the binary and
+        its assets are looked for, with no exit code (``_refuse_links_leaving``).
         """
         self._refuse_links_leaving(target)
         if self.results_dir is None:
@@ -1050,9 +1006,7 @@ __all__ = [
     "CLOSED_DESCRIPTIONS_ENDPOINT",
     "CRASH_REPORT_ENV",
     "DESCRIPTIONS_ENDPOINT_ENV",
-    "HELM_CHART_FILE",
     "KICS_ENV_NAMES",
-    "KICS_FILE_EXTENSIONS",
     "KICS_SEVERITY_MAP",
     "KicsScanner",
     "KicsScannerConfig",
