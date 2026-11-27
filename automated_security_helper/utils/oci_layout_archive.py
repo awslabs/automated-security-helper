@@ -35,9 +35,12 @@ import re
 import shutil
 import tarfile
 import tempfile
+import zlib
 from pathlib import Path
 from typing import Any, Dict, List
 
+from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
+from automated_security_helper.utils.repeated_keys import loads_refusing_repeated_keys
 from automated_security_helper.utils.sandbox import fs_guard
 
 #: Media types that name an image manifest (OCI and docker schema 2).
@@ -80,7 +83,8 @@ def _blob_path(layout: Path, digest: Any) -> Path:
 
 def _read_json(path: Path) -> Dict[str, Any]:
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
+        # A key written twice is refused: one layout is one image, read whole.
+        value = loads_refusing_repeated_keys(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise LayoutConversionError(f"{path.name} is not readable JSON: {error}")
     if not isinstance(value, dict):
@@ -88,19 +92,46 @@ def _read_json(path: Path) -> Dict[str, Any]:
     return value
 
 
-def _image_manifest(layout: Path, descriptors: List[Any], depth: int) -> Dict[str, Any]:
+def _say_skipped(where: str, position: int, skipped: List[int], count: int) -> None:
+    """Say which entries of an index were not converted: the documented rule
+    reads the first image manifest only, and the others are not silent."""
+    others = [i for i in range(count) if i != position and i not in skipped]
+    parts = [f"{where}: manifests[{position}] is the image converted"]
+    parts.extend(f"manifests[{i}] is not a descriptor object" for i in skipped)
+    if others:
+        names = ", ".join(f"manifests[{i}]" for i in others)
+        parts.append(
+            f"{names} not converted (only the first image manifest of an index is read)"
+        )
+    if skipped or others:
+        ASH_LOGGER.warning("; ".join(parts), extra=NO_MARKUP)
+
+
+def _image_manifest(
+    layout: Path, descriptors: Any, depth: int, where: str = "index.json"
+) -> Dict[str, Any]:
     """The first image manifest reachable from *descriptors*."""
     if depth > _MAX_INDEX_DEPTH:
         raise LayoutConversionError("the image index nests too deeply")
-    for descriptor in descriptors:
+    if not isinstance(descriptors, list):
+        raise LayoutConversionError(f"the manifests of {where} are not a list")
+    skipped: List[int] = []
+    for position, descriptor in enumerate(descriptors):
         if not isinstance(descriptor, dict):
+            skipped.append(position)
             continue
         media_type = descriptor.get("mediaType")
         document = _read_json(_blob_path(layout, descriptor.get("digest")))
         if media_type in _MANIFEST_TYPES or "layers" in document:
+            _say_skipped(where, position, skipped, len(descriptors))
             return document
         if media_type in _INDEX_TYPES or "manifests" in document:
-            found = _image_manifest(layout, document.get("manifests") or [], depth + 1)
+            found = _image_manifest(
+                layout,
+                document.get("manifests") or [],
+                depth + 1,
+                where=f"the index {descriptor.get('digest')}",
+            )
             if found:
                 return found
     raise LayoutConversionError("the layout holds no image manifest")
@@ -130,7 +161,13 @@ def _write_layer(archive: tarfile.TarFile, name: str, blob: Path) -> None:
                 gzip.GzipFile(fileobj=handle) as plain,
                 tempfile.TemporaryFile() as spool,
             ):
-                shutil.copyfileobj(plain, spool)
+                try:
+                    shutil.copyfileobj(plain, spool)
+                except (gzip.BadGzipFile, EOFError, zlib.error) as error:
+                    raise LayoutConversionError(
+                        f"layer {blob.name[:12]} is not a readable gzip stream "
+                        f"({type(error).__name__})"
+                    ) from None
                 _add_stream(archive, name, spool)
             return
         _add_stream(archive, name, handle)
@@ -158,7 +195,12 @@ def layout_to_docker_archive(layout: Path, destination: Path) -> Path:
     config_descriptor = manifest.get("config")
     if not isinstance(config_descriptor, dict):
         raise LayoutConversionError("the image manifest names no config")
-    config_blob = _blob_path(layout, config_descriptor.get("digest"))
+    try:
+        config_blob = _blob_path(layout, config_descriptor.get("digest"))
+    except LayoutConversionError as error:
+        raise LayoutConversionError(
+            f"the config of the image manifest: {error}"
+        ) from None
     layers = manifest.get("layers")
     if not isinstance(layers, list) or not layers:
         raise LayoutConversionError("the image manifest lists no layers")
@@ -175,10 +217,15 @@ def layout_to_docker_archive(layout: Path, destination: Path) -> Path:
         ):
             _write_member(archive, config_name, config_blob.read_bytes())
             seen: set = set()
-            for layer in layers:
-                blob = _blob_path(
-                    layout, layer.get("digest") if isinstance(layer, dict) else None
-                )
+            for position, layer in enumerate(layers, start=1):
+                try:
+                    blob = _blob_path(
+                        layout, layer.get("digest") if isinstance(layer, dict) else None
+                    )
+                except LayoutConversionError as error:
+                    raise LayoutConversionError(
+                        f"layer {position} of the image manifest: {error}"
+                    ) from None
                 member = f"{blob.name}/layer.tar"
                 layer_names.append(member)
                 if member in seen:
