@@ -48,7 +48,7 @@ In an offline scan (`ash scan --offline`, `ASH_OFFLINE=YES`, or `scanners.kingfi
 
 ## Links leaving the tree
 
-Kingfisher follows no link while it walks, to a file or to a directory, so ASH gives it no exclusion for one and refuses nothing for one, except a link named `.git` that leaves the scanned directory, at any depth. Kingfisher's repository audit opens what such a link leads to, so ASH does not run Kingfisher on that directory, and the error names the link.
+Kingfisher follows no link while it walks, to a file or to a directory, so ASH gives it no exclusion for one and refuses nothing for one, except a link that leaves the scanned directory and is named `.git` or lies inside a directory named `.git` (compared without regard to case), at any depth. Kingfisher's repository audit opens what a `.git` link leads to and reads a repository's HEAD and shallow state through links, so ASH does not run Kingfisher on that directory, and the error names the link.
 
 ## Documentation
 
