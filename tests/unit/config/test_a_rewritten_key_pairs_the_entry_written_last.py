@@ -1,25 +1,25 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""A key written twice pairs the entry written LAST, wherever it was first written.
+"""A reference that resolves onto a written key pairs the entry written last.
 
 ``environment_references`` pairs the written and the resolved readings of a
 file by key and keeps, for a name two entries come to (a plain key and a
-reference that resolves to it), the entry written last, as the loader does. It
-read that order from the written mapping, and a dict holds a repeated key at
-its FIRST writing with its LAST value. So ``a: p`` / ``${ASH_K}: z`` (ASH_K=a)
-/ ``a: ${ASH_V}`` read as if ``${ASH_K}: z`` were the last entry: ``z`` was
-paired with the resolved ``v``, no reference was recorded for it, and the real
-``${ASH_V}`` read went unrecorded, so its value was missing from the record and
-from what the record redacts. The written reading now holds each kept entry at
-its last writing.
+reference that resolves to it), the entry written last, as the loader does. The
+document read here writes ``${ASH_VAR_K}: z`` (ASH_VAR_K=project_name) and then
+``project_name: ${ASH_VAR_V}``: the plain entry is written last, so it is the
+one paired, and the reference in its value is recorded with its value. The loader
+says so in a warning when the plain entry is written first instead.
 
-Red at the base: no reference with written ``${ASH_VAR_V}`` was recorded.
-
-A key the file writes twice, as the same text, is now refused by the loader, so
-that case is no longer a pairing at all. A reference that resolves onto a
-written key is still read, the entry written last is the one used, and the
-loader says so in a warning.
+These cases are pins. None of them writes a key twice as the same text, so they
+hold without the refusal described next. The defect they were first written for
+did: ``a: p`` / ``${ASH_K}: z`` / ``a: ${ASH_V}`` was read as if ``${ASH_K}: z``
+were the last entry, because a dict holds a repeated key at its first writing
+with its last value. So ``z`` was paired with the resolved ``v``, and the real
+``${ASH_V}`` read went unrecorded, which left its value out of the record and
+out of what the record redacts. The loader now refuses a key written twice as
+the same text (``test_a_key_written_twice_as_written_is_refused``), so that
+document never reaches the pairing.
 """
 
 from __future__ import annotations
