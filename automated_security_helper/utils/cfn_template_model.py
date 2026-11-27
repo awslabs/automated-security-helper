@@ -709,7 +709,8 @@ def _warn_on_template_problems(
         ASH_LOGGER.warning(
             shown_on_one_line(
                 f"Template {template_path} writes a key more than once, and the "
-                f"template model keeps only the last writing: {repeat.describe()}"
+                f"template model keeps only the last writing: {repeat.describe()} "
+                "(the first repeat found; the template may hold others)"
             ),
             extra=NO_MARKUP,
         )
