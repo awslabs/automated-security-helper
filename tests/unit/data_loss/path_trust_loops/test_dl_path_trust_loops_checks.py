@@ -46,13 +46,18 @@ OPERATOR = "operator"
 MIXED = "mixed"
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture(autouse=True, scope="module")
 def _symlinks_can_be_made(tmp_path_factory):
     """Skip where this process cannot make a symlink (a file system or a sandbox
-    that refuses them), so the refusal is not read as a failed loop."""
+    that refuses them), so the refusal is not read as a failed loop.
+
+    Probed once for the module, with a link to a name that does not exist, in a
+    directory the run's temp factory made: the probe leaves no loop behind for
+    anything that walks the run's temp directory and follows links.
+    """
     probe_dir = tmp_path_factory.mktemp("symlink-probe")
     try:
-        os.symlink(probe_dir, probe_dir / "probe-link")
+        os.symlink("absent", probe_dir / "probe-link")
     except (OSError, NotImplementedError, AttributeError) as error:
         pytest.skip(f"symlinks cannot be made here: {error}")
 
@@ -229,8 +234,22 @@ INSIDE_REASON_START = {
     "scanned-checkout-reason": "it is inside the scanned directory ",
 }
 
+#: the start of the reason ``scanned_tree_reason`` gives today for these loops
+CHECKOUT_REASON_START = "it is inside the git checkout at "
+
+
+class _ReportedAsACheckout(AssertionError):
+    """``scanned_tree_reason`` answered with the checkout wording for a loop.
+
+    The one failure the strict xfail below expects: any other failure of that test
+    (no refusal at all, some other wrong reason, a missing or wrong warning) is not
+    this class and stays a failure.
+    """
+
+
 #: shapes for which ``scanned_tree_reason`` names a git checkout at the loop's own
-#: path instead of the walk that stopped (strict xfail below)
+#: path instead of the walk that stopped. The main test pins today's answer for
+#: them; the strict xfail below flips when that answer changes.
 CHECKOUT_REASON_SHAPES = {
     "two-link-loop-outside",
     "two-link-loop-relative-outside",
@@ -297,9 +316,13 @@ def test_a_path_that_cannot_be_resolved_is_refused_not_raised(
             f"{check_id}: decided={decided} for a name resolved from {where}"
         )
     elif check_id == "scanned-tree-reason":
-        # The refusal is pinned here; the wording of its reason and its warning are
-        # pinned below.
+        # The refusal is pinned here, and for the shapes that get the checkout
+        # wording today, that wording and the warning that goes with it. The reason
+        # the walk should give instead is pinned below.
         assert answer is not None, f"{check_id} cleared {path}"
+        if shape_id in CHECKOUT_REASON_SHAPES:
+            assert answer.startswith(CHECKOUT_REASON_START), answer
+            assert_ash_warning_naming(capture, "cannot be read")
         return
     else:
         assert answer is not None, f"{check_id} cleared {path}"
@@ -323,7 +346,7 @@ def test_a_path_that_cannot_be_resolved_is_refused_not_raised(
             shape_id,
             marks=pytest.mark.xfail(
                 strict=True,
-                raises=AssertionError,
+                raises=_ReportedAsACheckout,
                 reason=(
                     "a symlink loop is reported as a git checkout instead of an "
                     "unfinished walk; fix pending"
@@ -339,14 +362,20 @@ def test_a_path_that_cannot_be_resolved_is_refused_not_raised(
 def test_a_loop_is_reported_as_an_unfinished_walk_not_as_a_checkout(
     layout, capture, shape_id
 ):
-    """What ``scanned_tree_reason`` should say about a name it cannot resolve."""
+    """What ``scanned_tree_reason`` should say about a name it cannot resolve.
+
+    Today seven shapes get the checkout wording, which raises the one failure the
+    strict xfail expects. The test passes (and the xfail flips) only when that
+    wording is gone and the rest of the answer below holds.
+    """
     where = SHAPES[shape_id].where
     path = _built(shape_id, layout)
 
     answer = path_trust.scanned_tree_reason(path, layout["root"])
 
     assert answer is not None, f"scanned-tree-reason cleared {path}"
-    assert not answer.startswith("it is inside the git checkout"), answer
+    if answer.startswith(CHECKOUT_REASON_START):
+        raise _ReportedAsACheckout(answer)
     if where == OPERATOR:
         assert answer == UNFINISHED_WALK_REASON, answer
         _assert_the_walk_is_reported(capture, path)
