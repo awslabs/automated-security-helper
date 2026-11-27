@@ -127,6 +127,11 @@ def _siblings(context):
     return converted
 
 
+def _says_every_cell_is_present(capture):
+    """The warnings that say every cell that may hold code is in the converted file."""
+    return [message for message in ash_messages(capture) if EVERY_CELL in message]
+
+
 def _in_part(converter, cells="/cells/1", *, several=False, upgraded=False):
     """The one record of a notebook converted only in part."""
     (failed,) = converter.failed_inputs
@@ -214,6 +219,8 @@ def test_a_cell_nbconvert_leaves_out_is_a_failed_input_beside_the_kept_notebook(
     assert converted[MIDDLE] == converted_text
     failed = _in_part(converter)
     assert_ash_warning_naming(capture, MIDDLE, "/cells/1")
+    # A cell is missing, so no warning says every cell is in the file.
+    assert _says_every_cell_is_present(capture) == []
     assert_not_echoed(ash_messages(capture) + [failed.reason])
 
 
@@ -247,6 +254,7 @@ def test_a_well_formed_cell_nbconvert_leaves_out_is_a_failed_input(
     assert converted[MIDDLE] == "middle_a = 1\nmiddle_c = 3\n"
     failed = _in_part(converter)
     assert_ash_warning_naming(capture, MIDDLE, "/cells/1")
+    assert _says_every_cell_is_present(capture) == []
     assert_not_echoed(ash_messages(capture) + [failed.reason])
 
 
@@ -297,6 +305,8 @@ def test_a_cell_left_out_after_the_first_error_is_a_failed_input_naming_it(
     failed = _in_part(converter, "/cells/2")
     assert "/cells/0" not in failed.reason
     assert_ash_warning_naming(capture, MIDDLE, "/cells/2")
+    # No warning says every cell is in the file: the last one is not.
+    assert _says_every_cell_is_present(capture) == []
     assert_not_echoed(ash_messages(capture) + [failed.reason])
 
 
