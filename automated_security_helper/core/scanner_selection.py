@@ -33,6 +33,7 @@ from automated_security_helper.core.exceptions import (
     ASHConfigValidationError,
     ScannerSelectionError,
 )
+from automated_security_helper.utils.repeated_keys import loads_refusing_repeated_keys
 
 #: Who made the scanner selection: the CLI's ``--scanners`` and
 #: ``--exclude-scanners``, or the MCP workspace tool's ``scanners`` and
@@ -292,7 +293,7 @@ def refuse_unmet_selection_marker(
     marker: str, only: Iterable[str], add: Iterable[str]
 ) -> None:
     try:
-        wanted = json.loads(marker)
+        wanted = loads_refusing_repeated_keys(marker)
         ok = (
             isinstance(wanted, dict)
             and set(wanted) == {"only", "add"}
@@ -303,8 +304,10 @@ def refuse_unmet_selection_marker(
             )
         )
     except (ValueError, RecursionError):
-        # RecursionError: a marker nested past the parser's depth is one more
-        # marker that cannot be read, never a traceback.
+        # ValueError: not JSON, or a member written twice (RepeatedKeyError, which
+        # of its two values is meant cannot be told). RecursionError: a marker
+        # nested past the parser's depth. Each is one more marker that cannot be
+        # read, never a traceback and never one value picked over the other.
         ok = False
     if not ok:
         raise ASHConfigValidationError(
