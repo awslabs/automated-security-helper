@@ -5,6 +5,7 @@ never delivered with one of them silently lost.
 
 import io
 import sys
+import unicodedata
 import warnings
 import zipfile
 
@@ -149,10 +150,68 @@ def test_names_that_differ_only_in_case_are_refused_naming_both(previous):
     data = zip_bytes(
         [README, ("docs/Notes.md", b"first\n"), ("docs/notes.md", b"second\n")]
     )
-    with pytest.raises(ValueError) as excinfo:
-        deliver_zip(data, session_id=SESSION, workspace_root=workspace)
-    assert_refusal(excinfo, ValueError, "'docs/Notes.md'", "'docs/notes.md'")
+    refused = refusal_of(data, workspace)
+    assert "'docs/Notes.md'" in refused and "'docs/notes.md'" in refused
     assert_previous_kept(workspace, bound)
+
+
+@pytest.mark.skipif(
+    sys.platform != "darwin", reason="only a normalizing volume merges the two names"
+)
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason=(
+        "whether names that differ only in Unicode normalization are refused on "
+        "every platform or only where the volume folds them is the owner's call"
+    ),
+)
+def test_names_that_differ_only_in_normalization_are_refused_naming_both(previous):
+    workspace, bound = previous
+    composed = unicodedata.normalize("NFC", "docs/café.md")
+    decomposed = unicodedata.normalize("NFD", composed)
+    data = zip_bytes([README, (composed, b"first\n"), (decomposed, b"second\n")])
+    refused = refusal_of(data, workspace)
+    assert repr(composed) in refused and repr(decomposed) in refused
+    assert_previous_kept(workspace, bound)
+
+
+def refusal_of(data: bytes, workspace) -> str:
+    """The text of the refusal. A delivery that raises nothing is an
+    AssertionError, the type the strict xfail markers expect, so a missing
+    refusal reads XFAIL and a later fix reads XPASS(strict)."""
+    try:
+        deliver_zip(data, session_id=SESSION, workspace_root=workspace)
+    except ValueError as exc:
+        return str(exc)
+    raise AssertionError("the archive was delivered with one of two names lost")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows maps names on extraction")
+@pytest.mark.parametrize(
+    "first,second,key",
+    [
+        pytest.param("docs/a?.md", "docs/a_.md", "docs/a_.md", id="illegal-character"),
+        pytest.param("docs/notes.", "docs/notes", "docs/notes", id="trailing-dot"),
+    ],
+)
+def test_names_windows_extraction_maps_to_one_file_refuse_the_archive(
+    previous, first, second, key
+):
+    workspace, bound = previous
+    data = zip_bytes([README, (first, b"first\n"), (second, b"second\n")])
+    refused = refusal_of(data, workspace)
+    assert repr(first) in refused and repr(second) in refused and repr(key) in refused
+    assert_previous_kept(workspace, bound)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX keeps both names")
+def test_names_windows_would_map_to_one_file_are_both_kept_elsewhere(previous):
+    workspace, _ = previous
+    data = zip_bytes([README, ("docs/a?.md", b"first\n"), ("docs/a_.md", b"second\n")])
+    tree = read_tree(deliver_zip(data, session_id=SESSION, workspace_root=workspace))
+    assert tree["docs/a?.md"] == b"first\n"
+    assert tree["docs/a_.md"] == b"second\n"
 
 
 def test_a_member_with_an_empty_name_refuses_the_archive(previous):

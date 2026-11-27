@@ -3,6 +3,8 @@ and the delivered reference is kept; the grammar floor is pinned as it is,
 including the characters it lets through.
 """
 
+import base64
+
 import pytest
 
 from automated_security_helper.cli.mcp import sessions
@@ -71,6 +73,24 @@ def test_a_reference_that_can_never_be_one_is_refused_and_the_previous_is_kept(
     with pytest.raises(ValueError) as excinfo:
         sd.set_source_image(bad, session_id=session)
     assert_refusal(excinfo, ValueError, needle)
+    assert sd.get_session_image_locator(session).ref == REFS[0]
+
+
+def test_an_image_archive_with_the_wrong_checksum_keeps_the_previous_reference(session):
+    sd.set_source_image(REFS[0], session_id=session)
+    payload = b"not a tar archive"
+    sd.set_source_image_archive_chunk(
+        upload_id="img-up",
+        sequence=0,
+        data_b64=base64.b64encode(payload).decode("ascii"),
+        last=True,
+        session_id=session,
+    )
+    with pytest.raises(ValueError) as excinfo:
+        sd.set_source_image_archive_finalize(
+            upload_id="img-up", expected_sha256="0" * 64, session_id=session
+        )
+    assert_refusal(excinfo, ValueError, "sha256 mismatch")
     assert sd.get_session_image_locator(session).ref == REFS[0]
 
 

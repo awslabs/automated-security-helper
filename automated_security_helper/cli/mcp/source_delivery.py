@@ -2211,7 +2211,7 @@ def _report_collided_paths(stderr: str) -> None:
     paths = [
         line.strip()
         for line in tail.splitlines()
-        if line[:1] in (" ", "\t") and line.strip()
+        if line.startswith("  ") and line.strip()
     ]
     _logger.warning(
         "git delivered one file of each group of repository paths that differ "
@@ -2703,6 +2703,31 @@ def _is_symlink_zipinfo(info: zipfile.ZipInfo) -> bool:
     return (info.external_attr & _S_IFMT_SHIFTED) == _S_IFLNK_SHIFTED
 
 
+#: What zipfile turns into an underscore in a member name on Windows.
+_WINDOWS_ILLEGAL_NAME_CHARS = str.maketrans(':<>|"?*', "_______")
+
+
+def _zip_extraction_key(name: str) -> str:
+    """The path ``zipfile`` extracts member *name* to, as a ``/`` path.
+
+    Built the way this platform's extraction builds it, so two members that land
+    on one file have one key. Everywhere, empty and ``.`` components are dropped.
+    On Windows the drive is stripped, each of ``:<>|"?*`` becomes ``_``, trailing
+    dots are cut from each component and components left empty are dropped, as
+    ``ZipFile`` does before it opens the file.
+    """
+
+    if os.name == "nt":
+        name = os.path.splitdrive(name.replace("/", "\\"))[1].replace("\\", "/")
+    parts = [part for part in name.split("/") if part not in ("", ".")]
+    if os.name == "nt":
+        parts = [
+            part.translate(_WINDOWS_ILLEGAL_NAME_CHARS).rstrip(".") for part in parts
+        ]
+        parts = [part for part in parts if part]
+    return "/".join(parts)
+
+
 def _validate_zip_member(name: str) -> None:
     """Reject path-traversal entries before extracting.
 
@@ -2960,14 +2985,8 @@ def _finalize_zip_upload(
                 if not info.is_dir():
                     # Two members that extract to one path would be written one
                     # over the other, the later winning, with nothing said. The
-                    # path is judged as extraction builds it: empty and "."
-                    # components are dropped, so "./a", "a//b" and "a/./b" are
-                    # the same files as "a" and "a/b".
-                    extracted_key = "/".join(
-                        part
-                        for part in info.filename.split("/")
-                        if part not in ("", ".")
-                    )
+                    # path is judged as this platform's extraction builds it.
+                    extracted_key = _zip_extraction_key(info.filename)
                     if extracted_key in extracted_as:
                         raise ValueError(
                             f"zip entries {extracted_as[extracted_key]!r} and "

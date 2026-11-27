@@ -560,6 +560,8 @@ def _validated_values(
                 problem = (
                     "the path holds a character no file name can hold here (a "
                     "NUL character or one this system cannot encode)"
+                    if isinstance(param.type, TyperPath)
+                    else "the value cannot be converted for this parameter"
                 )
         if problem is not None:
             raise _refused(

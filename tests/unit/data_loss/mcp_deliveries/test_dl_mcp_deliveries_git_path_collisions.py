@@ -68,9 +68,11 @@ def test_a_collision_git_reports_is_named_and_the_delivery_succeeds(tmp_path, ca
     tree = read_tree(target)
     assert tree["README.md"] == DELIVERED["README.md"]
     assert tree["src/app.py"] == DELIVERED["src/app.py"]
-    assert_ash_warning_naming(
+    record = assert_ash_warning_naming(
         capture, "'docs/Notes.md'", "'docs/notes.md'", "differ only in case"
     )
+    # git's header text is not a path
+    assert "(e.g." not in record.getMessage()
     # No git command was added to report it: the same sequence as a clean clone.
     assert subcommands(runner) == ["clone", "rev-parse"]
     sd.clear_source(SESSION, workspace_root=workspace)
