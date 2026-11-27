@@ -381,9 +381,11 @@ def test_a_uv_tool_routed_to_a_privileged_manager_drops_the_range_and_says_so(
     assert _argvs(route) == [[*prefix, "checkov-pkg"]]
     assert route.caveats == (
         "installs the version the distribution carries, not the plugin's range",
-        f"{manager} installs checkov as a system package and does not honor the "
-        "interpreter request ('>=3.10,<3.14') or the --with dependencies (dep>=1) "
-        "from the declared install",
+        (
+            f"{manager} installs checkov as a system package and does not honor the "
+            "interpreter request ('>=3.10,<3.14') or the --with dependencies "
+            "(dep>=1) from the declared install"
+        ),
     )
 
 
