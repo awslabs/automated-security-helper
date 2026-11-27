@@ -9,13 +9,17 @@ root rules alone and never walked ``src/build``; the full spec keeps it.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
 
 from automated_security_helper.utils import get_scan_set as gss
 from automated_security_helper.utils.get_scan_set import scan_set
-from tests.unit.data_loss.dl_kit.dl_oracle import assert_no_ash_warning
+from tests.unit.data_loss.dl_kit.dl_oracle import (
+    assert_ash_warning_naming,
+    assert_no_ash_warning,
+)
 from tests.unit.data_loss.scan_set.dl_scan_set_tree import (
     build_tree,
     no_process,
@@ -112,6 +116,42 @@ def test_a_nested_negation_that_cannot_be_compiled_stops_no_pruning(
 
     assert "a/app.py" in scanned
     assert "a/build/gen.py" not in scanned
+
+
+def test_a_re_included_directory_with_a_plain_name_is_walked_without_a_warning(
+    tmp_path, monkeypatch, capture
+):
+    tree = build_tree(tmp_path / "tree", FILES)
+
+    scanned = _scan(monkeypatch, tmp_path, tree)
+
+    assert "src/build/gen.py" in scanned
+    assert_no_ash_warning(capture)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="a Windows name cannot hold a wildcard character"
+)
+@pytest.mark.parametrize("wildcard", ["?", "*"], ids=["question-mark", "star"])
+def test_a_re_included_directory_named_with_a_wildcard_stays_out_and_is_named(
+    tmp_path, monkeypatch, capture, wildcard
+):
+    name = "x" + wildcard
+    tree = build_tree(
+        tmp_path / "tree",
+        {
+            ".gitignore": f"x[{wildcard}]/\n",
+            "a/.gitignore": f"!x[{wildcard}]/\n",
+            f"a/{name}/.gitignore": "*.py\n",
+            f"a/{name}/own.py": "OWN = 1\n",
+            "a/xy/z.py": "Z = 1\n",
+        },
+    )
+
+    scanned = _scan(monkeypatch, tmp_path, tree)
+
+    assert scanned == [".gitignore", "a/.gitignore", "a/xy/z.py"]
+    assert_ash_warning_naming(capture, "re-includes it", f"a/{name}")
 
 
 def test_the_full_spec_alone_keeps_the_directory_the_nested_negation_re_includes(

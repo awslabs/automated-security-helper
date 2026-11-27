@@ -1033,6 +1033,35 @@ def _negation_rules_in(ignore_file: Path, scan_root: Path) -> List[str]:
     return [rule for rule in rules if rule.lstrip().startswith("!")]
 
 
+# Characters an ignore rule reads as wildcards (or as an escape) when they stand
+# in the directory a rule is compiled against: igittigitt joins that directory
+# into the glob unescaped.
+_WILDCARD_CHARACTERS = frozenset("*?[" + chr(92))
+
+
+def _holds_a_wildcard(relative_path: str) -> bool:
+    """Whether a path below the scan root holds a character a glob reads as syntax."""
+    return not _WILDCARD_CHARACTERS.isdisjoint(relative_path)
+
+
+def _warn_directory_kept_out_by_a_wildcard(full_path: str, root: str | Path) -> None:
+    """Say that a directory a nested ignore file re-includes stays out of the scan set.
+
+    Its own ignore files would be compiled against a directory name the rules read
+    as a pattern, so a rule in one of them could reach files beside it.
+    """
+    ASH_LOGGER.warning(
+        shown_on_one_line(
+            f"Not scanning the contents of {relative_display(full_path, root)!r}: "
+            "an ignore file below the scan root re-includes it, but its path holds a "
+            "character that ignore rules read as a wildcard, so the ignore files "
+            "inside it could not be applied to the right files. It stays out of the "
+            "scan set."
+        ),
+        extra=NO_MARKUP,
+    )
+
+
 def _warn_about_scanned_earlier_output_dirs(
     reached: List[Tuple[str, Path]], scan_set_files: List[str]
 ) -> None:
@@ -1155,6 +1184,10 @@ def _collect_ignorefiles_and_all_files(
     # Build an initial ignore spec from the root .gitignore (if it exists)
     # so we can skip walking into ignored directories.
     root_ignore_parser = IgnoreParser()
+    # The rules the parser above holds before the walk adds any nested negation, as
+    # (rule, base) pairs: the root rules alone, replayed into a parser of their own
+    # when a directory a nested negation re-includes has to be checked against them.
+    root_rules: List[Tuple[str, Path]] = []
     root_path = Path(path)
     root_gitignore = root_path / ".gitignore"
     # Read under the same scanned-tree rule get_ash_ignorespec_lines uses, and parsed
@@ -1166,17 +1199,18 @@ def _collect_ignorefiles_and_all_files(
     if honor_ignore_files and root_gitignore.is_file():
         try:
             candidate_parser = IgnoreParser()
+            candidate_rules: List[Tuple[str, Path]] = []
             with io.TextIOWrapper(
                 open_in_scanned_tree(root_gitignore, root_path),
                 errors=IGNORE_FILE_ERRORS,
                 newline=IGNORE_FILE_NEWLINE,
             ) as rule_lines:
                 for rule_line in ignore_file_lines(rule_lines):
-                    candidate_parser.add_rule(
-                        gitignore_rule_for_igittigitt(ignore_file_line(rule_line)),
-                        base_path=root_path,
-                    )
+                    rule = gitignore_rule_for_igittigitt(ignore_file_line(rule_line))
+                    candidate_parser.add_rule(rule, base_path=root_path)
+                    candidate_rules.append((rule, root_path))
             root_ignore_parser = candidate_parser
+            root_rules = candidate_rules
         except TreeInputRefused:
             pass
         except (OSError, *_IGNORE_RULE_ERRORS):
@@ -1199,10 +1233,15 @@ def _collect_ignorefiles_and_all_files(
     ):
         try:
             root_ignore_parser.add_rule(negation, base_path=base)
+            root_rules.append((negation, base))
         except _IGNORE_RULE_ERRORS:
             # The full spec reports the rule it cannot compile; here it merely
             # brings nothing back.
             pass
+    # Set once the walk has added a nested negation to the parser; built from
+    # root_rules the first time a directory has to be checked against them.
+    nested_negations_added = False
+    root_rules_parser: Optional[IgnoreParser] = None
 
     pruned_key = os.path.join(path, ".gitignore")
     # The output directory is followed if it is reached through a link above the
@@ -1304,6 +1343,7 @@ def _collect_ignorefiles_and_all_files(
                         try:
                             _check_rule_compiles(negation, root_path)
                             root_ignore_parser.add_rule(negation, base_path=root_path)
+                            nested_negations_added = True
                         except _IGNORE_RULE_ERRORS:
                             pass
             for d in dirs:
@@ -1318,7 +1358,27 @@ def _collect_ignorefiles_and_all_files(
                 # path it is asked about: under a root given as ".", a directory
                 # named "~" was asked about as "~", which is the home directory.
                 try:
-                    if root_ignore_parser.match(Path(os.path.abspath(dir_path))):
+                    excluded = root_ignore_parser.match(Path(os.path.abspath(dir_path)))
+                    kept_out_by_a_wildcard = False
+                    if (
+                        not excluded
+                        and nested_negations_added
+                        and _holds_a_wildcard(relative_display(dir_path, path))
+                    ):
+                        # Re-included only by a nested negation, in a directory whose
+                        # name the ignore files inside it would read as a pattern
+                        # against its siblings: left out, as the root rules alone
+                        # leave it, and said so below.
+                        if root_rules_parser is None:
+                            root_rules_parser = IgnoreParser()
+                            for rule_text, rule_base in root_rules:
+                                root_rules_parser.add_rule(
+                                    rule_text, base_path=rule_base
+                                )
+                        if root_rules_parser.match(Path(os.path.abspath(dir_path))):
+                            excluded = True
+                            kept_out_by_a_wildcard = True
+                    if excluded:
                         if _is_cdk_cloud_assembly(dir_path):
                             kept_assemblies.append(Path(os.path.abspath(dir_path)))
                             debug_echo(
@@ -1328,6 +1388,10 @@ def _collect_ignorefiles_and_all_files(
                             )
                             continue
                         dirs_to_remove.append(d)
+                        if kept_out_by_a_wildcard:
+                            _warn_directory_kept_out_by_a_wildcard(
+                                os.fspath(dir_path), path
+                            )
                         debug_echo(
                             f"Skipping ignored directory: {dir_path}", debug=debug
                         )
