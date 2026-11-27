@@ -2,7 +2,8 @@
 
 The template model keeps the last writing, as json.loads and the YAML loader do.
 CloudFormation documents a repeated key as undefined behavior, so the template
-stays evaluated and the repeat is named. Nothing a template says is echoed.
+stays evaluated and the repeat is named. No value is echoed; a key name is shown
+escaped, on one line.
 """
 
 import pytest
@@ -20,6 +21,7 @@ from tests.unit.data_loss.cfn_templates.dl_cfn_fixtures import (
 )
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     CANARY,
+    LONE_SURROGATE,
     json_text,
     json_text_with_repeated_member,
     with_value_at,
@@ -36,6 +38,14 @@ from tests.unit.data_loss.dl_kit.dl_oracle import (
 pytestmark = pytest.mark.unit
 
 SECOND = {"Type": "AWS::SQS::Queue", "Properties": {"QueueName": CANARY}}
+
+#: A key with a newline, an escape character and a lone surrogate in it.
+UNPRINTABLE_KEY = "Q" + chr(10) + "N" + chr(27) + "E" + LONE_SURROGATE
+#: How a warning shows it. describe() writes the key as Python's repr does, with
+#: a backslash before each of n, x1b and ud800, and the one-line display then
+#: doubles the backslash that reads as the start of an x or u escape; the one
+#: before n stays single.
+SHOWN_KEY = "Q" + chr(92) + "nN" + chr(92) * 2 + "x1bE" + chr(92) * 2 + "ud800"
 
 
 def _types(model):
@@ -135,11 +145,45 @@ def test_a_yaml_property_written_twice_is_named_without_its_value(tmp_path, capt
     model = get_model_from_template_text(text, tmp_path / "src" / "stack.yaml")
 
     assert list(model.Resources) == ["GoodBucket", "MiddleTopic", "GoodQueue"]
+    properties = model.Resources["GoodQueue"].model_extra["Properties"]
+    assert properties["QueueName"] == CANARY
     assert_ash_warning_naming(
         capture,
         "key 'QueueName' appears more than once in the mapping at "
         f"/Resources/GoodQueue/Properties (lines {first} and {second})",
     )
+    assert_not_echoed(ash_messages(capture))
+
+
+def test_a_repeated_key_with_a_newline_a_control_and_a_surrogate_is_shown_on_one_line(
+    tmp_path, capture
+):
+    document = with_value_at(
+        template_document(),
+        "/Resources/GoodQueue",
+        {"Type": "AWS::SQS::Queue", "Properties": {UNPRINTABLE_KEY: "queue-one"}},
+    )
+    text = json_text_with_repeated_member(
+        document, "/Resources/GoodQueue/Properties/" + UNPRINTABLE_KEY, CANARY
+    )
+
+    model = get_model_from_template_text(text, tmp_path / "src" / "stack.json")
+
+    kept = model.Resources["GoodQueue"].model_extra["Properties"]
+    assert kept[UNPRINTABLE_KEY] == CANARY
+    record = assert_ash_warning_naming(
+        capture,
+        "stack.json",
+        "writes a key more than once",
+        f"key '{SHOWN_KEY}' appears more than once in the object at "
+        "/Resources/GoodQueue/Properties",
+    )
+    message = record.getMessage()
+    assert len(message.splitlines()) == 1
+    assert message.isascii()
+    assert message.isprintable()
+    for raw in (chr(10), chr(27), LONE_SURROGATE):
+        assert raw not in message
     assert_not_echoed(ash_messages(capture))
 
 
