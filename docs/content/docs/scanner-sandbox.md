@@ -702,9 +702,11 @@ Out of scope:
   [What each tier may set](../concepts/trust-model.md#what-each-tier-may-set)),
   but an installed package still runs with ASH's access. The sandbox doesn't change
   this; review the plugin modules a repository's config names before you scan it.
-  ASH's own `ash_aws_plugins` and `ash_snyk_plugins` packages are not imported from
-  such a file at all, because they send findings or source off the host with the
-  operator's credentials.
+  ASH's own off-host packages, `ash_aws_plugins`, `ash_dependency_check_plugins`,
+  `ash_ggshield_plugins`, `ash_kics_plugins`, `ash_kingfisher_plugins` and
+  `ash_snyk_plugins`, are not imported from such a file at all, because their
+  plugins send findings, source or other data off the host with the operator's
+  credentials, or hold sends that ASH turns off.
   A virtualenv kept inside any git checkout counts as inside it, so a repository's
   config can't import plugins installed there; the warning names the checkout.
   Name such plugins with `--ash-plugin-modules` instead.

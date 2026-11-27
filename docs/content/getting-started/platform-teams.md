@@ -43,7 +43,9 @@ in it that only an operator may make, such as sandbox grants and the AWS reporte
 destinations and credentials. Such a config can turn on plugin modules that are already
 installed outside every git checkout and the scanned directory, such as in
 site-packages. It can't load plugin code from the repository or any other checkout, load
-`ash_aws_plugins` or `ash_snyk_plugins` unless an operator source names them, or turn on
+one of ASH's off-host packages (`ash_aws_plugins`, `ash_dependency_check_plugins`,
+`ash_ggshield_plugins`, `ash_kics_plugins`, `ash_kingfisher_plugins` or
+`ash_snyk_plugins`) unless an operator source names it, or turn on
 a reporter that sends findings off the host. It logs that only to `ash.log`, and the warning says how to keep the setting: put it in a
 config file outside every git checkout and the scanned directory, or pass it with
 `--config-overrides`

@@ -24,14 +24,24 @@ Packages named this way keep working, which is what ASH's own
 kept even when that directory is in the tree, as it is for an editable install of
 the repository being scanned; that code is already running.
 
-The exception is ASH's own packages in ``OFF_HOST_PLUGIN_PACKAGES``, which send
-data to a remote service with the operator's credentials: ``ash_aws_plugins``'
-reporters send findings, from the ASH process and outside the scanner sandbox, and
-``ash_snyk_plugins``' scanner sends the scanned source to Snyk with the operator's
-Snyk token. Their plugins are enabled by default, so naming the package is enough
-to send the data. The entry of a file in the scanned tree or any git checkout that
-names one of them, or a module inside one, is kept only when the trusted list names
-it or its package.
+The exception is ASH's own packages in ``OFF_HOST_PLUGIN_PACKAGES``, whose plugins
+send data to a remote service, or hold sends that ASH turns off:
+``ash_aws_plugins``' reporters send findings, from the ASH process and outside the
+scanner sandbox; ``ash_snyk_plugins``' scanner sends the scanned source to Snyk with
+the operator's Snyk token; ``ash_ggshield_plugins``' scanner sends the content of
+every file it reads to GitGuardian with the operator's API key;
+``ash_dependency_check_plugins``' scanner downloads vulnerability data and looks
+packages up off the host; ``ash_kingfisher_plugins``' scanner sends each credential
+it finds to the provider that issued it, once the operator turns validation on; and
+``ash_kics_plugins``' scanner has three sends of its own, which ASH turns off (the
+module text of ``kics_scanner.py``, "What KICS sends"). The aws and snyk plugins are
+enabled by default, so naming their package is enough to send the data. For the
+other four the refusal is a second layer behind each scanner's own settings, which an
+MCP client may not change either (``client_config_policy``); for KICS it stays
+because its switches follow the tool's source and the binary's traffic was not
+captured. The entry of a file in the scanned tree or any git checkout that names one
+of them, or a module inside one, is kept only when the trusted list names it or its
+package.
 
 Each level of a dotted name is located without importing its parent packages
 (``_spec_without_importing``), so checking a name runs no code.
@@ -141,13 +151,30 @@ class PluginModuleReferenceError(RuntimeError):
     """
 
 
-#: ASH's plugin packages that send findings or source off the host, with what each
-#: sends, as the warning names it. Derived from the packages' reporters, event
-#: handlers and scanners by
-#: tests/unit/config/test_off_host_plugin_modules_from_repo_config.py.
+#: ASH's plugin packages whose plugins send data off the host, or hold sends that ASH
+#: turns off, with what each sends, as the warning names it. A package whose
+#: reporters reach the network or whose scanner asks the sandbox for one is derived
+#: from the code by
+#: tests/unit/config/test_off_host_plugin_modules_from_repo_config.py. A scanner that
+#: asks for no network and still sends (kics, kingfisher) is listed there by hand,
+#: with the reason. A text holds no parenthesis and no comma: it is shown as
+#: ``'<module>' (<text>)``, and the entries of one warning are joined with commas.
 OFF_HOST_PLUGIN_SENDS: Dict[str, str] = {
     "automated_security_helper.plugin_modules.ash_aws_plugins": (
         "its reporters send findings off the host"
+    ),
+    "automated_security_helper.plugin_modules.ash_dependency_check_plugins": (
+        "its scanner downloads vulnerability data and looks packages up off the host"
+    ),
+    "automated_security_helper.plugin_modules.ash_ggshield_plugins": (
+        "its scanner sends the content of the scanned files to GitGuardian"
+    ),
+    "automated_security_helper.plugin_modules.ash_kics_plugins": (
+        "its scanner makes error-report and descriptions-service requests "
+        "that ASH turns off"
+    ),
+    "automated_security_helper.plugin_modules.ash_kingfisher_plugins": (
+        "its scanner sends candidate credentials to providers when validation is on"
     ),
     "automated_security_helper.plugin_modules.ash_snyk_plugins": (
         "its scanner sends the scanned source off the host"
@@ -1907,13 +1934,13 @@ def drop_untrusted_off_host_plugins(
         selected[kind] = kept
     if dropped:
         ASH_LOGGER.warning(
-            f"Plugin classes {', '.join(dropped)} are not selected: they send "
-            "findings or source off the host, and no module that "
-            "--ash-plugin-modules or the operator's configuration names lists "
-            "them, defines them, or defines the off-host class they subclass. A "
-            "module that a config inside the scanned tree, or one an MCP client "
-            "delivered, loads can import them, as can an earlier scan in the same "
-            "process. Load their package with --ash-plugin-modules, "
+            f"Plugin classes {', '.join(dropped)} are not selected: their package "
+            "sends data off the host, or holds sends that ASH turns off, and no "
+            "module that --ash-plugin-modules or the operator's configuration "
+            "names lists them, defines them, or defines the off-host class they "
+            "subclass. A module that a config inside the scanned tree, or one an "
+            "MCP client delivered, loads can import them, as can an earlier scan "
+            "in the same process. Load their package with --ash-plugin-modules, "
             "--config-overrides or a config file outside the tree."
         )
     return selected

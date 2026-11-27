@@ -9,7 +9,7 @@
 Two steps, both explicit. Listing the module makes the scanner available. It stays off until you enable it, and it does not run without an API key.
 
 ```yaml
-# .ash/.ash.yaml
+# a config file outside the scanned tree, passed with --config
 ash_plugin_modules:
   - automated_security_helper.plugin_modules.ash_ggshield_plugins
 
@@ -23,6 +23,8 @@ scanners:
 export GITGUARDIAN_API_KEY=<your key>
 ash scan --ash-plugin-modules automated_security_helper.plugin_modules.ash_ggshield_plugins
 ```
+
+Only the operator can load this module, because the scan uploads the scanned files. A config file inside the scanned tree or any git checkout, such as the repository's own `.ash/.ash.yaml`, or one an MCP client delivers, cannot: an `ash_plugin_modules` entry there that names the package, or a module inside it, is ignored with a warning naming the entry. Name the module with `--ash-plugin-modules`, `ASH_PLUGIN_MODULES`, `--config-overrides`, or a config file outside every git checkout and the scanned directory.
 
 The gate:
 

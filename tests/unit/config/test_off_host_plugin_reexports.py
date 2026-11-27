@@ -34,6 +34,9 @@ from typing import Any, Dict, List
 import pytest
 import yaml
 
+from automated_security_helper.config.plugin_module_trust import (
+    OFF_HOST_PLUGIN_PACKAGES,
+)
 from tests.utils.helpers import importing_this_checkout
 
 PACKAGE = "reexport_ash_plugins"
@@ -509,6 +512,34 @@ def test_a_config_with_no_untrusted_file_selects_what_its_own_modules_load():
     assert drop_untrusted_off_host_plugins(AshConfig(), plugins, []) == {"scanner": []}
     assert drop_untrusted_off_host_plugins(named, plugins, []) == plugins
     assert drop_untrusted_off_host_plugins(AshConfig(), plugins, [SNYK]) == plugins
+
+
+@pytest.mark.parametrize("package", OFF_HOST_PLUGIN_PACKAGES)
+@pytest.mark.unit
+def test_each_listed_package_has_its_classes_dropped_unless_named(package):
+    """Every package in the table is checked by its name, not only snyk and aws.
+
+    A class defined in a module of the package is dropped when no trusted entry
+    and no ``--ash-plugin-modules`` names the package or the module, and kept
+    when the config's own list, the command line or a module entry does.
+    """
+    from automated_security_helper.config.ash_config import AshConfig
+    from automated_security_helper.config.plugin_module_trust import (
+        drop_untrusted_off_host_plugins,
+    )
+
+    class Imported:
+        pass
+
+    Imported.__module__ = f"{package}.a_module"
+    plugins = {"scanner": [Imported]}
+    named = AshConfig(ash_plugin_modules=[package])
+
+    assert drop_untrusted_off_host_plugins(AshConfig(), plugins, []) == {"scanner": []}
+    assert drop_untrusted_off_host_plugins(named, plugins, []) == plugins
+    for names in ([package], [f"{package}.a_module"]):
+        kept = drop_untrusted_off_host_plugins(AshConfig(), plugins, names)
+        assert kept == plugins, names
 
 
 # ``ash report``: resolves --config, loads the config's plugin modules, and looks

@@ -7,7 +7,7 @@
 Kingfisher is a community plugin that ships with ASH. Its plugin module is loaded only when you list it, so an `ash scan` that does not list it is unchanged: no row in the results, the summary, the reports or the SARIF.
 
 ```yaml
-# .ash/.ash.yaml
+# a config file outside the scanned tree, passed with --config
 ash_plugin_modules:
   - automated_security_helper.plugin_modules.ash_kingfisher_plugins
 ```
@@ -17,6 +17,8 @@ ash_plugin_modules:
 # For one run
 ash scan --ash-plugin-modules automated_security_helper.plugin_modules.ash_kingfisher_plugins
 ```
+
+Only the operator can load this module. A config file inside the scanned tree or any git checkout, such as the repository's own `.ash/.ash.yaml`, or one an MCP client delivers, cannot: an `ash_plugin_modules` entry there that names the package, or a module inside it, is ignored with a warning naming the entry. Kingfisher sends candidate credentials to the providers that issued them once the operator turns validation on ([Live validation](#live-validation)). Name the module with `--ash-plugin-modules`, `ASH_PLUGIN_MODULES`, `--config-overrides`, or a config file outside every git checkout and the scanned directory.
 
 With the module listed, `kingfisher` runs by default, like every other scanner. `scanners.kingfisher.enabled: false` turns it off again, and `--scanners` and `--exclude-scanners` select it as they select any scanner. `--scanners kingfisher` without the module listed is refused, with a message naming the module to add. If the tool is not installed, the scanner is reported `MISSING` and the scan exits 1 (the incomplete-scan gate).
 

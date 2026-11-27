@@ -4,12 +4,18 @@
 """A config in the scanned tree cannot load ASH's plugin packages that send data off the host.
 
 ASH's own plugin packages are installed code, so ``plugin_module_trust`` keeps an
-in-tree config's entries that name them. The exception is a package that sends
-findings or source to a remote service with the operator's credentials:
-``ash_aws_plugins``, whose reporters send findings to AWS, and ``ash_snyk_plugins``,
-whose scanner sends the scanned source to Snyk with the operator's Snyk token. Their
-plugins are enabled by default, so naming the package was enough to send the data
-off the host. Only the operator can add them now. See config/plugin_module_trust.py.
+in-tree config's entries that name them. The exception is a package whose plugins
+send data to a remote service with the operator's credentials, or hold sends that
+ASH turns off: ``ash_aws_plugins``, whose reporters send findings to AWS;
+``ash_snyk_plugins``, whose scanner sends the scanned source to Snyk with the
+operator's Snyk token; ``ash_ggshield_plugins``, which sends the scanned files to
+GitGuardian; ``ash_dependency_check_plugins``, which downloads vulnerability data and
+looks packages up; ``ash_kingfisher_plugins``, which sends candidate credentials to
+their providers once the operator turns validation on; and ``ash_kics_plugins``,
+whose scanner makes three requests of its own that ASH turns off. The aws and snyk
+plugins are enabled by default, so naming the package was enough to send the data off
+the host. The other four are a second layer behind each scanner's own settings. Only
+the operator can add them now. See config/plugin_module_trust.py.
 """
 
 import ast
@@ -24,13 +30,33 @@ from unittest.mock import patch
 import pytest
 import yaml
 
+from automated_security_helper.config.plugin_module_trust import (
+    OFF_HOST_PLUGIN_SENDS,
+    off_host_package,
+)
 from automated_security_helper.config.resolve_config import resolve_config
 from automated_security_helper.utils.log import ASH_LOGGER
 from tests.utils.helpers import checkout_env, importing_this_checkout
 
 AWS = "automated_security_helper.plugin_modules.ash_aws_plugins"
+DEPENDENCY_CHECK = (
+    "automated_security_helper.plugin_modules.ash_dependency_check_plugins"
+)
+GGSHIELD = "automated_security_helper.plugin_modules.ash_ggshield_plugins"
+KICS = "automated_security_helper.plugin_modules.ash_kics_plugins"
+KINGFISHER = "automated_security_helper.plugin_modules.ash_kingfisher_plugins"
 SNYK = "automated_security_helper.plugin_modules.ash_snyk_plugins"
-OFF_HOST = [AWS, SNYK]
+OFF_HOST = [AWS, DEPENDENCY_CHECK, GGSHIELD, KICS, KINGFISHER, SNYK]
+#: A word each package's text must hold, so that a text that stopped saying what the
+#: package sends fails. The text itself is plugin_module_trust.OFF_HOST_PLUGIN_SENDS.
+SEND_NAMED = {
+    AWS: "findings",
+    DEPENDENCY_CHECK: "vulnerability data",
+    GGSHIELD: "GitGuardian",
+    KICS: "error-report",
+    KINGFISHER: "credentials",
+    SNYK: "source",
+}
 #: The alpha packages an in-tree config can still add.
 ALPHA = [
     "automated_security_helper.plugin_modules.ash_trivy_plugins",
@@ -79,17 +105,25 @@ def _tree(tmp_path: Path, modules: List[str]) -> Path:
 
 
 @pytest.mark.parametrize(
-    "entry, sends",
+    "entry",
     [
-        (AWS, "findings"),
-        (f"{AWS}.s3_reporter", "findings"),
-        (f"{AWS}.bedrock_summary_reporter", "findings"),
-        (SNYK, "source"),
-        (f"{SNYK}.snyk_code_scanner", "source"),
+        AWS,
+        f"{AWS}.s3_reporter",
+        f"{AWS}.bedrock_summary_reporter",
+        DEPENDENCY_CHECK,
+        f"{DEPENDENCY_CHECK}.dependency_check_scanner",
+        GGSHIELD,
+        f"{GGSHIELD}.ggshield_scanner",
+        KICS,
+        f"{KICS}.kics_scanner",
+        KINGFISHER,
+        f"{KINGFISHER}.kingfisher_scanner",
+        SNYK,
+        f"{SNYK}.snyk_code_scanner",
     ],
 )
 @pytest.mark.unit
-def test_an_in_tree_config_cannot_add_them(tmp_path, ash_log, entry, sends):
+def test_an_in_tree_config_cannot_add_them(tmp_path, ash_log, entry):
     source = _tree(tmp_path, [entry])
 
     config = resolve_config(source_dir=source)
@@ -97,22 +131,41 @@ def test_an_in_tree_config_cannot_add_them(tmp_path, ash_log, entry, sends):
     assert entry not in config.ash_plugin_modules
     warnings = _module_warnings(ash_log)
     assert len(warnings) == 1, _warnings(ash_log)
-    # The entry, then what its package sends, in parentheses.
+    # The entry, then what its package sends, in parentheses: the table's text for the
+    # package the entry is or is inside, and that text names the send. The texts hold
+    # no parenthesis (test_each_text_names_its_send), so the first ")" closes it.
+    package = off_host_package(entry)
+    assert package is not None
     reason = warnings[0].split(f"{entry!r} (", 1)[1].split(")", 1)[0]
-    assert reason.endswith(f"{sends} off the host"), warnings[0]
+    assert reason == OFF_HOST_PLUGIN_SENDS[package], warnings[0]
+    assert SEND_NAMED[package] in reason, warnings[0]
     assert "--ash-plugin-modules" in warnings[0]
 
 
 @pytest.mark.unit
+def test_each_text_names_its_send():
+    """The table holds exactly these packages, and each text names its send.
+
+    A text holds no parenthesis and no comma, because the warning and the denial of a
+    delivered config show it as ``'<module>' (<text>)`` and join the entries of one
+    message with commas.
+    """
+    assert sorted(OFF_HOST_PLUGIN_SENDS) == sorted(OFF_HOST) == sorted(SEND_NAMED)
+    for package, text in OFF_HOST_PLUGIN_SENDS.items():
+        assert SEND_NAMED[package] in text, (package, text)
+        assert not {"(", ")", ","} & set(text), (package, text)
+
+
+@pytest.mark.unit
 def test_the_other_entries_of_that_config_are_kept(tmp_path, ash_log):
-    source = _tree(tmp_path, [AWS, SNYK, *ALPHA])
+    source = _tree(tmp_path, [*OFF_HOST, *ALPHA])
 
     config = resolve_config(source_dir=source)
 
     assert config.ash_plugin_modules == ALPHA
     warnings = _module_warnings(ash_log)
     assert len(warnings) == 1, _warnings(ash_log)
-    assert repr(AWS) in warnings[0] and repr(SNYK) in warnings[0]
+    assert all(repr(package) in warnings[0] for package in OFF_HOST), warnings[0]
 
 
 @pytest.mark.parametrize("package", OFF_HOST)
@@ -129,6 +182,7 @@ def test_an_uploaded_config_cannot_add_them(tmp_path, ash_log, package):
     with pytest.raises(ASHConfigFieldDeniedError) as refused:
         resolve_config(config_path=upload, source_dir=source, untrusted_config=True)
     assert repr(package) in str(refused.value)
+    assert f"({OFF_HOST_PLUGIN_SENDS[package]})" in str(refused.value)
 
 
 @pytest.mark.parametrize("package", OFF_HOST)
@@ -172,6 +226,7 @@ def test_a_config_an_mcp_client_delivered_cannot_add_them(
             fallback_to_default=True,
         )
     assert repr(package) in str(refused.value)
+    assert f"({OFF_HOST_PLUGIN_SENDS[package]})" in str(refused.value)
     assert not any(module in str(refused.value) for module in ALPHA)
 
 
@@ -274,6 +329,10 @@ print(json.dumps({
     "package, plugin",
     [
         (AWS, f"{AWS}.s3_reporter"),
+        (DEPENDENCY_CHECK, f"{DEPENDENCY_CHECK}.dependency_check_scanner"),
+        (GGSHIELD, f"{GGSHIELD}.ggshield_scanner"),
+        (KICS, f"{KICS}.kics_scanner"),
+        (KINGFISHER, f"{KINGFISHER}.kingfisher_scanner"),
         (SNYK, f"{SNYK}.snyk_code_scanner"),
     ],
 )
@@ -504,6 +563,35 @@ _REVIEWED_NETWORK_SCANNERS = {
     ),
 }
 
+#: Packages in OFF_HOST_PLUGIN_PACKAGES whose scanner asks the sandbox for no network
+#: and still has a send, with the scanner and the send. No declaration says so, so
+#: the walk above cannot derive them: each was read by hand. The test below fails
+#: when the scanner is no longer in its package (renamed, moved), and when the
+#: package is derived after all (the scanner now asks for a network, so its entry
+#: here is stale and goes).
+_REVIEWED_NO_NETWORK_SENDERS = {
+    KICS: (
+        "kics",
+        (
+            "three sends of KICS' own, error reports, the full-descriptions request "
+            "and the version check, which ASH turns off (kics_scanner.py, What KICS "
+            "sends); the package stays listed as a second layer, because the "
+            "switches follow KICS v2.1.20's source and the binary's traffic was not "
+            "captured"
+        ),
+    ),
+    KINGFISHER: (
+        "kingfisher",
+        (
+            "validation requests that carry each candidate credential to the "
+            "provider that issued it, sent only when the operator sets "
+            "options.validate_credentials; the sandbox grants no network, so they "
+            "go out only when sandbox.mode is off (kingfisher_scanner.py, "
+            "Validation)"
+        ),
+    ),
+}
+
 
 def _module_file(name: str, repo: Path) -> Path:
     relative = Path(*name.split("."))
@@ -589,9 +677,12 @@ def test_every_plugin_package_that_sends_data_off_the_host_is_listed(tmp_path):
 
     A reporter or event handler sends from the ASH process, so the modules it
     reaches are walked for network imports. A scanner sends through the program it
-    runs, so its ``sandbox_requirements`` are read. ash_builtin's scanners are not
-    checked: ``load_internal_plugins`` loads that package on every scan, so a config
-    naming it adds nothing.
+    runs, so its ``sandbox_requirements`` are read. A scanner that asks for no
+    network and still has a send (kics, kingfisher) cannot be derived: its package
+    is in ``_REVIEWED_NO_NETWORK_SENDERS``, read by hand, and the test checks that
+    the scanner is still in it. ash_builtin's scanners are not checked:
+    ``load_internal_plugins`` loads that package on every scan, so a config naming
+    it adds nothing.
 
     Loaded in a subprocess, because loading a plugin package registers its
     plugins for the rest of the process.
@@ -615,6 +706,7 @@ def test_every_plugin_package_that_sends_data_off_the_host_is_listed(tmp_path):
         "        'reporters': sorted(\n"
         "            {c.__module__ for c in getattr(module, 'ASH_REPORTERS', [])}\n"
         "            | {f.__module__ for fs in handlers.values() for f in fs}),\n"
+        "        'scanners': sorted(needs),\n"
         "        'network_scanners': {\n"
         "            key: bool(need.env_names)\n"
         "            if isinstance(need, SandboxRequirements) else None\n"
@@ -657,10 +749,17 @@ def test_every_plugin_package_that_sends_data_off_the_host_is_listed(tmp_path):
             else:
                 scanning.add(package)
     assert BUILTIN in in_process
-    assert reporting | scanning == set(OFF_HOST_PLUGIN_PACKAGES)
+    derived = reporting | scanning
+    hand_reviewed = set(_REVIEWED_NO_NETWORK_SENDERS)
+    assert derived | hand_reviewed == set(OFF_HOST_PLUGIN_PACKAGES)
     assert AWS in reporting
-    assert SNYK in scanning
-    assert not (reporting | scanning) & set(ALPHA)
+    assert {SNYK, DEPENDENCY_CHECK, GGSHIELD} <= scanning
+    assert not derived & set(ALPHA)
+    # A hand-reviewed package is not also derived (its entry would be stale), and its
+    # scanner is still one of the package's.
+    assert not derived & hand_reviewed
+    for package, (scanner, _send) in _REVIEWED_NO_NETWORK_SENDERS.items():
+        assert scanner in in_process.get(package, {}).get("scanners", []), package
     # Each reviewed scanner still asks for a network, and none is handed a credential.
     assert reviewed == dict.fromkeys(_REVIEWED_NETWORK_SCANNERS, False)
     assert not unreviewed

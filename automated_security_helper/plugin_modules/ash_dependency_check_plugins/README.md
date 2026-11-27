@@ -7,7 +7,7 @@
 This plugin ships with ASH and is loaded only when its module is listed. An `ash scan` that does not list it is unchanged.
 
 ```yaml
-# .ash/.ash.yaml
+# a config file outside the scanned tree, passed with --config
 ash_plugin_modules:
   - automated_security_helper.plugin_modules.ash_dependency_check_plugins
 ```
@@ -18,6 +18,8 @@ or, for one run:
 ```bash
 ash scan --ash-plugin-modules automated_security_helper.plugin_modules.ash_dependency_check_plugins
 ```
+
+Only the operator can load this module. A config file inside the scanned tree or any git checkout, such as the repository's own `.ash/.ash.yaml`, or one an MCP client delivers, cannot: its `ash_plugin_modules` entry for the package, or a module inside it, is ignored with a warning. Dependency-Check downloads vulnerability data and looks packages up off the host.
 
 With the module listed, `dependency-check` runs by default. `scanners.dependency-check.enabled: false` turns it off again.
 
