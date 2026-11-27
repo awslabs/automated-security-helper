@@ -310,6 +310,38 @@ def test_a_cell_left_out_after_the_first_error_is_a_failed_input_naming_it(
     assert_not_echoed(ash_messages(capture) + [failed.reason])
 
 
+# What a cell nbconvert never writes holds: lines a code cell's exemptions would let
+# through, which the converted file lacks because nbconvert dropped the whole cell.
+UNWRITTEN_LINES = {
+    "a-cell-magic-then-a-plain-line": ["%%capture\n", f"key = '{CANARY}'\n"],
+    "only-magic-and-shell-lines": ["%matplotlib inline\n", f"!echo {CANARY}\n"],
+}
+
+
+@pytest.mark.parametrize("lines", list(UNWRITTEN_LINES), ids=list(UNWRITTEN_LINES))
+@pytest.mark.parametrize("kind", ["an-unknown-type", "no-type"])
+def test_a_dropped_cell_of_no_defined_type_is_a_failed_input_even_with_magic_lines(
+    kind, lines, tmp_path, monkeypatch, capture
+):
+    # nbconvert writes no cell whose type the format does not define, or that has
+    # none, so it rewrote nothing in this one: the exemptions for the magic and shell
+    # lines of a code cell do not apply, and the cell is code no scanner saw.
+    if kind == "no-type":
+        document = without_member(MIDDLE_NB, "/cells/1/cell_type")
+    else:
+        document = with_value_at(MIDDLE_NB, "/cells/1/cell_type", CANARY)
+    document = with_value_at(document, "/cells/1/source", UNWRITTEN_LINES[lines])
+    runner = nbconvert_double(reported=(1,), dropped=(1,))
+    context, converter = _run(tmp_path, monkeypatch, json_text(document), runner)
+
+    converted = _siblings(context)
+    assert converted[MIDDLE] == "middle_a = 1\nmiddle_c = 3\n"
+    failed = _in_part(converter)
+    assert_ash_warning_naming(capture, MIDDLE, "/cells/1")
+    assert _says_every_cell_is_present(capture) == []
+    assert_not_echoed(ash_messages(capture) + [failed.reason])
+
+
 def test_a_report_that_names_no_cell_is_still_said(tmp_path, monkeypatch, capture):
     runner = nbconvert_double(bare_report=True)
     context, converter = _run(tmp_path, monkeypatch, json_text(MIDDLE_NB), runner)
@@ -497,6 +529,12 @@ MISSING = {
         "x = 1\nx = 1\n",
         [],
     ),
+    # The exporter rewrites every line of this code cell, so none is looked for.
+    "a-code-cell-of-only-rewritten-lines": (
+        [_code("%matplotlib inline", "!ls")],
+        "",
+        [],
+    ),
 }
 
 
@@ -557,6 +595,24 @@ def test_a_cell_magic_cell_is_not_checked():
     cells = [_code("%%time", "a = 1")]
 
     assert _missing("get_ipython().run_cell_magic('time', '', 'a = 1')\n", cells) == []
+
+
+def test_the_exemptions_for_rewritten_lines_are_for_code_cells_only():
+    # nbconvert writes no cell whose type the format does not define, or that has
+    # none, so it rewrote nothing in one: its lines are looked for as written, the
+    # cell magic and the magic and shell lines included.
+    cells = [
+        {"cell_type": CANARY, "source": "%%capture\nkey = 1\n"},
+        {"source": "%matplotlib inline\n!ls\n"},
+    ]
+    rewritten = (
+        "get_ipython().run_cell_magic('capture', '', 'key = 1')\n"
+        "get_ipython().run_line_magic('matplotlib', 'inline')\n"
+        "get_ipython().system('ls')\n"
+    )
+
+    assert _missing(rewritten, cells) == [0, 1]
+    assert _missing("%%capture\nkey = 1\n%matplotlib inline\n!ls\n", cells) == []
 
 
 def test_a_cell_nbconvert_cannot_write_is_a_failed_input_naming_the_notebook(

@@ -245,10 +245,12 @@ def _invalid_report(stderr: object) -> Optional[_InvalidReport]:
 #: lacks one has lost no code.
 _TEXT_CELL_TYPES = ("markdown", "raw")
 _TEXT_CELL_TYPES_FORMAT_3 = (*_TEXT_CELL_TYPES, "heading")
-#: The start of a line the python exporter rewrites and does not copy: an IPython
-#: magic (``%``) or shell escape (``!``) becomes a ``get_ipython()`` call, so the line
-#: is not looked for as it is written. A cell whose first line starts ``%%`` is a cell
-#: magic, which the exporter writes as one call, so the cell is not checked.
+#: The start of a line of a code cell that the python exporter rewrites and does not
+#: copy: an IPython magic (``%``) or shell escape (``!``) becomes a ``get_ipython()``
+#: call, so the line is not looked for as it is written. A code cell whose first line
+#: starts ``%%`` is a cell magic, which the exporter writes as one call, so the cell is
+#: not checked. Only a code cell is rewritten this way: nbconvert writes no other cell
+#: that may hold code, so the lines of one are looked for as they are written.
 _REWRITTEN_LINE_START = ("%", "!")
 _CELL_MAGIC_START = "%%"
 #: The most cells a reason or a warning names; a longer list says how many more.
@@ -333,10 +335,14 @@ def _cells_missing_from(converted: str, cells: List[Any], upgraded: bool) -> Lis
       (``_TEXT_CELL_TYPES``): the python exporter writes markdown as comments and a
       raw cell by its mimetype, and another exporter can leave them out. They hold
       text, not code.
-    - A line that starts with ``%`` or ``!`` is not looked for, and a cell whose
-      first line starts with ``%%`` is not checked (``_REWRITTEN_LINE_START``): the
-      python exporter rewrites an IPython magic or shell escape into a
-      ``get_ipython()`` call, so the line is not in the file as written.
+    - In a code cell, a line that starts with ``%`` or ``!`` is not looked for, and a
+      cell whose first line starts with ``%%`` is not checked
+      (``_REWRITTEN_LINE_START``): the python exporter rewrites an IPython magic or
+      shell escape into a ``get_ipython()`` call, so the line is not in the file as
+      written. This is for code cells only. A cell of a type the format does not
+      define, or of none, is a cell nbconvert never writes, so it rewrote nothing in
+      it: every line of such a cell, ``%`` and ``!`` lines and a ``%%`` first line
+      included, is looked for as written.
     """
     lines_of_file = (line.strip() for line in converted.splitlines())
     available = Counter(line for line in lines_of_file if line)
@@ -348,10 +354,15 @@ def _cells_missing_from(converted: str, cells: List[Any], upgraded: bool) -> Lis
         if lines is None:
             missing.append(index)
             continue
-        if lines and lines[0].startswith(_CELL_MAGIC_START):
+        # Only a code cell is rewritten: the lines of any other cell that may hold
+        # code are looked for as written.
+        is_code = cell.get("cell_type") == "code"
+        if is_code and lines and lines[0].startswith(_CELL_MAGIC_START):
             continue
         needed = Counter(
-            line for line in lines if not line.startswith(_REWRITTEN_LINE_START)
+            line
+            for line in lines
+            if not (is_code and line.startswith(_REWRITTEN_LINE_START))
         )
         if all(available[line] >= count for line, count in needed.items()):
             available.subtract(needed)
