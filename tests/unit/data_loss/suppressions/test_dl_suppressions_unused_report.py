@@ -72,27 +72,23 @@ def _ids(config, *indexes):
     return [entries[i].id for i in indexes]
 
 
-def test_an_environment_read_resource_id_is_reported_by_its_reference(
-    tmp_path, monkeypatch
-):
-    from automated_security_helper.config.resolve_config import resolve_config
-    from tests.unit.data_loss.dl_kit.dl_oracle import assert_not_echoed
+def _report_of_a_config_file(tmp_path, entry_lines):
+    """Load a config file whose suppressions hold a literal entry, the entry
+    under test and another literal entry, and report nothing as used.
 
-    monkeypatch.setenv("DL_TARGET", CANARY + "-resource")
-    path = write_text(
-        tmp_path / ".ash.yaml",
+    Returns the config, the report text and the report parsed."""
+    from automated_security_helper.config.resolve_config import resolve_config
+
+    head = (
         "project_name: demo\n"
         "global_settings:\n"
         "  suppressions:\n"
-        f"    - rule_id: {RULE}\n"
-        f"      path: {STACK}\n"
-        "      reason: scoped\n"
-        "      resource_id: ${DL_TARGET}\n"
-        "      scope:\n"
-        "        engines:\n"
-        "          cdk-nag:\n"
-        "            applies_to: Resource::*\n",
+        "    - rule_id: B101\n"
+        "      path: src/a.py\n"
+        "      reason: test asserts\n"
     )
+    tail = "    - rule_id: B602\n      path: src/b.py\n      reason: constant command\n"
+    path = write_text(tmp_path / ".ash.yaml", head + entry_lines + tail)
     config = resolve_config(config_path=path, source_dir=tmp_path)
     context = PluginContext(
         source_dir=tmp_path,
@@ -103,10 +99,64 @@ def test_an_environment_read_resource_id_is_reported_by_its_reference(
     model = AshAggregatedResults()
     model.used_suppressions = set()
     text = UnusedSuppressionsReporter(context=context).report(model)
-    data = json.loads(text)
-    assert len(data["unused_suppressions"]) == 1
-    assert data["unused_suppressions"][0]["resource_id"] == "${DL_TARGET}"
-    assert data["unused_suppressions"][0]["scope"]["resource_id"] == "${DL_TARGET}"
+    return config, text, json.loads(text)
+
+
+def test_an_environment_read_resource_id_is_reported_by_its_reference(
+    tmp_path, monkeypatch
+):
+    from tests.unit.data_loss.dl_kit.dl_oracle import assert_not_echoed
+
+    # A config file reads only ASH_-prefixed names, so any other name would be
+    # left as written and the case would read nothing from the environment.
+    monkeypatch.setenv("ASH_DL_TARGET", CANARY + "-resource")
+    config, text, data = _report_of_a_config_file(
+        tmp_path,
+        f"    - rule_id: {RULE}\n"
+        f"      path: {STACK}\n"
+        "      reason: scoped\n"
+        "      resource_id: ${ASH_DL_TARGET}\n"
+        "      scope:\n"
+        "        engines:\n"
+        "          cdk-nag:\n"
+        "            applies_to: Resource::*\n",
+    )
+    # The value was read: the model holds it where the report must not.
+    assert config.global_settings.suppressions[1].scope.resource_id == (
+        CANARY + "-resource"
+    )
+    unused = data["unused_suppressions"]
+    assert [e["rule_id"] for e in unused] == ["B101", RULE, "B602"]
+    assert unused[1]["resource_id"] == "${ASH_DL_TARGET}"
+    assert unused[1]["scope"]["resource_id"] == "${ASH_DL_TARGET}"
+    assert "scope" not in unused[0] and "scope" not in unused[2]
+    assert_not_echoed([text])
+
+
+def test_an_environment_read_engine_name_is_reported_by_its_reference(
+    tmp_path, monkeypatch
+):
+    from tests.unit.data_loss.dl_kit.dl_oracle import assert_not_echoed
+
+    monkeypatch.setenv("ASH_DL_ENGINE", CANARY + "-engine")
+    config, text, data = _report_of_a_config_file(
+        tmp_path,
+        f"    - rule_id: {RULE}\n"
+        f"      path: {STACK}\n"
+        "      reason: scoped\n"
+        "      scope:\n"
+        "        engines:\n"
+        "          ${ASH_DL_ENGINE}:\n"
+        "            applies_to: Resource::*\n",
+    )
+    # The name was read: the model holds it where the report must not.
+    assert list(config.global_settings.suppressions[1].scope.engines) == [
+        CANARY + "-engine"
+    ]
+    unused = data["unused_suppressions"]
+    assert [e["rule_id"] for e in unused] == ["B101", RULE, "B602"]
+    assert unused[1]["scope"]["engines"] == {"${ASH_DL_ENGINE}": {}}
+    assert "scope" not in unused[0] and "scope" not in unused[2]
     assert_not_echoed([text])
 
 

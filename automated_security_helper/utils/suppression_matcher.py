@@ -757,14 +757,17 @@ def recorded_suppressions(config: Any) -> Dict[int, Dict[str, Any]]:
     # so a reference read at scope.resource_id or scope.resource_type is
     # recorded too. Without this, an entry written in the canonical spelling
     # alone put the RESOLVED value into its id (written_suppression_id), which
-    # used_suppressions writes to the results file. Consumers of this record
-    # read named flat keys, so the extra key is invisible to them.
+    # used_suppressions writes to the results file. The engines map rides along
+    # for its keys: an engine name can be read from the environment, and the
+    # record renames such a key to the reference the file wrote. Consumers of
+    # this record read named flat keys, so the extra keys are invisible to them.
     for s, entry in zip(suppressions, shown):
         scope = getattr(s, "scope", None)
         if scope is not None:
             entry["scope"] = {
                 "resource_id": getattr(scope, "resource_id", None),
                 "resource_type": getattr(scope, "resource_type", None),
+                "engines": getattr(scope, "engines", None),
             }
     references = getattr(config, "_environment_references", ()) or ()
     if references:
