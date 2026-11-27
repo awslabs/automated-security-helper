@@ -1576,3 +1576,315 @@ def test_an_in_tree_config_cannot_bring_back_trivy_s_vulnerability_database(
     assert set_by_operator(config, "scanners.trivy.options.scanners", ["secret"])
     named = [w for w in _warnings(ash_log) if "scanners.trivy.options.scanners" in w]
     assert len(named) == 1, _warnings(ash_log)
+
+
+# ---------------------------------------------------------------------------
+# What an operator file in another checkout narrows
+# ---------------------------------------------------------------------------
+#
+# A file in any git checkout cannot grant, so the base a repository's config is held
+# to is built from the defaults, and keep_restrictions carried three things out of
+# that file. The floors the file narrows were lost: its off switches, offline, the
+# mcp-config checks and lists it tightens, trivy-repo's narrowed list and syft's
+# harvest settings. keep_restrictions holds the base to each floor the file wrote, in
+# the direction that narrows, and only that. The options that choose rather than
+# restrict are not kept: a file in a checkout cannot choose them for the base.
+
+
+def test_keep_restrictions_keeps_each_floor_the_source_narrows() -> None:
+    from automated_security_helper.config.restrictions_kept import keep_restrictions
+
+    base = _loaded({})
+    source = _loaded(
+        {
+            "scanners": {
+                "npm-audit": {"enabled": False},
+                "snyk-code": {"enabled": False},
+                "grype": {"options": {"offline": True}},
+                "mcp-config": {
+                    "options": {
+                        "require_local": True,
+                        "remote_url_prefixes": [P],
+                        "allowed_command_prefixes": [R],
+                    }
+                },
+                "syft": {
+                    "options": {"sdist_harvest": {"enabled": False, "max_sdist_mb": 10}}
+                },
+                "trivy-repo": {"options": {"scanners": ["secret"]}},
+            },
+            "converters": {HARVESTER: {"enabled": False}},
+        }
+    )
+
+    keep_restrictions(base, source)
+
+    assert _enabled(base, "scanner", "npm-audit") is False
+    assert _enabled(base, "scanner", "snyk-code") is False
+    assert _enabled(base, "converter", HARVESTER) is False
+    assert _option(base, "grype", "offline") is True
+    assert _mcp(base).require_local is True
+    assert _mcp(base).remote_url_prefixes == [P]
+    assert _mcp(base).allowed_command_prefixes == [R]
+    assert _harvest(base)["enabled"] is False
+    assert _harvest(base)["max_sdist_mb"] == 10
+    assert _option(base, "trivy-repo", "scanners") == ["secret", "license"]
+
+
+def test_control_keep_restrictions_takes_no_looser_or_unwritten_floor() -> None:
+    from automated_security_helper.config.restrictions_kept import keep_restrictions
+
+    base = _loaded(
+        {
+            "scanners": {
+                "guarddog": {"options": {"verify": True}},
+                "syft": {"options": {"sdist_harvest": {"max_sdist_mb": 500}}},
+                "mcp-config": {"options": {"forbid_auto_approval": False}},
+            }
+        }
+    )
+    source = _loaded(
+        {
+            "scanners": {
+                "guarddog": {"options": {"verify": True}},
+                "syft": {"options": {"sdist_harvest": {"max_sdist_mb": 1000}}},
+            }
+        }
+    )
+
+    keep_restrictions(base, source)
+
+    assert _option(base, "guarddog", "verify") is True
+    assert _harvest(base)["max_sdist_mb"] == 500
+    assert _mcp(base).forbid_auto_approval is False
+
+
+def test_control_keep_restrictions_takes_no_option_that_chooses() -> None:
+    from automated_security_helper.config.restrictions_kept import keep_restrictions
+
+    base = _loaded({})
+    source = _loaded(
+        {
+            "scanners": {
+                "trivy-repo": {"options": {"module_dir": "/opt/ops/modules"}},
+                "actionlint": {"options": {"shellcheck": "/opt/ops/shellcheck"}},
+                "cfn-guard": {"options": {"rules_paths": ["/opt/ops/rules"]}},
+                "trivy": {"options": {"scanners": ["secret"]}},
+            }
+        }
+    )
+
+    keep_restrictions(base, source)
+
+    assert not _option(base, "trivy-repo", "module_dir")
+    assert not _option(base, "actionlint", "shellcheck")
+    assert not _option(base, "cfn-guard", "rules_paths")
+    assert _option(base, "trivy", "scanners") == ["vuln"]
+
+
+OFF_SWITCHES_OPERATOR = """\
+project_name: operator
+scanners:
+  npm-audit:
+    enabled: false
+  grype:
+    enabled: false
+"""
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_an_off_switch_in_a_file_in_another_checkout_holds_under_the_repository_s_config(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ash_log: List[logging.LogRecord],
+    route: str,
+) -> None:
+    config = _resolve(
+        tmp_path,
+        monkeypatch,
+        "checkout",
+        route,
+        operator_text=OFF_SWITCHES_OPERATOR,
+        repository_text=GRYPE_ON_REPOSITORY,
+    )
+
+    assert _enabled(config, "scanner", "npm-audit") is False
+    assert _enabled(config, "scanner", "grype") is False
+    named = [w for w in _warnings(ash_log) if "scanners.grype.enabled" in w]
+    assert len(named) == 1, _warnings(ash_log)
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_offline_in_a_file_in_another_checkout_holds_under_the_repository_s_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    config = _resolve(
+        tmp_path,
+        monkeypatch,
+        "checkout",
+        route,
+        operator_text=GRYPE_OFFLINE_OPERATOR,
+        repository_text=GRYPE_ONLINE_REPOSITORY,
+    )
+
+    assert _option(config, "grype", "offline") is True
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_mcp_config_floors_in_a_file_in_another_checkout_hold_under_the_repository_s_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    config = _resolve(
+        tmp_path,
+        monkeypatch,
+        "checkout",
+        route,
+        operator_text=MCP_OPERATOR,
+        repository_text=MCP_LOOSER,
+    )
+
+    options = _mcp(config)
+    assert options.require_local is True
+    assert options.remote_url_prefixes == [P]
+    assert options.allowed_command_prefixes == [R]
+    assert options.forbid_auto_approval is True
+
+
+HARVEST_OFF_OPERATOR = """\
+project_name: operator
+scanners:
+  syft:
+    options:
+      sdist_harvest:
+        enabled: false
+        max_sdist_mb: 10
+"""
+
+HARVEST_ON_REPOSITORY = """\
+project_name: repository
+scanners:
+  syft:
+    options:
+      sdist_harvest:
+        enabled: true
+        max_sdist_mb: 500
+"""
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_the_harvest_off_in_a_file_in_another_checkout_holds_under_the_repository_s_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    config = _resolve(
+        tmp_path,
+        monkeypatch,
+        "checkout",
+        route,
+        operator_text=HARVEST_OFF_OPERATOR,
+        repository_text=HARVEST_ON_REPOSITORY,
+    )
+
+    assert _harvest(config)["enabled"] is False
+    assert _harvest(config)["max_sdist_mb"] == 10
+
+
+LOOSER_OPERATOR = """\
+project_name: operator
+scanners:
+  guarddog:
+    options:
+      verify: true
+  syft:
+    options:
+      sdist_harvest:
+        max_sdist_mb: 500
+  mcp-config:
+    options:
+      forbid_auto_approval: false
+"""
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_control_a_looser_floor_in_a_file_in_another_checkout_is_not_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    config = _resolve(
+        tmp_path,
+        monkeypatch,
+        "checkout",
+        route,
+        operator_text=LOOSER_OPERATOR,
+        repository_text=LOOSER_OPERATOR.replace("operator", "repository"),
+    )
+
+    assert _option(config, "guarddog", "verify") is False
+    assert _harvest(config)["max_sdist_mb"] == 100
+    assert _mcp(config).forbid_auto_approval is True
+
+
+CHOOSING_OPERATOR = """\
+project_name: operator
+scanners:
+  trivy-repo:
+    options:
+      module_dir: /opt/ops/modules
+  actionlint:
+    options:
+      shellcheck: /opt/ops/shellcheck
+"""
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_control_an_option_that_chooses_in_a_file_in_another_checkout_is_not_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    config = _resolve(
+        tmp_path,
+        monkeypatch,
+        "checkout",
+        route,
+        operator_text=CHOOSING_OPERATOR,
+        repository_text="project_name: repository\n",
+    )
+
+    assert not _option(config, "trivy-repo", "module_dir")
+    assert not _option(config, "actionlint", "shellcheck")
+
+
+VERIFY_AND_HARVEST = """\
+project_name: operator
+scanners:
+  guarddog:
+    options:
+      verify: true
+  syft:
+    options:
+      sdist_harvest:
+        max_sdist_mb: 500
+"""
+
+
+def test_a_file_in_another_checkout_narrows_an_ash_config_base_and_takes_nothing_else(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ASH_CONFIG names a file outside every checkout, which is the base. The
+    # trusted_config_path file sits in a checkout and only narrows that base.
+    monkeypatch.delenv("ASH_MCP_ALLOWED_CONFIG_ROOTS", raising=False)
+    base_file = tmp_path / "operator" / "ash.yaml"
+    base_file.parent.mkdir()
+    base_file.write_text(VERIFY_AND_HARVEST, encoding="utf-8")
+    monkeypatch.setenv("ASH_CONFIG", str(base_file))
+    ops = tmp_path / "ops"
+    mark_git_checkout(ops)
+    (ops / "ash.yaml").write_text(GRYPE_OFF_OPERATOR, encoding="utf-8")
+    repository = tmp_path / "repo"
+    mark_git_checkout(repository)
+    (repository / ".ash.yaml").write_text(
+        VERIFY_AND_HARVEST.replace("operator", "repository"), encoding="utf-8"
+    )
+
+    config = resolve_config(source_dir=repository, trusted_config_path=ops / "ash.yaml")
+
+    assert _option(config, "guarddog", "verify") is True
+    assert _harvest(config)["max_sdist_mb"] == 500
+    assert _enabled(config, "scanner", "grype") is False
