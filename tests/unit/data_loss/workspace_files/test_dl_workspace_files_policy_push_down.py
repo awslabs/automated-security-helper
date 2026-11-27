@@ -128,13 +128,11 @@ def test_an_entry_reaching_no_project_is_named_and_the_rest_are_pushed_down(
 ):
     plan = _plan(tmp_path, with_value_at(PUSH_POLICY, pointer, value))
 
-    got_suppressions, got_ignores = _lists(plan)
-    want_suppressions, want_ignores = expected
-    # A pattern that can match anywhere may still reach every project, so only
-    # the sibling projects' lists are compared for the stars row.
-    for key in ("api", "docs"):
-        assert got_suppressions[key] == want_suppressions[key]
-        assert got_ignores[key] == want_ignores[key]
+    # Every project's lists in every row, none left out: the project whose entry
+    # was made wrong ends with an empty list for it, and each other project keeps
+    # all of its own. The stars row is no exception: "***" is read as one star per
+    # component, so it matches no file of any project and is pushed to none.
+    assert _lists(plan) == expected
     assert_ash_warning_naming(
         capture, "ash-workspace.json", kind, "no project of this workspace"
     )
