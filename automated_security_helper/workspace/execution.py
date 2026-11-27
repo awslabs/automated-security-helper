@@ -395,7 +395,10 @@ from automated_security_helper.utils.output_dir_links import (
 )
 from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
 from automated_security_helper.utils.process_env import snapshot_environ
-from automated_security_helper.utils.repeated_keys import loads_refusing_repeated_keys
+from automated_security_helper.utils.repeated_keys import (
+    RepeatedKeyError,
+    loads_refusing_repeated_keys,
+)
 from automated_security_helper.utils.report_path_links import linked_report_path
 from automated_security_helper.utils.scan_source import recorded_scan_source
 from automated_security_helper.utils.secret_masking import (
@@ -2432,6 +2435,43 @@ def _tag_policy_origin_entries(
         properties["tags"] = tags
 
 
+def _refuse_uncountable_results(
+    listed: Any, project: ProjectPlan, target: Path
+) -> None:
+    """Fail the project when a report's first run holds results it cannot count.
+
+    A non-zero value that cannot be iterated (``true``, a number): the project
+    failed on it before this check existed, and it still does, now with a
+    reason that names the field. It is never counted as zero or replaced by the
+    scan's own results, either of which could pass a project this report cannot
+    vouch for.
+    """
+    if listed and not isinstance(listed, (list, dict, str)):
+        message = (
+            f"its SARIF report {target.name} holds a 'runs[0].results' that is "
+            "not a list, so its verdict cannot be counted"
+        )
+        ASH_LOGGER.warning(f"Project '{project.key}': {message}.", extra=NO_MARKUP)
+        raise ValueError(message)
+
+
+def _last_wins_first_run_results(target: Path) -> Any:
+    """``runs[0].results`` of a report read the way JSON reads a repeated key.
+
+    Only the repeated-key refusal calls this, to see what the report would have
+    held before that refusal existed. A report that cannot be read this way
+    reads as ``None``, which counts as nothing to refuse.
+    """
+    try:
+        document = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    runs = document.get("runs") if isinstance(document, dict) else None
+    if not isinstance(runs, list) or not runs or not isinstance(runs[0], dict):
+        return None
+    return runs[0].get("results")
+
+
 def _verdict_results(
     results: Any,
     run: Optional[Dict[str, Any]],
@@ -2505,6 +2545,15 @@ def _verdict_results(
         # result of the first with no line.
         document = loads_refusing_repeated_keys(target.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
+        if isinstance(error, RepeatedKeyError):
+            # The refusal falls back to the scan's own results, but a report
+            # that repeats a key and, read the way JSON reads it (the last value
+            # wins), holds a non-zero ``runs[0].results`` that cannot be counted
+            # failed the project before the repeated-key refusal existed. It
+            # must not complete through the fallback.
+            _refuse_uncountable_results(
+                _last_wins_first_run_results(target), project, target
+            )
         ASH_LOGGER.warning(
             f"Project '{project.key}': could not read its SARIF report "
             f"{target.name} to count its verdict ({error_text(error)}); counted "
@@ -2536,18 +2585,7 @@ def _verdict_results(
             extra=NO_MARKUP,
         )
     listed = runs[0].get("results")
-    if listed and not isinstance(listed, (list, dict, str)):
-        # A non-zero value that cannot be iterated (``true``, a number): the
-        # project failed on it before this check existed, and it still does,
-        # now with a reason that names the field. It is never counted as zero
-        # or replaced by the scan's own results, either of which could pass a
-        # project this report cannot vouch for.
-        message = (
-            f"its SARIF report {target.name} holds a 'runs[0].results' that is "
-            "not a list, so its verdict cannot be counted"
-        )
-        ASH_LOGGER.warning(f"Project '{project.key}': {message}.", extra=NO_MARKUP)
-        raise ValueError(message)
+    _refuse_uncountable_results(listed, project, target)
     if not isinstance(listed, list):
         ASH_LOGGER.warning(
             f"Project '{project.key}': the first run of its SARIF report "

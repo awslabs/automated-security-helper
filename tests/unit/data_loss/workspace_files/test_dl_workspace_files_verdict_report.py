@@ -182,6 +182,29 @@ def test_a_project_whose_first_run_results_is_true_is_recorded_as_failed(
     assert "runs[0].results" in str(entry.error)
 
 
+def test_a_repeated_results_key_ending_in_true_fails_naming_the_field(
+    tmp_path, capture
+):
+    text = json_text_with_repeated_member(REPORT, "/runs/0/results", True)
+
+    with pytest.raises(ValueError) as excinfo:
+        _read(tmp_path, text=text)
+
+    assert "runs[0].results" in str(excinfo.value)
+    assert "appears more than once" not in str(excinfo.value)
+    assert_ash_warning_naming(capture, "Project 'api'", "runs[0].results")
+
+
+def test_a_repeated_key_elsewhere_still_falls_back_when_results_can_be_counted(
+    tmp_path, capture
+):
+    text = json_text_with_repeated_member(REPORT, "/runs/0/results/1/ruleId", "rule-x")
+
+    entries = _read(tmp_path, text=text)
+
+    assert _ids(entries) == MODEL_IDS
+
+
 def test_an_empty_results_list_counts_zero_without_a_warning(tmp_path, capture):
     entries = _read(
         tmp_path, text=json_text(with_value_at(REPORT, "/runs/0/results", []))
