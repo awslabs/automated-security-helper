@@ -49,8 +49,9 @@ records, by the timestamp in their name, go. A count rather than an age because
 age needs a clock and deletes without warning. Only files whose name is a run
 record's are ever counted or removed; anything else in ``history/`` (a note, a
 record a newer ASH wrote under another name) is left alone. A record that is
-corrupt, from a newer ``record_version``, or not a run record at all is skipped
-when the history is read, never an error.
+corrupt, from a newer ``record_version``, not a run record at all, or whose
+findings repeat an id (the trend refuses a run that does) is skipped when the
+history is read, never an error.
 
 Nothing here raises into a scan: recording is a convenience, and a failure to
 record is a warning.
@@ -589,10 +590,13 @@ def _record_shape_problem(data: Any, expected_id: str) -> str:
     """Why *data* is not the shape the trend consumes without guards, or "".
 
     ``build_trend`` indexes the coverage keys and parses each row's
-    ``identity_base`` with no fallback, so any shape this admits beyond what
-    the consumer handles crashes ``ash trend`` instead of being skipped;
-    keep it as strict as the consumer. A bad row leaves its whole record out,
-    which the reason says, with the number of findings that goes with it.
+    ``identity_base`` with no fallback, and refuses a series holding a run whose
+    rows repeat an id, so any shape this admits beyond what the consumer
+    handles crashes or refuses ``ash trend`` instead of being skipped; keep it
+    as strict as the consumer. A bad row leaves its whole record out, which the
+    reason says, with the number of findings that goes with it; so do two rows
+    that share an id, where a missing id counts as one value, as the trend
+    counts it.
     """
     if not isinstance(data, dict):
         return "it is not a JSON object"
@@ -611,6 +615,21 @@ def _record_shape_problem(data: Any, expected_id: str) -> str:
                 f"whole, so all {len(findings)} of its findings are left out "
                 "with it"
             )
+    # The trend's own test (finding_trend._rows): the set of the rows' ids is
+    # shorter than the rows. Every id is text or missing by now, so it hashes.
+    first_at: dict[str | None, int] = {}
+    for index, row in enumerate(findings):
+        row_id = row.get("id")
+        if row_id not in first_at:
+            first_at[row_id] = index
+            continue
+        # By position, never by the id: it is a value from the file.
+        same = "both have no id" if row_id is None else "have the same id"
+        return (
+            f"its findings at /findings/{first_at[row_id]} and /findings/{index} "
+            f"{same}; a record is read whole, so all {len(findings)} of its "
+            "findings are left out with it"
+        )
     problem = _coverage_problem(data.get("coverage"))
     if problem:
         return problem
@@ -659,8 +678,9 @@ def read_run_record(path: str | os.PathLike[str]) -> dict[str, Any] | None:
     """The run record at *path*, or None for anything that is not one.
 
     None for a missing, unreadable, corrupt or oversized file, a link, a record
-    from another ``record_version``, a record that writes a key twice, and a
-    record whose ``report_id`` is not the name of the file it is in.
+    from another ``record_version``, a record that writes a key twice, a record
+    whose findings repeat an id, and a record whose ``report_id`` is not the name
+    of the file it is in.
     """
     return _record_and_problem(Path(path))[0]
 
