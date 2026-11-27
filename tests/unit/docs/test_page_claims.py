@@ -23602,6 +23602,17 @@ def test_the_polaris_page_names_the_pin_the_ratings_and_that_the_tree_sets_no_co
     assert set(PolarisScannerConfigOptions.model_fields) == set(
         ScannerOptionsBase.model_fields
     )
+    # The option names the page quotes are those fields: a field added to or renamed in
+    # ScannerOptionsBase makes the page wrong, and fails here.
+    quoted = re.search(
+        r"only the shared ones \(([^)]*)\)", _normalize(_page_text(POLARIS_PLUGIN))
+    )
+    assert quoted, "the Polaris page no longer lists the shared options"
+    named = set(re.findall(r"`([a-z_]+)`", quoted.group(1)))
+    assert named == set(ScannerOptionsBase.model_fields), (
+        sorted(named - set(ScannerOptionsBase.model_fields)),
+        sorted(set(ScannerOptionsBase.model_fields) - named),
+    )
     scanner, source, report = _alpha_scanner(PolarisScanner, tmp_path)
     argv = scanner._build_arguments(source, report)
     assert argv[:3] == ["polaris", "audit", "--audit-path=."], argv
