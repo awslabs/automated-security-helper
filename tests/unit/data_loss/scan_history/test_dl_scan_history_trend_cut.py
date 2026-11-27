@@ -22,7 +22,6 @@ from automated_security_helper.utils.finding_trend import (
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     CANARY,
     dl_settings,
-    sibling_lists,
     with_value_at,
     without_member,
 )
@@ -177,8 +176,8 @@ def test_the_trend_command_reports_the_cut_beside_its_own_list(tmp_path, capture
     assert_ash_warning_naming(capture, record_id(1), record_id(2), "3 finding(s)")
 
 
-@given(counts=sibling_lists(st.integers(1, 3), min_size=3, max_size=6), data=st.data())
-@dl_settings(uses_tmp_path=False)
+@given(counts=st.lists(st.integers(1, 3), min_size=3, max_size=6), data=st.data())
+@dl_settings(uses_tmp_path=True)
 def test_the_cut_names_every_run_up_to_the_foreign_one(capture, counts, data):
     capture.clear()
     n = len(counts)
@@ -210,7 +209,11 @@ def test_a_flag_written_as_text_is_named_and_read_as_before(capture, field):
 
     trend = build_trend(_runs(records))
 
-    assert trend is not None
+    # Read as before: the text counts as true, so the run reads the same as
+    # one that wrote the flag as a real true.
+    records_true = _records()
+    records_true[2]["findings"][1][field] = True
+    assert trend == build_trend(_runs(records_true))
     assert_ash_warning_naming(
         capture, f"Run {record_id(3)}", f"'{field}'", "/findings/1"
     )
