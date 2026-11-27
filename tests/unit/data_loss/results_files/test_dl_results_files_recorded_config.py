@@ -96,7 +96,11 @@ def test_a_reference_in_one_list_entry_takes_the_list_out_and_says_how_many(capt
     ]
     assert rule_ids(model) == RULES
     assert row_names(model) == ROWS
-    assert_ash_warning_naming(capture, "content_db_staleness_overrides", "3 entries")
+    # Three entries are taken out and one of them is the one that holds the
+    # reference, so two others are left out with it.
+    assert_ash_warning_naming(
+        capture, "content_db_staleness_overrides", "2 other entries are left out"
+    )
 
 
 @given(
@@ -126,8 +130,16 @@ def test_the_count_is_the_list_whatever_the_position_of_the_reference(position, 
         ASH_LOGGER.removeHandler(handler)
 
     assert model.ash_config.content_db_staleness_overrides == []
-    noun = "entry" if count == 1 else "entries"
-    assert any(f"{count} {noun}" in message for message in seen), seen
+    others = count - 1
+    if others == 0:
+        # The list held only the entry with the reference: nothing was left out
+        # besides what the warning names, so it does not say that entries were.
+        assert not any("The field is a list" in message for message in seen), seen
+    else:
+        verb = "entry is" if others == 1 else "entries are"
+        assert any(f"{others} other {verb} left out" in message for message in seen), (
+            seen
+        )
 
 
 def test_a_reference_that_is_the_list_item_takes_the_list_out_and_says_how_many(
@@ -142,8 +154,25 @@ def test_a_reference_that_is_the_list_item_takes_the_list_out_and_says_how_many(
     assert model.ash_config._unreadable_references == [
         ("output_formats", "${ASH_REPORT_FORMAT}")
     ]
-    assert_ash_warning_naming(capture, "output_formats", "3 entries")
+    assert_ash_warning_naming(capture, "output_formats", "2 other entries are left out")
     assert_not_echoed(ash_messages(capture))
+
+
+@pytest.mark.parametrize(
+    "formats",
+    [["${ASH_REPORT_FORMAT}"], ["${ASH_REPORT_FORMAT}", "${ASH_OTHER_FORMAT}"]],
+    ids=["only-entry", "every-entry"],
+)
+def test_a_list_whose_entries_all_hold_a_reference_says_no_entry_was_left_out(
+    capture, formats
+):
+    """Nothing was taken out besides the entries that hold a reference, and the
+    warning names those: it does not say that other entries were lost."""
+    model = _read(_with_ash_config({"output_formats": formats}))
+
+    assert model.ash_config._unreadable_references[0][0] == "output_formats"
+    assert_ash_warning_naming(capture, "output_formats", "reads as its default")
+    assert not any("The field is a list" in m for m in ash_messages(capture))
 
 
 def test_the_rule_reports_the_size_of_the_list_it_removed():
@@ -168,7 +197,64 @@ def test_the_rule_reports_the_size_of_the_list_it_removed():
 
     assert "content_db_staleness_overrides" not in kept
     assert found == [("content_db_staleness_overrides", REFERENCE)]
-    assert removed == {"content_db_staleness_overrides": 3}
+    # Three entries, one of which holds the reference: two others went with it.
+    assert removed == {"content_db_staleness_overrides": 2}
+
+
+def test_a_list_of_only_references_records_no_entries_left_out():
+    class _Refusal:
+        def errors(self):
+            return [
+                {
+                    "type": "value_error",
+                    "loc": ("output_formats", index),
+                    "input": f"${{FORMAT_{index}}}",
+                }
+                for index in (0, 1)
+            ]
+
+    removed: dict = {}
+
+    kept, found = without_unreadable_references(
+        {"output_formats": ["${FORMAT_0}", "${FORMAT_1}"], "project_name": "demo"},
+        _Refusal(),
+        removed_entries=removed,
+    )
+
+    assert "output_formats" not in kept
+    assert [field for field, _ in found] == ["output_formats"]
+    assert removed == {}
+
+
+def test_a_refusal_the_rule_gives_up_on_records_nothing():
+    """One refusal is a reference in a list and the next is not a reference:
+    the rule changes nothing and says it removed nothing."""
+
+    class _Refusal:
+        def errors(self):
+            return [
+                {
+                    "type": "value_error",
+                    "loc": ("output_formats", 1),
+                    "input": "${FORMAT_1}",
+                },
+                {
+                    "type": "literal_error",
+                    "loc": ("severity_threshold",),
+                    "input": "SEVERE",
+                },
+            ]
+
+    removed: dict = {}
+    data = {"output_formats": ["sarif", "${FORMAT_1}", "html"]}
+
+    kept, found = without_unreadable_references(
+        data, _Refusal(), removed_entries=removed
+    )
+
+    assert kept == data
+    assert found == []
+    assert removed == {}
 
 
 def test_a_reference_that_is_not_in_a_list_reports_no_size():

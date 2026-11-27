@@ -1448,9 +1448,9 @@ class AshAggregatedResults(RecordModel):
             # that acts on it refuses or takes its own value.
             left_out = removed_entries.get(field)
             list_note = (
-                f" The field is a list, so all its {left_out} "
+                f" The field is a list, so {left_out} other "
                 f"{'entry is' if left_out == 1 else 'entries are'} left out "
-                "with it, not only the one that holds the reference."
+                "with it, not only the entries that hold a reference."
                 if left_out is not None
                 else ""
             )
