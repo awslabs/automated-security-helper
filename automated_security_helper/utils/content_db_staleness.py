@@ -100,7 +100,6 @@ with the flag or variable that beats any config file (``--cache-dir``,
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 from dataclasses import dataclass
@@ -137,6 +136,7 @@ from automated_security_helper.utils.output_excerpt import (
     head_and_tail,
     tool_output_excerpt,
 )
+from automated_security_helper.utils.repeated_keys import loads_refusing_repeated_keys
 from automated_security_helper.utils.subprocess_utils import spawn_run
 from automated_security_helper.utils.process_env import snapshot_environ
 from automated_security_helper.utils.terminal_text import shown_on_one_line
@@ -647,7 +647,7 @@ def _run_json(
             f"`{' '.join(command)}` printed nothing (exit {proc.returncode}): "
             f"{head_and_tail(shown, 300)}"
         )
-    return json.loads(text)
+    return loads_refusing_repeated_keys(text)
 
 
 def _built_from_grype(ctx: ProbeContext) -> tuple[datetime, str]:
@@ -1118,23 +1118,44 @@ def content_db_records(results: Any) -> List[ContentDbAgeRecord]:
     """
     sarif = getattr(results, "sarif", None)
     by_key: Dict[Tuple[str, str], ContentDbAgeRecord] = {}
-    for run in getattr(sarif, "runs", None) or []:
-        for invocation in getattr(run, "invocations", None) or []:
-            for raw in (
-                _extra(getattr(invocation, "properties", None)).get(INVOCATION_PROPERTY)
-                or []
-            ):
-                try:
-                    record = ContentDbAgeRecord.from_dict(raw)
-                except Exception as exc:  # noqa: BLE001
-                    # Kept, as a stale record of unknown age: dropped, a
-                    # measurement ASH wrote and cannot read vanished from
-                    # every report.
-                    ASH_LOGGER.warning(
-                        f"Unreadable content database record {raw!r}: {exc}; "
-                        "reported as a database of unknown age"
+    for run_index, run in enumerate(getattr(sarif, "runs", None) or []):
+        for invocation_index, invocation in enumerate(
+            getattr(run, "invocations", None) or []
+        ):
+            value = _extra(getattr(invocation, "properties", None)).get(
+                INVOCATION_PROPERTY
+            )
+            if value is None:
+                value = []
+            elif not isinstance(value, list):
+                # A value that is not a list is one unreadable record, named
+                # by where it sits; iterating it would raise or split it.
+                ASH_LOGGER.warning(
+                    f"Content database records at runs[{run_index}]"
+                    f".invocations[{invocation_index}] are not a list; "
+                    "reported as one database of unknown age"
+                )
+                value = [
+                    _unreadable_record(
+                        value if isinstance(value, Mapping) else None,
+                        ValueError(f"{INVOCATION_PROPERTY} is not a list"),
                     )
-                    record = _unreadable_record(raw, exc)
+                ]
+            for raw in value:
+                if isinstance(raw, ContentDbAgeRecord):
+                    record = raw
+                else:
+                    try:
+                        record = ContentDbAgeRecord.from_dict(raw)
+                    except Exception as exc:  # noqa: BLE001
+                        # Kept, as a stale record of unknown age: dropped, a
+                        # measurement ASH wrote and cannot read vanished from
+                        # every report.
+                        ASH_LOGGER.warning(
+                            f"Unreadable content database record {raw!r}: {exc}; "
+                            "reported as a database of unknown age"
+                        )
+                        record = _unreadable_record(raw, exc)
                 key = (record.name, record.scanner)
                 current = by_key.get(key)
                 if current is None or record.stale or not current.stale:
@@ -1150,15 +1171,19 @@ def stale_content_databases(
     Read from the notifications rather than the property list, because the notification's
     level is what the policy decided when the scan ran; a record carried without one -- which
     nothing in ASH writes -- cannot fail a scan. One per database and scanner, as in
-    ``content_db_records``, an enforced one kept over one that only warns.
+    ``content_db_records``, an enforced one kept over one that only warns. A stale
+    notification whose record is missing is kept as a stale database of unknown age
+    under its level, with a warning naming the notification.
     """
     from automated_security_helper.schemas.sarif_schema_model import Level
 
     sarif = getattr(results, "sarif", None)
     found: Dict[Tuple[str, str], ContentDbAgeRecord] = {}
-    for run in getattr(sarif, "runs", None) or []:
-        for invocation in getattr(run, "invocations", None) or []:
-            for notification in (
+    for run_index, run in enumerate(getattr(sarif, "runs", None) or []):
+        for invocation_index, invocation in enumerate(
+            getattr(run, "invocations", None) or []
+        ):
+            for notification_index, notification in enumerate(
                 getattr(invocation, "toolConfigurationNotifications", None) or []
             ):
                 descriptor = getattr(notification, "descriptor", None)
@@ -1171,21 +1196,38 @@ def stale_content_databases(
                     "content_database"
                 )
                 if not raw:
-                    continue
-                try:
-                    record = ContentDbAgeRecord.from_dict(raw)
-                except Exception as exc:  # noqa: BLE001
-                    # Kept, stale, under the notification's own level: the
-                    # scan recorded a stale database here, and a record that
-                    # does not parse back must not take it out of the gate.
+                    # A stale notification with no record is still a stale
+                    # database the scan reported: kept under its level.
                     ASH_LOGGER.warning(
-                        f"Unreadable stale-database record {raw!r}: {exc}; kept "
-                        "as a stale database of unknown age"
+                        f"Stale-database notification at runs[{run_index}]"
+                        f".invocations[{invocation_index}]"
+                        f".toolConfigurationNotifications[{notification_index}] "
+                        "carries no content_database record; kept as a stale "
+                        "database of unknown age"
                     )
                     when = getattr(notification, "timeUtc", None)
                     record = _unreadable_record(
-                        raw, exc, when if isinstance(when, datetime) else None
+                        None,
+                        ValueError(
+                            "the notification carries no content_database record"
+                        ),
+                        when if isinstance(when, datetime) else None,
                     )
+                else:
+                    try:
+                        record = ContentDbAgeRecord.from_dict(raw)
+                    except Exception as exc:  # noqa: BLE001
+                        # Kept, stale, under the notification's own level: the
+                        # scan recorded a stale database here, and a record that
+                        # does not parse back must not take it out of the gate.
+                        ASH_LOGGER.warning(
+                            f"Unreadable stale-database record {raw!r}: {exc}; kept "
+                            "as a stale database of unknown age"
+                        )
+                        when = getattr(notification, "timeUtc", None)
+                        record = _unreadable_record(
+                            raw, exc, when if isinstance(when, datetime) else None
+                        )
                 # The level is authoritative for whether it fails the scan.
                 record.policy = (
                     StalenessPolicy.FAIL
