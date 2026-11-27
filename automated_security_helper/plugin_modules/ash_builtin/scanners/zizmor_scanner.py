@@ -164,6 +164,7 @@ from automated_security_helper.schemas.sarif_schema_model import (
     Result,
     SarifReport,
 )
+from automated_security_helper.schemas.scanner_output_ingest import IngestRecord
 from automated_security_helper.config.confinement_remedy import KEEP_A_SETTING
 from automated_security_helper.utils.config_trust import (
     LEADS_OUT_OF_THE_TREE,
@@ -1596,6 +1597,12 @@ class ZizmorScanner(ScannerPluginBase[ZizmorScannerConfig]):
         last_end = None
         output_lines: List[Any] = []
         error_lines: List[Any] = []
+        # The same for what reading each batch's report repaired or left out: the
+        # template starts a new ingest record on every scan() call, and the
+        # executor grades the one that is left, so a result left out in any batch
+        # but the last would never be counted. Every batch's record is added to
+        # this one, which the target keeps.
+        batches_ingest = IngestRecord()
         for index, batch in enumerate(batches):
             self._inputs = batch
             # Each batch runs the template's own dependency check afresh: this
@@ -1612,6 +1619,7 @@ class ZizmorScanner(ScannerPluginBase[ZizmorScannerConfig]):
             )
             if index == 0:
                 first_start = self.start_time
+            batches_ingest.absorb(self._ingest_record, scope=f"batch {index + 1}")
             output_lines.extend(self.output)
             error_lines.extend(self.errors)
             if not isinstance(result, SarifReport):
@@ -1631,6 +1639,7 @@ class ZizmorScanner(ScannerPluginBase[ZizmorScannerConfig]):
                 self._restore_batches_record(
                     first_start, last_end, output_lines, error_lines
                 )
+                self._ingest_record = batches_ingest
                 return result
             last_end = self.end_time
             attempted += self.targets_attempted
@@ -1643,6 +1652,7 @@ class ZizmorScanner(ScannerPluginBase[ZizmorScannerConfig]):
         self.exit_code = worst_exit_code
         self._last_inputs = list(inputs)
         self._restore_batches_record(first_start, last_end, output_lines, error_lines)
+        self._ingest_record = batches_ingest
         return _joined_report(reports)
 
     def _restore_batches_record(
