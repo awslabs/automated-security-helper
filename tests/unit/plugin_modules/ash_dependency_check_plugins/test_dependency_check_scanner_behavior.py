@@ -1446,6 +1446,58 @@ class TestLinksReachedThroughLinksInTheTree:
         assert _findings(report) == EXPECTED
         assert len(fake.calls) == 1
 
+    @staticmethod
+    def _links_into_the_output_directory(tree: Path, outside: Path, name: str) -> Path:
+        """``.ash/ash_output/nm/left-pad`` leaves the tree; ``web/<name>`` leads to
+        ``.ash/ash_output/nm``, and ``web/package.json`` is a regular file. Returns
+        ASH's output directory."""
+        output = tree / ".ash" / "ash_output"
+        (tree / "web" / "package.json").write_text("{}\n", encoding="utf-8")
+        (output / "nm").mkdir(parents=True)
+        (output / "nm" / "left-pad").symlink_to(
+            outside / "dir", target_is_directory=True
+        )
+        (tree / "web" / name).symlink_to(output / "nm", target_is_directory=True)
+        return output
+
+    def test_a_link_in_ashs_output_directory_is_refused_when_a_link_leads_into_it(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        """The tool's walk skips the output directory, but ``web/node_modules`` leads
+        into it, and the npm analyzer opens ``web/node_modules/left-pad`` for the
+        manifest in ``web``: the operating system follows the link on the way."""
+        output = self._links_into_the_output_directory(tree, outside, "node_modules")
+        fake = FakeDependencyCheck(tree)
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path, output_dir=output), fake, monkeypatch)
+
+        text = str(refused.value)
+        named = "'.ash/ash_output/nm/left-pad': link leaves the scanned tree"
+        assert named in text, text
+        assert (
+            "reached as 'web/node_modules/left-pad' through links inside the tree"
+            in text
+        )
+        assert "--exclude-scanners dependency-check" in text
+        assert fake.calls == []
+
+    def test_the_same_link_reached_by_a_link_of_another_name_is_run_on(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        """``web/modules`` is no path the npm analyzer builds, so no analyzer opens
+        the link."""
+        output = self._links_into_the_output_directory(tree, outside, "modules")
+        fake = FakeDependencyCheck(tree)
+
+        report = _run(_scanner(tree, tmp_path, output_dir=output), fake, monkeypatch)
+
+        assert [link.path for link in links_leaving_target(tree)] == [
+            ".ash/ash_output/nm/left-pad"
+        ]
+        assert _findings(report) == EXPECTED
+        assert len(fake.calls) == 1
+
 
 class TestNvdApiKey:
     def test_without_a_key_no_properties_file_is_passed(

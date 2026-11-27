@@ -584,6 +584,131 @@ def test_the_bounds_hold_a_tree_with_a_hundred_links_to_one_directory(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# A link under a directory the tool is told to skip
+# ---------------------------------------------------------------------------
+
+
+def _source_with_a_link_into_a_skipped_directory(tmp_path: Path) -> Path:
+    """``skipped/dir/leak`` leaves the tree and ``alias`` leads to ``skipped/dir``."""
+    outside = _outside(tmp_path)
+    source = tmp_path / "source"
+    (source / "skipped" / "dir").mkdir(parents=True)
+    (source / "skipped" / "dir" / "leak").symlink_to(outside / "file.txt")
+    (source / "alias").symlink_to(source / "skipped" / "dir", target_is_directory=True)
+    return source
+
+
+def test_a_link_under_a_skipped_directory_is_asked_about_only_where_a_link_reaches_it(
+    tmp_path,
+):
+    """The tool never opens ``skipped``, so it never reads ``skipped/dir/leak`` there;
+    ``alias`` leads into it, and the tool reads the link as ``alias/leak``."""
+    source = _source_with_a_link_into_a_skipped_directory(tmp_path)
+
+    asked = _asked(source, through_directory_links=True, skip_directories=["skipped"])
+
+    assert asked == ["alias/leak"]
+
+
+def test_a_link_under_a_skipped_directory_is_named_with_the_path_a_link_gives_it(
+    tmp_path,
+):
+    source = _source_with_a_link_into_a_skipped_directory(tmp_path)
+
+    refusal = reachable_link_refusal(
+        source,
+        "demo",
+        "demo opens it.",
+        lambda link, root: link.path.startswith("alias/"),
+        skip_directories=["skipped"],
+        through_directory_links=True,
+    )
+
+    assert refusal == (
+        f"Not running demo on {source.as_posix()}: 'skipped/dir/leak': "
+        "link leaves the scanned tree (reached as 'alias/leak' through links inside "
+        "the tree), and demo opens it."
+    )
+
+
+def test_a_link_under_a_skipped_directory_is_searched_in_path_order(tmp_path):
+    """The link is not asked about at its own path, and its other paths come where
+    the link stands in the sorted list."""
+    outside = _outside(tmp_path)
+    source = tmp_path / "source"
+    real, skipped = source / "a_real", source / "skipped" / "dir"
+    real.mkdir(parents=True)
+    skipped.mkdir(parents=True)
+    (real / "leak").symlink_to(outside / "file.txt")
+    (skipped / "leak").symlink_to(outside / "file.txt")
+    (source / "alias1").symlink_to(real, target_is_directory=True)
+    (source / "alias2").symlink_to(skipped, target_is_directory=True)
+
+    asked = _asked(source, through_directory_links=True, skip_directories=["skipped"])
+
+    assert asked == ["a_real/leak", "alias1/leak", "alias2/leak"]
+
+
+def test_the_paths_of_a_link_under_a_skipped_directory_count_toward_the_bound(
+    tmp_path, monkeypatch
+):
+    source = _source_with_a_link_into_a_skipped_directory(tmp_path)
+    skipped = source / "skipped" / "dir"
+    (source / "alias2").symlink_to(skipped, target_is_directory=True)
+    monkeypatch.setattr(link_exclusions, "MAX_REACHING_PATHS", 1)
+
+    refusal = reachable_link_refusal(
+        source,
+        "demo",
+        "why",
+        lambda link, root: False,
+        skip_directories=["skipped"],
+        through_directory_links=True,
+    )
+
+    assert refusal == (
+        f"Not running demo on {source.as_posix()}: 'skipped/dir/leak': "
+        "link leaves the scanned tree, and links inside the tree lead to it by more "
+        "paths than ASH follows (over 1), so ASH cannot tell whether demo reads it. "
+        "Remove or rename the links inside the tree, or use --exclude-scanners demo."
+    )
+
+
+def test_a_link_under_a_skipped_directory_that_no_link_leads_to_is_not_asked_about(
+    tmp_path,
+):
+    """Only the walk reaches ``skipped/leak``, and the tool never opens it there."""
+    outside = _outside(tmp_path)
+    source = tmp_path / "source"
+    (source / "skipped").mkdir(parents=True)
+    (source / "real").mkdir()
+    (source / "skipped" / "leak").symlink_to(outside / "file.txt")
+    (source / "alias").symlink_to(source / "real", target_is_directory=True)
+
+    asked = _asked(source, through_directory_links=True, skip_directories=["skipped"])
+
+    assert asked == []
+
+
+def test_a_path_a_link_inside_a_skipped_directory_gives_a_link_is_not_asked_about(
+    tmp_path,
+):
+    """``skipped/alias`` leads to ``skipped/dir``, but a path under ``skipped`` is a
+    path the tool never opens, whichever link builds it."""
+    outside = _outside(tmp_path)
+    source = tmp_path / "source"
+    (source / "skipped" / "dir").mkdir(parents=True)
+    (source / "skipped" / "dir" / "leak").symlink_to(outside / "file.txt")
+    (source / "skipped" / "alias").symlink_to(
+        source / "skipped" / "dir", target_is_directory=True
+    )
+
+    asked = _asked(source, through_directory_links=True, skip_directories=["skipped"])
+
+    assert asked == []
+
+
+# ---------------------------------------------------------------------------
 # The platform the Windows rules read
 # ---------------------------------------------------------------------------
 
