@@ -10,6 +10,10 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from automated_security_helper.core.exceptions import WorkspaceDefinitionError
+from automated_security_helper.utils.undecodable_text import (
+    text_of_undecodable,
+    undecodable_of_text,
+)
 from automated_security_helper.workspace.resolver import resolve_workspace
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     CANARY,
@@ -205,23 +209,29 @@ def test_a_path_with_no_sound_rewrite_still_refuses_the_workspace(
     assert_refusal(excinfo, WorkspaceDefinitionError, *needles)
 
 
-def test_an_empty_path_is_refused_naming_the_policy_file(tmp_path):
+def test_an_empty_path_is_refused_by_the_pattern_rewrite(tmp_path):
     policy = with_value_at(PUSH_POLICY, "/workspace/suppressions/1/path", "")
 
     with pytest.raises(WorkspaceDefinitionError) as excinfo:
         _plan(tmp_path, policy)
 
-    assert "ash-workspace.json" in str(excinfo.value)
+    assert_refusal(excinfo, WorkspaceDefinitionError, "pattern ''", "must not be empty")
 
 
-def test_a_lone_surrogate_in_a_path_is_pushed_down_as_written(tmp_path, capture):
+def test_a_lone_surrogate_in_a_path_is_pushed_down_in_its_record_form(
+    tmp_path, capture
+):
     text = json_text_with_lone_surrogate_at(
         PUSH_POLICY, "/workspace/suppressions/1/path"
     )
     plan = _plan(tmp_path, text=text)
 
     suppressions, _ = _lists(plan)
-    assert suppressions["web"] == ["src/b.py" + LONE_SURROGATE]
+    # The pushed-down pattern is written back in the record form, where a lone
+    # surrogate is spelled as an escape; the matcher reads it back as the
+    # character, so the entry is kept and nothing is lost.
+    assert suppressions["web"] == ["src/b.py" + text_of_undecodable(LONE_SURROGATE)]
+    assert undecodable_of_text(suppressions["web"][0]) == "src/b.py" + LONE_SURROGATE
     assert suppressions["api"] == ["src/a.py"]
     assert suppressions["docs"] == ["conf.py"]
     assert_no_ash_warning(capture)
