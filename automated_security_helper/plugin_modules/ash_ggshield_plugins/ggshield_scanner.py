@@ -34,7 +34,8 @@ What ASH runs
 -------------
 ::
 
-    ggshield secret scan path --recursive --yes --all-secrets
+    ggshield -c <empty config file> --no-check-for-updates
+        secret scan path --recursive --yes --all-secrets
         --format=sarif --output=<results>/<target_type>/ggshield.sarif
         [--exclude=//<link path>]...
         -- <absolute scan path>
@@ -44,6 +45,11 @@ The flags were read from ggshield's sources on its main branch
 ``cmd/utils/common_options.py``); the real CLI could not be run while this plugin
 was written (no API key), see "Not measured" below.
 
+* ``-c <file>`` and ``--no-check-for-updates`` are options of ggshield itself, so
+  they come before ``secret``. ``-c`` names an empty YAML file ASH wrote outside the
+  scanned tree, and ggshield then reads no other configuration file.
+  ``--no-check-for-updates`` keeps it from asking api.github.com for its latest
+  release when it exits. See "Working directory".
 * ``--recursive`` and ``--yes``: a directory is refused without the first, and a
   scan of more than one file asks for confirmation without the second.
 * ``--all-secrets``: "Do not ignore any secret", so findings ggshield would
@@ -61,13 +67,50 @@ was written (no API key), see "Not measured" below.
 
 Working directory
 -----------------
-ggshield reads ``.gitguardian.yaml`` from the project root of its working
-directory (``core/config/utils.find_local_config_path``). That file can hide
-findings (``ignored-paths``, ``ignored-matches``, ``ignored-detectors``), so the
-subprocess runs in a new empty directory outside the scanned tree and is given the
-scan path as an absolute path; the SARIF locations ggshield writes are mapped
-back to source-relative paths in ``_post_process_sarif``. ggshield offers no
-``--config`` option, which is why the directory is chosen instead of a file.
+ggshield reads two kinds of file from where it runs, and either can change where it
+sends the scanned files and the API key, or hide findings. This is a reading of
+ggshield 1.56.1 (commit 4cccd600fd3890a7aba07fd0a45e483f3099fe70), not a run of the
+tool. Paths are in ggshield.
+
+* A ``.env`` file: ``GITGUARDIAN_DOTENV_PATH``, else ``./.env``, else the ``.env``
+  at the git root of the working directory. It is loaded over the environment
+  (``override=True``) and can set any variable, ``GITGUARDIAN_INSTANCE``,
+  ``GITGUARDIAN_API_URL`` and ``GITGUARDIAN_API_KEY`` included, unless
+  ``GITGUARDIAN_DONT_LOAD_ENV`` is set to anything but ``false`` or ``0``
+  (``__main__.py`` L79-80, ``core/env_utils.py`` L25-46 and L55-68,
+  ``utils/os.py`` L121).
+* A YAML file. With ``-c/--config-path`` that file only (``__main__.py`` L52-58,
+  ``core/config/user_config.py`` L148-153). Otherwise ``.gitguardian.yaml`` (or
+  ``.yml``, or no extension) in the home directory and then at the project root of
+  the working directory, the local one over the global one (``user_config.py``
+  L155-167, ``core/constants.py`` L19, ``core/config/utils.py`` L115). It can set
+  ``instance`` (the address), ``insecure`` (no certificate checks), ``exit_zero``
+  and the ignore lists (``ignored-paths``, ``ignored-matches``,
+  ``ignored-detectors``). It has no key for the API key.
+* The address and the key: the address is ``--instance``, then
+  ``GITGUARDIAN_INSTANCE``, ``GITGUARDIAN_API_URL``, the YAML ``instance`` and the
+  default, in that order; the key is ``GITGUARDIAN_API_KEY``, else the token in
+  ggshield's own authentication file (``core/config/config.py`` L85-140 and
+  L182-207).
+
+So ASH takes the address and the key from the operator's environment alone:
+
+* ``GITGUARDIAN_DONT_LOAD_ENV=1`` is set in the environment ggshield runs with
+  (``ggshield_environment``), so no ``.env`` file is loaded from anywhere. The
+  operator's own variables are passed as they are: the key, and
+  ``GITGUARDIAN_INSTANCE`` or ``GITGUARDIAN_API_URL`` for a self-hosted or EU
+  instance.
+* ``-c`` names an empty file ASH wrote (``empty_tool_config``), so no
+  ``.gitguardian.yaml`` of the scanned tree, of the working directory's git root or
+  of the home directory is read.
+* The subprocess runs in a new empty directory outside the scanned tree and is
+  given the scan path as an absolute path; the SARIF locations ggshield writes are
+  mapped back to source-relative paths in ``_post_process_sarif``. When no private
+  directory outside the scanned tree can be made, the scanner run's directory is
+  made inside it, and the target is refused rather than run from there
+  (``_new_working_dir``).
+* ``--no-check-for-updates``: ggshield would otherwise call api.github.com when it
+  exits, at most once a day (``core/check_updates.py`` L23-25 and L58-74).
 
 Links leaving the tree
 ----------------------
@@ -147,6 +190,13 @@ the detector names, ``extensions[0].version`` and the service-side error cases a
 unobserved. A missing report still fails the scan rather than reading as clean, and
 the URI is accepted as an absolute path, a ``file://`` URI or a ``./`` path
 (``_relative_uri``).
+
+The rest is a reading of ggshield's source, as "Links leaving the tree" and "Working
+directory" say: which entries its walk lists, what ``--exclude=//<path>`` names, and
+which ``.env`` and configuration files it loads. None of it needs a real key to
+observe. A dummy key and a network namespace that holds only loopback are enough, and
+``tests/integration/scanners/test_ggshield_walk_and_config_offline.py`` measures it
+that way where ``unshare -rn`` is allowed.
 """
 
 from __future__ import annotations
@@ -161,13 +211,14 @@ from typing import (
     Dict,
     List,
     Literal,
+    Mapping,
     Optional,
     Sequence,
     Set,
     Tuple,
 )
 
-from pydantic import Field
+from pydantic import Field, PrivateAttr
 
 from automated_security_helper.base.options import (
     ScannerOptionsBase,
@@ -183,7 +234,10 @@ from automated_security_helper.base.scanner_plugin import (
     ScannerPluginBase,
     ScannerPluginConfigBase,
 )
-from automated_security_helper.config.tool_config_trust import empty_tool_directory
+from automated_security_helper.config.tool_config_trust import (
+    empty_tool_config,
+    empty_tool_directory,
+)
 from automated_security_helper.core.enums import OfflineStrategy, ScannerToolType
 from automated_security_helper.core.exceptions import ScannerError
 from automated_security_helper.models.core import IgnorePathWithReason, ToolArgs
@@ -200,6 +254,7 @@ from automated_security_helper.utils.link_exclusions import (
 )
 from automated_security_helper.utils.process_env import snapshot_environ
 from automated_security_helper.utils.sandbox.policy import SandboxRequirements
+from automated_security_helper.utils.scanned_tree import resolves_inside
 from automated_security_helper.utils.uv_tool_runner import get_uv_tool_command
 
 #: The environment variable that opts the scanner in. ggshield reads it itself.
@@ -233,6 +288,35 @@ _EXIT_CODE_MEANINGS = {
 }
 
 _COMMAND = "ggshield"
+
+#: The variable that keeps ggshield from loading a ``.env`` file: any value but
+#: ``false`` or ``0`` is true (``core/env_utils.py`` L55, ``utils/os.py`` L121). See
+#: "Working directory" in the module docstring.
+DONT_LOAD_ENV = "GITGUARDIAN_DONT_LOAD_ENV"
+
+#: The name of the empty configuration file ``-c`` is given. The tool reads its
+#: format from the extension of a name it is given, so it ends in ``.yaml``.
+EMPTY_CONFIG_NAME = "ggshield-empty.yaml"
+
+#: The name of the new empty directory ggshield runs in.
+WORKING_DIR_NAME = "ash-ggshield-cwd"
+
+
+def ggshield_environment(parent: Mapping[str, str]) -> Dict[str, str]:
+    """The environment ggshield runs with: ``parent``'s, with ``.env`` loading off.
+
+    ``GITGUARDIAN_DONT_LOAD_ENV`` is set to ``1``, so no ``.env`` file, in the scanned
+    tree or anywhere else, is loaded over the operator's variables. They are passed
+    as they are, ``GITGUARDIAN_API_KEY``, ``GITGUARDIAN_INSTANCE`` and
+    ``GITGUARDIAN_API_URL`` included. A copy of the name in another case is dropped
+    first, because Windows folds the case of a variable's name. ``parent`` is not
+    changed.
+    """
+    env = {
+        name: value for name, value in parent.items() if name.upper() != DONT_LOAD_ENV
+    }
+    env[DONT_LOAD_ENV] = "1"
+    return env
 
 
 def link_exclusion_pattern(root: Path, link_path: str) -> str:
@@ -505,6 +589,10 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
         env_names=(API_KEY_ENV,),
     )
 
+    #: The new empty directory ggshield runs in, made by ``_execute_scan`` for the run
+    #: and handed to it by ``_subprocess_cwd``.
+    _working_dir: Optional[Path] = PrivateAttr(default=None)
+
     def model_post_init(self, context: Any) -> None:
         if self.config is None:
             self.config = GgshieldScannerConfig()
@@ -633,9 +721,45 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
     # The scan
     # ------------------------------------------------------------------
 
+    def _scan_root(self) -> Path:
+        """The tree ASH scans: the wider root the config records, else the source."""
+        config = getattr(self.context, "config", None)
+        return Path(getattr(config, "_scanned_root", None) or self._source_dir())
+
+    def _new_working_dir(self, target: Path) -> Path:
+        """A new empty directory for ggshield to run in, never inside the scanned tree.
+
+        ggshield loads a ``.env`` file and a ``.gitguardian.yaml`` from where it runs,
+        and either can change where its files and key are sent (see "Working
+        directory" in the module docstring). ASH turns both off and does not rely on
+        that alone. When no private directory outside the scanned tree is available
+        the scanner run's directory is made inside it (``utils/tool_config_dir``),
+        and ggshield is not run from there.
+
+        Raises:
+            ScannerError: The directory is inside ``target`` or the scan's root.
+        """
+        directory = Path(empty_tool_directory(WORKING_DIR_NAME, context=self.context))
+        for root in (Path(target), self._scan_root()):
+            if resolves_inside(directory, root):
+                raise ScannerError(
+                    f"Not running ggshield on {Path(target).as_posix()}: the "
+                    f"directory it would run in, '{directory.as_posix()}', is inside "
+                    "the scanned tree, because no private directory outside it is "
+                    "available. ggshield reads a .env file and a .gitguardian.yaml "
+                    "from the directory it runs in, and either can change where its "
+                    "files and API key are sent. ASH turns both off, but does not run "
+                    "ggshield from inside the scanned tree. Set TMPDIR to a "
+                    "directory only this account can write, or pass --output-dir "
+                    "with a directory outside the scanned tree."
+                )
+        return directory
+
     def _subprocess_cwd(self, results_dir: Path) -> Path | None:
-        """A new empty directory, so no ``.gitguardian.yaml`` of the tree is read."""
-        return empty_tool_directory("ash-ggshield-cwd", context=self.context)
+        """The new empty directory ``_execute_scan`` made, outside the scanned tree."""
+        if self._working_dir is None:
+            raise ScannerError("GgshieldScanner has no working directory for this run")
+        return self._working_dir
 
     def _refuse_upload_of_output_dir(self, target: Path) -> None:
         """Refuse a target that holds ASH's own output directory.
@@ -726,15 +850,22 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
         self,
         target: Path,
         results_file: Path,
+        config_file: Path,
         exclusions: Sequence[str] = (),
     ) -> List[str]:
         """The full ggshield argv for one target; the scan path follows ``--``.
 
-        ``exclusions`` are the ``--exclude`` arguments ``_link_exclusions`` made; they
-        belong to ``path``, so they go before ``--``, after which every word is a path.
+        ``config_file`` is the empty file ``-c`` names, and ``-c`` and
+        ``--no-check-for-updates`` are options of ggshield itself, so they come before
+        the subcommands. ``exclusions`` are the ``--exclude`` arguments
+        ``_link_exclusions`` made; they belong to ``path``, so they go before ``--``,
+        after which every word is a path.
         """
         return [
             self.command or _COMMAND,
+            "-c",
+            Path(config_file).as_posix(),
+            "--no-check-for-updates",
             *self.subcommands,
             "--recursive",
             "--yes",
@@ -756,23 +887,31 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
             raise ScannerError("GgshieldScanner has no results directory")
         # One instance scans source and then converted; the base keeps the worst code.
         self.exit_code = 0
-        # The two refusals that take no walk come first, then the walk for links.
+        # A refusal leaves no directory of an earlier target to be handed to the run.
+        self._working_dir = None
+        # The two refusals that take no walk come first, then the directory ggshield
+        # runs in, then the walk for links.
         self._refuse_upload_of_output_dir(target)
         self._refuse_upload_of_ignored_paths(global_ignore_paths)
+        working_dir = self._new_working_dir(target)
         exclusions = self._link_exclusions(target)
+        config_file = empty_tool_config(EMPTY_CONFIG_NAME, "", context=self.context)
         results_file = (
             Path(self.results_dir).absolute().joinpath(target_type, "ggshield.sarif")
         )
         results_file.parent.mkdir(exist_ok=True, parents=True)
         # A report left by an earlier run must not be read as this run's.
         results_file.unlink(missing_ok=True)
-        final_args = self._build_arguments(target, results_file, exclusions)
+        final_args = self._build_arguments(
+            target, results_file, config_file, exclusions
+        )
         self._plugin_log(
             f"Running: {' '.join(final_args)}",
             target_type=target_type,
             level=logging.DEBUG,
         )
-        return final_args, results_file, None
+        self._working_dir = working_dir
+        return final_args, results_file, ggshield_environment(snapshot_environ())
 
     def _process_command_response(self, response: Dict[str, Any]) -> None:
         """Count the exit code and keep ggshield's stderr out of ``self.errors``."""
@@ -862,9 +1001,13 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
 
 __all__ = [
     "API_KEY_ENV",
+    "DONT_LOAD_ENV",
+    "EMPTY_CONFIG_NAME",
     "GGSHIELD_DEFAULT_VERSION_CONSTRAINT",
     "GgshieldScanner",
     "GgshieldScannerConfig",
     "GgshieldScannerConfigOptions",
+    "WORKING_DIR_NAME",
+    "ggshield_environment",
     "link_exclusion_pattern",
 ]

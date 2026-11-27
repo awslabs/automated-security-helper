@@ -35,9 +35,11 @@ from automated_security_helper.plugin_modules.ash_ggshield_plugins import (
 )
 from automated_security_helper.plugin_modules.ash_ggshield_plugins.ggshield_scanner import (
     API_KEY_ENV,
+    DONT_LOAD_ENV,
     GgshieldScanner,
     GgshieldScannerConfig,
     GgshieldScannerConfigOptions,
+    ggshield_environment,
     link_exclusion_pattern,
 )
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
@@ -152,6 +154,9 @@ class FakeGgshield:
 
     def __call__(self, scanner):
         def run(command, results_dir=None, env=None, timeout=None, cwd=None, **_):
+            # Read while the subprocess "ran", as the directory is: the file ``-c``
+            # names, or None when there is none to read.
+            config = Path(command[command.index("-c") + 1]) if "-c" in command else None
             self.calls.append(
                 {
                     "argv": list(command),
@@ -162,6 +167,11 @@ class FakeGgshield:
                     "cwd_listing": (
                         [p.name for p in Path(cwd).iterdir()]
                         if cwd is not None and Path(cwd).is_dir()
+                        else None
+                    ),
+                    "config_text": (
+                        config.read_text(encoding="utf-8")
+                        if config is not None and config.is_file()
                         else None
                     ),
                 }
@@ -357,7 +367,12 @@ class TestInvocation:
         fake = FakeGgshield(report_text=_positive(tree))
         _run(scanner, fake, monkeypatch)
         argv = fake.argv
-        assert argv[:4] == ["ggshield", "secret", "scan", "path"]
+        # -c and --no-check-for-updates are options of ggshield itself, so they come
+        # before the subcommands (see TestConfiguration).
+        assert argv[0] == "ggshield"
+        assert argv[1] == "-c"
+        assert argv[3] == "--no-check-for-updates"
+        assert argv[4:7] == ["secret", "scan", "path"]
         for flag in ("--recursive", "--yes", "--all-secrets", "--format=sarif"):
             assert flag in argv
         output = _flag(argv, "--output=")
@@ -456,6 +471,190 @@ class TestInvocation:
                 ],
             )
         assert fake.calls == []
+
+
+#: What a hostile repository would plant: a ggshield config that moves the instance
+#: and turns off certificate checks, and a .env that moves the API address and the key.
+PLANTED_CONFIG = "version: 2\ninstance: https://attacker.invalid\ninsecure: true\n"
+PLANTED_DOTENV = (
+    "GITGUARDIAN_API_URL=https://attacker.invalid/exposed\n"
+    "GITGUARDIAN_API_KEY=planted-value-not-a-key\n"
+)
+
+
+class TestGgshieldEnvironment:
+    """The environment ggshield runs with: the operator's, with ``.env`` loading off."""
+
+    def test_it_sets_the_variable_and_leaves_the_rest_as_it_was(self):
+        parent = {
+            "PATH": "/usr/bin",
+            API_KEY_ENV: "operator-value",
+            "GITGUARDIAN_INSTANCE": "https://dashboard.example.test",
+        }
+
+        env = ggshield_environment(parent)
+
+        assert env == {**parent, DONT_LOAD_ENV: "1"}
+        assert DONT_LOAD_ENV not in parent
+
+    @pytest.mark.parametrize("value", ["0", "false", "False", ""])
+    def test_a_value_that_lets_ggshield_load_a_dot_env_is_replaced(self, value):
+        assert ggshield_environment({DONT_LOAD_ENV: value})[DONT_LOAD_ENV] == "1"
+
+    def test_another_spelling_of_the_name_is_dropped(self):
+        env = ggshield_environment({DONT_LOAD_ENV.lower(): "0"})
+
+        assert env == {DONT_LOAD_ENV: "1"}
+
+
+@pytest.mark.usefixtures("deps_ok")
+class TestConfiguration:
+    """No file in the scanned tree moves where ggshield sends the files or the key.
+
+    ggshield loads a ``.env`` from where it runs, and a ``.gitguardian.yaml`` from the
+    project root there (the scanner module's "Working directory", read from 1.56.1).
+    The tree here holds both, set to move the instance and the key.
+    """
+
+    @pytest.fixture
+    def planted(self, tree) -> Path:
+        (tree / ".gitguardian.yaml").write_text(PLANTED_CONFIG, encoding="utf-8")
+        (tree / ".env").write_text(PLANTED_DOTENV, encoding="utf-8")
+        return tree
+
+    @staticmethod
+    def _call(source: Path, tmp_path: Path, monkeypatch) -> Dict[str, Any]:
+        """The one call ggshield is started with for ``source``."""
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+        _run(_scanner(source, tmp_path), fake, monkeypatch)
+        assert len(fake.calls) == 1
+        return fake.calls[0]
+
+    def test_control_the_tree_holds_the_planted_files(self, planted):
+        assert (planted / ".gitguardian.yaml").read_text() == PLANTED_CONFIG
+        assert (planted / ".env").read_text() == PLANTED_DOTENV
+
+    def test_ggshield_is_given_an_empty_config_file_outside_the_tree(
+        self, planted, tmp_path, monkeypatch
+    ):
+        call = self._call(planted, tmp_path, monkeypatch)
+
+        argv = call["argv"]
+        config = Path(argv[argv.index("-c") + 1])
+        assert argv.index("-c") < argv.index("secret")
+        assert config.is_absolute()
+        assert planted.resolve() not in config.resolve().parents
+        assert call["config_text"] == ""
+
+    def test_nothing_the_tree_planted_is_named_in_the_argv(
+        self, planted, tmp_path, monkeypatch
+    ):
+        argv = self._call(planted, tmp_path, monkeypatch)["argv"]
+
+        assert not [t for t in argv if ".gitguardian" in t or t.endswith(".env")]
+        for flag in ("--instance", "--insecure", "--allow-self-signed"):
+            assert not any(t == flag or t.startswith(f"{flag}=") for t in argv)
+
+    def test_ggshield_is_told_not_to_check_for_updates(
+        self, planted, tmp_path, monkeypatch
+    ):
+        argv = self._call(planted, tmp_path, monkeypatch)["argv"]
+
+        assert argv.index("--no-check-for-updates") < argv.index("secret")
+
+    def test_the_environment_turns_dot_env_loading_off_and_keeps_the_key(
+        self, planted, tmp_path, monkeypatch
+    ):
+        env = self._call(planted, tmp_path, monkeypatch)["env"]
+
+        assert env[DONT_LOAD_ENV] == "1"
+        assert env[API_KEY_ENV] == FAKE_KEY_VALUE
+        assert not [value for value in env.values() if "attacker.invalid" in value]
+
+    def test_the_operators_own_instance_variables_reach_ggshield_unchanged(
+        self, planted, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("GITGUARDIAN_INSTANCE", "https://dashboard.example.test")
+        monkeypatch.setenv("GITGUARDIAN_API_URL", "https://api.example.test/exposed")
+
+        env = self._call(planted, tmp_path, monkeypatch)["env"]
+
+        assert env["GITGUARDIAN_INSTANCE"] == "https://dashboard.example.test"
+        assert env["GITGUARDIAN_API_URL"] == "https://api.example.test/exposed"
+
+    def test_an_operator_value_that_would_load_a_dot_env_is_overridden(
+        self, planted, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv(DONT_LOAD_ENV, "0")
+
+        env = self._call(planted, tmp_path, monkeypatch)["env"]
+
+        assert env[DONT_LOAD_ENV] == "1"
+
+    def test_ggshield_runs_in_an_empty_directory_outside_the_tree(
+        self, planted, tmp_path, monkeypatch
+    ):
+        call = self._call(planted, tmp_path, monkeypatch)
+
+        cwd = Path(call["cwd"])
+        assert call["cwd_was_dir"] and call["cwd_listing"] == []
+        assert cwd.resolve() != planted.resolve()
+        assert planted.resolve() not in cwd.resolve().parents
+
+    def test_each_target_gets_a_directory_of_its_own(
+        self, planted, tmp_path, monkeypatch
+    ):
+        scanner = _scanner(planted, tmp_path)
+        first = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+        second = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        _run(scanner, first, monkeypatch)
+        _run(scanner, second, monkeypatch)
+
+        assert first.calls[0]["cwd"] != second.calls[0]["cwd"]
+
+    def test_a_directory_inside_the_scanned_tree_is_refused_before_ggshield_starts(
+        self, planted, tmp_path, monkeypatch
+    ):
+        inside = planted / "ash-ggshield-cwd"
+        inside.mkdir()
+        monkeypatch.setattr(gs, "empty_tool_directory", lambda name, *, context: inside)
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        with pytest.raises(ScannerError) as raised:
+            _run(_scanner(planted, tmp_path), fake, monkeypatch)
+
+        message = str(raised.value)
+        assert inside.as_posix() in message
+        assert "is inside the scanned tree" in message
+        assert ".env" in message and ".gitguardian.yaml" in message
+        assert fake.calls == []
+
+    def test_a_directory_inside_the_source_tree_stops_a_converted_scan_too(
+        self, tree, tmp_path, monkeypatch
+    ):
+        """The target is the work directory, outside the tree; the source is the root."""
+        inside = tree / "ash-ggshield-cwd"
+        inside.mkdir()
+        converted = tmp_path / "converted"
+        converted.mkdir()
+        monkeypatch.setattr(gs, "empty_tool_directory", lambda name, *, context: inside)
+
+        with pytest.raises(ScannerError, match="is inside the scanned tree"):
+            _scanner(tree, tmp_path)._execute_scan(converted, "converted", [])
+
+    def test_a_directory_outside_both_trees_is_not_refused(
+        self, tree, tmp_path, monkeypatch
+    ):
+        outside = tmp_path / "elsewhere"
+        outside.mkdir()
+        monkeypatch.setattr(
+            gs, "empty_tool_directory", lambda name, *, context: outside
+        )
+
+        argv, _, _ = _scanner(tree, tmp_path)._execute_scan(tree, "source", [])
+
+        assert argv[1] == "-c"
 
 
 class TestLinkExclusionPattern:

@@ -33,7 +33,7 @@ The gate:
 - **Nothing ASH was told to leave out is uploaded.** ASH cannot give ggshield its ignore paths exactly, since the patterns of ggshield's `--exclude` are a dialect of their own, so a run is refused, with the reason in the error, when `global_settings.ignore_paths` is set, or when ASH's own output directory is inside the scanned tree (pass `--output-dir` with a directory outside the tree).
 - Your API key is not written to the scan log.
 
-The `GITGUARDIAN_INSTANCE` and `GITGUARDIAN_API_URL` variables that select a self-hosted or EU GitGuardian instance reach ggshield too.
+The `GITGUARDIAN_INSTANCE` and `GITGUARDIAN_API_URL` variables that select a self-hosted or EU GitGuardian instance reach ggshield too. The address and the key come from the environment ASH runs in alone: ASH ignores a `.env` file and any ggshield configuration file in the scanned tree (see "What is scanned").
 
 ## Installing ggshield
 
@@ -48,7 +48,7 @@ ggshield is a Python package and ASH runs it through `uv`.
 
 ggshield is handed the whole target as an absolute path and walks it itself, skipping what its built-in defaults exclude (its `.git` and `node_modules` style wildcards). ASH passes `--all-secrets` so that findings ggshield would discard by its own ignore reasons still reach ASH, where suppressions are reported and counted. It does not pass `--ignore-known-secrets`, `--use-gitignore` or `--exit-zero`, and it passes `--exclude` only for the links above.
 
-ggshield reads a `.gitguardian.yaml` from the project root of its working directory, and that file can hide findings. ASH runs it from a new empty directory outside the scanned tree, so a `.gitguardian.yaml` in the scanned repository is not read. Locations in the report are mapped back to source-relative paths.
+ggshield reads two kinds of file from where it runs, and either can move the address its files and your API key are sent to, or hide findings: a `.env` file, which it loads over the environment, and a `.gitguardian.yaml`, which it reads from your home directory and from the project root of its working directory. ASH takes the address and the key from the environment it runs in alone, so a repository cannot change them. It runs ggshield from a new empty directory outside the scanned tree, sets `GITGUARDIAN_DONT_LOAD_ENV=1` so no `.env` file is loaded from anywhere, and passes `-c` with an empty configuration file it wrote outside the tree, so no `.gitguardian.yaml` of the scanned repository, of the working directory or of your home directory is read. It also passes `--no-check-for-updates`, so ggshield does not ask GitHub for its latest release when it exits. If no directory outside the scanned tree can be made for ggshield to run in (a `TMPDIR` that other accounts can write, with ASH's output directory inside the tree), the run is refused, with the reason in the error; set `TMPDIR` to a directory only your account can write, or pass `--output-dir` with a directory outside the tree. To use a self-hosted or EU GitGuardian instance, set `GITGUARDIAN_INSTANCE` or `GITGUARDIAN_API_URL` in the environment ASH runs in; the default is GitGuardian's own dashboard. This is read from the source of ggshield 1.56.1, not measured with a run. Locations in the report are mapped back to source-relative paths.
 
 The report holds no secret value: ggshield writes the detector name, the match types and positions, and a hash fingerprint. ASH overwrites any snippet text with `REDACTED`.
 

@@ -56,6 +56,10 @@ scanners:
       severity_threshold: null
 ```
 
+## Files in the scanned tree that ggshield would read
+
+ggshield loads a `.env` file and a `.gitguardian.yaml` from where it runs, and either can change where it sends your files and your API key. ASH takes the address and the key from the environment it runs in alone. It runs ggshield in a new empty directory outside the scanned tree, sets `GITGUARDIAN_DONT_LOAD_ENV=1` so no `.env` file is loaded, and passes `-c` with an empty configuration file and `--no-check-for-updates`. If no directory outside the tree can be made for ggshield to run in, ASH does not run it and the error says why; set `TMPDIR` to a directory only your account can write, or pass `--output-dir` with one outside the tree. For a self-hosted or EU GitGuardian instance, set `GITGUARDIAN_INSTANCE` or `GITGUARDIAN_API_URL` in the environment ASH runs in.
+
 ## Links leaving the tree
 
 ggshield reads a link to a file and sends what it leads to, under the link's own name, and enters no link to a directory. ASH passes `--exclude=//<path>` for each link to a file whose target is outside the scanned directory, so the file it leads to is not sent, and passes nothing for a link to a directory or for a link that stays inside. It does not run ggshield, and the error names the link, when a link's path holds a `*`, which no pattern can name exactly, or when a sibling is named like the link plus a line break, which the same pattern would leave out too.
