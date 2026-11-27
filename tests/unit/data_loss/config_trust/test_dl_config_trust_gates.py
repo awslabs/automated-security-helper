@@ -90,7 +90,8 @@ def test_wrong_type_a_repository_cannot_turn_on_the_s3_reporter(tmp_path, captur
     config = resolve_config(source_dir=repo)
 
     _siblings_survive(config)
-    assert config.reporters.s3.enabled is False
+    # The s3 section is a mapping in the segment's extras, not a typed field.
+    assert config.get_plugin_config("reporter", "s3")["enabled"] is False
     assert_ash_warning_naming(capture, "reporters.s3")
 
 
@@ -104,7 +105,8 @@ def test_bad_path_a_repository_cannot_choose_the_s3_bucket(tmp_path, capture):
     _siblings_survive(config)
     assert_ash_warning_naming(capture, "reporters.s3.options.bucket_name")
     assert "dl-bucket" not in " ".join(ash_messages(capture))
-    assert not config.reporters.s3.options.bucket_name
+    section = config.get_plugin_config("reporter", "s3") or {}
+    assert not (section.get("options") or {}).get("bucket_name")
 
 
 def test_unknown_field_scan_settings_entries_a_repository_may_not_set_are_named(

@@ -33,7 +33,7 @@ BOTH = (
   cdk_nag:
     enabled: true
     options:
-      nag_packs: {AwsSolutionsChecks: true}
+      nag_packs: {HIPAASecurityChecks: true}
   cdk-nag:
     enabled: false
 """
@@ -62,7 +62,9 @@ def test_repeated_key_the_declared_spelling_wins_and_the_lost_key_is_named(
     _siblings_survive(config)
     assert config.scanners.cdk_nag.enabled is False
     dumped = config.scanners.model_dump(by_alias=True)
-    assert dumped["cdk-nag"]["options"]["nag_packs"] == {"AwsSolutionsChecks": True}
+    # HIPAASecurityChecks is false unless the section sets it, so true is the
+    # kept spelling's own value and not a default.
+    assert dumped["cdk-nag"]["options"]["nag_packs"]["HIPAASecurityChecks"] is True
     record = assert_ash_warning_naming(
         capture,
         ".ash.yaml",
@@ -135,7 +137,7 @@ def test_unknown_field_a_variant_that_sets_other_keys_loses_nothing(tmp_path, ca
     write_text(
         tmp_path / ".ash.yaml",
         HEAD
-        + "  cdk_nag:\n    options:\n      nag_packs: {AwsSolutionsChecks: true}\n"
+        + "  cdk_nag:\n    options:\n      nag_packs: {HIPAASecurityChecks: true}\n"
         + "  cdk-nag:\n    enabled: false\n",
     )
 
@@ -143,6 +145,8 @@ def test_unknown_field_a_variant_that_sets_other_keys_loses_nothing(tmp_path, ca
 
     _siblings_survive(config)
     assert config.scanners.cdk_nag.enabled is False
+    dumped = config.scanners.model_dump(by_alias=True)
+    assert dumped["cdk-nag"]["options"]["nag_packs"]["HIPAASecurityChecks"] is True
     assert_no_ash_warning(capture)
 
 

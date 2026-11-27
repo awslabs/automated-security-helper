@@ -14,6 +14,10 @@ from tests.unit.data_loss.dl_kit.dl_oracle import (
 
 pytestmark = pytest.mark.unit
 
+#: Not the model's default (3): a value read from the alias spelling is told
+#: apart from the default a dropped alias would leave.
+KEPT = 7
+
 BOTH = """\
 project_name: dl-demo
 fail_on_findings: false
@@ -22,7 +26,7 @@ global_settings:
 {lead}mcp_resource_management:
   scan_timeout_seconds: 600
 mcp-resource-management:
-  max_concurrent_scans: 3
+  max_concurrent_scans: 7
 """
 
 
@@ -36,11 +40,15 @@ def _default(field):
     return MCPResourceManagementConfig.model_fields[field].default
 
 
+def test_control_the_kept_value_is_not_the_default():
+    assert KEPT != _default("max_concurrent_scans")
+
+
 def _assert_rule_result(config):
     assert config.project_name == "dl-demo"
     assert config.fail_on_findings is False
     assert config.global_settings.severity_threshold == "LOW"
-    assert config.mcp_resource_management.max_concurrent_scans == 3
+    assert config.mcp_resource_management.max_concurrent_scans == KEPT
     assert config.mcp_resource_management.scan_timeout_seconds == _default(
         "scan_timeout_seconds"
     )
@@ -88,10 +96,10 @@ def test_repeated_key_an_extending_file_with_both_spellings_names_what_is_left_o
     [
         (
             "mcp_resource_management:\n  scan_timeout_seconds: 600\n"
-            "mcp-resource-management:\n  max_concurrent_scans: 3\n"
+            "mcp-resource-management:\n  max_concurrent_scans: 7\n"
         ),
         (
-            "mcp-resource-management:\n  max_concurrent_scans: 3\n"
+            "mcp-resource-management:\n  max_concurrent_scans: 7\n"
             "mcp_resource_management:\n  scan_timeout_seconds: 600\n"
         ),
     ],
@@ -144,12 +152,12 @@ def test_wrong_type_a_value_that_is_not_a_mapping_is_named_as_left_out(
     write_text(
         tmp_path / ".ash.yaml",
         "patch: []\nmcp_resource_management: 5\n"
-        "mcp-resource-management:\n  max_concurrent_scans: 3\n",
+        "mcp-resource-management:\n  max_concurrent_scans: 7\n",
     )
 
     config = resolve_config(source_dir=tmp_path)
 
-    assert config.mcp_resource_management.max_concurrent_scans == 3
+    assert config.mcp_resource_management.max_concurrent_scans == KEPT
     assert_ash_warning_naming(
         capture,
         ".ash.yaml",
@@ -163,12 +171,12 @@ def test_empty_field_an_empty_section_leaves_nothing_out(tmp_path, capture):
     write_text(
         tmp_path / ".ash.yaml",
         "patch: []\nmcp_resource_management: {}\n"
-        "mcp-resource-management:\n  max_concurrent_scans: 3\n",
+        "mcp-resource-management:\n  max_concurrent_scans: 7\n",
     )
 
     config = resolve_config(source_dir=tmp_path)
 
-    assert config.mcp_resource_management.max_concurrent_scans == 3
+    assert config.mcp_resource_management.max_concurrent_scans == KEPT
     assert_no_ash_warning(capture)
 
 
@@ -181,11 +189,11 @@ def test_control_two_documents_each_writing_one_spelling_merge_key_by_key(
     )
     write_text(
         tmp_path / ".ash.yaml",
-        "extends: base.yaml\nmcp-resource-management:\n  max_concurrent_scans: 3\n",
+        "extends: base.yaml\nmcp-resource-management:\n  max_concurrent_scans: 7\n",
     )
 
     config = resolve_config(source_dir=tmp_path)
 
     assert config.mcp_resource_management.scan_timeout_seconds == 600
-    assert config.mcp_resource_management.max_concurrent_scans == 3
+    assert config.mcp_resource_management.max_concurrent_scans == KEPT
     assert_no_ash_warning(capture)

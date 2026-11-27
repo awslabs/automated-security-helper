@@ -29,7 +29,8 @@ def test_repeated_key_the_section_that_is_not_read_is_named_once(capture):
     first = config.get_plugin_config("scanner", "trivy-repo")
     config.get_plugin_config("scanner", "trivy-repo")
 
-    assert first.enabled is True
+    # A plugin's section is the mapping the document wrote, not a model.
+    assert first["enabled"] is True
     assert_ash_warning_naming(
         capture, "name the same scanner", "Only scanners.trivy-repo is read"
     )
