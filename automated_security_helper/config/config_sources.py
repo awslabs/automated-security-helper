@@ -3740,6 +3740,8 @@ def deep_merge(
 
 _MAPPING_KEY = object()
 _LIST_KEY = object()
+_SET_KEY = object()
+_TUPLE_KEY = object()
 
 
 def _equality_key(value: Any) -> Any:
@@ -3747,7 +3749,14 @@ def _equality_key(value: Any) -> Any:
     are (``1``, ``1.0`` and ``True`` are one; two mappings with the same items
     in another order are one), so a list can be searched by hash.
 
-    Raises ``TypeError`` for a value with no hash of its own.
+    It covers every type the config loaders build: mappings, lists, sets (a
+    ``set`` and a ``frozenset`` with the same items are equal, so they share a
+    tag), and tuples (their own tag: a list is never equal to a tuple), at any
+    depth (a YAML ``!!omap`` entry is a list of tuples that can hold a
+    mapping), and the scalars, which hash.
+
+    Raises ``TypeError`` for any other value with no hash of its own; the
+    loaders never build one.
     """
     if isinstance(value, dict):
         return (
@@ -3756,6 +3765,10 @@ def _equality_key(value: Any) -> Any:
         )
     if isinstance(value, list):
         return (_LIST_KEY, tuple(_equality_key(item) for item in value))
+    if isinstance(value, (set, frozenset)):
+        return (_SET_KEY, frozenset(_equality_key(item) for item in value))
+    if isinstance(value, tuple):
+        return (_TUPLE_KEY, tuple(_equality_key(item) for item in value))
     hash(value)
     return value
 
@@ -3765,6 +3778,8 @@ def _positions_not_in(base: List[Any], overlay: List[Any]) -> List[int]:
     in one pass over each list (a scan of ``overlay`` per entry of ``base`` is
     quadratic, and both lists can come from the files of a scanned tree)."""
     held = set()
+    # Only a value of a type the loaders never build lands here; were it
+    # common, the scan below would be the quadratic one again.
     unhashed: List[Any] = []
     for entry in overlay:
         try:
