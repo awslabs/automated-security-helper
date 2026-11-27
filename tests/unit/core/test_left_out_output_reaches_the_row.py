@@ -642,7 +642,10 @@ class TestAScannerWhoseTargetsBothLeftResultsOut:
             )
         ]
 
-    def test_a_target_that_left_nothing_out_adds_nothing(self):
+    def test_control_a_target_that_left_nothing_out_adds_nothing(self):
+        """A target that left nothing out is in neither count: the line is the one
+        the other target gives alone, so the summing cannot fail it by adding a
+        clean target's results to what was reported."""
         entries = output_left_out(
             _model_of(
                 source=_target(read=12, left_out=1),
