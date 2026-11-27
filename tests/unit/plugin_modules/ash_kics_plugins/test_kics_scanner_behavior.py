@@ -1016,9 +1016,11 @@ class TestWhatKicsSends:
         _run(scanner, fake, monkeypatch)
         env = fake.calls[0]["env"]
         assert env is not None, "an environment of its own, not the parent's"
-        assert "SENTRY_DSN" not in env
-        assert "KICS_QUERIES_PATH" not in env
-        assert "KICS_LIBRARIES_PATH" not in env
+        # By its names: a failure would print the whole environment.
+        names = set(env)
+        assert "SENTRY_DSN" not in names
+        assert "KICS_QUERIES_PATH" not in names
+        assert "KICS_LIBRARIES_PATH" not in names
         assert env["UNRELATED_TEST_SETTING"] == "kept"
         assert env["DISABLE_CRASH_REPORT"] == "false"
         assert env["KICS_DESCRIPTIONS_ENDPOINT"] == ks.CLOSED_DESCRIPTIONS_ENDPOINT

@@ -570,7 +570,11 @@ class TestConfiguration:
 
         assert env[DONT_LOAD_ENV] == "1"
         assert env[API_KEY_ENV] == FAKE_KEY_VALUE
-        assert not [value for value in env.values() if "attacker.invalid" in value]
+        # The names that hold a planted value: a failure would print the values.
+        leaked = sorted(
+            name for name, value in env.items() if "attacker.invalid" in value
+        )
+        assert not leaked
 
     def test_the_operators_own_instance_variables_reach_ggshield_unchanged(
         self, planted, tmp_path, monkeypatch

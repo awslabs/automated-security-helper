@@ -128,5 +128,7 @@ def test_a_name_the_returned_environment_lacks_is_not_in_the_childs(
 
     assert run.call_count == 1, run.call_count
     child_env = run.call_args.kwargs["env"]
-    assert PARENT_ONLY not in child_env, sorted(child_env)
+    # By its names: a failure would print the whole environment.
+    child_names = set(child_env)
+    assert PARENT_ONLY not in child_names, sorted(child_names)
     assert child_env[SCANNER_ONLY] == "set-by-the-scanner"
