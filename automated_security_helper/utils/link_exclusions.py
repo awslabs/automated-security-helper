@@ -226,11 +226,11 @@ def links_leaving_target(
 
     ``skip_directories`` are directories below ``target`` (relative paths) that the
     tool is itself given as exclusions and keeps out, ASH's own output directory
-    for kics and dependency-check. A link under one is left out of the answer, as
-    the tool never opens what is in it. A directory the tool is not told to skip
-    stays in the walk. A link at the path of a skipped directory is kept: whether
-    the tool's option keeps a link out is the caller's to know, and the tools here
-    match what they are given by the identity of what it names.
+    for dependency-check. A link under one is left out of the answer, as the tool
+    never opens what is in it. A directory the tool is not told to skip stays in
+    the walk. A link at the path of a skipped directory is kept: whether the tool's
+    option keeps a link out is the caller's to know, and the tools here match what
+    they are given by the identity of what it names.
     """
     directory_links: List[str] = []
     file_links = file_links_leaving_tree(target, directory_links=directory_links)
@@ -314,21 +314,6 @@ def links_leaving_refusal(target: str | Path, tool: str, because: str) -> str | 
     if not links:
         return None
     return link_refusal_text(target, tool, links[0], because)
-
-
-def unmeasured_link_refusal(target: str | Path, tool: str) -> str | None:
-    """``links_leaving_refusal`` for a tool whose treatment of a link is unmeasured.
-
-    No module, README or capture of these scanners records whether the tool follows
-    a link, so ASH cannot say it reads none: the target is refused and the tool is
-    not started. A later measurement can relax one scanner.
-    """
-    return links_leaving_refusal(
-        target,
-        tool,
-        f"how {tool} treats a link has not been measured, so it might read the "
-        "file it points at.",
-    )
 
 
 def walked_files(target: str | Path) -> tuple[List[str], List[str]]:

@@ -5,10 +5,11 @@
 
 ASH's scan set leaves out a link to a file whose target leaves the scanned tree, but
 only detect-secrets, cfn-nag, cdk-nag, npm-audit, actionlint, zizmor, cfn-lint,
-cfn-guard, guarddog and hadolint read the scan set. Every other scanner is handed a
-directory and walks it. bandit, checkov and ferret-scan are covered in their own tests
-(test_scanners_skip_links_leaving_the_tree.py and the ferret one). This covers the rest, and pins that every registered scanner is one of
-the kinds below, so a new one cannot be added without deciding which:
+cfn-guard, guarddog, hadolint and mcp-config read the scan set. Every other scanner is
+handed a directory and walks it. bandit, checkov and ferret-scan are covered in their
+own tests (test_scanners_skip_links_leaving_the_tree.py and the ferret one). This
+covers the rest, and pins that every registered scanner is one of the kinds below, so
+a new one cannot be added without deciding which:
 
 - grype and syft follow no link leaving their target (measured with grype 0.120.1
   and syft 1.54.1). Each link is still passed in ``--exclude``, as ``./<path>`` with
