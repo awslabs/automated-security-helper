@@ -10,10 +10,11 @@ The count is never lower than it was before the report's elements were named:
   always was, and is named;
 * a result that cannot be judged counts as one finding, and the count is never
   below the model's;
-* a `results` that is not a list (an object, a string, a boolean, a number or
-  null) cannot be walked as results: it counts as one finding too, and
-  --min-severity is still answered by the model's own results when the report
-  has no counted result at or above it;
+* a `results` that is not a list (an object, a string, a boolean or a number)
+  cannot be walked as results: it counts as one finding too, and --min-severity
+  is still answered by the model's own results when the report has no counted
+  result at or above it; a null is named and never lowers the count, but adds
+  no finding;
 * a report that cannot be read as a whole keeps the model's count, and says why;
 * a key the report writes twice is read as its last copy, as it always was, is
   named, and the count is never below the scan's own.
@@ -76,7 +77,13 @@ def _report_document() -> dict:
 
 
 def _setup(
-    tmp_path, monkeypatch, report, *, model_has_a_finding=True, model_severity="HIGH"
+    tmp_path,
+    monkeypatch,
+    report,
+    *,
+    model_has_a_finding=True,
+    model_severity="HIGH",
+    model_actionable=1,
 ):
     """A model that counts one actionable finding, and the report written by
     this run (*report*: a document, text or bytes).
@@ -131,8 +138,8 @@ def _setup(
     record_reports_written(results, [("ash.sarif", "sarif")])
     metric = ScannerMetrics(
         scanner_name="bandit",
-        status="FAILED",
-        actionable=1,
+        status="FAILED" if model_actionable else "PASSED",
+        actionable=model_actionable,
         targets_attempted=1,
         targets_failed=0,
     )
@@ -209,8 +216,9 @@ ELEMENT_ROWS = {
         1,
     ),
     # A `results` that is not a list cannot be walked as results, whatever it
-    # is: it counts as one finding, so the count never falls below the model's
-    # (1), where an object or a string read as holding nothing counted 0.
+    # is: the count never falls below the model's (1), where an object or a
+    # string read as holding nothing counted 0. A null states nothing, so it
+    # adds no finding of its own (see the clean-scan row below).
     "results-a-number": (
         lambda doc: with_value_at(doc, "/runs/0/results", 7),
         "runs[0].results",
@@ -271,7 +279,6 @@ def test_an_element_that_is_not_a_valid_result_is_named_and_still_counted(
         ELEMENT_ROWS["results-an-empty-string"],
         ELEMENT_ROWS["results-a-string"],
         ELEMENT_ROWS["results-true"],
-        ELEMENT_ROWS["results-null"],
     ],
     ids=[
         "result-not-an-object",
@@ -282,7 +289,6 @@ def test_an_element_that_is_not_a_valid_result_is_named_and_still_counted(
         "results-an-empty-string",
         "results-a-string",
         "results-true",
-        "results-null",
     ],
 )
 def test_a_bad_element_never_lets_the_count_fall_to_zero_when_the_report_has_findings(
@@ -313,6 +319,24 @@ def test_a_results_member_that_is_absent_reads_as_an_empty_list(
 
     assert _count(tmp_path, results) == 0
     assert_no_ash_warning(capture)
+
+
+def test_a_null_results_adds_no_finding_to_a_scan_the_model_counts_as_clean(
+    tmp_path, monkeypatch, capture
+):
+    """A null `results` is named, and the count is never below the model's, but
+    it is no finding: a scan whose own count is 0 stays at 0, where the null was
+    counted as one finding and a clean scan exited as if it had one."""
+    results, _ = _setup(
+        tmp_path,
+        monkeypatch,
+        with_value_at(_report_document(), "/runs/0/results", None),
+        model_has_a_finding=False,
+        model_actionable=0,
+    )
+
+    assert _count(tmp_path, results) == 0
+    assert_ash_warning_naming(capture, "ash.sarif", "runs[0].results")
 
 
 @pytest.mark.parametrize(

@@ -7037,6 +7037,9 @@ def _gating_actionable_count(
             # then meets --min-severity like any result, so a minimum above
             # that one is still answered by the model's own results.
             unreadable_qualifies = _SEVERITY_RANK[MinSeverity.MEDIUM] >= min_sev_rank
+            # Set when such an element was counted as a finding. A repeated key
+            # stands for the findings its first copy may hold.
+            unjudged_counted = repeated_key is not None
             for run_number, sarif_run in enumerate(sarif_json["runs"]):
                 if not isinstance(sarif_run, dict):
                     # No results can be taken from it, and it cannot be judged:
@@ -7044,19 +7047,26 @@ def _gating_actionable_count(
                     invalid_elements.append(f"runs[{run_number}]")
                     unreadable += 1
                     sarif_active += 1
+                    unjudged_counted = True
                     continue
-                # An absent `results` is an empty list. Any value that is not a
-                # list (null, an object, a string, a boolean, a number) cannot
-                # be walked as results: it counts as one finding, and the
-                # count is never below the model's. A null is kept here, as it
-                # was before the elements were named: reading it as empty would
-                # count less than the model's count where the report said
-                # nothing readable.
+                # An absent `results` is an empty list. A null is named, and
+                # the count is never below the model's, but it adds no finding
+                # of its own: it states nothing, so a scan the model counts as
+                # clean stays clean, and a scan it counts findings in keeps
+                # them. Any other value that is not a list (an object, a
+                # string, a boolean, a number) cannot be walked as results: it
+                # counts as one finding, and the count is never below the
+                # model's.
                 run_results = sarif_run.get("results", [])
+                if run_results is None:
+                    invalid_elements.append(f"runs[{run_number}].results")
+                    unreadable += 1
+                    continue
                 if not isinstance(run_results, list):
                     invalid_elements.append(f"runs[{run_number}].results")
                     unreadable += 1
                     sarif_active += 1
+                    unjudged_counted = True
                     continue
                 for result_number, r in enumerate(run_results):
                     if not isinstance(r, dict):
@@ -7098,6 +7108,7 @@ def _gating_actionable_count(
                         )
                         unreadable += 1
                         sarif_active += 1
+                        unjudged_counted = True
                         continue
                     sarif_active += 1
                     if qualifies:
@@ -7116,7 +7127,11 @@ def _gating_actionable_count(
                 actionable_findings = max(
                     actionable_findings, sarif_active + non_sarif_actionable
                 )
-                if file_has_qualifying or non_sarif_qualifying or unreadable_qualifies:
+                if (
+                    file_has_qualifying
+                    or non_sarif_qualifying
+                    or (unjudged_counted and unreadable_qualifies)
+                ):
                     counted_in_file = True
             else:
                 actionable_findings = sarif_active + non_sarif_actionable
