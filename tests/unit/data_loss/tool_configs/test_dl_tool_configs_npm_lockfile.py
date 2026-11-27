@@ -1,4 +1,6 @@
-"""One bad element of an npm lockfile must not drop every entry's identity."""
+"""One bad element of an npm lockfile must not drop every entry's identity,
+unless the element makes the identity ambiguous: a lockfile that writes a key
+twice gives no identity, and says so."""
 
 import copy
 import json
@@ -250,18 +252,23 @@ def test_a_packages_key_whose_last_writing_is_not_an_object_gives_no_entries(
     )
 
 
-def test_a_repeated_entry_key_is_skipped_and_named(tmp_path, capture):
+def test_a_repeated_entry_key_gives_no_identity_and_is_named(tmp_path, capture):
+    # An entry left out would let the name and version lookup see one copy of a
+    # package where the file holds two (see the suppression tests beside this
+    # file), so the lockfile gives no entries at all.
     text = json_text_with_repeated_member(
         _DOC,
         "/packages/node_modules~1beta",
         {"version": "2.1.0", "description": CANARY},
     )
-    entries = _load(tmp_path, text)
-    assert entries is not None
-    survivors = [e for e in _expected(text) if e.key != "node_modules/beta"]
-    assert_siblings_survive(survivors, entries, bad_index=None, key=lambda e: e.key)
+    given = _load(tmp_path, text)
+    assert given is None, f"{len(given or [])} entries given"
     assert_ash_warning_naming(
-        capture, "package-lock.json", "'node_modules/beta'", "more than once"
+        capture,
+        "package-lock.json",
+        "'node_modules/beta'",
+        "more than once",
+        "no package identity",
     )
     assert_not_echoed(ash_messages(capture))
 
