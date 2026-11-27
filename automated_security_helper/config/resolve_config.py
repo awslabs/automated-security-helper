@@ -281,6 +281,19 @@ def _discovered_config_not_permitted(
     )
 
 
+def _nested_too_deeply(override: str) -> ASHConfigValidationError:
+    """The refusal of an override whose value nests past the recursion limit.
+
+    The wording is the one ``_refuse_unreadable_override_values`` gives the same
+    value when the parser itself fails on it: the key and the error's name,
+    never the value.
+    """
+    return ASHConfigValidationError(
+        f"Invalid config override: '{_override_key_as_written(override)}': "
+        "its value could not be read (RecursionError)"
+    )
+
+
 def _refuse_unreadable_override_values(config_overrides: Sequence[str]) -> None:
     for override in config_overrides:
         key, separator, value = override.partition("=")
@@ -320,12 +333,24 @@ def _anchored_operator_overrides(config_overrides: Sequence[str]) -> List[str]:
     _refuse_unreadable_override_values(config_overrides)
     cwd = working_directory()
     if cwd is not None:
-        return anchor_override_paths(config_overrides, cwd)
-    needs_a_directory = [
-        _override_key_as_written(override)
-        for override in config_overrides
-        if _needs_a_working_directory(override)
-    ]
+        # One override at a time, as anchor_override_paths reads them: a value
+        # the parser read but that is too deeply nested to be copied (the JSON
+        # reader's own limit is not the interpreter's on every version) is
+        # refused naming its key, not left to escape as a bare RecursionError.
+        anchored: List[str] = []
+        for override in config_overrides:
+            try:
+                anchored.extend(anchor_override_paths([override], cwd))
+            except RecursionError:
+                raise _nested_too_deeply(override) from None
+        return anchored
+    needs_a_directory: List[str] = []
+    for override in config_overrides:
+        try:
+            if _needs_a_working_directory(override):
+                needs_a_directory.append(_override_key_as_written(override))
+        except RecursionError:
+            raise _nested_too_deeply(override) from None
     if needs_a_directory:
         raise ASHConfigValidationError(
             f"--config-overrides {', '.join(needs_a_directory)} set a relative "
