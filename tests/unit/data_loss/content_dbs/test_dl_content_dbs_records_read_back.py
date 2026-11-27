@@ -14,7 +14,11 @@ import pytest
 
 from automated_security_helper.utils import content_db_staleness as staleness
 from tests.unit.data_loss.content_dbs.dl_content_dbs import NOW, fresh, stale_record
-from tests.unit.data_loss.dl_kit.dl_mutations import with_member, with_value_at
+from tests.unit.data_loss.dl_kit.dl_mutations import (
+    with_member,
+    with_value_at,
+    without_member,
+)
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     assert_ash_warning_naming,
     assert_no_ash_warning,
@@ -145,16 +149,30 @@ def test_a_record_without_its_measured_time_is_kept_as_unknown_age(capture):
     assert_ash_warning_naming(capture, "Unreadable content database record")
 
 
-def test_a_stale_record_listed_after_a_fresh_one_for_the_same_database_wins(capture):
-    stale_dict = stale_record("trivy-db").to_dict()
-    fresh_dict = dataclasses.replace(stale_record("trivy-db"), built=fresh()).to_dict()
-    properties = [{staleness.INVOCATION_PROPERTY: [fresh_dict, stale_dict]}]
+@pytest.mark.parametrize(
+    "order",
+    [
+        pytest.param(("fresh", "stale"), id="repeated-key-fresh-then-stale"),
+        pytest.param(("stale", "fresh"), id="repeated-key-stale-then-fresh"),
+    ],
+)
+def test_a_stale_record_wins_over_a_fresh_one_for_the_same_database_in_either_order(
+    capture, order
+):
+    # A rule that keeps the last record fails the order that lists the fresh one
+    # last, and one that keeps the first fails the order that lists it first.
+    listed = {
+        "stale": stale_record("trivy-db").to_dict(),
+        "fresh": dataclasses.replace(stale_record("trivy-db"), built=fresh()).to_dict(),
+    }
+    properties = [{staleness.INVOCATION_PROPERTY: [listed[kind] for kind in order]}]
 
     records = staleness.content_db_records(_recorded_results(properties))
 
     assert [r.name for r in records] == ["trivy-db"]
     assert records[0].stale
     assert records[0].built == stale_record("trivy-db").built
+    assert_no_ash_warning(capture)
 
 
 @pytest.mark.parametrize(
@@ -189,6 +207,40 @@ def test_a_stale_notification_with_no_record_still_counts_against_the_scan(
         "toolConfigurationNotifications[1]",
         "carries no content_database record",
     )
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        pytest.param(
+            lambda record: with_value_at(record, "/max_age_seconds", "abc"),
+            id="wrong-type-max-age",
+        ),
+        pytest.param(
+            lambda record: without_member(record, "/measured_at"),
+            id="missing-field-measured-at",
+        ),
+    ],
+)
+def test_a_stale_notification_with_an_unreadable_record_still_counts_against_the_scan(
+    capture, damage
+):
+    dicts = _record_dicts()
+    dicts[1] = damage(dicts[1])
+    notified = _notified_results(_as_notifications(dicts))
+
+    for enforced_only in (False, True):
+        records = staleness.stale_content_databases(
+            notified, enforced_only=enforced_only
+        )
+
+        assert sorted(r.name for r in records) == sorted(_NAMES)
+        middle = [r for r in records if r.name == "trivy-db"][0]
+        assert middle.scanner == stale_record("trivy-db").scanner
+        assert middle.stale
+        assert middle.enforced
+        _siblings(records, "trivy-db")
+    assert_ash_warning_naming(capture, "Unreadable stale-database record")
 
 
 def test_a_record_with_a_key_the_schema_does_not_define_reads_back_as_written(
