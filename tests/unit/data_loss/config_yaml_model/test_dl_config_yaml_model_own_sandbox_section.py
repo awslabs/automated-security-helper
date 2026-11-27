@@ -69,7 +69,9 @@ def _from_operators_file(tmp_path, written, operations=()):
 
 def _written_by_the_repository(tmp_path):
     """A config file inside the checkout it is scanned from. A grant list holds the
-    canary, which no text about the file may repeat."""
+    canary, which no text about the file may repeat. Every key is spelled as the
+    model reads it: a key it does not read is refused as an extra input, and the
+    resolution would end there, before the confinement says anything."""
     repo = tmp_path / "repo"
     mark_git_checkout(repo)
     inside = repo / "root.yaml"
@@ -79,7 +81,7 @@ def _written_by_the_repository(tmp_path):
                 "project_name": "repo",
                 "sandbox": {
                     "mode": "bwrap",
-                    "network-scanners": ["semgrep"],
+                    "network_scanners": ["semgrep"],
                     "extra_read_paths": [f"/opt/{CANARY}"],
                 },
             }
@@ -185,6 +187,7 @@ def test_a_section_the_repository_wrote_is_refused_in_one_warning_naming_the_fil
     assert "sandbox.extra_read_paths" in refusals[0]
     assert "sandbox.network_scanners" in refusals[0]
     assert_not_echoed(refusals)
+    assert_not_echoed(refusals, "semgrep")
     # What the section wrote grants nothing: no path, and no network list.
     assert config.sandbox.extra_read_paths == []
     assert config.sandbox.network_scanners is None
