@@ -21,6 +21,7 @@ REF = "registry.example.test/team/app:1"
 OWN = "registry.example.test/team/app"
 D1 = "sha256:" + "b" * 64
 D2 = "sha256:" + "a" * 64
+REQUEST_FOR_REF = "/images/registry.example.test/team/app:1/json"
 
 
 class _Response:
@@ -32,8 +33,12 @@ class _Response:
         return self._body if amount < 0 else self._body[:amount]
 
 
-def _engine(monkeypatch, tmp_path, body, status: int = 200):
-    """Feed *body* as the engine's reply; no socket is opened."""
+def _engine(monkeypatch, tmp_path, body, status: int = 200, ref: str = REF):
+    """Feed *body* as the engine's reply; no socket is opened.
+
+    Returns the function that asks for *ref*, and the list of request paths the
+    engine was sent, which the function fills as it runs.
+    """
     paths = []
 
     class Fake:
@@ -51,7 +56,7 @@ def _engine(monkeypatch, tmp_path, body, status: int = 200):
 
     monkeypatch.setattr(resolver, "_UnixHTTPConnection", Fake)
     sock = str(tmp_path / "engine.sock")
-    return lambda: resolver.inspect_digest(REF, sock)
+    return (lambda: resolver.inspect_digest(ref, sock)), paths
 
 
 def _record(**fields):
@@ -83,7 +88,7 @@ def _record(**fields):
 def test_the_engine_reply_gives_the_pinned_answer(
     monkeypatch, tmp_path, body, expected
 ):
-    ask = _engine(monkeypatch, tmp_path, body)
+    ask, _paths = _engine(monkeypatch, tmp_path, body)
 
     answer = ask()
 
@@ -95,7 +100,7 @@ def test_a_lone_surrogate_entry_is_skipped_and_the_id_is_used(monkeypatch, tmp_p
     text = json_text(document).replace(
         D1, D1 + LONE_SURROGATE.encode("unicode_escape").decode()
     )
-    ask = _engine(monkeypatch, tmp_path, text.encode())
+    ask, _paths = _engine(monkeypatch, tmp_path, text.encode())
 
     answer = ask()
 
@@ -110,7 +115,7 @@ def test_a_lone_surrogate_entry_is_skipped_and_the_id_is_used(monkeypatch, tmp_p
 def test_an_unreadable_reply_says_the_engine_could_not_be_asked(
     monkeypatch, tmp_path, body
 ):
-    ask = _engine(monkeypatch, tmp_path, body)
+    ask, _paths = _engine(monkeypatch, tmp_path, body)
 
     digest, why = ask()
 
@@ -120,7 +125,7 @@ def test_an_unreadable_reply_says_the_engine_could_not_be_asked(
 
 def test_an_oversized_reply_is_refused(monkeypatch, tmp_path):
     body = b" " * (resolver._MAX_INSPECT_BYTES + 1)
-    ask = _engine(monkeypatch, tmp_path, body)
+    ask, _paths = _engine(monkeypatch, tmp_path, body)
 
     answer = ask()
 
@@ -130,15 +135,67 @@ def test_an_oversized_reply_is_refused(monkeypatch, tmp_path):
 def test_a_repository_digest_of_the_wrong_type_falls_back_whole(
     monkeypatch, tmp_path, capture
 ):
-    ask = _engine(monkeypatch, tmp_path, _record(RepoDigests=5, Id=D2))
+    ask, paths = _engine(monkeypatch, tmp_path, _record(RepoDigests=5, Id=D2))
     image = ImageLocator(ref=REF)
+    asked = []
+
+    def inspector(ref):
+        asked.append(ref)
+        return ask()
 
     result = resolver.resolve_image_locator(
-        image, offline=True, inspector=("docker", lambda ref: ask())
+        image, offline=True, inspector=("docker", inspector)
     )
 
     assert result is image
+    assert asked == [REF]
+    assert paths == [REQUEST_FOR_REF]
     assert_ash_warning_naming(capture, REF, "could not be asked (TypeError)")
+
+
+def test_the_type_error_comes_from_reading_the_repository_digests(
+    monkeypatch, tmp_path
+):
+    ask, paths = _engine(monkeypatch, tmp_path, _record(RepoDigests=5, Id=D2))
+
+    with pytest.raises(TypeError, match="not iterable"):
+        ask()
+
+    assert paths == [REQUEST_FOR_REF]
+
+
+def test_the_request_path_for_a_reference_is_the_reference(monkeypatch, tmp_path):
+    ask, paths = _engine(monkeypatch, tmp_path, _record(Id=D2))
+
+    answer = ask()
+
+    assert answer == (D2, "")
+    assert paths == [REQUEST_FOR_REF]
+
+
+@pytest.mark.parametrize(
+    ("ref", "request_path"),
+    [
+        (
+            "registry.example.test/team/app:1?x=1",
+            "/images/registry.example.test/team/app:1%3Fx%3D1/json",
+        ),
+        (
+            "registry.example.test/team/app:1#frag",
+            "/images/registry.example.test/team/app:1%23frag/json",
+        ),
+    ],
+    ids=["question-mark", "number-sign"],
+)
+def test_a_reference_holding_a_query_or_fragment_mark_is_encoded_in_the_request(
+    monkeypatch, tmp_path, ref, request_path
+):
+    ask, paths = _engine(monkeypatch, tmp_path, _record(Id=D2), ref=ref)
+
+    answer = ask()
+
+    assert answer == (D2, "")
+    assert paths == [request_path]
 
 
 def test_an_option_shaped_reference_is_refused_before_any_rung(capture):
