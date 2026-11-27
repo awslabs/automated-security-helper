@@ -404,6 +404,10 @@ class TestLinkRule:
             "v1.2.3",
             "a~b",
             "a+b",
+            # ``module.CheckImportPath`` takes a hyphen and letters of either case, so
+            # an element with one is an import path element like any other.
+            "pkg/my-lib",
+            "pkg/MyLib",
             # go/build does not open a link to a directory as a source file, but an
             # import can still cross it.
             "x.go",
@@ -426,6 +430,8 @@ class TestLinkRule:
             "a./b",
             "...",
             "pkg/_x/y z",
+            # A hyphen and an upper-case letter in one element do not excuse another.
+            "My-Pkg/my docs",
         ],
     )
     def test_a_link_to_a_directory_no_import_path_can_hold_is_not_read(
