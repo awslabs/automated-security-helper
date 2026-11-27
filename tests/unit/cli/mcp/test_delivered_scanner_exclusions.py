@@ -957,8 +957,13 @@ def test_the_operators_own_entries_are_not_moved(case: Case) -> None:
 
 #: Each scanner the floor covers, an option of it that excludes nothing with a
 #: value other than its default, and the exclusion it also delivers, if it has one.
+#: The rows for dependency-check, ggshield, kics and kingfisher write an option that
+#: no ``denied_paths`` entry but their own ``/scanners/<name>/**`` covers, so each
+#: fails if that entry is removed and passes while it stands. A row written at
+#: ``offline`` would not: ``/scanners/*/options/offline`` refuses it first, so it
+#: would pass with the scanner's own entry gone.
 OFF_HOST_SCANNERS = [
-    ("dependency-check", "offline", True, None),
+    ("dependency-check", "scan_timeout", 3600, None),
     ("detect-secrets", "baseline_file", ".secrets.baseline", None),
     ("ggshield", "install_timeout", 600, None),
     ("kics", "scan_timeout", 3600, None),

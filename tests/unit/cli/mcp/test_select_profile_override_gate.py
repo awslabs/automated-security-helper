@@ -544,13 +544,16 @@ _DENIED_CASES: Dict[str, tuple[Dict[str, Any], Dict[str, Any]]] = {
     # The scanners that send data off the host, each refused whole: an option the
     # narrower detect-secrets entries leave open, metrics turned on, a scanner
     # turned off, and an add-on scanner's section added.
+    #
+    # The dependency-check, ggshield, kics and kingfisher cases are written at
+    # ``enabled``, which no other entry reaches: a write at the section itself is an
+    # ancestor of ``/scanners/*/options/offline``, so that entry refuses it whether
+    # or not the scanner's own entry is in the list, and a patch at ``enabled`` is
+    # refused by the scanner's own entry alone. So each of the four fails if its
+    # ``/scanners/<name>/**`` entry is removed, and passes while the entry stands.
     "/scanners/dependency-check/**": (
-        {
-            "op": "add",
-            "path": "/scanners/dependency-check",
-            "value": {"enabled": True, "options": {}},
-        },
-        {"scanners": {"dependency-check": {"enabled": True, "options": {}}}},
+        {"op": "add", "path": "/scanners/dependency-check/enabled", "value": True},
+        {"scanners": {"dependency-check": {"enabled": True}}},
     ),
     "/scanners/detect-secrets/**": (
         {
@@ -565,28 +568,21 @@ _DENIED_CASES: Dict[str, tuple[Dict[str, Any], Dict[str, Any]]] = {
         },
     ),
     "/scanners/ggshield/**": (
-        {
-            "op": "add",
-            "path": "/scanners/ggshield",
-            "value": {"enabled": True, "options": {}},
-        },
-        {"scanners": {"ggshield": {"enabled": True, "options": {}}}},
+        {"op": "add", "path": "/scanners/ggshield/enabled", "value": True},
+        {"scanners": {"ggshield": {"enabled": True}}},
     ),
     # Written at ``enabled``, which no other entry reaches: a write at the section
     # itself is an ancestor of ``/scanners/*/options/offline``, so that entry
     # refuses it whether or not this one is in the list, and a patch at
-    # ``enabled`` is refused by this entry alone.
+    # ``enabled`` is refused by this entry alone. It fails if this entry is
+    # removed and passes while it stands, as the three cases around it do.
     "/scanners/kics/**": (
         {"op": "add", "path": "/scanners/kics/enabled", "value": True},
         {"scanners": {"kics": {"enabled": True}}},
     ),
     "/scanners/kingfisher/**": (
-        {
-            "op": "add",
-            "path": "/scanners/kingfisher",
-            "value": {"enabled": True, "options": {}},
-        },
-        {"scanners": {"kingfisher": {"enabled": True, "options": {}}}},
+        {"op": "add", "path": "/scanners/kingfisher/enabled", "value": True},
+        {"scanners": {"kingfisher": {"enabled": True}}},
     ),
     "/scanners/npm-audit/**": (
         {"op": "replace", "path": "/scanners/npm_audit/enabled", "value": False},
