@@ -52,6 +52,9 @@ def destination(tmp_path):
 def _assert_converted(destination, plain):
     found = oci.members(destination)
     listing = json.loads(found["manifest.json"])[0]
+    # Every image of a multi-image layout carries the same layers, so the config
+    # tells which image was converted: the first one is amd64.
+    assert json.loads(found[listing["Config"]])["architecture"] == "amd64"
     assert len(listing["Layers"]) == 3
     for name, expected in zip(listing["Layers"], plain):
         assert found[name] == expected
@@ -203,6 +206,13 @@ def test_an_index_nested_past_the_depth_limit_is_refused(layout, destination):
     oci.write_index(root, inner)
 
     _refused(root, destination, "nests too deeply")
+
+
+def test_a_manifest_nested_too_deep_is_refused_by_name(layout, destination):
+    root, _manifest, _plain = layout
+    oci.rewrite_manifest_bytes(root, ("[" * 100000).encode())
+
+    _refused(root, destination, "is not readable JSON")
 
 
 def test_a_manifest_that_is_not_readable_json_is_refused(layout, destination):

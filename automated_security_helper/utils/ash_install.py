@@ -516,11 +516,17 @@ def _direct_url() -> Any:
         return None
     except (PackageNotFoundError, OSError, ValueError, TypeError, AttributeError):
         return None
+    if raw is None:
+        return None
     if not raw:
+        _say_unusable_record("is an empty file")
         return None
     try:
         # A key written twice is refused: the last one would win unseen.
-        return loads_refusing_repeated_keys(raw)
+        value = loads_refusing_repeated_keys(raw)
+    except RecursionError:
+        _say_unusable_record("nests too deeply to read")
+        return None
     except ValueError as error:
         _say_unusable_record(
             f"writes a key twice ({error})"
@@ -528,6 +534,9 @@ def _direct_url() -> Any:
             else "is not JSON text this version can read"
         )
         return None
+    if value is None:
+        _say_unusable_record("is not a JSON object")
+    return value
 
 
 #: Reasons already reported in this process, so a hint built twice says it once.

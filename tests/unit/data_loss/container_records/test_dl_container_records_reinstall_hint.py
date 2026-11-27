@@ -83,15 +83,15 @@ def _install(dist_info: Path, text: str) -> None:
     [
         ([_record()], ("JSON object",)),
         (with_value_at(_record(), "/vcs_info/commit_id", 5), ("commit_id",)),
-        (with_value_at(_record(), "/url", 5), ("url",)),
+        (with_value_at(_record(), "/url", 5), ("has no url",)),
         (without_member(_record(), "/vcs_info/commit_id"), ("commit_id",)),
-        (without_member(_record(), "/url"), ("url",)),
+        (without_member(_record(), "/url"), ("has no url",)),
         ({"url": GIT_URL}, ("vcs_info",)),
-        (with_value_at(_record(), "/url", ""), ("url",)),
-        (with_value_at(_record(), "/vcs_info/vcs", ""), ("vcs",)),
+        (with_value_at(_record(), "/url", ""), ("has no url",)),
+        (with_value_at(_record(), "/vcs_info/vcs", ""), ("no vcs",)),
         (
             with_value_at(_record(), "/url", "https://example.invalid:99999/ash.git"),
-            ("url",),
+            ("a url that does not parse",),
         ),
         (
             with_value_at(_record(), "/url", "file:///nonexistent-dl-clone"),
@@ -151,7 +151,7 @@ def test_a_bad_value_is_not_echoed(dist_info, capture):
     hint = ash_install.ash_install_arguments()
 
     assert hint == RELEASE
-    assert_ash_warning_naming(capture, "direct_url.json", "url")
+    assert_ash_warning_naming(capture, "direct_url.json", "a url that does not parse")
     assert_not_echoed(ash_messages(capture))
 
 
@@ -190,6 +190,24 @@ def test_a_truncated_record_is_named(dist_info, capture):
 
     assert hint == RELEASE
     assert_ash_warning_naming(capture, "direct_url.json", "JSON")
+
+
+@pytest.mark.parametrize(
+    ("text", "needle"),
+    [
+        ("", "an empty file"),
+        ("null\n", "not a JSON object"),
+        ("[" * 100000, "nests too deeply"),
+    ],
+    ids=["empty-file", "null", "too-deep"],
+)
+def test_an_empty_null_or_too_deep_record_is_named(dist_info, capture, text, needle):
+    _install(dist_info, text)
+
+    hint = ash_install.ash_install_arguments()
+
+    assert hint == RELEASE
+    assert_ash_warning_naming(capture, "direct_url.json", needle)
 
 
 def test_a_reason_is_said_once_per_process(dist_info, capture):

@@ -85,7 +85,7 @@ def _read_json(path: Path) -> Dict[str, Any]:
     try:
         # A key written twice is refused: one layout is one image, read whole.
         value = loads_refusing_repeated_keys(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, RecursionError) as error:
         raise LayoutConversionError(f"{path.name} is not readable JSON: {error}")
     if not isinstance(value, dict):
         raise LayoutConversionError(f"{path.name} is not a JSON object")

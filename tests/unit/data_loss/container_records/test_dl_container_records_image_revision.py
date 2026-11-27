@@ -68,7 +68,7 @@ def test_a_record_of_the_wrong_shape_is_named(ash, capture, text):
     revision = rac.get_ash_revision()
 
     assert revision == RELEASE_TAG
-    assert_ash_warning_naming(capture, "direct_url.json", "url")
+    assert_ash_warning_naming(capture, "direct_url.json", "with a url")
     assert_not_echoed(ash_messages(capture))
 
 
@@ -78,7 +78,7 @@ def test_a_record_without_a_url_is_named(ash, capture):
     revision = rac.get_ash_revision()
 
     assert revision == RELEASE_TAG
-    assert_ash_warning_naming(capture, "direct_url.json", "url")
+    assert_ash_warning_naming(capture, "direct_url.json", "with a url")
 
 
 def test_a_wrong_shape_record_of_a_prerelease_builds_nothing_but_says_why(
@@ -90,7 +90,7 @@ def test_a_wrong_shape_record_of_a_prerelease_builds_nothing_but_says_why(
     revision = rac.get_ash_revision()
 
     assert revision is None
-    assert_ash_warning_naming(capture, "direct_url.json", "url")
+    assert_ash_warning_naming(capture, "direct_url.json", "with a url")
 
 
 @pytest.mark.parametrize(
@@ -130,7 +130,16 @@ def test_a_repeated_requested_revision_is_refused_and_named(ash, capture):
     assert_ash_warning_naming(capture, "direct_url.json", "requested_revision")
 
 
-# PIN rows: the base already reports or keeps the right value.
+def test_a_record_nested_too_deep_falls_back_with_a_warning(ash, capture):
+    ash.write_record("[" * 100000)
+
+    revision = rac.get_ash_revision()
+
+    assert revision == BUILT
+    assert_ash_warning_naming(capture, "Failed to read direct_url.json")
+
+
+# Rows the current code already handles.
 
 
 @pytest.mark.parametrize(
@@ -247,7 +256,7 @@ def test_an_unreadable_record_is_named_when_the_local_build_has_no_tree(
                 document, "/url", "https://example.invalid/ash.git"
             )
         )
-        needles = ("direct_url.json", "url")
+        needles = ("direct_url.json", "key 'url'")
 
     with pytest.raises(FileNotFoundError):
         rac._find_dockerfile("LOCAL")

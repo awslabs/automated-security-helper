@@ -527,7 +527,7 @@ def _parse_record_file(fd: int, file_name: str) -> Tuple[Optional[Any], Optional
     try:
         handle = os.open(file_name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
         with os.fdopen(handle, encoding="utf-8") as stream:
-            return loads_refusing_repeated_keys(stream.read()), None
+            value = loads_refusing_repeated_keys(stream.read())
     except FileNotFoundError:
         return None, None
     except UnicodeDecodeError:
@@ -536,8 +536,15 @@ def _parse_record_file(fd: int, file_name: str) -> Tuple[Optional[Any], Optional
         return None, "cannot be opened as a plain file"
     except RepeatedKeyError as e:
         return None, f"is refused: {e}"
+    except RecursionError:
+        return None, "nests too deeply to read"
     except ValueError:
         return None, "is not JSON text"
+    if value is None:
+        # JSON null is a record that is no object, like every other non-object;
+        # only a file that is gone is "no record".
+        return None, "is not a JSON object"
+    return value, None
 
 
 def _record_or_reason(
@@ -562,6 +569,10 @@ def _record_or_reason(
         )
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
         return None, "names no creating process id (its creator_pid field)"
+    if file_name != f"{name}.json":
+        # record_container writes each record as <name>.json. A copied or edited
+        # file that names another run's container would otherwise remove it.
+        return None, "is not the file of the container it names (its name field)"
     return record, None
 
 
@@ -1026,7 +1037,19 @@ def _env_dir_records(fd: int) -> Dict[Tuple[str, str], Tuple[str, Dict[str, Any]
             _forget_if_aged(fd, file_name, record)
             continue
         parent, name = os.path.split(target)
-        if parent in parents and _ENV_DIR_NAME.fullmatch(name):
+        if (
+            parent in parents
+            and _ENV_DIR_NAME.fullmatch(name)
+            and file_name != f"{_ENV_DIR_RECORD_PREFIX}{name}.json"
+        ):
+            # record_env_dir writes each record under its directory's own name; a
+            # copied or edited file would replace another directory's record.
+            _say_env_dir_record(
+                file_name,
+                "is not the file of the directory it names (its dir field)",
+            )
+            _forget_if_aged(fd, file_name, record)
+        elif parent in parents and _ENV_DIR_NAME.fullmatch(name):
             start = _usable_start(file_name, record)
             found[(parent, name)] = (file_name, {**record, "creator_start": start})
         else:

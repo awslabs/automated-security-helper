@@ -74,13 +74,23 @@ _BAD_CONTAINER_RECORDS = [
         ("creator_start",),
     ),
     ("record-is-a-list", lambda b: json_text([b]), ("JSON object",)),
-    ("name-missing", lambda b: json_text(without_member(b, "/name")), ("name",)),
+    ("record-is-null", lambda b: json_text(None), ("JSON object",)),
+    ("nested-too-deep", lambda b: "[" * 100000, ("nests too deeply",)),
+    (
+        "name-missing",
+        lambda b: json_text(without_member(b, "/name")),
+        ("its name field",),
+    ),
     (
         "pid-missing",
         lambda b: json_text(without_member(b, "/creator_pid")),
         ("creator_pid",),
     ),
-    ("name-empty", lambda b: json_text(with_value_at(b, "/name", "")), ("name",)),
+    (
+        "name-empty",
+        lambda b: json_text(with_value_at(b, "/name", "")),
+        ("its name field",),
+    ),
     (
         "pid-zero",
         lambda b: json_text(with_value_at(b, "/creator_pid", 0)),
@@ -99,13 +109,13 @@ _BAD_CONTAINER_RECORDS = [
     (
         "name-lone-surrogate",
         lambda b: json_text_with_lone_surrogate_at(b, "/name"),
-        ("name",),
+        ("its name field",),
     ),
     ("undecodable", lambda b: UNDECODABLE_UTF8 + json_text(b).encode(), ("UTF-8",)),
     (
         "name-repeated",
         lambda b: json_text_with_repeated_member(b, "/name", EXTRA_NAME),
-        ("name", "more than once"),
+        ("key 'name'", "more than once"),
     ),
     ("truncated", lambda b: cut_inside(json_text(b), '"creator_pid"'), ("JSON",)),
     (
@@ -113,7 +123,7 @@ _BAD_CONTAINER_RECORDS = [
         lambda b: json_text(
             with_value_at(b, "/name", "ash-scan-1-" + CANARY + oversized_text(1 << 20))
         ),
-        ("name",),
+        ("its name field",),
     ),
 ]
 
@@ -247,14 +257,15 @@ _BAD_ENV_DIR_RECORDS = [
         lambda r, dirs: with_value_at(r, "/creator_start", 200),
         ("creator_start",),
     ),
-    ("dir-as-number", lambda r, dirs: with_value_at(r, "/dir", 5), ("dir",)),
+    ("record-is-null", lambda r, dirs: None, ("JSON object",)),
+    ("dir-as-number", lambda r, dirs: with_value_at(r, "/dir", 5), ("its dir",)),
     (
         "pid-missing",
         lambda r, dirs: without_member(r, "/creator_pid"),
         ("creator_pid",),
     ),
-    ("dir-missing", lambda r, dirs: without_member(r, "/dir"), ("dir",)),
-    ("dir-empty", lambda r, dirs: with_value_at(r, "/dir", ""), ("dir",)),
+    ("dir-missing", lambda r, dirs: without_member(r, "/dir"), ("its dir",)),
+    ("dir-empty", lambda r, dirs: with_value_at(r, "/dir", ""), ("its dir",)),
     (
         "kind-case-variant",
         lambda r, dirs: with_value_at(r, "/kind", "Env-Dir"),
@@ -277,7 +288,7 @@ _BAD_ENV_DIR_RECORDS = [
             "/dir",
             os.path.dirname(r["dir"]) + "/ash-container-env-" + CANARY + "x" * 40,
         ),
-        ("dir",),
+        ("its dir",),
     ),
 ]
 
@@ -315,13 +326,18 @@ def test_a_bad_env_dir_record_is_named_and_no_directory_is_deleted(
     assert_not_echoed(ash_messages(capture))
 
 
-@pytest.mark.parametrize("kind", ["lone-surrogate", "undecodable", "truncated"])
+@pytest.mark.parametrize(
+    "kind", ["lone-surrogate", "undecodable", "truncated", "too-deep"]
+)
 def test_an_unreadable_env_dir_record_is_named(kind, tmp_path, monkeypatch, capture):
     state, parent, written = _env_fixture(tmp_path, monkeypatch)
     _directory, b_file, b_record = written["b"]
-    if kind == "lone-surrogate":
+    if kind == "too-deep":
+        write_text(b_file, "[" * 100000)
+        needles = ("nests too deeply",)
+    elif kind == "lone-surrogate":
         write_text(b_file, json_text_with_lone_surrogate_at(b_record, "/dir"))
-        needles = ("dir",)
+        needles = ("its dir",)
     elif kind == "undecodable":
         write_bytes(b_file, UNDECODABLE_UTF8 + json_text(b_record).encode())
         needles = ("UTF-8",)
@@ -346,7 +362,7 @@ def test_a_repeated_dir_does_not_replace_another_directorys_record(
 
     _assert_env_dirs_all_kept(written)
 
-    assert_ash_warning_naming(capture, b_file.name, "dir", "more than once")
+    assert_ash_warning_naming(capture, b_file.name, "key 'dir'", "more than once")
     assert (a_directory / "container.env").exists()
 
 
@@ -382,3 +398,55 @@ def test_a_record_naming_a_parent_not_searched_never_deletes_there(
     _assert_env_dirs_all_kept(written)
 
     assert (stranger / "container.env").exists()
+
+
+# A record filed under a name other than its own never acts on what it names.
+
+
+def test_a_copied_container_record_is_refused_and_a_matching_one_is_swept(
+    tmp_path, monkeypatch, capture
+):
+    state = prepare_state(tmp_path, monkeypatch)
+    written = write_container_records(state)
+    a_file, a_record = written["a"]
+    copy = write_text(state / "ash-scan-1-0000ffff.json", json_text(a_record))
+    stub = runtime_stub(tmp_path)
+    calls = record_run_command(monkeypatch)
+
+    container_leftovers.sweep_leftover_containers([str(stub)])
+    named = sorted(argv[-1] for argv in calls if argv[1:3] == ["rm", "-f"])
+
+    assert named == sorted(record["name"] for _file, record in written.values())
+    assert copy.exists()
+    assert_ash_warning_naming(capture, copy.name, "not the file of the container")
+
+
+def test_a_copied_env_dir_record_never_replaces_the_real_one(
+    tmp_path, monkeypatch, capture
+):
+    state, parent, written = _env_fixture(tmp_path, monkeypatch)
+    _directory, _b_file, b_record = written["b"]
+    gone = with_value_at(b_record, "/creator_start", GONE_START)
+    copy = write_text(
+        state
+        / f"{container_leftovers._ENV_DIR_RECORD_PREFIX}ash-container-env-dlz.json",
+        json_text(gone),
+    )
+
+    _assert_env_dirs_all_kept(written)
+
+    assert_ash_warning_naming(capture, copy.name, "not the file of the directory")
+
+
+def test_an_env_dir_record_under_its_own_name_with_a_gone_creator_is_swept(
+    tmp_path, monkeypatch, capture
+):
+    state, parent, written = _env_fixture(tmp_path, monkeypatch)
+    directory, b_file, b_record = written["b"]
+    write_text(b_file, json_text(with_value_at(b_record, "/creator_start", GONE_START)))
+
+    removed = container_leftovers.sweep_env_dirs()
+    results = list(removed)
+
+    assert results == [directory.name]
+    assert_no_ash_warning(capture)

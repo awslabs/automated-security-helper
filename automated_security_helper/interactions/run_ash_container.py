@@ -401,7 +401,7 @@ def get_ash_revision(quiet: bool = False) -> str | None:
                 )
         # OSError: a record that cannot be read. ValueError covers JSONDecodeError and
         # a record that is not UTF-8.
-        except (OSError, ValueError, KeyError, TypeError) as e:
+        except (OSError, ValueError, KeyError, TypeError, RecursionError) as e:
             warning(
                 f"Failed to read direct_url.json: {e}, falling back to latest revision"
             )
@@ -1448,12 +1448,13 @@ def _recorded_direct_url() -> object:
         )
     except OSError:
         return None
-    except ValueError as error:
-        reason = (
-            "it is not UTF-8 text"
-            if isinstance(error, UnicodeDecodeError)
-            else str(error)
-        )
+    except (ValueError, RecursionError) as error:
+        if isinstance(error, UnicodeDecodeError):
+            reason = "it is not UTF-8 text"
+        elif isinstance(error, RecursionError):
+            reason = "it nests too deeply to read"
+        else:
+            reason = str(error)
         ASH_LOGGER.warning(
             f"direct_url.json at {direct_url_json_path.as_posix()} could not be "
             f"read as an install record ({reason}), so no ASH source tree it names "
