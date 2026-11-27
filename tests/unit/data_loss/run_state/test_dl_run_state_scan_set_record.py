@@ -133,15 +133,6 @@ def _digests_now(out):
     }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "the run record is read as plain JSON, so of a sha256 key written twice "
-        "the last copy wins, and a changed list whose digest is written last is "
-        "read back"
-    ),
-)
 def test_a_digest_written_twice_never_makes_a_changed_list_readable(written):
     record = _record(written)
     write_text(written / "ash-scan-set-files-list.txt", "a.py\nd.py\nc.py")
