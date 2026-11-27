@@ -1186,9 +1186,11 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
             target_type=target_type,
             level=logging.DEBUG,
         )
-        # The operator's environment with the tool's telemetry call turned off. The
-        # base scan() passes it as the whole environment of the child, which the
-        # sandbox then filters to the names sandbox_requirements lists.
+        # The operator's environment with the tool's telemetry call turned off. It is
+        # the environment the tool starts from. With the sandbox on, only the
+        # variables the sandbox lists reach the tool, those sandbox_requirements
+        # declares among them (see the _execute_scan docstring in
+        # base/scanner_plugin.py).
         env = dependency_check_environment(snapshot_environ())
         return final_args, results_file, env
 

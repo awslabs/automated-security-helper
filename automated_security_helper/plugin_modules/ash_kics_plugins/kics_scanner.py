@@ -844,8 +844,9 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
         """Resolve the argv, the environment and the SARIF report path for one KICS run.
 
         The environment is the operator's with KICS' own sends turned off
-        (``kics_environment``). The base ``scan()`` passes it as the whole environment
-        of the child, which the sandbox then filters to the names it lists.
+        (``kics_environment``). It is the environment the tool starts from. With the
+        sandbox on, only the variables the sandbox lists reach the tool (see the
+        ``_execute_scan`` docstring in ``base/scanner_plugin.py``).
 
         ``global_ignore_paths`` is not translated into KICS options: it is applied to
         every scanner's SARIF by ``apply_suppressions_to_sarif``.
