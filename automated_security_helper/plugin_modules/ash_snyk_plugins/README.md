@@ -175,7 +175,8 @@ To accept a repository's exclusions, set `honor_tree_exclusions` with
 uv run ash --scanners snyk-code --config-overrides 'scanners.snyk-code.options.honor_tree_exclusions=true'
 ```
 
-or in a config file outside the scanned tree, passed with `--config`:
+or in a config file outside every git checkout and the scanned directory, passed with
+`--config`:
 
 ```yaml
 scanners:
