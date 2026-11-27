@@ -547,12 +547,13 @@ class TestWhatDependencyCheckSends:
 
     #: Each send that stays on, as a phrase the module text holds: the database update
     #: (not "vulnerability data", which "vulnerability database" also contains), the
-    #: Maven Central lookups, the npm audit request, and the yarn audit and pnpm audit
-    #: runs. Dependency-Check v13.0.0, NodeAuditAnalyzer.java:187-191,
+    #: Maven Central and RetireJS lookups, the npm audit request, and the yarn audit and
+    #: pnpm audit runs. Dependency-Check v13.0.0, NodeAuditAnalyzer.java:187-191,
     #: YarnAuditAnalyzer.java:260-271, PnpmAuditAnalyzer.java:215-216.
     STAYS_ON = (
         "updates its database before any analyzer runs",
         "Maven Central",
+        "RetireJS",
         "https://registry.npmjs.org/-/npm/v1/security/audits",
         "yarn audit",
         "pnpm audit",

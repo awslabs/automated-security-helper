@@ -72,11 +72,13 @@ SEND_NAMED = {
     SNYK: "source",
 }
 #: The sends dependency-check keeps on, each as a phrase its text must hold: the
-#: vulnerability data downloads, the Maven Central lookups, the npm audit request, and
-#: the yarn audit and pnpm audit runs (the scanner module's "Sends" section).
+#: vulnerability data downloads, the Maven Central and RetireJS lookups, the npm audit
+#: request, and the yarn audit and pnpm audit runs (the scanner module's "Sends"
+#: section).
 DEPENDENCY_CHECK_SENDS = (
     "vulnerability data",
     "Maven Central",
+    "RetireJS",
     "npm audit",
     "yarn audit",
     "pnpm audit",

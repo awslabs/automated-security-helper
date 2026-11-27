@@ -31,8 +31,8 @@ scanner sandbox; ``ash_snyk_plugins``' scanner sends the scanned source to Snyk 
 the operator's Snyk token; ``ash_ggshield_plugins``' scanner sends the content of
 every file it reads to GitGuardian with the operator's API key;
 ``ash_dependency_check_plugins``' scanner downloads vulnerability data, looks packages
-up on Maven Central, sends an npm audit payload, runs yarn audit and pnpm audit, and
-makes a telemetry call that ASH turns off;
+up on Maven Central and RetireJS, sends an npm audit payload, runs yarn audit and pnpm
+audit, and makes a telemetry call that ASH turns off;
 ``ash_kingfisher_plugins``' scanner sends each credential it finds to the provider
 that issued it, once the operator turns validation on; and
 ``ash_kics_plugins``' scanner has three sends of its own, which ASH turns off (the
@@ -172,9 +172,9 @@ OFF_HOST_PLUGIN_SENDS: Dict[str, str] = {
     ),
     "automated_security_helper.plugin_modules.ash_dependency_check_plugins": (
         "its scanner downloads vulnerability data; looks packages up on Maven "
-        "Central; sends a payload built from package-lock.json and package.json "
-        "to the npm audit service; runs yarn audit and pnpm audit; and makes a "
-        "telemetry call that ASH turns off"
+        "Central and RetireJS; sends a payload built from package-lock.json and "
+        "package.json to the npm audit service; runs yarn audit and pnpm audit; and "
+        "makes a telemetry call that ASH turns off"
     ),
     "automated_security_helper.plugin_modules.ash_ggshield_plugins": (
         "its scanner sends the content of the scanned files to GitGuardian"
