@@ -176,7 +176,9 @@ def test_the_commands_leave_a_lock_with_a_repeated_key_untouched(tree):
     assert refreshed.exit_code == 1
     assert "more than once" in _output(refreshed)
     verified = _run("verify", root=tree)
-    assert verified.exit_code != 0
+    assert verified.exit_code == 1
+    assert _ended_by_its_own_exit(verified), repr(verified.exception)
+    assert "more than once" in _output(verified)
     assert_bytes_unchanged(lock_path, lock_before)
     assert_bytes_unchanged(tree / ".ash.yaml", config_before)
 
@@ -441,4 +443,6 @@ def test_refresh_without_names_or_all_is_refused(tree):
     before = lock_path.read_bytes()
     result = _run("refresh", root=tree)
     assert result.exit_code == 1
+    assert _ended_by_its_own_exit(result), repr(result.exception)
+    assert "name the locked files to re-hash" in _output(result)
     assert_bytes_unchanged(lock_path, before)
