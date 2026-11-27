@@ -17,6 +17,8 @@ subprocess, so they run on every platform without ggshield, uv or network.
 from __future__ import annotations
 
 import json
+import re
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -36,8 +38,13 @@ from automated_security_helper.plugin_modules.ash_ggshield_plugins.ggshield_scan
     GgshieldScanner,
     GgshieldScannerConfig,
     GgshieldScannerConfigOptions,
+    link_exclusion_pattern,
 )
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
+from automated_security_helper.utils.link_exclusions import (
+    LinkLeavingTree,
+    links_leaving_target,
+)
 from automated_security_helper.utils.sandbox.policy import SandboxRequirements
 
 pytestmark = pytest.mark.unit
@@ -185,6 +192,11 @@ def _flag(argv: List[str], prefix: str) -> Optional[str]:
         if token.startswith(prefix):
             return token[len(prefix) :]
     return None
+
+
+def _exclusions(argv: List[str]) -> List[str]:
+    """Every ``--exclude`` token of the argv, in order."""
+    return [token for token in argv if token.startswith("--exclude")]
 
 
 def _scanner(
@@ -359,7 +371,6 @@ class TestInvocation:
             "--exit-zero",
             "--show-secrets",
             "--use-gitignore",
-            "--exclude",
             "--banlist-detector",
             "--source-uuid",
             "--with-incident-details",
@@ -377,6 +388,16 @@ class TestInvocation:
         assert not any(
             t == forbidden or t.startswith(forbidden + "=") for t in fake.argv
         )
+
+    def test_a_tree_holding_no_link_gets_no_exclude(
+        self, tree, tmp_path, deps_ok, monkeypatch
+    ):
+        """``--exclude`` is passed for a link leaving the tree and for nothing else
+        (see ``TestLinks``)."""
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeGgshield(report_text=_positive(tree))
+        _run(scanner, fake, monkeypatch)
+        assert _exclusions(fake.argv) == []
 
     def test_the_tool_runs_in_an_empty_directory_outside_the_tree(
         self, tree, tmp_path, deps_ok, monkeypatch
@@ -434,6 +455,327 @@ class TestInvocation:
                     IgnorePathWithReason(path="vendor/", reason="third party")
                 ],
             )
+        assert fake.calls == []
+
+
+class TestLinkExclusionPattern:
+    """The ``--exclude`` pattern that names one link: its absolute path, one slash more.
+
+    ggshield replaces one leading ``/`` of a pattern with ``^``, ends it with ``$`` and
+    escapes every regular expression character itself except ``*``
+    (``core/filter.py`` L63-86 at 1.56.1, read and not run), so ``//<absolute path>``
+    names that path and no other.
+    """
+
+    def test_the_pattern_is_the_absolute_path_with_one_more_leading_slash(self):
+        pattern = link_exclusion_pattern(Path("/work/src"), "app/link.txt")
+
+        assert pattern == "//work/src/app/link.txt"
+
+    def test_a_link_directly_in_the_root(self):
+        pattern = link_exclusion_pattern(Path("/work/src"), "link.txt")
+
+        assert pattern == "//work/src/link.txt"
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "a b.txt",
+            "x(1).txt",
+            "[x].txt",
+            "{y}.txt",
+            "a$b.txt",
+            "a+b.txt",
+            "a^b.txt",
+            "a|b.txt",
+            "a?b.txt",
+            pytest.param(
+                "back\\slash.txt",
+                marks=pytest.mark.skipif(
+                    sys.platform == "win32", reason="a backslash separates there"
+                ),
+            ),
+        ],
+    )
+    def test_a_character_ggshield_escapes_itself_is_left_as_it_is(self, name):
+        pattern = link_exclusion_pattern(Path("/work/src"), name)
+
+        assert pattern == f"//work/src/{name}"
+
+    def test_the_closing_dollar_also_ends_before_a_final_newline(self):
+        """Why a sibling named like the link plus a newline refuses the target.
+
+        ggshield searches the regular expression of the pattern in each path, and
+        CPython's ``$`` matches before a newline that ends the text.
+        """
+        pattern = re.compile("^/work/src/link\\.txt$")
+
+        assert pattern.search("/work/src/link.txt")
+        assert pattern.search("/work/src/link.txt\n")
+        assert not pattern.search("/work/src/link.txt\n\n")
+        assert not pattern.search("/work/src/link.txtx")
+        assert not pattern.search("/other/work/src/link.txt")
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
+)
+@pytest.mark.usefixtures("deps_ok")
+class TestLinks:
+    """A link to a file leaving the tree is named in ``--exclude``, and nothing else is.
+
+    ggshield 1.56.1 lists a link to a file, opens it through the link and sends what it
+    leads to under the link's own name (``utils/files.py`` L121-127,
+    ``core/scan/file.py`` L34), and it enters no link to a directory. Its ``--exclude``
+    names the link's own path before any file is opened. That is read from its source,
+    not run; the scanner module cites each line.
+    """
+
+    @pytest.fixture
+    def outside(self, tmp_path) -> Path:
+        """A directory beside the tree, holding a file and a directory."""
+        outside = tmp_path / "outside"
+        (outside / "dir").mkdir(parents=True)
+        (outside / "secret.txt").write_text("outside\n", encoding="utf-8")
+        return outside
+
+    @staticmethod
+    def _argv(source: Path, tmp_path: Path, monkeypatch) -> List[str]:
+        """The argv ggshield is started with for ``source``; one run is made."""
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+        _run(_scanner(source, tmp_path), fake, monkeypatch)
+        assert len(fake.calls) == 1
+        return fake.argv
+
+    @staticmethod
+    def _refusal(source: Path, tmp_path: Path, monkeypatch) -> str:
+        """What the scanner says when it refuses ``source``; ggshield is not started."""
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+        with pytest.raises(ScannerError) as raised:
+            _run(_scanner(source, tmp_path), fake, monkeypatch)
+        assert fake.calls == []
+        return str(raised.value)
+
+    def test_control_the_tree_holds_a_link_of_each_kind_leaving_it(self, tree, outside):
+        (tree / "link_out.txt").symlink_to(outside / "secret.txt")
+        (tree / "services" / "link_dir").symlink_to(
+            outside / "dir", target_is_directory=True
+        )
+
+        assert links_leaving_target(tree) == [
+            LinkLeavingTree("link_out.txt", False),
+            LinkLeavingTree("services/link_dir", True),
+        ]
+
+    def test_a_link_that_stays_inside_the_tree_gets_no_exclude(
+        self, tree, tmp_path, monkeypatch
+    ):
+        (tree / "inside.txt").symlink_to(tree / "app.py")
+
+        argv = self._argv(tree, tmp_path, monkeypatch)
+
+        assert links_leaving_target(tree) == []
+        assert _exclusions(argv) == []
+
+    def test_a_link_to_a_file_is_named_in_one_exclude_before_the_double_dash(
+        self, tree, outside, tmp_path, monkeypatch
+    ):
+        (tree / "link_out.txt").symlink_to(outside / "secret.txt")
+
+        argv = self._argv(tree, tmp_path, monkeypatch)
+
+        exclude = f"--exclude=//{tree.resolve().as_posix()}/link_out.txt"
+        output = f"--output={_flag(argv, '--output=')}"
+        assert _exclusions(argv) == [exclude]
+        assert argv.index(output) < argv.index(exclude) < argv.index("--")
+        assert argv[-2:] == ["--", tree.absolute().as_posix()]
+
+    def test_each_link_gets_its_own_exclude_in_path_order(
+        self, tree, outside, tmp_path, monkeypatch
+    ):
+        (tree / "b_out.txt").symlink_to(outside / "secret.txt")
+        (tree / "services" / "a_out.txt").symlink_to(outside / "secret.txt")
+        (tree / "inside.txt").symlink_to(tree / "app.py")
+
+        argv = self._argv(tree, tmp_path, monkeypatch)
+
+        root = tree.resolve().as_posix()
+        assert _exclusions(argv) == [
+            f"--exclude=//{root}/b_out.txt",
+            f"--exclude=//{root}/services/a_out.txt",
+        ]
+
+    def test_a_link_to_a_directory_is_not_named(
+        self, tree, outside, tmp_path, monkeypatch
+    ):
+        (tree / "services" / "link_dir").symlink_to(
+            outside / "dir", target_is_directory=True
+        )
+
+        argv = self._argv(tree, tmp_path, monkeypatch)
+
+        assert links_leaving_target(tree) == [
+            LinkLeavingTree("services/link_dir", True)
+        ]
+        assert _exclusions(argv) == []
+
+    def test_a_link_to_a_file_that_is_not_there_is_named_too(
+        self, tree, outside, tmp_path, monkeypatch
+    ):
+        (tree / "gone.txt").symlink_to(outside / "missing.txt")
+
+        argv = self._argv(tree, tmp_path, monkeypatch)
+
+        assert _exclusions(argv) == [
+            f"--exclude=//{tree.resolve().as_posix()}/gone.txt"
+        ]
+
+    def test_a_virtual_environments_interpreter_link_is_named_not_refused(
+        self, tree, outside, tmp_path, monkeypatch
+    ):
+        """ASH does not count on ggshield's own list of skipped directories."""
+        link = tree / ".venv" / "bin" / "python"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(outside / "secret.txt")
+
+        argv = self._argv(tree, tmp_path, monkeypatch)
+
+        root = tree.resolve().as_posix()
+        assert _exclusions(argv) == [f"--exclude=//{root}/.venv/bin/python"]
+
+    def test_a_name_ggshield_escapes_itself_is_named_as_it_is(
+        self, tree, outside, tmp_path, monkeypatch
+    ):
+        name = "odd (1) [x] {y} $z+^|?.txt"
+        (tree / name).symlink_to(outside / "secret.txt")
+
+        argv = self._argv(tree, tmp_path, monkeypatch)
+
+        assert _exclusions(argv) == [f"--exclude=//{tree.resolve().as_posix()}/{name}"]
+
+    def test_the_pattern_is_spelled_from_the_root_ggshield_resolves(
+        self, tree, outside, tmp_path
+    ):
+        """ggshield resolves the path it is given (``utils/files.py`` L51), so the
+        walk yields paths below the real directory, not below the link to it."""
+        (tree / "link_out.txt").symlink_to(outside / "secret.txt")
+        through = tmp_path / "through"
+        through.symlink_to(tree, target_is_directory=True)
+
+        argv, _, _ = _scanner(tree, tmp_path)._execute_scan(through, "source", [])
+
+        assert _exclusions(argv) == [
+            f"--exclude=//{tree.resolve().as_posix()}/link_out.txt"
+        ]
+        assert argv[-1] == through.absolute().as_posix()
+        assert through.absolute().as_posix() != tree.resolve().as_posix()
+
+    def test_a_converted_target_is_handled_the_same_way(self, tree, outside, tmp_path):
+        (tree / "link_out.txt").symlink_to(outside / "secret.txt")
+
+        argv, results_file, _ = _scanner(tree, tmp_path)._execute_scan(
+            tree, "converted", []
+        )
+
+        assert results_file.as_posix().endswith("converted/ggshield.sarif")
+        assert _exclusions(argv) == [
+            f"--exclude=//{tree.resolve().as_posix()}/link_out.txt"
+        ]
+
+    @pytest.mark.parametrize(
+        "path", ["star*.txt", "services/star*.txt", "star*dir/link.txt"]
+    )
+    def test_a_path_holding_a_star_refuses_the_target_before_the_tool_starts(
+        self, tree, outside, tmp_path, monkeypatch, path
+    ):
+        """No pattern names a path with a ``*`` in it exactly: the star is a wildcard."""
+        link = tree / path
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(outside / "secret.txt")
+
+        message = self._refusal(tree, tmp_path, monkeypatch)
+
+        assert f"'{path}'" in message
+        assert "link leaves the scanned tree" in message
+        assert "--exclude-scanners ggshield" in message
+
+    def test_a_scan_root_holding_a_star_refuses_every_link_and_no_other_target(
+        self, tmp_path, outside
+    ):
+        source = tmp_path / "star*root" / "src"
+        source.mkdir(parents=True)
+        (source / "app.py").write_text("print(1)\n", encoding="utf-8")
+        scanner = _scanner(source, tmp_path)
+
+        argv, _, _ = scanner._execute_scan(source, "source", [])
+        assert _exclusions(argv) == []
+
+        (source / "link_out.txt").symlink_to(outside / "secret.txt")
+        with pytest.raises(ScannerError, match="'link_out.txt'"):
+            scanner._execute_scan(source, "source", [])
+
+    @pytest.mark.parametrize("link", ["twin.txt", "services/twin.txt"])
+    def test_a_sibling_named_like_the_link_plus_a_newline_refuses_the_target(
+        self, tree, outside, tmp_path, monkeypatch, link
+    ):
+        """The pattern ends in ``$``, which also matches before a final newline, so it
+        would leave that sibling out of the scan as well."""
+        (tree / link).symlink_to(outside / "secret.txt")
+        (tree / f"{link}\n").write_text("beside it\n", encoding="utf-8")
+
+        message = self._refusal(tree, tmp_path, monkeypatch)
+
+        assert f"'{link}'" in message
+        assert "'twin.txt\\n'" in message
+        assert "--exclude-scanners ggshield" in message
+
+    @pytest.mark.parametrize(
+        "sibling",
+        ["twin.txt.old", "twin.txt ", "other.txt\n", "services/twin.txt\n"],
+    )
+    def test_any_other_sibling_leaves_the_link_named_and_the_scan_running(
+        self, tree, outside, tmp_path, monkeypatch, sibling
+    ):
+        (tree / "twin.txt").symlink_to(outside / "secret.txt")
+        (tree / sibling).write_text("beside it\n", encoding="utf-8")
+
+        argv = self._argv(tree, tmp_path, monkeypatch)
+
+        assert _exclusions(argv) == [
+            f"--exclude=//{tree.resolve().as_posix()}/twin.txt"
+        ]
+
+    def test_the_output_dir_refusal_comes_before_the_walk_for_links(
+        self, tree, outside, tmp_path, monkeypatch
+    ):
+        (tree / "star*.txt").symlink_to(outside / "secret.txt")
+        scanner = _scanner(tree, tmp_path, output_dir=tree / ".ash" / "ash_output")
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        with pytest.raises(ScannerError, match="output directory") as raised:
+            _run(scanner, fake, monkeypatch)
+
+        assert "star*.txt" not in str(raised.value)
+        assert fake.calls == []
+
+    def test_the_ignore_paths_refusal_comes_before_the_walk_for_links(
+        self, tree, outside, tmp_path, monkeypatch
+    ):
+        (tree / "star*.txt").symlink_to(outside / "secret.txt")
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        with pytest.raises(ScannerError, match="ignore_paths") as raised:
+            _run(
+                scanner,
+                fake,
+                monkeypatch,
+                global_ignore_paths=[
+                    IgnorePathWithReason(path="vendor/", reason="third party")
+                ],
+            )
+
+        assert "star*.txt" not in str(raised.value)
         assert fake.calls == []
 
 

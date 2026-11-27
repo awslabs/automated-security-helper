@@ -25,8 +25,10 @@ statement, not something ASH checks). Because of that:
   user's configuration are not read, so the opt-in is always explicit.
 * It is skipped under ``ASH_OFFLINE`` (``OfflineStrategy.SKIP_OFFLINE``).
 * It refuses a target that would upload ASH's own output directory, and a run
-  that has ``global_settings.ignore_paths`` set, because ggshield has no
-  exclusion ASH can rely on and an ignored file would be uploaded all the same.
+  that has ``global_settings.ignore_paths`` set, because ASH cannot give ggshield
+  its ignore paths exactly (the patterns of ``--exclude`` are a dialect of their
+  own, see "Links leaving the tree") and an ignored file would be uploaded all the
+  same.
 
 What ASH runs
 -------------
@@ -34,6 +36,7 @@ What ASH runs
 
     ggshield secret scan path --recursive --yes --all-secrets
         --format=sarif --output=<results>/<target_type>/ggshield.sarif
+        [--exclude=//<link path>]...
         -- <absolute scan path>
 
 The flags were read from ggshield's sources on its main branch
@@ -50,9 +53,11 @@ was written (no API key), see "Not measured" below.
   written to a file, so nothing is read from stdout.
 * Never passed: ``--ignore-known-secrets`` (hides findings the dashboard knows),
   ``--exit-zero`` (the exit code is read), ``--show-secrets`` (secrets stay
-  masked), ``--use-gitignore`` and ``--exclude`` (would hide files),
+  masked), ``--use-gitignore`` (would hide files),
   ``--banlist-detector``, ``--source-uuid`` and ``--with-incident-details``
   (create or read dashboard incidents), ``--insecure``, ``--allow-self-signed``.
+* ``--exclude=//<path>``: one for each link to a file that leaves the target, and
+  for nothing else (see "Links leaving the tree").
 
 Working directory
 -----------------
@@ -63,6 +68,53 @@ subprocess runs in a new empty directory outside the scanned tree and is given t
 scan path as an absolute path; the SARIF locations ggshield writes are mapped
 back to source-relative paths in ``_post_process_sarif``. ggshield offers no
 ``--config`` option, which is why the directory is chosen instead of a file.
+
+Links leaving the tree
+----------------------
+ggshield reads a link to a file and sends what it leads to, and enters no link to a
+directory. ``--exclude`` names a link exactly, so ASH passes one for each link to a
+file, and refuses a target only when a pattern cannot be written. This is a reading
+of ggshield 1.56.1 (commit 4cccd600fd3890a7aba07fd0a45e483f3099fe70) and of CPython,
+not a run of the tool. Paths are in ggshield unless named.
+
+* The walk for a directory is ``list_files`` in mode ALL, which is what ASH gets by
+  not passing ``--use-gitignore`` (``cmd/secret/scan/path.py`` L83-88). It takes
+  ``path.rglob("*")`` (``utils/files.py`` L121) and keeps each entry for which
+  ``is_dir()``, which follows a link, is false and no exclusion pattern matches
+  (L124-127). A link to a file is kept, opened by its path at scan time, which
+  follows it (``core/scan/file.py`` L34), and what it leads to is sent under the
+  link's own path (``verticals/secret/secret_scanner.py`` L110-111,
+  ``core/scan/file.py`` L23). A link to a directory is not entered: ``**`` does not
+  recurse through one in CPython 3.9 to 3.14 and ggshield passes no
+  ``recurse_symlinks`` (``pathlib`` of each version), and the link's own entry is
+  dropped by ``is_dir()``. ggshield has no option about links.
+* ``--exclude`` takes ggshield's own glob dialect, turned into a regular expression
+  (``core/filter.py`` L63-86) and searched in the absolute path of each walked entry,
+  as the walk yields it, so the link's own path and not its target's
+  (``utils/files.py`` L83-86 and L123-125). That happens before any file is opened
+  (``core/scan/file.py`` L62-77). Each ``--exclude`` is one pattern, not split on
+  commas (``cmd/secret/scan/secret_scan_common_options.py`` L76-77). ggshield escapes
+  every regular expression character itself except ``*``, which is a wildcard that
+  cannot be escaped, and a pattern with ``**`` where the dialect does not allow it is
+  a usage error (``filter.py`` L14-20, L70-72 and L104). One leading ``/`` is replaced
+  by ``^`` (L77-78), so ``//<absolute path>`` is the spelling that names a path and
+  no other: the absolute path with one extra slash. ggshield resolves the path it is
+  given first (``utils/files.py`` L51), so it is spelled from the resolved root. The
+  pattern ends in ``$``, which also matches before a trailing newline, so a sibling
+  whose name is the link's plus a newline would be left out as well (derived from the
+  code, not run).
+
+ASH therefore passes ``--exclude=//<resolved scan root>/<link path>`` for each link
+to a file that leaves the target, a dangling link included, after ``--output`` and
+before ``--``, and nothing for a link to a directory. It refuses the target, naming
+the link, when the pattern would hold a ``*`` (no pattern can then name the path
+exactly) or when a sibling named like the link plus a newline exists (the pattern
+would hide it from the scan). ASH does not rely on ggshield's own list of paths it
+skips (``.venv``, ``vendor``, ``node_modules`` and others,
+``secret_scan_common_options.py`` L32-45), since ``options.tool_version`` can select
+another release, so a link under one is named too. ggshield tests every pattern
+against every file it walks, so a tree with a great many such links makes a slow
+scan.
 
 Exit status
 -----------
@@ -110,6 +162,7 @@ from typing import (
     List,
     Literal,
     Optional,
+    Sequence,
     Set,
     Tuple,
 )
@@ -141,7 +194,10 @@ from automated_security_helper.schemas.sarif_schema_model import (
     PropertyBag,
     SarifReport,
 )
-from automated_security_helper.utils.link_exclusions import links_leaving_refusal
+from automated_security_helper.utils.link_exclusions import (
+    link_refusal_text,
+    links_leaving_target,
+)
 from automated_security_helper.utils.process_env import snapshot_environ
 from automated_security_helper.utils.sandbox.policy import SandboxRequirements
 from automated_security_helper.utils.uv_tool_runner import get_uv_tool_command
@@ -177,6 +233,18 @@ _EXIT_CODE_MEANINGS = {
 }
 
 _COMMAND = "ggshield"
+
+
+def link_exclusion_pattern(root: Path, link_path: str) -> str:
+    """The ``--exclude`` pattern that names the link at ``link_path`` and no other path.
+
+    ``//<absolute path>``: ggshield replaces one leading ``/`` with ``^`` and ends
+    the pattern with ``$``, and it escapes every regular expression character but
+    ``*``. ``root`` is the scan root as ggshield resolves it, and ``link_path`` is
+    the link's own path below it, ``/``-joined. See "Links leaving the tree" in the
+    module docstring.
+    """
+    return "/" + (Path(root) / link_path).as_posix()
 
 
 class GgshieldScannerConfigOptions(ScannerOptionsBase):
@@ -603,8 +671,68 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
             "not started)."
         )
 
-    def _build_arguments(self, target: Path, results_file: Path) -> List[str]:
-        """The full ggshield argv for one target; the scan path follows ``--``."""
+    def _link_exclusions(self, target: Path) -> List[str]:
+        """The ``--exclude`` argument for each link to a file that leaves ``target``.
+
+        ggshield reads a link to a file and sends what it leads to, enters no link to
+        a directory, and has an exclusion that names one path (see "Links leaving the
+        tree" in the module docstring). The links come from ``links_leaving_target``,
+        which reads no ignore file and finds a link to a file or to a directory at
+        any depth. Each pattern is spelled from the scan root as ggshield resolves it.
+
+        Raises:
+            ScannerError: Naming the first link no pattern can name exactly, because
+                its path holds a ``*``, or whose pattern would also leave out a file
+                named like the link plus a newline. ggshield is then not run on
+                ``target``.
+        """
+        root = Path(target).resolve()
+        arguments: List[str] = []
+        for link in links_leaving_target(target):
+            if link.is_directory:
+                continue
+            pattern = link_exclusion_pattern(root, link.path)
+            if "*" in pattern:
+                raise ScannerError(
+                    link_refusal_text(
+                        target,
+                        "ggshield",
+                        link.path,
+                        "ggshield leaves a path out only through --exclude, whose "
+                        "pattern cannot name a path with a * in it exactly, and it "
+                        "sends every file it reads to GitGuardian, so it would "
+                        "upload the file the link points at. Rename or remove the "
+                        "link, or use --exclude-scanners ggshield.",
+                    )
+                )
+            twin = f"{link.name}\n"
+            if os.path.lexists(os.path.join(root, *link.parents, twin)):
+                raise ScannerError(
+                    link_refusal_text(
+                        target,
+                        "ggshield",
+                        link.path,
+                        f"a file named {twin!r} sits beside it, and the pattern "
+                        "that leaves the link out would leave that file out of the "
+                        "scan too, since ggshield's patterns end where a name "
+                        "ending in a newline also ends. Rename or remove one of "
+                        "them, or use --exclude-scanners ggshield.",
+                    )
+                )
+            arguments.append(f"--exclude={pattern}")
+        return arguments
+
+    def _build_arguments(
+        self,
+        target: Path,
+        results_file: Path,
+        exclusions: Sequence[str] = (),
+    ) -> List[str]:
+        """The full ggshield argv for one target; the scan path follows ``--``.
+
+        ``exclusions`` are the ``--exclude`` arguments ``_link_exclusions`` made; they
+        belong to ``path``, so they go before ``--``, after which every word is a path.
+        """
         return [
             self.command or _COMMAND,
             *self.subcommands,
@@ -613,6 +741,7 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
             "--all-secrets",
             "--format=sarif",
             f"--output={results_file.as_posix()}",
+            *exclusions,
             "--",
             Path(target).absolute().as_posix(),
         ]
@@ -623,30 +752,21 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
         target_type: Literal["source", "converted"],
         global_ignore_paths: List[IgnorePathWithReason],
     ) -> Tuple[List[str], Path, Optional[Dict[str, str]]]:
-        # A target holding a link whose target leaves it is refused first, with no
-        # exit code: how ggshield treats such a link has not been measured, and it
-        # sends every file it reads to GitGuardian.
-        refusal = links_leaving_refusal(
-            target,
-            "ggshield",
-            "how ggshield treats a link has not been measured, and it sends every "
-            "file it reads to GitGuardian, so it might upload the file it points at.",
-        )
-        if refusal is not None:
-            raise ScannerError(refusal)
         if self.results_dir is None:
             raise ScannerError("GgshieldScanner has no results directory")
         # One instance scans source and then converted; the base keeps the worst code.
         self.exit_code = 0
+        # The two refusals that take no walk come first, then the walk for links.
         self._refuse_upload_of_output_dir(target)
         self._refuse_upload_of_ignored_paths(global_ignore_paths)
+        exclusions = self._link_exclusions(target)
         results_file = (
             Path(self.results_dir).absolute().joinpath(target_type, "ggshield.sarif")
         )
         results_file.parent.mkdir(exist_ok=True, parents=True)
         # A report left by an earlier run must not be read as this run's.
         results_file.unlink(missing_ok=True)
-        final_args = self._build_arguments(target, results_file)
+        final_args = self._build_arguments(target, results_file, exclusions)
         self._plugin_log(
             f"Running: {' '.join(final_args)}",
             target_type=target_type,
@@ -746,4 +866,5 @@ __all__ = [
     "GgshieldScanner",
     "GgshieldScannerConfig",
     "GgshieldScannerConfigOptions",
+    "link_exclusion_pattern",
 ]

@@ -73,11 +73,13 @@ the kinds below, so a new one cannot be added without deciding which:
   a path (read from its v13.0.0 source, which its scanner module cites). So it refuses
   a target holding a link at such a path, and one whose lock names a path outside the
   tree, and is run on every other tree. ``LINK_CASES`` holds the trees.
-- ggshield refuses such a target too, and the tool is not started. No module, README
-  or capture of it records how the tool treats a link, so no "follows no link" claim
-  can be made for it. It shares snyk-code's refusal text
-  (``utils/link_exclusions.links_leaving_refusal``); a scanner whose tool is later
-  measured not to follow such links can move to ``FOLLOWS_NO_LINK``.
+- ggshield reads a link to a file and sends what it leads to, under the link's own
+  name, and enters no link to a directory (read from its 1.56.1 source, which its
+  scanner module cites). Its ``--exclude`` names one path, so each link to a file that
+  leaves the target is passed in it as ``//<resolved path>``, and nothing is passed
+  for a link to a directory. It refuses a target only when a pattern would hold a
+  ``*``, or would also leave out a sibling named like the link plus a newline; its
+  behavior test pins both.
 """
 
 from __future__ import annotations
@@ -108,10 +110,11 @@ PLUGIN_MODULES = Path(__file__).resolve().parents[3] / (
 
 #: Its inputs are ASH's scan set, which leaves the link out.
 READS_THE_SCAN_SET = "reads the scan set"
-#: Its command names the link in its exclusion option. bandit, checkov and
-#: ferret-scan read such a link, and refuse the target when the option cannot carry
-#: its name (test_scanners_skip_links_leaving_the_tree.py and the ferret test);
-#: grype, syft and trivy follow none, and are given it all the same.
+#: Its command names the link in its exclusion option. bandit, checkov, ferret-scan
+#: and ggshield read such a link, and refuse the target when the option cannot carry
+#: its name (test_scanners_skip_links_leaving_the_tree.py, the ferret test and the
+#: ggshield behavior test); grype, syft and trivy follow none, and are given it all
+#: the same.
 EXCLUDES_THE_LINK = "names the link in its exclusion option"
 #: It follows no link, and its command names none.
 FOLLOWS_NO_LINK = "follows no link and is given no exclusion"
@@ -191,10 +194,11 @@ LINK_HANDLING = {
     # (dependency_check_scanner.py, "Links leaving the tree": the v13.0.0 source, read
     # and not run). The trees are LINK_CASES's.
     "dependency-check": REFUSES_A_REACHABLE_LINK,
-    # No module, README or capture of this records how the tool treats a link leaving
-    # its target, so no "follows no link" claim can be made: it refuses the target,
-    # through utils/link_exclusions.py (unmeasured_link_refusal).
-    "ggshield": REFUSES_THE_TARGET,
+    # ggshield reads a link to a file and uploads what it leads to, and enters no link
+    # to a directory; its --exclude names one path as //<resolved path>
+    # (ggshield_scanner.py, "Links leaving the tree": the 1.56.1 source, read and not
+    # run). Each link to a file is named, and no link to a directory is.
+    "ggshield": EXCLUDES_THE_LINK,
 }
 
 _SCANNERS = "automated_security_helper.plugin_modules"

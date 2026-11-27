@@ -56,6 +56,10 @@ scanners:
       severity_threshold: null
 ```
 
+## Links leaving the tree
+
+ggshield reads a link to a file and sends what it leads to, under the link's own name, and enters no link to a directory. ASH passes `--exclude=//<path>` for each link to a file whose target is outside the scanned directory, so the file it leads to is not sent, and passes nothing for a link to a directory or for a link that stays inside. It does not run ggshield, and the error names the link, when a link's path holds a `*`, which no pattern can name exactly, or when a sibling is named like the link plus a line break, which the same pattern would leave out too.
+
 ## Documentation
 
 Severity, the opt-in gate, what is uploaded, suppressions and every option: [the ggshield plugin page](https://awslabs.github.io/automated-security-helper/docs/plugins/community/ggshield-plugin/).
