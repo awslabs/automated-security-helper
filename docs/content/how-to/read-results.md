@@ -303,8 +303,8 @@ since nothing of the report was kept. The `output_left_out` record counts a resu
 out under `left_out`; a scanner that audits one target in several batches or lockfiles
 has one record for the target. The text, Markdown and HTML reports list one line for
 each such scanner, under "Scanner output ASH could not read", whatever its status is and
-whether or not the report includes its summary. The line gives the scanner's total over
-every target it scanned. In the text report:
+whether or not the report includes its summary. The line is one total for the scanner,
+over its targets that left results out. In the text report:
 
 ```text
 Scanner output ASH could not read:

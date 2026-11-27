@@ -281,8 +281,8 @@
   not read (a required field missing)`, and its `error_reason_code` is
   `output_left_out`. A target that a scanner audits in several batches or lockfiles has
   one record for all of them. The text, Markdown and HTML reports list a line for each
-  such scanner under "Scanner output ASH could not read", whatever its status is,
-  giving the scanner's total over every target it scanned. The scanner's
+  such scanner under "Scanner output ASH could not read", whatever its status is, and
+  the line is one total over the scanner's targets that left results out. The scanner's
   `output_left_out` record in `ash_aggregated_results.json` holds the counts by kind and
   where the parts were, as field names and list positions, never a value or a path. A
   report that is refused whole leaves no such record. Repairs that keep every finding
