@@ -544,25 +544,7 @@ def _parse_record_file(fd: int, file_name: str) -> Tuple[Optional[Any], Optional
         # JSON null is a record that is no object, like every other non-object;
         # only a file that is gone is "no record".
         return None, "is not a JSON object"
-    if isinstance(value, dict) and _created_is_too_large(value):
-        return None, "holds a created time too large to read (its created field)"
     return value, None
-
-
-def _created_is_too_large(record: Dict[str, Any]) -> bool:
-    """Whether ``created`` is an integer no float can hold.
-
-    Its age is read as a float, which raises for such an integer; one record
-    like that would otherwise stop every sweep, and it would never be aged.
-    """
-    created = record.get("created")
-    if not isinstance(created, int) or isinstance(created, bool):
-        return False
-    try:
-        float(created)
-    except OverflowError:
-        return True
-    return False
 
 
 def _record_or_reason(
@@ -755,7 +737,19 @@ def _record_age(fd: int, file_name: str, record: Dict[str, Any]) -> float:
     """Seconds since the record was taken; its file's age when it says nothing."""
     created = record.get("created")
     if isinstance(created, (int, float)) and not isinstance(created, bool):
-        return max(0.0, _now() - float(created))
+        try:
+            return max(0.0, _now() - float(created))
+        except OverflowError:
+            # An integer no float can hold: the record stays usable, with no age
+            # (as a time in the future reads), so nothing is forgotten or deleted
+            # on its account and no sweep stops.
+            _say_once(
+                file_name,
+                "created",
+                f"The record {file_name!r} holds a created time too large to read "
+                "(its created field), so its age is read as none.",
+            )
+            return 0.0
     try:
         return max(0.0, _now() - os.stat(file_name, dir_fd=fd).st_mtime)
     except OSError:

@@ -7,6 +7,7 @@ left alone) and the bad one must be named in a warning, never skipped silently.
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 
 import pytest
@@ -78,11 +79,6 @@ _BAD_CONTAINER_RECORDS = [
     ("record-is-a-list", lambda b: json_text([b]), ("JSON object",)),
     ("record-is-null", lambda b: json_text(None), ("JSON object",)),
     ("nested-too-deep", lambda b: "[" * 100000, ("nests too deeply",)),
-    (
-        "created-too-large",
-        lambda b: json_text(with_value_at(b, "/created", TOO_LARGE_FOR_A_FLOAT)),
-        ("created time too large",),
-    ),
     (
         "name-missing",
         lambda b: json_text(without_member(b, "/name")),
@@ -269,9 +265,11 @@ _BAD_ENV_DIR_RECORDS = [
     ),
     ("record-is-null", lambda r, dirs: None, ("JSON object",)),
     (
-        "created-too-large",
-        lambda r, dirs: with_value_at(r, "/created", TOO_LARGE_FOR_A_FLOAT),
-        ("created time too large",),
+        "pid-missing-and-created-too-large",
+        lambda r, dirs: with_value_at(
+            without_member(r, "/creator_pid"), "/created", TOO_LARGE_FOR_A_FLOAT
+        ),
+        ("creator_pid",),
     ),
     ("dir-as-number", lambda r, dirs: with_value_at(r, "/dir", 5), ("its dir",)),
     (
@@ -485,9 +483,9 @@ def test_a_created_time_too_large_for_a_float_stops_no_container_sweep(
     container_leftovers.sweep_leftover_containers([str(stub)])
     named = sorted(argv[-1] for argv in calls if argv[1:3] == ["rm", "-f"])
 
-    assert named == sorted([written["a"][1]["name"], written["c"][1]["name"]])
-    assert b_file.exists()
-    assert_ash_warning_naming(capture, b_file.name, "created time too large")
+    # The record stays usable: its creator is gone, so its container is removed.
+    assert named == sorted(record["name"] for _file, record in written.values())
+    assert_ash_warning_naming(capture, b_file.name, "its created field")
     assert_not_echoed(ash_messages(capture), str(TOO_LARGE_FOR_A_FLOAT))
 
 
@@ -496,7 +494,7 @@ def test_a_created_time_too_large_for_a_float_stops_no_env_dir_sweep(
 ):
     state, parent, written = _env_fixture(tmp_path, monkeypatch)
     a_directory, a_file, a_record = written["a"]
-    _b_directory, b_file, b_record = written["b"]
+    b_directory, b_file, b_record = written["b"]
     write_text(a_file, json_text(with_value_at(a_record, "/creator_start", GONE_START)))
     write_text(
         b_file, json_text(with_value_at(b_record, "/created", TOO_LARGE_FOR_A_FLOAT))
@@ -506,26 +504,75 @@ def test_a_created_time_too_large_for_a_float_stops_no_env_dir_sweep(
     results = list(removed)
 
     assert results == [a_directory.name]
-    assert (written["b"][0] / "container.env").exists()
+    assert (b_directory / "container.env").exists()
     assert (written["c"][0] / "container.env").exists()
-    assert_ash_warning_naming(capture, b_file.name, "created time too large")
+
+
+def test_a_gone_directorys_record_with_a_created_time_too_large_is_kept_and_named(
+    tmp_path, monkeypatch, capture
+):
+    state, parent, written = _env_fixture(tmp_path, monkeypatch)
+    a_directory, a_file, a_record = written["a"]
+    b_directory, b_file, b_record = written["b"]
+    write_text(a_file, json_text(with_value_at(a_record, "/creator_start", GONE_START)))
+    write_text(
+        b_file, json_text(with_value_at(b_record, "/created", TOO_LARGE_FOR_A_FLOAT))
+    )
+    shutil.rmtree(b_directory)
+
+    removed = container_leftovers.sweep_env_dirs()
+    results = list(removed)
+
+    # The record of the gone directory has a live creator, so it is kept; its
+    # age is read as none and said once, and the sweep goes on to a's directory.
+    assert results == [a_directory.name]
+    assert b_file.exists()
+    assert_ash_warning_naming(capture, b_file.name, "its created field")
     assert_not_echoed(ash_messages(capture), str(TOO_LARGE_FOR_A_FLOAT))
 
 
-def test_a_record_with_a_created_time_too_large_is_aged_by_its_file(
+def _older_than_the_age_bound(*paths):
+    old = container_leftovers._now() - container_leftovers.RECORD_MAX_AGE_SECONDS - 3600
+    for path in paths:
+        os.utime(path, (old, old))
+
+
+def test_a_live_runs_directory_is_kept_whatever_its_created_time_says(
+    tmp_path, monkeypatch, capture
+):
+    state, parent, written = _env_fixture(tmp_path, monkeypatch)
+    b_directory, b_file, b_record = written["b"]
+    write_text(
+        b_file, json_text(with_value_at(b_record, "/created", TOO_LARGE_FOR_A_FLOAT))
+    )
+    _older_than_the_age_bound(b_directory, b_file)
+
+    removed = container_leftovers.sweep_env_dirs()
+    results = list(removed)
+
+    # The creator is alive and confirmed by its start time, so the directory
+    # stays however old it is, and its record stays with it.
+    assert results == []
+    assert (b_directory / "container.env").exists()
+    assert b_file.exists()
+
+
+def test_a_live_runs_container_record_is_kept_whatever_its_created_time_says(
     tmp_path, monkeypatch, capture
 ):
     state = prepare_state(tmp_path, monkeypatch)
     written = write_container_records(state)
     b_file, b_record = written["b"]
+    live = with_value_at(b_record, "/creator_start", "200")
     write_text(
-        b_file, json_text(with_value_at(b_record, "/created", TOO_LARGE_FOR_A_FLOAT))
+        b_file, json_text(with_value_at(live, "/created", TOO_LARGE_FOR_A_FLOAT))
     )
-    old = container_leftovers._now() - container_leftovers.RECORD_MAX_AGE_SECONDS - 3600
-    os.utime(b_file, (old, old))
+    _older_than_the_age_bound(b_file)
 
     listed = container_leftovers.leftover_records()
     results = list(listed)
 
     assert results == _listed(written, "a", "c")
-    assert not b_file.exists()
+    assert b_file.exists()
+    assert_ash_warning_naming(capture, b_file.name, "its created field")
+    assert_not_echoed(ash_messages(capture), str(TOO_LARGE_FOR_A_FLOAT))
