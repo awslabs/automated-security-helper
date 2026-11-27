@@ -1708,9 +1708,6 @@ class CfnLintScanner(ScannerPluginBase[CfnLintScannerConfig]):
         # the executor (which clears them before each scan).
         self._reset_errors()
         self.clear_unevaluated_targets()
-        # What reading this target's SARIF repairs, started again for each target
-        # for the same reason.
-        self._start_ingest_record()
 
         report = self._empty_report(target)
         try:
@@ -2032,7 +2029,9 @@ class CfnLintScanner(ScannerPluginBase[CfnLintScannerConfig]):
                         ],
                         startTimeUtc=self.start_time,
                         endTimeUtc=self.end_time,
-                        executionSuccessful=self.targets_failed == 0,
+                        executionSuccessful=(
+                            self.targets_failed == 0 and not self._left_a_result_out()
+                        ),
                         exitCode=self.exit_code,
                         exitCodeDescription="\n".join(self.errors),
                         workingDirectory=ArtifactLocation(
@@ -2103,6 +2102,7 @@ class CfnLintScanner(ScannerPluginBase[CfnLintScannerConfig]):
                             batch_file.read_bytes(), self._ingest_record
                         ),
                         self._ingest_record,
+                        isolate=True,
                     )
             except Exception as exc:  # unreadable output is a failed batch
                 failure = f"cfn-lint output was not valid SARIF ({exc})"

@@ -733,7 +733,6 @@ class HadolintScanner(ScannerPluginBase[HadolintScannerConfig]):
         self.targets_attempted = 0
         self.targets_failed = 0
         self.clear_unevaluated_targets()
-        self._start_ingest_record()
 
         if not target.exists() or not any(target.iterdir()):
             self._plugin_log(
@@ -957,7 +956,9 @@ class HadolintScanner(ScannerPluginBase[HadolintScannerConfig]):
         stdout = response.get("stdout") or ""
         if not stdout.strip():
             raise ScannerError("hadolint exited 0 but wrote no report")
-        report = ingest_sarif(read_json_text_tolerant(stdout, record), record)
+        report = ingest_sarif(
+            read_json_text_tolerant(stdout, record), record, isolate=True
+        )
         if not report.runs:
             raise ScannerError("hadolint wrote a SARIF report with no runs")
         return report

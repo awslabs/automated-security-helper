@@ -441,27 +441,46 @@ def _replay_logs(answer: Dict[str, Any]) -> None:
 
 def _response_from(answer: Dict[str, Any]) -> "CdkNagWrapperResponse":
     from automated_security_helper.schemas.sarif_schema_model import Result
-    from automated_security_helper.schemas.scanner_output_ingest import IngestRecord
+    from automated_security_helper.schemas.scanner_output_ingest import (
+        IngestRecord,
+        unreadable_code,
+    )
     from automated_security_helper.utils.cdk_nag_wrapper import CdkNagWrapperResponse
 
-    raw_results = answer.get("results")
-    results = (
-        None
-        if raw_results is None
-        else {
-            pack: [Result.model_validate(item) for item in items]
-            for pack, items in raw_results.items()
-        }
-    )
-    outdir = answer.get("outdir")
+    # Absent from an answer that repaired nothing; a part that is not of the
+    # record's own shape is not read (IngestRecord.from_summary).
     ingest = answer.get("ingest")
+    record = IngestRecord.from_summary(ingest) if ingest is not None else None
+    raw_results = answer.get("results")
+    results: "Optional[Dict[str, list]]" = None
+    if raw_results is not None:
+        results = {}
+        for pack, items in raw_results.items():
+            kept = []
+            for index, item in enumerate(items):
+                try:
+                    kept.append(Result.model_validate(item))
+                except Exception as error:
+                    # One finding of the child's answer that the SARIF model
+                    # refuses is left out, counted and named by its place in the
+                    # answer (the pack's name is not kept), and the template's
+                    # other findings are read. The error's text quotes the item,
+                    # so only its kind is noted.
+                    if record is None:
+                        record = IngestRecord()
+                    record.note(
+                        "left_out",
+                        unreadable_code(error),
+                        ("results", "*", index),
+                        rule_id=item.get("ruleId") if isinstance(item, dict) else None,
+                    )
+            results[pack] = kept
+    outdir = answer.get("outdir")
     return CdkNagWrapperResponse(
         results=results,
         outdir=Path(outdir) if outdir else None,
         failure=answer.get("failure"),
-        # Absent from an answer that repaired nothing; a part that is not of the
-        # record's own shape is not read (IngestRecord.from_summary).
-        ingest=IngestRecord.from_summary(ingest) if ingest is not None else None,
+        ingest=record,
     )
 
 

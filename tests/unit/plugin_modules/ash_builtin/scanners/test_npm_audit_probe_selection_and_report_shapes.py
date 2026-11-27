@@ -1215,11 +1215,19 @@ class TestTheNpmConversion:
         assert rule.helpUri is None
         assert rule.id == "npm-lodash-1065", "the record's own id tells it apart"
 
-    def test_an_entry_that_is_not_an_object_is_named(self, scanner):
+    def test_an_entry_that_is_not_an_object_is_left_out_and_counted(self, scanner):
+        """npm writes one object for each package. An entry that is not one has no
+        advisory to read: it is left out and counted by place, not by the package's
+        name, and the report's other entries are converted."""
         report = {"vulnerabilities": {"left-pad": "not an object"}, "metadata": {}}
 
-        with pytest.raises(ScannerError, match=r"left-pad.*not an object"):
-            scanner._convert_npm_audit_to_sarif(report, "/fake")
+        sarif = scanner._convert_npm_audit_to_sarif(report, "/fake")
+
+        assert not sarif.runs[0].results
+        summary = scanner._ingest_record.summary()
+        assert summary["left_out"] == 1, summary
+        assert "left-pad" not in str(summary)
+        assert "not an object" not in str(summary)
 
     def test_a_via_of_another_type_is_skipped(self, scanner, monkeypatch):
         _unknown_versions(monkeypatch)

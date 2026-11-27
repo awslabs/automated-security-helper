@@ -1069,9 +1069,6 @@ class CfnNagScanner(ScannerPluginBase[CfnNagScannerConfig]):
         self.exit_code = None
         self._nothing_scanned_reason = None
         self.clear_unevaluated_targets()
-        # What reading this target's SARIF repairs, started again for each target
-        # for the same reason.
-        self._start_ingest_record()
 
         tool_component = ToolComponent(
             name="cfn_nag",
@@ -1477,6 +1474,7 @@ class CfnNagScanner(ScannerPluginBase[CfnNagScannerConfig]):
                         file_sarif = ingest_sarif(
                             read_json_text_tolerant(sarif_text, self._ingest_record),
                             self._ingest_record,
+                            isolate=True,
                         )
                     parsed_sarif += 1
                     _restore_cfn_nag_uris(

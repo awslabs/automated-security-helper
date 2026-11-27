@@ -20,6 +20,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -103,10 +104,11 @@ def _result(rule: str, line: int, uri: str = "a.txt", *, index: int | None = Non
     return result
 
 
-def _without_message(result: dict) -> dict:
-    """A result the step cannot repair: SARIF requires its message."""
-    broken = copy.deepcopy(result)
-    del broken["message"]
+def _without_the_tool_name(document: dict) -> dict:
+    """A document the step can neither repair nor isolate: SARIF requires the name of
+    the tool's driver, and no result is the one to leave out for its absence."""
+    broken = copy.deepcopy(document)
+    del broken["runs"][0]["tool"]["driver"]["name"]
     return broken
 
 
@@ -143,7 +145,7 @@ def _rule_ids(report) -> list[str]:
     return [result.ruleId for result in report.runs[0].results]
 
 
-def _strict(raw, record):
+def _strict(raw, record, **_):
     """Reading as it was before the repair: the model alone, and nothing noted."""
     return SarifReport.model_validate(raw)
 
@@ -274,8 +276,8 @@ def test_ferret_refuses_a_file_that_is_not_json_and_says_why(ferret):
 def test_ferret_refuses_a_report_the_step_cannot_repair_with_its_refusal_wording(
     ferret,
 ):
-    document = _document(
-        _FERRET_TOOL, _result("SSN", 0), _without_message(_result("EMAIL", 3))
+    document = _without_the_tool_name(
+        _document(_FERRET_TOOL, _result("SSN", 0), _result("EMAIL", 3))
     )
 
     with pytest.raises(ScannerError) as raised:
@@ -393,10 +395,12 @@ def test_snyk_says_nothing_of_a_report_that_needed_no_repair(snyk):
 def test_snyk_refuses_a_report_the_step_cannot_repair_and_says_so(snyk):
     """It used to be logged and returned as no result, so the row read only
     "returned no result"."""
-    document = _document(
-        _SNYK_TOOL,
-        _result("SnykRuleA", 7, "app.js"),
-        _without_message(_result("SnykRuleB", 8, "app.js")),
+    document = _without_the_tool_name(
+        _document(
+            _SNYK_TOOL,
+            _result("SnykRuleA", 7, "app.js"),
+            _result("SnykRuleB", 8, "app.js"),
+        )
     )
 
     with pytest.raises(ScannerError) as raised:
@@ -404,22 +408,6 @@ def test_snyk_refuses_a_report_the_step_cannot_repair_and_says_so(snyk):
 
     assert "Snyk Code scan failed" in str(raised.value)
     assert "not SARIF ASH can read" in str(raised.value)
-
-
-def test_snyk_names_no_input_in_its_refusal(snyk):
-    planted = "planted-results-value-not-sarif"
-    document = {
-        "version": "2.1.0",
-        "runs": [{"tool": {"driver": _SNYK_TOOL}, "results": [planted]}],
-    }
-
-    # Exit 0, so the run is read and refused by the reader, not first by the check
-    # that a run which exits 1 holds a result.
-    with pytest.raises(ScannerError) as raised:
-        _snyk_scan(snyk, _encoded(document), exit_code=0)
-
-    assert "not SARIF ASH can read" in str(raised.value)
-    assert planted not in str(raised.value)
 
 
 def test_the_control_snyk_without_the_step_loses_the_report(snyk, monkeypatch):
@@ -542,10 +530,12 @@ def test_trivy_repo_says_nothing_of_a_report_that_needed_no_repair(trivy):
 def test_trivy_repo_refuses_a_report_the_step_cannot_repair_and_says_so(trivy):
     """It used to be logged and returned as no result, so the row read only
     "returned no result"."""
-    document = _document(
-        _TRIVY_TOOL,
-        _result("CVE-2026-1", 1, "requirements.txt", index=0),
-        _without_message(_result("CVE-2026-2", 1, "requirements.txt", index=1)),
+    document = _without_the_tool_name(
+        _document(
+            _TRIVY_TOOL,
+            _result("CVE-2026-1", 1, "requirements.txt", index=0),
+            _result("CVE-2026-2", 1, "requirements.txt", index=1),
+        )
     )
 
     with pytest.raises(ScannerError) as raised:
@@ -732,7 +722,11 @@ _UNREADABLE_CHUNKS = [
     pytest.param("", id="empty"),
     pytest.param(json.dumps({"version": "2.1.0", "runs": []}), id="no-runs"),
     pytest.param(
-        _hadolint_text(_without_message(_result("DL3007", 2, _FIRST_FILE))),
+        json.dumps(
+            _without_the_tool_name(
+                _document(_HADOLINT_TOOL, _result("DL3007", 2, _FIRST_FILE))
+            )
+        ),
         id="unrepairable",
     ),
 ]
@@ -804,9 +798,14 @@ def test_hadolint_forgets_what_it_repaired_in_a_chunk_it_then_refused(
     """The chunk's region at line 0 could be repaired, its other result could not:
     the chunk is refused as a whole, so the repair changed nothing the report holds
     and is not counted."""
-    unreadable = _hadolint_text(
-        _result("DL3007", 0, _FIRST_FILE),
-        _without_message(_result("DL3009", 4, _FIRST_FILE)),
+    unreadable = json.dumps(
+        _without_the_tool_name(
+            _document(
+                _HADOLINT_TOOL,
+                _result("DL3007", 0, _FIRST_FILE),
+                _result("DL3009", 4, _FIRST_FILE),
+            )
+        )
     )
 
     report = _hadolint_scan(
@@ -863,3 +862,104 @@ def test_the_control_hadolint_without_the_step_loses_the_chunk(hadolint, monkeyp
 
     assert _rule_ids(report) == ["DL3008"]
     assert hadolint.unevaluated_targets == [_FIRST_FILE]
+
+
+# --------------------------------------------------------------------------- #
+# The four single-document readers, side by side
+# --------------------------------------------------------------------------- #
+
+_PLANTED = "planted-results-value-not-sarif"
+
+
+# Each entry is (fixture name, a function that scans with the scanner and the bytes
+# the tool wrote). snyk is scanned at exit 0, so the run is read and refused by the
+# reader and not first by the check that a run which exits 1 holds a result;
+# hadolint runs one chunk per Dockerfile, so both chunks answer the same bytes.
+def _scan_ferret(scanner, _monkeypatch, written):
+    return _ferret_scan(scanner, written)[0]
+
+
+def _scan_snyk(scanner, _monkeypatch, written):
+    return _snyk_scan(scanner, written, exit_code=0)
+
+
+def _scan_trivy(scanner, _monkeypatch, written):
+    return _trivy_scan(scanner, written)
+
+
+def _scan_hadolint(scanner, monkeypatch, written):
+    return _hadolint_scan(scanner, monkeypatch, written.decode(), written.decode())
+
+
+# The third value is whether the error the refusal was raised from stays in the chain
+# a traceback prints. trivy's refusal is raised outside the handler that caught it,
+# so its chain ends at the refusal and nothing behind it can print an input.
+_READERS = [
+    pytest.param("ferret", _scan_ferret, True, id="ferret"),
+    pytest.param("snyk", _scan_snyk, True, id="snyk"),
+    pytest.param("trivy", _scan_trivy, False, id="trivy"),
+    pytest.param("hadolint", _scan_hadolint, True, id="hadolint"),
+]
+_NO_HADOLINT = _READERS[:3]
+
+
+def _everything_a_log_would_print(error: BaseException) -> str:
+    """The error as an uncaught traceback prints it, every chained error included."""
+    return "".join(traceback.format_exception(type(error), error, error.__traceback__))
+
+
+@pytest.mark.parametrize(("fixture", "scan", "chained"), _READERS)
+def test_no_reader_prints_an_input_value_in_a_refusal_or_in_the_error_behind_it(
+    request, monkeypatch, fixture, scan, chained
+):
+    """pydantic's own text for a refused value quotes it (``input_value=...``). The
+    models hide it, so neither the refusal nor the error it was raised from, which
+    a traceback in a log prints too, carries what the tool wrote."""
+    scanner = request.getfixturevalue(fixture)
+    document = {
+        "version": "2.1.0",
+        "runs": [{"tool": {"driver": {"name": [_PLANTED]}}, "results": []}],
+    }
+
+    with pytest.raises(ScannerError) as raised:
+        scan(scanner, monkeypatch, _encoded(document))
+
+    printed = _everything_a_log_would_print(raised.value)
+    if chained:
+        assert "validation error for" in printed, (
+            "the error behind the refusal is in the chain this test reads"
+        )
+    assert _PLANTED not in str(raised.value)
+    assert _PLANTED not in printed
+
+
+_NO_RUN_AFTER_A_REPAIR = {"version": "2.1.0", "tool_note": "x"}
+
+
+@pytest.mark.parametrize(("fixture", "scan", "chained"), _NO_HADOLINT)
+def test_a_document_that_the_repair_left_with_no_run_is_refused_not_graded_clean(
+    request, monkeypatch, fixture, scan, chained
+):
+    """``tool_note`` is a key SARIF does not define, so the step drops it and the
+    document is left with no run. Returned, it would be graded as a scan that found
+    nothing, and the repair would only be logged."""
+    scanner = request.getfixturevalue(fixture)
+
+    with pytest.raises(ScannerError, match="holds no SARIF run") as raised:
+        scan(scanner, monkeypatch, _encoded(_NO_RUN_AFTER_A_REPAIR))
+
+    assert "tool_note" not in str(raised.value)
+
+
+@pytest.mark.parametrize(("fixture", "scan", "chained"), _NO_HADOLINT)
+def test_a_document_that_names_no_run_and_needed_no_repair_is_still_returned(
+    request, monkeypatch, fixture, scan, chained
+):
+    """The refusal is for what the repair emptied. A report the tool wrote with an
+    empty ``runs`` list is its own statement and is read as it was."""
+    scanner = request.getfixturevalue(fixture)
+
+    report = scan(scanner, monkeypatch, _encoded({"version": "2.1.0", "runs": []}))
+
+    assert not report.runs
+    assert scanner.output_ingest_record is None

@@ -1054,6 +1054,13 @@ def build_sarif(
     directory is the work directory, so its findings carry absolute URIs under
     it, which is how ASH tells a converted file's finding from a source file's.
 
+    With a *record*, an error that is not an object, or that lacks a ``kind``, a
+    ``message`` or a ``filepath`` of the right type, is left out and counted on
+    the record (``left_out``, with its place in ``errors``) while every other error
+    is converted; without one nothing could say so, and it raises. The exit code is
+    judged by what actionlint reported, before any error is left out, so a report
+    whose every error is unreadable is not read as "reported none".
+
     Raises:
         ScannerError: if the payload is not the shape the template produces (a
             ``line`` that is not an integer or its digits, included), or if the
@@ -1084,7 +1091,12 @@ def build_sarif(
     credential_lines = _credential_lines(errors)
     for index, error in enumerate(errors):
         if not isinstance(error, dict):
-            raise ScannerError(f"actionlint error #{index} is not a JSON object")
+            if record is None:
+                raise ScannerError(f"actionlint error #{index} is not a JSON object")
+            # One entry of the list that cannot be read: left out and counted, and
+            # every other error is converted. Nothing of it is quoted.
+            record.note("left_out", "result_unreadable:model_type", ("errors", index))
+            continue
         kind = error.get("kind")
         message = error.get("message")
         filepath = error.get("filepath")
@@ -1108,10 +1120,28 @@ def build_sarif(
                 )
                 if not readable
             ]
-            raise ScannerError(
-                f"actionlint error #{index} is missing kind, message or filepath: "
-                f"no text for {', '.join(unreadable)}"
+            if record is None:
+                raise ScannerError(
+                    f"actionlint error #{index} is missing kind, message or "
+                    f"filepath: no text for {', '.join(unreadable)}"
+                )
+            # An error with no kind, message or file has no finding to keep: it is
+            # left out and counted, by whether a field was absent or of the wrong
+            # type, and the other errors are converted. The rule id is the kind
+            # when that is text.
+            absent = any(
+                error.get(name) in (None, "")
+                for name in ("kind", "message", "filepath")
             )
+            record.note(
+                "left_out",
+                "result_unreadable:missing"
+                if absent
+                else "result_unreadable:string_type",
+                ("errors", index),
+                rule_id=kind if isinstance(kind, str) else None,
+            )
+            continue
         if kind not in KIND_SEVERITY and kind not in kinds_seen:
             ASH_LOGGER.warning(
                 f"actionlint reported rule kind {kind!r}, which ASH has no severity "
@@ -2143,9 +2173,6 @@ class ActionlintScanner(ScannerPluginBase[ActionlintScannerConfig]):
         # which the early returns never reach, so a converted run that returned
         # early re-reported the source target's refused workflows.
         self.inputs_not_scanned = []
-        # And this target's own record of what converting actionlint's output
-        # repaired: the record never carries the previous target's.
-        self._start_ingest_record()
 
         if not target.exists() or not any(target.iterdir()):
             self._plugin_log(

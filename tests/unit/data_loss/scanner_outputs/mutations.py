@@ -19,11 +19,9 @@ A case has one of four outcomes.
     noted.
 ``left_out``
     The result cannot be read without guessing a level, a kind, a suppression, a
-    message or a location. A branch that leaves such a result out counts it and
-    names it. A branch that does not refuses the whole report loudly, with the
-    model's own words. ``catalog.NEEDS_THE_LEFT_OUT_STEP`` names these cases in
-    one place, and it is the only list the expected failures of the suites are
-    drawn from.
+    message or a location. The reader leaves such a result out, counts it and
+    names it, and every other result is read. ``catalog.LEAVES_A_RESULT_OUT``
+    names these cases in one place.
 ``refused``
     A part ASH reads or resolves through is out of spec, so the report is refused
     whole on purpose, and the refusal names the format.

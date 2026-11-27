@@ -72,7 +72,10 @@ from automated_security_helper.core.constants import (
 from automated_security_helper.core.enums import OfflineStrategy, ScannerToolType
 from automated_security_helper.plugins.decorators import ash_scanner_plugin
 from automated_security_helper.core.exceptions import ScannerError
-from automated_security_helper.schemas.scanner_output_ingest import IngestRecord
+from automated_security_helper.schemas.scanner_output_ingest import (
+    IngestRecord,
+    unreadable_code,
+)
 from automated_security_helper.schemas.sarif_schema_model import (
     ArtifactContent,
     ArtifactLocation,
@@ -2581,8 +2584,18 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         # at, for the SARIF region.
         self._secret_columns: Dict[tuple[str, str, str], int] = {}
         for key, secrets in scanned:
-            for secret in secrets:
-                loaded = PotentialSecret.load_secret_from_dict(secret)
+            for index, secret in enumerate(secrets):
+                try:
+                    loaded = PotentialSecret.load_secret_from_dict(secret)
+                except Exception as error:
+                    # An entry the library cannot load (no type, no hash, not an
+                    # object) is left out, counted and named by its place in the
+                    # file's list, and the file's other secrets are loaded.
+                    # Nothing from the entry is kept: it holds the secret's hash.
+                    self._ingest_record.note(
+                        "left_out", unreadable_code(error), ("*", index)
+                    )
+                    continue
                 collection.data[key].add(loaded)
                 column = secret.get(START_COLUMN_KEY)
                 if isinstance(column, int) and column > 0:
@@ -2915,8 +2928,6 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         # of files given to detect-secrets, set below; None until then (no claim).
         self.exit_code = 0
         self.targets_attempted: Optional[int] = None
-        # This target's own record of what reading its findings repaired.
-        self._start_ingest_record()
         # Where this target's errors start. ``self.errors`` is the instance's,
         # appended across targets (and read whole by the executor), so the
         # converted target's invocation record carried the source target's
@@ -3567,7 +3578,10 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                             ),
                         )
                     )
-            self._ingest_record.results_read = len(results)
+            # The secrets reported and the entries left out: all the worker found.
+            self._ingest_record.results_read = (
+                len(results) + self._ingest_record.left_out
+            )
             self._say_what_the_ingest_repaired(target_type)
             if kept_known:
                 self._plugin_log(
@@ -3614,7 +3628,7 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                 ],
                 startTimeUtc=self.start_time,
                 endTimeUtc=self.end_time,
-                executionSuccessful=True,
+                executionSuccessful=not self._left_a_result_out(),
                 exitCode=self.exit_code,
                 exitCodeDescription="\n".join(self.errors[errors_before:]),
                 workingDirectory=ArtifactLocation(

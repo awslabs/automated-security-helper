@@ -28,6 +28,17 @@ configuration override, the ``uri`` or ``uriBaseId`` of a base id a location is
 resolved against, a CycloneDX vulnerability) are not repaired: the report is
 refused as before.
 
+What isolation leaves out. A reader that asks for it (``isolate=True``, or the
+converters' own element isolation) does not refuse the report for one result it
+cannot read: that result, or that component of an SBOM, is left out whole, noted
+as ``left_out`` and counted apart from the repairs, and the rest of the report is
+read. A result is left out with none of its other repairs, so it is not counted
+twice. Only a result or a component is left out; a part outside them that cannot
+be read still refuses the report, as it would without isolation. A report that
+lost a result this way is not a clean one even when nothing else was found: the
+caller grades the run from the record's ``left_out`` count (the executor makes a
+PASSED or SKIPPED row an ERROR, and a FAILED row stays FAILED).
+
 What the record holds. Each change is counted by kind and named by a pointer
 built only from list indices, names the SARIF or CycloneDX schema defines and the
 field names of the tool reports the converters read (``_TOOL_FIELDS``, a fixed
@@ -74,6 +85,7 @@ __all__ = [
     "ingest_sarif",
     "read_json_text_tolerant",
     "read_json_tolerant",
+    "unreadable_code",
 ]
 
 #: Rounds of "read the model's errors, repair, validate again" before the last
@@ -188,6 +200,12 @@ _PHRASES = {
     "result_unreadable:datetime_from_date_parsing": "a date ASH cannot read",
     "result_unreadable:datetime_parsing": "a date ASH cannot read",
     "result_unreadable:string_unicode": "text that is not valid Unicode",
+    "result_unreadable:model_type": "a part that is not the object the schema wants",
+    "result_unreadable:list_type": "a part that is not the list the schema wants",
+    "result_unreadable:dict_type": "a part that is not the map the schema wants",
+    "result_unreadable:bool_type": "a field of the wrong type",
+    "result_unreadable:float_type": "a field of the wrong type",
+    "result_unreadable:too_short": "a list with too few entries",
     "component_unreadable": "a component that cannot be read",
 }
 
@@ -202,6 +220,11 @@ def _phrase(code: str) -> str:
     phrase = _PHRASES.get(code)
     if phrase is not None:
         return phrase
+    if code.startswith("component_unreadable:"):
+        # A component is read as a result is: the same kinds of error.
+        phrase = _PHRASES.get("result_unreadable:" + code.split(":", 1)[1])
+        if phrase is not None:
+            return phrase
     if code.endswith("_entry_unreadable"):
         return "an entry that cannot be read"
     if code.endswith("_unreadable"):
@@ -375,9 +398,13 @@ class IngestRecord:
                 f"{self.format_name} does not allow ({self._kinds('repaired')})."
             )
         if self.left_out:
+            # What the tool reported is at least what was left out: a converter
+            # that counts violations and leaves out the constructs of one counts
+            # more of the second than the first.
+            reported = max(self.results_read, self.left_out)
             clauses.append(
-                f"ASH left out {self.left_out} of the {self.results_read} "
-                f"{'result' if self.results_read == 1 else 'results'} its tool "
+                f"ASH left out {self.left_out} of the {reported} "
+                f"{'result' if reported == 1 else 'results'} its tool "
                 f"reported, which it could not read ({self._kinds('left_out')})."
             )
         return " ".join(clauses)
@@ -569,6 +596,10 @@ def read_json_tolerant(data: bytes, record: IngestRecord) -> Any:
     """
     if data.startswith(_BOM_BYTES):
         data = data[len(_BOM_BYTES) :]
+        if not data.strip():
+            # A mark and nothing after it is an empty file: nothing was read, so
+            # nothing was repaired.
+            return None
         record.note("rewritten", "bom")
     try:
         text = data.decode("utf-8")
@@ -586,7 +617,8 @@ def read_json_text_tolerant(text: str, record: IngestRecord) -> Any:
     """:func:`read_json_tolerant` for text a tool already gave as ``str``."""
     if text.startswith(_BOM_TEXT):
         text = text[len(_BOM_TEXT) :]
-        record.note("rewritten", "bom")
+        if text.strip():
+            record.note("rewritten", "bom")
     if not text.strip():
         return None
     try:
@@ -616,7 +648,8 @@ _Unions = tuple[tuple[int, str], ...]
 
 
 class _Change(NamedTuple):
-    """One repair: ``drop`` the node at *path*, or ``set_text`` it to its text."""
+    """One repair: ``drop`` the node at *path*, ``set_text`` it to its text, or
+    ``leave_out`` the whole result or component at *path* (isolation)."""
 
     kind: str
     path: _Path
@@ -624,6 +657,13 @@ class _Change(NamedTuple):
     #: What it gives up, to choose the smaller repair when a union offers two:
     #: 0 a rewrite, 1 a field or map entry, 2 a list element.
     rank: int
+
+
+#: The kinds of change that take a node out of its parent.
+_REMOVALS = frozenset({"drop", "leave_out"})
+
+#: What the record calls each kind of change.
+_ACTION_OF = {"drop": "dropped", "set_text": "rewritten", "leave_out": "left_out"}
 
 
 class _Error(NamedTuple):
@@ -637,6 +677,9 @@ class _Error(NamedTuple):
     #: first; *depth* is how many resolved tokens precede the member.
     unions: _Unions
     change: _Change | None
+    #: The model's name for the kind of error, which a left-out element is
+    #: coded by.
+    etype: str = ""
 
 
 def _is_integer(value: object) -> bool:
@@ -1069,11 +1112,105 @@ def _place(doc: Any, error: ValidationError, classify: Classifier) -> list[_Erro
                 if isinstance(key, str) and _ANY_SURROGATE.search(key):
                     where = path + (key,)
                     placed.append(
-                        _Error(where, (), unions, classify(where, (), etype, entry))
+                        _Error(
+                            where,
+                            (),
+                            unions,
+                            classify(where, (), etype, entry),
+                            etype,
+                        )
                     )
             continue
-        placed.append(_Error(path, tail, unions, classify(path, tail, etype, value)))
+        placed.append(
+            _Error(path, tail, unions, classify(path, tail, etype, value), etype)
+        )
     return placed
+
+
+#: Where the whole result (SARIF) or component (CycloneDX) an error sits in begins,
+#: or ``None`` for an error outside any: the unit isolation leaves out.
+Unit = Callable[[_Path], "_Path | None"]
+
+
+def _sarif_unit(path: _Path) -> _Path | None:
+    """``runs/<i>/results/<j>``, the result *path* is inside."""
+    if (
+        len(path) >= 4
+        and path[0] == "runs"
+        and isinstance(path[1], int)
+        and path[2] == "results"
+        and isinstance(path[3], int)
+    ):
+        return path[:4]
+    return None
+
+
+def _cyclonedx_unit(path: _Path) -> _Path | None:
+    """``components/<k>``, the top-level component *path* is inside."""
+    if len(path) >= 2 and path[0] == "components" and isinstance(path[1], int):
+        return path[:2]
+    return None
+
+
+def _left_out_code(prefix: str, etype: str) -> str:
+    """``result_unreadable:string_type``: the kind of part, then the model's name
+    for the first error that made it unreadable, written as a code is."""
+    kind = re.sub(r"[^a-z0-9_]", "_", etype.lower())[:60].strip("_")
+    return f"{prefix}:{kind}" if kind else prefix
+
+
+def unreadable_code(error: BaseException, prefix: str = "result_unreadable") -> str:
+    """The code a converter notes for an element it could not build, from *error*.
+
+    For a converter that builds SARIF itself and leaves out the one finding the
+    model refuses: the model's name for the first error when it is a
+    ``ValidationError`` (``result_unreadable:string_type``), else the kind of the
+    exception. The error's text, which quotes values, is never read.
+    """
+    kind = "value_error"
+    if isinstance(error, ValidationError):
+        first = error.errors(
+            include_input=False, include_url=False, include_context=False
+        )
+        if first and isinstance(first[0].get("type"), str):
+            kind = first[0]["type"]
+    elif isinstance(error, KeyError):
+        # A field the loader reads is absent.
+        kind = "missing"
+    elif isinstance(error, TypeError):
+        kind = "type_error"
+    return _left_out_code(prefix, kind)
+
+
+def _answer(
+    placed: list[_Error], unit_of: Unit | None, unit_code: Callable[[str], str]
+) -> list[_Change]:
+    """The changes that answer *placed*, one round.
+
+    Without isolation, the repairs the part table admits (:func:`_choose`).
+    With it, an error outside every unit is answered the same way, and a unit
+    (a result, a component) whose errors the table cannot all answer is left out
+    whole, with none of its other repairs: a result that is left out is not
+    also counted as repaired.
+    """
+    if unit_of is None:
+        return _choose(placed, 0, strict=False) or []
+    units: dict[_Path, list[_Error]] = {}
+    outside: list[_Error] = []
+    for error in placed:
+        unit = unit_of(error.path)
+        if unit is None:
+            outside.append(error)
+        else:
+            units.setdefault(unit, []).append(error)
+    changes = _choose(outside, 0, strict=False) or []
+    for unit, errors in units.items():
+        answer = _choose(errors, 0, strict=True)
+        if answer is None:
+            changes.append(_Change("leave_out", unit, unit_code(errors[0].etype), 3))
+        else:
+            changes.extend(answer)
+    return changes
 
 
 def _cost(changes: list[_Change]) -> tuple[int, int]:
@@ -1117,7 +1254,7 @@ def _choose(errors: list[_Error], level: int, strict: bool) -> list[_Change] | N
 
 def _minimal(changes: list[_Change]) -> list[_Change]:
     """*changes* without duplicates and without any under a node that is dropped."""
-    dropped = {change.path for change in changes if change.kind == "drop"}
+    dropped = {change.path for change in changes if change.kind in _REMOVALS}
     kept: dict[tuple[str, _Path], _Change] = {}
     for change in changes:
         if not change.path:
@@ -1178,7 +1315,7 @@ def _apply(
     for change in sorted(changes, key=lambda item: _sort_key(item.path), reverse=True):
         parent = _get(doc, change.path[:-1])
         key = change.path[-1]
-        if change.kind == "drop":
+        if change.kind in _REMOVALS:
             del parent[key]
         else:
             number = parent[key]
@@ -1187,13 +1324,13 @@ def _apply(
             parent[key] = str(number)
     for change, original, rule_id in noted:
         record.note(
-            "dropped" if change.kind == "drop" else "rewritten",
+            _ACTION_OF[change.kind],
             change.code,
             original,
             rule_id=rule_id,
         )
     for change, original, _ in noted:
-        if change.kind == "drop" and isinstance(change.path[-1], int):
+        if change.kind in _REMOVALS and isinstance(change.path[-1], int):
             gone = original[-1]
             if isinstance(gone, int):
                 removed.setdefault(original[:-1], []).append(gone)
@@ -1208,6 +1345,43 @@ def _ingest(
     format_name: str,
     count_results: Callable[[Any], int],
     names_the_format: Callable[[Any], bool],
+    unit_of: Unit | None = None,
+    unit_code: Callable[[str], str] = lambda etype: "result_unreadable",
+) -> Any:
+    """:func:`_read_and_repair`, which leaves *record* as it found it on a refusal.
+
+    The repairs a refused document went through changed nothing the report keeps,
+    so they are not counted.
+    """
+    checkpoint = record.checkpoint()
+    try:
+        return _read_and_repair(
+            raw,
+            record,
+            model=model,
+            classify=classify,
+            format_name=format_name,
+            count_results=count_results,
+            names_the_format=names_the_format,
+            unit_of=unit_of,
+            unit_code=unit_code,
+        )
+    except Exception:
+        record.rollback(checkpoint)
+        raise
+
+
+def _read_and_repair(
+    raw: Any,
+    record: IngestRecord,
+    *,
+    model: type[BaseModel],
+    classify: Classifier,
+    format_name: str,
+    count_results: Callable[[Any], int],
+    names_the_format: Callable[[Any], bool],
+    unit_of: Unit | None,
+    unit_code: Callable[[str], str],
 ) -> Any:
     record.format_name = format_name
     try:
@@ -1231,7 +1405,7 @@ def _ingest(
     removed: dict[_Path, list[int]] = {}
     spent = 0
     for _ in range(_MAX_ROUNDS):
-        changes = _minimal(_choose(_place(doc, last, classify), 0, strict=False) or [])
+        changes = _minimal(_answer(_place(doc, last, classify), unit_of, unit_code))
         changes = changes[: _MAX_CHANGES - spent]
         if not changes:
             break
@@ -1267,7 +1441,10 @@ def _cyclonedx_component_count(raw: Any) -> int:
 
 
 def _is_a_sarif_log(raw: Any) -> bool:
-    """A SARIF log carries ``runs`` or ``version``; the spec requires both."""
+    """A JSON object is taken for a SARIF log when it has a ``runs`` or a ``version``
+    key. The spec requires both, but one is enough to say the tool meant SARIF: the
+    other is then repaired or refused like any part. A ``$schema`` key alone is not
+    enough, though the model defines it."""
     return isinstance(raw, dict) and ("runs" in raw or "version" in raw)
 
 
@@ -1276,7 +1453,9 @@ def _is_a_cyclonedx_bom(raw: Any) -> bool:
     return isinstance(raw, dict) and ("bomFormat" in raw or "specVersion" in raw)
 
 
-def ingest_sarif(raw: Any, record: IngestRecord) -> SarifReport:
+def ingest_sarif(
+    raw: Any, record: IngestRecord, *, isolate: bool = False
+) -> SarifReport:
     """*raw*, a tool's SARIF as parsed JSON, as a ``SarifReport``.
 
     A valid document costs what ``SarifReport.model_validate`` costs, and the
@@ -1286,6 +1465,14 @@ def ingest_sarif(raw: Any, record: IngestRecord) -> SarifReport:
     ``ValidationError``, naming only the errors that remain. A JSON object that
     carries neither ``runs`` nor ``version`` is not a SARIF log and is refused as
     it is. *raw* is not changed.
+
+    With *isolate*, a result the part table cannot repair is left out whole, with
+    the rest of the report kept: it is noted as ``left_out`` under a code that
+    names the model's first error in it (``result_unreadable:missing``), and the
+    record's ``left_out`` counts it. Only a result is left out: an error anywhere
+    else in the document still refuses it. A reader that isolates owes the report
+    the grading that keeps a run with a result left out from reading clean
+    (``ScannerExecutor``, from the record's ``left_out``).
     """
     return _ingest(
         raw,
@@ -1295,14 +1482,20 @@ def ingest_sarif(raw: Any, record: IngestRecord) -> SarifReport:
         format_name="SARIF",
         count_results=_sarif_result_count,
         names_the_format=_is_a_sarif_log,
+        unit_of=_sarif_unit if isolate else None,
+        unit_code=lambda etype: _left_out_code("result_unreadable", etype),
     )
 
 
-def ingest_cyclonedx(raw: Any, record: IngestRecord) -> CycloneDXReport:
+def ingest_cyclonedx(
+    raw: Any, record: IngestRecord, *, isolate: bool = False
+) -> CycloneDXReport:
     """:func:`ingest_sarif` for a CycloneDX document, with its own part table.
 
     A JSON object that carries neither ``bomFormat`` nor ``specVersion`` is not a
-    BOM and is refused as it is.
+    BOM and is refused as it is. With *isolate*, a top-level component the table
+    cannot repair is left out whole (``component_unreadable:<error type>``); an
+    error anywhere else still refuses the document.
     """
     return _ingest(
         raw,
@@ -1312,4 +1505,6 @@ def ingest_cyclonedx(raw: Any, record: IngestRecord) -> CycloneDXReport:
         format_name="CycloneDX",
         count_results=_cyclonedx_component_count,
         names_the_format=_is_a_cyclonedx_bom,
+        unit_of=_cyclonedx_unit if isolate else None,
+        unit_code=lambda etype: _left_out_code("component_unreadable", etype),
     )

@@ -1753,8 +1753,6 @@ class CdkNagScanner(ScannerPluginBase[CdkNagScannerConfig]):
         # were evaluated", which would contradict the findings kept beside it.
         self.targets_unevaluated_with_own_findings = 0
         self._reset_errors()
-        # This target's own record of what reading the templates' reports repaired.
-        self._start_ingest_record()
         self.exit_code = 0
         # The timing too, as ScannerPluginBase.scan() resets it. ``_post_scan`` sets
         # ``start_time`` only when it is unset, so without this an early return on the
@@ -2477,7 +2475,9 @@ class CdkNagScanner(ScannerPluginBase[CdkNagScannerConfig]):
                             # closed the defect; it does not, and a reader who believed it would
                             # be looking in the wrong place. That the fields are unread inside
                             # ASH is a real gap and is not addressed here.
-                            executionSuccessful=scan_succeeded,
+                            executionSuccessful=(
+                                scan_succeeded and not self._left_a_result_out()
+                            ),
                             exitCode=0 if scan_succeeded else 1,
                             exitCodeDescription="\n".join(self.errors),
                             # Rules cdk-nag could not evaluate, reported as conditions of the

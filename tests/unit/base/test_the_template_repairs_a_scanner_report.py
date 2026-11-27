@@ -20,6 +20,7 @@ from typing import ClassVar, Literal
 from unittest.mock import patch
 
 import pytest
+from pydantic import ValidationError
 
 from automated_security_helper.base.scanner_plugin import (
     ScannerPluginBase,
@@ -235,18 +236,144 @@ def test_a_clean_report_notes_nothing_and_logs_nothing(
     assert not [m for m, _ in lines if "repaired" in m]
 
 
-def test_a_report_that_cannot_be_repaired_is_refused_with_the_same_words(
+def _without_a_tool_name(report: dict) -> dict:
+    """A report with a part outside its results that nothing can answer."""
+    del report["runs"][0]["tool"]["driver"]["name"]
+    return report
+
+
+def test_a_result_that_cannot_be_read_is_left_out_and_the_rest_is_kept(
     plugin_context, tmp_path
 ):
     broken = _result("r-one", 3)
     del broken["message"]
     scanner = _make_scanner(plugin_context, _report(_result("r-two", 0), broken))
 
+    report = _scan(scanner, tmp_path)
+
+    assert [r.ruleId for r in report.runs[0].results] == ["r-two"]
+    summary = scanner.output_ingest_record
+    assert (summary["left_out"], summary["repaired"]) == (1, 1)
+    assert summary["results_read"] == 2
+
+
+def test_a_report_that_cannot_be_repaired_is_refused_with_the_same_words(
+    plugin_context, tmp_path
+):
+    scanner = _make_scanner(
+        plugin_context, _without_a_tool_name(_report(_result("r-two", 0)))
+    )
+
     with pytest.raises(ScannerError) as refused:
         _scan(scanner, tmp_path)
 
     assert "its results file is not SARIF ASH can read" in str(refused.value)
+    # The region repaired on the way to the refusal changed nothing a report holds.
+    assert scanner.output_ingest_record is None
+
+
+@pytest.mark.parametrize("image", [False, True], ids=["scan", "scan_image"])
+def test_a_refused_file_leaves_no_note_of_how_it_was_read(
+    plugin_context, tmp_path, image
+):
+    """The byte-order mark is noted while the file is read, before the document is
+    refused. The target gets no report, so nothing was repaired."""
+    refused_report = _without_a_tool_name(_report(_result("r-one", 3)))
+    written = b"\xef\xbb\xbf" + json.dumps(refused_report).encode()
+    scanner = _make_scanner(plugin_context, written)
+
+    with pytest.raises(ScannerError, match="not SARIF ASH can read"):
+        _scan(scanner, tmp_path, image=image)
+
+    assert scanner.output_ingest_record is None
+
+
+def test_a_scan_that_raises_does_not_leave_the_last_targets_record_behind(
+    plugin_context, tmp_path
+):
+    scanner = _make_scanner(plugin_context, _repaired_report())
+    _scan(scanner, tmp_path)
     assert scanner.output_ingest_record["repaired"] == 1
+
+    type(scanner).written[0] = b"{not json"
+    with pytest.raises(ScannerError):
+        _scan(scanner, tmp_path)
+
+    assert scanner.output_ingest_record is None
+
+
+def _an_overriding_scanner(plugin_context, *, raises: bool):
+    class Overriding(ScannerPluginBase):
+        offline_strategy: ClassVar[OfflineStrategy] = OfflineStrategy.BUNDLED
+        found_empty: ClassVar[list] = []
+
+        def model_post_init(self, context):
+            self.command = "stub-tool"
+            self.tool_type = ScannerToolType.SAST
+            super().model_post_init(context)
+
+        def _execute_scan(self, target, target_type, global_ignore_paths):
+            raise NotImplementedError
+
+        def scan(self, target, target_type, global_ignore_paths=None, **kwargs):
+            type(self).found_empty.append(self.output_ingest_record is None)
+            self._ingest_record.note("dropped", "unknown_key", ("x",))
+            if raises:
+                raise ScannerError("refused")
+
+    return Overriding(config=_Config(), context=plugin_context)
+
+
+def test_an_override_of_scan_starts_each_target_with_a_fresh_record(
+    plugin_context, tmp_path
+):
+    """The override does not reset the record itself: the base class does it for
+    every override, once."""
+    scanner = _an_overriding_scanner(plugin_context, raises=False)
+    scanner._ingest_record.note("rewritten", "bom")
+
+    scanner.scan(target=tmp_path, target_type="source")
+    scanner.scan(target=tmp_path, target_type="source")
+
+    assert type(scanner).found_empty == [True, True]
+    assert scanner.output_ingest_record["repaired"] == 1
+
+
+def test_an_override_of_scan_that_raises_leaves_no_record(plugin_context, tmp_path):
+    scanner = _an_overriding_scanner(plugin_context, raises=True)
+
+    with pytest.raises(ScannerError, match="refused"):
+        scanner.scan(target=tmp_path, target_type="source")
+
+    assert scanner.output_ingest_record is None
+
+
+def test_no_scanner_module_resets_the_record_itself():
+    """One reset, in the base class. A copy in each scanner's own ``scan`` was nine
+    copies and then sixteen, and a scanner that forgot it reported the previous
+    target's repairs."""
+    import automated_security_helper
+
+    package = Path(automated_security_helper.__file__).parent
+    base = package / "base" / "scanner_plugin.py"
+    calls = [
+        path.relative_to(package).as_posix()
+        for path in sorted(package.rglob("*.py"))
+        if path != base and "_start_ingest_record(" in path.read_text(encoding="utf-8")
+    ]
+
+    assert calls == []
+
+
+def test_a_bom_and_nothing_else_is_an_empty_file_and_notes_nothing(
+    plugin_context, tmp_path
+):
+    scanner = _make_scanner(plugin_context, b"\xef\xbb\xbf")
+
+    with pytest.raises(ScannerError, match="empty"):
+        _scan(scanner, tmp_path)
+
+    assert scanner.output_ingest_record is None
 
 
 def test_a_scanners_record_starts_again_with_each_target(plugin_context, tmp_path):
@@ -396,6 +523,19 @@ def test_bandit_reads_its_results_file_through_the_shared_reader(tmp_path):
     assert [e["code"] for e in scanner.output_ingest_record["elements"]] == ["bom"]
 
 
+def _the_chain(error: BaseException) -> list[BaseException]:
+    """*error* and every error it was raised from or while handling."""
+    seen: list[BaseException] = []
+    pending: list[BaseException | None] = [error]
+    while pending:
+        current = pending.pop()
+        if current is None or current in seen:
+            continue
+        seen.append(current)
+        pending.extend([current.__cause__, current.__context__])
+    return seen
+
+
 def test_the_control_without_the_ingest_step_the_report_is_lost(
     plugin_context, tmp_path
 ):
@@ -404,7 +544,21 @@ def test_the_control_without_the_ingest_step_the_report_is_lost(
 
     with patch(
         "automated_security_helper.base.scanner_plugin.ingest_sarif",
-        side_effect=lambda raw, record: SarifReport.model_validate(copy.deepcopy(raw)),
-    ):
-        with pytest.raises(ScannerError):
+        side_effect=lambda raw, record, **_: SarifReport.model_validate(
+            copy.deepcopy(raw)
+        ),
+    ) as the_model_alone:
+        with pytest.raises(
+            ScannerError, match="its results file is not SARIF ASH can read"
+        ) as refused:
             _scan(scanner, tmp_path)
+
+    # The patched call was the one made, and what it refused was the report's
+    # region, not an error of the patch: the refusal was raised from pydantic's.
+    the_model_alone.assert_called_once()
+    raised_from = [
+        error.__cause__
+        for error in _the_chain(refused.value)
+        if isinstance(error.__cause__, ValidationError)
+    ]
+    assert raised_from, "a pydantic ValidationError is the cause of the refusal"

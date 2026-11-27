@@ -56,17 +56,16 @@ def test_one_bad_element_costs_only_itself(fmt: Format, case: Case, work: Callab
 
 
 @pytest.mark.parametrize(
-    ("fmt", "case"), grid(ALPHA_FORMATS, checks.ALL_CASES, {"left_out", "refused"})
+    ("fmt", "case"), grid(ALPHA_FORMATS, checks.ALL_CASES, {"refused"})
 )
-def test_a_report_this_branch_cannot_repair_is_refused_and_says_so(
+def test_a_part_ash_reads_through_is_refused_and_says_so(
     fmt: Format, case: Case, work: Callable
 ):
-    checks.a_report_this_branch_cannot_repair_is_refused_and_says_so(fmt, case, work)
+    checks.a_report_that_is_refused_on_purpose_says_so(fmt, case, work)
 
 
 @pytest.mark.parametrize(
-    ("fmt", "case"),
-    grid(ALPHA_FORMATS, checks.ALL_CASES, {"left_out"}, expected_failure=True),
+    ("fmt", "case"), grid(ALPHA_FORMATS, checks.ALL_CASES, {"left_out"})
 )
 def test_one_unreadable_result_costs_only_itself(
     fmt: Format, case: Case, work: Callable

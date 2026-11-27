@@ -6,7 +6,7 @@ added after 1.6, or a number where the model wants text refused the whole SBOM a
 every component with it. Each of those parts is now repaired where the scanner
 reads the SBOM, counted on the scanner's record with the place it was at (field
 names and list positions, never a value), and said once in the log. A component
-whose type or name cannot be read still refuses the SBOM, as before.
+whose type or name cannot be read is left out and counted, and the others are read.
 
 The directory scan and the image scan read the SBOM in two places, so every case
 runs through both.
@@ -274,26 +274,44 @@ def test_a_clean_sbom_is_read_as_the_model_reads_it_and_says_nothing(scan, caplo
     assert "ASH repaired" not in caplog.text
 
 
-def test_a_component_type_cyclonedx_does_not_define_still_refuses_the_sbom(scan):
+def test_a_component_type_cyclonedx_does_not_define_is_left_out_not_guessed(scan):
     """The type of a component is what it is: guessing at one would invent a
-    component, so the SBOM is refused as before, with the error count only."""
+    component, so that component is left out, counted and named by its place, and
+    the other one is read."""
     document = _sbom()
     document["components"][0]["type"] = "unknown-type"
+    kept = document["components"][1]["name"]
+
+    report = scan.run(document)
+
+    assert [component["name"] for component in _components(report)] == [kept]
+    record = scan.scanner.output_ingest_record
+    assert record["left_out"] == 1
+    assert [e["action"] for e in record["elements"]] == ["left_out"]
+    assert "unknown-type" not in json.dumps(record)
+
+
+def test_a_component_with_no_name_is_left_out_and_the_other_is_read(scan):
+    document = _sbom()
+    kept = document["components"][0]["name"]
+    del document["components"][1]["name"]
+
+    report = scan.run(document)
+
+    assert [component["name"] for component in _components(report)] == [kept]
+    assert scan.scanner.output_ingest_record["left_out"] == 1
+
+
+def test_a_part_outside_the_components_still_refuses_the_sbom(scan):
+    """Isolation is for components. A document-level value the model refuses has no
+    component to leave out, so the SBOM is refused, with the error count only."""
+    document = _sbom()
+    document["bomFormat"] = "NotCycloneDX"
 
     with pytest.raises(ScannerError, match="not CycloneDX ASH can read") as refusal:
         scan.run(document)
 
-    assert "unknown-type" not in str(refusal.value)
-    assert scan.scanner.output_ingest_record is None
-
-
-def test_a_component_with_no_name_still_refuses_the_sbom(scan):
-    document = _sbom()
-    del document["components"][1]["name"]
-
-    with pytest.raises(ScannerError, match="not CycloneDX ASH can read"):
-        scan.run(document)
-
+    assert "NotCycloneDX" not in str(refusal.value)
     assert scan.scanner.output_ingest_record is None
 
 

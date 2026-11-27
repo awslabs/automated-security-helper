@@ -665,9 +665,6 @@ class SyftScanner(ScannerPluginBase[SyftScannerConfig]):
         self.exit_code = 0
         self.output = []
         self._reset_errors()
-        # And this target's own record of what reading the SBOM repaired, so it
-        # never carries the previous target's.
-        self._start_ingest_record()
         # Check if the target directory is empty or doesn't exist
         if self._target_is_empty(target):
             message = (
@@ -815,8 +812,11 @@ class SyftScanner(ScannerPluginBase[SyftScannerConfig]):
                 # A part the 1.6 model does not define (a key a newer syft writes,
                 # an external-reference type added after 1.6, a number where it
                 # wants text) is repaired and counted on the record; a component
-                # whose type or name is unreadable still refuses the SBOM.
-                sbom_report = ingest_cyclonedx(syft_results, self._ingest_record)
+                # whose type or name is unreadable is left out, counted and named,
+                # and the rest of the SBOM is recorded.
+                sbom_report = ingest_cyclonedx(
+                    syft_results, self._ingest_record, isolate=True
+                )
             except ValidationError as e:
                 # Not returned as it is: the declared result is a CycloneDXReport
                 # or a bool, and a raw dict reaches the executor as a result it
@@ -927,8 +927,6 @@ class SyftScanner(ScannerPluginBase[SyftScannerConfig]):
         self.end_time = None
         self.output = []
         self._reset_errors()
-        # The image's own record of what reading its SBOM repaired.
-        self._start_ingest_record()
         self._nothing_scanned_reason = None
         self._image_ignore_paths = list(global_ignore_paths or [])
 
@@ -1076,7 +1074,9 @@ class SyftScanner(ScannerPluginBase[SyftScannerConfig]):
             with open(results_file, mode="r", encoding="utf-8") as f:
                 syft_results = json.load(f)
             try:
-                sbom_report = ingest_cyclonedx(syft_results, self._ingest_record)
+                sbom_report = ingest_cyclonedx(
+                    syft_results, self._ingest_record, isolate=True
+                )
             except ValidationError as e:
                 raise ScannerError(
                     f"{self.__class__.__name__} wrote a results file that is not "

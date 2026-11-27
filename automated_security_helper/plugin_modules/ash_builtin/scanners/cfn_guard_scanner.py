@@ -1156,9 +1156,6 @@ class CfnGuardScanner(ScannerPluginBase[CfnGuardScannerConfig]):
         self.targets_failed = 0
         self.exit_code = None
         self._reset_errors()
-        # What reading this target's templates repairs, started again for each
-        # target for the same reason.
-        self._start_ingest_record()
 
         report = self._empty_report()
         # The unevaluated targets are cleared as cfn-nag clears them, for a
@@ -1377,7 +1374,9 @@ class CfnGuardScanner(ScannerPluginBase[CfnGuardScannerConfig]):
                         ],
                         startTimeUtc=self.start_time,
                         endTimeUtc=self.end_time,
-                        executionSuccessful=self.targets_failed == 0,
+                        executionSuccessful=(
+                            self.targets_failed == 0 and not self._left_a_result_out()
+                        ),
                         exitCode=self.exit_code,
                         exitCodeDescription="\n".join(self.errors),
                         workingDirectory=ArtifactLocation(
@@ -1459,7 +1458,9 @@ class CfnGuardScanner(ScannerPluginBase[CfnGuardScannerConfig]):
         if not stdout.strip():
             return f"cfn-guard exited {code} without writing SARIF", None
         try:
-            parsed = ingest_sarif(read_json_text_tolerant(stdout, record), record)
+            parsed = ingest_sarif(
+                read_json_text_tolerant(stdout, record), record, isolate=True
+            )
         except Exception as exc:
             return f"cfn-guard output was not valid SARIF ({exc})", None
         if not parsed.runs:

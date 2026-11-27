@@ -20,10 +20,7 @@ from typing import Callable
 
 import pytest
 
-from tests.unit.data_loss.scanner_outputs.catalog import (
-    NEEDS_THE_LEFT_OUT_STEP,
-    NOT_YET,
-)
+from tests.unit.data_loss.scanner_outputs.catalog import LEAVES_A_RESULT_OUT
 from tests.unit.data_loss.scanner_outputs.cyclonedx import SBOM_FORMATS
 from tests.unit.data_loss.scanner_outputs.documents import (
     DocCase,
@@ -60,21 +57,16 @@ def test_one_bad_part_costs_only_itself(
     check_doc_costs_only_itself(run_doc_case(fmt, case, work))
 
 
-@pytest.mark.parametrize(
-    ("fmt", "case"), doc_grid(SBOM_FORMATS, {"left_out", "refused"})
-)
-def test_an_sbom_this_branch_cannot_repair_is_refused_and_says_so(
+@pytest.mark.parametrize(("fmt", "case"), doc_grid(SBOM_FORMATS, {"refused"}))
+def test_an_sbom_part_ash_reads_through_is_refused_and_says_so(
     fmt: DocFormat, case: DocCase, work: Callable
 ) -> None:
     check_doc_refused_and_named(run_doc_case(fmt, case, work))
 
 
-@pytest.mark.parametrize(
-    ("fmt", "case"),
-    doc_grid(SBOM_FORMATS, {"left_out"}, expected_failure=NOT_YET),
-)
+@pytest.mark.parametrize(("fmt", "case"), doc_grid(SBOM_FORMATS, {"left_out"}))
 def test_one_unreadable_component_costs_only_itself(
     fmt: DocFormat, case: DocCase, work: Callable
 ) -> None:
-    assert case.id in NEEDS_THE_LEFT_OUT_STEP
+    assert case.id in LEAVES_A_RESULT_OUT
     check_doc_left_out(run_doc_case(fmt, case, work))

@@ -2079,9 +2079,6 @@ class FerretScanScanner(ScannerPluginBase[FerretScannerConfig]):
         self.exit_code = 0
         self.output = []
         self._reset_errors()
-        # What reading this target's report repairs, started again for each target
-        # for the same reason.
-        self._start_ingest_record()
         self.targets_attempted = None
         self.targets_failed = 0
         # Check if the target directory is empty or doesn't exist
@@ -2414,6 +2411,11 @@ class FerretScanScanner(ScannerPluginBase[FerretScannerConfig]):
                     "(it is not valid JSON), so its findings could not be graded"
                 )
 
+            if scanner_results is None:
+                raise ScannerError(
+                    "ferret-scan's results file is empty, so there is nothing to grade"
+                )
+
             _resolve_sarif_uri_base_ids(scanner_results)
 
             # Only the validation sits in this try: an error raised after the
@@ -2425,7 +2427,7 @@ class FerretScanScanner(ScannerPluginBase[FerretScannerConfig]):
                 # other findings are kept (schemas.scanner_output_ingest); what
                 # cannot be repaired is refused below.
                 sarif_report: SarifReport = ingest_sarif(
-                    scanner_results, self._ingest_record
+                    scanner_results, self._ingest_record, isolate=True
                 )
             except ValidationError as e:
                 # Not returned as it is: the executor would store the raw document
@@ -2439,6 +2441,7 @@ class FerretScanScanner(ScannerPluginBase[FerretScannerConfig]):
                     "could not be graded"
                 )
             self._say_what_the_ingest_repaired(target_type)
+            self._refuse_a_repaired_report_with_no_run(sarif_report)
 
             # Attach scanner details
             sarif_report = attach_scanner_details(
@@ -2478,7 +2481,9 @@ class FerretScanScanner(ScannerPluginBase[FerretScannerConfig]):
                             arguments=recorded_arguments,
                             startTimeUtc=self.start_time,
                             endTimeUtc=self.end_time,
-                            executionSuccessful=self.exit_code == 0,
+                            executionSuccessful=(
+                                self.exit_code == 0 and not self._left_a_result_out()
+                            ),
                             exitCode=self.exit_code,
                             exitCodeDescription="\n".join(self.errors)
                             if self.errors

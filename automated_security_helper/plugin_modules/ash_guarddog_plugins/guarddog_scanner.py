@@ -133,7 +133,10 @@ from automated_security_helper.base.scanner_plugin import (
     ScannerPluginBase,
     ScannerPluginConfigBase,
 )
-from automated_security_helper.schemas.scanner_output_ingest import IngestRecord
+from automated_security_helper.schemas.scanner_output_ingest import (
+    IngestRecord,
+    unreadable_code,
+)
 from automated_security_helper.core.constants import KNOWN_IGNORE_PATHS
 from automated_security_helper.core.enums import OfflineStrategy, ScannerToolType
 from automated_security_helper.core.exceptions import ScannerError
@@ -725,6 +728,28 @@ def convert_guarddog_scan_result(
 
     consumed: set[Tuple[Any, ...]] = set()
 
+    def finding(**fields: Any) -> None:
+        """Add one finding, or leave it out when SARIF cannot hold it.
+
+        A finding the model refuses is left out, counted and named on the record
+        by the place it came from (``pointer``) and the kind of error; the
+        package's other findings are kept. Without a record nothing could say so
+        and the model's error is raised, as it was.
+        """
+        try:
+            made = _make_result(**fields)
+        except Exception as error:
+            if record is None:
+                raise
+            ingest.note(
+                "left_out",
+                unreadable_code(error),
+                fields.get("pointer", ()),
+                rule_id=fields.get("rule_id"),
+            )
+            return
+        out.take(made)
+
     # 1. Risks: correlated threat (+ capability) pairs, with GuardDog's severity.
     for risk_index, risk in enumerate(risks):
         if not isinstance(risk, dict):
@@ -771,39 +796,37 @@ def convert_guarddog_scan_result(
         if tactics:
             text += f". MITRE ATT&CK tactics: {', '.join(tactics)}"
         uri, out_line = location_for(file_rel, line)
-        out.take(
-            _make_result(
-                rule_id=rule_id,
-                severity=severity,
-                message=text,
-                uri=uri,
-                line=out_line,
-                snippet=_text_field(
-                    ingest,
-                    risk.get("threat_code"),
-                    None,
-                    (*risk_place, "threat_code"),
-                    rule_id,
-                ),
-                extra_properties={
-                    **dep_props,
-                    "guarddog_risk": risk.get("name"),
-                    "guarddog_risk_severity": risk.get("severity"),
-                    "guarddog_capability_rule": capability,
-                    "guarddog_match": risk.get("threat_match"),
-                    "mitre_tactics": tactics,
-                },
-                fingerprint_parts=(
-                    rule_id,
-                    uri,
-                    out_line,
-                    file_rel,
-                    line,
-                    risk.get("threat_match"),
-                ),
-                record=ingest,
-                pointer=risk_place,
-            )
+        finding(
+            rule_id=rule_id,
+            severity=severity,
+            message=text,
+            uri=uri,
+            line=out_line,
+            snippet=_text_field(
+                ingest,
+                risk.get("threat_code"),
+                None,
+                (*risk_place, "threat_code"),
+                rule_id,
+            ),
+            extra_properties={
+                **dep_props,
+                "guarddog_risk": risk.get("name"),
+                "guarddog_risk_severity": risk.get("severity"),
+                "guarddog_capability_rule": capability,
+                "guarddog_match": risk.get("threat_match"),
+                "mitre_tactics": tactics,
+            },
+            fingerprint_parts=(
+                rule_id,
+                uri,
+                out_line,
+                file_rel,
+                line,
+                risk.get("threat_match"),
+            ),
+            record=ingest,
+            pointer=risk_place,
         )
         consumed.add(
             consumed_key(rule_id, risk.get("threat_location"), risk.get("threat_code"))
@@ -819,19 +842,17 @@ def convert_guarddog_scan_result(
             uri, out_line = location_for(None, None)
             if dependency is None:
                 uri, out_line = manifest_uri or place(None), manifest_line
-            out.take(
-                _make_result(
-                    rule_id=rule_id,
-                    severity=Severity.MEDIUM.value,
-                    message=f"{dep_text}{hits}",
-                    uri=uri,
-                    line=out_line,
-                    snippet=None,
-                    extra_properties=dep_props,
-                    fingerprint_parts=(rule_id, uri, out_line, hits),
-                    record=ingest,
-                    pointer=("results", "*"),
-                )
+            finding(
+                rule_id=rule_id,
+                severity=Severity.MEDIUM.value,
+                message=f"{dep_text}{hits}",
+                uri=uri,
+                line=out_line,
+                snippet=None,
+                extra_properties=dep_props,
+                fingerprint_parts=(rule_id, uri, out_line, hits),
+                record=ingest,
+                pointer=("results", "*"),
             )
             continue
         if isinstance(hits, dict):
@@ -874,32 +895,30 @@ def convert_guarddog_scan_result(
                 else " (not correlated into a risk by GuardDog)"
             )
             uri, out_line = location_for(file_rel, line)
-            out.take(
-                _make_result(
-                    rule_id=rule_id,
-                    severity=severity,
-                    message=f"{dep_text}{message}{where(file_rel, line)}{qualifier}",
-                    uri=uri,
-                    line=out_line,
-                    snippet=_text_field(
-                        ingest,
-                        hit.get("code"),
-                        None,
-                        (*hit_place, "code"),
-                        rule_id,
-                    ),
-                    extra_properties={**dep_props, "guarddog_match": hit.get("match")},
-                    fingerprint_parts=(
-                        rule_id,
-                        uri,
-                        out_line,
-                        file_rel,
-                        line,
-                        hit.get("match"),
-                    ),
-                    record=ingest,
-                    pointer=hit_place,
-                )
+            finding(
+                rule_id=rule_id,
+                severity=severity,
+                message=f"{dep_text}{message}{where(file_rel, line)}{qualifier}",
+                uri=uri,
+                line=out_line,
+                snippet=_text_field(
+                    ingest,
+                    hit.get("code"),
+                    None,
+                    (*hit_place, "code"),
+                    rule_id,
+                ),
+                extra_properties={**dep_props, "guarddog_match": hit.get("match")},
+                fingerprint_parts=(
+                    rule_id,
+                    uri,
+                    out_line,
+                    file_rel,
+                    line,
+                    hit.get("match"),
+                ),
+                record=ingest,
+                pointer=hit_place,
             )
     return out
 
@@ -1957,8 +1976,6 @@ class GuardDogScanner(ScannerPluginBase[GuardDogScannerConfig]):
         self.targets_attempted = 0
         self.targets_failed = 0
         self._sandbox_unavailable = False
-        # This target's own record of what converting GuardDog's output repaired.
-        self._start_ingest_record()
 
         if not target.exists() or not any(target.iterdir()):
             self._plugin_log(
@@ -2165,7 +2182,8 @@ class GuardDogScanner(ScannerPluginBase[GuardDogScannerConfig]):
         for failure in failures:
             self.errors.append(failure)
             self._plugin_log(failure, target_type=target_type, level=logging.ERROR)
-        self._ingest_record.results_read = len(results)
+        # The findings converted and the ones left out: all that GuardDog reported.
+        self._ingest_record.results_read = len(results) + self._ingest_record.left_out
         self._say_what_the_ingest_repaired(target_type)
 
         report = SarifReport(
@@ -2189,7 +2207,9 @@ class GuardDogScanner(ScannerPluginBase[GuardDogScannerConfig]):
                                 commandLine=f"guarddog <ecosystem> scan|verify ({self.targets_attempted} invocation(s))",
                                 startTimeUtc=self.start_time,
                                 endTimeUtc=self.end_time,
-                                executionSuccessful=not failures,
+                                executionSuccessful=(
+                                    not failures and not self._left_a_result_out()
+                                ),
                                 exitCode=self.exit_code,
                                 exitCodeDescription="\n".join(failures),
                                 workingDirectory=ArtifactLocation(
