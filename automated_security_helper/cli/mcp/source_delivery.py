@@ -2193,6 +2193,34 @@ def _with_the_disk_advice(
     return f"{text}{' ' if text.endswith('.') else '. '}{advice}"
 
 
+#: git clone's report of repository paths a case- or normalization-folding
+#: volume merged (git runs with LC_MESSAGES=C, so the text is English).
+_COLLIDED_PATHS_MARKER = "the following paths have collided"
+
+
+def _report_collided_paths(stderr: str) -> None:
+    """Name the repository paths git could not all write to this volume.
+
+    git exits 0 and writes one file of each colliding group, so the delivered
+    tree lacks the others and nothing else says so. The paths are file names,
+    never file content.
+    """
+    _, marker, tail = stderr.partition(_COLLIDED_PATHS_MARKER)
+    if not marker:
+        return
+    paths = [
+        line.strip()
+        for line in tail.splitlines()
+        if line.startswith("  ") and line.strip()
+    ]
+    _logger.warning(
+        "git delivered one file of each group of repository paths that differ "
+        "only in case or Unicode normalization on this volume; the delivered "
+        "tree lacks the others of: %s",
+        ", ".join(paths) or "(git named none)",
+    )
+
+
 def _clone(
     url: str,
     ref: Optional[str],
@@ -2291,6 +2319,7 @@ def _clone(
                 "has no commits or does not exist. Name a ref to deliver.",
                 McpErrorType.GIT_CLONE_FAILED.value,
             )
+        _report_collided_paths(result.stderr)
         return
 
     # A shallow clone is single-branch, so a ref off the default branch is not in
@@ -2674,18 +2703,73 @@ def _is_symlink_zipinfo(info: zipfile.ZipInfo) -> bool:
     return (info.external_attr & _S_IFMT_SHIFTED) == _S_IFLNK_SHIFTED
 
 
+#: What zipfile turns into an underscore in a member name on Windows.
+_WINDOWS_ILLEGAL_NAME_CHARS = str.maketrans(':<>|"?*', "_______")
+
+
+#: File names Windows opens as devices, with or without an extension.
+_WINDOWS_DEVICE_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+    | {f"COM{n}" for n in range(1, 10)}
+    | {f"LPT{n}" for n in range(1, 10)}
+)
+
+
+def _zip_extraction_key(name: str) -> str:
+    """The path ``zipfile`` extracts member *name* to, as a ``/`` path.
+
+    Built the way this platform's extraction builds it, so two members that land
+    on one file have one key. Everywhere, empty, ``.`` and ``..`` components are
+    dropped, as ``ZipFile`` drops them when it builds the path. The member-name
+    check refuses a ``..`` part, so one reaches this function only in the name
+    a Unicode Path extra field (0x7075, adopted by Python 3.12 and later)
+    gives a member, which that check reads only as a second spelling. On
+    Windows the drive is stripped, each of ``:<>|"?*`` becomes ``_``, trailing
+    dots and spaces are cut from each component and components left empty are
+    dropped. ``ZipFile`` cuts dots only before Python 3.12, but Windows itself
+    drops the trailing spaces of a path component, so the cut is the same on
+    every version.
+    """
+
+    if os.name == "nt":
+        name = os.path.splitdrive(name.replace("/", "\\"))[1].replace("\\", "/")
+    parts = [part for part in name.split("/") if part not in ("", ".", "..")]
+    if os.name == "nt":
+        parts = [
+            part.translate(_WINDOWS_ILLEGAL_NAME_CHARS).rstrip(" .") for part in parts
+        ]
+        parts = [part for part in parts if part]
+    return "/".join(parts)
+
+
 def _validate_zip_member(name: str) -> None:
-    """Reject path-traversal entries before extracting.
+    """Reject names extraction would not keep as the archive spells them.
 
     Specifically rejected:
 
+    * an empty name
+    * a NUL, which the reader cuts the name at
+    * a backslash
     * absolute paths (``/etc/passwd``, ``C:\\…``)
     * components starting with ``..``
     * any component equal to ``..``
+    * on Windows, a component named like a device (see
+      :func:`_refuse_windows_device_name`)
+
+    The caller judges the name as the archive spells it and, when a Unicode
+    Path extra field gave the member another name, that name too: extraction
+    opens the second one.
     """
 
     if not name:
         raise ValueError("zip entry has empty name")
+    if chr(0) in name:
+        # The reader cuts a name at its first NUL before it decides whether the
+        # member is a directory and where it is written, so a name judged here as
+        # the archive spells it is not the name extraction acts on: ``docs/`` plus
+        # a NUL and more was a directory to extraction, and the data it carried
+        # was dropped; ``x/..`` plus a NUL passed this check as a file name.
+        raise ValueError(f"NUL in zip entry name: {name!r}")
     if "\\" in name:
         # The zip format's separator is "/". An entry named with backslashes
         # passed the checks below as a nested path, since they read a backslash
@@ -2703,6 +2787,23 @@ def _validate_zip_member(name: str) -> None:
     for p in parts:
         if p == "..":
             raise ValueError(f"path traversal in zip: {name!r}")
+    _refuse_windows_device_name(parts, name)
+
+
+def _refuse_windows_device_name(parts: list[str], name: str) -> None:
+    """Refuse, on Windows only, a path part named like a device.
+
+    A file named like a device opens the device: NUL discards what is written and
+    CON writes it to the console, so the member would be delivered nowhere. The
+    same name is an ordinary file elsewhere. *parts* are judged as given, so the
+    caller passes the parts extraction opens (see :func:`_zip_extraction_key`).
+    """
+
+    if os.name != "nt":
+        return
+    for p in parts:
+        if p.partition(".")[0].rstrip(" ").upper() in _WINDOWS_DEVICE_NAMES:
+            raise ValueError(f"Windows device name {p!r} in zip entry name: {name!r}")
 
 
 @_while_no_scan_runs(removes_workspace=False)
@@ -2920,6 +3021,7 @@ def _finalize_zip_upload(
                 raise ValueError(f"too many files in zip: {len(infos)} > {_MAX_FILES}")
 
             total_uncompressed = 0
+            extracted_as: dict[str, str] = {}
             for info in infos:
                 # The name as the archive spells it. On Windows the reader
                 # rewrites a backslash in ``filename`` to ``/`` (ZipInfo keeps
@@ -2927,6 +3029,34 @@ def _finalize_zip_upload(
                 # by ``filename`` was refused on POSIX and admitted on Windows
                 # as a nested path; one spelling is judged on every platform.
                 _validate_zip_member(info.orig_filename)
+                if info.filename != info.orig_filename:
+                    # A Unicode Path extra field (0x7075, Python 3.12 and later)
+                    # replaced the name: extraction opens this one, so every
+                    # name check holds for it too.
+                    _validate_zip_member(info.filename)
+                if info.is_dir() and info.file_size:
+                    # Extraction makes the directory and returns without reading
+                    # the member, so the data it carries would be dropped.
+                    raise ValueError(
+                        f"zip entry {info.filename!r} is a directory entry that "
+                        f"carries {info.file_size} bytes of data; refusing the "
+                        "archive rather than drop them"
+                    )
+                if not info.is_dir():
+                    # Two members that extract to one path would be written one
+                    # over the other, the later winning, with nothing said. The
+                    # path is judged as this platform's extraction builds it.
+                    extracted_key = _zip_extraction_key(info.filename)
+                    # The parts extraction opens: drive stripped, names mapped.
+                    _refuse_windows_device_name(extracted_key.split("/"), info.filename)
+                    if extracted_key in extracted_as:
+                        raise ValueError(
+                            f"zip entries {extracted_as[extracted_key]!r} and "
+                            f"{info.filename!r} both extract to "
+                            f"{extracted_key!r}; refusing the archive rather "
+                            "than keep one of them"
+                        )
+                    extracted_as[extracted_key] = info.filename
                 total_uncompressed += info.file_size
                 if total_uncompressed > _MAX_EXTRACTED_BYTES:
                     raise ValueError(

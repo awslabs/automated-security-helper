@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import socket
 import struct
@@ -87,6 +88,9 @@ DEFAULT_IDLE_SECONDS = 30 * 60
 #: Environment variable that overrides :data:`DEFAULT_IDLE_SECONDS` for
 #: ``ash express start`` and for the daemon an autostart spawns.
 IDLE_ENV = "ASH_EXPRESS_IDLE_SECONDS"
+
+#: Idle values already reported as unusable, so a loop names one once.
+_warned_idle_values: set = set()
 
 #: How long the client gives an autostarted daemon to come up before it gives
 #: up and runs cold. The daemon binds its socket before the warm imports, so
@@ -632,7 +636,8 @@ def idle_seconds(environ: Optional[Mapping[str, str]] = None) -> int:
 
     A value that is not a positive integer is ignored rather than refused --
     the daemon's lifetime is not worth failing a scan over -- and the default
-    stands.
+    stands, named once in a warning (an unset or blank variable is the plain
+    way to ask for the default and is not named).
     """
     if environ is None:
         # Seconds of inactivity after which an idle express daemon exits.
@@ -644,8 +649,17 @@ def idle_seconds(environ: Optional[Mapping[str, str]] = None) -> int:
     try:
         value = int(raw)
     except (TypeError, ValueError):
-        return DEFAULT_IDLE_SECONDS
-    return value if value > 0 else DEFAULT_IDLE_SECONDS
+        value = 0
+    if value > 0:
+        return value
+    if str(raw).strip() and raw not in _warned_idle_values:
+        _warned_idle_values.add(raw)
+        # The "ash" logger by name: this module stays on the standard library.
+        logging.getLogger("ash").warning(
+            f"{IDLE_ENV} is not a whole number of seconds above 0; the default "
+            f"of {DEFAULT_IDLE_SECONDS} seconds is used"
+        )
+    return DEFAULT_IDLE_SECONDS
 
 
 def request_environment(
@@ -795,6 +809,36 @@ def send_frame(sock: socket.socket, frame: dict[str, Any]) -> None:
     sock.sendall(data)
 
 
+class _RepeatedKeyInFrame(Exception):
+    """A frame object wrote one key twice (the fast path's private signal)."""
+
+
+def _frame_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    frame = dict(pairs)
+    if len(frame) != len(pairs):
+        raise _RepeatedKeyInFrame
+    return frame
+
+
+def _repeated_key_text(line: bytes) -> str:
+    """Where a refused frame repeats a key, in words (never a value)."""
+    # Imported only when a frame repeats a key: this module is on the thin
+    # client's import path, which loads the standard library and the light
+    # express modules only, and the shared helper imports yaml.
+    from automated_security_helper.utils.repeated_keys import (
+        RepeatedKeyError,
+        loads_refusing_repeated_keys,
+    )
+
+    try:
+        loads_refusing_repeated_keys(line)
+    except RepeatedKeyError as exc:
+        return str(exc)
+    except (ValueError, RecursionError):
+        pass
+    return "a key appears more than once"
+
+
 class FrameReader:
     """Reads newline-delimited JSON frames off a stream socket.
 
@@ -834,7 +878,11 @@ class FrameReader:
         if len(line) > MAX_FRAME_BYTES:
             raise ExpressProtocolError("frame exceeds the size cap")
         try:
-            frame = json.loads(line)
+            frame = json.loads(line, object_pairs_hook=_frame_object)
+        except _RepeatedKeyInFrame:
+            raise ExpressProtocolError(
+                f"frame repeats a key: {_repeated_key_text(line)}"
+            ) from None
         except ValueError as exc:
             raise ExpressProtocolError(f"frame is not JSON: {exc}") from None
         except RecursionError:

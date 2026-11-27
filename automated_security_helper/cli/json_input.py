@@ -470,6 +470,11 @@ def _check_shape(param: Parameter, value: Any) -> str | None:
             # 0 and 1 included, reached its text handling and raised an
             # AttributeError, which is an internal error, not a refusal naming
             # the key.
+            # A path parameter takes text: a number reached the path type's
+            # stat call, which raised TypeError (or took a number for an open
+            # file descriptor) instead of refusing the key.
+            if isinstance(param.type, TyperPath):
+                return "expected a JSON string for a path, not a number"
             if isinstance(param.type, BoolParamType):
                 return (
                     "expected a JSON boolean (true or false) for a true/false "
@@ -549,6 +554,15 @@ def _validated_values(
                 # every float there, and 1e400 for a float parameter is refused
                 # there too, as infinite.)
                 problem = "the number is too large for this parameter"
+            except ValueError:
+                # The path type's stat call raises it for a NUL character or,
+                # on POSIX, a lone surrogate no file name can hold.
+                problem = (
+                    "the path holds a character no file name can hold here (a "
+                    "NUL character or one this system cannot encode)"
+                    if isinstance(param.type, TyperPath)
+                    else "the value cannot be converted for this parameter"
+                )
         if problem is not None:
             raise _refused(
                 f"{CLI_JSON_INPUT_FLAG}: invalid value for key '{key}' in {label}: "

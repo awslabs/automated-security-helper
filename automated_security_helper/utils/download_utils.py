@@ -24,6 +24,10 @@ import urllib.parse
 import urllib.request
 
 from automated_security_helper.utils.log import ASH_LOGGER
+from automated_security_helper.utils.repeated_keys import (
+    RepeatedKeyError,
+    loads_refusing_repeated_keys,
+)
 from automated_security_helper.utils import subprocess_utils
 from automated_security_helper.utils.subprocess_utils import run_command
 from automated_security_helper.base.plugin_base import CustomCommand
@@ -104,6 +108,22 @@ _TRANSIENT_HTTP_STATUS = frozenset({429})
 _DOWNLOAD_SOCKET_TIMEOUT_SECONDS = 60.0
 
 
+#: (variable, value) pairs already reported, so a download loop names a bad
+#: setting once per process.
+_warned_retry_settings: set = set()
+
+
+def _warn_retry_setting(name: str, raw: str, what: str) -> None:
+    """Name a retry setting that was not usable, once per variable and value.
+
+    The message holds the variable's name, never its value.
+    """
+    if (name, raw) in _warned_retry_settings:
+        return
+    _warned_retry_settings.add((name, raw))
+    ASH_LOGGER.warning(f"{name} {what}")
+
+
 def _download_retry_policy() -> "tuple[int, float]":
     """``(attempts, base delay)`` for one download, from the environment.
 
@@ -120,14 +140,46 @@ def _download_retry_policy() -> "tuple[int, float]":
     rather than an error, which is the never-ran-but-reported hazard with-retry.sh
     guards its own max=0 against.
     """
-    try:
-        attempts = int(os.environ["ASH_DOWNLOAD_MAX_ATTEMPTS"])
-    except (KeyError, ValueError):
-        attempts = _DOWNLOAD_MAX_ATTEMPTS_DEFAULT
-    try:
-        base_delay = float(os.environ["ASH_DOWNLOAD_RETRY_DELAY"])
-    except (KeyError, ValueError):
-        base_delay = _DOWNLOAD_BASE_DELAY_DEFAULT
+    # An unset or blank variable is the plain way to say "the default"; any other
+    # value that is not usable keeps the pinned value below and is named once.
+    attempts = _DOWNLOAD_MAX_ATTEMPTS_DEFAULT
+    raw_attempts = os.environ.get("ASH_DOWNLOAD_MAX_ATTEMPTS", "")
+    if raw_attempts.strip():
+        try:
+            attempts = int(raw_attempts)
+        except ValueError:
+            _warn_retry_setting(
+                "ASH_DOWNLOAD_MAX_ATTEMPTS",
+                raw_attempts,
+                "is not a whole number; the default of "
+                f"{_DOWNLOAD_MAX_ATTEMPTS_DEFAULT} attempts is used",
+            )
+        else:
+            if attempts < 1:
+                _warn_retry_setting(
+                    "ASH_DOWNLOAD_MAX_ATTEMPTS",
+                    raw_attempts,
+                    "is below 1; 1 attempt is made",
+                )
+    base_delay = _DOWNLOAD_BASE_DELAY_DEFAULT
+    raw_delay = os.environ.get("ASH_DOWNLOAD_RETRY_DELAY", "")
+    if raw_delay.strip():
+        try:
+            base_delay = float(raw_delay)
+        except ValueError:
+            _warn_retry_setting(
+                "ASH_DOWNLOAD_RETRY_DELAY",
+                raw_delay,
+                "is not a number of seconds; the default of "
+                f"{_DOWNLOAD_BASE_DELAY_DEFAULT:g} seconds is used",
+            )
+        else:
+            if not base_delay >= 0:
+                _warn_retry_setting(
+                    "ASH_DOWNLOAD_RETRY_DELAY",
+                    raw_delay,
+                    "is below 0 or not a number; retries are not delayed",
+                )
     return max(1, attempts), max(0.0, base_delay)
 
 
@@ -1233,8 +1285,8 @@ def read_receipt(destination: Path, installed_as: str) -> Optional[dict]:
         # O_NONBLOCK: a FIFO swapped in at the receipt path after the is_file
         # check would block this open; the regular-file check below refuses it.
         fd = os.open(path, os.O_RDONLY | _O_NOFOLLOW | _O_BINARY | _O_NONBLOCK)
-    except OSError as e:
-        ASH_LOGGER.debug(f"Ignoring unreadable install receipt at {path} ({e})")
+    except OSError:
+        _warn_unreadable_receipt(path, "it could not be opened")
         return None
     try:
         with os.fdopen(fd, "rb") as handle:
@@ -1251,18 +1303,46 @@ def read_receipt(destination: Path, installed_as: str) -> Optional[dict]:
                     "trusted to say what was installed"
                 )
                 return None
-            data = json.loads(handle.read().decode("utf-8"))
+            data = loads_refusing_repeated_keys(handle.read().decode("utf-8"))
+    except RepeatedKeyError as e:
+        # Not skipped silently and not read as the later copy: a receipt that
+        # writes a key twice does not say which digest was installed.
+        ASH_LOGGER.warning(
+            f"Ignoring install receipt at {path}: {e}, so it cannot be "
+            "trusted to say what was installed"
+        )
+        return None
+    except UnicodeDecodeError:
+        _warn_unreadable_receipt(path, "its bytes are not UTF-8 text")
+        return None
+    except json.JSONDecodeError:
+        _warn_unreadable_receipt(path, "it is not valid JSON")
+        return None
+    except RecursionError:
+        _warn_unreadable_receipt(path, "it is nested too deeply to read")
+        return None
     except (OSError, ValueError):
-        ASH_LOGGER.debug(f"Ignoring unreadable install receipt at {path}")
+        _warn_unreadable_receipt(path, "it could not be read")
         return None
     # `[]`, `"x"` and `3` are all valid JSON and none of them has .get(), so a
     # receipt containing one would crash the caller with AttributeError instead of
     # being treated as absent -- which is what this function's contract promises for
     # anything it cannot read.
     if not isinstance(data, dict):
-        ASH_LOGGER.debug(f"Ignoring install receipt at {path}: not a JSON object")
+        _warn_unreadable_receipt(path, "it is not a JSON object")
         return None
     return data
+
+
+def _warn_unreadable_receipt(path: Path, cause: str) -> None:
+    """Name a receipt that reads as absent, by path and cause (never content).
+
+    The reading is unchanged -- the tool is installed again -- but the reinstall
+    that follows is no longer the only sign that the record was damaged.
+    """
+    ASH_LOGGER.warning(
+        f"Ignoring install receipt at {path}: {cause}, so the tool is installed again"
+    )
 
 
 def write_receipt(
