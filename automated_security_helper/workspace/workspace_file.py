@@ -130,6 +130,10 @@ from automated_security_helper.core.exceptions import (
     WorkspaceDefinitionError,
     WorkspacePathNotUtf8Error,
 )
+from automated_security_helper.utils.repeated_keys import (
+    RepeatedKeyError,
+    loads_refusing_repeated_keys,
+)
 
 PathLike = Union[str, Path]
 
@@ -216,7 +220,16 @@ def _read_json(workspace_file: Path) -> Any:
         )
 
     try:
-        return json.loads(raw)
+        return loads_refusing_repeated_keys(raw)
+    except RepeatedKeyError as exc:
+        # Before the ValueError clause below: a repeat is one. JSON keeps only
+        # the last of a repeated key, so a second ``folders`` would silently
+        # drop every project the first one listed.
+        raise _reject(
+            f"workspace file '{workspace_file.as_posix()}' is not usable: {exc}. "
+            "JSON keeps only the last of a repeated key, so the earlier value "
+            "would be dropped; remove the repeat."
+        ) from exc
     except (ValueError, RecursionError) as exc:
         # json.JSONDecodeError is a ValueError; so is the integer-digit-limit
         # refusal of Python 3.11 and later. RecursionError is a document nested
