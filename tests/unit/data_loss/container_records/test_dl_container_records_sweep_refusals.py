@@ -58,8 +58,11 @@ def test_a_record_name_off_the_pattern_never_reaches_the_runtime(
     state = prepare_state(tmp_path, monkeypatch)
     written = write_container_records(state)
     b_file, b_record = written["b"]
+    # The record sits under the file its own name asks for, so the name pattern
+    # is the only thing that can refuse it.
+    b_file.unlink()
     b_record = dict(b_record, name=b_record["name"][:-8] + "0000000B")
-    write_text(b_file, json_text(b_record))
+    off_pattern = write_text(state / f"{b_record['name']}.json", json_text(b_record))
     stub = runtime_stub(tmp_path)
     calls = record_run_command(monkeypatch)
 
@@ -68,7 +71,9 @@ def test_a_record_name_off_the_pattern_never_reaches_the_runtime(
 
     assert b_record["name"] not in named
     assert len(named) == 2
-    assert_ash_warning_naming(capture, b_file.name, "name")
+    assert_ash_warning_naming(
+        capture, off_pattern.name, "in the shape ASH names its containers"
+    )
 
 
 def test_a_symlinked_record_file_is_not_read(tmp_path, monkeypatch, capture):

@@ -43,10 +43,11 @@ def test_an_empty_piece_is_refused(values):
 
 def test_a_name_given_twice_is_refused():
     with pytest.raises(ImageListRefused) as excinfo:
-        split_image_arguments(["a", "b,a"])
+        split_image_arguments(["img-alpha", "img-beta,img-alpha"])
 
     message = str(excinfo.value)
-    assert "a" in message and "more than once" in message
+    assert "--image names img-alpha more than once" in message
+    assert "img-beta" not in message
 
 
 def test_a_list_is_split_and_trimmed():

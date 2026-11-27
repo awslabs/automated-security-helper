@@ -177,6 +177,9 @@ def test_a_repeated_name_never_reaches_the_runtime(tmp_path, monkeypatch, captur
 
     assert sorted(named) == sorted([written["a"][1]["name"], written["c"][1]["name"]])
     assert b_file.exists()
+    # The repeat is the reason given: the record also names a container that is
+    # not its own file's, so only this needle shows the repeat was seen.
+    assert_ash_warning_naming(capture, b_file.name, "key 'name'", "more than once")
 
 
 def test_a_creator_start_that_is_not_text_does_not_kill_a_live_run(

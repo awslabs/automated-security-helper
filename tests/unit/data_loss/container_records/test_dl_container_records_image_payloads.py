@@ -99,8 +99,9 @@ def test_a_gzip_tar_and_a_text_file_are_not_tar_archives(tmp_path):
 
     assert zipped_reason is not None and "is not a tar archive" in zipped_reason
     assert "gzip-compressed" in zipped_reason
-    assert text_reason is not None and "is not a tar archive" in text_reason
-    assert "gzip" not in text_reason
+    # The path is under a directory named after this test, so the reason is
+    # compared whole: it carries no hint about gzip, and holds only the path.
+    assert text_reason == f"Image archive is not a tar archive: {text}"
 
 
 @pytest.mark.parametrize("marker", ["absent", "directory"])
