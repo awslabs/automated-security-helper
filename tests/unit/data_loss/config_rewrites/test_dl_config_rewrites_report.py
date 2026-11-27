@@ -140,6 +140,20 @@ def test_nothing_is_logged_when_nothing_was_removed(capture):
     assert_no_ash_warning(capture)
 
 
+def test_a_plugin_section_key_the_new_text_drops_is_named():
+    old = "reporters:\n  sarif:\n    enabled: true\n    extension: dlext\n"
+    new = "reporters:\n  sarif:\n    enabled: true\n"
+    removed = _removed(old, new)
+    assert removed.settings == ("reporters.sarif.extension",)
+    assert removed.describe() == "the 'reporters.sarif.extension' setting"
+    assert "dlext" not in removed.describe()
+
+
+def test_a_plugin_section_that_keeps_every_key_reports_no_setting():
+    text = "scanners:\n  bandit:\n    enabled: true\n"
+    assert _removed(text, text).settings == ()
+
+
 def test_a_comment_on_a_block_scalar_header_is_a_known_limit():
     old = "project_name: demo\nnote: |  # header comment\n  text\n"
     assert _removed(old, BARE, sections=False).comment_lines == ()

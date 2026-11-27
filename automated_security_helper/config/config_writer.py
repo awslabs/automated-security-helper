@@ -408,9 +408,12 @@ class RewriteRemovals:
 
     comment_lines: Tuple[int, ...] = ()
     sections: Tuple[Tuple[str, Optional[int]], ...] = ()
+    # Keys of a plugin section (``reporters.sarif.extension``) the old text held
+    # and the new text does not.
+    settings: Tuple[str, ...] = ()
 
     def __bool__(self) -> bool:
-        return bool(self.comment_lines or self.sections)
+        return bool(self.comment_lines or self.sections or self.settings)
 
     def describe(self) -> str:
         """The removals as a sentence part; names lines and keys, never a value."""
@@ -426,6 +429,8 @@ class RewriteRemovals:
         for key, line in self.sections:
             where = f" (line {line})" if line is not None else ""
             parts.append(f"the '{key}' section{where}")
+        for setting in self.settings:
+            parts.append(f"the '{setting}' setting")
         return _joined(parts)
 
 
@@ -487,6 +492,47 @@ def _top_level_keys(text: str, as_json: bool) -> List[Tuple[str, Optional[int]]]
     ]
 
 
+def _plugin_sections_of(text: str, as_json: bool) -> Dict[str, Dict[str, Any]]:
+    """``{"reporters.sarif": {key: value}}`` for each plugin section of a text.
+
+    The sections are those under ``scanners``, ``reporters`` and ``converters``;
+    a text that does not parse, or has none, gives an empty mapping.
+    """
+    try:
+        body = text.removeprefix(_BYTE_ORDER_MARK)
+        document = json.loads(body) if as_json else yaml.safe_load(body)
+    except (ValueError, yaml.YAMLError):
+        return {}
+    found: Dict[str, Dict[str, Any]] = {}
+    if not isinstance(document, dict):
+        return found
+    for top in ("scanners", "reporters", "converters"):
+        group = document.get(top)
+        if not isinstance(group, dict):
+            continue
+        for name, section in group.items():
+            if isinstance(section, dict):
+                found[f"{top}.{name}"] = section
+    return found
+
+
+def _dropped_plugin_settings(
+    old_text: str, new_text: str, as_json: bool
+) -> Tuple[str, ...]:
+    """The plugin-section keys the old text held and the new text no longer holds.
+
+    A reporter's ``extension`` is declared by its model and still not written
+    back (``user_config_data`` leaves the internal fields out), so a rewrite
+    dropped it with no word. Keys are named, never their values.
+    """
+    now = _plugin_sections_of(new_text, as_json)
+    dropped: List[str] = []
+    for section, old_keys in _plugin_sections_of(old_text, as_json).items():
+        kept = now.get(section, {})
+        dropped.extend(f"{section}.{key}" for key in old_keys if key not in kept)
+    return tuple(dropped)
+
+
 def rewrite_removals(
     config_path: Path, old_text: str, new_text: str, *, sections: bool = True
 ) -> RewriteRemovals:
@@ -509,7 +555,9 @@ def rewrite_removals(
                 lost.append(number)
         removed_comments = tuple(lost)
     removed_sections: List[Tuple[str, Optional[int]]] = []
+    removed_settings: Tuple[str, ...] = ()
     if sections:
+        removed_settings = _dropped_plugin_settings(old_text, new_text, as_json)
         try:
             fields = _field_for_key()
             now = {
@@ -522,7 +570,7 @@ def rewrite_removals(
             ]
         except (ValueError, yaml.YAMLError):
             removed_sections = []
-    return RewriteRemovals(removed_comments, tuple(removed_sections))
+    return RewriteRemovals(removed_comments, tuple(removed_sections), removed_settings)
 
 
 def warn_of_rewrite_removals(
