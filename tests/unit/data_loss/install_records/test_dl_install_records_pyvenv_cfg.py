@@ -39,6 +39,18 @@ def test_the_version_info_spelling_that_uv_writes_is_read(tmp_path):
     assert pyvenv_cfg_version(venv) == "3.12.1"
 
 
+def test_a_pre_release_version_info_is_read_as_written(tmp_path):
+    venv = _venv(tmp_path, "home = /usr/bin\nversion_info = 3.13.0rc2\n")
+
+    assert pyvenv_cfg_version(venv) == "3.13.0rc2"
+
+
+def test_version_info_is_read_before_a_version_that_disagrees_with_it(tmp_path):
+    venv = _venv(tmp_path, "home = /usr/bin\nversion = 3.11.0\nversion_info = 3.12.1\n")
+
+    assert pyvenv_cfg_version(venv) == "3.12.1"
+
+
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
