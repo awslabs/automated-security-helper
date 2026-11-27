@@ -361,7 +361,7 @@ def test_an_oversized_file_is_refused_and_untouched(cfg):
     before = cfg.read_bytes()
     result = _update(cfg, "project_name=renamed")
     assert isinstance(result.exception, SystemExit), result.output
-    assert result.exit_code != 0, result.output
+    assert result.exit_code == INVALID_CONFIG_EXIT, result.output
     # The bound's own words: the config path is in every message this command
     # prints, so ".ash.yaml" says nothing about why it refused.
     assert "is larger than" in result.output, result.output
@@ -375,7 +375,7 @@ def test_a_file_that_does_not_decode_is_refused_and_untouched(cfg):
     before = cfg.read_bytes()
     result = _update(cfg, "project_name=renamed")
     assert isinstance(result.exception, SystemExit), result.output
-    assert result.exit_code != 0, result.output
+    assert result.exit_code == INVALID_CONFIG_EXIT, result.output
     # The parse refusal's own words, which give the byte's offset and not its value.
     assert "not UTF-8 at byte offset" in result.output, result.output
     assert_bytes_unchanged(cfg, before)
