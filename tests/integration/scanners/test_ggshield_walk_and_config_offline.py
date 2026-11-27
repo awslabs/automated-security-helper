@@ -160,9 +160,10 @@ def ggshield(tmp_path, unshare) -> str:
     """The pinned ggshield program, installed through the scanner's own uv path if need be.
 
     The program is run here once, for its version, and that run is made in the same
-    network namespace as every other run in this file (``_run_in_namespace``), from an
-    empty directory. Installing it is the one step that needs the network, and it is the
-    scanner's own: it is not a run of ggshield.
+    network namespace as every other run in this file (``_run_in_namespace``), from the
+    test's temporary directory, which already holds ``probe/`` and ``out/``. Installing
+    it is the one step that needs the network, and it is the scanner's own: it is not a
+    run of ggshield.
     """
     probe_source = tmp_path / "probe"
     probe_source.mkdir()

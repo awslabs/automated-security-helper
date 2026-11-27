@@ -690,9 +690,10 @@ class KingfisherScanner(ScannerPluginBase[KingfisherScannerConfig]):
         refusal = reachable_link_refusal(
             target,
             "kingfisher",
-            "kingfisher's repository audit opens what a .git link leads to, and what "
-            "a link inside a .git directory leads to, even with --git-history=none. "
-            "Remove the link, or use --exclude-scanners kingfisher.",
+            "kingfisher's repository audit opens what a .git link leads to and reads "
+            "a repository's HEAD and shallow state through links, even with "
+            "--git-history=none; ASH also refuses a link inside a .git directory, as "
+            "a precaution. Remove the link, or use --exclude-scanners kingfisher.",
             kingfisher_reads_link,
             through_directory_links=True,
         )

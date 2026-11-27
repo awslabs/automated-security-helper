@@ -72,10 +72,12 @@ Links leaving the tree
       way. ``-exclude-dir`` only filters gosec's own list of root packages
       (``helpers.go`` L525-529), so nothing gosec offers stops that read, and ASH
       cannot tell which packages are imported. An import path is joined to the
-      directory of the module that holds it, the module root: the directory of the
-      nearest ``go.mod`` at or above the importing package, and not the directory
-      gosec is given. A directory link is therefore refused unless an element of its
-      path below its module root cannot be part of an import path:
+      directory of the module that provides the package, the module root, and not to
+      the directory gosec is given. For a link ASH takes the root to be the directory
+      of the nearest ``go.mod`` at or above the link's own directory: the module that
+      would provide a package whose import path reaches the link. A directory link is
+      therefore refused unless an element of its path below its module root cannot be
+      part of an import path:
       one with a character outside ``A-Z a-z 0-9 - . _ ~ +``, or ending in a dot (an
       element of only dots ends in one too), which ``module.CheckImportPath`` refuses
       (``x/mod`` ``module.go`` L270 and L421-428, called at ``import.go`` L295-296).
@@ -246,10 +248,11 @@ def _elements_below_the_module_root(
     """The elements of the link's path that an import path would hold.
 
     The go command joins an import path to the module root, the directory of the
-    nearest ``go.mod`` at or above the importing package, and not to the directory
-    gosec is given, so a directory above that root is no part of an import path. The
-    root is the nearest directory from the link's own up to ``target`` that holds a
-    ``go.mod``, and the elements are the ones below it. With no ``go.mod`` there
+    module that provides the package, and not to the directory gosec is given, so a
+    directory above that root is no part of an import path. For a link the root is
+    the nearest directory from the link's own up to ``target`` that holds a
+    ``go.mod``, the module that would provide a package whose import path reaches
+    the link, and the elements are the ones below it. With no ``go.mod`` there
     the root is at or above ``target``, and ASH counts every element below
     ``target``, which exempts a link no more often than the true root would.
     """

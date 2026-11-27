@@ -170,10 +170,10 @@ junction's is, in CPython 3.9 to 3.11 (``pathlib`` of each version), and ASH giv
 ggshield no ``--python``, so uv may pick one of those; ASH's own walk takes junctions
 out of its scan set for the same reason (``utils/get_scan_set.py``,
 ``_walk_without_link_directories``). And ``--exclude`` is matched against
-``str(PurePosixPath(path))`` of each walked entry, which for a Windows path on those
-versions reads ``C:\\/...``, so the ``//<absolute path>`` pattern written from
-``Path.as_posix()`` matches nothing (the file and line of that match were not
-recorded). A junction can then be entered and a link to a file cannot be left out,
+``str(PurePosixPath(path))`` of each walked entry (``utils/files.py`` L83-86), which
+for a Windows path on those versions reads ``C:\\/...``, so the ``//<absolute path>``
+pattern written from ``Path.as_posix()`` matches nothing. A junction can then be
+entered and a link to a file cannot be left out,
 and ggshield sends every file it reads. A link that stays inside the tree is no more
 refused on Windows than elsewhere. The platform is read in one place,
 ``link_exclusions.windows_host``, which a test replaces to make another host act as
@@ -325,11 +325,11 @@ WORKING_DIR_NAME = "ash-ggshield-cwd"
 #: Why a link that leaves the tree stops ggshield on Windows, finishing the sentence
 #: after ``and`` in the refusal. See "Links leaving the tree" in the module docstring.
 _WINDOWS_BECAUSE = (
-    "on Windows ggshield's walk can enter a link to a directory, a junction included, "
-    "and the pattern ASH would pass to leave out a link to a file does not match a "
-    "Windows path. ggshield sends every file it reads to GitGuardian, so the file or "
-    "directory the link leads to could be uploaded. Rename or remove the link, or "
-    "use --exclude-scanners ggshield."
+    "on Windows ggshield's walk can enter a junction, which is a link to a directory, "
+    "though it enters no symlink to one, and the pattern ASH would pass to leave out "
+    "a link to a file does not match a Windows path. ggshield sends every file it "
+    "reads to GitGuardian, so the file or directory the link leads to could be "
+    "uploaded. Rename or remove the link, or use --exclude-scanners ggshield."
 )
 
 
