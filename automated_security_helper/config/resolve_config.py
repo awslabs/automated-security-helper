@@ -46,7 +46,10 @@ from automated_security_helper.config.patch_ops import (
 )
 from automated_security_helper.models.vocab import PluginKind
 from automated_security_helper.utils import unknown_keys as _unknown_keys
-from automated_security_helper.utils.unknown_keys import WARN_UNKNOWN_KEYS
+from automated_security_helper.utils.unknown_keys import (
+    ENTRY_DOCUMENT,
+    WARN_UNKNOWN_KEYS,
+)
 from automated_security_helper.config.plugin_section_names import (
     fold_known_plugin_sections,
 )
@@ -943,7 +946,7 @@ def apply_config_overrides(config: AshConfig, config_overrides: List[str]) -> As
     # deduplicates against what the load already recorded.
     rebuild_warnings: List[str] = []
     rebuild_context = (
-        {WARN_UNKNOWN_KEYS: rebuild_warnings}
+        {WARN_UNKNOWN_KEYS: rebuild_warnings, ENTRY_DOCUMENT: config_dict}
         if config_dict.get("fail_on_unknown_keys") is not True
         else None
     )
@@ -1213,6 +1216,9 @@ def _entry_warn_context(
     warned: List[str] = _unknown_top_level_warnings(data)
     if not _unknown_entry_keys_are_fatal(data, config_overrides):
         context[WARN_UNKNOWN_KEYS] = warned
+        # The document itself, so a warning about one suppression or
+        # ignore-path entry names the entry's place (utils/unknown_keys.py).
+        context[ENTRY_DOCUMENT] = data
     return context, warned
 
 

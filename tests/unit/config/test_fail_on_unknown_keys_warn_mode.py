@@ -166,11 +166,11 @@ class TestOverrideAddedEntries:
         assert added.has_unknown_keys
 
     def test_an_override_entry_with_the_files_typo_still_warns(self):
-        """The warning text carries no entry location, so an override-added
-        entry with the SAME typo as a file entry re-produces the file's exact
-        text; the carry subtracts by count, so both entries' warnings surface
-        (a membership dedup dropped the override's, the silent inert entry
-        this warn mode exists to surface)."""
+        """An override-added entry with the SAME typo as a file entry has its
+        own place in the warning text; the carry subtracts what the load
+        recorded, so both entries' warnings surface (a membership dedup
+        dropped the override's, the silent inert entry this warn mode exists
+        to surface)."""
         config = build_config(
             _config_data(
                 {
