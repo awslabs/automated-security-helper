@@ -75,7 +75,7 @@ def test_a_current_recording_that_cannot_be_read_is_named_when_left_out(capture)
     assert_ash_warning_naming(capture, "fixture-lint", "fixture-lint-two", "left out")
 
 
-def test_a_recording_marked_not_observable_is_left_out_as_declared():
+def test_a_recording_marked_not_observable_is_left_out_as_declared(capture):
     siblings = _observe(
         transcript("fixture-lint-one"), transcript("fixture-lint-three")
     )
@@ -87,3 +87,5 @@ def test_a_recording_marked_not_observable_is_left_out_as_declared():
     assert observed.current == siblings.current
     assert observed.every == siblings.every
     assert observed.problems == ()
+    # The recorder's own declaration: left out without a line.
+    assert_no_ash_warning(capture)
