@@ -698,12 +698,14 @@ def _on_a_ci_runner() -> bool:
 SHOW_LOCALS_VARIABLE = "ASH_DEBUG_SHOW_LOCALS"
 
 
-def _show_locals_requested() -> bool:
+def _show_locals_requested(report: Callable[[str, str, str], None] = say_once) -> bool:
     raw = os.environ.get("ASH_DEBUG_SHOW_LOCALS", "NO")
-    return switch_is_on("ASH_DEBUG_SHOW_LOCALS", raw, ("YES", "1", "TRUE"))
+    return switch_is_on(
+        "ASH_DEBUG_SHOW_LOCALS", raw, ("YES", "1", "TRUE"), report=report
+    )
 
 
-def show_debug_locals() -> bool:
+def show_debug_locals(report: Callable[[str, str, str], None] = say_once) -> bool:
     """Whether a traceback shows each frame's local variables.
 
     ASH_DEBUG_SHOW_LOCALS asks for them, for a maintainer debugging on their
@@ -712,7 +714,7 @@ def show_debug_locals() -> bool:
     ``get_logger`` logs SHOW_LOCALS_IGNORED. The one rule for the console log
     handler and for every typer app's handler of an uncaught error.
     """
-    return _show_locals_requested() and not _on_a_ci_runner()
+    return _show_locals_requested(report) and not _on_a_ci_runner()
 
 
 #: Characters ASH's own messages emit that a narrow console code page cannot
@@ -2028,6 +2030,17 @@ def get_logger(
     # addHandler calls below, they are homeless -- no handler takes them -- so
     # a process whose configured gate admits INFO wrote them to stderr for
     # every logger setup, a hosted scan's included.
+    #
+    # The switches this setup reads say a word they do not know through the list
+    # below, not at once: said now, between the handlers coming off and going on,
+    # the record is homeless, and a quiet run's gate drops it after the word was
+    # marked as said. They are said once the handlers are attached. The list is
+    # this call's own, since hosted scans run this setup at the same time.
+    said_later: list[tuple[str, str, str]] = []
+
+    def say_later(variable: str, raw: str, message: str) -> None:
+        said_later.append((variable, raw, message))
+
     # Configure console parameters with Windows-safe settings
     console_base_params: dict[str, Any] = {
         "theme": Theme(
@@ -2060,7 +2073,9 @@ def get_logger(
 
     # Add width constraint for container environments
     in_container = os.environ.get("ASH_IN_CONTAINER", "NO")
-    if switch_is_on("ASH_IN_CONTAINER", in_container, ("YES", "1", "TRUE")):
+    if switch_is_on(
+        "ASH_IN_CONTAINER", in_container, ("YES", "1", "TRUE"), report=say_later
+    ):
         console_base_params["width"] = 150
 
     # The stdio MCP transport uses stdout as its JSON-RPC channel, and the MCP
@@ -2077,20 +2092,20 @@ def get_logger(
     # in-process scan inherits the same environment.
     stderr_switch = os.environ.get("ASH_LOG_TO_STDERR", "NO")
     log_to_stderr = use_stderr or switch_is_on(
-        "ASH_LOG_TO_STDERR", stderr_switch, ("YES", "1", "TRUE")
+        "ASH_LOG_TO_STDERR", stderr_switch, ("YES", "1", "TRUE"), report=say_later
     )
 
     custom_console_params: dict[str, Any] = {
         "console": ash_console(stderr=log_to_stderr, **console_base_params)
     }
-    show_locals = show_debug_locals()
+    show_locals = show_debug_locals(report=say_later)
     if SHOW_DEBUG_INFO:
         handler = ConsoleHandler(
             show_level=not simple_format,
             enable_link_path=not simple_format,
             rich_tracebacks=not simple_format,
             # The source line of each log call: not a value, so not CI-gated.
-            show_path=_show_locals_requested(),
+            show_path=_show_locals_requested(report=say_later),
             tracebacks_show_locals=show_locals,
             # Text unless the record asks for markup; see MARKUP above.
             markup=False,
@@ -2169,6 +2184,11 @@ def get_logger(
             )
             logger.addHandler(run_handler(tab_file_handler))
             logger.verbose("Logging to tabular file: %s", tab_log_file.as_posix())
+
+    # The words held above (said_later), said now the handlers are attached. They
+    # go through say_once, so each is still said once per word for the process.
+    for variable, raw, message in said_later:
+        say_once(variable, raw, message)
 
     # After the handlers, so these reach the console and the log files instead
     # of going homeless (see the note beside SHOW_DEBUG_INFO above). The level

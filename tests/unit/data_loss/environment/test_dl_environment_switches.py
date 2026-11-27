@@ -11,6 +11,8 @@ import sys
 
 import pytest
 
+from automated_security_helper.utils import log
+from automated_security_helper.utils.log import ASH_LOGGER, get_logger
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     CANARY,
     LONE_SURROGATE,
@@ -133,3 +135,99 @@ def test_a_blank_switch_leaves_the_cache_enabled(value, monkeypatch, capture):
 
     assert disabled is False
     assert_no_ash_warning(capture)
+
+
+# The switches the logger setup itself reads. A quiet scan gates its last resort
+# at ERROR before the setup runs, so a word said while the setup has no handler
+# attached is dropped, and the word is then never named anywhere.
+
+_LOGGER_SETUP_SWITCHES = [
+    "ASH_IN_CONTAINER",
+    "ASH_LOG_TO_STDERR",
+    "ASH_DEBUG_SHOW_LOCALS",
+]
+
+
+@pytest.fixture
+def quiet_run(monkeypatch):
+    """The ``ash`` logger as a quiet scan finds it when its logger setup starts.
+
+    The last resort is gated at ERROR, as the scan's entry point sets it for a
+    quiet run, and no handler is on the logger, so a record said before the setup
+    attaches its own is homeless and dropped at the gate. Everything is put back
+    afterwards; the log-file handler the setup attached is closed the way the
+    setup closes the one it replaces.
+    """
+    for name in _LOGGER_SETUP_SWITCHES:
+        monkeypatch.delenv(name, raising=False)
+    last_resort_before = log._LAST_RESORT.level
+    level_before = ASH_LOGGER.level
+    held_back = list(ASH_LOGGER.handlers)
+    for handler in held_back:
+        ASH_LOGGER.removeHandler(handler)
+    log.configure_last_resort_level("ERROR")
+    try:
+        yield
+    finally:
+        attached = list(ASH_LOGGER.handlers)
+        log.remove_ash_handlers(ASH_LOGGER)
+        for handler in attached:
+            if (
+                isinstance(handler, log.LogFileHandler)
+                and handler not in ASH_LOGGER.handlers
+            ):
+                handler.close()
+        for handler in held_back:
+            if handler not in ASH_LOGGER.handlers:
+                ASH_LOGGER.addHandler(handler)
+        log._LAST_RESORT.setLevel(last_resort_before)
+        ASH_LOGGER.setLevel(level_before)
+
+
+def _setup_and_read_log(output_dir, truncate_log=True):
+    """The logger setup of a scan's output directory, then its ash.log text."""
+    get_logger(
+        output_dir=output_dir,
+        show_progress=True,
+        use_color=False,
+        truncate_log=truncate_log,
+    )
+    return (output_dir / "ash.log").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("variable", _LOGGER_SETUP_SWITCHES)
+def test_an_unknown_word_is_named_in_the_log_file_of_a_quiet_run(
+    variable, quiet_run, tmp_path, monkeypatch
+):
+    monkeypatch.setenv(variable, CANARY + "-maybe")
+
+    text = _setup_and_read_log(tmp_path / "out")
+    named = [line for line in text.splitlines() if variable in line]
+
+    assert len(named) == 1
+    assert CANARY not in text
+
+
+def test_an_unknown_word_is_named_once_across_logger_setups(
+    quiet_run, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("ASH_IN_CONTAINER", CANARY + "-maybe")
+    output_dir = tmp_path / "out"
+
+    _setup_and_read_log(output_dir)
+    text = _setup_and_read_log(output_dir, truncate_log=False)
+    named = [line for line in text.splitlines() if "ASH_IN_CONTAINER" in line]
+
+    assert len(named) == 1
+
+
+@pytest.mark.parametrize("variable", _LOGGER_SETUP_SWITCHES)
+def test_an_off_word_says_nothing_in_the_log_file_of_a_quiet_run(
+    variable, quiet_run, tmp_path, monkeypatch
+):
+    monkeypatch.setenv(variable, "NO")
+
+    text = _setup_and_read_log(tmp_path / "out")
+    named = [line for line in text.splitlines() if variable in line]
+
+    assert named == []

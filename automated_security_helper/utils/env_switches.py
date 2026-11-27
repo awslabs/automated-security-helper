@@ -41,21 +41,31 @@ def switch_is_on(
     on_words: Sequence[str],
     *,
     fold: Callable[[str], str] = str.upper,
+    report: Callable[[str, str, str], None] = say_once,
 ) -> bool:
     """Whether ``raw`` is one of ``on_words`` after ``fold``.
 
-    A value that is neither on nor an off word is said once and reads as off.
+    A value that is neither on nor an off word reads as off and is reported
+    once: ``report`` is called with the variable, the raw value and the message,
+    and says it at once unless a caller passes another. A caller whose log
+    handlers are not attached yet passes a collector and hands what it held to
+    ``say_once`` when they are, so the record reaches them and the once-per-value
+    memory still holds.
     """
     if raw is None:
         return False
     if fold(raw) in on_words:
         return True
     if raw.strip().upper() not in OFF_WORDS:
-        words = ", ".join(on_words[:-1]) + " or " + on_words[-1]
-        say_once(
+        if len(on_words) > 1:
+            words = ", ".join(on_words[:-1]) + " or " + on_words[-1]
+        else:
+            words = "".join(on_words)
+        on = f"on ({words}, in any case)" if words else "on"
+        report(
             variable,
             raw,
-            f"{variable} holds a value it reads as neither on ({words}, in any "
-            "case) nor off, so it reads as off.",
+            f"{variable} holds a value it reads as neither {on} nor off, so it "
+            "reads as off.",
         )
     return False
