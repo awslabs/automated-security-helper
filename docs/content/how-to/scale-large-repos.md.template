@@ -449,7 +449,9 @@ workspace directory or its `.ash` directory, or takes the path from `--workspace
 keys. Its suppressions and ignore paths are written relative to the workspace and rebased
 into each project, keeping a trailing slash: `api/vendor/` is `vendor/` in project `api`. A
 pattern with no exact form inside a project, such as `**/vendor/**` or `**/vendor/`,
-refuses the workspace with exit code 4.
+refuses the workspace with exit code 4. A JSON policy file that is cut short is refused.
+YAML has no end marker, so a policy file cut short at a line boundary reads as a shorter
+valid policy, and ASH cannot tell it from one written that way.
 
 The exit code is the most severe of the projects' results, ranked 3, then 2, then 1, then
 0, so a workspace with findings in one project and a missing scanner in another exits 2.

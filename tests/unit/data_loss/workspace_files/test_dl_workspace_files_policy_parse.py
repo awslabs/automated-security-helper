@@ -2,7 +2,9 @@
 
 Every case starts from a policy holding a ceiling, three suppressions, three
 ignore paths and three added scanners, makes ONE element wrong, and asserts that
-the siblings survive or the whole file is refused naming the bad element.
+the siblings survive or the whole file is refused naming the bad element. One case
+is the exception: a YAML file cut at a line boundary loads as a shorter policy,
+because YAML has no end marker, so its assertion is a strict expected failure.
 """
 
 import os
@@ -375,6 +377,30 @@ def test_a_yaml_policy_cut_inside_the_top_key_is_refused(tmp_path):
         excinfo,
         WorkspaceDefinitionError,
         "must contain a mapping at the top level, found str",
+    )
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason=(
+        "YAML has no end marker, so a policy cut at a line boundary is a valid, "
+        "shorter policy"
+    ),
+)
+def test_a_yaml_policy_cut_at_a_line_boundary_is_refused_or_named(tmp_path, capture):
+    text = cut_before(_yaml_policy_text(), "  additional_scanners:")
+    path = write_policy(tmp_path / "ws", name="ash-workspace.yaml", text=text)
+
+    refused = False
+    try:
+        load_workspace_policy(path)
+    except WorkspaceDefinitionError:
+        refused = True
+
+    named = any(path.name in message for message in ash_messages(capture))
+    assert refused or named, (
+        "the file loaded as a shorter policy and nothing said it was cut"
     )
 
 
