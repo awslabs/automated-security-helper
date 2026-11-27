@@ -349,7 +349,11 @@ def test_a_cell_number_the_notebook_has_no_cell_for_is_not_read_as_a_cell(
 def test_a_cell_nbconvert_cannot_write_is_a_failed_input_naming_the_notebook(
     tmp_path, monkeypatch, capture
 ):
-    runner = nbconvert_double(exit_code=1)
+    # No case sets the exit code: the double exits 1 because the copy of the notebook
+    # it is given holds a lone surrogate, as nbconvert does when it writes the
+    # converted file. Were the surrogate never to reach the copy, the notebook would
+    # convert and this would fail.
+    runner = nbconvert_double()
     middle = json_text_with_lone_surrogate_at(MIDDLE_NB, "/cells/1/source/0")
     context, converter = _run(tmp_path, monkeypatch, middle, runner)
 

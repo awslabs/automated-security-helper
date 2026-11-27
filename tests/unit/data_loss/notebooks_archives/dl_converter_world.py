@@ -170,7 +170,11 @@ def nbconvert_double(
     holds *printed*, the CANARY unless a case sets another, where nbformat quotes
     the offending value. The exit code, the report, the dropped cells and
     *writes_nothing* (exit 0 with no output file) apply to the notebook whose
-    first cell id starts with *only*; every other notebook is converted cleanly."""
+    first cell id starts with *only*; every other notebook is converted cleanly.
+
+    Like nbconvert, it writes the converted file as UTF-8, so a notebook whose
+    cell text holds a lone surrogate exits 1 and writes nothing, whatever the
+    case sets: the copy it is given decides, not the case."""
 
     def answer(cmd: list, kwargs: dict) -> subprocess.CompletedProcess:
         staged = staged_notebook(cmd)
@@ -209,13 +213,17 @@ def nbconvert_double(
         out = Path(flags["--output-dir"]) / (
             flags["--output"].format(notebook_name=staged.stem) + ".py"
         )
-        # A lone surrogate in a cell cannot be written as UTF-8; a real nbconvert
-        # fails there, which is the exit code the case sets.
-        if not (is_target and writes_nothing):
-            out.write_text(text, encoding="utf-8", errors="replace")
-        return subprocess.CompletedProcess(
-            cmd, exit_code if is_target else 0, "", stderr
-        )
+        code = exit_code if is_target else 0
+        try:
+            encoded = text.encode("utf-8")
+        except UnicodeEncodeError:
+            # A lone surrogate in a cell cannot be written as UTF-8, and a real
+            # nbconvert fails there.
+            code = 1
+        else:
+            if not (is_target and writes_nothing):
+                out.write_bytes(encoded)
+        return subprocess.CompletedProcess(cmd, code, "", stderr)
 
     return RecordingRunner(answer)
 

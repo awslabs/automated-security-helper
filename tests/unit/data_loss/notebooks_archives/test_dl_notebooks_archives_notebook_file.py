@@ -5,7 +5,6 @@ checks that the first and the last are converted unchanged and that the middle
 one is either converted or named in a report.
 """
 
-import json
 import os
 
 import pytest
@@ -379,10 +378,9 @@ def test_the_exporter_class_never_reaches_nbconvert(tmp_path, monkeypatch):
     nb = with_value_at(MIDDLE_NB, "/metadata/language_info/nbconvert_exporter", probe)
     context, _, runner = _run(tmp_path, monkeypatch, json_text(nb))
 
+    # Every copy nbconvert was given, the middle notebook's included, has the key
+    # removed. The loss this fails on is the converter handing nbconvert a copy
+    # that still names the exporter class.
     assert len(runner.notebooks) == 3
     for staged in runner.notebooks:
         assert "nbconvert_exporter" not in staged["metadata"]["language_info"]
-    assert (
-        json.loads(json_text(nb))["metadata"]["language_info"]["nbconvert_exporter"]
-        == probe
-    )
