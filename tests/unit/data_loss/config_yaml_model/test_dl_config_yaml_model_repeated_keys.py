@@ -481,14 +481,75 @@ def test_a_number_and_a_text_with_the_same_spelling_are_a_repeat():
     "text",
     [
         pytest.param("a:\n  <<: {x: 1}\n  <<: {y: 2}\n", id="two-merge-keys"),
+        pytest.param(
+            "a:\n  <<: {x: 1}\n  <<: {x: 2}\n", id="two-merge-values-sharing-a-key"
+        ),
         pytest.param("s: !!set {a, b, a}\n", id="a-set-member-twice"),
     ],
 )
 def test_documents_the_old_reader_loaded_are_refused_now(text):
     """A recorded behavior change: these loaded before, with the second
-    writing merged or dropped. Both writings are now one repeated key."""
+    writing merged or dropped. Both writings are now one repeated key, for the
+    scan loader and for the fragment loader alike."""
     with pytest.raises(_repeat_error()):
         load_yaml_config(io.StringIO(text))
+    with pytest.raises(yaml.YAMLError):
+        load_config_yaml(text)
+
+
+@pytest.mark.parametrize(
+    "text, key, first, again",
+    [
+        pytest.param(
+            f"a:\n  <<: {{x: 1}}\n  <<: {{y: {CANARY}}}\n",
+            "<<",
+            2,
+            3,
+            id="two-merge-keys",
+        ),
+        pytest.param(
+            f"a:\n  <<: {{x: 1}}\n  <<: {{x: {CANARY}}}\n",
+            "<<",
+            2,
+            3,
+            id="two-merge-values-sharing-a-key",
+        ),
+        pytest.param(
+            f"a:\n  <<: {{x: 1, x: {CANARY}}}\n",
+            "x",
+            2,
+            2,
+            id="a-repeat-inside-a-merge-value",
+        ),
+        pytest.param(
+            f"a:\n  <<:\n    x: 1\n    x: {CANARY}\n",
+            "x",
+            3,
+            4,
+            id="a-repeat-inside-a-block-style-merge-value",
+        ),
+        pytest.param(
+            f"a:\n  <<: [{{y: 1}}, {{x: 1, x: {CANARY}}}]\n",
+            "x",
+            2,
+            2,
+            id="a-repeat-inside-one-of-a-list-of-merge-values",
+        ),
+    ],
+)
+def test_the_fragment_loader_names_the_key_and_both_lines_of_a_merge_repeat(
+    text, key, first, again
+):
+    """Two ``<<`` keys in one mapping, and a repeat inside a merge value, are
+    refused as a ConstructorError that names the key, the line of its first
+    writing and the place of the second, and holds no value."""
+    with pytest.raises(yaml.YAMLError) as excinfo:
+        load_config_yaml(text)
+
+    message = str(excinfo.value)
+    assert f"found key '{key}' a second time (first written at line {first})" in message
+    assert f"line {again}, column" in message
+    assert_not_echoed([message])
 
 
 def test_a_document_cut_inside_a_value_is_refused_by_the_scan(tmp_path, monkeypatch):

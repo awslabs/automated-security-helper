@@ -39,6 +39,7 @@ from typing import (
 
 import yaml
 import yaml.composer
+import yaml.constructor
 from pydantic_core import PydanticCustomError
 from automated_security_helper.utils.redacted_model import (
     env_resolved_scalar,
@@ -98,7 +99,8 @@ from automated_security_helper.utils.log import ASH_LOGGER
 from automated_security_helper.utils.repeated_keys import (
     KeyPairs as _KeyPairs,
     RepeatedKey,
-    refuse_repeated_mapping_keys,
+    _place_only,
+    _shown,
     repeated_json_key,
     repeated_yaml_key,
 )
@@ -551,23 +553,62 @@ class _KeysReadAsOneWarning:
 
 
 class _FragmentLoader(_KeysReadAsOneWarning, _NoAliasSafeLoader):
-    """The loader for a config fragment: a key written twice is refused."""
-
-    def flatten_mapping(self, node):
-        # A repeat written inside a merge value would pass construct_mapping
-        # unseen (see _KeysReadAsOneWarning.flatten_mapping).
-        for mapping in _merge_value_mappings(node):
-            refuse_repeated_mapping_keys(self, mapping, compare="text")
-        super().flatten_mapping(node)
-
-    def construct_mapping(self, node, deep=False):
-        if isinstance(node, yaml.MappingNode):
-            # Before the merge keys are folded in; see refuse_repeated_mapping_keys.
-            refuse_repeated_mapping_keys(self, node, compare="text")
-        return super().construct_mapping(node, deep=deep)
+    """The loader for a config fragment: no aliases, and a word when two keys read
+    as one. A key written twice is refused by ``_load_refusing_repeats``, which
+    reads the whole composed document."""
 
 
-def _load_refusing_repeats(loader_class: type, stream: Any) -> Any:
+def _repeat_of_a_scan(root: yaml.Node, repeat: RepeatedKey) -> Exception:
+    """The refusal of a repeated key in a scan's config file."""
+    return RepeatedConfigKeyError(repeat)
+
+
+def _repeat_of_a_fragment(root: yaml.Node, repeat: RepeatedKey) -> Exception:
+    """The refusal of a repeated key in a config fragment.
+
+    A ``ConstructorError``, so every reader that catches ``yaml.YAMLError`` keeps
+    refusing the document. It says what a constructor's own refusal of a
+    repeated key says: the key and the line of its first writing, with the place
+    of the second writing in the error's marks. The marks carry the place and
+    never the line's text, which can hold a value.
+    """
+    seen: set = set()
+    stack: list = [root]
+    while stack:
+        current = stack.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, yaml.MappingNode):
+            writings = [
+                key
+                for key, _ in current.value
+                if isinstance(key, yaml.ScalarNode) and key.value == repeat.key
+            ]
+            lines = tuple(key.start_mark.line + 1 for key in writings)
+            if len(writings) > 1 and lines == repeat.lines:
+                return yaml.constructor.ConstructorError(
+                    "while constructing a mapping",
+                    _place_only(current.start_mark),
+                    f"found key '{_shown(repeat.key)}' a second time "
+                    f"(first written at line {lines[0]})",
+                    _place_only(writings[1].start_mark),
+                )
+            # Children in the order repeated_yaml_key reads them, so the mapping
+            # found here is the one it named.
+            stack.extend(reversed([value for _, value in current.value]))
+        elif isinstance(current, yaml.SequenceNode):
+            stack.extend(reversed(current.value))
+    # The repeat was found in this document, so the loop returns; this is the
+    # text alone, which still names the key and its lines.
+    return yaml.constructor.ConstructorError(None, None, repeat.describe(), None)
+
+
+def _load_refusing_repeats(
+    loader_class: type,
+    stream: Any,
+    refusal: Callable[[yaml.Node, RepeatedKey], Exception] = _repeat_of_a_scan,
+) -> Any:
     """``_load_single_document`` that refuses a mapping writing a key twice.
 
     The repeat is looked for in the composed document, before anything is
@@ -575,7 +616,11 @@ def _load_refusing_repeats(loader_class: type, stream: Any) -> Any:
     and raised after construction, so every refusal a construction makes (an
     environment reference that may not be read, an unset variable) comes first.
     Keys are compared by their written text, so ``1:`` and ``'1':`` repeat each
-    other, and two ``<<`` merge keys in one mapping are a repeat here.
+    other. Every mapping of the document is read as the composer left it, the
+    mapping a ``<<`` merge key names included: a repeat inside a merge value is a
+    repeat, and two ``<<`` merge keys in one mapping are a repeat.
+
+    ``refusal`` builds the error raised for the repeat found.
     """
     loader = loader_class(stream)
     try:
@@ -585,7 +630,7 @@ def _load_refusing_repeats(loader_class: type, stream: Any) -> Any:
         repeat = repeated_yaml_key(node)
         data = loader.construct_document(node)
         if repeat is not None:
-            raise RepeatedConfigKeyError(repeat)
+            raise refusal(node, repeat)
         return data
     finally:
         loader.dispose()
@@ -594,9 +639,12 @@ def _load_refusing_repeats(loader_class: type, stream: Any) -> Any:
 def load_config_yaml(stream: Any) -> Any:
     """Parse YAML that configures ASH: safe tags only, and no aliases.
 
-    A mapping that writes one key twice is refused (a ``ConstructorError`` that
-    names the key and the line of its first writing), not read with the last
-    writing winning.
+    A mapping that writes one key twice is refused, not read with the last
+    writing winning: a ``ConstructorError`` (a ``yaml.YAMLError``) that names the
+    key, the line of its first writing and the place of the second. The whole
+    document is read for it, so a repeat inside the mapping a ``<<`` merge key
+    names is refused, and so are two ``<<`` keys in one mapping. ``load_yaml_config``
+    refuses the same documents, with a ``RepeatedConfigKeyError``.
 
     Every reader of an ASH config file, workspace policy, MCP profile or
     client-supplied config fragment parses with this, or with
@@ -612,7 +660,7 @@ def load_config_yaml(stream: Any) -> Any:
     config that repeats a value can write it out where it is used. Anchors with
     no alias referring to them are harmless and still parse.
     """
-    return _load_single_document(_FragmentLoader, stream)
+    return _load_refusing_repeats(_FragmentLoader, stream, _repeat_of_a_fragment)
 
 
 class EnvReferenceNotResolved(Exception):
@@ -646,6 +694,13 @@ def load_yaml_config(
     what a record of the configuration holds (``config/environment_record.py``).
 
     Aliases are refused, as in ``load_config_yaml``.
+
+    A mapping that writes one key twice is refused with ``RepeatedConfigKeyError``
+    (an ``ASHConfigSourceError`` that names the key, where it repeats and both
+    lines), after any refusal the construction itself makes. A repeat inside the
+    mapping a ``<<`` merge key names is refused, and so are two ``<<`` keys in one
+    mapping; ``load_config_yaml`` refuses the same documents, with a
+    ``ConstructorError``.
     """
 
     # Use a local subclass to avoid mutating the global SafeLoader
