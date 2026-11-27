@@ -19,12 +19,17 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
     cut_inside,
     json_text,
     json_text_with_lone_surrogate_at,
+    json_text_with_repeated_member,
     with_member,
     with_value_at,
     without_member,
 )
 from tests.unit.data_loss.dl_kit.dl_oracle import assert_refusal
-from tests.unit.data_loss.sbom.dl_sbom import INCOMING
+from tests.unit.data_loss.sbom.dl_sbom import (
+    INCOMING,
+    component_key,
+    dependencies_of,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -42,11 +47,12 @@ def test_the_sbom_as_written_validates_and_dumps_back_equal():
 
     dumped = model.model_dump(by_alias=True, exclude_none=True, mode="json")
 
-    assert [c["name"] for c in dumped["components"]] == [
-        "idna",
-        "jinja2",
-        "markupsafe",
+    assert [component_key(c) for c in dumped["components"]] == [
+        component_key(c) for c in INCOMING["components"]
     ]
+    assert dependencies_of(model) == {
+        "pkg:pypi/jinja2@3.1.4": ["pkg:pypi/markupsafe@2.1.5"]
+    }
 
 
 @pytest.mark.parametrize(
@@ -116,31 +122,50 @@ def test_a_document_cut_inside_a_component_is_refused():
         CycloneDXReport.model_validate_json(text)
 
 
+_PLANTED_BYTES = b"dl-" + UNDECODABLE_UTF8 + b"marker"
+
+
 @pytest.mark.parametrize(
-    "build",
+    ("build", "unchanged"),
     [
         pytest.param(
             lambda: json_text_with_lone_surrogate_at(INCOMING, "/components/1/name"),
+            {"jinja2"},
             id="lone-surrogate",
         ),
         pytest.param(
             lambda: (
                 json_text(with_value_at(INCOMING, "/components/1/name", "dl-marker"))
                 .encode("utf-8")
-                .replace(b"dl-marker", b"dl-" + UNDECODABLE_UTF8 + b"marker")
+                .replace(b"dl-marker", _PLANTED_BYTES)
             ),
+            {"jinja2", "dl-marker"},
             id="undecodable-bytes",
         ),
     ],
 )
-def test_invalid_unicode_never_arrives_as_a_different_valid_name(build):
-    """Either the model refuses it, or it keeps the text; it never turns it into
-    another valid-looking name. What it does is recorded by this case."""
+def test_invalid_unicode_is_refused_or_kept_never_silently_changed(build, unchanged):
+    """Either the model refuses it, or it keeps the text it was given; it never
+    turns it into the name before the plant or into the name with the plant dropped."""
     text = build()
+    if isinstance(text, bytes):
+        assert _PLANTED_BYTES in text
     try:
         model = CycloneDXReport.model_validate_json(text)
     except (ValidationError, ValueError):
         return
     names = [str(component.name) for component in model.components or []]
     assert names[0] == "idna" and names[2] == "markupsafe"
-    assert names[1] not in {"jinja2", "markup"}
+    assert names[1] not in unchanged
+
+
+def test_a_repeated_version_in_one_component_is_refused_or_keeps_the_last():
+    """MEASURE: the first run records which. A model that kept the FIRST value
+    would fail here; one that keeps the last silently is recorded as passing."""
+    text = json_text_with_repeated_member(INCOMING, "/components/1/version", "9.9.9")
+    try:
+        model = CycloneDXReport.model_validate_json(text)
+    except (ValidationError, ValueError):
+        return
+    jinja = model.components[1]
+    assert jinja.version is not None and jinja.version.root == "9.9.9"
