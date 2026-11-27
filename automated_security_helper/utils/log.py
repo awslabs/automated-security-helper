@@ -2265,7 +2265,7 @@ def _last_resort_level(*, on_unknown: "Optional[Callable[[str], None]]" = None) 
     value = os.environ.get("ASH_LOG_LEVEL")
     if value:
         level = _coerce_log_level(value)
-        if level is not None:
+        if level is not None and level <= logging.CRITICAL:
             return level
         if on_unknown is not None:
             on_unknown(value)

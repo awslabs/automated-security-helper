@@ -1,4 +1,5 @@
-"""ASH_LOG_LEVEL: a name logging does not know gates at WARNING and is said once."""
+"""ASH_LOG_LEVEL: a name logging does not know, or a number above CRITICAL, gates at
+WARNING and is said once."""
 
 from __future__ import annotations
 
@@ -50,6 +51,7 @@ _UNKNOWN = {
     "wrong-type": "1.5",
     "bad-enum": "DEBG",
     "out-of-range": "-5",
+    "above-critical": "1" + "0" * 30,
     "oversized": CANARY + oversized_text(1 << 20),
     "undecodable": os.fsdecode(UNDECODABLE_UTF8),
 }
@@ -95,14 +97,39 @@ def test_a_known_name_with_case_and_blank_is_taken_quietly(gate, monkeypatch, ca
     assert_no_ash_warning(capture)
 
 
-def test_a_huge_number_is_taken_as_a_number_quietly(gate, monkeypatch, capture):
-    monkeypatch.setenv("ASH_LOG_LEVEL", "1" + "0" * 30)
+def test_a_number_above_critical_is_named_and_never_echoed(gate, monkeypatch, capture):
+    digits = _UNKNOWN["above-critical"]
+    monkeypatch.setenv("ASH_LOG_LEVEL", digits)
+
+    log.configure_last_resort_level()
+    level = gate.level
+    messages = ash_messages(capture)
+
+    assert level == logging.WARNING
+    assert_ash_warning_naming(capture, "ASH_LOG_LEVEL")
+    assert_not_echoed(messages, digits)
+
+
+def test_critical_itself_is_taken_quietly(gate, monkeypatch, capture):
+    monkeypatch.setenv("ASH_LOG_LEVEL", str(logging.CRITICAL))
 
     log.configure_last_resort_level()
     level = gate.level
 
-    assert level == 10**30
+    assert level == logging.CRITICAL
     assert_no_ash_warning(capture)
+
+
+def test_the_number_after_critical_gates_at_warning_and_is_named(
+    gate, monkeypatch, capture
+):
+    monkeypatch.setenv("ASH_LOG_LEVEL", str(logging.CRITICAL + 1))
+
+    log.configure_last_resort_level()
+    level = gate.level
+
+    assert level == logging.WARNING
+    assert_ash_warning_naming(capture, "ASH_LOG_LEVEL")
 
 
 def test_an_entry_point_with_an_unknown_name_reads_the_variable(
@@ -115,6 +142,18 @@ def test_an_entry_point_with_an_unknown_name_reads_the_variable(
 
     assert level == logging.WARNING
     assert_ash_warning_naming(capture, "ASH_LOG_LEVEL")
+
+
+def test_an_entry_point_with_an_unknown_name_takes_the_level_the_variable_names(
+    gate, monkeypatch, capture
+):
+    monkeypatch.setenv("ASH_LOG_LEVEL", "DEBUG")
+
+    log.configure_last_resort_level("SIMPLE")
+    level = gate.level
+
+    assert level == logging.DEBUG
+    assert_no_ash_warning(capture)
 
 
 def test_an_entry_point_with_a_known_name_never_reads_the_variable(
