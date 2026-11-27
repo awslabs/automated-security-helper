@@ -31,18 +31,36 @@ def _forget_standin():
         del sys.modules[name]
 
 
-def _resolved(tmp_path, monkeypatch, middle_lines):
+def _resolved(tmp_path, monkeypatch, middle_lines, trusted=(AWS,)):
     source = tmp_path / "repo"
     package = source / STANDIN
     package.mkdir(parents=True)
-    (package / "__init__.py").write_text("STANDIN_LOADED = True\n")
+    (package / "__init__.py").write_text("STANDIN_LOADED = True\n", encoding="utf-8")
     listed = "".join(f"  - {name}\n" for name in [TRIVY, *middle_lines, AWS])
     (source / ".ash.yaml").write_text(
-        f"project_name: scanned\nash_plugin_modules:\n{listed}"
+        f"project_name: scanned\nash_plugin_modules:\n{listed}", encoding="utf-8"
     )
+    # The operator's own config, outside the scanned tree, names the two packages
+    # that send data off the host. That is the trusted list a repository's file may
+    # then repeat; the off-host gate itself is not touched.
+    operator = tmp_path / "operator" / "ash.yaml"
+    operator.parent.mkdir()
+    trusted_lines = "".join(f"  - {name}\n" for name in trusted)
+    operator.write_text(
+        f"project_name: operator\nash_plugin_modules:\n{trusted_lines}",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ASH_CONFIG", str(operator))
+    monkeypatch.delenv("ASH_PLUGIN_MODULES", raising=False)
     monkeypatch.syspath_prepend(str(source))
     monkeypatch.chdir(source)
     return resolve_config(source_dir=source)
+
+
+def _kept(config):
+    # The operator's entries and the repository's are one list; the order of the
+    # merge is not what these cases pin, which entries survive is.
+    return sorted(set(config.ash_plugin_modules))
 
 
 def _about_modules(capture):
@@ -54,8 +72,8 @@ def _about_modules(capture):
 
 
 def test_the_control_keeps_every_installed_module(tmp_path, monkeypatch, capture):
-    config = _resolved(tmp_path, monkeypatch, [SNYK])
-    assert config.ash_plugin_modules == [TRIVY, SNYK, AWS]
+    config = _resolved(tmp_path, monkeypatch, [SNYK], trusted=(SNYK, AWS))
+    assert _kept(config) == sorted([TRIVY, SNYK, AWS])
     assert _about_modules(capture) == []
 
 
@@ -63,7 +81,7 @@ def test_a_module_that_is_not_importable_is_dropped_and_named_once(
     tmp_path, monkeypatch, capture
 ):
     config = _resolved(tmp_path, monkeypatch, ["no_such_ash_plugins"])
-    assert config.ash_plugin_modules == [TRIVY, AWS]
+    assert _kept(config) == sorted([TRIVY, AWS])
     assert len(_about_modules(capture)) == 1
     assert_ash_warning_naming(
         capture,
@@ -77,7 +95,7 @@ def test_a_module_inside_the_tree_is_dropped_named_and_never_imported(
     tmp_path, monkeypatch, capture
 ):
     config = _resolved(tmp_path, monkeypatch, [STANDIN])
-    assert config.ash_plugin_modules == [TRIVY, AWS]
+    assert _kept(config) == sorted([TRIVY, AWS])
     assert STANDIN not in sys.modules
     assert len(_about_modules(capture)) == 1
     assert_ash_warning_naming(capture, "Ignoring ash_plugin_modules entries", STANDIN)
@@ -87,6 +105,6 @@ def test_a_dropped_module_written_twice_is_named_once(tmp_path, monkeypatch, cap
     config = _resolved(
         tmp_path, monkeypatch, ["no_such_ash_plugins", "no_such_ash_plugins"]
     )
-    assert config.ash_plugin_modules == [TRIVY, AWS]
+    assert _kept(config) == sorted([TRIVY, AWS])
     assert len(_about_modules(capture)) == 1
     assert_ash_warning_naming(capture, "no_such_ash_plugins")
