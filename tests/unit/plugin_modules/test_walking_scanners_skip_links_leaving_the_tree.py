@@ -564,6 +564,14 @@ LINK_CASES: dict[str, dict[str, LinkCase]] = {
         "a .git link that stays inside the tree": LinkCase(
             {"gitdata/HEAD": "ref: refs/heads/main\n"}, {".git": "gitdata"}, None
         ),
+        "a .git link inside the tree to a directory whose HEAD leaves it": LinkCase(
+            {},
+            {"gitdata/HEAD": "outside/config.yml", ".git": "gitdata"},
+            "gitdata/HEAD",
+        ),
+        "a link of another name inside the tree to the same directory": LinkCase(
+            {}, {"gitdata/HEAD": "outside/config.yml", ".github": "gitdata"}, None
+        ),
     },
     "secretlint": {
         "a root ignore file linking to a file": LinkCase(

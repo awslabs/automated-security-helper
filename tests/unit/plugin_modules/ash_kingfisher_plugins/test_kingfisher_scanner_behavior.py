@@ -658,6 +658,58 @@ class TestLinks:
         assert _findings(report) == POSITIVE_EXPECTED
         assert len(fake.calls) == 1
 
+    @pytest.mark.parametrize(
+        "git, name",
+        [
+            (".git", "HEAD"),
+            (".git", "shallow"),
+            (".GIT", "HEAD"),
+            ("sub/.git", "HEAD"),
+        ],
+        ids=["HEAD", "shallow", "HEAD in another case", "HEAD, nested"],
+    )
+    def test_a_git_link_inside_the_tree_leading_to_a_link_leaving_it_is_refused(
+        self, tree, tmp_path, outside, on_path, monkeypatch, git, name
+    ):
+        """The ``.git`` link stays inside the tree and leads to ``gitdata``, whose
+        link ``<name>`` leaves it. Kingfisher's search for repositories follows the
+        ``.git`` link, and gix reads the repository's HEAD and shallow state through
+        links, so the link is read as ``<git>/<name>`` though the walk finds it as
+        ``gitdata/<name>``."""
+        (tree / "gitdata").mkdir()
+        self._link(tree, f"gitdata/{name}", outside / "secret.txt")
+        self._link(tree, git, tree / "gitdata")
+        fake = FakeKingfisher()
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        text = str(refused.value)
+        reached = f"(reached as '{git}/{name}' through links inside the tree)"
+        assert f"'gitdata/{name}': link leaves the scanned tree" in text, text
+        assert reached in text, text
+        assert "--exclude-scanners kingfisher" in text
+        assert fake.calls == []
+
+    @pytest.mark.parametrize(
+        "git", [".github", "x.git", "git", "repo.git", ".git-credentials"]
+    )
+    def test_a_link_inside_the_tree_with_a_name_like_git_is_run_on(
+        self, tree, tmp_path, outside, on_path, monkeypatch, git
+    ):
+        """The same tree with a look-alike name: no path of the link has a ``.git``
+        part, so nothing Kingfisher opens leads to it."""
+        (tree / "gitdata").mkdir()
+        self._link(tree, "gitdata/HEAD", outside / "secret.txt")
+        self._link(tree, git, tree / "gitdata")
+        fake = FakeKingfisher()
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert [link.path for link in links_leaving_target(tree)] == ["gitdata/HEAD"]
+        assert _findings(report) == POSITIVE_EXPECTED
+        assert len(fake.calls) == 1
+
     def test_a_git_directory_that_is_no_link_is_run_on(
         self, tree, tmp_path, on_path, monkeypatch
     ):
