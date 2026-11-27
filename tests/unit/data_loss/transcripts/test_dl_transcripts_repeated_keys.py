@@ -214,6 +214,11 @@ CASES = [
         _refused_with("transcripts.1.recorder"),
         id="unknown-field",
     ),
+    pytest.param(
+        json_text(with_member(B_DOC, "", "generator", "x")),
+        _refused_with("generator"),
+        id="unknown-top-level-field",
+    ),
 ]
 
 
@@ -240,15 +245,6 @@ def test_a_key_written_twice_inside_one_transcript_refuses_its_file(tmp_path):
     problem = discovery.unreadable[0].problem
     for needle in ("b/transcripts.json", "'results'", "/transcripts/1"):
         assert needle in problem, problem
-
-
-def test_an_unknown_top_level_key_refuses_its_file(tmp_path):
-    scanners = _build(tmp_path, json_text(with_member(B_DOC, "", "generator", "x")))
-    discovery = discover_transcripts(scanners)
-    _assert_neighbors_read(discovery, scanners)
-    assert len(discovery.unreadable) == 1
-    assert "b/transcripts.json" in discovery.unreadable[0].problem
-    assert "generator" in discovery.unreadable[0].problem
 
 
 def test_the_strict_reader_refuses_a_key_written_twice(tmp_path):

@@ -6,6 +6,7 @@ another run's, is not read, and the scan set is rebuilt from the tree: nothing a
 scanner reads can come from a record it does not own.
 """
 
+import hashlib
 import json
 
 import pytest
@@ -113,14 +114,44 @@ def test_a_record_that_is_not_utf8_is_not_read_back(written):
     _not_read_back(written)
 
 
-def test_a_digest_written_twice_never_makes_a_changed_list_readable(written):
+def test_a_mismatching_digest_written_last_leaves_the_list_unread(written):
     record = _record(written)
     wrong = dict.fromkeys(SCAN_START_FILE_NAMES, "0" * 64)
     write_text(
         written / SCAN_SET_RUN_FILE_NAME,
         json_text_with_repeated_member(record, "/sha256", wrong),
     )
+    # The record itself is still this run's, so its recorded settings stay
+    # readable (they are read apart from the digests); the list is what is unread.
     assert scan_set_this_run_wrote(written, "run-1") is None
+
+
+def _digests_now(out):
+    return {
+        name: hashlib.sha256((out / name).read_bytes()).hexdigest()
+        for name in SCAN_START_FILE_NAMES
+    }
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason=(
+        "the run record is read as plain JSON, so of a sha256 key written twice "
+        "the last copy wins, and a changed list whose digest is written last is "
+        "read back"
+    ),
+)
+def test_a_digest_written_twice_never_makes_a_changed_list_readable(written):
+    record = _record(written)
+    write_text(written / "ash-scan-set-files-list.txt", "a.py\nd.py\nc.py")
+    # The digests the record holds are those of the list as it was written, so
+    # they come first; the digests of the changed list are written last.
+    write_text(
+        written / SCAN_SET_RUN_FILE_NAME,
+        json_text_with_repeated_member(record, "/sha256", _digests_now(written)),
+    )
+    _not_read_back(written)
 
 
 def test_a_record_cut_short_is_not_read_back(written):

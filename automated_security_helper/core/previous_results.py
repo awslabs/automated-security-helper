@@ -177,11 +177,44 @@ class PreviousResults:
             return False
         return path.is_dir()
 
-    def _holds_results(self) -> bool:
-        """Whether the held set holds at least one result entry. ASH never writes
-        one that holds none (a set aside moves result entries into it and renames
-        it into place only after), so a directory without any was not written here."""
-        return any(path.name in RESULT_ENTRIES for path in self.held.iterdir())
+    @staticmethod
+    def _holds_results(directory: Path) -> bool:
+        """Whether *directory* holds at least one result entry.
+
+        ASH never writes a held set that holds none (a set aside moves result
+        entries into it and renames it into place only after), and a restoring
+        directory it leaves with no marker still holds the whole held set (a
+        restore writes the marker right after the rename, before it moves an
+        entry), so either one without a result entry was not written here.
+        """
+        return any(path.name in RESULT_ENTRIES for path in directory.iterdir())
+
+    @staticmethod
+    def _remove_set_without_results(directory: Path, then: str = "") -> None:
+        """Name a held set or restoring directory that holds no scan results, then
+        remove it without following links.
+
+        It is not one ASH wrote, so it is not taken for the previous results. The
+        names it holds are listed in one warning, shown on one line as a whole.
+        *then* ends the message with what happens to the results in the output
+        directory, or is empty where the caller goes on to decide that.
+        """
+        others = [path.name for path in directory.iterdir()]
+        detail = (
+            ""
+            if not others
+            else f" (only {len(others)} other "
+            f"{'entry' if len(others) == 1 else 'entries'}: "
+            f"{', '.join(sorted(others))})"
+        )
+        # One pass over the whole message, raw names inside.
+        ASH_LOGGER.warning(
+            shown_on_one_line(
+                f"{directory} holds no scan results{detail}, so it is not "
+                f"taken for the previous results; it is removed{then}"
+            )
+        )
+        _remove(directory)
 
     def _holding(self) -> bool:
         """Whether a held set exists."""
@@ -228,26 +261,12 @@ class PreviousResults:
         if self._real_dir(staging):
             self._put_back(staging)
         if self._holding():
-            if not self._holds_results():
+            if not self._holds_results(self.held):
                 # Not a set ASH wrote: trusting it would remove the real previous
                 # results at the top level for nothing.
-                others = [path.name for path in self.held.iterdir()]
-                detail = (
-                    ""
-                    if not others
-                    else f" (only {len(others)} other "
-                    f"{'entry' if len(others) == 1 else 'entries'}: "
-                    f"{', '.join(sorted(others))})"
+                self._remove_set_without_results(
+                    self.held, f" and the results in {self.output_dir} are set aside"
                 )
-                # One pass over the whole message, raw names inside.
-                ASH_LOGGER.warning(
-                    shown_on_one_line(
-                        f"{self.held} holds no scan results{detail}, so it is not "
-                        "taken for the previous results; it is removed and the "
-                        f"results in {self.output_dir} are set aside"
-                    )
-                )
-                _remove(self.held)
             else:
                 leftovers = list(self._top_level())
                 if leftovers:
@@ -501,6 +520,12 @@ class PreviousResults:
         results, or already discarded or restored) this does nothing, so it is
         safe on every path that ends a scan.
 
+        A directory at HELD_DIR_NAME that holds no result entry is not a set ASH
+        wrote, so there is nothing in it to put back: it is named in a warning and
+        removed, the new scan's own output stays where it is, and no marker is
+        written. A RESTORING_DIR_NAME with no marker that holds none is dealt
+        with the same way, and a held set beside it is then restored as usual.
+
         Resumable. Once the top level is clear the held set is renamed to
         RESTORING_DIR_NAME, and the entries are moved back from there. A move
         that is refused (OSError) raises with the rest still in it, and the next
@@ -519,17 +544,32 @@ class PreviousResults:
                 # kept, and the rest is moved.
                 self._finish_restore(replace_existing=False, mark=True)
                 return
-            # A RESTORING_DIR_NAME with no marker is not a restore of this
-            # directory's last state that this code left: a restore killed before
-            # its marker, or a directory a later scan ran beside. What is at the
-            # top level is not put-back results, so it is cleared as for a fresh
-            # restore; moving the held entries over it mixed two scans' output.
-            for path in list(self._top_level()):
-                _remove(path)
-            self._mark_restored()
-            self._finish_restore(replace_existing=True, mark=True)
-            return
+            if self._holds_results(self.restoring):
+                # A RESTORING_DIR_NAME with no marker is not a restore of this
+                # directory's last state that this code left: a restore killed
+                # before its marker, or a directory a later scan ran beside. What
+                # is at the top level is not put-back results, so it is cleared as
+                # for a fresh restore; moving the held entries over it mixed two
+                # scans' output.
+                for path in list(self._top_level()):
+                    _remove(path)
+                self._mark_restored()
+                self._finish_restore(replace_existing=True, mark=True)
+                return
+            # No marker and no result entry: not a restore this code left (it
+            # marks before it moves an entry, and the set it renamed held some).
+            # Nothing is put back from it and the new scan's output is not cleared
+            # for it; a held set beside it is restored below.
+            self._remove_set_without_results(self.restoring)
         if not self._holding():
+            return
+        if not self._holds_results(self.held):
+            # Not a set ASH wrote, so there are no previous results to put back:
+            # clearing the top level would remove the new scan's own output for
+            # nothing, and a marker would say results were put back that were not.
+            self._remove_set_without_results(
+                self.held, f" and the results in {self.output_dir} are left as they are"
+            )
             return
         for path in list(self._top_level()):
             _remove(path)

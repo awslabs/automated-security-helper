@@ -5,7 +5,8 @@ them back if that scan ends without results. A directory at the held name is
 taken for the last complete results (the documented, pinned rule); what that
 rule removes, and what the keeper removes beside it, is now said aloud. A held
 directory that holds no scan result at all is not one ASH wrote, so it is not
-trusted.
+trusted: a set aside removes it and sets the real results aside, and a restore
+removes it and leaves the failed scan's own output where it is, with no marker.
 """
 
 import pytest
@@ -19,6 +20,7 @@ from automated_security_helper.core.previous_results import (
 from automated_security_helper.utils.log import console_text
 from tests.unit.data_loss.dl_kit.dl_mutations import write_text
 from tests.unit.data_loss.dl_kit.dl_oracle import (
+    ash_warnings,
     assert_ash_warning_naming,
     assert_bytes_unchanged,
     assert_no_ash_warning,
@@ -148,6 +150,61 @@ def test_a_held_set_with_no_scan_results_is_not_taken_for_the_previous_results(
     if extra_needle:
         needles.append(extra_needle)
     assert_ash_warning_naming(capture, *needles)
+
+
+def test_a_restore_over_a_held_set_with_no_scan_results_leaves_the_failed_scans_output(
+    tmp_path, capture
+):
+    # The failed scan wrote reports/new.sarif and ended without results. What is
+    # at the held name holds no scan result, so there is nothing to put back and
+    # nothing that justifies clearing what the scan wrote.
+    out = tmp_path / "bare"
+    _write_tree(out, NEW_OUTPUT)
+    _write_tree(_held(out), {"notes.txt": "x"})
+    PreviousResults(out).restore()
+    assert _contents(out) == NEW_OUTPUT
+    assert [p.name for p in out.iterdir()] == ["reports"]
+    assert not holds_restored_results(out)
+    assert_ash_warning_naming(
+        capture, ".ash_previous_results", "holds no scan results", "notes.txt"
+    )
+    assert len(ash_warnings(capture)) == 1
+
+
+def test_a_restoring_directory_with_no_scan_results_is_removed_and_held_set_restored(
+    out, capture
+):
+    keeper = PreviousResults(out)
+    keeper.set_aside()
+    restoring = out / (HELD_DIR_NAME + ".restoring")
+    _write_tree(restoring, {"notes.txt": "x"})
+    _write_tree(out, NEW_OUTPUT)
+    keeper.restore()
+    assert _contents(out) == PREVIOUS
+    assert holds_restored_results(out)
+    assert not restoring.exists()
+    assert not _held(out).exists()
+    assert_ash_warning_naming(
+        capture, ".ash_previous_results.restoring", "holds no scan results"
+    )
+    assert len(ash_warnings(capture)) == 1
+
+
+def test_a_restoring_directory_with_no_scan_results_and_no_held_set_leaves_the_output(
+    tmp_path, capture
+):
+    out = tmp_path / "bare"
+    _write_tree(out, NEW_OUTPUT)
+    restoring = out / (HELD_DIR_NAME + ".restoring")
+    _write_tree(restoring, {"notes.txt": "x"})
+    PreviousResults(out).restore()
+    assert _contents(out) == NEW_OUTPUT
+    assert [p.name for p in out.iterdir()] == ["reports"]
+    assert not holds_restored_results(out)
+    assert_ash_warning_naming(
+        capture, ".ash_previous_results.restoring", "holds no scan results", "notes.txt"
+    )
+    assert len(ash_warnings(capture)) == 1
 
 
 def test_a_name_that_is_not_a_scan_result_is_not_put_back_and_is_named(

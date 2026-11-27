@@ -42,6 +42,18 @@ def _lines(middle: str) -> str:
     return "\n".join([HEADER, json.dumps(A1), middle, json.dumps(A3)]) + "\n"
 
 
+def _nested_answer(levels: int) -> str:
+    """An answer line that is otherwise kept (a status, logs, a number), with
+    *levels* arrays inside one another in a member the reader does not know. The
+    object around them is one more level, so the line is nested *levels* + 1 deep."""
+    return (
+        '{"status": "not-cloudformation", "logs": [], "n": 2, "extra": '
+        + "[" * levels
+        + "]" * levels
+        + "}"
+    )
+
+
 def _read(tmp_path, text=None, data=None):
     path = tmp_path / "response.jsonl"
     if data is not None:
@@ -59,11 +71,8 @@ STOPS_THE_READ = [
     pytest.param("[]", id="wrong-type"),
     pytest.param(json.dumps({"logs": [], "n": 2}), id="missing-field"),
     pytest.param("{}", id="empty-field"),
-    pytest.param(
-        "[" * (cdk_nag_worker._MAX_ANSWER_NESTING + 1)
-        + "]" * (cdk_nag_worker._MAX_ANSWER_NESTING + 1),
-        id="oversized",
-    ),
+    # An answer in every way but its depth: one level past the limit.
+    pytest.param(_nested_answer(cdk_nag_worker._MAX_ANSWER_NESTING), id="oversized"),
 ]
 
 
@@ -72,6 +81,14 @@ def test_a_bad_middle_line_ends_the_read_and_keeps_the_answers_before_it(
     tmp_path, middle
 ):
     assert _read(tmp_path, _lines(middle)) == (True, [A1], False)
+
+
+def test_an_answer_nested_exactly_to_the_limit_is_kept(tmp_path):
+    # The same line as the oversized one, one level shallower: it is read.
+    middle = _nested_answer(cdk_nag_worker._MAX_ANSWER_NESTING - 1)
+    started, answers, cut = _read(tmp_path, _lines(middle))
+    assert (started, cut) == (True, False)
+    assert [answer["n"] for answer in answers] == [1, 2, 3]
 
 
 def test_an_unknown_status_is_kept_as_written(tmp_path):
@@ -126,13 +143,13 @@ def test_a_malformed_middle_answer_fails_one_template_and_a_new_child_takes_the_
         path = tmp_path / f"t{index}.yaml"
         path.write_text("Resources: {}\n", encoding="utf-8")
         templates.append(path)
-    calls: List[List[str]] = []
+    requests: List[dict] = []
 
     def fake(command, **kwargs):
-        calls.append(list(command))
         request_path, response_path = Path(command[-2]), Path(command[-1])
         request = json.loads(request_path.read_text(encoding="utf-8"))
-        if len(calls) == 1:
+        requests.append(request)
+        if len(requests) == 1:
             lines = [
                 HEADER,
                 json.dumps(A1),
@@ -160,7 +177,14 @@ def test_a_malformed_middle_answer_fails_one_template_and_a_new_child_takes_the_
         [str(template) for template in templates], outdir, values=()
     ):
         assert call(templates[0]) is None
-        with pytest.raises(RuntimeError):
+        # The reason of a child that stopped before answering, not another
+        # RuntimeError of the same path (no answer, an unknown status).
+        with pytest.raises(RuntimeError, match="before answering"):
             call(templates[1])
         assert call(templates[2]) is None
-    assert len(calls) == 2
+    # Two children: the first is asked for all three templates, the second only
+    # for the one the first never answered.
+    assert [request["templates"] for request in requests] == [
+        [template.as_posix() for template in templates],
+        [templates[2].as_posix()],
+    ]
