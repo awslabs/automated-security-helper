@@ -1265,8 +1265,15 @@ def check_runtime_ops(
     an ``add`` at a top-level key the configuration does not declare
     (``_refuse_an_add_the_configuration_drops``). An ``add`` at a top-level key
     the configuration does not declare therefore passes here when the allowlist
-    permits it, and a caller that applies the ops another way, as the workspace
-    gate does through ``apply_config_overrides``, gets it through to that engine.
+    permits it. The workspace gate, which applies the ops through
+    ``apply_config_overrides``, does not refuse it either: the override is kept,
+    the configuration drops it, and both workspace tools report it in the
+    ``warnings`` of their reply. ``apply_runtime_patch``, which ``select_profile``
+    uses, refuses a one-segment ``add`` of that kind through
+    ``_refuse_an_add_the_configuration_drops``. An append at such a key
+    (``/key/-``) has a two-segment path, which that test does not read; it still
+    fails there, because the patch cannot add under a key the configuration does
+    not hold, and is refused as ``patch apply failed``.
 
     Raises ``RuntimePatchDeniedError`` on the first op a rule refuses. ``config`` is the
     config the ops would apply to, when there is one: its plugin sections and

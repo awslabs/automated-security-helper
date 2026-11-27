@@ -132,6 +132,7 @@ import functools
 import threading
 import time
 import uuid
+from collections import Counter
 from contextlib import nullcontext, suppress
 from pathlib import Path
 from typing import (
@@ -869,19 +870,27 @@ def _gate_client_overrides(
     A workspace scan hands its ``config_overrides`` to ``resolve_config`` as
     ``--config-overrides``, which the trust checks count as the operator's: they
     are replayed onto the trusted base for the sandbox settings and add to the
-    trusted ``ash_plugin_modules``. Over MCP the caller is a client, so the same
-    gate ``select_profile``'s ``patch_ops`` and ``override_yaml`` go through
-    applies: the overrides are applied to the session's config (its bound or
-    per-call profile, else the defaults), and the change is checked with
-    ``apply_runtime_override`` against the registered profile's
-    ``global_settings.mcp.runtime_overrides``. That is the profile as the operator
-    registered it, not the session's materialized copy, which a client's
-    ``patch_ops`` may have changed. Runtime overrides are off by default, so
-    without a profile that enables them no override is accepted.
+    trusted ``ash_plugin_modules``. Over MCP the caller is a client, so the
+    overrides are held to the runtime-override allowlist that ``select_profile``'s
+    ``patch_ops`` and ``override_yaml`` are held to: the overrides are applied to
+    the session's config (its bound or per-call profile, else the defaults), and
+    the change is checked with ``apply_runtime_override`` against the registered
+    profile's ``global_settings.mcp.runtime_overrides``. That is the profile as
+    the operator registered it, not the session's materialized copy, which a
+    client's ``patch_ops`` may have changed. Runtime overrides are off by
+    default, so without a profile that enables them no override is accepted.
 
     Each override is checked twice: by the key it names (``check_runtime_ops``
     on an ``add`` at the pointer it resolves to in the session config), and by
     the change it makes to the session config (``apply_runtime_override``).
+
+    One refusal of ``select_profile`` is not made here. An override at a
+    top-level key the configuration does not declare (``projct_name=x``, or the
+    append ``projct_name+=x``) that the allowlist permits is kept and handed on,
+    and the configuration drops it, since it ignores such a key. This route does
+    not refuse it: it names the key in the ``warnings`` of the tool's reply
+    (``_gate_client_overrides_with_warnings``) and goes on. ``select_profile``
+    refuses the same key.
 
     Raises:
         RuntimePatchDeniedError: An override is not allowed.
@@ -889,8 +898,28 @@ def _gate_client_overrides(
             (``resolve_config.split_config_override``, as for ``--config-overrides``)
             or cannot be applied.
     """
+    return _gate_client_overrides_with_warnings(
+        config_overrides, session_config, session_id, profile
+    )[0]
+
+
+def _gate_client_overrides_with_warnings(
+    config_overrides: Optional[Sequence[str]],
+    session_config: Optional[str],
+    session_id: Optional[str] = None,
+    profile: Optional[str] = None,
+) -> Tuple[Optional[List[str]], List[str]]:
+    """``_gate_client_overrides``, with what applying the kept overrides said.
+
+    Returns the overrides to hand on, exactly as ``_gate_client_overrides``
+    returns them, and the resolution warnings ``apply_config_overrides``
+    recorded for them, as plain text (``_warnings_added``). Both workspace tools
+    put those under ``warnings`` in their reply. A warning names the key an
+    override was sent to and never its value, and nothing is refused for it.
+    """
     if not config_overrides:
-        return None if config_overrides is None else list(config_overrides)
+        passed_on = None if config_overrides is None else list(config_overrides)
+        return passed_on, []
     from automated_security_helper.config.ash_config import (
         AshConfig,
         RuntimeOverridesConfig,
@@ -1006,7 +1035,31 @@ def _gate_client_overrides(
             "operator's setting.",
             extra=NO_MARKUP,
         )
-    return kept
+    return kept, _warnings_added(
+        getattr(base, "_resolution_warnings", None) or (),
+        getattr(after, "_resolution_warnings", None) or (),
+    )
+
+
+def _warnings_added(before: Iterable[str], after: Iterable[str]) -> List[str]:
+    """The warnings of ``after`` that ``before`` does not account for, as plain text.
+
+    Subtracted by count, as ``apply_config_overrides`` subtracts a rebuild's
+    warnings from the ones the load recorded: each warning of ``before`` covers
+    one equal warning of ``after``, so a second copy an override produced is
+    kept, where a membership test would drop it. Each is returned as a plain
+    ``str``: the list also holds ``LoggedResolutionWarning``, a ``str`` subclass
+    a reply has no use for.
+    """
+    covered = Counter(str(warning) for warning in before)
+    added: List[str] = []
+    for warning in after:
+        text = str(warning)
+        if covered[text] > 0:
+            covered[text] -= 1
+        else:
+            added.append(text)
+    return added
 
 
 def _resolve_override_key(
@@ -2483,6 +2536,13 @@ async def mcp_resolve_workspace(
         definition, policy file or project config outside the directories the
         session may read config from (``config_input_not_permitted``), 1 for
         anything else.
+
+        When an override the gate kept is for a top-level key the configuration
+        does not declare (a misspelled ``project_name``, say), or applying the
+        overrides records another resolution warning, the reply also carries
+        ``warnings``: each warning as plain text, naming the key and never the
+        value. The override is still handed on and ``success`` is unchanged. A
+        reply with nothing to report has no ``warnings`` key.
     """
     refusal = _refuse_config_inputs_outside_the_permitted_roots(
         workspace_file, workspace_config, session_id
@@ -2505,7 +2565,7 @@ async def mcp_resolve_workspace(
         return _session_config_refusal(exc, "resolve_workspace")
 
     try:
-        config_overrides = _gate_client_overrides(
+        config_overrides, override_warnings = _gate_client_overrides_with_warnings(
             config_overrides, session_config, session_id, profile
         )
         rules = session_client_rules(session_id, profile)
@@ -2581,7 +2641,7 @@ async def mcp_resolve_workspace(
     except Exception as exc:  # noqa: BLE001 -- mapped to an exit code, never raised
         return _error_response(exc, "resolve_workspace")
 
-    return {
+    reply: Dict[str, Any] = {
         "success": True,
         "exit_code": int(WorkspaceExitCode.SUCCESS),
         "exit_code_meaning": ASH_EXIT_CODES[int(WorkspaceExitCode.SUCCESS)],
@@ -2612,6 +2672,12 @@ async def mcp_resolve_workspace(
             "run_ash_workspace_scan to scan this plan."
         ),
     }
+    # What applying the kept overrides said (a key the configuration drops, say):
+    # a key of its own, there only when there is something to say, so a call with
+    # nothing to report is answered as it always was.
+    if override_warnings:
+        reply["warnings"] = list(override_warnings)
+    return reply
 
 
 async def _scan_workspace(
@@ -2676,7 +2742,7 @@ async def _scan_workspace(
         return _session_config_refusal(exc, "scan_workspace")
 
     try:
-        config_overrides = _gate_client_overrides(
+        config_overrides, override_warnings = _gate_client_overrides_with_warnings(
             config_overrides, session_config, session_id, profile
         )
         rules = session_client_rules(session_id, profile)
@@ -3197,7 +3263,7 @@ async def _scan_workspace(
     )
 
     exit_code = int(result.exit_code)
-    return {
+    reply: Dict[str, Any] = {
         "success": True,
         "exit_code": exit_code,
         "exit_code_meaning": ASH_EXIT_CODES.get(exit_code, "unknown exit code"),
@@ -3223,6 +3289,12 @@ async def _scan_workspace(
             entry.model_dump(mode="json") for entry in plan.skipped_projects
         ],
     }
+    # What applying the kept overrides said (a key the configuration drops, say):
+    # a key of its own, there only when there is something to say, so a call with
+    # nothing to report is answered as it always was.
+    if override_warnings:
+        reply["warnings"] = list(override_warnings)
+    return reply
 
 
 def _in_a_run_log_scope_of_its_own(
@@ -3332,6 +3404,13 @@ async def mcp_scan_workspace(
         none was skipped as unchanged; 0 when none of these holds. ``success``
         reports whether the operation completed; the verdict is in ``exit_code``,
         because a scan that found actionable findings ran fine.
+
+        When an override the gate kept is for a top-level key the configuration
+        does not declare (a misspelled ``project_name``, say), or applying the
+        overrides records another resolution warning, a successful reply also
+        carries ``warnings``: each warning as plain text, naming the key and never
+        the value. The override is still handed on to every project and the scan
+        runs. A reply with nothing to report has no ``warnings`` key.
 
         On failure, ``create_error_response``'s keys plus ``exit_code``: 4 for a
         workspace definition, policy or confinement refusal, 3 for an invalid
