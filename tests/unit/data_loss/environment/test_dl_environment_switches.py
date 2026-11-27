@@ -231,7 +231,8 @@ def said_by_the_setup(quiet_run, monkeypatch):
     The last-resort gate is WARNING, as for a run that is not quiet. say_once is
     replaced by a recorder, because pytest's own log handlers sit on the logger
     during a test and take a record that would otherwise reach the last resort,
-    so the stream cannot show whether a word was said.
+    so the stream cannot show whether a word was said. Every call is kept, where
+    say_once says each (variable, raw) pair once.
     """
     log.configure_last_resort_level("WARNING")
     said = []
@@ -263,10 +264,15 @@ def test_an_unknown_word_is_named_when_the_setup_raises(
 
     _setup_that_cannot_make_its_output_directory(tmp_path)
     named = [entry for entry in said_by_the_setup if entry[0] == variable]
+    pairs = {(entry[0], entry[1]) for entry in named}
+    leaking = [entry[2] for entry in named if CANARY in entry[2]]
 
-    assert len(named) == 1
-    assert named[0][1] == CANARY + "-maybe"
-    assert CANARY not in named[0][2]
+    # The recorder keeps every call, where say_once says each (variable, word) pair
+    # once, and the setup reads one of its switches twice. What counts is how many
+    # distinct pairs were handed over, so a second hand-over of one is not a
+    # second word said.
+    assert pairs == {(variable, CANARY + "-maybe")}
+    assert leaking == []
 
 
 @pytest.mark.parametrize("variable", _LOGGER_SETUP_SWITCHES)
