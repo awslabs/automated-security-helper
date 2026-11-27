@@ -193,16 +193,18 @@ def test_a_blank_before_the_colon_is_named_and_stays_inert(tree, capture, line):
     assert _pass(tree)["src/b.py"] is False
 
 
-if os.name == "posix" and hasattr(os, "geteuid") and os.geteuid() != 0:
-
-    def test_an_existing_file_that_cannot_be_read_is_named(tree, capture):
-        path = tree / "src/b.py"
-        os.chmod(path, 0)
-        try:
-            assert _find(tree) == []
-        finally:
-            os.chmod(path, 0o644)
-        assert_ash_warning_naming(capture, "src/b.py", "not applied")
+@pytest.mark.skipif(
+    os.name != "posix" or not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="a file with no permission bits is unreadable only to a non-root user",
+)
+def test_an_existing_file_that_cannot_be_read_is_named(tree, capture):
+    path = tree / "src/b.py"
+    os.chmod(path, 0)
+    try:
+        assert _find(tree) == []
+    finally:
+        os.chmod(path, 0o644)
+    assert_ash_warning_naming(capture, "src/b.py", "not applied")
 
 
 def test_a_directive_in_a_string_literal_draws_nothing(tree, capture):
@@ -292,6 +294,9 @@ def test_a_reason_stops_at_a_carriage_return(tree):
     assert _find(tree)[0].reason == "why"
 
 
+@pytest.mark.skipif(
+    os.name != "posix", reason="a symbolic link needs a posix file system"
+)
 def test_a_link_out_of_the_tree_is_refused_with_a_warning(
     tree, tmp_path_factory, capture
 ):
