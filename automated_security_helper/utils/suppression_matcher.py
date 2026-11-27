@@ -8,7 +8,7 @@ import codecs
 import fnmatch
 import re
 import weakref
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, TypeVar
@@ -26,6 +26,7 @@ from automated_security_helper.utils.path_matching import (
     names_no_path,
 )
 from automated_security_helper.models.flat_vulnerability import FlatVulnerability
+from automated_security_helper.utils.ash_lock import scan_receipts
 from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
 from automated_security_helper.utils.scanned_tree import (
     TreeInputRefused,
@@ -981,8 +982,7 @@ def find_inline_suppressions(
             # merging shards has no source tree at all).
             ASH_LOGGER.debug(f"Could not read {shown} for inline suppressions: {exc}")
             return suppressions
-        if shown not in _WARNED_UNREAD_SOURCE:
-            _WARNED_UNREAD_SOURCE.add(shown)
+        if scan_receipts().first_time(_UNREAD_SOURCE, shown):
             why = (
                 exc.strerror
                 if isinstance(exc, OSError) and exc.strerror
@@ -1005,10 +1005,12 @@ def find_inline_suppressions(
     # the SARIF results never carry.
     text = text.replace("\r\n", "\n")
     shown_file = _shown_name(file_path)
+    left_out = 0
     for line_num_0, line in enumerate(text.split("\n")):
         line_num = line_num_0 + 1  # 1-based
 
         applied_rule: Optional[str] = None
+        applied_at: Optional[int] = None
         matched = False
         for pattern in _INLINE_PATTERNS:
             match = _search_comment(pattern, line)
@@ -1023,6 +1025,7 @@ def find_inline_suppressions(
                     )
                 )
                 applied_rule = rule_id
+                applied_at = match.start()
                 matched = True
                 break
         if not matched:
@@ -1039,18 +1042,43 @@ def find_inline_suppressions(
                         )
                     )
                     applied_rule = rule_id
+                    applied_at = match.start()
                     break
-        _warn_unread_directives(shown_file, line_num, line, applied_rule)
+        left_out += _warn_unread_directives(
+            shown_file, line_num, line, applied_rule, applied_at
+        )
+    _report_directive_problems_left_out(shown_file, left_out)
 
     return suppressions
 
 
-#: Files already reported as unreadable for inline suppressions, by shown name.
-_WARNED_UNREAD_SOURCE: Set[str] = set()
+#: The kinds of warning this module keeps scan receipts for
+#: (``ash_lock.ScanReceipts``): a file reported as unreadable for inline
+#: suppressions, by shown name, and what each file has been told about its
+#: directives (``_DirectiveRecord``), by shown name. Each is said once per scan,
+#: so a file read for every finding in it, and by every pass of the scan, says
+#: each once, and a later scan in the same process says each again.
+_UNREAD_SOURCE = "inline-source-unread"
+_DIRECTIVE_FILES = "inline-directive-problems"
 
-#: (file, line, reason) of directive problems already reported, so a file read
-#: for every finding in it says each once.
-_WARNED_DIRECTIVES: Set[Tuple[str, int, str]] = set()
+#: The most directive problems one file is told about. A file with more is told
+#: how many were left out (``_report_directive_problems_left_out``), so nothing is
+#: dropped silently, and a file whose directives are all wrong cannot fill the log:
+#: a scanned tree holds whatever its author wrote, and a warning per problem on a
+#: file of a million lines is a million warnings.
+MAX_DIRECTIVE_WARNINGS_PER_FILE = 20
+
+
+@dataclass
+class _DirectiveRecord:
+    """What the reader of one file has been told about its directives."""
+
+    #: The (line, reason) of each problem reported: at most
+    #: ``MAX_DIRECTIVE_WARNINGS_PER_FILE`` of them.
+    told: Set[Tuple[int, str]] = field(default_factory=set)
+    #: How many problems the last "and N more" line said were left out.
+    left_out_told: int = 0
+
 
 #: Any ``ash-ignore`` marker, whatever follows the word: where a directive was
 #: meant to begin.
@@ -1060,53 +1088,119 @@ _ANY_DIRECTIVE_MARKER = re.compile(
 
 _DIRECTIVE_WORDS = ("ash-ignore", "ash-ignore-next-line")
 
+#: A directive as far as its rule id begins: the marker, the word, the colon and
+#: the first character of the rule id. The four patterns end in ``(.*)?$``, which
+#: matches whatever follows that character, so a marker is well formed (there is a
+#: rule id) exactly when one of them matches at it, and this decides the same
+#: question without reading to the end of the line, which each match attempt of a
+#: full pattern does (see ``_MARKER_OF``).
+_WELL_FORMED_DIRECTIVE = re.compile(
+    r"(?:#|//)[ \t]*ash-ignore(?:-next-line)?:[ \t]*\S", re.IGNORECASE
+)
+
 
 def _shown_name(file_path: Any) -> str:
     """A file name that any log handler can write: a lone surrogate is escaped."""
     return str(file_path).encode("utf-8", "backslashreplace").decode("utf-8")
 
 
+def _which_directive_is_read(
+    readable: List["re.Match[str]"], applied_at: Optional[int]
+) -> str:
+    """Say which directive of a line that holds several is read, and which are not.
+
+    ``readable`` are the directives on the line that name a rule id and lie outside
+    every string, in line order. ``find_inline_suppressions`` reads one of them,
+    the one that begins at ``applied_at``: a same-line directive before a
+    next-line one, a ``#`` one before a ``//`` one, then the first written. So the
+    directive that is not read is not always the second one written, and the text
+    names the two kinds, ``ash-ignore`` and ``ash-ignore-next-line``, and says
+    "first" only where that is true. The words are the two fixed ones, in lower
+    case: no rule id, reason or spelling from the line is in the text.
+    """
+    applied = next((m for m in readable if m.start() == applied_at), None)
+    if applied is None:
+        return "only one directive on the line is read, not the others"
+    word = applied.group(1).lower()
+    unread = [m for m in readable if m is not applied]
+    others = "the other" if len(unread) == 1 else "the others"
+    if all(m.group(1).lower() != word for m in unread):
+        other_word = next(w for w in _DIRECTIVE_WORDS if w != word)
+        return (
+            f"only the {word} directive on the line is read, not the {other_word} one"
+        )
+    first = min(m.start() for m in readable if m.group(1).lower() == word)
+    if applied.start() == first:
+        return f"only the first {word} directive on the line is read, not {others}"
+    return (
+        f"only one {word} directive on the line is read (a # directive is read "
+        f"before a // one), not {others}"
+    )
+
+
 def _warn_unread_directives(
-    shown_file: str, line_number: int, line: str, applied_rule: Optional[str]
-) -> None:
+    shown_file: str,
+    line_number: int,
+    line: str,
+    applied_rule: Optional[str],
+    applied_at: Optional[int] = None,
+) -> int:
     """Report a directive on ``line`` that is not applied, or not as written.
 
     The returned suppressions are not changed; this only says why a comment
     that looks like a directive does nothing (or less than it says). The rule id,
     the reason and the directive word are never put in a message. A marker
-    inside a quoted string is not a directive and draws nothing.
+    inside a quoted string is not a directive and draws nothing. ``applied_rule``
+    and ``applied_at`` are the rule id and the start of the directive that was
+    read on the line, if one was.
+
+    A file is told about at most ``MAX_DIRECTIVE_WARNINGS_PER_FILE`` problems.
+    The result is how many problems of this line the limit left out; the caller
+    adds them up and reports the total once it has read the file
+    (``_report_directive_problems_left_out``).
+
+    The cost is the line's length once, not once per marker, which is the rule
+    ``_search_comment`` states: each marker is placed among the quoted strings by
+    bisection, and whether it names a rule id is read from
+    ``_WELL_FORMED_DIRECTIVE``, which stops at the rule id's first character.
     """
     if "#" not in line and "//" not in line:
-        return
+        return 0
     markers = list(_ANY_DIRECTIVE_MARKER.finditer(line))
     if not markers:
-        return
+        return 0
     spans = _quoted_spans(line)
-    outside = [
-        m for m in markers if not any(begin <= m.start() < end for begin, end in spans)
-    ]
+    starts = [begin for begin, _ in spans]
+    ends = [end for _, end in spans]
+    # The spans are in order and do not overlap, so the only span that can hold a
+    # marker is the last one that begins at or before it.
+    outside = []
+    for m in markers:
+        within = bisect.bisect_right(starts, m.start()) - 1
+        if within < 0 or m.start() >= ends[within]:
+            outside.append(m)
     reasons: List[str] = []
-    known = [m for m in outside if m.group(1).lower() in _DIRECTIVE_WORDS]
-    if len(known) > 1:
-        reasons.append(
-            "a second directive on the line is not read; put each directive on "
-            "its own line"
-        )
+    readable: List["re.Match[str]"] = []
     for m in outside:
         if m.group(1).lower() not in _DIRECTIVE_WORDS:
             reasons.append(
                 "the directive word is not ash-ignore or ash-ignore-next-line"
             )
-        elif not any(
-            p.match(line, m.start()) for p in (*_INLINE_PATTERNS, *_NEXT_LINE_PATTERNS)
-        ):
-            if m.group(0).endswith((" :", "\t:")):
-                reasons.append(
-                    "it has a blank before the colon, so it is not read; write "
-                    "the colon right after the directive word"
-                )
-            else:
-                reasons.append("it names no rule id")
+        elif _WELL_FORMED_DIRECTIVE.match(line, m.start()):
+            readable.append(m)
+        elif m.group(0).endswith((" :", "\t:")):
+            reasons.append(
+                "it has a blank before the colon, so it is not read; write "
+                "the colon right after the directive word"
+            )
+        else:
+            reasons.append("it names no rule id")
+    if len(readable) > 1:
+        reasons.insert(
+            0,
+            _which_directive_is_read(readable, applied_at)
+            + "; put each directive on its own line",
+        )
     if applied_rule is not None:
         if any(c in applied_rule for c in ",*?"):
             reasons.append(
@@ -1115,13 +1209,39 @@ def _warn_unread_directives(
             )
         if chr(0xFFFD) in applied_rule:
             reasons.append("its rule id holds bytes that are not UTF-8")
+    left_out = 0
     for why in dict.fromkeys(reasons):
-        marker = (shown_file, line_number, why)
-        if marker in _WARNED_DIRECTIVES:
+        record = scan_receipts().record(_DIRECTIVE_FILES, shown_file, _DirectiveRecord)
+        if (line_number, why) in record.told:
             continue
-        _WARNED_DIRECTIVES.add(marker)
+        if len(record.told) >= MAX_DIRECTIVE_WARNINGS_PER_FILE:
+            left_out += 1
+            continue
+        record.told.add((line_number, why))
         ASH_LOGGER.warning(
             f"Inline suppression in {shown_file} line {line_number} is not "
             f"applied: {why}.",
             extra=NO_MARKUP,
         )
+    return left_out
+
+
+def _report_directive_problems_left_out(shown_file: str, left_out: int) -> None:
+    """Say how many directive problems of ``shown_file`` the per-file limit left out.
+
+    A count is said once: a file read again (once per suppression pass of a scan)
+    finds the same problems left out and has nothing new to say.
+    """
+    if not left_out:
+        return
+    record = scan_receipts().record(_DIRECTIVE_FILES, shown_file, _DirectiveRecord)
+    if record.left_out_told == left_out:
+        return
+    record.left_out_told = left_out
+    verb = "is" if left_out == 1 else "are"
+    ASH_LOGGER.warning(
+        f"Inline suppression problems in {shown_file}: the first "
+        f"{MAX_DIRECTIVE_WARNINGS_PER_FILE} are reported, and {left_out} more "
+        f"{verb} not reported.",
+        extra=NO_MARKUP,
+    )

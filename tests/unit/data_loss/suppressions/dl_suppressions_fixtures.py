@@ -19,6 +19,7 @@ from automated_security_helper.schemas.sarif_schema_model import (
     Tool,
     ToolComponent,
 )
+from automated_security_helper.utils import ash_lock
 from automated_security_helper.utils.unknown_keys import TOLERATE_STORED_CONFIG
 
 
@@ -84,6 +85,14 @@ def plugin_context(tmp_path: Path, config: Optional[AshConfig] = None) -> Plugin
     if config is None:
         config = AshConfig(project_name="dl")
     return PluginContext(source_dir=source, output_dir=output, config=config)
+
+
+def forget_warnings_already_said() -> None:
+    """Start every warn-once receipt of the suppression pass empty, as a new process
+    would have them. A module that keeps none is left alone."""
+    forget = getattr(ash_lock, "forget_scan_receipts", None)
+    if forget is not None:
+        forget()
 
 
 def remaining_uris(report: SarifReport) -> List[str]:

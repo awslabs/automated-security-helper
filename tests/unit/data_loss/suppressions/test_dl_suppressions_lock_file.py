@@ -6,7 +6,10 @@ import os
 import pytest
 from typer.testing import CliRunner
 
+from automated_security_helper.base.plugin_context import PluginContext
 from automated_security_helper.cli.main import app
+from automated_security_helper.config.ash_config import AshConfig
+from automated_security_helper.models.core import AshSuppression
 from automated_security_helper.utils import ash_lock
 from automated_security_helper.utils.ash_lock import (
     LOCK_RELATIVE_PATH,
@@ -16,6 +19,7 @@ from automated_security_helper.utils.ash_lock import (
     file_sha256,
     scope_is_recorded,
 )
+from automated_security_helper.utils.sarif_utils import apply_suppressions_to_sarif
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     LONE_SURROGATE,
     UNDECODABLE_UTF8,
@@ -30,10 +34,15 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
     write_text,
 )
 from tests.unit.data_loss.dl_kit.dl_oracle import (
+    ash_warnings,
     assert_ash_warning_naming,
     assert_bytes_unchanged,
     assert_no_ash_warning,
     assert_refusal,
+)
+from tests.unit.data_loss.suppressions.dl_suppressions_fixtures import (
+    forget_warnings_already_said,
+    sarif_report,
 )
 
 pytestmark = pytest.mark.unit
@@ -59,7 +68,8 @@ CONFIG = "project_name: demo\nglobal_settings:\n  suppressions:\n" + "".join(
 def tree(tmp_path, monkeypatch):
     monkeypatch.delenv("ASH_CONFIG", raising=False)
     monkeypatch.setenv("NO_COLOR", "1")
-    monkeypatch.setattr(ash_lock, "_RULELESS_WARNED", set(), raising=False)
+    # Each test is told afresh: nothing the process has said already is kept.
+    forget_warnings_already_said()
     (tmp_path / "src").mkdir()
     for path, text in SOURCES.items():
         write_text(tmp_path / path, text)
@@ -106,6 +116,16 @@ def _run(*args, root):
 
 def _output(result):
     return result.stdout + result.stderr
+
+
+def _ended_by_its_own_exit(result):
+    """True unless an error escaped the command.
+
+    CliRunner reports an exception that escaped as exit code 1, the code a refusal
+    gives, so a traceback passes a check of the exit code alone. A refusal raises
+    typer.Exit, which the runner records as a SystemExit.
+    """
+    return result.exception is None or isinstance(result.exception, SystemExit)
 
 
 def test_control_reads_every_entry_and_writes_the_same_bytes(tree, capture):
@@ -166,7 +186,9 @@ def test_the_commands_leave_a_lock_with_a_repeated_key_untouched(tree):
     assert refreshed.exit_code == 1
     assert "more than once" in _output(refreshed)
     verified = _run("verify", root=tree)
-    assert verified.exit_code != 0
+    assert verified.exit_code == 1
+    assert _ended_by_its_own_exit(verified), repr(verified.exception)
+    assert "more than once" in _output(verified)
     assert_bytes_unchanged(lock_path, lock_before)
     assert_bytes_unchanged(tree / ".ash.yaml", config_before)
 
@@ -303,6 +325,67 @@ def test_a_scope_with_an_empty_rule_id_is_reported_too(tree, capture):
     assert_ash_warning_naming(capture, ".ash.lock", "src/b.py", "no rule_id")
 
 
+def _scan_context(root):
+    """The context of one scan whose config holds a symbol suppression, so that
+    each pass of it reads the lock. Its id is new: it is a scan of its own."""
+    (root / "out").mkdir(exist_ok=True)
+    suppression = AshSuppression(
+        rule_id="B101", path="src/b.py", symbol="Handler.check", reason="reviewed"
+    )
+    config = AshConfig(
+        project_name="dl", global_settings={"suppressions": [suppression]}
+    )
+    return PluginContext(source_dir=root, output_dir=root / "out", config=config)
+
+
+def _pass(context):
+    apply_suppressions_to_sarif(
+        sarif_report([("B101", "src/b.py")]), context, exclude_output_dir=False
+    )
+
+
+def _ruleless_notices(capture):
+    return [r for r in ash_warnings(capture) if "with no rule_id" in r.getMessage()]
+
+
+def test_a_scope_with_no_rule_id_is_reported_again_to_the_next_scan(tree, capture):
+    """An MCP server runs scan after scan in one process. What had been said was
+    remembered for the life of the process, so the second scan was never told
+    that its lock approves every rule in a symbol; it is remembered for the scan."""
+    document = without_member(_document(tree), "/files/src~1b.py/scopes/0/rule_id")
+    _write_lock(tree, json_text(document))
+    _pass(_scan_context(tree))
+    _pass(_scan_context(tree))
+    assert len(_ruleless_notices(capture)) == 2
+
+
+def test_the_passes_of_one_scan_report_a_scope_with_no_rule_id_once(tree, capture):
+    """Each scanner's pass and the merged pass of one scan share its context, so
+    its receipts: the scope is still reported once."""
+    document = without_member(_document(tree), "/files/src~1b.py/scopes/0/rule_id")
+    _write_lock(tree, json_text(document))
+    context = _scan_context(tree)
+    for _ in range(3):
+        _pass(context)
+    assert len(_ruleless_notices(capture)) == 1
+
+
+def test_the_lock_a_scan_loads_at_its_start_is_reported_once_for_that_scan(
+    tree, capture
+):
+    """The orchestrator loads the lock before the first pass of a scan, outside any
+    scan scope. That load and the passes after it are one scan's report, and the
+    next scan's load, which finds nothing said for it, reports again."""
+    document = without_member(_document(tree), "/files/src~1b.py/scopes/0/rule_id")
+    _write_lock(tree, json_text(document))
+    for _ in range(2):
+        AshLock.load(tree)
+        context = _scan_context(tree)
+        _pass(context)
+        _pass(context)
+    assert len(_ruleless_notices(capture)) == 2
+
+
 def test_a_lock_with_no_scopes_is_valid_and_quiet(tree, capture):
     document = with_value_at(_document(tree), "/files/src~1b.py/scopes", [])
     _write_lock(tree, json_text(document))
@@ -364,7 +447,7 @@ def test_the_unknown_key_refusal_names_the_place_not_the_value(tree):
 
 
 def test_a_lock_this_version_wrote_still_adds_and_refreshes(tree):
-    _write_lock(tree, json_text(_document(tree)))
+    lock_path = _write_lock(tree, json_text(_document(tree)))
     added = _run(
         "add",
         "B105",
@@ -377,10 +460,31 @@ def test_a_lock_this_version_wrote_still_adds_and_refreshes(tree):
         root=tree,
     )
     assert added.exit_code == 0, _output(added)
-    stored = json.loads((tree / LOCK_RELATIVE_PATH).read_text(encoding="utf-8"))
+    stored = json.loads(lock_path.read_text(encoding="utf-8"))
     assert {"rule_id": "B105", "symbol": "Handler.check"} in stored["files"][
         "src/b.py"
     ]["scopes"]
+    # The lock the add wrote is then refreshed: the file changes, and the refresh
+    # records its new bytes beside every scope the entry already held.
+    write_text(tree / "src/b.py", SOURCES["src/b.py"] + "# reviewed\n")
+    edited = file_sha256(tree, "src/b.py")
+    assert edited != stored["files"]["src/b.py"]["sha256"]
+    refreshed = _run("refresh", "src/b.py", root=tree)
+    assert _ended_by_its_own_exit(refreshed), repr(refreshed.exception)
+    assert refreshed.exit_code == 0, _output(refreshed)
+    assert "refreshed: src/b.py" in _output(refreshed)
+    after = json.loads(lock_path.read_text(encoding="utf-8"))
+    # No entry is dropped.
+    assert set(after["files"]) == set(stored["files"])
+    # The new digest is stored.
+    entry = after["files"]["src/b.py"]
+    assert entry["sha256"] == edited
+    # No scope is lost: the one the add wrote, and the one the entry began with.
+    assert {"rule_id": "B105", "symbol": "Handler.check"} in entry["scopes"]
+    assert entry["scopes"] == stored["files"]["src/b.py"]["scopes"]
+    # The other entries are not touched.
+    for other in ("src/a.py", "src/c.py"):
+        assert after["files"][other] == stored["files"][other]
 
 
 def test_a_changed_locked_file_is_not_re_locked_by_add(tree):
@@ -410,4 +514,6 @@ def test_refresh_without_names_or_all_is_refused(tree):
     before = lock_path.read_bytes()
     result = _run("refresh", root=tree)
     assert result.exit_code == 1
+    assert _ended_by_its_own_exit(result), repr(result.exception)
+    assert "name the locked files to re-hash" in _output(result)
     assert_bytes_unchanged(lock_path, before)

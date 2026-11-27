@@ -51,10 +51,26 @@ import hashlib
 import json
 import os
 import shlex
+import threading
+from collections import OrderedDict
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Hashable,
+    Iterable,
+    Iterator,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    TypeVar,
+)
 
 from automated_security_helper.core.exceptions import ASHConfigValidationError
 from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
@@ -84,6 +100,120 @@ REFRESH_COMMAND = "ash suppress refresh"
 
 #: A file larger than this is refused rather than read whole into memory.
 MAX_LOCKED_FILE_BYTES = 64 * 1024 * 1024
+
+_Made = TypeVar("_Made")
+
+
+class ScanReceipts:
+    """What one scan has already said, so that it says each warning once.
+
+    The suppression pass kept what it had said in module-level sets that nothing
+    emptied. A process that runs scan after scan (``ash mcp`` runs every scan in
+    its server process) found every warning already said when the second scan
+    asked, so the second scan over a tree was told nothing: not of a directive
+    that does nothing, not of a lock scope that approves every rule in a symbol.
+    A scan's receipts live here instead, found by the scan's id (``scan_scope``).
+    Each kind of warning keeps its own receipts under a name of its own.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._said: Dict[str, Dict[Hashable, Any]] = {}
+
+    def first_time(self, kind: str, key: Hashable) -> bool:
+        """Record ``key`` under ``kind``; True when it had not been recorded."""
+        with self._lock:
+            said = self._said.setdefault(kind, {})
+            if key in said:
+                return False
+            said[key] = True
+            return True
+
+    def record(self, kind: str, key: Hashable, make: Callable[[], _Made]) -> _Made:
+        """What is kept under ``kind`` and ``key``: ``make()`` the first time."""
+        with self._lock:
+            said = self._said.setdefault(kind, {})
+            if key not in said:
+                said[key] = make()
+            return said[key]
+
+    def take_over(self, other: "ScanReceipts") -> None:
+        """Adopt everything ``other`` has said, and leave it empty."""
+        with other._lock:
+            taken, other._said = other._said, {}
+        with self._lock:
+            for kind, said in taken.items():
+                mine = self._said.setdefault(kind, {})
+                for key, value in said.items():
+                    mine.setdefault(key, value)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._said = {}
+
+
+#: How many scans' receipts the process keeps. A scan that has fallen out of them
+#: is told again if it comes back, so a warning is repeated and never lost.
+MAX_SCANS_REMEMBERED = 32
+
+#: The receipts of warnings made outside any scan scope: a command run by hand, the
+#: orchestrator loading the lock before the first pass of a scan. The next scan takes
+#: them over when its first pass begins, so what a scan's start said and what its
+#: passes would say are one warning for that scan, and the scan after it finds these
+#: empty and is told again.
+_PENDING = ScanReceipts()
+_SCANS: "OrderedDict[str, ScanReceipts]" = OrderedDict()
+_SCANS_LOCK = threading.Lock()
+_ENTERED: "ContextVar[Optional[ScanReceipts]]" = ContextVar(
+    "ash_scan_receipts", default=None
+)
+
+
+def scan_receipts() -> ScanReceipts:
+    """The receipts a warning made now is recorded in: those of the scan whose
+    scope is entered (``scan_scope``), else the pending ones."""
+    entered = _ENTERED.get()
+    return entered if entered is not None else _PENDING
+
+
+@contextmanager
+def scan_scope(scan_id: Optional[str]) -> Iterator[None]:
+    """Inside it, the warnings are the scan ``scan_id``'s, each said once for it.
+
+    ``scan_id`` is ``PluginContext.scan_id``, which is the same for every pass of
+    one scan and differs between scans, so the passes of a scan (each scanner's,
+    then the merged one) share their receipts wherever they run, and a later scan,
+    which has another id, is told again. No id (a stand-in context) enters no scope.
+    """
+    if not scan_id:
+        yield
+        return
+    token = _ENTERED.set(_receipts_of_scan(scan_id))
+    try:
+        yield
+    finally:
+        _ENTERED.reset(token)
+
+
+def _receipts_of_scan(scan_id: str) -> ScanReceipts:
+    with _SCANS_LOCK:
+        known = _SCANS.get(scan_id)
+        if known is not None:
+            _SCANS.move_to_end(scan_id)
+            return known
+        receipts = ScanReceipts()
+        receipts.take_over(_PENDING)
+        _SCANS[scan_id] = receipts
+        while len(_SCANS) > MAX_SCANS_REMEMBERED:
+            _SCANS.popitem(last=False)
+        return receipts
+
+
+def forget_scan_receipts() -> None:
+    """Forget what every scan, and the pending receipts, have said. For tests."""
+    with _SCANS_LOCK:
+        _SCANS.clear()
+        _PENDING.clear()
 
 
 class AshLockError(ValueError):
@@ -417,26 +547,23 @@ def _unwritten_places(document: Any) -> List[str]:
     return places
 
 
-#: The (lock root, file, symbol) of a scope with no rule id already warned about.
-_RULELESS_WARNED: set[tuple[str, str, str]] = set()
-
-
 def _warn_about_scopes_without_a_rule(lock: "AshLock", shown: str) -> None:
-    """Warn, once per scope, about a scope recorded with no rule id.
+    """Warn, once per scope and scan, about a scope recorded with no rule id.
 
     A scope with no rule id approves a symbol suppression that names no rule,
     which covers every rule in that symbol. `ash suppress add` never writes one,
-    so it came from a hand edit or another writer. The reading is unchanged.
+    so it came from a hand edit or another writer. The reading is unchanged. The
+    scope is warned about once for each scan (``ScanReceipts``), by its lock root,
+    file and symbol, so a later scan in the same process is told again.
     """
     root = str(Path(lock.source_dir).resolve())
+    receipts = scan_receipts()
     for key, entry in lock.entries.items():
         for scope in entry.scopes:
             if scope.rule_id:
                 continue
-            marker = (root, key, scope.symbol)
-            if marker in _RULELESS_WARNED:
+            if not receipts.first_time("ruleless-scope", (root, key, scope.symbol)):
                 continue
-            _RULELESS_WARNED.add(marker)
             ASH_LOGGER.warning(
                 f"{shown} records the scope '{scope.describe()}' for {key!r} with "
                 "no rule_id: it approves a symbol suppression that names no rule, "

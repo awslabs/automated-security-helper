@@ -5,6 +5,7 @@ import math
 import os
 import random
 import re
+from collections.abc import Mapping
 from contextlib import suppress
 from typing import (
     TYPE_CHECKING,
@@ -77,7 +78,12 @@ from automated_security_helper.utils.package_identity import (
 )
 from automated_security_helper.models.asharp_model import ScannerSeverityCount
 from automated_security_helper.utils.secret_masking import mask_secret_in_text
-from automated_security_helper.utils.ash_lock import AshLock, AshLockError
+from automated_security_helper.utils.ash_lock import (
+    AshLock,
+    AshLockError,
+    scan_receipts,
+    scan_scope,
+)
 from automated_security_helper.utils.shared_finding_ids import (
     shared_correlation_ids_by_position,
     shared_ids_by_position,
@@ -989,21 +995,66 @@ _INACTIVE_SUPPRESSION_STATES = frozenset(
     {State.rejected.value, State.underReview.value}
 )
 
+#: Every state SARIF defines for a suppression. A state outside them (a typo, a
+#: case variant, another tool's word) is no approval anyone gave, so it hides
+#: nothing.
+_DEFINED_SUPPRESSION_STATES = frozenset(
+    {State.accepted.value, State.rejected.value, State.underReview.value}
+)
 
-def suppressions_in_effect(suppressions: Iterable[Any] | None) -> list:
-    """The suppression objects of *suppressions* that are in effect.
+#: What can be wrong with a result's ``suppressions`` value, in the words the
+#: warning about it uses.
+_NOT_A_LIST = "is not a list"
+_ITEM_NOT_AN_OBJECT = "holds an item that is not an object"
+_STATE_NOT_DEFINED = "names a state SARIF does not define"
 
-    A suppression whose ``state`` is ``rejected`` or ``underReview`` has not
-    taken effect (SARIF 3.35.4) and is left out; one whose state is ``accepted``,
-    or that states none, is kept. This is the one reading of a result's
-    suppressions for every consumer: the per-scanner counts here, the flat
-    finding's ``is_suppressed``, the OCSF record's status and the workspace
-    aggregation's actionable count, so a report row, a SIEM record and the exit
-    code agree on whether a finding is hidden. A suppression given as a mapping,
-    as a result read back from its JSON holds it, is read the same way.
+#: What a suppression item cannot be. A SARIF suppression is an object: a
+#: mapping in a result read back from its JSON, a model or a stand-in otherwise.
+_NOT_AN_OBJECT = (str, bytes, bytearray, int, float, list, tuple, set, frozenset)
+
+#: The kind of warning ``_warn_about_suppressions_value`` keeps scan receipts for
+#: (``ash_lock.ScanReceipts``), by (rule id, uri, problem), so a result that every
+#: count and report reads is named once per scan.
+_SUPPRESSIONS_VALUE = "suppressions-value"
+
+
+def _read_suppressions(suppressions: Any) -> tuple[list, list[str]]:
+    """The suppressions of *suppressions* that are in effect, and what is wrong
+    with the value.
+
+    A result's suppressions are a list of objects (mappings, in a result read
+    back from its JSON). The reading fails closed: a value that is not a list (a
+    string, a mapping, a number, a boolean), an item that is not an object
+    (``null``, a string, a number) and a state SARIF does not define (anything
+    but ``accepted``, ``rejected`` and ``underReview``, a case variant included)
+    are no suppression, so the finding behind one is reported. An item that is
+    not read does not count, and an accepted suppression beside it still
+    applies. The second value names each problem once and never holds the value.
+
+    No value and an empty list hold nothing. An object or a mapping that states
+    no state, or ``accepted``, is in effect; one that states ``rejected`` or
+    ``underReview`` is not. A state that cannot be read (a stand-in whose
+    attribute raises) is no known inactive state, so the suppression counts.
     """
-    in_effect = []
-    for suppression in suppressions or []:
+    problems: list[str] = []
+    if suppressions is None:
+        return [], problems
+    items: Iterable[Any]
+    if isinstance(suppressions, list):
+        items = suppressions
+    elif isinstance(suppressions, (str, bytes, bytearray, Mapping)):
+        return [], [_NOT_A_LIST]
+    else:
+        try:
+            items = iter(suppressions)
+        except TypeError:
+            return [], [_NOT_A_LIST]
+    in_effect: list = []
+    for suppression in items:
+        if suppression is None or isinstance(suppression, _NOT_AN_OBJECT):
+            if _ITEM_NOT_AN_OBJECT not in problems:
+                problems.append(_ITEM_NOT_AN_OBJECT)
+            continue
         # A state that cannot be read is no known inactive state, so the
         # suppression counts; a fault in one field never drops the suppression
         # (the OCSF reporter reads a suppression's other fields on their own).
@@ -1014,11 +1065,75 @@ def suppressions_in_effect(suppressions: Iterable[Any] | None) -> list:
                 state = getattr(suppression, "state", None)
         except Exception:  # noqa: BLE001 -- a stand-in's field raised; see above
             state = None
-        if state is None or (
-            str(getattr(state, "value", state)) not in _INACTIVE_SUPPRESSION_STATES
-        ):
-            in_effect.append(suppression)
-    return in_effect
+        if state is not None:
+            named = getattr(state, "value", state)
+            if isinstance(named, str) and named not in _DEFINED_SUPPRESSION_STATES:
+                if _STATE_NOT_DEFINED not in problems:
+                    problems.append(_STATE_NOT_DEFINED)
+                continue
+            if str(named) in _INACTIVE_SUPPRESSION_STATES:
+                continue
+        in_effect.append(suppression)
+    return in_effect, problems
+
+
+def suppressions_in_effect(suppressions: Any) -> list:
+    """The suppression objects of *suppressions* that are in effect.
+
+    A suppression whose ``state`` is ``rejected`` or ``underReview`` has not
+    taken effect (SARIF 3.35.4) and is left out; one whose state is ``accepted``,
+    or that states none, is kept. Nothing else hides a result: a value that is
+    not a list, an item that is not an object and a state SARIF does not define
+    are no suppression (:func:`_read_suppressions`). This is the one reading of a
+    result's suppressions for every consumer: the per-scanner counts here, the
+    flat finding's ``is_suppressed``, the OCSF record's status and the workspace
+    aggregation's actionable count, so a report row, a SIEM record and the exit
+    code agree on whether a finding is hidden. A suppression given as a mapping,
+    as a result read back from its JSON holds it, is read the same way.
+    """
+    return _read_suppressions(suppressions)[0]
+
+
+def _field_of(value: Any, name: str) -> Any:
+    """``value[name]`` of a mapping, ``value.name`` of an object, else None."""
+    try:
+        if isinstance(value, dict):
+            return value.get(name)
+        return getattr(value, name, None)
+    except Exception:  # noqa: BLE001 -- a stand-in's field raised: no such field
+        return None
+
+
+def _first_location_uri(result: Any) -> str | None:
+    """The uri of *result*'s first location, or None when it names none."""
+    try:
+        first = _field_of(result, "locations")[0]
+        physical = _field_of(first, "physicalLocation")
+        physical = getattr(physical, "root", physical)
+        uri = _field_of(_field_of(physical, "artifactLocation"), "uri")
+    except Exception:  # noqa: BLE001 -- the location only names the result
+        return None
+    return uri if isinstance(uri, str) and uri else None
+
+
+def _warn_about_suppressions_value(result: Any, problem: str, in_effect: bool) -> None:
+    """Say, once per rule, location, problem and scan, that a result's
+    suppressions value is not read as written.
+
+    The result is named by its rule id and its first location's uri; the value
+    is never shown.
+    """
+    rule_id = _field_of(result, "ruleId")
+    rule = rule_id if isinstance(rule_id, str) and rule_id else "(no rule id)"
+    uri = _first_location_uri(result) or "(no location)"
+    if not scan_receipts().first_time(_SUPPRESSIONS_VALUE, (rule, uri, problem)):
+        return
+    ASH_LOGGER.warning(
+        f"The result for rule {rule} in {uri} has a suppressions value that "
+        f"{problem}; it is read as "
+        f"{'suppressed' if in_effect else 'not suppressed'}.",
+        extra=NO_MARKUP,
+    )
 
 
 def is_result_suppressed(result: Any) -> bool:
@@ -1029,12 +1144,18 @@ def is_result_suppressed(result: Any) -> bool:
     (:func:`suppressions_in_effect`), so a scanner-supplied one awaiting review
     neither hides the result from the per-scanner counts nor stands in for a
     root advisory's suppression. *result* may be the model or its mapping form.
+    A suppressions value that is not read as written (not a list, an item that
+    is not an object, a state SARIF does not define) is named in a warning that
+    gives the rule id and the first location; the finding counts.
     """
     if isinstance(result, dict):
         suppressions = result.get("suppressions")
     else:
         suppressions = getattr(result, "suppressions", None)
-    return bool(suppressions_in_effect(suppressions))
+    in_effect, problems = _read_suppressions(suppressions)
+    for problem in problems:
+        _warn_about_suppressions_value(result, problem, bool(in_effect))
+    return bool(in_effect)
 
 
 def get_severity_metrics_from_sarif(
@@ -2254,7 +2375,14 @@ def apply_suppressions_to_sarif(
         EvaluationBudget,
     )
 
-    with EvaluationBudget() as evaluation_budget:
+    # The warnings this pass makes are said once for the scan it belongs to: every
+    # pass of one scan (each scanner's, then the merged one) shares the scan's
+    # receipts, and the next scan in the same process, an MCP server's, is told
+    # again (utils/ash_lock.ScanReceipts).
+    with (
+        scan_scope(_scan_id_of(plugin_context)),
+        EvaluationBudget() as evaluation_budget,
+    ):
         return _apply_suppressions_within_budget(
             sarif_report,
             plugin_context,
@@ -2264,6 +2392,13 @@ def apply_suppressions_to_sarif(
             scanner_name,
             evaluation_budget,
         )
+
+
+def _scan_id_of(plugin_context: Any) -> str | None:
+    """The id of the scan *plugin_context* belongs to, or None for a context that
+    has none (a stand-in), whose pass then belongs to no scan's receipts."""
+    scan_id = getattr(plugin_context, "scan_id", None)
+    return scan_id if isinstance(scan_id, str) and scan_id else None
 
 
 def _apply_suppressions_within_budget(

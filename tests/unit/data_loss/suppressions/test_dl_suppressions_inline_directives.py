@@ -21,11 +21,15 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
 )
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     ash_messages,
+    ash_warnings,
     assert_ash_warning_naming,
     assert_no_ash_warning,
     assert_not_echoed,
 )
-from tests.unit.data_loss.suppressions.dl_suppressions_fixtures import sarif_report
+from tests.unit.data_loss.suppressions.dl_suppressions_fixtures import (
+    forget_warnings_already_said,
+    sarif_report,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -38,11 +42,9 @@ C_PY = "# ash-ignore-next-line: B603 fixed argument list\nsubprocess.run(['ls'])
 
 
 @pytest.fixture(autouse=True)
-def _fresh_warning_state(monkeypatch):
-    monkeypatch.setattr(
-        suppression_matcher, "_WARNED_UNREAD_SOURCE", set(), raising=False
-    )
-    monkeypatch.setattr(suppression_matcher, "_WARNED_DIRECTIVES", set(), raising=False)
+def _fresh_warning_state():
+    # Each test is told afresh: nothing the process has said already is kept.
+    forget_warnings_already_said()
 
 
 @pytest.fixture
@@ -58,17 +60,26 @@ def _summary(found):
     return [(s.line_number, s.rule_id) for s in found]
 
 
-def _pass(tree):
+def _context(tree):
+    """The context of one scan: its id is new, so it is a scan of its own."""
     (tree / "out").mkdir(exist_ok=True)
+    return PluginContext(
+        source_dir=tree,
+        output_dir=tree / "out",
+        config=AshConfig(project_name="dl"),
+    )
+
+
+def _pass(tree, context=None):
+    """One suppression pass over the three files: a scan of its own unless the
+    context of an earlier pass is handed back."""
+    if context is None:
+        context = _context(tree)
     report = apply_suppressions_to_sarif(
         sarif_report(
             [("B602", "src/a.py"), ("B101", "src/b.py"), ("B603", "src/c.py")]
         ),
-        PluginContext(
-            source_dir=tree,
-            output_dir=tree / "out",
-            config=AshConfig(project_name="dl"),
-        ),
+        context,
         exclude_output_dir=False,
     )
     state = {}
@@ -157,23 +168,83 @@ def test_a_case_variant_of_the_word_is_applied_quietly(tree, capture):
     assert_no_ash_warning(capture)
 
 
-@pytest.mark.parametrize(
-    "line",
-    [
-        "value = check(x)  # ash-ignore: B105 fixed  # ash-ignore-next-line: B101 test-only",
-        "value = check(x)  # ash-ignore-next-line: B101 test-only  # ash-ignore: B105 fixed",
-        "value = check(x)  # ash-ignore: B105 fixed  # ash-ignore: B101 test-only",
-    ],
-    ids=["inline-then-next", "next-then-inline", "two-inline"],
+INLINE_NOT_NEXT_LINE = (
+    "only the ash-ignore directive on the line is read, not the "
+    "ash-ignore-next-line one"
 )
-def test_a_second_directive_on_a_line_is_named(tree, capture, line):
+ONE_DIRECTIVE_PER_LINE = "put each directive on its own line"
+
+
+@pytest.mark.parametrize(
+    "line,text",
+    [
+        pytest.param(
+            "value = check(x)  # ash-ignore: B105 fixed  # ash-ignore-next-line: B101 test-only",
+            INLINE_NOT_NEXT_LINE,
+            id="inline-then-next",
+        ),
+        pytest.param(
+            "value = check(x)  # ash-ignore-next-line: B101 test-only  # ash-ignore: B105 fixed",
+            INLINE_NOT_NEXT_LINE,
+            id="next-then-inline",
+        ),
+        pytest.param(
+            "value = check(x)  # ash-ignore: B105 fixed  # ash-ignore: B101 test-only",
+            "only the first ash-ignore directive on the line is read, not the other",
+            id="two-inline",
+        ),
+    ],
+)
+def test_a_second_directive_on_a_line_is_named(tree, capture, line, text):
     _rewrite(tree, f"{line}\nassert value\n")
     found = _find(tree)
     assert _summary(found) == [(1, "B105")]
-    assert_ash_warning_naming(capture, "src/b.py", "line 1", "second directive")
-    # Fail closed: the second directive is not applied, so the finding on the
-    # line it covers stays visible.
+    record = assert_ash_warning_naming(
+        capture, "src/b.py", "line 1", text, ONE_DIRECTIVE_PER_LINE
+    )
+    # Fixed words only: the line's rule ids and reasons are not repeated, and
+    # the directive that is not read is not called the second one, which in the
+    # next-then-inline shape is the one that is read.
+    said = record.getMessage().split("is not applied: ", 1)[1]
+    assert "second" not in said
+    for written in ("B101", "B105", "test-only", "fixed"):
+        assert written not in said
+    # Fail closed: the directive that is not read does not apply, so the finding
+    # on the line it covers stays visible.
     assert _pass(tree)["src/b.py"] is False
+
+
+@pytest.mark.parametrize(
+    "line,applied,text",
+    [
+        pytest.param(
+            "value = check(x)  // ash-ignore: B101 slash  # ash-ignore: B105 hash",
+            (1, "B105"),
+            "only one ash-ignore directive on the line is read (a # directive is "
+            "read before a // one), not the other",
+            id="slash-then-hash",
+        ),
+        pytest.param(
+            "value = check(x)  # ash-ignore-next-line: B101 one  # ash-ignore-next-line: B105 two",
+            (2, "B101"),
+            "only the first ash-ignore-next-line directive on the line is read, "
+            "not the other",
+            id="two-next-line",
+        ),
+        pytest.param(
+            "value = check(x)  # ash-ignore: B105 a  # ash-ignore: B101 b  # ash-ignore-next-line: B102 c",
+            (1, "B105"),
+            "only the first ash-ignore directive on the line is read, not the others",
+            id="three-directives",
+        ),
+    ],
+)
+def test_the_directive_that_is_read_is_named_in_every_shape(
+    tree, capture, line, applied, text
+):
+    _rewrite(tree, f"{line}\nassert value\n")
+    assert _summary(_find(tree)) == [applied]
+    assert_ash_warning_naming(capture, "src/b.py", "line 1", text)
 
 
 @pytest.mark.parametrize(
@@ -193,16 +264,18 @@ def test_a_blank_before_the_colon_is_named_and_stays_inert(tree, capture, line):
     assert _pass(tree)["src/b.py"] is False
 
 
-if os.name == "posix" and hasattr(os, "geteuid") and os.geteuid() != 0:
-
-    def test_an_existing_file_that_cannot_be_read_is_named(tree, capture):
-        path = tree / "src/b.py"
-        os.chmod(path, 0)
-        try:
-            assert _find(tree) == []
-        finally:
-            os.chmod(path, 0o644)
-        assert_ash_warning_naming(capture, "src/b.py", "not applied")
+@pytest.mark.skipif(
+    os.name != "posix" or not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="a file with no permission bits is unreadable only to a non-root user",
+)
+def test_an_existing_file_that_cannot_be_read_is_named(tree, capture):
+    path = tree / "src/b.py"
+    os.chmod(path, 0)
+    try:
+        assert _find(tree) == []
+    finally:
+        os.chmod(path, 0o644)
+    assert_ash_warning_naming(capture, "src/b.py", "not applied")
 
 
 def test_a_directive_in_a_string_literal_draws_nothing(tree, capture):
@@ -292,6 +365,9 @@ def test_a_reason_stops_at_a_carriage_return(tree):
     assert _find(tree)[0].reason == "why"
 
 
+@pytest.mark.skipif(
+    os.name != "posix", reason="a symbolic link needs a posix file system"
+)
 def test_a_link_out_of_the_tree_is_refused_with_a_warning(
     tree, tmp_path_factory, capture
 ):
@@ -301,3 +377,174 @@ def test_a_link_out_of_the_tree_is_refused_with_a_warning(
     os.symlink(outside, tree / "src/b.py")
     assert _find(tree) == []
     assert_ash_warning_naming(capture, "Inline suppressions in")
+
+
+class _CountedSpans(list):
+    """The quoted spans of one line, counting how often they are walked."""
+
+    def __init__(self, spans, counts):
+        super().__init__(spans)
+        self._counts = counts
+
+    def __iter__(self):
+        self._counts["walks"] += 1
+        return super().__iter__()
+
+
+def _count_span_walks(monkeypatch):
+    counts = {"lists": 0, "walks": 0}
+    real = suppression_matcher._quoted_spans
+
+    def counting(line):
+        counts["lists"] += 1
+        return _CountedSpans(real(line), counts)
+
+    monkeypatch.setattr(suppression_matcher, "_quoted_spans", counting)
+    return counts
+
+
+class _CountedPattern:
+    """A directive pattern that counts its match attempts."""
+
+    def __init__(self, pattern, counts):
+        self._pattern = pattern
+        self._counts = counts
+
+    def match(self, line, position=0):
+        self._counts["full"] += 1
+        return self._pattern.match(line, position)
+
+
+def _count_full_matches(monkeypatch):
+    counts = {"full": 0}
+    markers = suppression_matcher._MARKER_OF
+    for name in ("_INLINE_PATTERNS", "_NEXT_LINE_PATTERNS"):
+        stand_ins = []
+        for pattern in getattr(suppression_matcher, name):
+            stand_in = _CountedPattern(pattern, counts)
+            monkeypatch.setitem(markers, stand_in, markers[pattern])
+            stand_ins.append(stand_in)
+        monkeypatch.setattr(suppression_matcher, name, stand_ins)
+    return counts
+
+
+def test_the_spans_of_a_line_are_walked_a_fixed_number_of_times(
+    tree, capture, monkeypatch
+):
+    """Work, not time. A marker inside a string cost a walk over every span of
+    its line, so k strings holding markers cost k walks of k spans. Placed among
+    the spans by bisection, the walks are the same for any k."""
+    counts = _count_span_walks(monkeypatch)
+    walks = {}
+    for markers in (40, 160):
+        counts.update(lists=0, walks=0)
+        _rewrite(tree, "x = 1  " + '"# ash-ignore: B101" ' * markers + "\n")
+        assert _find(tree) == []
+        assert counts["lists"] >= 1
+        walks[markers] = counts["walks"]
+    assert walks[160] == walks[40], walks
+    assert_no_ash_warning(capture)
+
+
+def test_the_full_patterns_are_matched_once_however_many_directives_a_line_holds(
+    tree, monkeypatch
+):
+    """Work, not time. Each of k directives on a line was tried against the four
+    full patterns, which end in ``(.*)?$`` and read to the end of the line, so the
+    attempts grew with k. Whether a marker names a rule id is read from its first
+    characters, so only the directive that is read is matched in full."""
+    counts = _count_full_matches(monkeypatch)
+    attempts = {}
+    for directives in (40, 160):
+        counts["full"] = 0
+        _rewrite(tree, "x = 1  " + "# ash-ignore: B101 ok " * directives + "\n")
+        assert _summary(_find(tree)) == [(1, "B101")]
+        attempts[directives] = counts["full"]
+    assert attempts[40] >= 1
+    assert attempts[160] == attempts[40], attempts
+
+
+def _problem_lines(count):
+    """``count`` lines that each hold one directive with no rule id."""
+    return "".join(f"x{n} = 1  # ash-ignore:\n" for n in range(count))
+
+
+@pytest.mark.parametrize(
+    "excess", [0, 1, 7], ids=["at-the-limit", "one-over", "seven-over"]
+)
+def test_a_file_with_more_problems_than_the_limit_is_told_how_many_were_left_out(
+    tree, capture, excess
+):
+    limit = suppression_matcher.MAX_DIRECTIVE_WARNINGS_PER_FILE
+    _rewrite(tree, _problem_lines(limit + excess))
+    assert _find(tree) == []
+    reported = [
+        r for r in ash_warnings(capture) if "names no rule id" in r.getMessage()
+    ]
+    left_out = [r for r in ash_warnings(capture) if " more " in r.getMessage()]
+    assert len(reported) == limit
+    if excess:
+        assert len(left_out) == 1
+        assert_ash_warning_naming(capture, "src/b.py", f"and {excess} more")
+    else:
+        assert left_out == []
+    assert len(ash_warnings(capture)) == len(reported) + len(left_out)
+
+
+def test_the_count_left_out_is_said_once_however_often_the_file_is_read(tree, capture):
+    limit = suppression_matcher.MAX_DIRECTIVE_WARNINGS_PER_FILE
+    _rewrite(tree, _problem_lines(limit + 3))
+    for _ in range(3):
+        assert _find(tree) == []
+    assert len(ash_warnings(capture)) == limit + 1
+
+
+def test_each_file_has_its_own_limit(tree, capture):
+    limit = suppression_matcher.MAX_DIRECTIVE_WARNINGS_PER_FILE
+    for name in ("src/a.py", "src/b.py"):
+        write_text(tree / name, _problem_lines(limit + 2))
+        assert _find(tree, name) == []
+    assert len(ash_warnings(capture)) == 2 * (limit + 1)
+
+
+def _said(capture, *needles):
+    return [
+        r for r in ash_warnings(capture) if all(n in r.getMessage() for n in needles)
+    ]
+
+
+def test_a_directive_problem_is_told_again_to_the_next_scan_over_the_same_tree(
+    tree, capture
+):
+    """An MCP server runs scan after scan in one process. What had been said was
+    remembered for the life of the process, so the second scan over a tree was
+    told nothing; it is remembered for the scan, and a new context is a new scan."""
+    _rewrite(tree, "def check(value):\n    assert value  # ash-ignore:\n")
+    _pass(tree)
+    _pass(tree)
+    assert len(_said(capture, "src/b.py", "names no rule id")) == 2
+
+
+def test_the_passes_of_one_scan_tell_a_directive_problem_once(tree, capture):
+    """Each scanner's pass and the merged pass of one scan share its context, so
+    its receipts: the problem is still said once."""
+    _rewrite(tree, "def check(value):\n    assert value  # ash-ignore:\n")
+    context = _context(tree)
+    for _ in range(3):
+        _pass(tree, context)
+    assert len(_said(capture, "src/b.py", "names no rule id")) == 1
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="a file with no permission bits is unreadable only to a non-root user",
+)
+def test_an_unreadable_file_is_told_again_to_the_next_scan(tree, capture):
+    path = tree / "src/b.py"
+    os.chmod(path, 0)
+    try:
+        _pass(tree)
+        _pass(tree)
+    finally:
+        os.chmod(path, 0o644)
+    assert len(_said(capture, "src/b.py", "Could not read")) == 2
