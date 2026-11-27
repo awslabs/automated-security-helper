@@ -111,3 +111,21 @@ def test_an_entry_that_cannot_be_used_is_named_with_its_reason(
     text = _text(scene)
     assert "Ignoring the recorded forced binary for semgrep: its entry in" in text, text
     assert "has no sha256" in text, text
+
+
+def test_an_entry_whose_path_holds_a_nul_is_named_and_the_command_goes_on(
+    tmp_path, monkeypatch, src_tree
+):
+    scene = _scene(monkeypatch, tmp_path, src_tree, name="semgrep", command="semgrep")
+    tools, path, document = _recorded(tmp_path)
+    nul_path = str(tools["semgrep"]) + chr(0)
+    damaged = json_text(with_value_at(document, "/binaries/semgrep/path", nul_path))
+    write_bytes(path, damaged.encode("utf-8"))
+
+    run_install(scene, monkeypatch, tmp_path)
+
+    text = _text(scene)
+    raised = scene.result.exception
+    assert raised is None or isinstance(raised, SystemExit), repr(raised)
+    assert "Ignoring the recorded forced binary for semgrep: its entry in" in text, text
+    assert "names a path this system cannot open" in text, text

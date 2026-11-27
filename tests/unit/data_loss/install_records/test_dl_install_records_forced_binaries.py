@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -201,6 +202,16 @@ def test_a_run_over_a_record_that_cannot_be_read_keeps_its_bytes(
 
 # --------------------------------------------------------- one entry that cannot be used
 
+
+def _semgrep_member(document: dict, member: str) -> str:
+    return get_at(document, f"/binaries/semgrep/{member}")
+
+
+def _semgrep_with(document: dict, member: str, value: object) -> dict:
+    """The document with one member of the middle entry replaced."""
+    return with_value_at(document, f"/binaries/semgrep/{member}", value)
+
+
 _ENTRY_PROBLEMS = [
     pytest.param(
         lambda document, tools: with_value_at(
@@ -219,6 +230,32 @@ _ENTRY_PROBLEMS = [
         "has no path",
         id="empty-field",
     ),
+    pytest.param(
+        lambda document, tools: _semgrep_with(document, "sha256", ""),
+        "has no sha256",
+        id="empty-field-sha256",
+    ),
+    pytest.param(
+        lambda document, tools: _semgrep_with(
+            document, "sha256", _semgrep_member(document, "sha256")[:63]
+        ),
+        "has no sha256",
+        id="out-of-range-sha256-short",
+    ),
+    pytest.param(
+        lambda document, tools: _semgrep_with(
+            document, "sha256", _semgrep_member(document, "sha256")[:-1] + "g"
+        ),
+        "has no sha256",
+        id="bad-enum-sha256-not-hex",
+    ),
+    pytest.param(
+        lambda document, tools: _semgrep_with(
+            document, "path", _semgrep_member(document, "path") + chr(0)
+        ),
+        "names a path this system cannot open",
+        id="bad-path-nul",
+    ),
 ]
 
 
@@ -232,10 +269,38 @@ def test_an_entry_that_cannot_be_used_is_named_and_its_siblings_are_kept(
 
     reason = on_record("semgrep")
 
-    assert isinstance(reason, str)
-    assert reason.startswith(f"its entry in {path}")
-    assert needle in reason
+    assert isinstance(reason, str), reason
+    assert reason.startswith(f"its entry in {path}"), reason
+    assert needle in reason, reason
     _siblings_on_record(tools, "semgrep")
+
+
+def test_a_digest_written_in_capitals_is_still_the_recorded_one(scene):
+    tools, path, document = scene
+    digest = _semgrep_member(document, "sha256")
+    assert digest != digest.upper()
+    write_text(path, json_text(_semgrep_with(document, "sha256", digest.upper())))
+
+    found = recorded_forced_binary("semgrep")
+
+    assert isinstance(found, ForcedBinary), found
+    assert found.path == tools["semgrep"]
+    assert found.sha256 == digest
+    _siblings_on_record(tools, "semgrep")
+
+
+def test_a_path_holding_a_nul_is_no_usable_file_and_raises_nothing(scene):
+    tools, _, _ = scene
+    recorded = forced("semgrep", tools["semgrep"])
+    holding_a_nul = ForcedBinary(
+        scanner_key="semgrep",
+        path=Path(str(tools["semgrep"]) + chr(0)),
+        sha256=recorded.sha256,
+    )
+
+    # The same file and digest without the NUL is the control.
+    assert ip.forced_binary_still_usable(recorded) is True
+    assert ip.forced_binary_still_usable(holding_a_nul) is False
 
 
 @_ON_POSIX
@@ -384,6 +449,32 @@ def test_a_recorded_path_with_a_lone_surrogate_is_named_by_the_dependency_check(
 
     assert scanner.validate_plugin_dependencies() is False
     assert_ash_warning_naming(capture, "stub:", "names a path this system cannot open")
+
+
+def test_a_recorded_path_with_a_nul_is_named_and_the_check_takes_its_own_route(
+    stub_scene, capture, monkeypatch
+):
+    scanner, tools, path, document = stub_scene
+    looked_up: list[str] = []
+
+    def own_route(name, *_args, **_kwargs):
+        looked_up.append(name)
+        return None
+
+    monkeypatch.setattr(scanner_plugin_module, "find_executable", own_route)
+    nul_path = str(tools["stub"]) + chr(0)
+    write_text(
+        path,
+        json_text(with_value_at(document, "/binaries/stub/path", nul_path)),
+    )
+
+    assert scanner.validate_plugin_dependencies() is False
+    assert looked_up == ["stub-tool"]
+    assert_ash_warning_naming(
+        capture,
+        "stub: no recorded --binary-path force is used",
+        "names a path this system cannot open",
+    )
 
 
 # --------------------------------------------------- refusals of hostile input, pinned

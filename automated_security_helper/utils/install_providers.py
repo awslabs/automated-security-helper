@@ -1233,6 +1233,9 @@ def forced_binary_still_usable(binary: ForcedBinary) -> bool:
     re-checked wherever a decision rests on the force, so a content replacement at
     the same path between validation and that decision does not pass as the
     validated binary. Judged on one open descriptor, as the validation judged it.
+
+    A path no open call accepts (one holding a NUL) names no file: False, never an
+    exception.
     """
     from automated_security_helper.utils import download_utils as du
 
@@ -1246,7 +1249,7 @@ def forced_binary_still_usable(binary: ForcedBinary) -> bool:
             | getattr(os, "O_BINARY", 0)
             | getattr(os, "O_NONBLOCK", 0),
         )
-    except OSError:
+    except (OSError, ValueError):
         return False
     try:
         info = os.fstat(fd)
@@ -1255,7 +1258,7 @@ def forced_binary_still_usable(binary: ForcedBinary) -> bool:
         if sys.platform != "win32" and not du._executable_by_caller(binary.path, info):
             return False
         return du._sha256_of_open_file(fd) == binary.sha256.lower()
-    except OSError:
+    except (OSError, ValueError):
         return False
     finally:
         os.close(fd)
@@ -1273,6 +1276,9 @@ FORCED_FILE_CHANGED = (
     "the file is no longer the one --binary-path validated (moved, not an "
     "executable regular file, or its content changed)"
 )
+
+#: A SHA-256 as the record holds it: 64 hexadecimal digits, in either case.
+_SHA256_HEX = re.compile(r"[0-9a-fA-F]{64}")
 
 
 def _unreadable(path: Path, why: str) -> str:
@@ -1342,7 +1348,8 @@ def forced_binary_on_record(scanner_key: str) -> "ForcedBinary | str | None":
     A :class:`ForcedBinary` when the entry reads and its file is still the one the
     flag validated. None when no entry names the scanner (or the key is empty). A
     text naming the problem when the record as a whole cannot be read, the entry
-    cannot be used, or its file changed.
+    cannot be used (no path, a path no open call accepts, no SHA-256 of 64
+    hexadecimal digits), or its file changed.
     """
     data, problem = _forced_binaries_document()
     if problem is not None:
@@ -1360,11 +1367,15 @@ def forced_binary_on_record(scanner_key: str) -> "ForcedBinary | str | None":
     digest = entry.get("sha256")
     if not isinstance(path_text, str) or not path_text:
         return f"{where} has no path"
-    if not isinstance(digest, str):
+    if not isinstance(digest, str) or _SHA256_HEX.fullmatch(digest) is None:
         return f"{where} has no sha256"
     try:
         os.fsencode(path_text)
+        # fsencode accepts a NUL, which no call that opens the path does.
+        cannot_open = chr(0) in path_text
     except UnicodeError:
+        cannot_open = True
+    if cannot_open:
         return f"{where} names a path this system cannot open"
     binary = ForcedBinary(
         scanner_key=scanner_key, path=Path(path_text), sha256=digest.lower()
