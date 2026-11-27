@@ -4,7 +4,8 @@ A results file keeps the config its scan ran with. A recorded environment
 reference where a fixed choice is required cannot be held, so the field reads as
 its default (config/recorded_config.py). When the reference sits inside a list,
 the whole list reads as its default: that rule is kept, and the read now says
-how many entries it left out.
+how many entries it left out, and how many of them hold a reference when more
+than one does.
 """
 
 import json
@@ -160,19 +161,59 @@ def test_a_reference_that_is_the_list_item_takes_the_list_out_and_says_how_many(
 
 @pytest.mark.parametrize(
     "formats",
-    [["${ASH_REPORT_FORMAT}"], ["${ASH_REPORT_FORMAT}", "${ASH_OTHER_FORMAT}"]],
-    ids=["only-entry", "every-entry"],
+    [["${ASH_REPORT_FORMAT}"]],
+    ids=["only-entry"],
 )
 def test_a_list_whose_entries_all_hold_a_reference_says_no_entry_was_left_out(
     capture, formats
 ):
-    """Nothing was taken out besides the entries that hold a reference, and the
-    warning names those: it does not say that other entries were lost."""
+    """The list's only entry is the one that holds the reference. Nothing was
+    taken out besides it, and the warning names it: it does not say that other
+    entries were lost."""
     model = _read(_with_ash_config({"output_formats": formats}))
 
     assert model.ash_config._unreadable_references[0][0] == "output_formats"
     assert_ash_warning_naming(capture, "output_formats", "reads as its default")
     assert not any("The field is a list" in m for m in ash_messages(capture))
+
+
+def test_a_list_whose_every_entry_holds_a_reference_says_how_many_hold_one(capture):
+    """The warning names the first reference, and the second is named nowhere,
+    so the note says that both of the list's entries went with it and that both
+    held a reference."""
+    formats = ["${ASH_REPORT_FORMAT}", "${ASH_OTHER_FORMAT}"]
+
+    model = _read(_with_ash_config({"output_formats": formats}))
+
+    assert model.ash_config._unreadable_references == [
+        ("output_formats", "${ASH_REPORT_FORMAT}")
+    ]
+    assert_ash_warning_naming(
+        capture,
+        "output_formats",
+        "its 2 entries are left out with it, 2 of which hold a reference",
+    )
+
+
+def test_a_list_with_two_references_among_three_entries_says_how_many_hold_one(
+    capture,
+):
+    """Three entries are taken out and two of them hold a reference: the note
+    says so, and does not read the second reference as one more entry left out
+    besides the one the warning names."""
+    formats = ["${ASH_REPORT_FORMAT}", "${ASH_OTHER_FORMAT}", "sarif"]
+
+    model = _read(_with_ash_config({"output_formats": formats}))
+
+    assert model.ash_config._unreadable_references == [
+        ("output_formats", "${ASH_REPORT_FORMAT}")
+    ]
+    assert_ash_warning_naming(
+        capture,
+        "output_formats",
+        "its 3 entries are left out with it, 2 of which hold a reference",
+    )
+    assert not any("1 other entry" in m for m in ash_messages(capture))
 
 
 def test_the_rule_reports_the_size_of_the_list_it_removed():
@@ -224,6 +265,36 @@ def test_a_list_of_only_references_records_no_entries_left_out():
     assert "output_formats" not in kept
     assert [field for field, _ in found] == ["output_formats"]
     assert removed == {}
+
+
+def test_a_list_with_two_references_records_how_many_entries_hold_one():
+    class _Refusal:
+        def errors(self):
+            return [
+                {
+                    "type": "value_error",
+                    "loc": ("output_formats", index),
+                    "input": f"${{FORMAT_{index}}}",
+                }
+                for index in (0, 1)
+            ]
+
+    removed: dict = {}
+    referenced: dict = {}
+
+    kept, found = without_unreadable_references(
+        {"output_formats": ["${FORMAT_0}", "${FORMAT_1}"], "project_name": "demo"},
+        _Refusal(),
+        removed_entries=removed,
+        referenced_entries=referenced,
+    )
+
+    assert "output_formats" not in kept
+    # One reference is named for the field, and the count says both entries hold
+    # one; every entry holds a reference, so none was left out besides them.
+    assert [field for field, _ in found] == ["output_formats"]
+    assert removed == {}
+    assert referenced == {"output_formats": 2}
 
 
 def test_a_refusal_the_rule_gives_up_on_records_nothing():

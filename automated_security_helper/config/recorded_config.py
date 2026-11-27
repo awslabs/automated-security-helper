@@ -111,7 +111,11 @@ def _a_choice_refused(item: Any) -> bool:
 
 
 def without_unreadable_references(
-    data: Any, error: Any, *, removed_entries: Optional[Dict[str, int]] = None
+    data: Any,
+    error: Any,
+    *,
+    removed_entries: Optional[Dict[str, int]] = None,
+    referenced_entries: Optional[Dict[str, int]] = None,
 ) -> Tuple[Any, List[UnreadableReference]]:
     """``data`` without each field whose refusal is a reference it cannot hold.
 
@@ -120,11 +124,17 @@ def without_unreadable_references(
     ``data`` and no fields, and the caller raises ``error``. A reference in a
     list (a fixed-choice item of a scanner's ``additional_formats``, an
     ``output_formats`` entry) takes the whole list out, so the field is its
-    default, not a list with one item missing. When *removed_entries* is given,
-    each list taken out is recorded in it by field with the number of entries
-    it held beyond the ones that hold a reference, so the caller can say what
-    the rule discarded besides what it names. A list whose every entry holds a
-    reference is not recorded: nothing was taken out that was not named.
+    default, not a list with one item missing.
+
+    The fields returned name ONE reference per field, though a list can hold
+    more than one. When *removed_entries* is given, each list taken out is
+    recorded in it by field with the number of entries it held beyond the ones
+    that hold a reference, so the caller can say what the rule discarded
+    besides those entries; a list whose every entry holds a reference is not
+    recorded there. When *referenced_entries* is given, each list taken out in
+    which two or more entries hold a reference is recorded in it by field with
+    the number of entries that hold one, so the caller can say that the list
+    held more references than the one the field names.
     """
     if not isinstance(data, dict):
         return data, []
@@ -168,11 +178,16 @@ def without_unreadable_references(
             taken_out = node.pop(path[-1], None)
             if isinstance(taken_out, list) and field not in sizes:
                 sizes[field] = len(taken_out)
-    if removed_entries is not None:
-        for field, size in sizes.items():
+    for field, size in sizes.items():
+        referenced = len(holding.get(field, ()))
+        if referenced_entries is not None and referenced >= 2:
+            # More than one entry holds a reference, and the fields returned
+            # name only the first: the caller says how many hold one.
+            referenced_entries[field] = referenced
+        if removed_entries is not None:
             # Only what the rule discarded besides the entries that hold a
-            # reference, which the caller names already.
-            others = size - len(holding.get(field, ()))
+            # reference, which are counted apart.
+            others = size - referenced
             if others > 0:
                 removed_entries[field] = others
     return kept, found

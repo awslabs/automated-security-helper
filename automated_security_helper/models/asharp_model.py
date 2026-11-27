@@ -1390,6 +1390,7 @@ class AshAggregatedResults(RecordModel):
         notes: List[str] = []
         unreadable: List[Any] = []
         removed_entries: Dict[str, int] = {}
+        referenced_entries: Dict[str, int] = {}
         try:
             config = AshConfig.model_validate(
                 v, context={TOLERATE_STORED_CONFIG: notes}
@@ -1399,7 +1400,10 @@ class AshAggregatedResults(RecordModel):
             # it, and a fixed-choice field (severity_threshold) cannot hold one.
             # Read with that field's default; any other refusal still fails.
             kept, unreadable = without_unreadable_references(
-                v, error, removed_entries=removed_entries
+                v,
+                error,
+                removed_entries=removed_entries,
+                referenced_entries=referenced_entries,
             )
             if not unreadable:
                 raise
@@ -1447,13 +1451,24 @@ class AshAggregatedResults(RecordModel):
             # command warns that the field reads as its default, then a command
             # that acts on it refuses or takes its own value.
             left_out = removed_entries.get(field)
-            list_note = (
-                f" The field is a list, so {left_out} other "
-                f"{'entry is' if left_out == 1 else 'entries are'} left out "
-                "with it, not only the entries that hold a reference."
-                if left_out is not None
-                else ""
-            )
+            referenced = referenced_entries.get(field)
+            if referenced is not None:
+                # Two or more entries hold a reference and only the first is
+                # named above, so say how many entries went and how many of
+                # them hold one.
+                list_note = (
+                    f" The field is a list, so its {referenced + (left_out or 0)} "
+                    f"entries are left out with it, {referenced} of which hold "
+                    "a reference."
+                )
+            elif left_out is not None:
+                list_note = (
+                    f" The field is a list, so {left_out} other "
+                    f"{'entry is' if left_out == 1 else 'entries are'} left out "
+                    "with it, not only the entries that hold a reference."
+                )
+            else:
+                list_note = ""
             ASH_LOGGER.warning(
                 f"The recorded configuration holds {reference} for {field}, a "
                 "value the scan read from the environment, and the field cannot "
