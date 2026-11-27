@@ -6925,32 +6925,39 @@ def _readable_result_qualifies(result, threshold_for, run, min_sev_rank: int) ->
 
     The count over the written report reads each result in one step: whether a
     suppression is in effect, then the scanner's threshold, then the severity.
-    A result whose suppression cannot be read (a ``suppressions`` that is not a
-    list) raises at the first of those, before its severity is looked at, so it
-    is counted as one finding of unknown severity and read at MEDIUM. That
-    reading does not meet a minimum of high or critical, so a result that
-    states HIGH or CRITICAL was set aside for the model's own results, and a
-    scan whose only such finding sat in the report exited 0.
+    A result whose suppression cannot be read raises at the first of those,
+    before its severity is looked at, so it is counted as one finding of
+    unknown severity and read at MEDIUM. A ``suppressions`` raises only when it
+    is a truthy value that cannot be iterated (a number other than 0, or
+    true); a non-empty string or object is read as a suppression in effect, so
+    that result is skipped and is not named. A MEDIUM reading does not meet a
+    minimum of high or critical, so a result that states HIGH or CRITICAL was
+    set aside for the model's own results, and a scan whose only such finding
+    sat in the report exited 0.
 
     This reads the severity the result states on its own, apart from the part
     that raised, and says whether it meets *min_sev_rank* and fails its
-    scanner's threshold. A threshold that cannot be read counts as failing.
-    Only a result given as a mapping is read: anything else has no severity to
-    read. Where the answer is True the caller marks the report as holding a
-    qualifying result; it counts the element as one finding either way, so the
-    count is never lower than without this.
+    scanner's threshold. Nothing it reads may leave it: the caller has already
+    named the element and counted it, and an error that left the caller's
+    handler would give the whole count back to the model's, below what the
+    report holds. So a severity that cannot be read, for any reason, gives
+    False, and a threshold that cannot be read, for any reason, counts as
+    failing. Only a result given as a mapping is read: anything else has no
+    severity to read. Where the answer is True the caller marks the report as
+    holding a qualifying result; it counts the element as one finding either
+    way, so the count is never lower than without this.
     """
     if not isinstance(result, dict):
         return False
     try:
         severity = _resolve_result_severity(result)
-    except (AttributeError, TypeError, KeyError, ValueError):
+    except Exception:  # noqa: BLE001 - any error: the severity cannot be read
         return False
     if _SEVERITY_RANK.get(severity, 1) < min_sev_rank:
         return False
     try:
         return _result_fails_its_scanner_threshold(result, threshold_for, run)
-    except (AttributeError, TypeError, KeyError, ValueError):
+    except Exception:  # noqa: BLE001 - any error: the threshold counts as failing
         return True
 
 

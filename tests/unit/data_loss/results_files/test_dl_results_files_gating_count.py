@@ -500,6 +500,44 @@ def test_a_result_whose_suppression_cannot_be_read_still_has_to_fail_its_scanner
     assert _count(tmp_path, results, "high") == 0
 
 
+def _a_lookup_that_cannot_read_a_threshold(results):
+    """Stands in for ``_scanner_threshold_lookup``: the lookup it returns fails
+    for every scanner, with an error the count does not name."""
+
+    def threshold_for(scanner_name):
+        raise RuntimeError("the threshold cannot be read")
+
+    return threshold_for
+
+
+@pytest.mark.parametrize(
+    "min_severity", ["high", "low"], ids=["critical-at-high", "critical-at-low"]
+)
+def test_a_result_whose_threshold_cannot_be_read_is_still_counted_as_failing_it(
+    tmp_path, monkeypatch, capture, min_severity
+):
+    """The result's suppression cannot be read, and the lookup of its scanner's
+    threshold fails with an error the count does not name. The element is still
+    named and counted as one finding, and a threshold that cannot be read counts
+    as failing it, so a result that states CRITICAL meets a minimum of high on
+    its own: the error does not hand the count back to the model's own results
+    (none here), which would give 0. At a minimum of low the reading at MEDIUM
+    accepts the element as well, so that row is a control."""
+    results, _ = _setup(
+        tmp_path,
+        monkeypatch,
+        _one_result_with_an_unreadable_suppression("CRITICAL"),
+        model_has_a_finding=False,
+        model_actionable=0,
+    )
+    monkeypatch.setattr(
+        ras, "_scanner_threshold_lookup", _a_lookup_that_cannot_read_a_threshold
+    )
+
+    assert _count(tmp_path, results, min_severity) == 1
+    assert_ash_warning_naming(capture, "ash.sarif", "runs[0].results[0]")
+
+
 WHOLE_FILE_ROWS = {
     "no-runs": (lambda doc: without_member(doc, "/runs"), "runs"),
     "cut": (
