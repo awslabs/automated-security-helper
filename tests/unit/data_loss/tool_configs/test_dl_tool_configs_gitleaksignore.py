@@ -1,6 +1,7 @@
 """gitleaksignore_candidates: one bad line must not drop the other fingerprints."""
 
 import os
+import sys
 
 import pytest
 
@@ -45,6 +46,7 @@ def test_a_comment_line_is_skipped():
     assert gitleaksignore_candidates(_data(lines)) == (["app/a.py", "app/c.py"], 0)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file names")
 def test_a_name_that_is_not_utf8_maps_back_to_the_same_bytes():
     bad = b"app/" + UNDECODABLE_UTF8 + b".py:generic-api-key:7"
     files, unread = gitleaksignore_candidates(_data([_LINES[0], bad, _LINES[2]]))
