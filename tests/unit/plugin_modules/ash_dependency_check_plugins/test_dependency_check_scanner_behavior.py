@@ -1087,14 +1087,14 @@ class TestWhatDependencyCheckSends:
 
     #: Each send that stays on, as a phrase the module text holds: the database update
     #: (not "vulnerability data", which "vulnerability database" also contains), the
-    #: Maven Central and RetireJS lookups, and the npm audit request. Dependency-Check
-    #: v13.0.0, NodeAuditAnalyzer.java:187-191. The yarn audit and pnpm audit runs
+    #: Maven Central lookups, and the npm audit request. Dependency-Check v13.0.0,
+    #: NodeAuditAnalyzer.java:187-191. The yarn audit and pnpm audit runs
     #: (YarnAuditAnalyzer.java:260-271, PnpmAuditAnalyzer.java:215-216) are off, with
-    #: the other four analyzers that start a program.
+    #: the other four analyzers that start a program. What the RetireJS analyzer
+    #: fetches was not read, so no text names it as a send.
     STAYS_ON = (
         "updates its database before any analyzer runs",
         "Maven Central",
-        "RetireJS",
         "https://registry.npmjs.org/-/npm/v1/security/audits",
     )
 
@@ -1287,13 +1287,14 @@ class TestWhatDependencyCheckSends:
         ):
             assert token in turned_off, token
         # The control: the slice after the marker is the list of sends that stay on.
-        for token in ("Maven Central", "RetireJS", "npm audit"):
+        for token in ("Maven Central", "npm audit"):
             assert token in stays_on, token
         assert "yarn" not in stays_on and "pnpm" not in stays_on, stays_on
+        assert "RetireJS" not in source, source
 
     def test_the_network_row_declares_the_sends_that_list_the_package_off_host(self):
         """The row names the lookups that stay on (``PACKAGE_METADATA``: the npm
-        audit payload, Maven Central, RetireJS) and the telemetry call ASH turns off
+        audit payload and Maven Central) and the telemetry call ASH turns off
         (``VENDOR_REPORT``). tests/unit/config/
         test_off_host_plugin_modules_from_repo_config.py derives the off-host table
         from these declarations, so a row that stopped naming either would drop the

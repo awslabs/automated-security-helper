@@ -169,8 +169,8 @@ override cannot touch ``/scanners/dependency-check/**``.
 * The vulnerability data. The tool updates its database before any analyzer runs, and
   ASH passes neither ``--noupdate`` nor ``--data`` (see Offline).
 * The Maven Central lookups. The central analyzer is on by default
-  (``analyzer.central.enabled=true`` in the tool's ``dependencycheck.properties``), and
-  so are the RetireJS lookups. What a lookup carries was not read.
+  (``analyzer.central.enabled=true`` in the tool's ``dependencycheck.properties``).
+  What a lookup carries was not read.
 * The npm audit request. For a ``package-lock.json``, the NodeAudit analyzer sends a
   payload built from it and the ``package.json`` beside it to
   ``https://registry.npmjs.org/-/npm/v1/security/audits``
@@ -772,10 +772,10 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
             scanner_name="dependency-check",
             network=opsf.NetworkFacet(
                 fetch_kind=opsf.FetchKind.CONTENT_FETCH,
-                # PACKAGE_METADATA: the npm audit payload, the Maven Central and
-                # RetireJS lookups, which stay on. VENDOR_REPORT: the telemetry
-                # call, which ASH turns off by environment and which is declared
-                # because what it carries was not read.
+                # PACKAGE_METADATA: the npm audit payload and the Maven Central
+                # lookups, which stay on. VENDOR_REPORT: the telemetry call, which
+                # ASH turns off by environment and which is declared because what
+                # it carries was not read.
                 fetches=(
                     opsf.Fetched.VULN_DB,
                     opsf.Fetched.PACKAGE_METADATA,
@@ -798,14 +798,14 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
                 "package registry; ASH turns all of them off "
                 "(SCARF_NO_ANALYTICS and DO_NOT_TRACK set to true, "
                 "--disableOssIndex, --disableYarnAudit and --disablePnpmAudit). "
-                "The vulnerability data downloads, the Maven Central and RetireJS "
-                "lookups and the npm audit request stay on, and only the operator "
-                "can load the module",
+                "The vulnerability data downloads, the Maven Central lookups and the "
+                "npm audit request stay on, and only the operator can load the "
+                "module",
                 unconfirmed="the telemetry opt-out, the analyzers turned off and the "
                 "sends that stay follow the v13.0.0 source, read as text; no run was "
                 "captured and the tool's traffic was not observed, so what the "
-                "telemetry call and the Maven Central and RetireJS lookups carry, "
-                "and whether the call goes out with neither variable set, are open",
+                "telemetry call and the Maven Central lookups carry, and whether "
+                "the call goes out with neither variable set, are open",
             ),
             output=opsf.OutputFacet(
                 native_formats=(opsf.OutputFormat.SARIF,),

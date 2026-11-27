@@ -61,7 +61,7 @@ Flags ASH passes, each as one `--flag=value` token:
 - `--exclude=**/<directory>/**`: ASH's own output directory when it is inside the source tree, so the copies of files ASH converted are not analyzed.
 - `--propertyfile=<file>`: only when `NVD_API_KEY` is set.
 
-ASH never passes `--failOnCVSS` (ASH rates the findings), `--noupdate`, `--purge`, `--updateonly`, `--suppression`, `--hints`, `--symLink` (the walk would then follow every link), or any flag that names a credential, a database connection or an artifact repository. The other analyzers keep the tool's defaults, so the Maven Central and RetireJS lookups run, and the tool's own `--enableExperimental` analyzers do not.
+ASH never passes `--failOnCVSS` (ASH rates the findings), `--noupdate`, `--purge`, `--updateonly`, `--suppression`, `--hints`, `--symLink` (the walk would then follow every link), or any flag that names a credential, a database connection or an artifact repository. The other analyzers keep the tool's defaults, so the Maven Central lookups run, and the tool's own `--enableExperimental` analyzers do not.
 
 ## What it sends
 
@@ -79,7 +79,7 @@ The MSBuild search above the scan root is a read, not a send. It is off too, as 
 The other sends stay on. They run whenever the module is loaded, and only the operator can load it:
 
 - Vulnerability data. The tool updates its database, mostly from the NVD, before any analyzer runs, and ASH does not stop it; see [Offline and air-gapped use](#offline-and-air-gapped-use).
-- Maven Central and RetireJS. The analyzers ASH leaves on look up the libraries they find at Maven Central and RetireJS. What those lookups carry was not read.
+- Maven Central. The central analyzer, which ASH leaves on, looks up the libraries the tool finds at Maven Central. What those lookups carry was not read.
 - The npm audit request. For a `package-lock.json`, the tool sends a payload built from it and the `package.json` beside it to `https://registry.npmjs.org/-/npm/v1/security/audits`.
 
 ## Configuration

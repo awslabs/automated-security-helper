@@ -113,7 +113,7 @@ OFF_HOST: Dict[Plugin, str] = {
     ),
     ("scanners", "dependency-check"): (
         "sends of the tool's own analyzers that ASH leaves on: the vulnerability "
-        "data download, lookups at Maven Central and RetireJS, a payload built "
+        "data download, lookups at Maven Central, a payload built "
         "from package-lock.json and package.json sent to the npm audit service. "
         "ASH turns off the telemetry call "
         "(`SCARF_NO_ANALYTICS` and `DO_NOT_TRACK` set to `true`), OSS Index, which "
@@ -123,7 +123,7 @@ OFF_HOST: Dict[Plugin, str] = {
         "(`--disableYarnAudit`, `--disablePnpmAudit`, `--disableBundleAudit`, "
         "`--disableMixAudit`, `--disableGolangMod` and `--disableAssembly`), the "
         "yarn audit and pnpm audit among them, which asked the package registry. "
-        "The module does not say what a Maven Central or RetireJS lookup carries; "
+        "The module does not say what a Maven Central lookup carries; "
         "its register declares package metadata fetched, as npm-audit's does "
         "(dependency_check_scanner.py: `dependency_check_environment`, "
         "`_build_arguments`, `operational_facets`; the module docstring, Sends)"

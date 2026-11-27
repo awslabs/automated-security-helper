@@ -23209,8 +23209,8 @@ def test_the_dependency_check_page_names_the_opt_outs_the_msbuild_flag_and_the_s
             "runs, and ASH does not stop it"
         ),
         (
-            "The analyzers ASH leaves on look up the libraries they find at Maven "
-            "Central and RetireJS. What those lookups carry was not read."
+            "The central analyzer, which ASH leaves on, looks up the libraries the tool "
+            "finds at Maven Central. What those lookups carry was not read."
         ),
         (
             "For a `package-lock.json`, the tool sends a payload built from it and the "
@@ -23228,8 +23228,10 @@ def test_the_dependency_check_page_names_the_opt_outs_the_msbuild_flag_and_the_s
         "operator can load it:",
         "The plugin has no options of its own.",
     )
-    assert "Maven Central and RetireJS" in stays_on, stays_on
+    assert "Maven Central" in stays_on, stays_on
     assert "yarn" not in stays_on and "pnpm" not in stays_on, stays_on
+    # What the RetireJS analyzer fetches was not read, so the page names no lookup there.
+    assert "RetireJS" not in stays_on, stays_on
     # The page and the module's text name the same two endpoints.
     text = " ".join((module.__doc__ or "").split())
     for endpoint in (

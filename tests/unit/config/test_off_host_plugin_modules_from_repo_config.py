@@ -72,14 +72,13 @@ SEND_NAMED = {
     SNYK: "source",
 }
 #: The sends dependency-check keeps on, each as a phrase its text must hold: the
-#: vulnerability data downloads, the Maven Central and RetireJS lookups, and the npm
-#: audit request (the scanner module's "Sends" section). The yarn audit and pnpm audit
-#: runs are off, with the other four analyzers that start a program, so the text names
-#: neither.
+#: vulnerability data downloads, the Maven Central lookups, and the npm audit request
+#: (the scanner module's "Sends" section). The yarn audit and pnpm audit runs are off,
+#: with the other four analyzers that start a program, so the text names neither. What
+#: the RetireJS analyzer fetches was not read, so the text does not name it.
 DEPENDENCY_CHECK_SENDS = (
     "vulnerability data",
     "Maven Central",
-    "RetireJS",
     "npm audit",
 )
 #: Words of the two audit runs that ASH turns off, which the text must not hold.
@@ -196,13 +195,15 @@ def test_the_dependency_check_text_names_each_send_that_stays_on():
     yarn audit and pnpm audit runs are off too (``--disableYarnAudit`` and
     ``--disablePnpmAudit``), so the text names neither: a warning that listed them
     would say the module lets the tool start a package manager, which it no longer
-    does."""
+    does. It does not name RetireJS either: what that analyzer fetches was not read,
+    so the text cannot claim a lookup there."""
     text = OFF_HOST_PLUGIN_SENDS[DEPENDENCY_CHECK]
     for send in DEPENDENCY_CHECK_SENDS:
         assert send in text, (send, text)
     assert "telemetry call that ASH turns off" in text, text
     for word in DEPENDENCY_CHECK_TURNED_OFF_RUNS:
         assert word not in text, (word, text)
+    assert "RetireJS" not in text, text
 
 
 @pytest.mark.unit
