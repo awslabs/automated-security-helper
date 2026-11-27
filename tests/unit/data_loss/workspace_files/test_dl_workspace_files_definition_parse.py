@@ -24,7 +24,6 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
     CANARY,
     LONE_SURROGATE,
     UNDECODABLE_UTF8,
-    cut_before,
     cut_inside,
     dl_settings,
     example_dir,
@@ -159,9 +158,11 @@ def test_undecodable_bytes_are_refused_by_offset(tmp_path):
     [
         pytest.param(cut_inside(json_text(DEFINITION), '"web"'), id="truncated-inside"),
         pytest.param(
-            cut_before(json_text(DEFINITION), '{"path": "docs"}')
-            if '{"path": "docs"}' in json_text(DEFINITION)
-            else cut_before(json_text(DEFINITION), '"docs"'),
+            json_text(DEFINITION)[
+                : json_text(DEFINITION).rindex(
+                    "{", 0, json_text(DEFINITION).index('"docs"')
+                )
+            ],
             id="truncated-at-an-entry",
         ),
     ],

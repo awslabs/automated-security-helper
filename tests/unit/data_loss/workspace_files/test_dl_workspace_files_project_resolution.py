@@ -7,6 +7,7 @@ asks for that.
 """
 
 import os
+import sys
 
 import pytest
 
@@ -18,6 +19,7 @@ from automated_security_helper.models.workspace import SkippedProjectReason
 from automated_security_helper.workspace import resolver
 from automated_security_helper.workspace.resolver import resolve_workspace
 from tests.unit.data_loss.dl_kit.dl_mutations import (
+    json_escape_of,
     json_text,
     with_item,
     with_value_at,
@@ -178,6 +180,54 @@ def test_two_projects_reducing_to_one_key_are_refused(tmp_path):
         "has colliding project keys",
         "reduce to the same project key 'a-b'",
     )
+
+
+def test_a_name_past_the_file_system_limit_is_refused_as_not_examinable(tmp_path):
+    _, path = _setup(tmp_path, with_value_at(DEFINITION, "/folders/1/path", "a" * 300))
+
+    excinfo = _refused(path)
+
+    assert_refusal(
+        excinfo,
+        WorkspaceDefinitionError,
+        "names projects that cannot be scanned",
+        "cannot be examined",
+    )
+
+
+def test_a_name_past_the_file_system_limit_is_left_out_when_the_flag_asks(tmp_path):
+    _, path = _setup(tmp_path, with_value_at(DEFINITION, "/folders/1/path", "a" * 300))
+
+    plan = resolve_workspace(path, allow_missing_projects=True)
+
+    assert [p.key for p in plan.active_projects] == ["api", "docs"]
+    assert len(plan.skipped_projects) == 1
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="needs a file system that stores names as bytes"
+)
+def test_a_folder_whose_path_is_not_utf8_is_refused_before_any_config_is_read(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / "ws"
+    make_projects(root, ("api", "docs"))
+    (root / os.fsdecode(b"web\xff")).mkdir()
+    text = json_text(DEFINITION).replace(
+        '"web"', '"web' + json_escape_of(chr(0xDCFF)) + '"'
+    )
+    path = write_definition(root, text=text)
+    calls = recorder(monkeypatch, resolver, "_resolve_project_config")
+
+    excinfo = _refused(path)
+
+    assert_refusal(
+        excinfo,
+        WorkspaceDefinitionError,
+        "lists folders whose path is not UTF-8",
+        "Rename each of them",
+    )
+    assert calls == []
 
 
 def test_a_project_whose_config_is_invalid_refuses_naming_the_project(tmp_path):

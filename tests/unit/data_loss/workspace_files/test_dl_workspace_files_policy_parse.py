@@ -122,8 +122,8 @@ def test_the_unmutated_policy_loads_every_entry(tmp_path, capture):
             id="unknown-field-block",
         ),
         pytest.param(
-            with_member(POLICY, "", "policy", {}),
-            ("is not valid", "policy"),
+            with_member(POLICY, "", "polcy", {}),
+            ("is not valid", "polcy"),
             id="unknown-field-top-level",
         ),
     ],
@@ -175,6 +175,13 @@ def test_a_huge_reason_loads_whole_beside_its_siblings(tmp_path, capture):
         p for p, _ in _SUPPRESSIONS
     ]
     assert _pairs(config.workspace.ignore_paths) == _IGNORE_PATHS
+    assert config.workspace.max_severity_threshold == "MEDIUM"
+    assert list(config.workspace.additional_scanners) == [
+        "bandit",
+        "semgrep",
+        "checkov",
+    ]
+    assert_no_ash_warning(capture)
 
 
 def test_a_lone_surrogate_in_a_reason_is_kept_as_written(tmp_path, capture):

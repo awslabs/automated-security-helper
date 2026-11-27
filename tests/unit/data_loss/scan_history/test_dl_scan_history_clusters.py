@@ -5,6 +5,7 @@ dropped, and a row that cannot be placed in a cluster stays in the view.
 """
 
 import pytest
+from pydantic import ValidationError
 
 from automated_security_helper.models.flat_vulnerability import FlatVulnerability
 from automated_security_helper.utils.finding_clusters import (
@@ -83,10 +84,6 @@ def test_a_copy_with_no_package_joins_no_cluster_and_stays_in_the_view():
     _every_position_is_accounted_for(pairs, 4)
 
 
-def test_a_severity_outside_the_ladder_ranks_most_severe_and_nothing_is_lost():
-    pairs = _fold(_rows(severity="WEIRD"))
-
-    kept = dict(pairs)
-    assert 1 in kept
-    assert sorted((1, *kept[1])) == [0, 1, 2]
-    _every_position_is_accounted_for(pairs, 4)
+def test_the_row_model_refuses_a_severity_outside_the_ladder():
+    with pytest.raises(ValidationError):
+        _row("b", "trivy", severity="WEIRD")

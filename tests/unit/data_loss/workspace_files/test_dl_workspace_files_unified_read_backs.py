@@ -9,10 +9,14 @@ that a file the aggregator did not write is never rewritten.
 import json
 
 import pytest
+from pydantic import ValidationError
 
 from automated_security_helper.models.workspace import ProjectRunStatus
 from automated_security_helper.workspace.aggregation import stamp_run_record
-from automated_security_helper.workspace.reporting import _projects_with_a_completed_run
+from automated_security_helper.workspace.reporting import (
+    _load_workspace_model,
+    _projects_with_a_completed_run,
+)
 from tests.unit.data_loss.dl_kit.dl_mutations import write_text
 from tests.unit.data_loss.dl_kit.dl_oracle import assert_bytes_unchanged
 
@@ -57,6 +61,13 @@ def test_an_entry_that_is_not_an_object_is_left_out_and_its_siblings_stay(tmp_pa
     )
 
     assert _projects_with_a_completed_run(path) == {"api", "docs"}
+
+
+def test_a_unified_file_the_model_refuses_is_refused_whole_not_partly_loaded(tmp_path):
+    path = _write(tmp_path, {"metadata": "not an object"})
+
+    with pytest.raises(ValidationError):
+        _load_workspace_model(path)
 
 
 def test_a_file_that_is_not_json_says_nothing_about_projects(tmp_path):
