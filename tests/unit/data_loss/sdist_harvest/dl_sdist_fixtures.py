@@ -300,6 +300,10 @@ class ServedSdists:
         return io.BytesIO(self.payloads[url])
 
 
+ANY_COMPONENT = "*"
+"""A name in a ``fail_one_write`` tail that matches any one path component."""
+
+
 def fail_one_write(
     monkeypatch: pytest.MonkeyPatch, tail: Sequence[str], error: BaseException
 ) -> List[Path]:
@@ -308,16 +312,26 @@ def fail_one_write(
     The two helpers the harvester writes with, one for a lockfile's bytes and one
     for a manifest's text, are wrapped: the first call whose target path ends in
     the names of *tail* raises *error* before anything is written, and every
-    other call is the real one. The list it returns holds the target of the call
-    that failed, so a row can check that the failure was injected.
+    other call is the real one. A name in *tail* that is ``*`` matches any one path
+    component, so a write is named by its file and the package directory above it
+    whatever the version directory is called; such a tail never matches a write
+    into the cache entry, whose path holds no package directory. The list it
+    returns holds the target of the call that failed, so a row can check that
+    the failure was injected.
     """
     wanted = tuple(tail)
     failed: List[Path] = []
 
+    def ends_with_tail(target: Path) -> bool:
+        parts = target.parts[-len(wanted) :]
+        return len(parts) == len(wanted) and all(
+            name in (ANY_COMPONENT, part) for name, part in zip(wanted, parts)
+        )
+
     def failing(real: Callable[..., Any]) -> Callable[..., Any]:
         def write(path: Path, *args: Any, **kwargs: Any) -> Any:
             target = Path(path)
-            if not failed and target.parts[-len(wanted) :] == wanted:
+            if not failed and ends_with_tail(target):
                 failed.append(target)
                 raise error
             return real(path, *args, **kwargs)
@@ -379,6 +393,24 @@ def manifest_of(converter: SdistLockHarvester, name: str, version: str) -> dict:
     )
 
 
+def expected_manifest_for_pin(
+    name: str,
+    version: str,
+    url: str,
+    pin: str,
+    lockfiles: Sequence[str] = ("Cargo.lock",),
+) -> dict:
+    """The manifest of a harvest of the sdist pinned by *pin* (a sha256)."""
+    return {
+        "package": name,
+        "version": version,
+        "parent_purl": f"pkg:pypi/{name}@{version}",
+        "sdist_url": url,
+        "sdist_sha256": pin,
+        "lockfiles": list(lockfiles),
+    }
+
+
 def expected_manifest(
     name: str,
     version: str,
@@ -386,11 +418,49 @@ def expected_manifest(
     payload: bytes,
     lockfiles: Sequence[str] = ("Cargo.lock",),
 ) -> dict:
-    return {
-        "package": name,
-        "version": version,
-        "parent_purl": f"pkg:pypi/{name}@{version}",
-        "sdist_url": url,
-        "sdist_sha256": sha256_of(payload),
-        "lockfiles": list(lockfiles),
+    return expected_manifest_for_pin(name, version, url, sha256_of(payload), lockfiles)
+
+
+EVERY_LOCKFILE = ("Cargo.lock", "go.sum", "package-lock.json")
+"""The lockfile names the harvest looks for when every ecosystem is on."""
+
+NO_FIELD = object()
+"""A value that makes ``warm_cache_entry`` leave a field out of the index."""
+
+
+def warm_cache_entry(
+    tmp_path: Path,
+    pin: str,
+    files: Dict[str, bytes],
+    *,
+    index_format: Any = 2,
+    looked_for: Any = EVERY_LOCKFILE,
+) -> Path:
+    """Write the cache entry a harvest of the sdist pinned by *pin* leaves behind.
+
+    The entry is where the harvester reads it (under the ``XDG_CACHE_HOME`` the
+    ``harvester`` fixture sets): *files*, a name-to-bytes mapping, beside an index
+    that lists them with the real digest of each. ``index_format`` and
+    ``looked_for`` are the index fields a current entry carries, by default;
+    ``NO_FIELD`` leaves either one out, as an entry written before they existed
+    has none, and any other value is written as given. A pin whose entry is warm
+    needs no fetch, so the sdist behind it is never served. Returns the entry's
+    directory.
+    """
+    entry = tmp_path / "xdg-cache" / "ash" / "sdist-harvest" / pin
+    entry.mkdir(parents=True, exist_ok=True)
+    for name, data in files.items():
+        (entry / name).write_bytes(data)
+    index: Dict[str, Any] = {
+        "sha256": pin,
+        "lockfiles": sorted(files),
+        "digests": {name: sha256_of(data) for name, data in files.items()},
     }
+    if index_format is not NO_FIELD:
+        index["format"] = index_format
+    if looked_for is not NO_FIELD:
+        index["looked_for"] = looked_for
+    (entry / "cached-lockfiles.json").write_text(
+        json.dumps(index) + "\n", encoding="utf-8"
+    )
+    return entry

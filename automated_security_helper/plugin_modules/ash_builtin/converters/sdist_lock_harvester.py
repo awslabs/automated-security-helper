@@ -5,9 +5,11 @@
 
 import json
 import ntpath
+import os
 import shutil
 import tempfile
 from dataclasses import dataclass, replace
+from itertools import chain
 from pathlib import Path
 from typing import (
     Callable,
@@ -16,6 +18,7 @@ from typing import (
     List,
     Literal,
     Optional,
+    Set,
     Tuple,
     Union,
     cast,
@@ -79,11 +82,16 @@ def confined_path(root: Path, *parts: str) -> Optional[Path]:
     return joined
 
 
-#: The cause recorded for a lock entry that no harvest directory is free for.
+#: The cause recorded for a lock entry whose harvest directory a different pin holds.
+# A deliberate fail-safe the naming makes unreachable; a later cleanup must keep it.
 _NO_FREE_DIRECTORY = (
-    "the two harvest directories it could use are already held by other sdist "
-    "pins, so nothing was written over them"
+    "the harvest directory chosen for it is already held by a different sdist "
+    "pin, so nothing was written over it"
 )
+
+#: The shortest prefix of a pin that names its harvest directory, in hex digits,
+#: when a name and version have more than one pin.
+_PREFIX_MIN = 12
 
 
 def _folded(directory: Path) -> str:
@@ -102,56 +110,92 @@ class _Writer:
     """A lock entry whose harvest was started in a harvest directory.
 
     ``pin`` is the entry's sdist sha256. It is never None here: a harvest runs
-    only for an entry that pins its sdist. ``complete`` says whether a harvest of
-    that pin has been written to the directory in full, every lockfile and then
-    the manifest. It stays False when the write failed part-way, until an entry
-    that pins the same sdist writes the directory in full.
+    only for an entry that pins its sdist. ``directory`` is the directory the
+    harvest was started in, in the spelling this entry gave its path. ``complete``
+    says whether a harvest of that pin has been written to the directory in full,
+    every lockfile and then the manifest. It stays False when the write failed
+    part-way, until an entry that pins the same sdist writes the directory in
+    full.
     """
 
     package: FlaggedPackage
     pin: str
+    directory: Path
     complete: bool = False
-
-    def described(self) -> str:
-        """The entry as a warning names it: the uv.lock it is in and its pin."""
-        return f"the entry in {self.package.lock_display} (pin {self.pin[:12]}...)"
 
 
 @dataclass(frozen=True)
 class _Placement:
-    """Where one lock entry's harvest is written.
+    """Where one lock entry's harvest is written, and what is already there.
 
-    ``beside`` is the entry that holds the version directory when ``directory``
-    is the pin-qualified directory of a pin whose harvest has not been written
-    there in full yet; it is None for every other placement.
+    ``directory`` is the directory the harvest goes to: the one the entry's pin
+    gets or, for a repeat of a pin that already holds a directory, that held
+    directory in the spelling its first writer gave it. ``written`` says the
+    holder's harvest of that pin is complete, so a repeat has nothing to write.
+    ``pins`` is how many different sdists the lock entries pin for the entry's
+    name and version, and ``qualified`` says ``directory`` carries a pin prefix.
     """
 
     directory: Path
-    beside: Optional[_Writer] = None
+    pins: int = 1
+    qualified: bool = False
+    written: bool = False
+
+
+def _shortest_prefixes(pins: Iterable[str]) -> Dict[str, str]:
+    """For each pin, the shortest prefix that no other of the *pins* starts with.
+
+    A prefix is at least ``_PREFIX_MIN`` hex digits long. The pins are sha256
+    digests of one length, so no pin is a prefix of another. In sorted order the
+    pin that shares the longest prefix with a given pin is one of its two
+    neighbors, so one pass over the sorted pins finds every prefix.
+    """
+    ordered = sorted(set(pins))
+    prefixes: Dict[str, str] = {}
+    for index, pin in enumerate(ordered):
+        neighbors = ordered[max(index - 1, 0) : index] + ordered[index + 1 : index + 2]
+        shared = max(
+            (len(os.path.commonprefix([pin, n])) for n in neighbors), default=0
+        )
+        prefixes[pin] = pin[: max(_PREFIX_MIN, shared + 1)]
+    return prefixes
 
 
 class _HarvestDirectories:
     """The harvest directories of one run, and the sdist pin each one holds.
 
-    The first harvest of a name and version is written to
-    ``sdist-locks/<name>/<version>/``. A later lock entry of that name and
-    version that pins a different sdist is written to
-    ``sdist-locks/<name>/<version>-<pin12>/``, ``pin12`` being the first 12 hex
-    digits of its sdist sha256, with a manifest of its own. Both archives are
-    read, no harvest writes over another's files, and each file's provenance
-    comes from the manifest in its own directory. A repeat of a pin that already
-    holds a directory is written there again, with the same bytes. A directory
-    is held from the moment a harvest starts writing to it, so a write that
-    fails part-way leaves it held by that entry's pin: no other pin is placed in
-    it in this run. What the failed write left stays where it was written, with
-    no manifest from that entry, and a repeat of the same pin can still write
-    the directory in full. An entry that is skipped before anything is written
-    holds none.
+    ``learn`` is given every lock entry the harvest will place before the first
+    harvest is written, so the directories are named from all the lock entries.
+    A name and version whose lock entries pin one sdist is written to
+    ``sdist-locks/<name>/<version>/``. One whose lock entries pin two or more is
+    written to ``sdist-locks/<name>/<version>~<prefix>/``, one directory per pin
+    with a manifest of its own, and the plain directory is not used for it.
+    ``prefix`` is the shortest prefix of the entry's sdist sha256, at least 12 hex
+    digits long, that no other pin of the name and version starts with. ``~`` is
+    outside the characters a name or a version may use, so no version spells such
+    a directory, and one splits at its ``~`` into one version and one prefix.
+    Which directory a pin gets never depends on what happened to another entry (a
+    skipped fetch, a failed write) or on the order the lock files were read in. Every
+    archive is read, no harvest writes over another's files, and each file's
+    provenance comes from the manifest in its own directory.
+
+    A directory is held from the moment a harvest starts writing it, so a write
+    that fails part-way leaves it held by that entry's pin. A later entry that pins
+    the same sdist is placed in the held directory, in the spelling its first writer
+    gave it: it writes nothing when the holder's write completed, and writes the
+    directory in full when it did not. What a failed write left stays where it was
+    written, with no manifest from that entry. An entry that is skipped before
+    anything is written holds no directory.
     """
 
     def __init__(self, root: Path) -> None:
         self._root = root
         self._held: Dict[str, _Writer] = {}
+        # A name and version, as the folded path of its plain version directory,
+        # to the sdist pins its lock entries name; and, for one with more than one
+        # pin, each pin to the prefix that names its directory.
+        self._pins: Dict[str, Set[str]] = {}
+        self._prefixes: Dict[str, Dict[str, str]] = {}
 
     def _directory(self, package: FlaggedPackage, version_directory: str) -> Path:
         directory = confined_path(self._root, package.name, version_directory)
@@ -159,72 +203,118 @@ class _HarvestDirectories:
             raise RuntimeError("the harvest destination is outside its root")
         return directory
 
+    def _group(self, package: FlaggedPackage) -> str:
+        """The key of *package*'s name and version: its plain directory, folded."""
+        return _folded(self._directory(package, package.version))
+
+    def learn(self, packages: Iterable[FlaggedPackage]) -> None:
+        """Learn which sdist pins each name and version has, before any harvest.
+
+        Every entry the harvest would place counts: one that is not rejected and
+        pins its sdist by sha256 with a URL to fetch it from. An entry that is
+        skipped later, for any reason, still counts, so where a pin goes depends
+        only on the lock entries.
+        """
+        for package in packages:
+            if (
+                package.rejected_reason is not None
+                or package.sdist_url is None
+                or package.sdist_sha256 is None
+            ):
+                continue
+            try:
+                key = self._group(package)
+            except RuntimeError:
+                # choose() raises for this entry again, and it is recorded then.
+                continue
+            self._pins.setdefault(key, set()).add(package.sdist_sha256)
+        self._prefixes = {
+            key: _shortest_prefixes(pins)
+            for key, pins in self._pins.items()
+            if len(pins) > 1
+        }
+
+    def pin_count(self, package: FlaggedPackage) -> int:
+        """How many sdist pins the lock entries give *package*'s name and version."""
+        return max(len(self._pins.get(self._group(package), ())), 1)
+
+    def version_directory(self, package: FlaggedPackage, pin: str) -> str:
+        """The version directory of the harvest of *package*, which pins *pin*.
+
+        The plain version when the lock entries pin one sdist for the name and
+        version, and ``<version>~<prefix>`` when they pin more than one. This is
+        the one place the naming lives.
+        """
+        prefixes = self._prefixes.get(self._group(package))
+        if prefixes is None or pin not in prefixes:
+            return package.version
+        return f"{package.version}~{prefixes[pin]}"
+
     def choose(self, package: FlaggedPackage, pin: str) -> Optional[_Placement]:
         """Where the harvest of *package*, which pins *pin*, is written.
 
-        A directory whose write failed part-way is held like any other, by the
-        pin it was being written for. None when the version directory and the
-        pin-qualified one are both held by other pins. Only a version that itself
-        reads ``<version>-<pin12>``, or two pins that share their first 12 hex
-        digits, get there.
-        """
-        plain = self._directory(package, package.version)
-        holder = self._held.get(_folded(plain))
-        if holder is None or holder.pin == pin:
-            return _Placement(plain)
-        qualified = self._directory(package, f"{package.version}-{pin[:12]}")
-        other = self._held.get(_folded(qualified))
-        if other is None or (other.pin == pin and not other.complete):
-            return _Placement(qualified, beside=holder)
-        if other.pin == pin:
-            return _Placement(qualified)
-        return None
+        ``version_directory`` names the directory from the lock entries alone. An
+        entry whose directory is held has, by that naming, the holder's pin: two
+        pins of one name and version get different prefixes, a qualified directory
+        splits at its ``~`` into one version and one prefix, and no version holds a
+        ``~``. Such an entry is a repeat. It is placed in the held directory, never
+        in its own spelling of the path, and ``written`` says whether the holder's
+        write completed.
 
-    def hold(self, directory: Path, writer: _Writer) -> None:
-        """Record that *writer*'s harvest is about to be written to *directory*.
+        None only when the directory computed for *pin* is held by a different
+        pin, which the naming makes impossible. It is a fail-safe: the caller
+        records the entry and writes nothing over the other pin's files.
+        """
+        component = self.version_directory(package, pin)
+        directory = self._directory(package, component)
+        placement = _Placement(
+            directory,
+            pins=self.pin_count(package),
+            qualified=component != package.version,
+        )
+        holder = self._held.get(_folded(directory))
+        if holder is None:
+            return placement
+        if holder.pin != pin:
+            return None
+        return replace(placement, directory=holder.directory, written=holder.complete)
+
+    def hold(self, writer: _Writer) -> None:
+        """Record that *writer*'s harvest is about to be written to its directory.
 
         Called before the first file is written, so a write that fails part-way
-        leaves the directory held and no other pin is placed in it. The first
-        harvest to start writing to a directory holds it.
+        leaves the directory held. The first harvest to start writing a directory
+        holds it.
         """
-        self._held.setdefault(_folded(directory), writer)
+        self._held.setdefault(_folded(writer.directory), writer)
 
-    def finish(self, directory: Path, writer: _Writer) -> None:
-        """Record that *writer*'s harvest was written to *directory* in full.
+    def finish(self, writer: _Writer) -> None:
+        """Record that *writer*'s harvest was written to its directory in full.
 
         Every lockfile and then the manifest are in place. The entry that wrote
-        the directory in full is the one a warning names beside it: the entry
-        that started it, unless that write failed and a repeat of the same pin
-        wrote it in full.
+        the directory in full is the one that holds it: the entry that started
+        it, unless that write failed and a repeat of the same pin wrote it in
+        full.
         """
-        key = _folded(directory)
+        key = _folded(writer.directory)
         held = self._held.get(key)
         if held is None or not held.complete:
             self._held[key] = replace(writer, complete=True)
 
 
-def _beside_text(package: FlaggedPackage, pin: str, beside: _Writer) -> str:
-    """The warning for a harvest written beside another pin's.
+def _qualified_text(package: FlaggedPackage, pin: str, placement: _Placement) -> str:
+    """The warning for an entry written into a pin-qualified directory.
 
-    Constant text, the name and version that passed ``PACKAGE_IDENTIFIER_RE``,
-    12-character pin prefixes and lock displays: nothing a lock entry wrote is
-    echoed. When the harvest it sits beside did not complete, it says so and
-    where what that harvest wrote stays, and does not say both archives are
-    harvested.
+    Constant text, the name and version that passed ``PACKAGE_IDENTIFIER_RE``, a
+    count, a lock display, a 12-character pin prefix and the directory built from
+    them: nothing a lock entry wrote is echoed.
     """
-    split = (
-        f"sdist harvest of {package.name} {package.version}: the lock entry in "
-        f"{package.lock_display} (pin {pin[:12]}...) pins a different sdist from "
-        f"{beside.described()}, which shares its name and version, so it was "
-        f"harvested into {HARVEST_DIR_NAME}/{package.name}/"
-        f"{package.version}-{pin[:12]}/ with its own manifest"
-    )
-    if beside.complete:
-        return f"{split}; both archives are harvested"
     return (
-        f"{split}; the earlier entry's harvest did not complete and is recorded "
-        "as skipped on its own, and any file it wrote stays in "
-        f"{HARVEST_DIR_NAME}/{package.name}/{package.version}/"
+        f"sdist harvest of {package.name} {package.version}: the lock entries pin "
+        f"{placement.pins} different sdists for this name and version, so the "
+        f"entry in {package.lock_display} (pin {pin[:12]}...) was harvested into "
+        f"{HARVEST_DIR_NAME}/{placement.directory.parent.name}/"
+        f"{placement.directory.name}/ with its own manifest"
     )
 
 
@@ -258,10 +348,11 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
     materializing only its recognized embedded lockfiles
     (``Cargo.lock``, ``go.sum``, ``package-lock.json``) into the converted
     target, under ``sdist-locks/<package>/<version>/``, beside a provenance
-    manifest. A later lock entry of that package and version that pins a
-    different sdist is written to ``sdist-locks/<package>/<version>-<pin12>/``
-    instead, with a manifest of its own, so both archives are read and no
-    harvest writes over another's files. The existing pinned scanners then read
+    manifest. When the lock entries pin more than one sdist for a package and
+    version, each of those sdists is written to
+    ``sdist-locks/<package>/<version>~<prefix>/`` instead, with a manifest of its
+    own, so every archive is read and no harvest writes over another's files. The
+    existing pinned scanners then read
     them in their ordinary converted-target pass: syft indexes the packages into
     the SBOM, and grype and trivy match advisories against them. Offline, or on
     any refused fetch, the affected packages are skipped and recorded as one
@@ -456,12 +547,12 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
 
         Layout: ``<destination>/<lockfile>`` beside ``harvest-manifest.json``,
         where ``destination`` is ``<results>/sdist-locks/<name>/<version>`` or,
-        for a later pin of that name and version,
-        ``<results>/sdist-locks/<name>/<version>-<pin12>``; ``_HarvestDirectories``
-        decides which. The manifest carries the provenance the syft scanner
-        stamps onto each harvested component of that directory: the package,
-        version and parent purl the lock entry gives, and its own sdist URL,
-        sha256 and lockfiles.
+        when the lock entries pin more than one sdist for that name and version,
+        ``<results>/sdist-locks/<name>/<version>~<prefix>``, one per pin;
+        ``_HarvestDirectories`` decides which. The manifest carries the
+        provenance the syft scanner stamps onto each harvested component of that
+        directory: the package, version and parent purl the lock entry gives, and
+        its own sdist URL, sha256 and lockfiles.
 
         The manifest is written last, and each file replaces its path whole or
         leaves it as it was, so a write that fails part-way leaves the files
@@ -657,11 +748,16 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
         Returns the files written under the converted target. Skips are grouped
         into one ``ash-sbom-harvest-skipped`` record per cause, each naming the
         packages it covers, so an SBOM's incompleteness is a visible fact and
-        one cause does not scatter into a record per lockfile. A later lock entry
-        of a name and version that a different sdist pin already holds is
-        harvested into a directory of its own beside the first and named in one
-        warning; it is recorded as skipped only when both directories it could
-        use are held by other pins.
+        one cause does not scatter into a record per lockfile.
+
+        Every lock file is read and parsed first, and only then are the flagged
+        packages harvested, in the order they were read, so the directory of a
+        pin is named from all the lock entries and never from what happened to
+        another entry or from the order the lock files were walked in. A name and
+        version whose lock entries pin more than one sdist is harvested into one
+        directory per pin, and each of those harvests is named in one warning. An
+        entry is recorded as skipped when its directory is held by a different
+        pin, which that naming makes impossible.
         """
         options = harvest_options_of(getattr(self.context, "config", None))
         if not options["enabled"]:
@@ -703,9 +799,8 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
         self.results_dir.mkdir(parents=True, exist_ok=True)
         results: List[Path] = []
         sources: Dict[Path, str] = {}
-        # The harvest directories this run has written, and the sdist pin each
-        # one holds: a later entry of one name and version that pins other bytes
-        # goes to a directory of its own instead of writing over the first.
+        # The harvest directories of this run: named from all the lock entries
+        # once they are read, and holding the sdist pin each one was written for.
         directories = _HarvestDirectories(self.results_dir.joinpath(HARVEST_DIR_NAME))
         # cause -> [(lock display, "name version (sha prefix)"), ...]; one
         # grouped record per cause below.
@@ -722,6 +817,12 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
             )
 
         try:
+            # First pass: read and parse every lock file, with the steps and the
+            # records each lock file has always had, keeping its flagged packages
+            # in the order the lock files were walked. Nothing is harvested until
+            # every lock file is read, so the directories can be named from all
+            # the lock entries.
+            flagged_by_lock: List[List[FlaggedPackage]] = []
             for lock_file in lock_files:
                 if Path(lock_file).is_dir():
                     continue
@@ -758,6 +859,10 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
                         extra=NO_MARKUP,
                     )
                     continue
+                flagged_by_lock.append(flagged)
+            directories.learn(chain.from_iterable(flagged_by_lock))
+            # Second pass: harvest the packages in the order they were read.
+            for flagged in flagged_by_lock:
                 for package in flagged:
                     try:
                         self._harvest_one(
@@ -822,8 +927,11 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
         """Harvest one flagged package, or record why it was skipped.
 
         The directory a harvest is written to is chosen once, before the cache is
-        read or anything is fetched: a cache hit and a fetch place a pin the same
-        way, and nothing is fetched for an entry that no directory is free for.
+        read or anything is fetched, from the pins the lock entries give the name
+        and version: a cache hit and a fetch place a pin the same way. Nothing is
+        read or fetched for a repeat of a pin whose directory is already written in
+        full, and nothing is fetched for an entry whose directory a different pin
+        holds.
         """
         if package.rejected_reason is not None:
             skip(package, package.rejected_reason)
@@ -838,6 +946,10 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
         placement = directories.choose(package, pin)
         if placement is None:
             skip(package, _NO_FREE_DIRECTORY)
+            return
+        if placement.written:
+            # A repeat of a pin whose archive is already in this directory in
+            # full: there is nothing to read, fetch, record or name.
             return
         cached = self._cached_lockfiles(cache_root, package, ecosystems)
         if cached is not None:
@@ -939,24 +1051,24 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
         results: List[Path],
         sources: Dict[Path, str],
     ) -> None:
-        """Write a package's harvest where it was placed, and name a split.
+        """Write a package's harvest where it was placed, and name a qualified one.
 
         The directory is held before the first file is written, so a write that
         fails part-way leaves it held, and the error goes on to be recorded for
         this entry. It is marked complete once the manifest, written last, is in
-        place. A harvest written to the pin-qualified directory beside another
-        pin's is named in one warning: it says both archives are harvested, or,
-        when the harvest it sits beside did not complete, that it did not.
+        place. A harvest written into a pin-qualified directory is named in one
+        warning once its write has completed, so a write that fails is named by
+        its own skip record alone.
         """
         directory = placement.directory
         entry = self._confined_entry(cache_root, package)
-        writer = _Writer(package, pin)
-        directories.hold(directory, writer)
+        writer = _Writer(package, pin, directory)
+        directories.hold(writer)
         results.extend(self._materialize(package, directory, entry, lockfiles, sources))
-        directories.finish(directory, writer)
-        if placement.beside is not None:
+        directories.finish(writer)
+        if placement.qualified:
             ASH_LOGGER.warning(
-                shown_on_one_line(_beside_text(package, pin, placement.beside)),
+                shown_on_one_line(_qualified_text(package, pin, placement)),
                 extra=NO_MARKUP,
             )
 

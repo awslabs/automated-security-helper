@@ -86,12 +86,13 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     )
 
 #: The directory, under the harvester's converted output, that every harvested
-#: lockfile lands in: ``sdist-locks/<package-name>/<version>/<lockfile>``, or
-#: ``sdist-locks/<package-name>/<version>-<pin12>/<lockfile>`` for a later lock
-#: entry of the same package and version that pins a different sdist (``pin12``
-#: is the first 12 hex digits of its sha256). The suppression entries in
-#: ``.ash.yaml`` and the provenance stamping both key on this name, so it is
-#: declared once.
+#: lockfile lands in: ``sdist-locks/<package-name>/<version>/<lockfile>`` for a
+#: package and version whose lock entries pin one sdist, and
+#: ``sdist-locks/<package-name>/<version>~<prefix>/<lockfile>`` when they pin more
+#: than one (``prefix`` is the shortest prefix of the entry's sdist sha256, at
+#: least 12 hex digits long, that no other pin of the package and version starts
+#: with). The suppression entries in ``.ash.yaml`` and the provenance stamping
+#: both key on this name, so it is declared once.
 HARVEST_DIR_NAME = "sdist-locks"
 
 #: The provenance record written beside each package's harvested lockfiles.
@@ -166,10 +167,13 @@ def default_harvest_cache_root() -> Optional[Path]:
 
 #: What a lock's package name or version must look like to be used at all: the
 #: harvest joins both into a directory path (``sdist-locks/<name>/<version>``,
-#: or ``<version>-<pin12>``) and into a cache-served record, so a value a
+#: or ``<version>~<prefix>`` when the lock entries pin more than one sdist for
+#: the name and version) and into a cache-served record, so a value a
 #: repository wrote is accepted only when it is one path component of letters,
 #: digits and the PEP 503 / SemVer separators ``. _ - +``, starting with a
-#: letter or digit (no leading dot, no path separator, no ``..`` component).
+#: letter or digit (no leading dot, no path separator, no ``..`` component). The
+#: class has no ``~``, so no name or version can spell a ``<version>~<prefix>``
+#: directory.
 PACKAGE_IDENTIFIER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+\-]*")
 
 #: A sha256 pin must be exactly 64 lowercase hex digits (after lowercasing).
@@ -647,10 +651,10 @@ def harvest_manifests_under(target: Path) -> Dict[Tuple[str, str], HarvestManife
     """Every harvest manifest under ``target``, keyed by the directory holding it.
 
     The key is the two directory names after ``sdist-locks``: the package
-    directory and the version directory. The harvester writes a later lock entry
-    of one package and version that pins a different sdist to
-    ``<version>-<pin12>``, so its manifest has a key of its own and each file's
-    provenance comes from the manifest in its own directory. A manifest's own
+    directory and the version directory. The reader takes any version directory
+    under ``sdist-locks/<package>/``, whatever it is called: ``<version>``,
+    ``<version>~<prefix>``, or the ``<version>-<pin12>`` that an earlier harvest
+    wrote. A manifest's own
     package and version fields stay in the value: they are the lock entry's,
     whichever directory the harvester chose.
 
@@ -694,11 +698,10 @@ def _harvest_owner_of(path_value: str) -> Optional[Tuple[str, str]]:
 
     ``path_value`` is a ``syft:location:N:path`` property value, spelled from
     syft's base path (``/work/sdist-lock-harvester/sdist-locks/<name>/<ver>/...``
-    or a relative form). The two segments after ``sdist-locks`` are the
-    harvester's layout and the key of the directory's manifest
-    (``harvest_manifests_under``): the package directory and the version
-    directory, which reads ``<version>-<pin12>`` for a later pin of one package
-    and version.
+    or a relative form). The two segments after ``sdist-locks`` are the package
+    directory and the version directory, and any name is taken for the version
+    directory: ``<version>``, ``<version>~<prefix>``, or the ``<version>-<pin12>``
+    that an earlier harvest wrote.
     """
     parts = PurePosixPath(path_value).parts
     for index, part in enumerate(parts):
@@ -714,9 +717,8 @@ def stamp_harvested_components(report: "CycloneDXReport", target: Path) -> int:
     ``sdist-locks/<package>/<version>/`` directory gains three CycloneDX
     properties from that directory's manifest: the sdist's sha256 (the lock's
     pin, re-verified at fetch), the parent package's purl, and the sdist URL.
-    The directory of a later pin of one package and version is
-    ``<version>-<pin12>``, with a manifest of its own, so a component is stamped
-    from the archive its own file came from.
+    The version directory may be named ``<version>``, ``<version>~<prefix>`` or,
+    in a tree an earlier harvest wrote, ``<version>-<pin12>``; each is accepted.
     Idempotent: a component already carrying the sha256 property is not stamped
     again (one ``scan()`` call builds a fresh report, but the cost of the guard
     is nothing and it makes reruns over a parsed document safe).
