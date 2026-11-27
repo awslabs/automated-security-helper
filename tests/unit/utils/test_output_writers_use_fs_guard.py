@@ -671,6 +671,20 @@ WRITES_OUTSIDE_THE_OUTPUT_DIRECTORY: Dict[Site, Tuple[int, str]] = {
         1,
         "the install receipts under ASH's home",
     ),
+    (f"{_ASH}/utils/install_providers.py", "_keep_unreadable_record", "os.open"): (
+        1,
+        (
+            "the forced-binaries record's set-aside copy beside it in the receipt "
+            "store under ASH's home, created exclusively at 0600"
+        ),
+    ),
+    (f"{_ASH}/utils/install_providers.py", "_keep_unreadable_record", "os.fdopen"): (
+        1,
+        (
+            "the forced-binaries record's set-aside copy beside it in the receipt "
+            "store under ASH's home, created exclusively at 0600"
+        ),
+    ),
     # One open creates: the read-write open, with O_CREAT. The read-only fallback
     # for a lock file another account made does not ask to create, so it is no
     # write and the detector does not count it.
