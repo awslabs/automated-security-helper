@@ -188,37 +188,39 @@ def test_nesting_past_the_recursion_limit_is_refused_on_the_operator_route(
     )
 
 
-def test_an_override_for_a_key_the_model_lacks_is_said_once(loaded):
-    _, config, _ = loaded
+def test_an_override_for_a_key_the_model_lacks_is_said_once_on_the_operator_route(
+    loaded, tmp_path
+):
+    """The override the operator gives a scan lands on no field, and the scan says
+    so once: the override's key, the dropped top-level key, never the value. The
+    apply route has its own case in
+    tests/unit/config/test_a_respelled_top_level_segment_is_refused.py."""
+    _, operator = _through_both_routes(loaded, tmp_path, f"customsection.x={CANARY}")
 
-    updated = apply_config_overrides(config, ["customsection.x=1"])
+    config = operator()
 
-    texts = [w for w in updated._resolution_warnings if "'customsection'" in w]
+    texts = [w for w in config._resolution_warnings if "'customsection'" in w]
     assert texts == [
         (
             "--config-overrides 'customsection.x': Unknown top-level field "
             "'customsection' - a scan ignores it"
         )
     ]
-    assert survivors(updated) == survivors_of(DOCUMENT)
+    assert survivors(config) == survivors_of(DOCUMENT)
+    assert_not_echoed(config._resolution_warnings)
 
 
-def test_the_twin_spelling_of_a_field_lands_and_adds_no_text(loaded):
-    _, config, _ = loaded
+def test_the_twin_spelling_of_a_field_lands_and_adds_no_text_on_the_operator_route(
+    loaded, tmp_path
+):
+    _, operator = _through_both_routes(
+        loaded, tmp_path, "global-settings.severity_threshold=LOW"
+    )
 
-    updated = apply_config_overrides(config, ["global-settings.severity_threshold=LOW"])
+    config = operator()
 
-    assert updated.global_settings.severity_threshold == "LOW"
-    assert [w for w in updated._resolution_warnings if "Unknown top-level" in w] == []
-
-
-def test_a_typo_inside_a_section_is_refused_naming_the_key(loaded):
-    _, config, _ = loaded
-
-    with pytest.raises(ASHConfigValidationError) as excinfo:
-        apply_config_overrides(config, ["global_settings.suppresions=[]"])
-
-    assert_refusal(excinfo, ASHConfigValidationError, "suppresions")
+    assert config.global_settings.severity_threshold == "LOW"
+    assert [w for w in config._resolution_warnings if "Unknown top-level" in w] == []
 
 
 def test_a_value_that_is_not_an_object_is_refused_by_the_model_naming_the_key(

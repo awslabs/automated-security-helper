@@ -15,9 +15,6 @@ two cases pin that, and what entering a scope around a whole scan would give.
 
 import pytest
 
-from automated_security_helper.base.options import (
-    reset_refused_tool_version_warnings,
-)
 from automated_security_helper.config.resolve_config import resolve_config
 from tests.unit.data_loss.config_yaml_model.dl_config_documents import (
     DOCUMENT,
@@ -35,13 +32,6 @@ from tests.unit.data_loss.dl_kit.dl_oracle import (
 )
 
 pytestmark = pytest.mark.unit
-
-
-@pytest.fixture(autouse=True)
-def _warned_afresh():
-    reset_refused_tool_version_warnings()
-    yield
-    reset_refused_tool_version_warnings()
 
 
 def _document_with(section, name, settings):

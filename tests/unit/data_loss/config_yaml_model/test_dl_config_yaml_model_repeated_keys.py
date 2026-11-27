@@ -13,9 +13,6 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
-from automated_security_helper.base.options import (
-    reset_refused_tool_version_warnings,
-)
 from automated_security_helper.cli.config import config_app
 from automated_security_helper.config.ash_config import (
     load_config_yaml,
@@ -90,13 +87,6 @@ _REPEATS = [
     pytest.param(*_PLUGIN, id="repeated-key-plugin"),
     pytest.param(*_IN_ITEM, id="repeated-key-in-item"),
 ]
-
-
-@pytest.fixture(autouse=True)
-def _warned_afresh():
-    reset_refused_tool_version_warnings()
-    yield
-    reset_refused_tool_version_warnings()
 
 
 def _repeat_error():

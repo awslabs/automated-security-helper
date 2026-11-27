@@ -12,9 +12,6 @@ import sys
 import pytest
 import yaml
 
-from automated_security_helper.base.options import (
-    reset_refused_tool_version_warnings,
-)
 from automated_security_helper.config.ash_config import (
     EnvReferenceNotResolved,
     load_config_yaml,
@@ -32,13 +29,6 @@ from tests.unit.data_loss.config_yaml_model.dl_config_documents import write_con
 from tests.unit.data_loss.dl_kit.dl_oracle import assert_ash_warning_naming
 
 pytestmark = pytest.mark.unit
-
-
-@pytest.fixture(autouse=True)
-def _warned_afresh():
-    reset_refused_tool_version_warnings()
-    yield
-    reset_refused_tool_version_warnings()
 
 
 def _resolve(tmp_path, monkeypatch, text):

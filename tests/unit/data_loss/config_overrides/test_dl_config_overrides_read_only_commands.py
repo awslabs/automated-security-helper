@@ -154,12 +154,3 @@ def test_validate_plugin_dependencies_names_an_empty_project_name(
     assert result.exit_code == 1, result.output
     assert "does not name a project" in result.output
     assert_bytes_unchanged(config_file, before)
-
-
-def test_a_respelled_top_level_segment_is_refused_by_get(config_file, tmp_path):
-    before = config_file.read_bytes()
-
-    result = _get(config_file, tmp_path, "Reporters.aws-security-hub.enabled=false")
-
-    assert result.exit_code == 3, result.output
-    assert_bytes_unchanged(config_file, before)

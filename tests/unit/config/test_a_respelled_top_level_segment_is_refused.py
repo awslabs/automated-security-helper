@@ -46,6 +46,7 @@ def test_a_respelled_top_level_segment_is_refused(loaded, top):
 
 def test_cli_get_refuses_a_respelled_top_level_segment(loaded, tmp_path, monkeypatch):
     path, _ = loaded
+    before = path.read_bytes()
     monkeypatch.chdir(tmp_path)
     result = CliRunner().invoke(
         app,
@@ -59,6 +60,9 @@ def test_cli_get_refuses_a_respelled_top_level_segment(loaded, tmp_path, monkeyp
         ],
     )
     assert result.exit_code == 3, (result.exit_code, result.output[-800:])
+    # The refusal names the key the operator typed, and the command only reads.
+    assert "'Reporters'" in result.output, result.output[-800:]
+    assert path.read_bytes() == before
 
 
 def test_control_an_unknown_top_level_key_is_tolerated(loaded):
@@ -69,10 +73,9 @@ def test_control_an_unknown_top_level_key_is_tolerated(loaded):
     updated = apply_config_overrides(config, ["customsection.x=1"])
     assert (updated.reporters.model_extra or {})["aws-security-hub"]["enabled"] is True
     # The leniency is kept and now said: the dropped key is named once.
-    assert any(
-        "'customsection'" in warning and "a scan ignores it" in warning
-        for warning in updated._resolution_warnings
-    )
+    said = [w for w in updated._resolution_warnings if "'customsection'" in w]
+    assert len(said) == 1, said
+    assert "a scan ignores it" in said[0]
 
 
 def test_control_the_twin_spelling_still_lands_on_the_field(loaded):
