@@ -3738,6 +3738,52 @@ def deep_merge(
     return merged
 
 
+_MAPPING_KEY = object()
+_LIST_KEY = object()
+
+
+def _equality_key(value: Any) -> Any:
+    """A hashable stand-in for ``value`` that is equal exactly where the values
+    are (``1``, ``1.0`` and ``True`` are one; two mappings with the same items
+    in another order are one), so a list can be searched by hash.
+
+    Raises ``TypeError`` for a value with no hash of its own.
+    """
+    if isinstance(value, dict):
+        return (
+            _MAPPING_KEY,
+            frozenset((key, _equality_key(item)) for key, item in value.items()),
+        )
+    if isinstance(value, list):
+        return (_LIST_KEY, tuple(_equality_key(item) for item in value))
+    hash(value)
+    return value
+
+
+def _positions_not_in(base: List[Any], overlay: List[Any]) -> List[int]:
+    """The positions of the entries of ``base`` that ``overlay`` does not hold,
+    in one pass over each list (a scan of ``overlay`` per entry of ``base`` is
+    quadratic, and both lists can come from the files of a scanned tree)."""
+    held = set()
+    unhashed: List[Any] = []
+    for entry in overlay:
+        try:
+            held.add(_equality_key(entry))
+        except TypeError:
+            unhashed.append(entry)
+    left: List[int] = []
+    for position, entry in enumerate(base):
+        try:
+            if _equality_key(entry) in held:
+                continue
+        except TypeError:
+            pass
+        if unhashed and entry in unhashed:
+            continue
+        left.append(position)
+    return left
+
+
 def _merged(
     base: Any,
     overlay: Any,
@@ -3747,9 +3793,7 @@ def _merged(
 ) -> Any:
     if not isinstance(base, dict) or not isinstance(overlay, dict):
         if isinstance(base, list) and isinstance(overlay, list):
-            left = [
-                position for position, entry in enumerate(base) if entry not in overlay
-            ]
+            left = _positions_not_in(base, overlay)
             if left:
                 found.append(
                     _Dropped(

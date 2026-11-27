@@ -1,0 +1,79 @@
+"""Merging one list over another costs a pass over each list, not a scan of one
+per entry of the other, and names the same positions as the plain definition:
+the entries of the earlier list the later list does not hold."""
+
+import time
+
+import pytest
+
+from automated_security_helper.config.config_sources import deep_merge
+
+pytestmark = pytest.mark.unit
+
+#: Entries in each list. A scan of the later list per entry of the earlier is
+#: SIZE * SIZE comparisons (2.5 billion here, many tens of seconds); one pass
+#: over each is a fraction of a second.
+SIZE = 50_000
+DICT_SIZE = 20_000
+#: Seconds: far above the pass-per-list cost, far below the scan-per-entry cost.
+BOUND = 5.0
+
+
+def _timed_merge(base, overlay):
+    drops = []
+    started = time.perf_counter()
+    merged = deep_merge({"x": base}, {"x": overlay}, drops=drops)
+    return merged, drops, time.perf_counter() - started
+
+
+def test_a_long_list_of_numbers_replaced_by_another_is_merged_in_linear_time():
+    base = list(range(SIZE))
+    overlay = list(range(SIZE, 2 * SIZE))
+
+    merged, drops, seconds = _timed_merge(base, overlay)
+
+    assert merged == {"x": overlay}
+    assert len(drops) == 1
+    assert (drops[0].count, drops[0].total) == (SIZE, SIZE)
+    assert drops[0].positions == tuple(range(SIZE))
+    assert seconds < BOUND, f"{SIZE} x {SIZE} entries took {seconds:.1f} s"
+
+
+def test_a_long_list_of_mappings_replaced_by_another_is_merged_in_linear_time():
+    def entry(number):
+        return {"rule_id": f"B{number}", "path": f"src/m{number}.py", "reason": "r"}
+
+    base = [entry(n) for n in range(DICT_SIZE)]
+    overlay = [entry(n) for n in range(DICT_SIZE // 2, DICT_SIZE + DICT_SIZE // 2)]
+
+    merged, drops, seconds = _timed_merge(base, overlay)
+
+    assert merged == {"x": overlay}
+    assert len(drops) == 1
+    assert drops[0].positions == tuple(range(DICT_SIZE // 2))
+    assert seconds < BOUND, f"{DICT_SIZE} x {DICT_SIZE} entries took {seconds:.1f} s"
+
+
+def test_the_positions_left_out_are_those_the_plain_definition_gives():
+    base = [1, "a", {"k": 1, "j": [1, 2]}, [1, [2]], {3, 4}, {5, 6}, 7.0, None]
+    overlay = [True, {"j": [1, 2], "k": 1}, [1, [2]], {4, 3}, 7, "b", None]
+    plain = tuple(
+        position for position, entry in enumerate(base) if entry not in overlay
+    )
+
+    _, drops, _ = _timed_merge(base, overlay)
+
+    assert plain == (1, 5)
+    assert len(drops) == 1
+    assert drops[0].positions == plain
+    assert (drops[0].count, drops[0].total) == (2, len(base))
+
+
+def test_a_list_that_holds_every_earlier_entry_leaves_nothing_out():
+    base = [{"k": 1}, [2, 3], "a", 4]
+    overlay = ["a", 4, [2, 3], {"k": 1}, "new"]
+
+    merged, drops, _ = _timed_merge(base, overlay)
+
+    assert merged == {"x": overlay}
+    assert drops == []
