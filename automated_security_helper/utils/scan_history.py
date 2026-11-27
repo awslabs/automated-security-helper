@@ -108,6 +108,9 @@ _ANOTHER_VERSION = (
     f"its record_version is not {RECORD_VERSION} (a newer ASH may have written it)"
 )
 
+#: Why a link that carries a run record's name is not read.
+_IS_A_LINK = "it is a link"
+
 
 class HistoryRefused(RuntimeError):
     """The history cannot be written or read here; the text says why."""
@@ -255,11 +258,14 @@ def _ensure_history_dir(output_dir: Path) -> Path:
     return directory
 
 
-def _record_names(directory: Path) -> list[str]:
-    """Names in *directory* that are run records' (regular files, never links)."""
+def _record_listing(directory: Path) -> tuple[list[str], list[str]]:
+    """The names in *directory* that are run records' regular files, and apart
+    from them the names a record's name is given to a link (never read, counted
+    or removed)."""
     from automated_security_helper.utils.scanned_tree import _is_link_stat
 
     names = []
+    linked = []
     with os.scandir(directory) as entries:
         for entry in entries:
             if not _RECORD_NAME.match(entry.name):
@@ -271,10 +277,16 @@ def _record_names(directory: Path) -> list[str]:
                 info = entry.stat(follow_symlinks=False)
             except OSError:
                 continue
-            if _is_link_stat(info) or not stat.S_ISREG(info.st_mode):
-                continue
-            names.append(entry.name)
-    return sorted(names, key=_order_key)
+            if _is_link_stat(info):
+                linked.append(entry.name)
+            elif stat.S_ISREG(info.st_mode):
+                names.append(entry.name)
+    return sorted(names, key=_order_key), sorted(linked, key=_order_key)
+
+
+def _record_names(directory: Path) -> list[str]:
+    """Names in *directory* that are run records' (regular files, never links)."""
+    return _record_listing(directory)[0]
 
 
 def _tracked_record_names(directory: Path) -> set[str] | None:
@@ -617,7 +629,7 @@ def _record_and_problem(record_path: Path) -> tuple[dict[str, Any] | None, str]:
     if match is None:
         return None, "its name is not a run record's"
     if _is_link(record_path):
-        return None, "it is a link"
+        return None, _IS_A_LINK
     try:
         if record_path.stat().st_size > _MAX_RECORD_BYTES:
             return None, f"it is larger than {_MAX_RECORD_BYTES} bytes"
@@ -674,7 +686,15 @@ def read_history_counted(
     if _is_link(directory) or not directory.is_dir():
         return [], 0
     records: list[dict[str, Any]] = []
-    names = _record_names(directory)
+    names, linked = _record_listing(directory)
+    for name in linked:
+        # Never read or counted (a link can lead anywhere), and not left out in
+        # silence either.
+        ASH_LOGGER.warning(
+            f"Run record {name} in {directory} is left out of the history: "
+            f"{_IS_A_LINK}.",
+            extra=NO_MARKUP,
+        )
     for name in names:
         record, problem = _record_and_problem(directory / name)
         if record is None:

@@ -261,20 +261,27 @@ def test_an_integer_past_the_digit_limit_leaves_its_record_out_and_names_it(
 
 
 @pytest.mark.skipif(os.name == "nt", reason="needs symlinks")
-def test_a_link_and_a_misnamed_file_are_neither_counted_nor_read(tmp_path, capture):
+def test_a_link_is_named_and_left_out_and_a_misnamed_file_is_not_a_record(
+    tmp_path, capture
+):
     r1, r3, _ = _three(tmp_path)
     directory = history_dir(tmp_path)
-    outside = tmp_path / "outside"
-    write_record(outside, run_record(9))
+    # What the link leads to is a valid record under the link's own name, so the
+    # link check alone keeps it out.
+    target = write_record(tmp_path / "outside", run_record(4))
     link = directory / (record_id(4) + ".json")
-    link.symlink_to(outside / (record_id(9) + ".json"))
+    link.symlink_to(target)
     (directory / "ASH-1.json").write_text("{}", encoding="utf-8")
 
     records, seen = _read(tmp_path)
 
+    assert scan_history.read_run_record(target) == run_record(4)
+    assert scan_history.read_run_record(link) is None
     assert records == [r1, run_record(2), r3]
     assert seen == 3
-    assert scan_history.read_run_record(link) is None
+    warning = assert_ash_warning_naming(capture, link.name, "it is a link")
+    assert str(target) not in warning.getMessage()
+    assert not [text for text in ash_messages(capture) if "ASH-1.json" in text]
 
 
 def test_a_record_past_the_size_cap_is_left_out_and_named(
