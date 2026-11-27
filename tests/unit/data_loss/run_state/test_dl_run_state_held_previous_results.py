@@ -16,6 +16,7 @@ from automated_security_helper.core.previous_results import (
     PreviousResults,
     holds_restored_results,
 )
+from automated_security_helper.utils.log import console_text
 from tests.unit.data_loss.dl_kit.dl_mutations import write_text
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     assert_ash_warning_naming,
@@ -209,13 +210,15 @@ def test_a_planted_name_in_the_held_set_never_reaches_the_top_and_is_named(
 def test_a_control_character_in_a_planted_name_is_shown_once(out, capture):
     keeper = PreviousResults(out)
     keeper.set_aside()
-    planted = "notes" + chr(27) + "[31m.txt"
+    # U+0085 is a control character a file name may hold on every platform.
+    planted = "notes" + chr(0x85) + ".txt"
     write_text(_held(out) / planted, "x")
     _write_tree(out, NEW_OUTPUT)
     keeper.restore()
     record = assert_ash_warning_naming(capture, "not scan results", "notes")
-    message = record.getMessage()
-    # Written out once as the four characters, never raw and never doubled.
-    assert chr(27) not in message
-    assert chr(92) + "x1b" in message
-    assert chr(92) * 2 + "x1b" not in message
+    # At the sink: the text the console prints holds the escape once, never raw
+    # and never with its backslash doubled.
+    printed = console_text(record, record.getMessage())
+    assert chr(0x85) not in printed
+    assert chr(92) + "x85" in printed
+    assert chr(92) * 2 + "x85" not in printed
