@@ -1,6 +1,17 @@
 import re
 import threading
-from typing import Annotated, Any, ClassVar, FrozenSet, Set, Tuple
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import (
+    Annotated,
+    Any,
+    ClassVar,
+    FrozenSet,
+    Iterator,
+    Optional,
+    Set,
+    Tuple,
+)
 
 from pydantic import ConfigDict, Field, ValidatorFunctionWrapHandler
 from pydantic import ValidationError, ValidationInfo, WrapValidator, model_validator
@@ -67,9 +78,37 @@ def release_tag(key: str) -> WrapValidator:
     return WrapValidator(_validate)
 
 
+_WARNED_IN_SCOPE: ContextVar[Optional[Set[Tuple[str, str]]]] = ContextVar(
+    "ash_warned_in_scope", default=None
+)
+
+
+@contextmanager
+def warning_scope() -> Iterator[None]:
+    """Inside it, each refusal is warned once for the scope.
+
+    One resolution of a configuration is one scan's worth of warnings, so a
+    second scan in the same process (an MCP server runs many) is told again.
+    A scope entered inside another adds nothing.
+    """
+    if _WARNED_IN_SCOPE.get() is not None:
+        yield
+        return
+    token = _WARNED_IN_SCOPE.set(set())
+    try:
+        yield
+    finally:
+        _WARNED_IN_SCOPE.reset(token)
+
+
 def _warn_once(key: str, value: str, message: str) -> None:
+    scoped = _WARNED_IN_SCOPE.get()
     with _REFUSED_TOOL_VERSIONS_LOCK:
-        first = (key, value) not in _REFUSED_TOOL_VERSIONS
+        # The process-wide set still collects every pair, so the validations
+        # after a resolution (the dump, each plugin instance) stay quiet.
+        seen = _REFUSED_TOOL_VERSIONS if scoped is None else scoped
+        first = (key, value) not in seen
+        seen.add((key, value))
         _REFUSED_TOOL_VERSIONS.add((key, value))
     if first:
         from automated_security_helper.utils.log import ASH_LOGGER

@@ -1,10 +1,10 @@
 """An option value replaced by its default is warned about once per resolution.
 
 A plugin option that is not valid is replaced by the option's default with one
-warning. The warning is remembered for the life of the process, so a second
-resolution of the same configuration in one process (an MCP server runs many
-scans in one process) replaces the value again and says nothing. These cases
-measure that: each resolves the same file twice and counts the warnings.
+warning. Each resolution of the configuration says so once, so a second scan in
+the same process (an MCP server runs many) is told again, and the validations
+that follow inside one resolution stay quiet. Each case resolves the same file
+twice and expects one warning from each resolution.
 """
 
 import pytest
@@ -40,7 +40,7 @@ def _warned_afresh():
 
 def _document_with(section, name, options):
     plain = document()
-    plain[section][name]["options"] = options
+    plain[section].setdefault(name, {})["options"] = options
     return plain
 
 
@@ -73,9 +73,9 @@ def _count(capture, needle):
         ),
         pytest.param(
             "reporters",
-            "html",
-            {"extension": "a/b"},
-            "extension",
+            "bedrock-summary-reporter",
+            {"output_file": "a/b"},
+            "reporters.bedrock-summary-reporter.options.output_file",
             id="bad-path",
         ),
     ],
@@ -94,6 +94,21 @@ def test_a_second_resolution_of_a_bad_option_warns_again(
     assert after_second == 2
     assert survivors(config)["suppressions"] == survivors_of(DOCUMENT)["suppressions"]
     assert_not_echoed(ash_messages(capture))
+
+
+def test_resolutions_inside_one_scope_warn_once_in_total(
+    tmp_path, monkeypatch, capture
+):
+    from automated_security_helper.base.options import warning_scope
+
+    plain = _document_with("scanners", "bandit", {"tool_version": 1.7})
+    needle = "scanners.bandit.options.tool_version"
+
+    with warning_scope():
+        _resolve(tmp_path, monkeypatch, plain)
+        _resolve(tmp_path, monkeypatch, plain)
+
+    assert _count(capture, needle) == 1
 
 
 def test_a_document_with_valid_options_warns_about_none(tmp_path, monkeypatch, capture):
