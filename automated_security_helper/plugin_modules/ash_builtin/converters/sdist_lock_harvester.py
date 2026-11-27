@@ -29,6 +29,7 @@ from automated_security_helper.utils.get_scan_set import honors_ignore_files, sc
 from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
 from automated_security_helper.utils.scan_output_dirs import record_converted_sources
 from automated_security_helper.utils.scanned_tree import TreeInputRefused
+from automated_security_helper.utils.terminal_text import shown_on_one_line
 from automated_security_helper.utils.sdist_harvest import (
     ECOSYSTEM_LOCKFILES,
     HARVEST_DIR_NAME,
@@ -528,6 +529,11 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
         self.results_dir.mkdir(parents=True, exist_ok=True)
         results: List[Path] = []
         sources: Dict[Path, str] = {}
+        # (name, version) -> (sdist sha256, lock display, lockfile names) of the
+        # harvest written for it. Two lock entries of one name and version share
+        # one harvest directory, so a later entry pinning other bytes replaces
+        # the earlier harvest; the replacement is named.
+        harvested_pins: Dict[Tuple[str, str], Tuple[Optional[str], str, frozenset]] = {}
         # cause -> [(lock display, "name version (sha prefix)"), ...]; one
         # grouped record per cause below.
         skips: Dict[str, List[Tuple[str, str]]] = {}
@@ -589,6 +595,7 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
                             offline=offline,
                             results=results,
                             sources=sources,
+                            harvested_pins=harvested_pins,
                             skip=skip,
                         )
                     except Exception as error:
@@ -601,11 +608,20 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
                 run_private_cache.cleanup()
 
         for cause, entries in sorted(skips.items()):
-            lock_display = entries[0][0]
-            named = ", ".join(detail for _lock, detail in entries)
+            locks = list(dict.fromkeys(lock for lock, _detail in entries))
+            if len(locks) == 1:
+                named = ", ".join(detail for _lock, detail in entries)
+            else:
+                # Skips from several lockfiles share one cause: say which
+                # lockfile each package is in, not only the first one.
+                named = "; ".join(
+                    f"{lock}: "
+                    + ", ".join(detail for owner, detail in entries if owner == lock)
+                    for lock in locks
+                )
             self.record_refused_input(
                 TreeInputRefused(
-                    path=lock_display,
+                    path=locks[0],
                     reason=(
                         f"{HARVEST_SKIPPED_RULE}: {cause}; the SBOM does not "
                         f"cover the embedded lockfiles of: {named}"
@@ -627,6 +643,7 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
         offline: bool,
         results: List[Path],
         sources: Dict[Path, str],
+        harvested_pins: Dict[Tuple[str, str], Tuple[Optional[str], str, frozenset]],
         skip,
     ) -> None:
         """Harvest one flagged package, or record why it was skipped."""
@@ -656,6 +673,7 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
                     sources,
                 )
             )
+            self._note_replaced_harvest(package, harvested_pins, cached)
             return
         if offline:
             skip(
@@ -722,6 +740,44 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
                 sources,
             )
         )
+        self._note_replaced_harvest(package, harvested_pins, harvested)
+
+    @staticmethod
+    def _note_replaced_harvest(
+        package: FlaggedPackage,
+        harvested_pins: Dict[Tuple[str, str], Tuple[Optional[str], str, frozenset]],
+        lockfiles: List[str],
+    ) -> None:
+        """Record a harvest, and name the one it replaced.
+
+        Two lock entries of one name and version share one harvest directory, so
+        the later entry's harvest replaces the earlier one's (what a scan has
+        always read). The replacement is named so it is not silent.
+        """
+        key = (package.name, package.version)
+        earlier = harvested_pins.get(key)
+        harvested_pins[key] = (
+            package.sdist_sha256,
+            package.lock_display,
+            frozenset(lockfiles),
+        )
+        if earlier is None or earlier[0] == package.sdist_sha256:
+            return
+        pin = (package.sdist_sha256 or "")[:12]
+        earlier_pin = (earlier[0] or "")[:12]
+        text = (
+            f"sdist harvest of {package.name} {package.version}: the lock entry in "
+            f"{package.lock_display} (pin {pin}...) replaced the harvest of the "
+            f"entry in {earlier[1]} (pin {earlier_pin}...), which shares its name "
+            "and version, so the scan reads the later one"
+        )
+        kept = sorted(earlier[2] - frozenset(lockfiles))
+        if kept:
+            text += (
+                f"; {', '.join(kept)} from the earlier archive stays beside it, "
+                "and the kept files now carry the later archive's provenance"
+            )
+        ASH_LOGGER.warning(shown_on_one_line(text), extra=NO_MARKUP)
 
     @staticmethod
     def _confined_entry(cache_root: Path, package: FlaggedPackage) -> Path:
