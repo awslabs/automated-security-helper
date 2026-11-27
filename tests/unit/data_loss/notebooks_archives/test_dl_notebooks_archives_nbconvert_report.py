@@ -396,6 +396,50 @@ def test_a_cell_position_inside_the_printed_value_is_not_read_as_a_place(
     assert_not_echoed(ash_messages(capture) + [failed.reason])
 
 
+def _printed_place(cell):
+    """Text a printed value can hold that reads as a place: a cell's position as
+    nbformat writes it, and a whole location line written in the middle of a line."""
+    return f"{CANARY}['cells'][{cell}] On instance['cells'][{cell}]"
+
+
+def test_a_printed_cell_position_is_not_a_cell_the_warning_names(
+    tmp_path, monkeypatch, capture
+):
+    # Every cell is in the converted file, so the report is only a warning, and it
+    # names the one cell of nbformat's location line. The value nbformat prints, in
+    # its first line and under that location line, holds another cell's position.
+    runner = nbconvert_double(reported=(1,), printed=_printed_place(2))
+    context, converter = _run(
+        tmp_path, monkeypatch, json_text(KEPT["unknown-field"]()), runner
+    )
+
+    converted = _siblings(context)
+    assert converted[MIDDLE] == code_text(MIDDLE_NB)
+    assert converter.failed_inputs == []
+    assert_ash_warning_naming(capture, MIDDLE, "first at /cells/1", EVERY_CELL)
+    assert not [message for message in ash_messages(capture) if "/cells/2" in message]
+    assert_not_echoed(ash_messages(capture))
+
+
+def test_a_printed_cell_number_the_notebook_has_no_cell_for_is_not_recorded(
+    tmp_path, monkeypatch, capture
+):
+    # The notebook has three cells and every one is in the converted file. A number
+    # past the last cell in nbformat's location line would be recorded as a cell the
+    # notebook has none for; the same number in the printed value places nothing.
+    runner = nbconvert_double(reported=(1,), printed=_printed_place(9))
+    context, converter = _run(
+        tmp_path, monkeypatch, json_text(KEPT["unknown-field"]()), runner
+    )
+
+    converted = _siblings(context)
+    assert converted[MIDDLE] == code_text(MIDDLE_NB)
+    assert converter.failed_inputs == []
+    assert_ash_warning_naming(capture, MIDDLE, "first at /cells/1", EVERY_CELL)
+    assert not [message for message in ash_messages(capture) if "/cells/9" in message]
+    assert_not_echoed(ash_messages(capture))
+
+
 def test_a_run_that_wrote_no_output_is_recorded_and_not_reported_as_converted(
     tmp_path, monkeypatch, capture
 ):
