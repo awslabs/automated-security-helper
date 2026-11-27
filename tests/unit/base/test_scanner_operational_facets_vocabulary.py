@@ -84,10 +84,41 @@ def _vendor_report_kwargs() -> dict:
     }
 
 
+def _tool_updates_kwargs() -> dict:
+    """An update check or telemetry that carries nothing from the scan, so it names
+    no artifact."""
+    return {**_network_kwargs(), "fetch_kind": opsf.FetchKind.TOOL_UPDATES_ONLY}
+
+
+def _upload_kwargs() -> dict:
+    """A service upload: the scanned source leaves the host, so an offline run is
+    skipped."""
+    return {
+        **_fetching_kwargs(),
+        "fetch_kind": opsf.FetchKind.SERVICE_UPLOAD,
+        "fetches": (opsf.Fetched.SOURCE_UPLOAD,),
+        "offline_outcome": opsf.OfflineOutcome.NOT_RUN,
+        "offline_strategy": OfflineStrategy.SKIP_OFFLINE,
+    }
+
+
 def test_the_controls_construct() -> None:
     opsf.NetworkFacet(**_network_kwargs())
     opsf.NetworkFacet(**_fetching_kwargs())
     opsf.NetworkFacet(**_vendor_report_kwargs())
+    opsf.NetworkFacet(**_tool_updates_kwargs())
+    opsf.NetworkFacet(**_upload_kwargs())
+
+
+def test_a_service_upload_may_also_name_a_vendor_report() -> None:
+    """The upload is what the register must carry; a vendor report beside it is a
+    second send, and the declaration does not contradict itself."""
+    opsf.NetworkFacet(
+        **{
+            **_upload_kwargs(),
+            "fetches": (opsf.Fetched.SOURCE_UPLOAD, opsf.Fetched.VENDOR_REPORT),
+        }
+    )
 
 
 # ---- network refusals -----------------------------------------------------
@@ -163,19 +194,13 @@ def test_the_controls_construct() -> None:
         # the update check or telemetry of tool_updates_only, which names nothing.
         (
             "a tool_updates_only row names no artifact, vendor_report included",
-            _network_kwargs,
-            {
-                "fetch_kind": opsf.FetchKind.TOOL_UPDATES_ONLY,
-                "fetches": (opsf.Fetched.VENDOR_REPORT,),
-            },
+            _tool_updates_kwargs,
+            {"fetches": (opsf.Fetched.VENDOR_REPORT,)},
         ),
         (
-            "vendor_report is no service upload",
-            _fetching_kwargs,
-            {
-                "fetch_kind": opsf.FetchKind.SERVICE_UPLOAD,
-                "fetches": (opsf.Fetched.VENDOR_REPORT,),
-            },
+            "a service_upload that names only vendor_report lacks source_upload",
+            _upload_kwargs,
+            {"fetches": (opsf.Fetched.VENDOR_REPORT,)},
         ),
         (
             "vendor_report with no sandbox network must say what differs",
@@ -190,13 +215,7 @@ def test_network_refusals(label: str, base, change: dict) -> None:
 
 
 def test_service_upload_requires_source_upload_and_not_run_pairs() -> None:
-    upload = {
-        **_fetching_kwargs(),
-        "fetch_kind": opsf.FetchKind.SERVICE_UPLOAD,
-        "fetches": (opsf.Fetched.SOURCE_UPLOAD,),
-        "offline_outcome": opsf.OfflineOutcome.NOT_RUN,
-        "offline_strategy": OfflineStrategy.SKIP_OFFLINE,
-    }
+    upload = _upload_kwargs()
     opsf.NetworkFacet(**upload)
     with pytest.raises(ValidationError):
         opsf.NetworkFacet(**{**upload, "fetches": (opsf.Fetched.VULN_DB,)})
