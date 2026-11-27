@@ -46,7 +46,7 @@ from automated_security_helper.core.resource_management.exceptions import (
 )
 from automated_security_helper.utils.sandbox.fs_guard import writable_root
 from automated_security_helper.utils.terminal_text import raw_controls_on_one_line
-from tests.utils.module_binding_stand_ins import ModuleWith, OsWith
+from tests.utils.module_binding_stand_ins import OsWith
 
 pytestmark = pytest.mark.unit
 
@@ -80,10 +80,9 @@ class TestSafeReadJsonFileNamesEachFailure:
         def too_deep(text):
             raise RecursionError("maximum recursion depth exceeded")
 
-        # The module's own binding of json, delegating everything but loads to
-        # the real module: a bare namespace answered only the two attributes
-        # this path reads today, and failed on any other one it read later.
-        monkeypatch.setattr(error_handling, "json", ModuleWith(json, loads=too_deep))
+        # The module parses through the repeated-key-refusing loader, so that is
+        # the binding that raises here.
+        monkeypatch.setattr(error_handling, "loads_refusing_repeated_keys", too_deep)
 
         data, error = safe_read_json_file(path)
 

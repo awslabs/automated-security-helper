@@ -147,6 +147,7 @@ from automated_security_helper.utils.error_text import error_text, log_unexpecte
 
 # What a client reads and may display, an error or a message to its log, holds
 # no control character: each is written as its escape, on one line.
+from automated_security_helper.utils.repeated_keys import loads_refusing_repeated_keys
 from automated_security_helper.utils.terminal_text import raw_controls_on_one_line
 from automated_security_helper.utils.log import (
     ASH_LOGGER,
@@ -1708,16 +1709,45 @@ async def get_scan_progress(ctx: Context, scan_id: str) -> Dict[str, Any]:
                             # the loop just relocates the stall), so it is a real change to this function
                             # rather than a lint edit. Deferred deliberately.
                             with open(result_file, "r", encoding="utf-8") as f:  # noqa: ASYNC230
-                                result_data = json.load(f)
+                                result_data = loads_refusing_repeated_keys(f.read())
 
                             scanner_results[scanner_name][target_type] = result_data
 
-                            if counts_from_files and isinstance(
-                                result_data.get("severity_counts"), dict
-                            ):
-                                for severity, count in result_data[
-                                    "severity_counts"
-                                ].items():
+                            problem = None
+                            file_counts = None
+                            if not isinstance(result_data, dict):
+                                problem = (
+                                    f"Result file {result_file} holds a "
+                                    f"{type(result_data).__name__}, not an object; "
+                                    "its counts are not read"
+                                )
+                            elif counts_from_files:
+                                file_counts = result_data.get("severity_counts")
+                                if file_counts is not None and not isinstance(
+                                    file_counts, dict
+                                ):
+                                    problem = (
+                                        f"severity_counts in result file "
+                                        f"{result_file} is a "
+                                        f"{type(file_counts).__name__}, not an "
+                                        "object, and is not counted"
+                                    )
+                                    file_counts = None
+
+                            if isinstance(file_counts, dict):
+                                unreadable = []
+                                for severity, count in file_counts.items():
+                                    # A count is a whole number of zero or more;
+                                    # anything else is named and left out, so it
+                                    # cannot cancel another file's count or stop
+                                    # this file's later buckets from being summed.
+                                    if (
+                                        isinstance(count, bool)
+                                        or not isinstance(count, int)
+                                        or count < 0
+                                    ):
+                                        unreadable.append(repr(str(severity)))
+                                        continue
                                     # A count under a key off the ladder is a
                                     # finding too: it goes to the catch-all
                                     # bucket, never nowhere.
@@ -1727,14 +1757,31 @@ async def get_scan_progress(ctx: Context, scan_id: str) -> Dict[str, Any]:
                                         else UNKNOWN_SEVERITY
                                     )
                                     severity_counts[bucket] += count
+                                if unreadable:
+                                    problem = (
+                                        f"Severity count(s) {', '.join(unreadable)} "
+                                        f"in result file {result_file} are not "
+                                        "non-negative whole numbers and are not "
+                                        "counted"
+                                    )
+
+                            if problem is not None:
+                                logger.warning(problem)
+                                await _tell_client(
+                                    ctx,
+                                    "warning",
+                                    raw_controls_on_one_line(problem),
+                                )
                         except Exception as e:
+                            message = (
+                                f"Error reading result file {result_file}: "
+                                f"{error_text(e)}"
+                            )
+                            logger.warning(message)
                             await _tell_client(
                                 ctx,
                                 "warning",
-                                raw_controls_on_one_line(
-                                    f"Error reading result file {result_file}: "
-                                    f"{error_text(e)}"
-                                ),
+                                raw_controls_on_one_line(message),
                             )
 
         progress_info["scanners"] = scanner_results

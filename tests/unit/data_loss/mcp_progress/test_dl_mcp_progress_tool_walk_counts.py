@@ -1,0 +1,323 @@
+"""The get_scan_progress file walk sums every readable count and names the rest.
+
+With a producer that gives no counts, the tool sums the severity counts of each
+per-target results file it walks. One bad count or one bad file must not stop
+that file's later counts, cancel another file's, or vanish without a line.
+"""
+
+import asyncio
+import copy
+import sys
+from unittest.mock import AsyncMock
+
+import pytest
+
+from automated_security_helper.cli import mcp_server
+from automated_security_helper.cli.mcp.profile_registry import DEFAULT_SESSION_ID
+from automated_security_helper.core.resource_management.scan_registry import (
+    get_scan_registry,
+)
+from automated_security_helper.core.resource_management.scan_tracking import (
+    empty_severity_counts,
+)
+from tests.unit.data_loss.dl_kit.dl_mutations import (
+    CANARY,
+    cut_inside,
+    json_text,
+    json_text_with_lone_surrogate_at,
+    json_text_with_repeated_member,
+    with_member,
+    with_value_at,
+    without_member,
+)
+from tests.unit.data_loss.dl_kit.dl_oracle import (
+    ash_messages,
+    assert_ash_warning_naming,
+    assert_no_ash_warning,
+    assert_not_echoed,
+)
+from tests.unit.data_loss.mcp_progress.dl_mcp_progress import (
+    client_texts,
+    fake_context,
+    symlink_where_allowed,
+    target_file,
+    with_undecodable_inside,
+    write_target_bytes,
+    write_target_text,
+)
+
+pytestmark = pytest.mark.unit
+
+WALK_DOCUMENTS = {
+    "bandit": {"severity_counts": {"high": 2, "medium": 1}, "status": "PASSED"},
+    "semgrep": {
+        "severity_counts": {"high": 1, "medium": 2, "low": 4},
+        "status": "FAILED",
+    },
+    "grype": {"severity_counts": {"low": 1}, "status": "PASSED"},
+}
+
+
+@pytest.fixture(autouse=True)
+def _server(monkeypatch):
+    monkeypatch.delenv("ASH_MCP_TRANSPORT", raising=False)
+
+
+def expected_counts(**changes):
+    counts = {**empty_severity_counts(), "high": 3, "medium": 3, "low": 5}
+    counts.update(changes)
+    return counts
+
+
+def producer_view(scan_id):
+    return {
+        "scan_id": scan_id,
+        "status": "running",
+        "is_complete": False,
+        "scanners": {
+            "bandit": {"source": {"status": "running", "finding_count": 1}},
+            "semgrep": {"source": {"status": "pending", "finding_count": 0}},
+        },
+    }
+
+
+def walk(tmp_path, monkeypatch, texts=None, raw=None, before=None):
+    """Write each scanner's file (text, or bytes from *raw*), then run the tool."""
+    out = tmp_path / "project" / ".ash" / "ash_output"
+    out.mkdir(parents=True)
+    scan_id = get_scan_registry().register_scan(
+        str(tmp_path / "project"), str(out), session_id=DEFAULT_SESSION_ID
+    )
+    files = {}
+    for name, document in WALK_DOCUMENTS.items():
+        if raw and name in raw:
+            files[name] = write_target_bytes(out, name, raw[name])
+        else:
+            text = (texts or {}).get(name, json_text(document))
+            files[name] = write_target_text(out, name, text)
+    if before is not None:
+        before(out)
+    monkeypatch.setattr(
+        mcp_server,
+        "mcp_get_scan_progress",
+        AsyncMock(return_value=producer_view(scan_id)),
+    )
+    monkeypatch.setattr(
+        mcp_server,
+        "summarize_scanner_statuses",
+        lambda output_dir, environment_values=(): {
+            "scanner_statuses": {},
+            "skipped_scanners": [],
+        },
+    )
+    ctx = fake_context()
+    result = asyncio.run(mcp_server.get_scan_progress(ctx, scan_id))
+    assert "error" not in result, result
+    return result, ctx, files
+
+
+def semgrep_text(document):
+    return {"semgrep": json_text(document)}
+
+
+def test_the_control_sums_every_file(tmp_path, monkeypatch, capture):
+    result, ctx, _files = walk(tmp_path, monkeypatch)
+    assert result["severity_counts"] == expected_counts()
+    for name, document in WALK_DOCUMENTS.items():
+        assert result["scanners"][name]["source"] == document
+    assert client_texts(ctx, "warning") == []
+    assert_no_ash_warning(capture)
+
+
+def test_a_count_that_is_text_costs_only_its_own_bucket(tmp_path, monkeypatch, capture):
+    mutated = with_value_at(
+        WALK_DOCUMENTS["semgrep"], "/severity_counts/medium", CANARY
+    )
+    result, ctx, files = walk(tmp_path, monkeypatch, semgrep_text(mutated))
+    assert result["severity_counts"] == expected_counts(medium=1)
+    assert_ash_warning_naming(capture, str(files["semgrep"]), "'medium'", "not counted")
+    warnings = client_texts(ctx, "warning")
+    assert any("'medium'" in text and "not counted" in text for text in warnings)
+    assert_not_echoed(ash_messages(capture))
+    assert_not_echoed(warnings)
+
+
+def test_a_missing_count_object_is_kept_and_silent(tmp_path, monkeypatch, capture):
+    mutated = without_member(WALK_DOCUMENTS["semgrep"], "/severity_counts")
+    result, ctx, _files = walk(tmp_path, monkeypatch, semgrep_text(mutated))
+    assert result["severity_counts"] == expected_counts(high=2, medium=1, low=1)
+    assert result["scanners"]["semgrep"]["source"] == mutated
+    assert_no_ash_warning(capture)
+
+
+def test_a_count_object_that_is_empty_text_is_named(tmp_path, monkeypatch, capture):
+    mutated = with_value_at(WALK_DOCUMENTS["semgrep"], "/severity_counts", "")
+    result, _ctx, files = walk(tmp_path, monkeypatch, semgrep_text(mutated))
+    assert result["severity_counts"] == expected_counts(high=2, medium=1, low=1)
+    assert_ash_warning_naming(
+        capture,
+        str(files["semgrep"]),
+        "severity_counts in result file",
+        "not an object",
+    )
+
+
+def test_a_bucket_off_the_ladder_goes_to_the_catch_all(tmp_path, monkeypatch, capture):
+    mutated = with_member(WALK_DOCUMENTS["semgrep"], "/severity_counts", "severe", 2)
+    result, _ctx, _files = walk(tmp_path, monkeypatch, semgrep_text(mutated))
+    assert result["severity_counts"] == expected_counts(unknown=2)
+    assert_no_ash_warning(capture)
+
+
+def test_a_negative_count_no_longer_cancels_another_files_count(
+    tmp_path, monkeypatch, capture
+):
+    mutated = with_value_at(WALK_DOCUMENTS["semgrep"], "/severity_counts/medium", -2)
+    result, _ctx, files = walk(tmp_path, monkeypatch, semgrep_text(mutated))
+    assert result["severity_counts"] == expected_counts(medium=1)
+    assert_ash_warning_naming(capture, str(files["semgrep"]), "'medium'", "not counted")
+
+
+def test_a_large_document_is_kept(tmp_path, monkeypatch, capture):
+    mutated = with_member(
+        WALK_DOCUMENTS["semgrep"], "", "notes", CANARY + "x" * (1 << 20)
+    )
+    result, _ctx, _files = walk(tmp_path, monkeypatch, semgrep_text(mutated))
+    assert result["severity_counts"] == expected_counts()
+    assert result["scanners"]["semgrep"]["source"]["notes"] == mutated["notes"]
+    assert_no_ash_warning(capture)
+
+
+def test_a_status_with_a_lone_surrogate_is_kept_as_written(
+    tmp_path, monkeypatch, capture
+):
+    text = json_text_with_lone_surrogate_at(WALK_DOCUMENTS["semgrep"], "/status")
+    result, _ctx, _files = walk(tmp_path, monkeypatch, {"semgrep": text})
+    assert result["severity_counts"] == expected_counts()
+    status = result["scanners"]["semgrep"]["source"]["status"]
+    assert status.startswith("FAILED") and len(status) == len("FAILED") + 1
+    assert_no_ash_warning(capture)
+
+
+def test_an_undecodable_file_is_left_out_and_named(tmp_path, monkeypatch, capture):
+    raw = with_undecodable_inside(json_text(WALK_DOCUMENTS["semgrep"]), "medium")
+    result, ctx, files = walk(tmp_path, monkeypatch, raw={"semgrep": raw})
+    assert result["severity_counts"] == expected_counts(high=2, medium=1, low=1)
+    warnings = client_texts(ctx, "warning")
+    assert any(
+        "Error reading result file" in t and str(files["semgrep"]) in t
+        for t in warnings
+    )
+    assert_ash_warning_naming(capture, str(files["semgrep"]))
+
+
+def test_a_repeated_key_leaves_out_the_one_document_and_names_it(
+    tmp_path, monkeypatch, capture
+):
+    text = json_text_with_repeated_member(
+        WALK_DOCUMENTS["semgrep"], "/severity_counts/medium", 9
+    )
+    result, ctx, files = walk(tmp_path, monkeypatch, {"semgrep": text})
+    assert result["severity_counts"] == expected_counts(high=2, medium=1, low=1)
+    # The document was left out, so the producer's own entry stands.
+    assert result["scanners"]["semgrep"]["source"] == {
+        "status": "pending",
+        "finding_count": 0,
+    }
+    needle = "key 'medium' appears more than once in the object at /severity_counts"
+    assert_ash_warning_naming(capture, str(files["semgrep"]), needle)
+    assert any(needle in text for text in client_texts(ctx, "warning"))
+
+
+def test_a_truncated_file_is_left_out_and_named(tmp_path, monkeypatch, capture):
+    text = cut_inside(json_text(WALK_DOCUMENTS["semgrep"]), '"low"')
+    result, ctx, files = walk(tmp_path, monkeypatch, {"semgrep": text})
+    assert result["severity_counts"] == expected_counts(high=2, medium=1, low=1)
+    assert any("Error reading result file" in t for t in client_texts(ctx, "warning"))
+    assert_ash_warning_naming(capture, str(files["semgrep"]))
+
+
+def test_an_unknown_field_is_kept_and_silent(tmp_path, monkeypatch, capture):
+    mutated = with_member(WALK_DOCUMENTS["semgrep"], "", "extra_note", "kept")
+    result, _ctx, _files = walk(tmp_path, monkeypatch, semgrep_text(mutated))
+    assert result["severity_counts"] == expected_counts()
+    assert result["scanners"]["semgrep"]["source"] == mutated
+    assert_no_ash_warning(capture)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param("two", id="a-text"),
+        pytest.param(None, id="a-null"),
+        pytest.param(True, id="a-boolean"),
+        pytest.param(2.5, id="a-fraction"),
+    ],
+)
+def test_an_unreadable_count_costs_only_its_own_bucket(
+    tmp_path, monkeypatch, capture, value
+):
+    mutated = with_value_at(WALK_DOCUMENTS["semgrep"], "/severity_counts/medium", value)
+    result, ctx, files = walk(tmp_path, monkeypatch, semgrep_text(mutated))
+    assert result["severity_counts"] == expected_counts(medium=1)
+    assert_ash_warning_naming(capture, str(files["semgrep"]), "'medium'")
+    assert any("'medium'" in t for t in client_texts(ctx, "warning"))
+
+
+def test_a_document_that_is_not_an_object_is_named(tmp_path, monkeypatch, capture):
+    result, _ctx, files = walk(
+        tmp_path, monkeypatch, {"semgrep": json_text(["semgrep"])}
+    )
+    assert result["severity_counts"] == expected_counts(high=2, medium=1, low=1)
+    assert_ash_warning_naming(capture, str(files["semgrep"]), "not an object")
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="directory links need a privilege on Windows"
+)
+def test_a_scanner_directory_linked_elsewhere_is_not_read(
+    tmp_path, monkeypatch, capture
+):
+    elsewhere = tmp_path / "elsewhere"
+
+    def link(out):
+        written = target_file(elsewhere, "payload")
+        written.write_text(json_text({"severity_counts": {"critical": 9}}))
+        symlink_where_allowed(
+            out / "scanners" / "linked",
+            elsewhere / "scanners" / "payload",
+            directory=True,
+        )
+
+    result, _ctx, _files = walk(tmp_path, monkeypatch, before=link)
+    assert "linked" not in result["scanners"]
+    assert result["severity_counts"] == expected_counts()
+    assert result["severity_counts"]["critical"] == 0
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="directory links need a privilege on Windows"
+)
+def test_a_target_directory_linked_elsewhere_is_not_read(
+    tmp_path, monkeypatch, capture
+):
+    elsewhere = tmp_path / "elsewhere-target"
+
+    def link(out):
+        elsewhere.mkdir()
+        (elsewhere / "ASH.ScanResults.json").write_text(
+            json_text({"severity_counts": {"critical": 9}})
+        )
+        symlink_where_allowed(
+            out / "scanners" / "semgrep" / "linked", elsewhere, directory=True
+        )
+
+    result, _ctx, _files = walk(tmp_path, monkeypatch, before=link)
+    assert "linked" not in result["scanners"]["semgrep"]
+    assert result["severity_counts"] == expected_counts()
+
+
+def test_the_documents_are_not_changed_by_the_walk(tmp_path, monkeypatch):
+    before = copy.deepcopy(WALK_DOCUMENTS)
+    walk(tmp_path, monkeypatch)
+    assert WALK_DOCUMENTS == before
