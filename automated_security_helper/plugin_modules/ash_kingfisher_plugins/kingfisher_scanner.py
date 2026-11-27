@@ -822,4 +822,5 @@ __all__ = [
     "KingfisherScannerConfigOptions",
     "NOTHING_FOUND_EXIT_CODE",
     "VALIDATED_EXIT_CODE",
+    "kingfisher_reads_link",
 ]
