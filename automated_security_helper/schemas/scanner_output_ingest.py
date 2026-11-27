@@ -110,6 +110,10 @@ _RULE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 #: any looser pattern.
 _SCOPE_LABEL = re.compile(r"^[a-z]+ [0-9]{1,6}(\.[0-9]{1,6})?$")
 
+#: The formats a record says it read, as ``ingest_sarif`` and ``ingest_cyclonedx``
+#: name them. A summary read back from JSON names one of these or none.
+_FORMAT_NAMES = frozenset({"SARIF", "CycloneDX"})
+
 #: The field names of the tool reports the converters read, which a pointer may
 #: write as they are when the SARIF and CycloneDX models do not define them (npm
 #: audit's ``via``, GuardDog's ``risks`` and its ``threat_*`` fields, detect-secrets'
@@ -362,7 +366,7 @@ class IngestRecord:
         """The record as plain JSON, or ``None`` when nothing was noted."""
         if not self._counts:
             return None
-        return {
+        summary: dict[str, Any] = {
             "results_read": self.results_read,
             "repaired": self.repaired,
             "left_out": self.left_out,
@@ -376,6 +380,12 @@ class IngestRecord:
             ],
             "elements_not_listed": self._not_listed,
         }
+        if self.format_name != "SARIF":
+            # Only a document that is not SARIF says what it is, so the summary of
+            # every SARIF reader keeps the shape it had: a line that tells how many
+            # were left out says components of a bill of materials, not results.
+            summary["format_name"] = self.format_name
+        return summary
 
     def sentence(self, source: str | None = None) -> str | None:
         """One line for a log or a reason: counts and kinds, no value, no path.
@@ -402,9 +412,12 @@ class IngestRecord:
             # that counts violations and leaves out the constructs of one counts
             # more of the second than the first.
             reported = max(self.results_read, self.left_out)
+            # What is counted is a result of a SARIF report and a component of a
+            # CycloneDX bill of materials.
+            unit = "component" if self.format_name == "CycloneDX" else "result"
             clauses.append(
                 f"ASH left out {self.left_out} of the {reported} "
-                f"{'result' if reported == 1 else 'results'} its tool "
+                f"{unit if reported == 1 else unit + 's'} its tool "
                 f"reported, which it could not read ({self._kinds('left_out')})."
             )
         return " ".join(clauses)
@@ -528,6 +541,9 @@ class IngestRecord:
         record = cls()
         if not isinstance(summary, dict):
             return record
+        named = summary.get("format_name")
+        if isinstance(named, str) and named in _FORMAT_NAMES:
+            record.format_name = named
         read = summary.get("results_read")
         if type(read) is int and read >= 0:
             record.results_read = read

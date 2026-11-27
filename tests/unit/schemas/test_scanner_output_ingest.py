@@ -2640,6 +2640,72 @@ def test_a_converters_left_out_code_comes_from_the_kind_of_error_and_never_its_t
     assert scanner_output_ingest.unreadable_code(error) == owed
 
 
+def _a_bom_with_one_component_left_out() -> IngestRecord:
+    doc = copy.deepcopy(_SYFT)
+    doc["components"][1].pop("name")
+    record = IngestRecord()
+    ingest_cyclonedx(doc, record, isolate=True)
+    return record
+
+
+def test_the_line_for_a_bom_counts_components_where_a_report_counts_results():
+    record = _a_bom_with_one_component_left_out()
+
+    sentence = record.sentence("syft")
+
+    assert (record.results_read, record.left_out) == (2, 1)
+    assert sentence is not None
+    assert sentence.startswith("ASH left out 1 of the 2 components its tool reported,")
+    assert "results" not in sentence
+
+
+def test_a_bom_with_one_component_says_component_in_the_singular():
+    record = IngestRecord()
+    record.format_name = "CycloneDX"
+    record.results_read = 1
+    record.note("left_out", "component_unreadable", ("components", 0))
+
+    assert record.sentence("syft").startswith(
+        "ASH left out 1 of the 1 component its tool reported,"
+    )
+
+
+def test_the_line_for_a_sarif_report_still_says_results():
+    doc = copy.deepcopy(_BASES["gitleaks"])
+    _result(doc, _K)["level"] = "not-a-level"
+    record = IngestRecord()
+    ingest_sarif(doc, record, isolate=True)
+
+    assert " results its tool reported," in record.sentence("gitleaks")
+
+
+def test_a_summary_names_its_format_only_when_the_document_was_not_sarif():
+    sarif = IngestRecord()
+    sarif.note("left_out", "result_unreadable:missing", ("runs", 0, "results", 0))
+    bom = _a_bom_with_one_component_left_out()
+
+    assert "format_name" not in sarif.summary()
+    assert bom.summary()["format_name"] == "CycloneDX"
+
+
+def test_a_bom_summary_read_back_from_json_still_counts_components():
+    """The executor reads the plugin's record as a summary, and writes the line the
+    reports show from it: the format has to survive the round trip."""
+    summary = json.loads(json.dumps(_a_bom_with_one_component_left_out().summary()))
+
+    read_back = IngestRecord.from_summary(summary)
+
+    assert read_back.format_name == "CycloneDX"
+    assert " components its tool reported," in read_back.sentence("syft")
+
+
+@pytest.mark.parametrize("named", ["sarif", "Other", 5, None, ["CycloneDX"]])
+def test_a_summary_that_names_no_known_format_is_read_as_sarif(named):
+    summary = {"format_name": named, "results_read": 2, "changes": []}
+
+    assert IngestRecord.from_summary(summary).format_name == "SARIF"
+
+
 def test_a_converters_left_out_code_for_a_model_error_is_its_first_error_type():
     with pytest.raises(ValidationError) as refused:
         SarifReport.model_validate({"version": "2.1.0", "runs": [{"results": []}]})

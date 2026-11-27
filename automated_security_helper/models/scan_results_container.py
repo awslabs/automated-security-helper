@@ -78,6 +78,9 @@ class OutputLeftOut(RecordModel):
     changes: List[OutputChangeCount] = Field(default_factory=list)
     elements: List[OutputElement] = Field(default_factory=list)
     elements_not_listed: int = Field(default=0, strict=True, ge=0)
+    # What the tool's document was, when it was not SARIF: the sentence counts
+    # components of a bill of materials where it counts results of a report.
+    format_name: Literal["SARIF", "CycloneDX"] = "SARIF"
     sentence: str | None = None
 
 

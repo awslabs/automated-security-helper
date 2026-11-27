@@ -933,13 +933,20 @@ def _left_out_sentence(records: list[tuple[int, dict]]) -> str:
     # The kinds come from the records' changes, read back the way a record that
     # crossed a process boundary is. They name the total only when they add up
     # to it; a record without them is told by its counts alone.
-    combined = IngestRecord.from_summary({"results_read": read, "changes": changes})
+    # Components of a bill of materials when every target's document was one.
+    formats = {record.get("format_name") for _, record in records}
+    format_name = "CycloneDX" if formats == {"CycloneDX"} else "SARIF"
+    combined = IngestRecord.from_summary(
+        {"format_name": format_name, "results_read": read, "changes": changes}
+    )
     sentence = combined.sentence() if combined.left_out == total else None
     if sentence is None:
-        noun = "result" if max(read, total) == 1 else "results"
+        unit = "component" if format_name == "CycloneDX" else "result"
+        reported = max(read, total)
         sentence = (
-            f"ASH left out {total} of the {max(read, total)} {noun} its tool "
-            "reported, which it could not read."
+            f"ASH left out {total} of the {reported} "
+            f"{unit if reported == 1 else unit + 's'} its tool reported, which it "
+            "could not read."
         )
     return sentence if is_short_reason(sentence) else default
 

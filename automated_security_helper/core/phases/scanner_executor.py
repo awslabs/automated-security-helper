@@ -1035,6 +1035,7 @@ _OUTPUT_RECORD_KEYS = (
     "changes",
     "elements",
     "elements_not_listed",
+    "format_name",
 )
 
 
@@ -1066,6 +1067,7 @@ def _output_ingest_record(obj: Any) -> OutputLeftOut | None:
         # part of what this line says.
         left_out_only = IngestRecord.from_summary(
             {
+                "format_name": record.format_name,
                 "results_read": record.results_read,
                 "changes": [
                     {"action": c.action, "code": c.code, "count": c.count}

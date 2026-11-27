@@ -320,6 +320,40 @@ class TestTheRowIsGradedOnWhatWasLeftOut:
         assert row.status == ScannerStatus.ERROR
         assert row.output_left_out.results_read == 5
 
+    def test_a_bill_of_materials_is_told_in_components(self, tmp_path, monkeypatch):
+        plain = {
+            "results_read": 5,
+            "repaired": 0,
+            "left_out": 1,
+            "format_name": "CycloneDX",
+            "changes": [
+                {
+                    "action": "left_out",
+                    "code": "component_unreadable:missing",
+                    "count": 1,
+                }
+            ],
+        }
+
+        row = _row(tmp_path, monkeypatch, CLEAN, plain_record=plain)
+
+        assert row.status == ScannerStatus.ERROR
+        assert row.error_reason == (
+            "ASH left out 1 of the 5 components its tool reported, which it could "
+            "not read (a required field missing)."
+        )
+        assert row.output_left_out.format_name == "CycloneDX"
+
+    def test_control_a_report_of_another_format_name_is_no_record(
+        self, tmp_path, monkeypatch
+    ):
+        plain = {"results_read": 5, "left_out": 1, "format_name": "Other"}
+
+        row = _row(tmp_path, monkeypatch, CLEAN, plain_record=plain)
+
+        assert row.status == ScannerStatus.PASSED, (row.status, row.errors)
+        assert row.output_left_out is None
+
     def test_control_without_the_reader_the_row_stays_passed(
         self, tmp_path, monkeypatch
     ):
@@ -581,6 +615,26 @@ class TestAScannerWhoseTargetsBothLeftResultsOut:
                 (
                     "ASH left out 3 of the 15 results its tool reported, which "
                     "it could not read."
+                ),
+            )
+        ]
+
+    def test_two_bill_of_materials_targets_are_told_in_components(self):
+        def bom(read: int, left_out: int) -> dict:
+            target = _target(
+                read=read, left_out=left_out, code="component_unreadable:missing"
+            )
+            target["output_left_out"]["format_name"] = "CycloneDX"
+            return target
+
+        entries = output_left_out(_model_of(source=bom(4, 1), converted=bom(5, 2)))
+
+        assert entries == [
+            (
+                "gitleaks",
+                (
+                    "ASH left out 3 of the 9 components its tool reported, which "
+                    "it could not read (a required field missing)."
                 ),
             )
         ]
