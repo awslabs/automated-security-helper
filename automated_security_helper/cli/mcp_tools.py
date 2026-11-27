@@ -4534,8 +4534,8 @@ def mcp_explain_finding(
             "operation": "explain_finding",
         }
 
-    match = next((v for v in flat_vulns if v.id == finding_id), None)
-    if match is None:
+    matches = [v for v in flat_vulns if v.id == finding_id]
+    if not matches:
         return {
             "success": False,
             "error": raw_controls_on_one_line(
@@ -4543,6 +4543,19 @@ def mcp_explain_finding(
             ),
             "operation": "explain_finding",
         }
+    if len(matches) > 1:
+        # A plugin's own entry ids are kept as written, so two entries with one
+        # id are two findings with one id; answering the first made the second
+        # impossible to explain, with no word that it exists.
+        return {
+            "success": False,
+            "error": raw_controls_on_one_line(
+                f"Finding '{finding_id}' names {len(matches)} findings in the scan "
+                "results, so which one to explain is ambiguous"
+            ),
+            "operation": "explain_finding",
+        }
+    match = matches[0]
 
     if match.references:
         try:
