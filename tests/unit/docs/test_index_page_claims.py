@@ -232,11 +232,17 @@ _ENTRY = re.compile(
 
 
 def test_the_community_index_modules_exist() -> None:
+    """The alpha plugin modules the page names, plus ash_aws_plugins, which the page's
+    opening aside names on purpose to say it is NOT an alpha plugin (it loads
+    the same opt-in way; see the AWS reporters page)."""
     text = page_text(COMMUNITY_INDEX)
     # Every module the page names is a package ASH ships (the AWS reporters' included,
     # which the opening paragraph names), whichever way the page names it.
     modules = set(re.findall(r"`(ash_[a-z0-9_]+_plugins)`", text))
     assert modules, "the page names no plugin module: the probe found nothing"
+    # The opening aside names the AWS reporters' module on purpose, to say it is not
+    # an alpha plugin: the page keeps saying so.
+    assert "ash_aws_plugins" in modules, sorted(modules)
     for module in sorted(modules):
         assert (PLUGIN_MODULES / module / "__init__.py").is_file(), module
     # An entry that names a module names the one its own scanner ships in.
