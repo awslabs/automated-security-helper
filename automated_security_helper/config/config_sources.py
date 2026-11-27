@@ -482,8 +482,8 @@ def _ash_key_in_a_tool_inline_table(text: str) -> Optional[int]:
     The text did not parse, so this reads characters, not TOML: it follows the
     braces and brackets, skips comments and strings, and tests for the key at
     the start of each entry of the table itself, not of a table nested in it. An
-    unclosed table is read to the end of the text, which refuses more, not
-    less."""
+    entry starts after a comma or at the start of a line. An unclosed table is
+    read to the end of the text, which refuses more, not less."""
     scanned_to = 0
     for opening in _TOOL_INLINE_OPEN.finditer(text):
         if opening.start() < scanned_to:
@@ -514,7 +514,10 @@ def _ash_key_in_a_tool_inline_table(text: str) -> Optional[int]:
                 depth += 1
             elif char in "}]":
                 depth -= 1
-            elif char == "," and depth == 1:
+            elif char in ",\n" and depth == 1:
+                # A comma ends an entry, and so does a line: the comma a text
+                # left out between two lines is the likeliest reason it did not
+                # parse, and the entry after it is still an entry.
                 at_entry = True
             index += 1
         scanned_to = index
