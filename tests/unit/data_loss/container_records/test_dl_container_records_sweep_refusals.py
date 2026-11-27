@@ -286,6 +286,15 @@ def test_a_symlinked_record_file_is_not_read(tmp_path, monkeypatch, capture):
     assert_ash_warning_naming(capture, b_file.name, "plain file")
 
 
+# Where the warning for a directory left for its mode says to look for it: by what
+# chooses each place (the variables that choose the temporary directory, the
+# default one, the fixed places), never by a path.
+SEARCHED_PLACES = (
+    "the directories the temporary-directory variables (TMPDIR, TEMP, TMP) name, "
+    "the default temporary directory, and /dev/shm, /var/tmp, /tmp"
+)
+
+
 def test_a_directory_of_this_user_that_differs_only_in_its_mode_is_left_and_named(
     tmp_path, monkeypatch, capture
 ):
@@ -303,13 +312,20 @@ def test_a_directory_of_this_user_that_differs_only_in_its_mode_is_left_and_name
     results = list(removed)
     container_leftovers.sweep_env_dirs()
     mode = directory.stat().st_mode & 0o777
-    said = [m for m in ash_messages(capture) if directory.name in m]
+    texts = ash_messages(capture)
+    said = [m for m in texts if directory.name in m]
 
     assert results == []
     assert (directory / "container.env").exists()
     assert mode == 0o755
     assert len(said) == 1
-    assert_ash_warning_naming(capture, directory.name, "mode is not 0700")
+    assert_ash_warning_naming(
+        capture, directory.name, "mode is not 0700", SEARCHED_PLACES
+    )
+    # The temporary directory the test sets, the state directory and the directory
+    # itself are paths: none of them is in a message.
+    for path in (parent, state, directory):
+        assert_not_echoed(texts, value=str(path))
 
 
 def test_a_directory_of_another_user_is_left_without_a_warning(

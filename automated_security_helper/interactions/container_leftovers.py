@@ -1324,6 +1324,16 @@ def _sweep_env_dirs() -> List[str]:
     return removed
 
 
+#: The places a sweep searches, as the warning for a directory it leaves names them:
+#: what chooses each, and never a path. Joined once, here, so that a test pointing
+#: the search somewhere else changes where it looks and not this text.
+_ENV_DIR_PLACES_NAMED = (
+    "the directories the temporary-directory variables "
+    f"({', '.join(_TEMP_DIR_VARIABLES)}) name, the default temporary directory, "
+    f"and {', '.join(_ENV_DIR_PARENTS)}"
+)
+
+
 def _sweep_one_env_dir(
     parent_fd: int,
     name: str,
@@ -1344,14 +1354,16 @@ def _sweep_one_env_dir(
             return False
         if stat.S_IMODE(status.st_mode) != 0o700:
             # This user's, but not a private directory: left as it is, and said
-            # once per name, since it stays until someone removes it.
+            # once per name, since it stays until someone removes it. It is said
+            # where to look for it, by what chooses each place, never by a path.
             _say_once(
                 name,
                 "mode",
                 f"Leaving the private directory {name}: it is this user's but its "
                 "mode is not 0700, so it is not swept, and it may still hold the "
-                "values of a run that was killed. Remove it by hand if it is no "
-                "longer needed.",
+                "values of a run that was killed. It is in one of the places a "
+                f"sweep searches: {_ENV_DIR_PLACES_NAMED}. Remove it by hand from "
+                "there if it is no longer needed.",
             )
             return False
         if not _env_dir_sweepable(status, entry, here):
