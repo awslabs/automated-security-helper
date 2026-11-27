@@ -683,19 +683,12 @@ read_snyk_code = read_snyk_code_exiting(1)
 def snyk_code_refusal_words(document: dict[str, Any]) -> str:
     """The words snyk-code's refusal of *document* carries when the tool exits 1.
 
-    Its reader counts the results of the report first: at exit 1, a report in which
-    it counts none (no run that is an object holding a list of results, no result
-    that is an object) is refused as one that holds none, before the ingest step
-    reads it. A report with a result it can count and a part it cannot repair is
-    refused by the ingest step."""
-    runs = document.get("runs")
-    countable = isinstance(runs, list) and any(
-        isinstance(run, dict)
-        and isinstance(run.get("results"), list)
-        and any(isinstance(result, dict) for result in run["results"])
-        for run in runs
-    )
-    return "not SARIF ASH can read" if countable else "holds no results"
+    The ingest step reads the report first, at exit 1 as at exit 0: a report it
+    cannot repair is refused as not SARIF ASH can read, whatever the count of its
+    results would have been. Only a report that reads and holds no result is
+    refused by the count as one that holds none, and no case that is refused by
+    the reader is such a report."""
+    return "not SARIF ASH can read"
 
 
 def read_trivy_repo(work: Path, data: bytes, others: list[bytes]) -> Outcome:
