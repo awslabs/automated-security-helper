@@ -51,6 +51,13 @@ LAST = "analysis/last.ipynb"
 FIRST_NB = notebook("first", ["first_a = 1\n", "first_b = 2\n", "first_c = 3\n"])
 MIDDLE_NB = notebook("middle", ["middle_a = 1\n", "middle_b = 2\n", "middle_c = 3\n"])
 LAST_NB = notebook("last", ["last_a = 1\n", "last_b = 2\n", "last_c = 3\n"])
+# A notebook of format 3, which keeps its cells in worksheets.
+FORMAT_3_NB = {
+    "worksheets": [{"cells": [{"cell_type": "code", "input": ["x = 1"]}]}],
+    "metadata": {},
+    "nbformat": 3,
+    "nbformat_minor": 0,
+}
 
 
 def _run(tmp_path, monkeypatch, middle, runner=None):
@@ -185,15 +192,22 @@ REPEAT_POSITIONS = {
         ("key 'name'", "/metadata/language_info"),
     ),
     "worksheets": (
-        {
-            "worksheets": [{"cells": [{"cell_type": "code", "input": ["x = 1"]}]}],
-            "metadata": {},
-            "nbformat": 3,
-            "nbformat_minor": 0,
-        },
+        FORMAT_3_NB,
         "/worksheets",
         [{"cells": [{"cell_type": "code", "input": ["y = " + CANARY]}]}],
         ("key 'worksheets'", "at the top level"),
+    ),
+    "worksheet-cell": (
+        FORMAT_3_NB,
+        "/worksheets/0/cells/0/input",
+        ["y = " + CANARY],
+        ("key 'input'", "/worksheets/0/cells/0"),
+    ),
+    "kernelspec": (
+        MIDDLE_NB,
+        "/metadata/kernelspec/language",
+        "r",
+        ("key 'language'", "/metadata/kernelspec"),
     ),
 }
 
@@ -308,6 +322,141 @@ def test_a_long_path_is_cut_and_says_how_many_levels_it_leaves_out(
     assert_ash_warning_naming(capture, MIDDLE, "3 levels below")
     assert_not_echoed(
         ash_messages(capture) + [item.reason for item in converter.failed_inputs]
+    )
+
+
+# A key written twice inside an object the notebook's author keyed. The path to it goes
+# through names the author chose, and a name can be one of the format's own (a cell's
+# metadata can hold a key called outputs or cells) or be made of digits (an object
+# keyed by a number). The reason reads the path from the top of the notebook, so the
+# first place that is not the format's own, and everything below it, is withheld
+# whatever it is called.
+KEY = CANARY + "-key"
+EARLIER = CANARY + "-earlier"
+LATER = CANARY + "-later"
+# Built when the module loads, so no number is written out in the source.
+DIGITS = "7351" * 4
+TEN_DIGITS = DIGITS[:10]
+
+
+def _reason(path):
+    return f"key '{WITHHELD}' appears more than once in the object at {path}"
+
+
+def _in_cell_metadata(name, value):
+    return with_member(MIDDLE_NB, "/cells/1/metadata", name, value)
+
+
+def _refused_showing_only(
+    tmp_path, monkeypatch, capture, document, pointer, where, planted
+):
+    text = json_text_with_repeated_member(document, pointer, LATER)
+    for value in (CANARY, *planted):
+        assert value in text
+    context, converter, _ = _run(tmp_path, monkeypatch, text)
+
+    _siblings_converted(context, middle_present=False)
+    failed = _refused_input(converter, "not a Jupyter notebook: ")
+    # The whole reason: the placeholder stands for everything the notebook's author
+    # chose, and nothing of it is left beside the placeholder.
+    assert failed.reason == "not a Jupyter notebook: " + where
+    assert_ash_warning_naming(capture, MIDDLE, where)
+    said = ash_messages(capture) + [item.reason for item in converter.failed_inputs]
+    for value in (CANARY, *planted):
+        assert_not_echoed(said, value)
+
+
+AUTHORS_OWN_OBJECTS = {
+    "outputs-keyed-by-digits": (
+        _in_cell_metadata("outputs", {DIGITS: {KEY: EARLIER}}),
+        f"/cells/1/metadata/outputs/{DIGITS}/{KEY}",
+        _reason(f"/cells/1/metadata/{WITHHELD}/{WITHHELD}"),
+        (DIGITS,),
+    ),
+    "cells-keyed-by-digits": (
+        _in_cell_metadata("cells", {DIGITS: {KEY: EARLIER}}),
+        f"/cells/1/metadata/cells/{DIGITS}/{KEY}",
+        _reason(f"/cells/1/metadata/{WITHHELD}/{WITHHELD}"),
+        (DIGITS,),
+    ),
+    "worksheets-keyed-by-digits": (
+        _in_cell_metadata("worksheets", {DIGITS: {KEY: EARLIER}}),
+        f"/cells/1/metadata/worksheets/{DIGITS}/{KEY}",
+        _reason(f"/cells/1/metadata/{WITHHELD}/{WITHHELD}"),
+        (DIGITS,),
+    ),
+    "a-name-of-the-format-for-an-object": (
+        _in_cell_metadata("source", {KEY: EARLIER}),
+        f"/cells/1/metadata/source/{KEY}",
+        _reason(f"/cells/1/metadata/{WITHHELD}"),
+        (),
+    ),
+    "a-name-of-the-format-for-a-list": (
+        _in_cell_metadata("cells", [{KEY: EARLIER}]),
+        f"/cells/1/metadata/cells/0/{KEY}",
+        _reason(f"/cells/1/metadata/{WITHHELD}/{WITHHELD}"),
+        (),
+    ),
+    "a-name-of-the-format-as-the-repeated-key": (
+        _in_cell_metadata("source", EARLIER),
+        "/cells/1/metadata/source",
+        _reason("/cells/1/metadata"),
+        (),
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "position", list(AUTHORS_OWN_OBJECTS), ids=list(AUTHORS_OWN_OBJECTS)
+)
+def test_a_name_or_a_number_the_author_chose_is_not_shown_as_the_formats_own(
+    position, tmp_path, monkeypatch, capture
+):
+    document, pointer, where, planted = AUTHORS_OWN_OBJECTS[position]
+    _refused_showing_only(
+        tmp_path, monkeypatch, capture, document, pointer, where, planted
+    )
+
+
+# A list of the format written as an object, keyed by digits: the path writes a key and
+# a list position the same way, so only the length of the digits tells them apart.
+LISTS_WRITTEN_AS_OBJECTS = {
+    "notebook-cells": (
+        with_value_at(MIDDLE_NB, "/cells", {DIGITS: {KEY: EARLIER}}),
+        f"/cells/{DIGITS}/{KEY}",
+        _reason(f"/cells/{WITHHELD}"),
+        (DIGITS,),
+    ),
+    "notebook-cells-one-digit-past-a-position": (
+        with_value_at(MIDDLE_NB, "/cells", {TEN_DIGITS: {KEY: EARLIER}}),
+        f"/cells/{TEN_DIGITS}/{KEY}",
+        _reason(f"/cells/{WITHHELD}"),
+        (TEN_DIGITS,),
+    ),
+    "notebook-worksheets": (
+        with_member(MIDDLE_NB, "", "worksheets", {DIGITS: {KEY: EARLIER}}),
+        f"/worksheets/{DIGITS}/{KEY}",
+        _reason(f"/worksheets/{WITHHELD}"),
+        (DIGITS,),
+    ),
+    "cell-outputs": (
+        with_value_at(MIDDLE_NB, "/cells/1/outputs", {DIGITS: {KEY: EARLIER}}),
+        f"/cells/1/outputs/{DIGITS}/{KEY}",
+        _reason(f"/cells/1/outputs/{WITHHELD}"),
+        (DIGITS,),
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "position", list(LISTS_WRITTEN_AS_OBJECTS), ids=list(LISTS_WRITTEN_AS_OBJECTS)
+)
+def test_a_key_too_long_for_a_position_is_not_shown_in_place_of_one(
+    position, tmp_path, monkeypatch, capture
+):
+    document, pointer, where, planted = LISTS_WRITTEN_AS_OBJECTS[position]
+    _refused_showing_only(
+        tmp_path, monkeypatch, capture, document, pointer, where, planted
     )
 
 

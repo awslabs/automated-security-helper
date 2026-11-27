@@ -111,87 +111,157 @@ _STAGED_NAME = "notebook"
 #: separator or ``..`` would place the output outside the directory it was given.
 _PLAIN_EXTENSION = re.compile(r"\.[A-Za-z0-9_+-]{1,16}")
 
-#: The member names the notebook format itself defines: the only keys a failed
-#: input's reason shows. They are the names in nbformat's JSON schemas for notebook
-#: format 4 and, where format 3 differs, format 3: the top level (``cells``,
-#: ``metadata``, ``nbformat``, ``nbformat_minor``; format 3 keeps its cells under
-#: ``worksheets``), a cell (``cell_type``, ``id``, ``source``, ``metadata``,
-#: ``outputs``, ``attachments``, ``execution_count``; a format 3 code cell keeps its
-#: text under ``input`` and its number under ``prompt_number``), an output
-#: (``output_type``, ``name``, ``text``, ``data``, ``ename``, ``evalue``,
-#: ``traceback``) and the description of the kernel (``kernelspec``,
-#: ``language_info``, ``language``, ``display_name``, ``file_extension``,
-#: ``nbconvert_exporter``). Any other key is the notebook author's own (cell
-#: metadata, widget state, an output's mime types) and can be a token or an id.
-_NOTEBOOK_MEMBERS = frozenset(
-    {
-        "cells",
-        "metadata",
-        "nbformat",
-        "nbformat_minor",
-        "worksheets",
-        "cell_type",
-        "id",
-        "source",
-        "input",
-        "outputs",
-        "attachments",
-        "execution_count",
-        "prompt_number",
-        "output_type",
-        "name",
-        "text",
-        "data",
-        "ename",
-        "evalue",
-        "traceback",
-        "kernelspec",
-        "language_info",
-        "language",
-        "display_name",
-        "file_extension",
-        "nbconvert_exporter",
-    }
-)
-#: The members of the notebook format whose value is a list of objects, so a number
-#: right after one in a path is a position in that list and not a key.
-_NOTEBOOK_LISTS = frozenset({"cells", "worksheets", "outputs"})
-#: What a failed input's reason shows in place of a key the notebook format does
-#: not define.
+#: The structure the notebook format gives a path through a notebook, place by
+#: place: all a failed input's reason shows of where a key repeats. A place maps
+#: each member name the format defines there to the place of that member's value.
+#: ``None`` is a value with no format structure under it: a number, text, or an
+#: object whose keys are the notebook author's own (cell metadata, an output's
+#: data, widget state), which can be a token or an id. The names are those in
+#: nbformat's JSON schemas for notebook format 4 and, where format 3 differs,
+#: format 3: the notebook (format 3 keeps its cells under ``worksheets``), the
+#: notebook's ``metadata``, a description of the kernel (``kernelspec`` and
+#: ``language_info`` share the names listed), a worksheet, a cell (a format 3 code
+#: cell keeps its text under ``input`` and its number under ``prompt_number``) and
+#: an output.
+_AT_NOTEBOOK = "notebook"
+_AT_NOTEBOOK_METADATA = "notebook metadata"
+_AT_KERNEL = "kernel description"
+_AT_WORKSHEET = "worksheet"
+_AT_CELL = "cell"
+_AT_OUTPUT = "output"
+_IN_CELLS = "cell list"
+_IN_WORKSHEETS = "worksheet list"
+_IN_OUTPUTS = "output list"
+_NOTEBOOK_PLACES: Dict[str, Dict[str, Optional[str]]] = {
+    _AT_NOTEBOOK: {
+        "cells": _IN_CELLS,
+        "worksheets": _IN_WORKSHEETS,
+        "metadata": _AT_NOTEBOOK_METADATA,
+        "nbformat": None,
+        "nbformat_minor": None,
+    },
+    _AT_NOTEBOOK_METADATA: {"kernelspec": _AT_KERNEL, "language_info": _AT_KERNEL},
+    _AT_KERNEL: dict.fromkeys(
+        ("name", "language", "display_name", "file_extension", "nbconvert_exporter")
+    ),
+    _AT_WORKSHEET: {"cells": _IN_CELLS, "metadata": None},
+    _AT_CELL: {
+        "cell_type": None,
+        "id": None,
+        "source": None,
+        "input": None,
+        "metadata": None,
+        "outputs": _IN_OUTPUTS,
+        "attachments": None,
+        "execution_count": None,
+        "prompt_number": None,
+    },
+    _AT_OUTPUT: {
+        "output_type": None,
+        "name": None,
+        "text": None,
+        "data": None,
+        "metadata": None,
+        "ename": None,
+        "evalue": None,
+        "traceback": None,
+    },
+}
+#: The lists the format defines, each with the place of one of its items. A number
+#: right inside one is a position in the list.
+_NOTEBOOK_LISTS: Dict[str, str] = {
+    _IN_CELLS: _AT_CELL,
+    _IN_WORKSHEETS: _AT_WORKSHEET,
+    _IN_OUTPUTS: _AT_OUTPUT,
+}
+#: The most digits a position in one of those lists is shown with. A path writes a
+#: position in a list and an object key made of digits the same way, so the length
+#: is all that tells them apart: a list of a notebook the converter reads (at most
+#: ``_NOTEBOOK_MAX_BYTES``, and two bytes at least for an item and its comma) has
+#: fewer than 10 ** 9 items.
+_MAX_POSITION_DIGITS = 9
+#: What a failed input's reason shows in place of a key or a path segment that is
+#: not at a place the notebook format defines.
 _WITHHELD = "withheld"
 #: The most path segments a failed input's reason shows for where a key repeats; a
 #: longer path says how many levels it leaves out.
 _MAX_POINTER_SEGMENTS = 6
 
 
+def _is_position(segment: str) -> bool:
+    """Whether a path segment reads as a position in a list: ASCII digits, at most
+    ``_MAX_POSITION_DIGITS`` of them."""
+    digits = segment.isascii() and segment.isdigit()
+    return digits and len(segment) <= _MAX_POSITION_DIGITS
+
+
+def _shown_at(place: Optional[str], segment: str) -> Tuple[str, Optional[str]]:
+    """What a path shows for *segment* inside the object or list at *place*, and
+    the place of the value under it.
+
+    The segment is shown when the notebook format defines it there: a member name
+    of a place that holds members, or a position in a list. Any other segment is
+    ``withheld`` and has no place, so every segment below it is ``withheld`` too.
+    """
+    if place is None:
+        return _WITHHELD, None
+    if place in _NOTEBOOK_LISTS:
+        if _is_position(segment):
+            return segment, _NOTEBOOK_LISTS[place]
+        return _WITHHELD, None
+    members = _NOTEBOOK_PLACES.get(place, {})
+    if segment in members:
+        return segment, members[segment]
+    return _WITHHELD, None
+
+
 def _repeat_reason(repeated: RepeatedKeyError) -> str:
     """Where a notebook writes a key twice, in ASH's own words.
 
-    A key, or a segment of the path to its object, is shown only when it is a
-    member name the notebook format defines (``_NOTEBOOK_MEMBERS``) or a position
-    in one of the format's lists. Any other is shown as ``withheld``: inside
-    cell metadata, widget state or an output's data the keys are the notebook
-    author's, and can be a token or an id. A path of more than
+    The path from the top of the notebook to the object that holds the key is read
+    a segment at a time. A segment is shown only where the notebook format defines
+    it (``_NOTEBOOK_PLACES``):
+
+    - at the top of the notebook: ``cells``, ``worksheets``, ``metadata``,
+      ``nbformat`` and ``nbformat_minor``;
+    - in the notebook's ``metadata``: ``kernelspec`` and ``language_info``, and in
+      each of those ``name``, ``language``, ``display_name``, ``file_extension``
+      and ``nbconvert_exporter``;
+    - in a worksheet: ``cells`` and ``metadata``;
+    - in a cell: ``cell_type``, ``id``, ``source``, ``input``, ``metadata``,
+      ``outputs``, ``attachments``, ``execution_count`` and ``prompt_number``;
+    - in an output: ``output_type``, ``name``, ``text``, ``data``, ``metadata``,
+      ``ename``, ``evalue`` and ``traceback``;
+    - directly inside a list of the format (the notebook's ``cells`` and
+      ``worksheets``, a worksheet's ``cells``, a cell's ``outputs``): a position,
+      which is ASCII digits, at most ``_MAX_POSITION_DIGITS`` of them.
+
+    The first segment that is not at such a place is shown as ``withheld``, and so
+    is every segment after it: an object the notebook's author keyed (cell
+    metadata, widget state, an output's data) holds no format structure, whatever
+    its keys are called, and its keys can be a token or an id. The repeated key is
+    shown only when it is one of the names listed for the place of the object that
+    holds it, and as ``withheld`` otherwise. A path of more than
     ``_MAX_POINTER_SEGMENTS`` segments is shown to that depth and says how many
     levels lie below it.
+
+    A path writes a position and an object key made of digits the same way. So
+    where a notebook writes one of the format's lists as an object, its keys of up
+    to ``_MAX_POSITION_DIGITS`` digits read as positions and are shown.
     """
-    key = repeated.key if repeated.key in _NOTEBOOK_MEMBERS else _WITHHELD
     segments = repeated.pointer.split("/")[1:] if repeated.pointer else []
+    place: Optional[str] = _AT_NOTEBOOK
+    names: List[str] = []
+    for segment in segments:
+        name, place = _shown_at(place, segment)
+        names.append(name)
+    members = _NOTEBOOK_PLACES.get(place, {}) if place is not None else {}
+    key = repeated.key if repeated.key in members else _WITHHELD
     if not segments:
         return f"key '{key}' appears more than once at the top level"
-    shown = []
-    for index, segment in enumerate(segments[:_MAX_POINTER_SEGMENTS]):
-        is_position = (
-            index > 0
-            and segments[index - 1] in _NOTEBOOK_LISTS
-            and segment.isascii()
-            and segment.isdigit()
-        )
-        shown.append(
-            segment if segment in _NOTEBOOK_MEMBERS or is_position else _WITHHELD
-        )
-    path = "".join(f"/{segment}" for segment in shown)
-    below = len(segments) - len(shown)
+    shown = names[:_MAX_POINTER_SEGMENTS]
+    path = "".join(f"/{name}" for name in shown)
+    below = len(names) - len(shown)
     if below:
         where = f"{below} level{'' if below == 1 else 's'} below {path}"
     else:
@@ -490,9 +560,11 @@ def _parse_notebook(
     A notebook that writes a key twice, at any depth, is refused with where the
     key repeats, since readers disagree on which of the two values is the
     notebook's. The key and the path to its object are shown only as far as the
-    notebook format defines them: any other key is shown as ``withheld``, since a
-    key inside cell metadata, widget state or an output can be a token or an id
-    (``_repeat_reason``).
+    notebook format defines them, place by place from the top of the notebook
+    (``_repeat_reason`` says exactly what is shown): any other key, and every path
+    segment from the first one that is not at such a place, is shown as
+    ``withheld``, since a key inside cell metadata, widget state or an output can
+    be a token or an id.
 
     The structure check follows the declared nbformat version, because nbconvert
     reads every version with ``as_version=4``: a version 4 or later file keeps
@@ -515,8 +587,8 @@ def _parse_notebook(
     except RepeatedKeyError as repeated:
         # Readers disagree on a notebook that writes a key twice: json.loads and
         # nbformat keep the last, a reader that keeps the first gets other cells.
-        # Where the key repeats names the place; no value is quoted, and a key the
-        # notebook format does not define is not shown either.
+        # Where the key repeats names the place; no value is quoted, and neither is
+        # a key or a path segment the notebook format does not define at its place.
         return None, _repeat_reason(repeated)
     except ValueError:
         return None, "its text is not JSON"
