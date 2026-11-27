@@ -225,11 +225,15 @@ def test_running_outside_the_tree_keeps_the_module_from_loading(
     stage = JupyterConverter._stage_notebook
 
     def stage_keeping_the_key(
-        content: bytes, staged: Path, notebook: object = None
+        content: bytes,
+        staged: Path,
+        notebook: object = None,
+        display: object = None,
     ) -> str:
         # The same signature as the real method: the converter passes the parsed
-        # notebook as a third argument so the file is read once.
-        exporter = stage(content, staged, notebook)
+        # notebook as a third argument so the file is read once, and the
+        # notebook's display path as a fourth for the warnings it logs.
+        exporter = stage(content, staged, notebook, display)
         staged.write_bytes(content)
         return exporter
 

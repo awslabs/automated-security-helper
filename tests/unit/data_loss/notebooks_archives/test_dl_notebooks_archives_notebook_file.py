@@ -280,9 +280,8 @@ def test_a_notebook_that_links_out_of_the_tree_is_refused_alone(
 
 
 def test_the_exporter_class_never_reaches_nbconvert(tmp_path, monkeypatch):
-    nb = with_value_at(
-        MIDDLE_NB, "/metadata/language_info/nbconvert_exporter", "os.system"
-    )
+    probe = "dl_probe_module.ProbeExporter" + CANARY
+    nb = with_value_at(MIDDLE_NB, "/metadata/language_info/nbconvert_exporter", probe)
     context, _, runner = _run(tmp_path, monkeypatch, json_text(nb))
 
     assert len(runner.notebooks) == 3
@@ -290,5 +289,5 @@ def test_the_exporter_class_never_reaches_nbconvert(tmp_path, monkeypatch):
         assert "nbconvert_exporter" not in staged["metadata"]["language_info"]
     assert (
         json.loads(json_text(nb))["metadata"]["language_info"]["nbconvert_exporter"]
-        == "os.system"
+        == probe
     )

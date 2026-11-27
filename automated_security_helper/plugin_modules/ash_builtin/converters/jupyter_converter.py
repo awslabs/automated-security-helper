@@ -723,8 +723,8 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
 
         nbconvert keeps what it can read of such a notebook, so the run reads as a
         success while a cell may be missing from the converted file. The warning
-        names the notebook and the cells nbformat names, never a value; the report
-        itself goes to the debug log, as a failed run's does.
+        names the notebook and the cells nbformat names, never a value: the report
+        quotes the offending value, so none of its text is logged.
         """
         cells = _invalid_cells(stderr)
         if cells is None or display is None:
@@ -738,7 +738,6 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
             ),
             extra=NO_MARKUP,
         )
-        ASH_LOGGER.debug(f"nbconvert stderr: {stderr}", extra=NO_MARKUP)
 
     def _execute_nbconvert_via_uv(
         self,
