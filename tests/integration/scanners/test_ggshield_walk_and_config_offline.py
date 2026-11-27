@@ -156,8 +156,14 @@ def _scanner(tmp_path: Path, source: Path) -> GgshieldScanner:
 
 
 @pytest.fixture
-def ggshield(tmp_path) -> str:
-    """The pinned ggshield program, installed through the scanner's own uv path if need be."""
+def ggshield(tmp_path, unshare) -> str:
+    """The pinned ggshield program, installed through the scanner's own uv path if need be.
+
+    The program is run here once, for its version, and that run is made in the same
+    network namespace as every other run in this file (``_run_in_namespace``), from an
+    empty directory. Installing it is the one step that needs the network, and it is the
+    scanner's own: it is not a run of ggshield.
+    """
     probe_source = tmp_path / "probe"
     probe_source.mkdir()
     scanner = _scanner(tmp_path, probe_source)
@@ -171,18 +177,13 @@ def ggshield(tmp_path) -> str:
         pytest.skip(
             "the installed ggshield program was not found on PATH or in uv's bin"
         )
-    shown = subprocess.run(  # nosec B603 -- the installed tool, no shell
-        [program, "--version"],
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
+    shown = _run_in_namespace(
+        unshare, program, [program, "--version"], [], dict(os.environ), tmp_path
     )
     pinned = GGSHIELD_DEFAULT_VERSION_CONSTRAINT.removeprefix("==")
     if pinned not in shown.stdout:
-        pytest.skip(
-            f"the installed ggshield is not the pinned {pinned}: {shown.stdout.strip()}"
-        )
+        reported = shown.stdout.strip() or shown.stderr.strip()[:300]
+        pytest.skip(f"the installed ggshield is not the pinned {pinned}: {reported}")
     return program
 
 
@@ -217,11 +218,12 @@ _LISTING_END = "end of the interface listing"
 
 class _Run(NamedTuple):
     """A run in the namespace: ggshield's exit code and stderr, and the interfaces the
-    namespace held when the run started."""
+    namespace held when the run started, and its stdout after the interface listing."""
 
     returncode: int
     stderr: str
     interfaces: List[str]
+    stdout: str = ""
 
 
 def _run_in_namespace(
@@ -260,10 +262,10 @@ def _run_in_namespace(
         timeout=RUN_TIMEOUT_S,
         check=False,
     )
-    listing, found, _ = shown.stdout.partition(f"{_LISTING_END}\n")
+    listing, found, output = shown.stdout.partition(f"{_LISTING_END}\n")
     # No end line means the listing never finished: no interfaces, so a test fails.
     interfaces = _interface_names(listing) if found else []
-    return _Run(shown.returncode, shown.stderr, interfaces)
+    return _Run(shown.returncode, shown.stderr, interfaces, output)
 
 
 def _listed(stderr: str) -> List[str]:
