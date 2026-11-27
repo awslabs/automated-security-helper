@@ -72,10 +72,18 @@ def test_control_an_unknown_top_level_key_is_tolerated(loaded):
     _, config = loaded
     updated = apply_config_overrides(config, ["customsection.x=1"])
     assert (updated.reporters.model_extra or {})["aws-security-hub"]["enabled"] is True
+    # Everything else the document wrote is still there beside the dropped key.
+    assert updated.project_name == "t"
     # The leniency is kept and now said: the dropped key is named once.
     said = [w for w in updated._resolution_warnings if "'customsection'" in w]
     assert len(said) == 1, said
     assert "a scan ignores it" in said[0]
+    assert said == [
+        (
+            "--config-overrides 'customsection.x': Unknown top-level field "
+            "'customsection' - a scan ignores it"
+        )
+    ]
 
 
 def test_control_the_twin_spelling_still_lands_on_the_field(loaded):
@@ -84,3 +92,5 @@ def test_control_the_twin_spelling_still_lands_on_the_field(loaded):
     _, config = loaded
     updated = apply_config_overrides(config, ["global-settings.severity_threshold=LOW"])
     assert updated.global_settings.severity_threshold == "LOW"
+    # The twin is a declared field, so no text about an unknown key is added.
+    assert [w for w in updated._resolution_warnings if "Unknown top-level" in w] == []

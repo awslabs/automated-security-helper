@@ -11,15 +11,16 @@ document read here writes ``${ASH_VAR_K}: z`` (ASH_VAR_K=project_name) and then
 one paired, and the reference in its value is recorded with its value. The loader
 says so in a warning when the plain entry is written first instead.
 
-These cases are pins. None of them writes a key twice as the same text, so they
-hold without the refusal described next. The defect they were first written for
-did: ``a: p`` / ``${ASH_K}: z`` / ``a: ${ASH_V}`` was read as if ``${ASH_K}: z``
-were the last entry, because a dict holds a repeated key at its first writing
-with its last value. So ``z`` was paired with the resolved ``v``, and the real
-``${ASH_V}`` read went unrecorded, which left its value out of the record and
-out of what the record redacts. The loader now refuses a key written twice as
-the same text (``test_a_key_written_twice_as_written_is_refused``), so that
-document never reaches the pairing.
+The pairing cases are pins. None of them writes a key twice as the same text, so
+they hold without the refusal described next. The defect they were first written
+for did: ``a: p`` / ``${ASH_K}: z`` / ``a: ${ASH_V}`` was read as if
+``${ASH_K}: z`` were the last entry, because a dict holds a repeated key at its
+first writing with its last value. So ``z`` was paired with the resolved ``v``,
+and the real ``${ASH_V}`` read went unrecorded, which left its value out of the
+record and out of what the record redacts. The loader now refuses a key written
+twice as the same text, so that document never reaches the pairing. The one case
+here that writes such a key, ``project_name`` at lines 1 and 3, is
+``test_a_key_written_twice_as_written_is_refused``, which pins that refusal.
 """
 
 from __future__ import annotations

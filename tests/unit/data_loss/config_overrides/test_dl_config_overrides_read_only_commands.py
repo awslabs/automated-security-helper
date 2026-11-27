@@ -10,11 +10,22 @@ from typer.testing import CliRunner
 
 from automated_security_helper.cli.config import config_app
 from tests.unit.data_loss.config_yaml_model.dl_config_documents import write_document
-from tests.unit.data_loss.dl_kit.dl_oracle import assert_bytes_unchanged
+from tests.unit.data_loss.dl_kit.dl_mutations import CANARY
+from tests.unit.data_loss.dl_kit.dl_oracle import (
+    assert_bytes_unchanged,
+    assert_not_echoed,
+)
 
 pytestmark = pytest.mark.unit
 
 runner = CliRunner()
+
+# The second writing's value holds the canary: the parse refuses the repeat
+# before any check of the value's type, so the refusal has no reason to quote it.
+_REPEATED_JSON_KEY = (
+    'mcp_resource_management={"max_concurrent_scans":5,'
+    f'"max_concurrent_scans":"{CANARY}"}}'
+)
 
 
 @pytest.fixture
@@ -103,7 +114,7 @@ def test_config_get_applies_a_good_override_read_only(config_file, tmp_path):
             id="update-append-onto-a-mapping",
         ),
         pytest.param(
-            'mcp_resource_management={"max_concurrent_scans":5,"max_concurrent_scans":2}',
+            _REPEATED_JSON_KEY,
             "mcp_resource_management",
             "appears more than once",
             id="update-repeated-json-key",
@@ -126,6 +137,7 @@ def test_config_update_refuses_a_bad_setting_and_leaves_the_file(
     assert result.exit_code == 3, result.output
     assert key in result.output
     assert needle in result.output
+    assert_not_echoed([result.output])
     assert_bytes_unchanged(config_file, before)
 
 
