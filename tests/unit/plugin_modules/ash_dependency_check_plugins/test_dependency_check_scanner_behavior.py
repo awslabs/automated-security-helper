@@ -1383,6 +1383,35 @@ class TestLockKeys:
         assert fake.calls == []
 
 
+def _as_a_junction(monkeypatch, junction: Path, leads_to: Path) -> None:
+    """Make the real directory ``junction`` read as a Windows junction to ``leads_to``.
+
+    ``os.path.isjunction`` answers True for it, which is what ``get_scan_set`` asks of
+    a directory entry, and ``os.path.realpath`` resolves it to ``leads_to``, as
+    Windows does for a junction. Both are read off ``os.path`` when called, so the
+    stand-in is seen on every host.
+    """
+    where = os.path.abspath(junction)
+    destination = os.path.realpath(leads_to)
+    real_realpath = os.path.realpath
+
+    def isjunction(path) -> bool:
+        return os.path.abspath(os.fspath(path)) == where
+
+    def realpath(path, *args, **kwargs):
+        text = os.fspath(path)
+        if isinstance(text, str):
+            absolute = os.path.abspath(text)
+            if absolute == where or absolute.startswith(where + os.sep):
+                return real_realpath(
+                    destination + absolute[len(where) :], *args, **kwargs
+                )
+        return real_realpath(path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, "isjunction", isjunction, raising=False)
+    monkeypatch.setattr(os.path, "realpath", realpath)
+
+
 @pytest.mark.skipif(
     sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
 )
@@ -1494,6 +1523,46 @@ class TestLinksReachedThroughLinksInTheTree:
 
         assert [link.path for link in links_leaving_target(tree)] == [
             ".ash/ash_output/nm/left-pad"
+        ]
+        assert _findings(report) == EXPECTED
+        assert len(fake.calls) == 1
+
+    def test_a_junction_inside_the_tree_gives_a_package_the_path_the_analyzer_reads(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        """On Windows ``web/node_modules`` can be a junction, a link to a directory that
+        ``os.path.islink`` does not call one. The walk reads it as a link to a
+        directory, so the search through links inside the tree does too: the link
+        ``vendor_nm/left-pad`` is read as ``web/node_modules/left-pad``."""
+        self._links(tree, outside, node_modules=False)
+        (tree / "web" / "node_modules").mkdir()
+        _as_a_junction(monkeypatch, tree / "web" / "node_modules", tree / "vendor_nm")
+        fake = FakeDependencyCheck(tree)
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        text = str(refused.value)
+        assert "'vendor_nm/left-pad': link leaves the scanned tree" in text, text
+        assert (
+            "reached as 'web/node_modules/left-pad' through links inside the tree"
+            in text
+        )
+        assert "--exclude-scanners dependency-check" in text
+        assert fake.calls == []
+
+    def test_the_same_directory_that_is_no_junction_is_run_on(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        """The control: ``web/node_modules`` is a plain directory, so it leads nowhere."""
+        self._links(tree, outside, node_modules=False)
+        (tree / "web" / "node_modules").mkdir()
+        fake = FakeDependencyCheck(tree)
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert [link.path for link in links_leaving_target(tree)] == [
+            "vendor_nm/left-pad"
         ]
         assert _findings(report) == EXPECTED
         assert len(fake.calls) == 1

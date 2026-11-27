@@ -13,6 +13,7 @@ are pinned here too).
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 from typing import List, Tuple
@@ -22,6 +23,7 @@ import pytest
 from automated_security_helper.utils import link_exclusions
 from automated_security_helper.utils.link_exclusions import (
     LinkLeavingTree,
+    inside_tree_directory_links,
     link_refusal_text,
     links_leaving_refusal,
     links_leaving_target,
@@ -706,6 +708,112 @@ def test_a_path_a_link_inside_a_skipped_directory_gives_a_link_is_not_asked_abou
     asked = _asked(source, through_directory_links=True, skip_directories=["skipped"])
 
     assert asked == []
+
+
+# ---------------------------------------------------------------------------
+# A Windows junction inside the tree
+# ---------------------------------------------------------------------------
+
+
+def _as_a_junction(monkeypatch, junction: Path, leads_to: Path) -> None:
+    """Make the real directory ``junction`` read as a Windows junction to ``leads_to``.
+
+    ``os.path.isjunction`` answers True for it, which is what ``get_scan_set`` asks of
+    a directory entry, and ``os.path.realpath`` resolves it to ``leads_to``, as
+    Windows does for a junction. Both are read off ``os.path`` when called, so the
+    stand-in is seen on every host, as ``test_get_scan_set_walk_boundaries.py`` has it.
+    """
+    where = os.path.abspath(junction)
+    destination = os.path.realpath(leads_to)
+    real_realpath = os.path.realpath
+
+    def isjunction(path) -> bool:
+        return os.path.abspath(os.fspath(path)) == where
+
+    def realpath(path, *args, **kwargs):
+        text = os.fspath(path)
+        if isinstance(text, str):
+            absolute = os.path.abspath(text)
+            if absolute == where or absolute.startswith(where + os.sep):
+                return real_realpath(
+                    destination + absolute[len(where) :], *args, **kwargs
+                )
+        return real_realpath(path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, "isjunction", isjunction, raising=False)
+    monkeypatch.setattr(os.path, "realpath", realpath)
+
+
+def _listed_directories(monkeypatch) -> List[str]:
+    """The directories ``os.scandir`` is asked to list from now on."""
+    listed: List[str] = []
+    real_scandir = os.scandir
+
+    def scandir(path="."):
+        listed.append(os.fspath(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    return listed
+
+
+def test_a_junction_inside_the_tree_is_recorded_and_not_entered(tmp_path, monkeypatch):
+    """The walk reads a junction as ``get_scan_set`` does, as a link to a directory.
+    One that took it for a directory would enter it on Python 3.10 and 3.11, and on
+    3.12 and later find neither a link nor a directory."""
+    source = tmp_path / "source"
+    (source / "real").mkdir(parents=True)
+    (source / "pkg" / "junction").mkdir(parents=True)
+    _as_a_junction(monkeypatch, source / "pkg" / "junction", source / "real")
+    listed = _listed_directories(monkeypatch)
+
+    assert inside_tree_directory_links(source) == {"pkg/junction": "real"}
+    assert str(source / "pkg" / "junction") not in listed
+    assert str(source / "pkg") in listed
+
+
+def test_a_junction_to_an_ancestor_is_recorded_and_not_entered(tmp_path, monkeypatch):
+    """Entered, it would lead back to ``a`` and the walk would go on until the path
+    was too long."""
+    source = tmp_path / "source"
+    (source / "a" / "b" / "loop").mkdir(parents=True)
+    _as_a_junction(monkeypatch, source / "a" / "b" / "loop", source / "a")
+    listed = _listed_directories(monkeypatch)
+
+    assert inside_tree_directory_links(source) == {"a/b/loop": "a"}
+    assert str(source / "a" / "b" / "loop") not in listed
+    assert str(source / "a" / "b") in listed
+
+
+def test_a_junction_to_an_ancestor_ends_the_search(tmp_path, monkeypatch):
+    """``loop/self`` leads back to ``loop``, as a symlink to it would: the search
+    ends, with the link read under each name once."""
+    outside = _outside(tmp_path)
+    source = tmp_path / "source"
+    (source / "loop" / "self").mkdir(parents=True)
+    (source / "loop" / "leak").symlink_to(outside / "file.txt")
+    _as_a_junction(monkeypatch, source / "loop" / "self", source / "loop")
+
+    assert _asked(source, through_directory_links=True) == [
+        "loop/leak",
+        "loop/self/leak",
+    ]
+
+
+def test_a_junction_leaving_the_tree_is_a_leaving_link_and_is_not_entered(
+    tmp_path, monkeypatch
+):
+    """It is already a leaving link of the shared walk, and the search through links
+    inside the tree leaves it alone."""
+    outside = _outside(tmp_path)
+    source = tmp_path / "source"
+    (source / "pkg" / "junction").mkdir(parents=True)
+    _as_a_junction(monkeypatch, source / "pkg" / "junction", outside)
+    listed = _listed_directories(monkeypatch)
+
+    assert inside_tree_directory_links(source) == {}
+    assert str(source / "pkg" / "junction") not in listed
+    assert links_leaving_target(source) == [LinkLeavingTree("pkg/junction", True)]
 
 
 # ---------------------------------------------------------------------------
