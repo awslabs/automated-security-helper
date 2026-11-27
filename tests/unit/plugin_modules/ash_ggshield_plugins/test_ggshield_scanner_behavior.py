@@ -728,6 +728,9 @@ class TestLinks:
     ``core/scan/file.py`` L34), and it enters no link to a directory. Its ``--exclude``
     names the link's own path before any file is opened. That is read from its source,
     not run; the scanner module cites each line.
+
+    Each expected token is ``--exclude=/`` followed by the resolved root, which starts
+    with ``/`` itself, so two slashes lead the path (``TestLinkExclusionPattern``).
     """
 
     @pytest.fixture
@@ -783,7 +786,7 @@ class TestLinks:
 
         argv = self._argv(tree, tmp_path, monkeypatch)
 
-        exclude = f"--exclude=//{tree.resolve().as_posix()}/link_out.txt"
+        exclude = f"--exclude=/{tree.resolve().as_posix()}/link_out.txt"
         output = f"--output={_flag(argv, '--output=')}"
         assert _exclusions(argv) == [exclude]
         assert argv.index(output) < argv.index(exclude) < argv.index("--")
@@ -800,8 +803,8 @@ class TestLinks:
 
         root = tree.resolve().as_posix()
         assert _exclusions(argv) == [
-            f"--exclude=//{root}/b_out.txt",
-            f"--exclude=//{root}/services/a_out.txt",
+            f"--exclude=/{root}/b_out.txt",
+            f"--exclude=/{root}/services/a_out.txt",
         ]
 
     def test_a_link_to_a_directory_is_not_named(
@@ -825,9 +828,7 @@ class TestLinks:
 
         argv = self._argv(tree, tmp_path, monkeypatch)
 
-        assert _exclusions(argv) == [
-            f"--exclude=//{tree.resolve().as_posix()}/gone.txt"
-        ]
+        assert _exclusions(argv) == [f"--exclude=/{tree.resolve().as_posix()}/gone.txt"]
 
     def test_a_virtual_environments_interpreter_link_is_named_not_refused(
         self, tree, outside, tmp_path, monkeypatch
@@ -840,7 +841,7 @@ class TestLinks:
         argv = self._argv(tree, tmp_path, monkeypatch)
 
         root = tree.resolve().as_posix()
-        assert _exclusions(argv) == [f"--exclude=//{root}/.venv/bin/python"]
+        assert _exclusions(argv) == [f"--exclude=/{root}/.venv/bin/python"]
 
     def test_a_name_ggshield_escapes_itself_is_named_as_it_is(
         self, tree, outside, tmp_path, monkeypatch
@@ -850,7 +851,7 @@ class TestLinks:
 
         argv = self._argv(tree, tmp_path, monkeypatch)
 
-        assert _exclusions(argv) == [f"--exclude=//{tree.resolve().as_posix()}/{name}"]
+        assert _exclusions(argv) == [f"--exclude=/{tree.resolve().as_posix()}/{name}"]
 
     def test_the_pattern_is_spelled_from_the_root_ggshield_resolves(
         self, tree, outside, tmp_path
@@ -864,7 +865,7 @@ class TestLinks:
         argv, _, _ = _scanner(tree, tmp_path)._execute_scan(through, "source", [])
 
         assert _exclusions(argv) == [
-            f"--exclude=//{tree.resolve().as_posix()}/link_out.txt"
+            f"--exclude=/{tree.resolve().as_posix()}/link_out.txt"
         ]
         assert argv[-1] == through.absolute().as_posix()
         assert through.absolute().as_posix() != tree.resolve().as_posix()
@@ -878,7 +879,7 @@ class TestLinks:
 
         assert results_file.as_posix().endswith("converted/ggshield.sarif")
         assert _exclusions(argv) == [
-            f"--exclude=//{tree.resolve().as_posix()}/link_out.txt"
+            f"--exclude=/{tree.resolve().as_posix()}/link_out.txt"
         ]
 
     @pytest.mark.parametrize(
@@ -940,9 +941,7 @@ class TestLinks:
 
         argv = self._argv(tree, tmp_path, monkeypatch)
 
-        assert _exclusions(argv) == [
-            f"--exclude=//{tree.resolve().as_posix()}/twin.txt"
-        ]
+        assert _exclusions(argv) == [f"--exclude=/{tree.resolve().as_posix()}/twin.txt"]
 
     def test_the_output_dir_refusal_comes_before_the_walk_for_links(
         self, tree, outside, tmp_path, monkeypatch
