@@ -61,9 +61,15 @@ the kinds below, so a new one cannot be added without deciding which:
   it refuses a target holding such a link, and a link to a directory unless an element
   of the link's path cannot be part of an import path, and is run on every other tree.
   ``LINK_CASES`` holds the trees.
-- dependency-check, ggshield and kics refuse such a target too, and the tool is not
-  started. No module, README or capture of them records how the tool treats a link, so
-  no "follows no link" claim can be made for them. They share snyk-code's refusal text
+- kics follows no link while it walks, but it asks each name for its extension through
+  the link, opens a link to a file whose extension a parser lists, reads whole one
+  whose name has none, and has Helm follow every link below a chart (read from its
+  v2.1.20 source, which its scanner module cites). Its ``--exclude-paths`` matches by
+  file identity, so it cannot name a link. So it refuses a target holding such a link,
+  and is run on every other tree. ``LINK_CASES`` holds the trees.
+- dependency-check and ggshield refuse such a target too, and the tool is not started.
+  No module, README or capture of them records how the tool treats a link, so no
+  "follows no link" claim can be made for them. They share snyk-code's refusal text
   (``utils/link_exclusions.links_leaving_refusal``); a scanner whose tool is later
   measured not to follow such links can move to ``FOLLOWS_NO_LINK``.
 """
@@ -168,12 +174,16 @@ LINK_HANDLING = {
     # (gosec_scanner.py, "Links leaving the tree": the v2.30.0 and Go sources, read
     # and not run). The trees are LINK_CASES's.
     "gosec": REFUSES_A_REACHABLE_LINK,
+    # KICS opens a link to a file whose extension a parser lists, reads whole one with
+    # no extension, and has Helm follow every link below a chart; its --exclude-paths
+    # cannot name a link (kics_scanner.py, "Links leaving the tree": the v2.1.20
+    # source, read and not run). The trees are LINK_CASES's.
+    "kics": REFUSES_A_REACHABLE_LINK,
     # No module, README or capture of these records how the tool treats a link
     # leaving its target, so no "follows no link" claim can be made: each refuses
     # the target, through utils/link_exclusions.py (unmeasured_link_refusal).
     "dependency-check": REFUSES_THE_TARGET,
     "ggshield": REFUSES_THE_TARGET,
-    "kics": REFUSES_THE_TARGET,
 }
 
 _SCANNERS = "automated_security_helper.plugin_modules"
@@ -592,6 +602,51 @@ LINK_CASES: dict[str, dict[str, LinkCase]] = {
         ),
         "a link named for a Go file that stays inside the tree": LinkCase(
             {}, {"inside.go": "app.py"}, None
+        ),
+    },
+    "kics": {
+        "a link named for a terraform file": LinkCase(
+            {}, {"link_out.tf": "outside/main.tf"}, "link_out.tf"
+        ),
+        "a nested link named for a yaml file": LinkCase(
+            {}, {"deploy/link_out.yml": "outside/config.yml"}, "deploy/link_out.yml"
+        ),
+        "a link named for a json file, whatever it leads to": LinkCase(
+            {}, {"link_out.json": "outside/secret.py"}, "link_out.json"
+        ),
+        "a link with no extension": LinkCase(
+            {}, {"link_out": "outside/secret.py"}, "link_out"
+        ),
+        "a virtual environment's interpreter": LinkCase(
+            {}, {".venv/bin/python": "outside/secret.py"}, ".venv/bin/python"
+        ),
+        "a link to a file below a helm chart": LinkCase(
+            {"chart/Chart.yaml": "name: demo\n"},
+            {"chart/files/link_out.py": "outside/secret.py"},
+            "chart/files/link_out.py",
+        ),
+        "a link to a directory below a helm chart": LinkCase(
+            {"chart/Chart.yaml": "name: demo\n"},
+            {"chart/charts/dependency": "outside"},
+            "chart/charts/dependency",
+        ),
+        "a link to a file with another extension": LinkCase(
+            {}, {"link_out.py": "outside/secret.py"}, None
+        ),
+        "a link named for a text file": LinkCase(
+            {}, {"link_out.txt": "outside/requirements.txt"}, None
+        ),
+        "a link to a directory": LinkCase({}, {"creds": "outside"}, None),
+        "a link to a directory named for a json file": LinkCase(
+            {}, {"creds.json": "outside"}, None
+        ),
+        "a link with an extension beside a chart": LinkCase(
+            {"chart/Chart.yaml": "name: demo\n"},
+            {"link_out.py": "outside/secret.py"},
+            None,
+        ),
+        "a link named for a yaml file that stays inside the tree": LinkCase(
+            {}, {"inside.yml": "settings.yml"}, None
         ),
     },
 }

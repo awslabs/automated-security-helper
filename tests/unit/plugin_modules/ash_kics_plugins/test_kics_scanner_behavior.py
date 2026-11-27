@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit
@@ -35,8 +36,13 @@ from automated_security_helper.plugin_modules.ash_kics_plugins.kics_scanner impo
     KicsScanner,
     KicsScannerConfig,
     KicsScannerConfigOptions,
+    kics_reads_link,
 )
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
+from automated_security_helper.utils.link_exclusions import (
+    LinkLeavingTree,
+    links_leaving_target,
+)
 from automated_security_helper.utils.sandbox.policy import SandboxRequirements
 
 pytestmark = pytest.mark.unit
@@ -527,6 +533,285 @@ class TestInvocation:
         scanner = _scanner(tree, tmp_path)
         fake = FakeKics()
         _run(scanner, fake, monkeypatch, target=tmp_path / "gone")
+        assert fake.calls == []
+
+
+class TestLinkRule:
+    """Which link leaving the tree KICS reads.
+
+    KICS opens a link to a file when its name's extension is one a parser lists, and
+    reads a name with no extension whole to tell whether it holds a Dockerfile. It
+    ignores a link to a directory, unless the link is below a Helm chart, whose loader
+    follows every link. The extensions are written out here from the parsers'
+    ``SupportedExtensions`` (v2.1.20), not taken from the code under test.
+    """
+
+    @pytest.mark.parametrize(
+        "extension",
+        [
+            ".json",
+            ".yaml",
+            ".yml",
+            ".tf",
+            ".tfvars",
+            ".bicep",
+            ".dockerfile",
+            ".ubi8",
+            ".debian",
+            ".proto",
+            ".sh",
+            ".cfg",
+            ".conf",
+            ".ini",
+        ],
+    )
+    def test_a_link_to_a_file_with_a_parsers_extension_is_read(
+        self, tmp_path, extension
+    ):
+        assert kics_reads_link(LinkLeavingTree(f"a/x{extension}", False), tmp_path)
+
+    @pytest.mark.parametrize("path", ["x.JSON", "x.Yaml", "main.TF", "x.Dockerfile"])
+    def test_the_extension_is_compared_without_regard_to_case(self, tmp_path, path):
+        assert kics_reads_link(LinkLeavingTree(path, False), tmp_path)
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "Dockerfile",
+            "tfvars",
+            "Makefile",
+            "README",
+            "bin/python",
+            ".venv/bin/python3",
+        ],
+    )
+    def test_a_link_to_a_file_with_no_extension_is_read(self, tmp_path, path):
+        assert kics_reads_link(LinkLeavingTree(path, False), tmp_path)
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "x.txt",
+            "x.py",
+            "x.go",
+            "x.md",
+            "x.tar.gz",
+            "x.json.bak",
+            "x.jsonl",
+            "x.env",
+            ".env",
+            ".venv/lib/python3.12",
+            "x.",
+            "Dockerfile.dev",
+        ],
+    )
+    def test_a_link_to_a_file_with_any_other_extension_is_not_read(
+        self, tmp_path, path
+    ):
+        assert not kics_reads_link(LinkLeavingTree(path, False), tmp_path)
+
+    @pytest.mark.parametrize(
+        "path",
+        ["creds", "a/b/c", "creds.json", "x.yaml", "Dockerfile", ".venv/lib64"],
+    )
+    def test_a_link_to_a_directory_outside_a_chart_is_not_read(self, tmp_path, path):
+        assert not kics_reads_link(LinkLeavingTree(path, True), tmp_path)
+
+    @pytest.mark.parametrize(
+        "path, is_directory",
+        [
+            ("deploy/chart/data.txt", False),
+            ("deploy/chart/templates/notes", False),
+            ("deploy/chart/templates/deep/er/x.py", False),
+            ("deploy/chart/charts", True),
+            ("deploy/chart/files/data", True),
+        ],
+    )
+    def test_every_link_below_a_helm_chart_is_read(self, tmp_path, path, is_directory):
+        (tmp_path / "deploy" / "chart").mkdir(parents=True)
+        (tmp_path / "deploy" / "chart" / "Chart.yaml").write_text("name: demo\n")
+
+        assert kics_reads_link(LinkLeavingTree(path, is_directory), tmp_path)
+
+    def test_a_chart_at_the_root_of_the_target_covers_every_link(self, tmp_path):
+        (tmp_path / "Chart.yaml").write_text("name: demo\n")
+
+        assert kics_reads_link(LinkLeavingTree("data.txt", False), tmp_path)
+        assert kics_reads_link(LinkLeavingTree("a/b", True), tmp_path)
+
+    def test_a_link_beside_a_chart_is_judged_by_its_own_name(self, tmp_path):
+        (tmp_path / "deploy" / "chart").mkdir(parents=True)
+        (tmp_path / "deploy" / "chart" / "Chart.yaml").write_text("name: demo\n")
+
+        assert not kics_reads_link(LinkLeavingTree("deploy/data.txt", False), tmp_path)
+        assert not kics_reads_link(LinkLeavingTree("deploy/other", True), tmp_path)
+        assert kics_reads_link(LinkLeavingTree("deploy/data.json", False), tmp_path)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
+)
+class TestLinks:
+    """A link leaving the tree stops the scan only when KICS reads it."""
+
+    @pytest.fixture
+    def outside(self, tmp_path) -> Path:
+        """A directory beside the tree: Terraform, YAML, text and a directory."""
+        outside = tmp_path / "outside"
+        (outside / "dir").mkdir(parents=True)
+        (outside / "main.tf").write_text(
+            'resource "aws_s3_bucket" "o" {}\n', encoding="utf-8"
+        )
+        (outside / "config.yml").write_text("a: 1\n", encoding="utf-8")
+        (outside / "notes.txt").write_text("outside\n", encoding="utf-8")
+        return outside
+
+    @staticmethod
+    def _link(root: Path, rel: str, leads_to: Path) -> None:
+        link = root / rel
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(leads_to, target_is_directory=leads_to.is_dir())
+
+    @pytest.mark.parametrize(
+        "rel, leads_to",
+        [
+            ("link.tf", "main.tf"),
+            ("deploy/link.yml", "config.yml"),
+            ("link.json", "notes.txt"),
+            ("link.JSON", "notes.txt"),
+            ("link.dockerfile", "notes.txt"),
+            ("Dockerfile", "notes.txt"),
+            ("bin/python", "notes.txt"),
+            ("gone.tf", "missing"),
+        ],
+        ids=[
+            "Terraform, any target",
+            "nested YAML",
+            "JSON name",
+            "upper-case extension",
+            "dockerfile extension",
+            "Dockerfile name",
+            "no extension",
+            "dangling Terraform",
+        ],
+    )
+    def test_a_link_kics_reads_is_refused_before_the_tool_starts(
+        self, tree, tmp_path, outside, kics_install, monkeypatch, rel, leads_to
+    ):
+        self._link(tree, rel, outside / leads_to)
+        fake = FakeKics()
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        text = str(refused.value)
+        assert f"'{rel}': link leaves the scanned tree" in text, text
+        assert "kics opens a link whose name ends in a file type it scans" in text
+        assert "--exclude-scanners kics" in text
+        assert fake.calls == []
+
+    @pytest.mark.parametrize(
+        "rel, leads_to",
+        [
+            ("chart/files/data.txt", "notes.txt"),
+            ("chart/templates/notes.py", "notes.txt"),
+            ("chart/charts/dependency", "dir"),
+        ],
+        ids=["a text file", "a file in templates", "a directory"],
+    )
+    def test_any_link_below_a_helm_chart_is_refused(
+        self, tree, tmp_path, outside, kics_install, monkeypatch, rel, leads_to
+    ):
+        (tree / "chart" / "templates").mkdir(parents=True)
+        (tree / "chart" / "Chart.yaml").write_text("name: demo\nversion: 0.1.0\n")
+        self._link(tree, rel, outside / leads_to)
+        fake = FakeKics()
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert f"'{rel}': link leaves the scanned tree" in str(refused.value)
+        assert fake.calls == []
+
+    @pytest.mark.parametrize(
+        "rel, leads_to",
+        [
+            ("link.txt", "main.tf"),
+            ("link.py", "notes.txt"),
+            ("link.tar.gz", "notes.txt"),
+            ("link.json.bak", "config.yml"),
+            ("lib/python3.12", "notes.txt"),
+            ("creds", "dir"),
+            ("deep/er/creds.json", "dir"),
+            (".venv/lib64", "dir"),
+        ],
+        ids=[
+            "Terraform target, text name",
+            "Python name",
+            "archive name",
+            "extension not last",
+            "version suffix",
+            "directory",
+            "directory named for a JSON file",
+            "virtual environment directory",
+        ],
+    )
+    def test_any_other_link_is_run_on_and_never_named(
+        self, tree, tmp_path, outside, kics_install, monkeypatch, rel, leads_to
+    ):
+        self._link(tree, rel, outside / leads_to)
+        fake = FakeKics()
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert [link.path for link in links_leaving_target(tree)] == [rel]
+        assert _findings(report) == POSITIVE_EXPECTED
+        assert len(fake.calls) == 1
+        assert not [arg for arg in fake.argv if arg.endswith(rel)]
+
+    def test_a_link_that_stays_inside_the_tree_is_run_on(
+        self, tree, tmp_path, kics_install, monkeypatch
+    ):
+        (tree / "inside.tf").symlink_to(tree / "main.tf")
+        (tree / "Dockerfile").symlink_to(tree / "main.tf")
+        fake = FakeKics()
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert links_leaving_target(tree) == []
+        assert _findings(report) == POSITIVE_EXPECTED
+        assert len(fake.calls) == 1
+
+    def test_the_first_link_kics_reads_is_the_one_named(
+        self, tree, tmp_path, outside, kics_install, monkeypatch
+    ):
+        self._link(tree, "a/skipped.txt", outside / "notes.txt")
+        self._link(tree, "b/read.tf", outside / "main.tf")
+        self._link(tree, "c/also.tf", outside / "main.tf")
+        fake = FakeKics()
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        text = str(refused.value)
+        assert "'b/read.tf'" in text
+        assert "a/skipped.txt" not in text
+        assert "c/also.tf" not in text
+
+    def test_the_converted_target_is_refused_the_same_way(
+        self, tree, tmp_path, outside, kics_install, monkeypatch
+    ):
+        converted = tmp_path / "out" / "converted"
+        converted.mkdir(parents=True)
+        (converted / "x.tf").write_text('resource "aws_s3_bucket" "b" {}\n')
+        self._link(converted, "pkg/link.json", outside / "notes.txt")
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeKics()
+
+        with pytest.raises(ScannerError) as refused:
+            _run(scanner, fake, monkeypatch, target=converted, target_type="converted")
+
+        assert "'pkg/link.json': link leaves the scanned tree" in str(refused.value)
         assert fake.calls == []
 
 

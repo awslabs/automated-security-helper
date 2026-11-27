@@ -47,6 +47,10 @@ scanners:
 
 KICS has no other options here: ASH fixes the queries, the config and the ignore handling so the scanned repository does not choose them.
 
+## Links leaving the tree
+
+KICS opens a link to a file when its name ends in a file type it scans (`.json`, `.yaml`, `.yml`, `.tf`, `.tfvars`, `.bicep`, `.dockerfile`, `.ubi8`, `.debian`, `.proto`, `.sh`, `.cfg`, `.conf` or `.ini`), reads one whose name has no extension, and follows every link below a Helm chart (a directory holding `Chart.yaml`). It has no option that leaves one link out. ASH does not run it on a directory holding such a link leaving it, and the error names the link. A link to a directory outside a chart, and a link to a file with any other extension, is not opened, so ASH leaves it alone.
+
 ## Central registration still owed
 
 This module touches nothing outside its directory and its tests. Until an integration change adds the rows below, the scanner builds and scans (with a `kics` and its `assets` already on the machine) but `ash dependencies install --tool kics` has nothing to install:
