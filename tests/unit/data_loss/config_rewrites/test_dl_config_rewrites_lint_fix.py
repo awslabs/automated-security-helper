@@ -146,13 +146,15 @@ def test_a_toml_config_with_a_fixable_issue_is_refused_and_untouched(
 
 
 @pytest.mark.parametrize(
-    ("old", "new", "needle", "value"),
+    ("old", "new", "needle", "value", "lines"),
     [
         pytest.param(
             "project_name: demo\n",
             "project_name: demo\nfail_on_incomplete_scanners: sometimes\n",
             "fail_on_incomplete_scanners",
             "sometimes",
+            # The inserted line moves every comment below it down by one.
+            "lines 1, 5, 7, 18, 19 and 2 more",
             id="wrong-type",
         ),
         pytest.param(
@@ -160,21 +162,28 @@ def test_a_toml_config_with_a_fixable_issue_is_refused_and_untouched(
             "severity_threshold: SEVERE",
             "severity_threshold",
             "SEVERE",
+            "lines 1, 4, 6, 17, 18 and 2 more",
             id="bad-enum",
         ),
     ],
 )
-def test_a_value_the_model_refuses_is_kept_by_the_fix_and_the_scan_refusal_names_it(
-    cfg, old, new, needle, value
+def test_the_fix_rewrites_a_value_the_model_refuses_says_so_and_lint_still_refuses_it(
+    cfg, capture, old, new, needle, value, lines
 ):
-    """The fix applies the fixable issues and writes the file as parsed, so a
-    value the model refuses is kept as written. The command then reads the
-    fixed file, still sees the value, and exits 3 naming the field."""
+    """The fix writes the parsed settings, so a value the model refuses is kept as
+    written, and it says so: the Fixed line and the warning that names the comment
+    lines the rewrite removed. Lint's check of the written file still refuses the
+    value, so the command ends with its own refusal sentence and exit 3."""
     write_text(cfg, LINT_FIXTURE.replace(old, new, 1))
     result = _lint_fix(cfg)
     assert isinstance(result.exception, SystemExit), result.output
     assert result.exit_code == 3, result.output
     assert needle in result.output, result.output
+    # The command's own sentence, which the issue lines above it do not hold.
+    assert "A scan refuses this configuration (exit 3)" in result.output, result.output
+    # The file was written, and the rewrite said what it removed.
+    assert "Fixed 1 issue" in result.output, result.output
+    assert_ash_warning_naming(capture, ".ash.yaml", "7 comment lines", lines)
     assert value in cfg.read_text(encoding="utf-8"), result.output
     entries = suppressions_of(cfg)
     assert rule_fields(entries) == [
