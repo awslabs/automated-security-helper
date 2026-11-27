@@ -205,7 +205,10 @@ modules unless named.
   ``pnpm audit`` in the directory of a walked ``pnpm-lock.yaml``
   (``PnpmAuditAnalyzer.java`` L215-216). The first three are on by default
   (``dependencycheck.properties`` L106-108), and so is the pnpm one (L109). ASH turns
-  the yarn audit and pnpm audit analyzers off (see Invocation).
+  the yarn audit and pnpm audit analyzers off (see Invocation). The names these
+  analyzers look up (``package.json``, ``node_modules`` and the lock file names) are
+  compared without regard to case, since a case-insensitive volume opens
+  ``PACKAGE.JSON`` or ``Node_Modules`` for them.
 * The npm package analyzer also joins each key of a lock file's ``packages`` object to
   the directory holding the lock (``NodePackageAnalyzer.java`` L369-372), so a key with
   a ``..`` segment reaches outside it with no link at all. The npm analyzers refuse a
@@ -499,13 +502,21 @@ _NPM_SKIPPED_DIRECTORIES = (NODE_MODULES, "bower_components")
 _LOCK_READ_LIMIT = 256 * 1024 * 1024
 
 
-def _is_regular_file(path: Path) -> bool:
-    """A file that is not a link, which is what Ant's walk lists."""
-    return os.path.isfile(path) and not os.path.islink(path)
-
-
 def _holds_a_file(directory: Path, names: Tuple[str, ...]) -> bool:
-    return any(_is_regular_file(directory / name) for name in names)
+    """Whether ``directory`` lists a file that is not a link, named one of ``names``.
+
+    A file that is not a link is what Ant's walk lists. ``names`` are lower case and a
+    listed name is compared without regard to case: a case-insensitive volume opens
+    ``PACKAGE-LOCK.JSON`` for ``package-lock.json``.
+    """
+    try:
+        with os.scandir(directory) as entries:
+            return any(
+                entry.name.casefold() in names and entry.is_file(follow_symlinks=False)
+                for entry in entries
+            )
+    except OSError:
+        return False
 
 
 def _is_package_path(below: Tuple[str, ...], is_directory: bool) -> bool:
@@ -513,12 +524,13 @@ def _is_package_path(below: Tuple[str, ...], is_directory: bool) -> bool:
 
     The analyzer opens ``<name>/package.json`` and ``@<scope>/<name>/package.json``
     under ``node_modules``, and needs ``node_modules`` and each package directory to
-    be directories, which a link to one is.
+    be directories, which a link to one is. ``package.json`` is compared without
+    regard to case.
     """
     scoped = bool(below) and below[0].startswith("@")
     if is_directory:
         return len(below) <= 1 or (scoped and len(below) == 2)
-    return below[-1:] == (PACKAGE_MANIFEST,) and (
+    return [name.casefold() for name in below[-1:]] == [PACKAGE_MANIFEST] and (
         len(below) == 2 or (scoped and len(below) == 3)
     )
 
@@ -530,22 +542,25 @@ def dependency_check_reads_link(link: LinkLeavingTree, target: Path) -> bool:
     can be read through one: the ``package.json`` beside a regular lock file, and
     ``node_modules``, ``node_modules/<name>``, ``node_modules/@<scope>/<name>`` and
     the ``package.json`` inside a package, at any depth, below a directory that holds
-    a regular ``package.json`` or npm lock file. See "Links leaving the tree" in the
-    module docstring.
+    a regular ``package.json`` or npm lock file. The names the analyzers look up
+    (``package.json``, ``node_modules`` and the lock file names) are compared without
+    regard to case, since a case-insensitive volume opens ``PACKAGE.JSON`` or
+    ``Node_Modules`` for them. See "Links leaving the tree" in the module docstring.
     """
     root = Path(target)
-    if link.name == PACKAGE_MANIFEST and not link.is_directory:
+    if link.name.casefold() == PACKAGE_MANIFEST and not link.is_directory:
         if _holds_a_file(root.joinpath(*link.parents), NODE_LOCK_FILES):
             return True
     elements = (*link.parents, link.name)
-    if NODE_MODULES not in elements:
+    folded = [element.casefold() for element in elements]
+    if NODE_MODULES not in folded:
         return False
-    holder = root.joinpath(*elements[: elements.index(NODE_MODULES)])
+    holder = root.joinpath(*elements[: folded.index(NODE_MODULES)])
     if not _holds_a_file(holder, (*NPM_LOCK_FILES, PACKAGE_MANIFEST)):
         return False
     return any(
         _is_package_path(elements[index + 1 :], link.is_directory)
-        for index, element in enumerate(elements)
+        for index, element in enumerate(folded)
         if element == NODE_MODULES
     )
 
@@ -555,6 +570,10 @@ def _npm_lock_files(root: Path, skip_directories: List[Path]) -> List[Path]:
 
     Without a link entered, below no ``node_modules`` or ``bower_components`` and none
     of ``skip_directories`` (relative to ``root``), which the tool is told to leave out.
+    A lock file name is compared without regard to case, since a case-insensitive
+    volume opens ``PACKAGE-LOCK.JSON`` for it. The two directory names are compared as
+    written, because the analyzers refuse a canonical path holding ``/node_modules/``
+    as written: a lock below ``Node_Modules`` is read, so it is looked at.
     """
     skipped = {root / directory for directory in skip_directories}
     found: List[Path] = []
@@ -568,7 +587,7 @@ def _npm_lock_files(root: Path, skip_directories: List[Path]) -> List[Path]:
         found.extend(
             here / name
             for name in files
-            if name in NPM_LOCK_FILES and not os.path.islink(here / name)
+            if name.casefold() in NPM_LOCK_FILES and not os.path.islink(here / name)
         )
     return sorted(found, key=lambda path: path.relative_to(root).as_posix())
 

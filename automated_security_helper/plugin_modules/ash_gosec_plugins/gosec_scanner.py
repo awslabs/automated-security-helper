@@ -55,11 +55,14 @@ Links leaving the tree
       (``cmd/go/internal/modload/vendor.go`` L46-47), and ``go.mod``, ``go.sum``,
       ``go.work`` and ``go.work.sum`` by name the same way, which the source read for
       this did not check line by line. go/build and the go command open no other link
-      to a file. The C compiler that cgo runs reads a header a cgo file includes
-      under any name, and ASH does not cover that. go/build also leaves a file
-      unopened when its name carries a GOOS or GOARCH suffix that does not match the
-      build (``x_windows.go`` on Linux); ASH does not evaluate that, so such a link
-      is refused as well.
+      to a file. A name the go command looks up is compared without regard to case,
+      since a case-insensitive volume opens ``GO.MOD`` or ``Vendor/modules.txt`` for
+      it. A source suffix is matched against the name as the directory lists it, so it
+      is compared as written (``x.GO`` is no Go source). The C compiler that cgo runs
+      reads a header a cgo file includes under any name, and ASH does not cover that.
+      go/build also leaves a file unopened when its name carries a GOOS or GOARCH
+      suffix that does not match the build (``x_windows.go`` on Linux); ASH does not
+      evaluate that, so such a link is refused as well.
     * The go command builds every package a scanned package imports, and an import
       path is joined to a directory with no test of what is on the way
       (``cmd/go/internal/modload/import.go`` L730-731, ``load/pkg.go`` L934-941), so
@@ -218,12 +221,21 @@ def _can_be_an_import_path_element(element: str) -> bool:
 #: The file the go command takes as the mark of a module's root.
 GO_MOD = "go.mod"
 
+#: The directory the go command reads vendored imports from, and the file in it that
+#: it opens by name.
+VENDOR_DIRECTORY = "vendor"
+VENDOR_MODULES_FILE = "modules.txt"
+
 
 def _holds_go_mod(directory: Path) -> bool:
-    """Whether ``directory`` lists an entry named ``go.mod`` (a link counts)."""
+    """Whether ``directory`` lists an entry named ``go.mod``, in any case (a link counts).
+
+    The go command looks the name up, and a case-insensitive volume opens ``GO.MOD`` for
+    it, so ASH takes it for the mark of a module's root.
+    """
     try:
         with os.scandir(directory) as entries:
-            return any(entry.name == GO_MOD for entry in entries)
+            return any(entry.name.casefold() == GO_MOD for entry in entries)
     except OSError:
         return False
 
@@ -256,21 +268,29 @@ def gosec_reads_link(link: LinkLeavingTree, target: Path) -> bool:
     A link to a file is read when go/build opens it, as a source whose name does not
     begin with ``_`` or ``.``, or when the go command opens it by name
     (``go.mod``, ``go.sum``, ``go.work``, ``go.work.sum`` and
-    ``vendor/modules.txt``). Neither opens any other file link. A link to a
-    directory is read when an import can cross it: unless an element of its path
-    below its module root cannot be part of an import path, as ASH cannot tell which
-    packages are imported (see "Links leaving the tree" in the module docstring).
+    ``vendor/modules.txt``, compared without regard to case). Neither opens any other
+    file link. A link to a directory is read when an import can cross it: unless an
+    element of its path below its module root cannot be part of an import path, as
+    ASH cannot tell which packages are imported (see "Links leaving the tree" in the
+    module docstring).
     """
     if link.is_directory:
         elements = _elements_below_the_module_root(link, target)
         return all(_can_be_an_import_path_element(element) for element in elements)
     name = link.name
-    if name in GO_COMMAND_FILES:
+    # The names the go command looks up are compared without regard to case: a
+    # case-insensitive volume opens ``GO.MOD`` and ``Vendor/modules.txt`` for them.
+    folded = name.casefold()
+    if folded in GO_COMMAND_FILES:
         return True
-    if name == "modules.txt" and link.parents[-1:] == ("vendor",):
+    if folded == VENDOR_MODULES_FILE and [
+        parent.casefold() for parent in link.parents[-1:]
+    ] == [VENDOR_DIRECTORY]:
         return True
     if name.startswith(("_", ".")):
         return False
+    # go/build matches a source suffix against the name as the directory lists it, so
+    # it is compared as written: ``x.GO`` is no Go source.
     return name.endswith(GO_BUILD_SOURCE_SUFFIXES)
 
 

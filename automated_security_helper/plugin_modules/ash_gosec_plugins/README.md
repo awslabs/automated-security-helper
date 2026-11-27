@@ -56,7 +56,10 @@ directory is refused unless a name in its path below its module root (the direct
 the nearest `go.mod`) cannot be part of an import path, since ASH cannot tell which
 packages are imported. A link leaving the tree in a directory that another link inside
 the tree leads to is judged under that link's name too, and the error then names the
-path the `go` command reaches it by. A link to any other file is not opened by
+path the `go` command reaches it by. The names the `go` command looks up (`go.mod`,
+`go.sum`, `go.work`, `go.work.sum` and `vendor/modules.txt`) are compared without
+regard to case, since a case-insensitive volume opens `GO.MOD` for `go.mod`. A link to
+any other file is not opened by
 the `go` command, so ASH leaves it alone (a header that a cgo file includes is read by
 the C compiler under any name, which ASH does not cover).
 

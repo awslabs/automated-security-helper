@@ -53,7 +53,7 @@ scanners:
 
 ## Links leaving the tree
 
-dependency-check walks the target with Apache Ant and follows no link, but some of its analyzers open paths they build from a walked file, and no option leaves one out: the `package.json` beside a lock file, and `node_modules` with the packages under it. ASH does not run it on a directory holding a link leaving it at one of those paths, and the error names the link. The lock files include `yarn.lock` and `pnpm-lock.yaml`, although ASH turns off the analyzers that read them, because the source was not read for what the tool's other analyzers open beside a file. ASH also refuses a directory with an npm lock file whose `packages` object names a path that leads outside the directory. Every other link is never reached, so ASH leaves it alone.
+dependency-check walks the target with Apache Ant and follows no link, but some of its analyzers open paths they build from a walked file, and no option leaves one out: the `package.json` beside a lock file, and `node_modules` with the packages under it. ASH does not run it on a directory holding a link leaving it at one of those paths, and the error names the link. The lock files include `yarn.lock` and `pnpm-lock.yaml`, although ASH turns off the analyzers that read them, because the source was not read for what the tool's other analyzers open beside a file. ASH also refuses a directory with an npm lock file whose `packages` object names a path that leads outside the directory. The names the analyzers look up (`package.json`, `node_modules` and the lock files) are compared without regard to case, since a case-insensitive volume opens `PACKAGE.JSON` for `package.json`. Every other link is never reached, so ASH leaves it alone.
 
 ## Severity
 
