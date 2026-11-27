@@ -10,7 +10,12 @@ from pathlib import Path
 
 import pytest
 
-from automated_security_helper.config.config_linter import ConfigLinter
+from automated_security_helper.config.config_linter import (
+    ConfigLinter,
+    LintCategory,
+    LintSeverity,
+    UnusedSuppressionsNotEditable,
+)
 from tests.unit.data_loss.config_rewrites.dl_config_rewrites import (
     COMMENTED_CONFIG,
 )
@@ -95,11 +100,9 @@ def test_the_edit_comments_out_the_unused_entry_and_keeps_every_other_line(
     [
         pytest.param({"unused_suppressions": {"a": 1}}, id="member-is-an-object"),
         pytest.param([ENTRY_B102], id="document-is-a-list"),
-        pytest.param({"summary": {}}, id="member-missing"),
-        pytest.param({"unused_suppressions": []}, id="member-empty"),
     ],
 )
-def test_a_report_that_lists_nothing_usable_comments_nothing_out(
+def test_a_report_that_is_not_a_report_is_refused_whole_and_lint_names_it(
     cfg, report_path, document
 ):
     before = cfg.read_bytes()
@@ -107,6 +110,23 @@ def test_a_report_that_lists_nothing_usable_comments_nothing_out(
     content, fixed, _ = _fix(cfg)
     assert fixed == []
     assert content.encode("utf-8") == before
+    assert any("Failed to read unused suppressions" in m for m in _lint_messages(cfg))
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        pytest.param({"summary": {}}, id="member-missing"),
+        pytest.param({"unused_suppressions": []}, id="member-empty"),
+    ],
+)
+def test_a_report_that_lists_nothing_comments_nothing_out(cfg, report_path, document):
+    before = cfg.read_bytes()
+    _write_report(report_path, document)
+    content, fixed, _ = _fix(cfg)
+    assert fixed == []
+    assert content.encode("utf-8") == before
+    assert not any("Failed to read" in m for m in _lint_messages(cfg))
 
 
 def test_a_truncated_report_comments_nothing_out_and_lint_names_it(cfg, report_path):
@@ -151,6 +171,7 @@ def test_an_unknown_top_level_member_in_the_report_is_ignored(cfg, report_path):
     _write_report(report_path, document)
     _, fixed, _ = _fix(cfg)
     assert len(fixed) == 1
+    assert not any("Failed to read" in m for m in _lint_messages(cfg))
 
 
 def test_a_large_reason_in_an_entry_is_read_without_trouble(cfg, report_path):
@@ -183,15 +204,18 @@ def test_a_repeated_unused_suppressions_key_is_refused_and_nothing_is_edited(
 def test_an_entry_that_is_not_a_suppression_is_named_and_the_others_stay_offered(
     cfg, report_path
 ):
-    _write_report(report_path, _report_dict(["B102", ENTRY_B103]))
-    messages = _lint_messages(cfg)
-    joined = "\n".join(messages)
-    assert "unused_suppressions[0]" in joined
-    assert "is not a suppression" in joined
+    _write_report(report_path, _report_dict([CANARY, ENTRY_B103]))
+    result = ConfigLinter.lint(cfg, check_unused=True)
+    named = [i for i in result.issues if "is not a suppression" in i.message]
+    assert len(named) == 1
+    assert "unused_suppressions[0]" in named[0].message
+    assert named[0].severity == LintSeverity.WARNING
+    assert named[0].category == LintCategory.SUPPRESSION_UNUSED
+    joined = "\n".join(i.message for i in result.issues)
     assert "src/three.py" in joined
+    assert CANARY not in joined
     _, fixed, _ = _fix(cfg)
     assert len(fixed) == 1
-    assert CANARY not in joined
 
 
 def test_a_config_that_is_a_directory_is_refused(tmp_path, report_path):
@@ -211,34 +235,53 @@ def test_a_json_config_cannot_hold_a_comment_and_is_refused(tmp_path):
     assert path.read_bytes() == before
 
 
+_ENTRY_LINES = "    - rule_id: B102\n      path: src/two.py\n      reason: r\n"
+
+
 @pytest.mark.parametrize(
-    "config_text",
+    ("config_text", "reason"),
     [
         pytest.param(
-            "project_name: demo\nglobal_settings:\n  suppressions:\n"
-            "    - {rule_id: B102, path: src/two.py, reason: r}\n",
-            id="flow-style-entry-list-item",
+            "project_name: demo\nglobal_settings:\n  suppressions:"
+            " [{rule_id: B102, path: src/two.py, reason: r}]\n",
+            "flow sequence",
+            id="flow-sequence",
         ),
         pytest.param(
-            "project_name: demo\nglobal_settings:\n  suppressions: &s\n"
-            "    - rule_id: B102\n      path: src/two.py\n      reason: r\n",
+            "project_name: demo\nglobal_settings:\n  suppressions: &s\n" + _ENTRY_LINES,
+            "anchored",
             id="anchor-on-the-list",
+        ),
+        pytest.param(
+            "project_name: demo\nglobal_settings:\n  suppressions: !!seq\n"
+            + _ENTRY_LINES,
+            "tag",
+            id="tag-on-the-list",
+        ),
+        pytest.param(
+            "project_name: demo\nglobal_settings:\n  severity_threshold: LOW\n"
+            "global_settings:\n  suppressions:\n" + _ENTRY_LINES,
+            "'global_settings' is written more than once",
+            id="repeated-global-settings",
+        ),
+        pytest.param(
+            "project_name: demo\nglobal_settings:\n  suppressions: []\n"
+            "  suppressions:\n" + _ENTRY_LINES,
+            "'global_settings.suppressions' is written more than once",
+            id="repeated-suppressions",
         ),
     ],
 )
-def test_a_list_the_text_edit_cannot_edit_safely_is_left_byte_for_byte(
-    tmp_path, report_path, config_text
+def test_a_list_the_text_edit_cannot_edit_safely_is_refused_by_name(
+    tmp_path, report_path, config_text, reason
 ):
     path = tmp_path / ".ash.yaml"
     write_text(path, config_text)
     before = path.read_bytes()
     _write_report(report_path, _report_dict([ENTRY_B102]))
-    try:
-        content, fixed, _ = _fix(path)
-    except (ValueError, OSError):
-        content, fixed = before.decode("utf-8"), []
+    with pytest.raises(UnusedSuppressionsNotEditable, match=reason):
+        _fix(path)
     assert path.read_bytes() == before
-    assert fixed == [] or content != before.decode("utf-8")
 
 
 def test_a_report_that_lists_scanners_that_did_not_run_comments_nothing_out(

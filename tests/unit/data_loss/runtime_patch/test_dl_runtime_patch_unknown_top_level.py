@@ -75,6 +75,7 @@ def test_an_add_at_a_plugin_section_below_a_declared_key_is_kept():
     ops = [{"op": "add", "path": "/scanners/banditt", "value": {"enabled": False}}]
     patched = apply_runtime_patch(base_config(), ops, allowlist=OPEN_OVERRIDES)
     assert patched.project_name == "demo"
+    assert patched.model_dump()["scanners"]["banditt"]["enabled"] is False
 
 
 def test_a_replace_at_a_missing_top_level_key_is_still_refused():
