@@ -2,7 +2,6 @@ import copy
 import dataclasses
 import errno
 import hashlib
-import functools
 import json
 import os
 import re
@@ -174,7 +173,9 @@ from automated_security_helper.config.sandbox_grants import (
     untrusted_path,
     working_directory,
 )
-from automated_security_helper.base.options import warning_scope
+from automated_security_helper.base.options import (
+    in_a_warning_scope as _in_a_warning_scope,
+)
 from automated_security_helper.config.config_validator import (
     ConfigValidator,
     _string_leaves,
@@ -1925,18 +1926,6 @@ def _tier_two_source(
         remedy=remedy,
         modules_remedy=f"{remedy} Or name the module with --ash-plugin-modules.",
     )
-
-
-def _in_a_warning_scope(function: Callable[..., Any]) -> Callable[..., Any]:
-    """Run *function* in one warning scope: a plugin option replaced by its
-    default is warned about once per resolution, not once per process."""
-
-    @functools.wraps(function)
-    def scoped(*args: Any, **kwargs: Any) -> Any:
-        with warning_scope():
-            return function(*args, **kwargs)
-
-    return scoped
 
 
 @_in_a_warning_scope

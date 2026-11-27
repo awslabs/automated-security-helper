@@ -36,6 +36,7 @@ import yaml
 from pydantic import BaseModel
 from pydantic_core import core_schema as _core_schema
 
+from automated_security_helper.base.options import in_a_warning_scope
 from automated_security_helper.config.ash_config import (
     ENV_REFERENCE_PATTERN,
     _PluginConfigSegment,
@@ -3932,7 +3933,11 @@ class ConfigValidator:
         "Missing required top-level field: 'project_name'"
     )
 
+    # One warning scope around the whole check: it loads the file, and then
+    # resolves it again for the plugin-module check, so a plugin option replaced
+    # by its default would be warned about twice, once by each.
     @classmethod
+    @in_a_warning_scope
     def check_config_file(
         cls,
         config_path: Path,
