@@ -1772,11 +1772,13 @@ class ScannerExecutor:
                             # never started.
                             scanner_plugin.clear_scan_exit_code()
                         # The same for what reading the last target's report
-                        # repaired or left out: a scanner whose own scan()
-                        # returns early (nothing to audit) never reaches the
-                        # base scan() that starts a record, so the record read
-                        # after it would be the previous target's, filed on a
-                        # target whose report was never read.
+                        # repaired or left out. Every scan a scanner class
+                        # defines starts its own record for the target
+                        # (_with_a_record_for_the_target). This covers a scan
+                        # bound on the instance, which that class wrapper never
+                        # saw: when it returns early (nothing to audit), the
+                        # record read after it would be the previous target's,
+                        # filed on a target whose report was never read.
                         if isinstance(scanner_plugin, ScannerPluginBase):
                             scanner_plugin._start_ingest_record()
                         # Resolved before the scan, so a scanner that cannot be

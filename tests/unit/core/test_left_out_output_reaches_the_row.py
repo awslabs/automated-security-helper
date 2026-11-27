@@ -371,7 +371,9 @@ def _two_rows(tmp_path, monkeypatch, record):
     """Two executor rows for one cfn-nag instance: source, which leaves *record*
     behind as a scanner that isolated an unreadable result would, then converted,
     whose scan returns early, as a scanner's own ``scan()`` does when it has
-    nothing to audit (it never reaches the base ``scan()`` that starts a record)."""
+    nothing to audit. The scan is bound on the instance, which the class wrapper
+    that starts a record for each target never saw, so the executor's own reset
+    is what keeps the source's record off the converted row."""
     context = _context(tmp_path)
     scanner = CfnNagScanner(context=context, config=CfnNagScannerConfig())
 
