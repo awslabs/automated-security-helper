@@ -128,20 +128,35 @@ def test_two_keys_of_a_mapping_reversed_keep_the_later_value_and_are_reported(
     _needles(capture, "2 keys of one mapping")
 
 
+def _warned_once_about_the_extra_names(capture) -> None:
+    """The call just made warned once, naming the two extra field names."""
+    assert len(ash_warnings(capture)) == 1, ash_messages(capture)
+    _needles(capture, "2 extra field names of _Bag")
+
+
 def test_two_extra_field_names_keep_the_later_value_and_are_reported(capture):
     bag = _Bag.model_construct(
         name="x", alpha=1, **{RAW: "earlier-" + CANARY, TWIN: "later"}, omega=3
     )
     expected = {"name": "x", "alpha": 1, TWIN: "later", "omega": 3}
 
+    # The bag itself is left as it is and each dump or read puts a copy in the
+    # form, so each of the three warns once, and the log is cleared between them.
+    capture.clear()
     assert bag.model_dump(mode="json") == expected
+    _warned_once_about_the_extra_names(capture)
+
+    capture.clear()
     assert json.loads(bag.model_dump_json()) == expected
+    _warned_once_about_the_extra_names(capture)
+
+    capture.clear()
     assert (recorded(bag).__pydantic_extra__ or {}) == {
         "alpha": 1,
         TWIN: "later",
         "omega": 3,
     }
-    _needles(capture, "2 extra field names of _Bag")
+    _warned_once_about_the_extra_names(capture)
 
 
 def test_two_members_of_a_set_are_held_once_and_reported(capture):
