@@ -93,27 +93,32 @@ def test_a_document_with_no_fields_is_refused(tmp_path, capture):
     assert_refusal(refusal, MCPResourceError, "Missing required fields")
 
 
-def test_an_empty_file_is_refused(tmp_path, capture):
-    # Which refusal answers first (completion check or reader) is measured when
-    # the case runs; either way the answer is a named refusal, never a result.
-    out, _path = read_results(tmp_path, text="")
+def test_an_empty_file_is_refused_by_file_name(tmp_path, capture):
+    """The completion check only asks that the file exists, so an empty one
+    reaches the reader, which refuses it as text that is not JSON."""
+    out, path = read_results(tmp_path, text="")
     with pytest.raises(MCPResourceError) as refusal:
         get_scan_results(out)
-    assert CANARY not in str(refusal.value)
+    assert_refusal(refusal, MCPResourceError, "Invalid JSON format in file", str(path))
 
 
-def test_a_status_word_that_is_misspelled_is_measured(tmp_path, capture):
+def test_a_status_word_that_is_misspelled_is_refused_by_its_field(tmp_path, capture):
+    """No status is named FAILD, so the model refuses the document and the text
+    names the field, not the word: the word carries CANARY to show it is not
+    repeated."""
     mutated = with_value_at(
-        RESULTS_DOCUMENT, "/scanner_results/semgrep/status", "FAILD"
+        RESULTS_DOCUMENT, "/scanner_results/semgrep/status", "FAILD" + CANARY
     )
     out, _path = read_results(tmp_path, document=mutated)
-    try:
-        answer = get_scan_results(out)
-    except MCPResourceError as refusal:
-        assert CANARY not in str(refusal)
-    else:
-        assert "semgrep" in answer["raw_results"]["scanner_results"]
-        assert "bandit" in answer["raw_results"]["scanner_results"]
+    with pytest.raises(MCPResourceError) as refusal:
+        get_scan_results(out)
+    assert_refusal(
+        refusal,
+        MCPResourceError,
+        "Unexpected error retrieving scan results",
+        "Invalid value at 'scanner_results.semgrep.status'",
+    )
+    assert_not_echoed([str(refusal.value)])
 
 
 def test_sarif_runs_that_are_not_a_list_are_refused(tmp_path, capture):
@@ -155,17 +160,25 @@ def test_a_large_document_is_read_because_the_file_has_no_bound(tmp_path, captur
     assert "semgrep" in answer["raw_results"]["scanner_results"]
 
 
-def test_a_status_with_a_lone_surrogate_is_measured(tmp_path, capture):
+def test_a_status_with_a_lone_surrogate_is_refused_by_its_field(tmp_path, capture):
+    """The status is CANARY and a lone surrogate, which is no status; the refusal
+    names the field and repeats none of the value."""
+    carrying_canary = with_value_at(
+        RESULTS_DOCUMENT, "/scanner_results/semgrep/status", CANARY
+    )
     text = json_text_with_lone_surrogate_at(
-        RESULTS_DOCUMENT, "/scanner_results/semgrep/status"
+        carrying_canary, "/scanner_results/semgrep/status"
     )
     out, _path = read_results(tmp_path, text=text)
-    try:
-        answer = get_scan_results(out)
-    except MCPResourceError as refusal:
-        assert CANARY not in str(refusal)
-    else:
-        assert "bandit" in answer["raw_results"]["scanner_results"]
+    with pytest.raises(MCPResourceError) as refusal:
+        get_scan_results(out)
+    assert_refusal(
+        refusal,
+        MCPResourceError,
+        "Unexpected error retrieving scan results",
+        "Invalid value at 'scanner_results.semgrep.status'",
+    )
+    assert_not_echoed([str(refusal.value)])
 
 
 def test_undecodable_bytes_are_refused_by_file_name(tmp_path, capture):
