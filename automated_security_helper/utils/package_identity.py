@@ -126,8 +126,8 @@ def _warn_not_utf8(lockfile: Path, raw: bytes, start: int) -> None:
     line = raw.count(b"\n", 0, start) + 1
     ASH_LOGGER.warning(
         f"Lockfile '{lockfile}' holds bytes that are not UTF-8 (the first on "
-        f"line {line}); they are read as U+FFFD, the replacement character, so "
-        "its entries still give package identity."
+        f"line {line}), so it gives no package identity; findings located in it "
+        "carry no package_name, package_version or package_path."
     )
 
 
@@ -152,10 +152,11 @@ def load_npm_lock_entries(
             try:
                 text = lockfile.read_text(encoding="utf-8")
             except UnicodeDecodeError as err:
-                # Node and the Go scanners read an invalid byte as U+FFFD and
-                # parse on, so the entries keep their identity.
+                # A package-scoped suppression matches on package_path, so
+                # giving a lockfile identity it did not have would hide findings
+                # the base reported: the file gives no identity, and says so.
                 _warn_not_utf8(lockfile, lockfile.read_bytes(), err.start)
-                text = lockfile.read_text(encoding="utf-8", errors="replace")
+                return None
         else:
             with open_in_scanned_tree(
                 lockfile, scan_root, follow_links_inside=True
@@ -165,14 +166,14 @@ def load_npm_lock_entries(
                 text = raw.decode("utf-8")
             except UnicodeDecodeError as err:
                 _warn_not_utf8(lockfile, raw, err.start)
-                text = raw.decode("utf-8", errors="replace")
+                return None
     except TreeInputRefused as refused:
         ASH_LOGGER.warning(
             f"Lockfile '{refused.path}' was not read for package identity: "
             f"{refused.reason}"
         )
         return None
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         ASH_LOGGER.debug(f"Could not read npm lockfile {lockfile}: {exc}")
         return None
     try:
@@ -195,6 +196,14 @@ def load_npm_lock_entries(
         return None
     packages = data.get("packages") if isinstance(data, dict) else None
     if not isinstance(packages, dict):
+        return None
+    if [key for key, _ in getattr(data, "pairs", ())].count("packages") > 1:
+        # Each entry's data would come from the last writing and its line from
+        # the first: the identity of one entry could be paired with another's.
+        ASH_LOGGER.warning(
+            f"Lockfile '{lockfile}': the key 'packages' is written more than "
+            "once, so it gives no package identity."
+        )
         return None
     repeated = {
         key

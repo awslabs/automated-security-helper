@@ -32,6 +32,16 @@ from tests.unit.data_loss.tool_configs.dl_toolcfg import line_of
 
 pytestmark = [pytest.mark.unit]
 
+_MODE = {"tree": False}
+
+
+@pytest.fixture(autouse=True, params=["no-scan-root", "tree-scan-root"])
+def _scan_root_mode(request):
+    """Run every case with no scan root and with the production call's, where
+    the lockfile is read under the scanned-tree rule."""
+    _MODE["tree"] = request.param == "tree-scan-root"
+
+
 _DOC = {
     "name": "demo",
     "lockfileVersion": 3,
@@ -70,7 +80,8 @@ def _load(tmp_path, content):
         path.write_bytes(content)
     else:
         path.write_text(content, encoding="utf-8", newline="")
-    return load_npm_lock_entries(path)
+    scan_root = path.parent if _MODE["tree"] else None
+    return load_npm_lock_entries(path, scan_root)
 
 
 def _by_key(entries) -> dict:
@@ -148,20 +159,33 @@ def test_an_unknown_field_is_ignored_without_a_warning(tmp_path, capture):
     assert_no_ash_warning(capture)
 
 
-def test_an_undecodable_byte_is_read_as_replacement_and_named(tmp_path, capture):
+def test_an_undecodable_byte_gives_no_identity_and_is_named(tmp_path, capture):
+    # A package-scoped suppression matches on package_path, so a lockfile the
+    # base read as None must not gain identity: no entry is given, so a finding
+    # located in it stays reported at least as often as before.
     doc = copy.deepcopy(_DOC)
     doc["packages"]["node_modules/beta"]["description"] = CANARY + "@@"
     text = json_text(doc)
     data = text.encode("utf-8").replace(b"@@", bytes([0xE9]))
-    entries = _load(tmp_path, data)
-    assert entries is not None
-    assert_siblings_survive(
-        _expected(text), entries, bad_index=None, key=lambda e: e.key
-    )
+    assert _load(tmp_path, data) is None
     assert_ash_warning_naming(
-        capture, "package-lock.json", "not UTF-8", f"line {line_of(text, CANARY)}"
+        capture,
+        "package-lock.json",
+        "not UTF-8",
+        f"line {line_of(text, CANARY)}",
+        "gives no package identity",
     )
     assert_not_echoed(ash_messages(capture))
+
+
+def test_a_repeated_packages_key_gives_no_identity_and_is_named(tmp_path, capture):
+    text = json_text_with_repeated_member(
+        _DOC, "/packages", {"node_modules/alpha": {"version": "9.9.9"}}
+    )
+    assert _load(tmp_path, text) is None
+    assert_ash_warning_naming(
+        capture, "package-lock.json", "'packages'", "more than once"
+    )
 
 
 def test_a_repeated_entry_key_is_skipped_and_named(tmp_path, capture):
