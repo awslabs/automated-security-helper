@@ -6,17 +6,20 @@
 The unit tests of the ggshield scanner pin the argv ASH builds and the environment it
 gives ggshield. Both come from a reading of ggshield 1.56.1's source, and four of the
 readings were never run: that ``rglob("*")`` lists a link to a file under the link's
-own path, that ``--exclude=//<resolved path>`` names that path and no other, that
-``-c`` with ``GITGUARDIAN_DONT_LOAD_ENV`` keeps a ``.env`` and a ``.gitguardian.yaml``
-of the directory ggshield runs in from being loaded, and what ggshield logs when it
-does load them. This runs the pinned ggshield with ASH's own argv and measures each.
+own path, that ``--exclude=/`` before the resolved path (so two slashes lead it) names
+that path and no other, that ``-c`` with ``GITGUARDIAN_DONT_LOAD_ENV`` keeps a ``.env``
+and a ``.gitguardian.yaml`` of the directory ggshield runs in from being loaded, and
+what ggshield logs when it does load them. This runs the pinned ggshield with ASH's
+own argv and measures each.
 
 Nothing can be sent. ggshield runs under ``unshare -rn``, a new user and network
-namespace whose only interface is loopback (the first test records it), with a dummy
-key and ``--instance http://127.0.0.1:9``. It prints the files it would scan
-(``--verbose``) before it asks the service anything, and then its key check meets a
-closed port and it exits 4. The tests skip, with the reason, where ``unshare -rn`` is
-not allowed, or ggshield 1.56.1 cannot be installed or found.
+namespace whose only interface is loopback, with a dummy key and
+``--instance http://127.0.0.1:9``. Each run lists ``/proc/net/dev`` inside that
+namespace, in the same ``unshare`` and before ggshield starts, and its test asserts
+that loopback is all it lists. ggshield prints the files it would scan (``--verbose``)
+before it asks the service anything, and then its key check meets a closed port and it
+exits 4. The tests skip, with the reason, where ``unshare -rn`` is not allowed, or
+ggshield 1.56.1 cannot be installed or found.
 
 Runs in CI in the ``integration-test`` job (``--run-integration``) when the runner can
 install ggshield and make a user namespace.
@@ -24,12 +27,13 @@ install ggshield and make a user namespace.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess  # nosec B404 -- runs the pinned ggshield in a namespace with no network
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, NamedTuple, Optional
 
 import pytest
 
@@ -107,19 +111,10 @@ def unshare() -> str:
     return program
 
 
-def _interfaces(unshare: str) -> List[str]:
-    """The network interfaces a new namespace holds, as /proc/net/dev lists them."""
-    shown = subprocess.run(  # nosec B603 -- a fixed program and arguments, no shell
-        [unshare, "-rn", "cat", "/proc/net/dev"],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=True,
-    )
+def _interface_names(listing: str) -> List[str]:
+    """The interface names in a ``/proc/net/dev`` listing: the lines that hold a colon."""
     return [
-        line.split(":", 1)[0].strip()
-        for line in shown.stdout.splitlines()
-        if ":" in line
+        line.split(":", 1)[0].strip() for line in listing.splitlines() if ":" in line
     ]
 
 
@@ -210,6 +205,25 @@ def tree(tmp_path) -> Path:
     return source
 
 
+#: What the shell that ``unshare`` starts runs. ``$1`` is the line that ends the
+#: listing and the rest is the command. It lists the interfaces of the namespace it is
+#: in, ends the listing with that line, and becomes the command, so the listing is
+#: read in the namespace the command then runs in. The text is fixed: the command and
+#: its arguments reach it as arguments and are never part of it.
+_LIST_THEN_EXEC = 'cat /proc/net/dev && echo "$1" && shift && exec "$@"'
+#: The line that ends the interface listing on stdout, before the command's output.
+_LISTING_END = "end of the interface listing"
+
+
+class _Run(NamedTuple):
+    """A run in the namespace: ggshield's exit code and stderr, and the interfaces the
+    namespace held when the run started."""
+
+    returncode: int
+    stderr: str
+    interfaces: List[str]
+
+
 def _run_in_namespace(
     unshare: str,
     program: str,
@@ -217,14 +231,27 @@ def _run_in_namespace(
     options: List[str],
     env: Dict[str, str],
     cwd: Path,
-) -> subprocess.CompletedProcess:
+) -> _Run:
     """ASH's argv, minus its program name, with ``options`` of ggshield's own before it.
 
     The options are top-level ones (``--verbose``, ``--debug``, ``--instance``), so
-    they go before ``-c`` and the subcommands.
+    they go before ``-c`` and the subcommands. The same ``unshare`` that starts the
+    command first lists the interfaces its namespace holds, so ``interfaces`` is what
+    this run's own namespace held: a run started without ``-n`` lists the host's.
     """
-    return subprocess.run(  # nosec B603 -- the installed tool in a namespace, no shell
-        [unshare, "-rn", program, *options, *argv[1:]],
+    shown = subprocess.run(  # nosec B603 -- a fixed sh text, then the installed tool
+        [
+            unshare,
+            "-rn",
+            "sh",
+            "-c",
+            _LIST_THEN_EXEC,
+            "sh",
+            _LISTING_END,
+            program,
+            *options,
+            *argv[1:],
+        ],
         env=env,
         cwd=cwd,
         capture_output=True,
@@ -233,6 +260,10 @@ def _run_in_namespace(
         timeout=RUN_TIMEOUT_S,
         check=False,
     )
+    listing, found, _ = shown.stdout.partition(f"{_LISTING_END}\n")
+    # No end line means the listing never finished: no interfaces, so a test fails.
+    interfaces = _interface_names(listing) if found else []
+    return _Run(shown.returncode, shown.stderr, interfaces)
 
 
 def _listed(stderr: str) -> List[str]:
@@ -240,8 +271,19 @@ def _listed(stderr: str) -> List[str]:
     return re.findall(r"^- (/.*)$", stderr, flags=re.MULTILINE)
 
 
-def test_the_namespace_holds_nothing_but_loopback(unshare):
-    assert _interfaces(unshare) == ["lo"]
+def test_the_namespace_holds_nothing_but_loopback(unshare, tmp_path):
+    """The namespace the run helper makes, which every ggshield run is made in."""
+    run = _run_in_namespace(
+        unshare,
+        sys.executable,
+        [sys.executable, "-c", "pass"],
+        [],
+        {"PATH": os.environ["PATH"]},
+        tmp_path,
+    )
+
+    assert run.returncode == 0, run.stderr[-2000:]
+    assert run.interfaces == ["lo"], run.interfaces
 
 
 def test_the_link_leaving_the_tree_is_listed_without_the_exclude_and_not_with_it(
@@ -257,8 +299,12 @@ def test_the_link_leaving_the_tree_is_listed_without_the_exclude_and_not_with_it
     without = [token for token in argv if not token.startswith("--exclude=")]
     control = _run_in_namespace(unshare, ggshield, without, options, env, cwd)
 
+    # Each run's own namespace held loopback and nothing else.
+    assert with_exclude.interfaces == ["lo"], with_exclude.interfaces
+    assert control.interfaces == ["lo"], control.interfaces
+    # One slash and then the resolved root, which starts with a slash of its own.
     assert [token for token in argv if token.startswith("--exclude=")] == [
-        f"--exclude=//{root}/link_out.txt"
+        f"--exclude=/{root}/link_out.txt"
     ], argv
     # The control: without the exclude ggshield does list the link, so its absence
     # above is the exclude's doing, and the pattern names the path ggshield walks.
@@ -287,6 +333,7 @@ def test_ggshield_run_in_the_tree_loads_neither_the_dot_env_nor_the_config(
     run = _run_in_namespace(unshare, ggshield, argv, options, env, tree)
 
     log = run.stderr
+    assert run.interfaces == ["lo"], run.interfaces
     assert run.returncode == SERVER_UNAVAILABLE, log[-2000:]
     assert "Not loading .env, GITGUARDIAN_DONT_LOAD_ENV is set" in log, log[-2000:]
     assert "Loading environment file" not in log, log[-2000:]
@@ -298,16 +345,23 @@ def test_ggshield_run_in_the_tree_loads_neither_the_dot_env_nor_the_config(
 def test_control_without_those_options_ggshield_loads_both_files(
     unshare, ggshield, tree, tmp_path
 ):
-    """The same run with ``-c`` and the variable taken away: both files are loaded."""
+    """The same run with ``-c`` and the variable taken away: both files are loaded.
+
+    ``--no-check-for-updates`` stays. Without it ggshield's update check runs when it
+    exits: its name lookup can reach the host's resolver through a socket the namespace
+    shares, and the check writes to the user's real cache.
+    """
     scanner = _scanner(tmp_path, tree)
     argv, _, env = scanner._execute_scan(tree, "source", [])
-    bare = [*argv[:1], *argv[4:]]
-    assert bare[1:4] == ["secret", "scan", "path"], argv
+    config_at = argv.index("-c")
+    bare = [*argv[:config_at], *argv[config_at + 2 :]]
+    assert bare[1:5] == ["--no-check-for-updates", "secret", "scan", "path"], argv
     options = ["--debug", "--instance", LOOPBACK_INSTANCE]
     unprotected = {name: value for name, value in env.items() if name != DONT_LOAD_ENV}
 
     run = _run_in_namespace(unshare, ggshield, bare, options, unprotected, tree)
 
     log = run.stderr
+    assert run.interfaces == ["lo"], run.interfaces
     assert "Loading environment file" in log, log[-2000:]
     assert "Loaded local config from" in log, log[-2000:]
