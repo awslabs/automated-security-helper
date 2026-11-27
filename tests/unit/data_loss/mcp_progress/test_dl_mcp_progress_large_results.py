@@ -64,9 +64,10 @@ def large_output(tmp_path_factory):
 def test_one_poll_reads_every_scanner_of_a_large_file_through_both_views(
     large_output,
 ):
-    """The status summary and the progress view each read the file once, as one
-    poll's two reads do; every scanner, status and finding count is the one the
-    file holds."""
+    """One poll's two reads of the 20,000-result file. The status summary lists
+    every scanner with its status and skips none. The progress view gives every
+    scanner its status and its finding count, and the scan its total, as the file
+    holds them."""
     summary = scan_tracking.summarize_scanner_statuses(large_output)
     scan = scan_tracking.create_scan_progress_from_files("scan-1", large_output)
 
