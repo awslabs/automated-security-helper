@@ -79,9 +79,27 @@ def confined_path(root: Path, *parts: str) -> Optional[Path]:
     return joined
 
 
+#: The cause recorded for a lock entry that no harvest directory is free for.
+_NO_FREE_DIRECTORY = (
+    "the two harvest directories it could use are already held by other sdist "
+    "pins, so nothing was written over them"
+)
+
+
+def _folded(directory: Path) -> str:
+    """A harvest directory as a key that is the same whatever case its names are in.
+
+    A filesystem that folds case (Windows, macOS) makes two names that differ
+    only by case one directory, so a directory is keyed with its case folded on
+    every platform: the same lock entries are placed the same way wherever the
+    scan runs.
+    """
+    return str(directory).casefold()
+
+
 @dataclass(frozen=True)
 class _Writer:
-    """A lock entry whose harvest wrote into a harvest directory.
+    """A lock entry whose harvest was written to a harvest directory.
 
     ``pin`` is the entry's sdist sha256. It is never None here: a harvest runs
     only for an entry that pins its sdist.
@@ -95,25 +113,86 @@ class _Writer:
         return f"the entry in {self.package.lock_display} (pin {self.pin[:12]}...)"
 
 
-@dataclass
-class _SharedHarvest:
-    """What the harvests of one name and version have left in their one directory.
+@dataclass(frozen=True)
+class _Placement:
+    """Where one lock entry's harvest is written.
 
-    Two lock entries of one name and version share the directory
-    ``sdist-locks/<name>/<version>``, so a later harvest writes over the files
-    of an earlier one and leaves in place the files it does not ship. ``files``
-    holds every lockfile on disk there with the entry whose harvest wrote it
-    last; ``manifest`` is the entry whose ``harvest-manifest.json`` is there.
+    ``beside`` is the entry that holds the version directory when ``directory``
+    is the pin-qualified directory of a pin that no harvest of this run has been
+    written to yet; it is None for every other placement.
     """
 
-    files: Dict[str, _Writer]
-    manifest: _Writer
+    directory: Path
+    beside: Optional[_Writer] = None
 
 
-def _named_with_owners(files: Dict[str, _Writer]) -> str:
-    """``Cargo.lock from the entry in uv.lock (pin 0123456789ab...)``, by name."""
-    parts = [f"{name} from {files[name].described()}" for name in sorted(files)]
-    return ", ".join(parts)
+class _HarvestDirectories:
+    """The harvest directories of one run, and the sdist pin each one holds.
+
+    The first harvest of a name and version is written to
+    ``sdist-locks/<name>/<version>/``. A later lock entry of that name and
+    version that pins a different sdist is written to
+    ``sdist-locks/<name>/<version>-<pin12>/``, ``pin12`` being the first 12 hex
+    digits of its sdist sha256, with a manifest of its own. Both archives are
+    read, no harvest writes over another's files, and each file's provenance
+    comes from the manifest in its own directory. A repeat of a pin that already
+    holds a directory is written there again, with the same bytes. A directory
+    is held by the first harvest written to it: an entry that is skipped holds
+    none.
+    """
+
+    def __init__(self, root: Path) -> None:
+        self._root = root
+        self._held: Dict[str, _Writer] = {}
+
+    def _directory(self, package: FlaggedPackage, version_directory: str) -> Path:
+        directory = confined_path(self._root, package.name, version_directory)
+        if directory is None:
+            raise RuntimeError("the harvest destination is outside its root")
+        return directory
+
+    def choose(self, package: FlaggedPackage, pin: str) -> Optional[_Placement]:
+        """Where the harvest of *package*, which pins *pin*, is written.
+
+        None when the version directory and the pin-qualified one are both held
+        by other pins. Only a version that itself reads ``<version>-<pin12>``, or
+        two pins that share their first 12 hex digits, get there.
+        """
+        plain = self._directory(package, package.version)
+        holder = self._held.get(_folded(plain))
+        if holder is None or holder.pin == pin:
+            return _Placement(plain)
+        qualified = self._directory(package, f"{package.version}-{pin[:12]}")
+        other = self._held.get(_folded(qualified))
+        if other is None:
+            return _Placement(qualified, beside=holder)
+        if other.pin == pin:
+            return _Placement(qualified)
+        return None
+
+    def hold(self, directory: Path, writer: _Writer) -> None:
+        """Record that *writer*'s harvest was written to *directory*.
+
+        The first harvest written to a directory holds it.
+        """
+        self._held.setdefault(_folded(directory), writer)
+
+
+def _beside_text(package: FlaggedPackage, pin: str, beside: _Writer) -> str:
+    """The warning for a harvest written beside another pin's.
+
+    Constant text, the name and version that passed ``PACKAGE_IDENTIFIER_RE``,
+    12-character pin prefixes and lock displays: nothing a lock entry wrote is
+    echoed.
+    """
+    return (
+        f"sdist harvest of {package.name} {package.version}: the lock entry in "
+        f"{package.lock_display} (pin {pin[:12]}...) pins a different sdist from "
+        f"{beside.described()}, which shares its name and version, so it was "
+        f"harvested into {HARVEST_DIR_NAME}/{package.name}/"
+        f"{package.version}-{pin[:12]}/ with its own manifest; both archives are "
+        "harvested"
+    )
 
 
 class SdistLockHarvesterConverterConfig(ConverterPluginConfigBase):
@@ -146,14 +225,17 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
     materializing only its recognized embedded lockfiles
     (``Cargo.lock``, ``go.sum``, ``package-lock.json``) into the converted
     target, under ``sdist-locks/<package>/<version>/``, beside a provenance
-    manifest. The existing pinned scanners then read them in their ordinary
-    converted-target pass: syft indexes the packages into the SBOM, and grype and
-    trivy match advisories against them. Offline, or on any refused fetch, the
-    affected packages are skipped and recorded as one visible
-    ``ash-sbom-harvest-skipped`` fact per cause, never a silent gap; a cache in
-    the user-level cache directory -- outside the scanned tree, keyed by the
-    sdist's sha256, each file re-verified against its recorded digest before it
-    is served -- serves warmed entries without network even offline.
+    manifest. A later lock entry of that package and version that pins a
+    different sdist is written to ``sdist-locks/<package>/<version>-<pin12>/``
+    instead, with a manifest of its own, so both archives are read and no
+    harvest writes over another's files. The existing pinned scanners then read
+    them in their ordinary converted-target pass: syft indexes the packages into
+    the SBOM, and grype and trivy match advisories against them. Offline, or on
+    any refused fetch, the affected packages are skipped and recorded as one
+    visible ``ash-sbom-harvest-skipped`` fact per cause, never a silent gap; a
+    cache in the user-level cache directory -- outside the scanned tree, keyed by
+    the sdist's sha256, each file re-verified against its recorded digest before
+    it is served -- serves warmed entries without network even offline.
     """
 
     display_name = "Sdist lock harvester"
@@ -332,21 +414,22 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
     def _materialize(
         self,
         package: FlaggedPackage,
+        destination: Path,
         cached_dir: Path,
         lockfiles: List[str],
         sources: Dict[Path, str],
     ) -> List[Path]:
-        """Copy a package's verified, cached lockfiles into the converted target.
+        """Copy a package's verified, cached lockfiles into ``destination``.
 
-        Layout: ``<results>/sdist-locks/<name>/<version>/<lockfile>`` beside
-        ``harvest-manifest.json``. The manifest carries the provenance the syft
-        scanner stamps onto each harvested component.
+        Layout: ``<destination>/<lockfile>`` beside ``harvest-manifest.json``,
+        where ``destination`` is ``<results>/sdist-locks/<name>/<version>`` or,
+        for a later pin of that name and version,
+        ``<results>/sdist-locks/<name>/<version>-<pin12>``; ``_HarvestDirectories``
+        decides which. The manifest carries the provenance the syft scanner
+        stamps onto each harvested component of that directory: the package,
+        version and parent purl the lock entry gives, and its own sdist URL,
+        sha256 and lockfiles.
         """
-        destination = confined_path(
-            self.results_dir.joinpath(HARVEST_DIR_NAME), package.name, package.version
-        )
-        if destination is None:
-            raise RuntimeError("the harvest destination is outside its root")
         destination.mkdir(parents=True, exist_ok=True)
         written: List[Path] = []
         for basename in sorted(lockfiles):
@@ -535,9 +618,11 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
         Returns the files written under the converted target. Skips are grouped
         into one ``ash-sbom-harvest-skipped`` record per cause, each naming the
         packages it covers, so an SBOM's incompleteness is a visible fact and
-        one cause does not scatter into a record per lockfile. A lock entry whose
-        harvest a later entry of the same name and version replaced is recorded
-        the same way, naming the files that were replaced.
+        one cause does not scatter into a record per lockfile. A later lock entry
+        of a name and version that a different sdist pin already holds is
+        harvested into a directory of its own beside the first and named in one
+        warning; it is recorded as skipped only when both directories it could
+        use are held by other pins.
         """
         options = harvest_options_of(getattr(self.context, "config", None))
         if not options["enabled"]:
@@ -579,12 +664,10 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
         self.results_dir.mkdir(parents=True, exist_ok=True)
         results: List[Path] = []
         sources: Dict[Path, str] = {}
-        # (name, version) -> what the harvests of that name and version have left
-        # in their one directory: each lockfile with the entry that wrote it last,
-        # and the entry whose manifest is there. Two lock entries of one name and
-        # version share the directory, so a later entry pinning other bytes
-        # replaces what an earlier one wrote; the replacement is named.
-        harvested_pins: Dict[Tuple[str, str], _SharedHarvest] = {}
+        # The harvest directories this run has written, and the sdist pin each
+        # one holds: a later entry of one name and version that pins other bytes
+        # goes to a directory of its own instead of writing over the first.
+        directories = _HarvestDirectories(self.results_dir.joinpath(HARVEST_DIR_NAME))
         # cause -> [(lock display, "name version (sha prefix)"), ...]; one
         # grouped record per cause below.
         skips: Dict[str, List[Tuple[str, str]]] = {}
@@ -646,7 +729,7 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
                             offline=offline,
                             results=results,
                             sources=sources,
-                            harvested_pins=harvested_pins,
+                            directories=directories,
                             skip=skip,
                         )
                     except Exception as error:
@@ -694,10 +777,15 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
         offline: bool,
         results: List[Path],
         sources: Dict[Path, str],
-        harvested_pins: Dict[Tuple[str, str], _SharedHarvest],
-        skip,
+        directories: _HarvestDirectories,
+        skip: Callable[[FlaggedPackage, str], None],
     ) -> None:
-        """Harvest one flagged package, or record why it was skipped."""
+        """Harvest one flagged package, or record why it was skipped.
+
+        The directory a harvest is written to is chosen once, before the cache is
+        read or anything is fetched: a cache hit and a fetch place a pin the same
+        way, and nothing is fetched for an entry that no directory is free for.
+        """
         if package.rejected_reason is not None:
             skip(package, package.rejected_reason)
             return
@@ -708,6 +796,10 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
             )
             return
         pin = package.sdist_sha256
+        placement = directories.choose(package, pin)
+        if placement is None:
+            skip(package, _NO_FREE_DIRECTORY)
+            return
         cached = self._cached_lockfiles(cache_root, package, ecosystems)
         if cached is not None:
             if not cached:
@@ -717,15 +809,16 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
                     f"({', '.join(sorted(ECOSYSTEM_LOCKFILES[e] for e in ecosystems if e in ECOSYSTEM_LOCKFILES))})",
                 )
                 return
-            results.extend(
-                self._materialize(
-                    package,
-                    self._confined_entry(cache_root, package),
-                    cached,
-                    sources,
-                )
+            self._write_harvest(
+                package,
+                pin,
+                placement,
+                cached,
+                cache_root=cache_root,
+                directories=directories,
+                results=results,
+                sources=sources,
             )
-            self._note_replaced_harvest(package, pin, harvested_pins, cached, skip)
             return
         if offline:
             skip(
@@ -784,88 +877,51 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
                 f"({', '.join(sorted(ECOSYSTEM_LOCKFILES[e] for e in ecosystems if e in ECOSYSTEM_LOCKFILES))})",
             )
             return
+        self._write_harvest(
+            package,
+            pin,
+            placement,
+            harvested,
+            cache_root=cache_root,
+            directories=directories,
+            results=results,
+            sources=sources,
+        )
+
+    def _write_harvest(
+        self,
+        package: FlaggedPackage,
+        pin: str,
+        placement: _Placement,
+        lockfiles: List[str],
+        *,
+        cache_root: Path,
+        directories: _HarvestDirectories,
+        results: List[Path],
+        sources: Dict[Path, str],
+    ) -> None:
+        """Write a package's harvest where it was placed, and name a split.
+
+        A directory is held only once its files are written, so an entry whose
+        harvest fails holds none. A harvest written to the pin-qualified
+        directory beside another pin's is named in one warning, which says both
+        archives are harvested.
+        """
         results.extend(
             self._materialize(
                 package,
+                placement.directory,
                 self._confined_entry(cache_root, package),
-                harvested,
+                lockfiles,
                 sources,
             )
         )
-        self._note_replaced_harvest(package, pin, harvested_pins, harvested, skip)
-
-    @staticmethod
-    def _note_replaced_harvest(
-        package: FlaggedPackage,
-        pin: str,
-        harvested_pins: Dict[Tuple[str, str], _SharedHarvest],
-        lockfiles: List[str],
-        skip: Callable[[FlaggedPackage, str], None],
-    ) -> None:
-        """Record a harvest, and name what it replaced in the shared directory.
-
-        Two lock entries of one name and version share one harvest directory, so
-        the later entry's harvest replaces the earlier one's (what a scan has
-        always read): its files are written over files of the same names, a
-        file the later archive does not ship stays where it was, and the
-        manifest the syft scanner stamps every component under the directory
-        from becomes the later entry's. Nothing is written here; the loss is
-        named so it is not silent.
-
-        An entry one of whose files a different pin overwrote is recorded once,
-        through ``skip``, as an ``ash-sbom-harvest-skipped`` input that names the
-        files replaced and no others, since a file that stayed is still scanned.
-        The warning names each replaced file and each file left beside the
-        harvest, with the entry that wrote it last. A repeat of the pin whose
-        manifest is there changes nothing a scan reads and is not named.
-        """
-        writer = _Writer(package, pin)
-        key = (package.name, package.version)
-        shared = harvested_pins.get(key)
-        if shared is None:
-            harvested_pins[key] = _SharedHarvest(
-                files=dict.fromkeys(lockfiles, writer), manifest=writer
+        directories.hold(placement.directory, _Writer(package, pin))
+        if placement.beside is not None:
+            ASH_LOGGER.warning(
+                shown_on_one_line(_beside_text(package, pin, placement.beside)),
+                extra=NO_MARKUP,
             )
-            return
-        earlier = shared.manifest
-        replaced: Dict[str, _Writer] = {}
-        kept: Dict[str, _Writer] = {}
-        for name, owner in shared.files.items():
-            if name not in lockfiles:
-                kept[name] = owner
-            elif owner.pin != pin:
-                replaced[name] = owner
-        shared.files.update(dict.fromkeys(lockfiles, writer))
-        shared.manifest = writer
-        if earlier.pin == pin:
-            return
-        replaced_by_owner: Dict[_Writer, List[str]] = {}
-        for name in sorted(replaced):
-            replaced_by_owner.setdefault(replaced[name], []).append(name)
-        for owner, names in replaced_by_owner.items():
-            skip(
-                owner.package,
-                "a later lock entry of the same name and version pins a different "
-                f"sdist, and its harvest replaced this entry's {', '.join(names)}",
-            )
-        text = (
-            f"sdist harvest of {package.name} {package.version}: the lock entry in "
-            f"{package.lock_display} (pin {pin[:12]}...) replaced the harvest of "
-            f"{earlier.described()}, which shares its name and version, so the scan "
-            "reads the later one"
-        )
-        if replaced:
-            text += (
-                f"; {_named_with_owners(replaced)} "
-                f"{'was' if len(replaced) == 1 else 'were'} replaced"
-            )
-        if kept:
-            text += (
-                f"; {_named_with_owners(kept)} "
-                f"{'stays' if len(kept) == 1 else 'stay'} beside it, and the kept "
-                "files now carry the later archive's provenance"
-            )
-        ASH_LOGGER.warning(shown_on_one_line(text), extra=NO_MARKUP)
 
     @staticmethod
     def _confined_entry(cache_root: Path, package: FlaggedPackage) -> Path:

@@ -13,7 +13,7 @@ import json
 import tarfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 import pytest
 
@@ -348,12 +348,18 @@ def manifest_of(converter: SdistLockHarvester, name: str, version: str) -> dict:
     )
 
 
-def expected_manifest(name: str, version: str, url: str, payload: bytes) -> dict:
+def expected_manifest(
+    name: str,
+    version: str,
+    url: str,
+    payload: bytes,
+    lockfiles: Sequence[str] = ("Cargo.lock",),
+) -> dict:
     return {
         "package": name,
         "version": version,
         "parent_purl": f"pkg:pypi/{name}@{version}",
         "sdist_url": url,
         "sdist_sha256": sha256_of(payload),
-        "lockfiles": ["Cargo.lock"],
+        "lockfiles": list(lockfiles),
     }

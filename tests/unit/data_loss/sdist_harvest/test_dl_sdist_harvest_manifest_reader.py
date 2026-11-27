@@ -1,10 +1,11 @@
 """How the provenance stamp reads harvest manifests, as it reads them today.
 
 These cases record the current rules so a later change to them is visible: where
-manifests are read from, which fields are checked, and what happens to a
-manifest that cannot be read. One manifest of three is rewritten in each case.
-A manifest that cannot be read is skipped with a debug line, the others are
-kept, and the components of the skipped one stay in the SBOM.
+manifests are read from, which directory names a manifest is keyed by, which
+fields are checked, and what happens to a manifest that cannot be read. One
+manifest of three is rewritten in each case. A manifest that cannot be read is
+skipped with a debug line, the others are kept, and the components of the
+skipped one stay in the SBOM.
 """
 
 import json
@@ -157,6 +158,43 @@ def test_a_manifest_one_level_too_shallow_is_not_read(work, capture):
 
     assert_mapping_survives(_view(GOOD), _view(found), bad_key="betapkg/2.0.0")
     assert "betapkg/2.0.0" not in _view(found)
+    assert_no_ash_warning(capture)
+
+
+def test_manifests_with_the_same_package_and_version_in_two_directories_are_both_read(
+    work, capture
+):
+    later_directory = "2.0.0-0123456789ab"
+    later = HarvestManifest(
+        package="betapkg",
+        version="2.0.0",
+        parent_purl="pkg:pypi/betapkg@2.0.0",
+        sdist_url="https://mirror.test.invalid/betapkg-2.0.0.tar.gz",
+        sdist_sha256=sha256_of("betapkg-later"),
+        lockfiles=["go.sum"],
+    )
+    path = _manifest_path(work, "betapkg", later_directory)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_text(path, later.to_json() + "\n")
+
+    found = harvest_manifests_under(work)
+
+    expected = _view(GOOD)
+    expected[f"betapkg/{later_directory}"] = asdict(later)
+    assert _view(found) == expected
+    assert_no_ash_warning(capture)
+
+
+def test_a_manifest_is_keyed_by_the_directory_that_holds_it(work, capture):
+    document = _bad_document()
+    document.update(package="gammapkg", version="9.9.9")
+    write_text(_manifest_path(work, "alphapkg", "1.0.0"), json.dumps(document))
+
+    found = harvest_manifests_under(work)
+
+    expected = _view(GOOD)
+    expected["alphapkg/1.0.0"] = document
+    assert _view(found) == expected
     assert_no_ash_warning(capture)
 
 
