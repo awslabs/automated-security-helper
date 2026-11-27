@@ -136,12 +136,24 @@ def test_pin_a_listing_with_a_name_that_is_not_utf8_answers_none_under_the_windo
     tmp_path, monkeypatch
 ):
     use_codec(monkeypatch, "surrogatepass")
-    use_git(
+    stand_in = use_git(
         monkeypatch,
         GitStandIn(nul_joined(b"src/a.py", b"src/" + ODD, b"src/b.py")),
     )
 
     assert gss.git_index_paths_below(tmp_path, "src") is None
+    # The listing was asked for and answered, so the None is the decode's.
+    assert [argv for argv in stand_in.calls if "ls-files" in argv], stand_in.calls
+
+
+def test_control_the_same_listing_without_the_odd_name_is_answered_under_the_windows_codec(
+    tmp_path, monkeypatch
+):
+    use_codec(monkeypatch, "surrogatepass")
+    stand_in = use_git(monkeypatch, GitStandIn(nul_joined(b"src/a.py", b"src/b.py")))
+
+    assert gss.git_index_paths_below(tmp_path, "src") == ["src/a.py", "src/b.py"]
+    assert [argv for argv in stand_in.calls if "ls-files" in argv], stand_in.calls
 
 
 def test_pin_the_shared_decoder_keeps_the_bad_byte_as_a_surrogate_everywhere():
