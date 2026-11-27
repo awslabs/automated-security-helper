@@ -120,9 +120,12 @@ _SBOM_CAPTURE_NOTE = (
     "dir: scan, the mode ASH wires; a dir: capture would settle any difference"
 )
 
+#: The message names the package, and where it was found: "... was found at: <path>"
+#: for a directory, and "... was found in image <reference> at: <path>" for an image,
+#: whose reference is whatever the user typed (so it may hold a space).
 _GRYPE_PACKAGE_MESSAGE = re.compile(
     r"vulnerability in \S+ package: (?P<name>[^,\s]+), version (?P<version>\S+) "
-    r"was found at: "
+    r"was found (?:in image .+? )?at: "
 )
 
 #: One ``Key: value`` line of the help text grype's SARIF presenter writes on each
@@ -1375,7 +1378,8 @@ class GrypeScanner(ScannerPluginBase[GrypeScannerConfig]):
         and its rule's ``purls`` list is per rule, not per result, so the only
         per-result statement of the package is the message grype writes:
         ``A <sev> vulnerability in <type> package: <name>, version <version>
-        was found at: <path>``. When the message has another shape nothing is
+        was found at: <path>`` (``was found in image <reference> at: <path>``
+        for an image). When the message has another shape nothing is
         attached, and a package-scoped suppression will not match the result.
 
         For an npm lockfile the name and version are looked up among the
