@@ -344,9 +344,7 @@ class TestTheRowIsGradedOnWhatWasLeftOut:
         )
         assert row.output_left_out.format_name == "CycloneDX"
 
-    def test_control_a_report_of_another_format_name_is_no_record(
-        self, tmp_path, monkeypatch
-    ):
+    def test_a_record_naming_another_format_is_no_record(self, tmp_path, monkeypatch):
         plain = {"results_read": 5, "left_out": 1, "format_name": "Other"}
 
         row = _row(tmp_path, monkeypatch, CLEAN, plain_record=plain)
@@ -550,7 +548,12 @@ def _target(
     """One target's record as the executor files it, with its changes."""
     record: dict = {"results_read": read, "repaired": 0, "left_out": left_out}
     if code is not None:
-        record["changes"] = [{"action": "left_out", "code": code, "count": left_out}]
+        changes = [{"action": "left_out", "code": code, "count": left_out}]
+        record["changes"] = changes
+        # As the executor writes it, from the record's counts.
+        record["sentence"] = IngestRecord.from_summary(
+            {"results_read": read, "changes": changes}
+        ).sentence()
     return {"scanner_name": "gitleaks", "status": "error", "output_left_out": record}
 
 
