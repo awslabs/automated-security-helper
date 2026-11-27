@@ -2088,7 +2088,7 @@ def _hard_link_refusals(
         if not line.startswith(SKIPPED_MARKER_PREFIX):
             continue
         body = line[len(SKIPPED_MARKER_PREFIX) :]
-        marker, separator, reason = body.partition(": ")
+        marker, separator, reason = body.removesuffix(MARKER_SUFFIX).rpartition(": ")
         if not separator or REASON_HARDLINK not in reason:
             continue
         if marker.startswith(SOURCE_DIR_TOKEN):
