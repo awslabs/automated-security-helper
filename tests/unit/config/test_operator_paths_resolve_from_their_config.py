@@ -777,8 +777,9 @@ def test_control_an_actionlint_program_only_the_tree_sets_stays_the_tree_s(
 def test_control_trivy_repo_secret_config_file_already_comes_from_the_operator(
     tmp_path: Path,
 ) -> None:
-    """The one option of the four item-2 kinds a config in the tree already cannot
-    replace: ``confine_scanner_config_files`` gives it the trusted base's value."""
+    """Not one of the four tool options the floors hold, because a config in the tree
+    already cannot replace it: ``confine_scanner_config_files`` gives it the trusted
+    base's value."""
     wanted = _touch(tmp_path / "operator" / "secret.yaml")
 
     config = _resolve_under_the_operator(
