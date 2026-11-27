@@ -112,7 +112,9 @@ def _deliver(delivery: Dict[str, Any], ref: str) -> Path:
 
 
 def _subcommand(cmd: List[str]) -> str:
-    return next(part for part in cmd if part in ("clone", "fetch", "checkout"))
+    return next(
+        part for part in cmd if part in ("clone", "fetch", "checkout", "ls-files")
+    )
 
 
 def _nothing_left(delivery: Dict[str, Any]) -> List[str]:
@@ -179,7 +181,7 @@ def test_a_checkout_that_git_can_start_for_is_delivered(delivery, monkeypatch) -
 
     delivered = _deliver(delivery, "main")
 
-    assert ran == ["clone", "fetch", "checkout"]
+    assert ran == ["clone", "fetch", "checkout", "ls-files"]
     assert delivered == delivery["source"]
     assert (delivered / "a.py").is_file()
 

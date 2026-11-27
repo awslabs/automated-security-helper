@@ -44,7 +44,9 @@ from pathlib import Path
 
 RUNS = Path({runs!r})
 argv = sys.argv[1:]
-step = next((arg for arg in argv if arg in ("clone", "fetch", "checkout")), None)
+step = next(
+    (arg for arg in argv if arg in ("clone", "fetch", "checkout", "ls-files")), None
+)
 with RUNS.open("a", encoding="utf-8") as runs:
     runs.write(str(step) + "\\n")
 if step == "clone":
@@ -197,7 +199,7 @@ def test_a_plain_ref_is_still_delivered(delivery) -> None:
     result = mcp_set_source_git(url=URL, ref="release/v1.0+build@2", session_id=SESSION)
 
     assert result.get("success") is True, result
-    assert _steps_run(delivery) == ["clone", "fetch", "checkout"]
+    assert _steps_run(delivery) == ["clone", "fetch", "checkout", "ls-files"]
     assert sd.get_session_source_dir(SESSION) is not None
 
 

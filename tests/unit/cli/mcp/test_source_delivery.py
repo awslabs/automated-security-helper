@@ -214,7 +214,7 @@ class TestSetSourceGit:
             while rest[0] == "-c":
                 rest = rest[2:]
             subcommands.append(rest[0] if rest[0] != "-C" else rest[2])
-        assert subcommands == ["clone", "fetch", "checkout"]
+        assert subcommands == ["clone", "fetch", "checkout", "ls-files"]
         assert all(kw.get("stdin") is sd.subprocess.DEVNULL for _, kw in seen)
         sd.clear_source(_SESSION, workspace_root=tmp_path)
 
@@ -242,7 +242,8 @@ class TestSetSourceGit:
                 session_id=_SESSION,
             )
 
-        assert len(seen) == 3, seen
+        # The clone, the fetch, the checkout, and the listing of what it checked out.
+        assert len(seen) == 4, seen
         for subcommand in ("clone", "fetch", "checkout"):
             hit = next(((cmd, kw) for cmd, kw in seen if subcommand in cmd), None)
             assert hit is not None, (subcommand, seen)
@@ -321,7 +322,7 @@ class TestSetSourceGit:
                 session_id=_SESSION,
             )
 
-        assert [cmd[0] for cmd in calls] == [GIT, GIT, GIT]
+        assert [cmd[0] for cmd in calls] == [GIT, GIT, GIT, GIT]
         sd.clear_source(_SESSION, workspace_root=tmp_path)
 
     def test_no_git_on_path_fails_before_anything_runs(self, tmp_path, monkeypatch):

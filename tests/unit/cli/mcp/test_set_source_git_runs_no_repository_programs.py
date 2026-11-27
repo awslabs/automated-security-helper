@@ -210,10 +210,10 @@ def test_the_options_precede_every_subcommand_and_stay_off_the_clone(
     _deliver(fixture)
 
     subcommands = [
-        next(part for part in cmd if part in ("clone", "fetch", "checkout"))
+        next(part for part in cmd if part in ("clone", "fetch", "checkout", "ls-files"))
         for cmd in seen
     ]
-    assert subcommands == ["clone", "fetch", "checkout"]
+    assert subcommands == ["clone", "fetch", "checkout", "ls-files"]
     for cmd, subcommand in zip(seen, subcommands):
         before = cmd[: cmd.index(subcommand)]
         for option in (FSMONITOR, HOOKS_PATH):

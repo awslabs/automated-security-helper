@@ -75,7 +75,9 @@ from pathlib import Path
 RUNS = Path({runs!r})
 BEHAVIOR = {behavior!r}
 argv = sys.argv[1:]
-step = next((arg for arg in argv if arg in ("clone", "fetch", "checkout")), None)
+step = next(
+    (arg for arg in argv if arg in ("clone", "fetch", "checkout", "ls-files")), None
+)
 with RUNS.open("a", encoding="utf-8") as runs:
     runs.write(json.dumps([step, argv[-1]]) + "\\n")
 status, out, err = BEHAVIOR.get(step, (0, b"", b""))
@@ -170,7 +172,8 @@ def test_a_fetch_git_fails_with_output_that_is_not_utf8_is_still_tolerated(
 
     assert result.get("success") is True, result
     ran = _ran(stand_in_git)
-    assert [step for step, _last in ran] == ["clone", "fetch", "checkout"], ran
+    steps = [step for step, _last in ran]
+    assert steps == ["clone", "fetch", "checkout", "ls-files"], ran
     # The fetch failed, so the checkout looks for the ref in the clone itself.
     assert ran[2][1] == "release", ran
     assert Path(result["source_dir"]) == stand_in_git["source"]
@@ -217,7 +220,8 @@ def test_a_step_git_completes_with_output_that_is_not_utf8_delivers(
 
     assert result.get("success") is True, result
     ran = _ran(stand_in_git)
-    assert [name for name, _last in ran] == ["clone", "fetch", "checkout"], ran
+    steps = [name for name, _last in ran]
+    assert steps == ["clone", "fetch", "checkout", "ls-files"], ran
     # The fetch succeeded, so the checkout takes what it fetched.
     assert ran[2][1] == "FETCH_HEAD", ran
     assert sd.get_session_source_dir(SESSION) == stand_in_git["source"]

@@ -54,7 +54,9 @@ from pathlib import Path
 
 RUNS = Path({runs!r})
 argv = sys.argv[1:]
-step = next((arg for arg in argv if arg in ("clone", "fetch", "checkout")), None)
+step = next(
+    (arg for arg in argv if arg in ("clone", "fetch", "checkout", "ls-files")), None
+)
 with RUNS.open("a", encoding="utf-8") as runs:
     runs.write(str(step) + "\\n")
 if step == "clone":
@@ -238,5 +240,5 @@ def test_a_delivery_git_can_run_for_is_delivered(delivery) -> None:
     result = _deliver(ref="release")
 
     assert result.get("success") is True, result
-    assert _steps_run(delivery) == ["clone", "fetch", "checkout"]
+    assert _steps_run(delivery) == ["clone", "fetch", "checkout", "ls-files"]
     assert sd.get_session_source_dir(SESSION) is not None
