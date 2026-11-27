@@ -429,7 +429,7 @@ def _declared_grype_db_bound(
                 cause = "it cannot be opened"
             ASH_LOGGER.warning(
                 text_without_values(
-                    f"Could not read {named} for its db settings ({cause}); ASH "
+                    f"Could not read {named} for db settings ({cause}); ASH "
                     "exports its database age bound, which grype puts above any "
                     "db.max-allowed-built-age or db.validate-age the file sets.",
                     values,
