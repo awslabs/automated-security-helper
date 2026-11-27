@@ -13,7 +13,7 @@ import json
 import tarfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
 
 import pytest
 
@@ -298,6 +298,37 @@ class ServedSdists:
         if url not in self.payloads:
             raise AssertionError(f"unexpected fetch of {url}")
         return io.BytesIO(self.payloads[url])
+
+
+def fail_one_write(
+    monkeypatch: pytest.MonkeyPatch, tail: Sequence[str], error: BaseException
+) -> List[Path]:
+    """Make the harvester's first write of one file raise *error*.
+
+    The two helpers the harvester writes with, one for a lockfile's bytes and one
+    for a manifest's text, are wrapped: the first call whose target path ends in
+    the names of *tail* raises *error* before anything is written, and every
+    other call is the real one. The list it returns holds the target of the call
+    that failed, so a row can check that the failure was injected.
+    """
+    wanted = tuple(tail)
+    failed: List[Path] = []
+
+    def failing(real: Callable[..., Any]) -> Callable[..., Any]:
+        def write(path: Path, *args: Any, **kwargs: Any) -> Any:
+            target = Path(path)
+            if not failed and target.parts[-len(wanted) :] == wanted:
+                failed.append(target)
+                raise error
+            return real(path, *args, **kwargs)
+
+        return write
+
+    for helper in ("write_bytes_atomically", "write_text_atomically"):
+        monkeypatch.setattr(
+            harvester_module, helper, failing(getattr(harvester_module, helper))
+        )
+    return failed
 
 
 def harvester(

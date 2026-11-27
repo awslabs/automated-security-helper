@@ -6,8 +6,13 @@ archives are read, no harvest writes over another's files, and each file's
 provenance comes from the manifest in its own directory. The later entry is named
 in a warning. An entry whose two directories are both held by other pins is
 recorded as skipped and written nowhere. An entry that is skipped for any other
-reason holds no directory, so the first harvest is left alone. Each converter
-test asserts the exact URLs fetched, so a fetch it did not expect fails it.
+reason holds no directory, so the first harvest is left alone. An entry whose
+write fails part-way still holds the directory it was writing: a later pin goes
+to a directory of its own, the warning says the earlier harvest did not complete,
+and what the failed write left is scanned with no manifest from that entry. A
+repeat of the pin whose write failed writes the same directory in full. Each
+converter test asserts the exact URLs fetched, so a fetch it did not expect fails
+it.
 """
 
 import pytest
@@ -23,16 +28,20 @@ from automated_security_helper.utils.sdist_harvest import (
     harvest_manifests_under,
     stamp_harvested_components,
 )
+from tests.unit.data_loss.dl_kit.dl_mutations import CANARY
 from tests.unit.data_loss.dl_kit.dl_oracle import (
+    ash_messages,
     ash_warnings,
     assert_ash_warning_naming,
     assert_no_ash_warning,
+    assert_not_echoed,
 )
 from tests.unit.data_loss.sdist_harvest.dl_sdist_fixtures import (
     ServedSdists,
     cargo_lock_of,
     cargo_sdist,
     expected_manifest,
+    fail_one_write,
     harvest_dir,
     harvester,
     lock_entry,
@@ -57,6 +66,12 @@ GO_SUM = b"example.test/mod v1.0.0 h1:abc=\n"
 GO_ONLY = sdist_bytes([regular("samepkg-1.0.0/go.sum", GO_SUM)])
 NPM_LOCK = b'{"lockfileVersion": 3}\n'
 NPM_ONLY = sdist_bytes([regular("samepkg-1.0.0/package-lock.json", NPM_LOCK)])
+CARGO_AND_NPM = sdist_bytes(
+    [
+        regular("samepkg-1.0.0/Cargo.lock", cargo_lock_of("CN")),
+        regular("samepkg-1.0.0/package-lock.json", NPM_LOCK),
+    ]
+)
 NO_LOCKFILE = sdist_bytes(
     [regular("samepkg-1.0.0/PKG-INFO", b"Metadata-Version: 2.1\n")]
 )
@@ -593,6 +608,241 @@ def test_the_manifests_of_both_directories_are_read_under_their_directory_names(
     assert found[("samepkg", "1.0.0")].sdist_sha256 == sha256_of(S1)
     assert found[later].sdist_sha256 == sha256_of(GO_ONLY)
     assert found[later].version == "1.0.0"
+    assert served.calls == [URL_S1, URL_S2]
+
+
+FIRST_FILE = {"Cargo.lock": cargo_lock_of("CN")}
+BOTH_FILES = {**FIRST_FILE, "package-lock.json": NPM_LOCK}
+#: The write that fails once, by the file it writes, and what the harvest has
+#: written into its directory by then: the first of the archive's two lockfiles,
+#: or both of them when the manifest, which comes last, is the write that fails.
+FAILED_WRITES = {
+    "second-lockfile": ("package-lock.json", FIRST_FILE),
+    "manifest": (HARVEST_MANIFEST_NAME, BOTH_FILES),
+}
+
+
+def _warning_texts(capture):
+    """The text of every WARNING-or-higher record the ash logger wrote."""
+    return [record.getMessage() for record in ash_warnings(capture)]
+
+
+def _assert_leftover(converter, name, directory_name, files):
+    """The harvest directory holds exactly *files* (name to bytes) and no manifest."""
+    directory = harvest_dir(converter, name, directory_name)
+    assert sorted(path.name for path in directory.iterdir()) == sorted(files)
+    for file_name, data in files.items():
+        assert (directory / file_name).read_bytes() == data, file_name
+
+
+def _assert_both_files_harvested(converter, directory_name, url):
+    """The directory holds both lockfiles of the two-lockfile archive, and a
+    manifest that lists them."""
+    _assert_holds(
+        converter,
+        "samepkg",
+        directory_name,
+        BOTH_FILES,
+        expected_manifest(
+            "samepkg", "1.0.0", url, CARGO_AND_NPM, lockfiles=sorted(BOTH_FILES)
+        ),
+    )
+
+
+def _assert_failed_entry_recorded(converter, capture, lock, payload):
+    """The entry whose write failed has its own record, which names the error's
+    type and nothing it said."""
+    (record,) = converter.refused_inputs
+    assert record.path == lock
+    assert record.reason == (
+        "ash-sbom-harvest-skipped: the harvest raised OSError; the SBOM does not "
+        "cover the embedded lockfiles of: "
+        f"samepkg 1.0.0 ({sha256_of(payload)[:12]}...)"
+    )
+    assert_ash_warning_naming(
+        capture, f"Skipped converter input '{lock}'", "the harvest raised OSError"
+    )
+    assert_not_echoed(ash_messages(capture))
+
+
+def _assert_beside_named_after_a_failure(capture, name, later, earlier):
+    """One warning names the later entry, the entry whose write failed and the
+    later entry's directory, and says that harvest did not complete.
+
+    *later* and *earlier* are each (lock display, sdist payload).
+    """
+    later_lock, later_payload = later
+    earlier_lock, earlier_payload = earlier
+    pin = sha256_of(later_payload)[:12]
+    record = assert_ash_warning_naming(
+        capture,
+        f"sdist harvest of {name} 1.0.0",
+        f"the lock entry in {later_lock} (pin {pin}...)",
+        f"pins a different sdist from {_entry_text(earlier_lock, earlier_payload)}",
+        f"harvested into sdist-locks/{name}/1.0.0-{pin}/",
+        "with its own manifest",
+        "the earlier entry's harvest did not complete",
+        "recorded as skipped on its own",
+        f"any file it wrote stays in sdist-locks/{name}/1.0.0/",
+    )
+    assert "both archives" not in record.getMessage()
+    return record
+
+
+@pytest.mark.parametrize("failing", sorted(FAILED_WRITES))
+def test_a_later_pin_is_not_written_beside_the_files_an_earlier_failed_write_left(
+    tmp_path, monkeypatch, capture, failing
+):
+    file_name, leftover = FAILED_WRITES[failing]
+    failed = fail_one_write(
+        monkeypatch, ("samepkg", "1.0.0", file_name), OSError(CANARY)
+    )
+    lockfiles = {
+        "uv.lock": uv_lock_text(
+            [
+                _entry("alphapkg", "1.0.0", A),
+                _entry("samepkg", "1.0.0", CARGO_AND_NPM, URL_S1),
+            ]
+        ),
+        "sub/uv.lock": uv_lock_text(
+            [
+                _entry("samepkg", "1.0.0", GO_ONLY, URL_S2),
+                _entry("gammapkg", "3.0.0", C),
+            ]
+        ),
+    }
+    served = ServedSdists({URL_A: A, URL_S1: CARGO_AND_NPM, URL_S2: GO_ONLY, URL_C: C})
+    converter = harvester(tmp_path, monkeypatch, lockfiles, served=served)
+
+    converter.convert()
+
+    assert [path.name for path in failed] == [file_name]
+    _assert_others(converter)
+    _assert_directories(converter, "samepkg", "1.0.0", _pin_directory(GO_ONLY))
+    _assert_leftover(converter, "samepkg", "1.0.0", leftover)
+    _assert_later_harvest(converter, GO_ONLY, URL_S2, {"go.sum": GO_SUM})
+    _assert_failed_entry_recorded(converter, capture, "uv.lock", CARGO_AND_NPM)
+    _assert_beside_named_after_a_failure(
+        capture, "samepkg", ("sub/uv.lock", GO_ONLY), ("uv.lock", CARGO_AND_NPM)
+    )
+    assert len(_split_warnings(capture)) == 1
+    assert all("both archives" not in text for text in _warning_texts(capture))
+    left_in = harvest_dir(converter, "samepkg", "1.0.0")
+    later_in = harvest_dir(converter, "samepkg", _pin_directory(GO_ONLY))
+    leftover_location = _location(converter, left_in / "Cargo.lock")
+    report = _report_with_crates_at(
+        ("leftovercrate", leftover_location),
+        ("latercrate", _location(converter, later_in / "go.sum")),
+    )
+
+    assert stamp_harvested_components(report, converter.results_dir) == 1
+
+    assert [c.name for c in report.components] == ["leftovercrate", "latercrate"]
+    assert _properties_of(report, "leftovercrate") == {
+        "syft:package:language": "rust",
+        "syft:location:0:path": leftover_location,
+    }
+    _assert_stamped_as(_properties_of(report, "latercrate"), GO_ONLY, URL_S2)
+    assert served.calls == [URL_A, URL_S1, URL_S2, URL_C]
+
+
+@pytest.mark.parametrize("failing", sorted(FAILED_WRITES))
+def test_a_repeat_of_the_pin_whose_write_failed_writes_the_same_directory_in_full(
+    tmp_path, monkeypatch, capture, failing
+):
+    file_name = FAILED_WRITES[failing][0]
+    failed = fail_one_write(
+        monkeypatch, ("samepkg", "1.0.0", file_name), OSError(CANARY)
+    )
+    lockfiles = {
+        "uv.lock": uv_lock_text(
+            [
+                _entry("alphapkg", "1.0.0", A),
+                _entry("samepkg", "1.0.0", CARGO_AND_NPM, URL_S1),
+            ]
+        ),
+        "sub/uv.lock": uv_lock_text(
+            [
+                _entry("samepkg", "1.0.0", CARGO_AND_NPM, URL_S1),
+                _entry("gammapkg", "3.0.0", C),
+            ]
+        ),
+    }
+    served = ServedSdists({URL_A: A, URL_S1: CARGO_AND_NPM, URL_C: C})
+    converter = harvester(tmp_path, monkeypatch, lockfiles, served=served)
+
+    converter.convert()
+
+    assert [path.name for path in failed] == [file_name]
+    _assert_others(converter)
+    _assert_both_files_harvested(converter, "1.0.0", URL_S1)
+    _assert_directories(converter, "samepkg", "1.0.0")
+    _assert_failed_entry_recorded(converter, capture, "uv.lock", CARGO_AND_NPM)
+    assert not _split_warnings(capture)
+    assert served.calls == [URL_A, URL_S1, URL_C]
+
+
+def test_a_later_pins_failed_first_write_still_gets_its_split_named_once(
+    tmp_path, monkeypatch, capture
+):
+    pin_directory = _pin_directory(CARGO_AND_NPM)
+    failed = fail_one_write(
+        monkeypatch, ("samepkg", pin_directory, "package-lock.json"), OSError(CANARY)
+    )
+    lockfiles = {
+        "uv.lock": uv_lock_text([_entry("samepkg", "1.0.0", S1, URL_S1)]),
+        "sub/uv.lock": uv_lock_text(
+            [_entry("samepkg", "1.0.0", CARGO_AND_NPM, URL_S2)]
+        ),
+        "other/uv.lock": uv_lock_text(
+            [_entry("samepkg", "1.0.0", CARGO_AND_NPM, URL_S2)]
+        ),
+    }
+    served = ServedSdists({URL_S1: S1, URL_S2: CARGO_AND_NPM})
+    converter = harvester(tmp_path, monkeypatch, lockfiles, served=served)
+
+    converter.convert()
+
+    assert [path.name for path in failed] == ["package-lock.json"]
+    _assert_first_harvest(converter)
+    _assert_both_files_harvested(converter, pin_directory, URL_S2)
+    _assert_directories(converter, "samepkg", "1.0.0", pin_directory)
+    _assert_failed_entry_recorded(converter, capture, "sub/uv.lock", CARGO_AND_NPM)
+    _assert_beside_named(
+        capture, "samepkg", ("other/uv.lock", CARGO_AND_NPM), ("uv.lock", S1)
+    )
+    assert len(_split_warnings(capture)) == 1
+    assert served.calls == [URL_S1, URL_S2]
+
+
+def test_a_directory_a_repeat_wrote_in_full_is_named_as_a_complete_harvest(
+    tmp_path, monkeypatch, capture
+):
+    failed = fail_one_write(
+        monkeypatch, ("samepkg", "1.0.0", "package-lock.json"), OSError(CANARY)
+    )
+    lockfiles = {
+        "uv.lock": uv_lock_text([_entry("samepkg", "1.0.0", CARGO_AND_NPM, URL_S1)]),
+        "sub/uv.lock": uv_lock_text(
+            [_entry("samepkg", "1.0.0", CARGO_AND_NPM, URL_S1)]
+        ),
+        "other/uv.lock": uv_lock_text([_entry("samepkg", "1.0.0", GO_ONLY, URL_S2)]),
+    }
+    served = ServedSdists({URL_S1: CARGO_AND_NPM, URL_S2: GO_ONLY})
+    converter = harvester(tmp_path, monkeypatch, lockfiles, served=served)
+
+    converter.convert()
+
+    assert [path.name for path in failed] == ["package-lock.json"]
+    _assert_both_files_harvested(converter, "1.0.0", URL_S1)
+    _assert_later_harvest(converter, GO_ONLY, URL_S2, {"go.sum": GO_SUM})
+    _assert_directories(converter, "samepkg", "1.0.0", _pin_directory(GO_ONLY))
+    _assert_failed_entry_recorded(converter, capture, "uv.lock", CARGO_AND_NPM)
+    _assert_beside_named(
+        capture, "samepkg", ("other/uv.lock", GO_ONLY), ("sub/uv.lock", CARGO_AND_NPM)
+    )
+    assert len(_split_warnings(capture)) == 1
+    assert all("did not complete" not in text for text in _warning_texts(capture))
     assert served.calls == [URL_S1, URL_S2]
 
 
