@@ -503,8 +503,42 @@ def _warn_of_keys_read_as_one(constructor: Any, key_nodes: list) -> None:
         ASH_LOGGER.warning(str(shown_on_one_line(message)), extra=NO_MARKUP)
 
 
+def _merge_value_mappings(node: Any) -> list:
+    """The mappings a mapping's ``<<`` merge keys name, in the order written.
+
+    A merge value is one mapping or a list of them; anything else in a list is
+    left for PyYAML to refuse.
+    """
+    mappings: list = []
+    for key_node, value_node in node.value:
+        if key_node.tag != _MERGE_TAG:
+            continue
+        merged = (
+            value_node.value
+            if isinstance(value_node, yaml.SequenceNode)
+            else [value_node]
+        )
+        mappings.extend(m for m in merged if isinstance(m, yaml.MappingNode))
+    return mappings
+
+
 class _KeysReadAsOneWarning:
     """Mixin for a loader class: say so when two keys read as one."""
+
+    def flatten_mapping(self, node):
+        # PyYAML folds a merge value's pairs into the parent without building
+        # the merge value as a mapping of its own, so construct_mapping never
+        # sees its keys. They are taken here, before the fold, and read after
+        # it, once a plain ``=`` key has been given its text tag. Keys of the
+        # merge value are never compared with the parent's: an explicit key
+        # beside a merged one is the documented override.
+        merged_keys = [
+            [key_node for key_node, _ in mapping.value]
+            for mapping in _merge_value_mappings(node)
+        ]
+        super().flatten_mapping(node)  # type: ignore[misc]
+        for keys in merged_keys:
+            _warn_of_keys_read_as_one(self, keys)
 
     def construct_mapping(self, node, deep=False):
         # Taken before the constructor's own merge-key handling rewrites them.
@@ -520,19 +554,10 @@ class _FragmentLoader(_KeysReadAsOneWarning, _NoAliasSafeLoader):
     """The loader for a config fragment: a key written twice is refused."""
 
     def flatten_mapping(self, node):
-        # PyYAML folds a merge value's pairs into the parent without building
-        # the merge value as a mapping of its own, so a repeat written inside it
-        # would pass construct_mapping unseen.
-        for key_node, value_node in node.value:
-            if key_node.tag == _MERGE_TAG:
-                merged = (
-                    value_node.value
-                    if isinstance(value_node, yaml.SequenceNode)
-                    else [value_node]
-                )
-                for mapping in merged:
-                    if isinstance(mapping, yaml.MappingNode):
-                        refuse_repeated_mapping_keys(self, mapping, compare="text")
+        # A repeat written inside a merge value would pass construct_mapping
+        # unseen (see _KeysReadAsOneWarning.flatten_mapping).
+        for mapping in _merge_value_mappings(node):
+            refuse_repeated_mapping_keys(self, mapping, compare="text")
         super().flatten_mapping(node)
 
     def construct_mapping(self, node, deep=False):

@@ -7,6 +7,7 @@ a value.
 """
 
 import io
+from pathlib import Path
 
 import pytest
 import yaml
@@ -17,7 +18,6 @@ from automated_security_helper.base.options import (
 )
 from automated_security_helper.cli.config import config_app
 from automated_security_helper.config.ash_config import (
-    RepeatedConfigKeyError,
     load_config_yaml,
     load_yaml_config,
 )
@@ -99,6 +99,17 @@ def _warned_afresh():
     reset_refused_tool_version_warnings()
 
 
+def _repeat_error():
+    """The error a loader raises for a repeated key.
+
+    Looked up where a case needs it, so the module collects against a loader that
+    does not define it, and each case then reports its own failure.
+    """
+    from automated_security_helper.config.ash_config import RepeatedConfigKeyError
+
+    return RepeatedConfigKeyError
+
+
 def _lines(text, needle):
     if needle == "reason:":
         # Every suppression writes a reason: the repeat is the one written
@@ -129,7 +140,7 @@ def test_the_scan_loader_names_the_key_and_both_lines():
     text = yaml_text_with_repeated_key(DOCUMENT, _NESTED[0], _NESTED[1])
     first, again = _lines(text, "suppressions:")
 
-    with pytest.raises(RepeatedConfigKeyError) as excinfo:
+    with pytest.raises(_repeat_error()) as excinfo:
         load_yaml_config(io.StringIO(text))
 
     assert isinstance(excinfo.value, ASHConfigSourceError)
@@ -145,7 +156,7 @@ def test_the_scan_loader_names_the_key_and_both_lines():
 def test_every_reading_mode_refuses_a_repeated_key(env):
     text = yaml_text_with_repeated_key(DOCUMENT, _NESTED[0], _NESTED[1])
 
-    with pytest.raises(RepeatedConfigKeyError) as excinfo:
+    with pytest.raises(_repeat_error()) as excinfo:
         load_yaml_config(io.StringIO(text), env=env)
 
     assert "key 'suppressions' appears more than once" in str(excinfo.value)
@@ -259,7 +270,7 @@ def test_the_commands_that_write_the_file_refuse_a_repeated_key(
 def test_a_repeat_written_inside_a_merge_value_is_refused_by_both_loaders():
     text = "a:\n  <<: {x: 1, x: 2}\n"
 
-    with pytest.raises(RepeatedConfigKeyError):
+    with pytest.raises(_repeat_error()):
         load_yaml_config(io.StringIO(text))
     with pytest.raises(yaml.YAMLError):
         load_config_yaml(text)
@@ -277,7 +288,7 @@ def test_the_repeat_error_survives_a_copy_and_a_pickle():
     import pickle
 
     text = yaml_text_with_repeated_key(DOCUMENT, _NESTED[0], _NESTED[1])
-    with pytest.raises(RepeatedConfigKeyError) as excinfo:
+    with pytest.raises(_repeat_error()) as excinfo:
         load_yaml_config(io.StringIO(text))
 
     for rebuilt in (
@@ -378,6 +389,55 @@ def test_a_collision_message_is_one_line_and_names_no_value(capture):
     assert_not_echoed(ash_messages(capture))
 
 
+def test_a_collision_names_a_file_whose_name_holds_a_newline_on_one_line(capture):
+    from automated_security_helper.config.config_sources import named_text_stream
+
+    text = f"labels:\n  yes: {CANARY}\n  true: {CANARY}\n"
+
+    load_config_yaml(named_text_stream(text, Path("a\nb.yaml")))
+
+    found = _matching(capture, "'yes' (line 2)", "'true' (line 3)")
+    assert len(found) == 1
+    message = found[0].getMessage()
+    assert "b.yaml" in message
+    assert all(ord(character) >= 0x20 for character in message), repr(message)
+    assert_not_echoed([message])
+
+
+@pytest.mark.parametrize("loader", ["scan", "fragment"])
+def test_two_spellings_of_one_key_inside_a_merge_value_are_reported(capture, loader):
+    text = "a:\n  <<:\n    yes: 1\n    true: 2\n"
+
+    if loader == "scan":
+        data = load_yaml_config(io.StringIO(text))
+    else:
+        data = load_config_yaml(text)
+
+    assert data == {"a": {True: 2}}
+    assert len(_matching(capture, "'yes' (line 3)", "'true' (line 4)")) == 1
+
+
+def test_a_reference_that_resolves_onto_a_key_of_a_merge_value_is_reported(
+    monkeypatch, capture
+):
+    monkeypatch.setenv("ASH_VAR_K", "x")
+    text = "a:\n  <<:\n    x: 1\n    ${ASH_VAR_K}: 2\n"
+
+    data = load_yaml_config(io.StringIO(text))
+
+    assert data == {"a": {"x": 2}}
+    record = assert_ash_warning_naming(capture, "${ASH_VAR_K}", "line 4", "line 3")
+    assert "'x'" not in record.getMessage()
+
+
+def test_an_explicit_key_beside_a_merged_one_is_not_reported(capture):
+    text = "a:\n  <<:\n    x: 1\n  x: 2\n"
+
+    assert load_yaml_config(io.StringIO(text)) == {"a": {"x": 2}}
+    assert load_config_yaml(text) == {"a": {"x": 2}}
+    assert_no_ash_warning(capture)
+
+
 def _matching(capture, *needles):
     return [
         r
@@ -411,7 +471,7 @@ def test_a_merge_key_is_not_a_repeat():
 def test_a_number_and_a_text_with_the_same_spelling_are_a_repeat():
     text = "1: a\n'1': b\n"
 
-    with pytest.raises(RepeatedConfigKeyError):
+    with pytest.raises(_repeat_error()):
         load_yaml_config(io.StringIO(text))
     with pytest.raises(yaml.YAMLError):
         load_config_yaml(text)
@@ -427,7 +487,7 @@ def test_a_number_and_a_text_with_the_same_spelling_are_a_repeat():
 def test_documents_the_old_reader_loaded_are_refused_now(text):
     """A recorded behavior change: these loaded before, with the second
     writing merged or dropped. Both writings are now one repeated key."""
-    with pytest.raises(RepeatedConfigKeyError):
+    with pytest.raises(_repeat_error()):
         load_yaml_config(io.StringIO(text))
 
 

@@ -24,6 +24,7 @@ from automated_security_helper.config.config_sources import parse_config_text
 from automated_security_helper.config.resolve_config import resolve_config
 from automated_security_helper.core.exceptions import (
     ASHConfigEnvNotResolvedError,
+    ASHConfigSourceError,
     ASHConfigUnparsedError,
     ASHConfigUnsetVariableError,
 )
@@ -72,7 +73,9 @@ def test_a_credential_shaped_variable_is_kept_as_written_with_a_warning(
 def test_an_unset_variable_is_refused_naming_it_and_the_file(tmp_path, monkeypatch):
     monkeypatch.delenv("ASH_VAR_UNSET_X", raising=False)
 
-    with pytest.raises(ASHConfigUnsetVariableError) as excinfo:
+    # The chain walk words an unset variable again without the environment, as a
+    # plain source refusal that still names the variable and the file.
+    with pytest.raises(ASHConfigSourceError) as excinfo:
         _resolve(tmp_path, monkeypatch, "project_name: ${ASH_VAR_UNSET_X}\n")
 
     assert "ASH_VAR_UNSET_X" in str(excinfo.value)
