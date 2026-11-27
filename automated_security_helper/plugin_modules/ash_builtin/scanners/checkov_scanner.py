@@ -1525,10 +1525,10 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
 
         A value that is neither a list nor a string gives None (nothing is
         passed). An entry that is not text, or is blank, is left out and named
-        by position; the other entries are kept. With ``whole_list`` an entry
-        that is not text leaves the whole list unapplied instead (None): the
-        list narrows what checkov scans, so keeping the entries around a bad
-        one would scan less than the default does today.
+        by position; the other entries are kept. With ``whole_list`` such an
+        entry leaves the whole list unapplied instead (None): the list narrows
+        what checkov scans, so keeping the entries around a bad one would scan
+        less than the default does today.
         """
         if values is None:
             return None
@@ -1541,15 +1541,17 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
                 extra=NO_MARKUP,
             )
             return None
-        kept: List[str] = []
-        unapplied = False
-        for position, item in enumerate(values, start=1):
-            if isinstance(item, str) and item.strip():
-                kept.append(item)
-                continue
+        left_out = [
+            (position, item)
+            for position, item in enumerate(values, start=1)
+            if not (isinstance(item, str) and item.strip())
+        ]
+        # Decided before any entry is named, so no message says the other
+        # entries are passed when the list is not applied.
+        unapplied = whole_list and bool(left_out)
+        for position, item in left_out:
             reason = "is empty" if isinstance(item, str) else "is not text"
-            if whole_list and not isinstance(item, str):
-                unapplied = True
+            if unapplied:
                 consequence = (
                     f"so the file's {key!r} list is not applied and checkov "
                     "runs with its default"
@@ -1561,7 +1563,9 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
                 f"{reason}, {consequence}.",
                 extra=NO_MARKUP,
             )
-        return None if unapplied else kept
+        if unapplied:
+            return None
+        return [item for item in values if isinstance(item, str) and item.strip()]
 
     def _process_config_options(self):
         # Checkov config path
@@ -1685,14 +1689,17 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
         for item in dict.fromkeys([*self.config.options.additional_formats, "json"]):
             self.args.extra_args.append(ToolExtraArg(key="--output", value=item))
         frameworks = list(self.config.options.frameworks)
-        file_frameworks = self._file_list(
-            file_values.get("framework"), "framework", file_name, whole_list=True
-        )
-        if frameworks == ["all"] and file_frameworks:
-            # The option is at its default and the operator's file names the
-            # frameworks: the file's would have been overridden by the default
-            # on the command line, so the file's are passed instead.
-            frameworks = list(file_frameworks)
+        if frameworks == ["all"]:
+            # The option is at its default, so the file's frameworks, when it
+            # names any, would have been overridden by the default on the
+            # command line: the file's are passed instead. With any other
+            # option the file's list is never used, so it is not read and
+            # draws no warning.
+            file_frameworks = self._file_list(
+                file_values.get("framework"), "framework", file_name, whole_list=True
+            )
+            if file_frameworks:
+                frameworks = list(file_frameworks)
         for item in frameworks:
             self.args.extra_args.append(ToolExtraArg(key="--framework", value=item))
         skip_frameworks: list[str] = list(self.config.options.skip_frameworks)

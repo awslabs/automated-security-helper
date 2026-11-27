@@ -54,12 +54,12 @@ def _list_text(key: str, items: list) -> str:
     return "\n".join(rows) + "\n"
 
 
-def _build(tmp_path: Path, content) -> CheckovScanner:
+def _build(tmp_path: Path, content, **options) -> CheckovScanner:
     path = operator_file(tmp_path, ".checkov.yaml", content)
     return CheckovScanner(
         context=scan_context(tmp_path, config=AshConfig()),
         config=CheckovScannerConfig(
-            options=CheckovScannerConfigOptions(config_file=str(path))
+            options=CheckovScannerConfigOptions(config_file=str(path), **options)
         ),
     )
 
@@ -132,24 +132,64 @@ def test_a_framework_mapping_is_named_and_the_default_applies(tmp_path, capture)
 
 
 @pytest.mark.parametrize(
-    "key, entry",
+    "entry",
     [
-        pytest.param("framework", '""', id="framework"),
-        pytest.param("skip-path", '"  "', id="excluded-path"),
+        pytest.param('""', id="empty"),
+        pytest.param('"  "', id="whitespace"),
     ],
 )
-def test_an_empty_entry_is_named_and_left_out(tmp_path, capture, key, entry):
-    base = {
-        "framework": ["terraform", "x", "kubernetes"],
-        "skip-path": ["a/", "x", "b/"],
-    }
-    text = _list_text(key, base[key]).replace("  - x", f"  - {entry}")
+def test_a_blank_framework_entry_leaves_the_list_unapplied_like_a_null(
+    tmp_path, capture, entry
+):
+    # The list narrows what checkov scans, so a blank entry, which is as unknown
+    # as a null one (a template can leave either), leaves the whole list
+    # unapplied instead of narrowing the scan to the other entries.
+    scanner = _build(
+        tmp_path, _list_text("framework", ["terraform", entry, "kubernetes"])
+    )
+    assert _values(scanner, "--framework") == ["all"]
+    assert_ash_warning_naming(
+        capture, ".checkov.yaml", "'framework'", "entry 2", "not applied"
+    )
+
+
+def test_a_blank_excluded_path_entry_is_named_and_left_out(tmp_path, capture):
+    text = _list_text("skip-path", ["a/", '"  "', "b/"])
     scanner = _build(tmp_path, text)
-    if key == "framework":
-        assert _values(scanner, "--framework") == ["terraform", "kubernetes"]
-    else:
-        assert _skip_paths(scanner)[:2] == ["a/", "b/"]
-    assert_ash_warning_naming(capture, f"'{key}'", "entry 2", "is empty")
+    assert _skip_paths(scanner)[:2] == ["a/", "b/"]
+    assert_ash_warning_naming(capture, "'skip-path'", "entry 2", "is empty")
+
+
+def test_a_blank_entry_ahead_of_a_non_text_one_does_not_say_the_others_are_passed(
+    tmp_path, capture
+):
+    # Whether the list is applied is decided before any entry is named, so the
+    # blank entry's message does not promise that the other entries are passed.
+    scanner = _build(
+        tmp_path, _list_text("framework", ["terraform", '""', "5", "kubernetes"])
+    )
+    assert [m for m in ash_messages(capture) if "the other entries are" in m] == []
+    assert _values(scanner, "--framework") == ["all"]
+    for entry in (2, 3):
+        assert_ash_warning_naming(
+            capture, ".checkov.yaml", "'framework'", f"entry {entry}", "not applied"
+        )
+
+
+def test_a_file_framework_list_is_not_read_when_the_option_names_frameworks(
+    tmp_path, capture
+):
+    # With the option off its default, ASH passes the option's frameworks and
+    # the file's list is never used, so a bad entry in it is not named and no
+    # warning says that checkov runs with its default.
+    scanner = _build(
+        tmp_path,
+        _list_text("framework", ["terraform", "5", "kubernetes"]),
+        frameworks=["helm", "dockerfile"],
+    )
+    assert _values(scanner, "--framework") == ["helm", "dockerfile"]
+    assert [m for m in ash_messages(capture) if "runs with its default" in m] == []
+    assert_no_ash_warning(capture)
 
 
 def test_an_unknown_framework_name_is_kept_as_written(tmp_path, capture):
@@ -213,7 +253,7 @@ def test_a_file_nested_past_the_reader_is_named_not_raised(tmp_path, capture):
         )
     ),
     bad=st.integers(min_value=0, max_value=5),
-    token=st.sampled_from(["", "yes", "5", "{note: " + CANARY + "}"]),
+    token=st.sampled_from(["", '""', "yes", "5", "{note: " + CANARY + "}"]),
 )
 def test_a_bad_entry_leaves_the_whole_framework_list_unapplied(
     tmp_path, capture, names, bad, token
