@@ -150,6 +150,27 @@ def test_an_oversized_description_is_kept(tmp_path):
     )
 
 
+def test_a_key_a_megabyte_long_is_named_by_its_start_and_cut(tmp_path, capture):
+    # The key is all the warning shows of a left-out entry, so it is cut, and
+    # the warning stays short whatever the key's length. The tail of the key
+    # holds the canary: only the start is named.
+    key = "node_modules/" + "k" * (1024 * 1024) + CANARY
+    doc = copy.deepcopy(_DOC)
+    doc["packages"][key] = ["2.0.0"]
+    text = json_text(doc)
+    entries = _load(tmp_path, text)
+    assert entries is not None
+    assert_siblings_survive(
+        _expected(text), entries, bad_index=None, key=lambda e: e.key
+    )
+    record = assert_ash_warning_naming(
+        capture, "package-lock.json", "not an object", key[:40], "cut"
+    )
+    length = len(record.getMessage())
+    assert length < 1024, f"the warning is {length} characters long"
+    assert_not_echoed(ash_messages(capture))
+
+
 def test_an_unknown_field_is_ignored_without_a_warning(tmp_path, capture):
     doc = copy.deepcopy(_DOC)
     doc["packages"]["node_modules/beta"]["x-note"] = "kept"

@@ -111,12 +111,23 @@ def _name_from_key(key: str, entry: Dict[str, Any]) -> str:
 
 
 _NAMED_KEY_LIMIT = 10
+_SHOWN_KEY_LIMIT = 200
+
+
+def _shown_key(key: str) -> str:
+    """``key`` as its repr, cut to ``_SHOWN_KEY_LIMIT`` characters, with a mark
+    that says it was cut and how long the key is, so a key of any length takes
+    a bounded place in a warning."""
+    shown = repr(key)
+    if len(shown) <= _SHOWN_KEY_LIMIT:
+        return shown
+    return f"{shown[:_SHOWN_KEY_LIMIT]}... (cut; {len(key)} characters in all)"
 
 
 def _shown_keys(keys: List[str]) -> Tuple[str, bool]:
-    """At most ten keys as their reprs and a count of the rest, and whether
-    there is more than one."""
-    shown = ", ".join(repr(key) for key in keys[:_NAMED_KEY_LIMIT])
+    """At most ten keys as their reprs, each cut to 200 characters, and a count
+    of the rest, and whether there is more than one."""
+    shown = ", ".join(_shown_key(key) for key in keys[:_NAMED_KEY_LIMIT])
     if len(keys) > _NAMED_KEY_LIMIT:
         shown += f" and {len(keys) - _NAMED_KEY_LIMIT} more"
     return shown, len(keys) > 1
