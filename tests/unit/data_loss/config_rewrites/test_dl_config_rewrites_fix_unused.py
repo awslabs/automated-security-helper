@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 
 import pytest
+import yaml
 
 from automated_security_helper.config.config_linter import (
     ConfigLinter,
@@ -18,6 +19,7 @@ from automated_security_helper.config.config_linter import (
 )
 from tests.unit.data_loss.config_rewrites.dl_config_rewrites import (
     COMMENTED_CONFIG,
+    rule_fields,
 )
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     CANARY,
@@ -40,6 +42,11 @@ ENTRY_B103 = {
     "reason": "reviewed three",
     "expiration": None,
 }
+# What the edited text still holds as suppressions when only B102 is commented out.
+IN_FORCE_WITHOUT_B102 = [
+    ("B101", "src/one.py", "reviewed one"),
+    ("B103", "src/three.py", "reviewed three"),
+]
 
 
 def _report_dict(entries):
@@ -80,6 +87,17 @@ def _lint_messages(cfg: Path):
     return [issue.message for issue in result.issues]
 
 
+def _assert_only_b102_is_commented_out(content: str) -> None:
+    """The edit took: B102's first line is a comment now, and the suppressions the
+    edited text still holds are B101 and B103, as they were written. A commented-out
+    entry keeps its text after the comment marker, so the paths of the others being
+    in the text proves nothing about the edit."""
+    lines = [line.strip() for line in content.splitlines()]
+    assert "# - rule_id: B102" in lines, content
+    suppressions = yaml.safe_load(content)["global_settings"]["suppressions"]
+    assert rule_fields(suppressions) == IN_FORCE_WITHOUT_B102
+
+
 def test_the_edit_comments_out_the_unused_entry_and_keeps_every_other_line(
     cfg, report_path
 ):
@@ -91,8 +109,7 @@ def test_the_edit_comments_out_the_unused_entry_and_keeps_every_other_line(
     # Lines 1-9 (up to B101's end) and 13-17 are byte-equal before and after.
     assert after[:9] == before[:9]
     assert after[-5:] == before[-5:]
-    assert "src/one.py" in content and "src/three.py" in content
-    assert "# - rule_id: B102" in content or "# - path: src/two.py" in content
+    _assert_only_b102_is_commented_out(content)
 
 
 @pytest.mark.parametrize(
@@ -182,7 +199,7 @@ def test_a_large_reason_in_an_entry_is_read_and_the_entry_is_still_fixed(
     _write_report(report_path, _report_dict([entry]))
     content, fixed, _ = _fix(cfg)
     assert len(fixed) == 1
-    assert "src/one.py" in content and "src/three.py" in content
+    _assert_only_b102_is_commented_out(content)
 
 
 def test_a_repeated_unused_suppressions_key_is_refused_and_nothing_is_edited(
