@@ -2747,6 +2747,14 @@ def _parse_text_by_format(path: Path, text: str) -> Any:
         return _json_document(text)
     if is_toml_file(path):
         document = _toml_document(path, text)
+        if isinstance(document, dict) and not document and not is_pyproject(path):
+            # A file truncated to nothing, or left with only comments, parses
+            # and loads the defaults. The settings it held are gone, so say so
+            # (a pyproject.toml without an ash table has its own refusal).
+            _log_merge_report(
+                f"{describe_config_path(path)} holds no settings, so the "
+                "defaults apply."
+            )
         try:
             return _resolve_toml_env(document)
         except ASHConfigSourceError as exc:
