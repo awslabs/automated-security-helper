@@ -1,0 +1,277 @@
+"""Out-of-spec install records and the image build revision.
+
+Three outcomes keep a fallback from passing for survival: the record's own
+revision, the revision the package build recorded, and the release tag.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from automated_security_helper.interactions import run_ash_container as rac
+from tests.unit.data_loss.container_records.dl_installed_ash import (
+    BUILT,
+    RECORDED,
+    RELEASE_TAG,
+    InstalledAsh,
+    make_source_tree,
+    valid_record,
+)
+from tests.unit.data_loss.dl_kit.dl_mutations import (
+    CANARY,
+    UNDECODABLE_UTF8,
+    cut_inside,
+    json_text,
+    json_text_with_lone_surrogate_at,
+    json_text_with_repeated_member,
+    with_member,
+    with_value_at,
+    without_member,
+)
+from tests.unit.data_loss.dl_kit.dl_oracle import (
+    ash_messages,
+    assert_ash_warning_naming,
+    assert_no_ash_warning,
+    assert_not_echoed,
+)
+
+pytestmark = pytest.mark.unit
+
+
+@pytest.fixture
+def ash(monkeypatch, tmp_path) -> InstalledAsh:
+    return InstalledAsh(monkeypatch, tmp_path)
+
+
+def test_a_valid_record_builds_its_requested_revision(ash, capture):
+    ash.write_record(json_text(valid_record()))
+
+    revision = rac.get_ash_revision()
+
+    assert revision == RECORDED
+    assert_no_ash_warning(capture)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        json_text([valid_record()]),
+        json_text("a string"),
+        json_text(7),
+        json_text("v" + CANARY),
+    ],
+    ids=["list", "string", "number", "string-with-canary"],
+)
+def test_a_record_of_the_wrong_shape_is_named(ash, capture, text):
+    ash.write_record(text)
+
+    revision = rac.get_ash_revision()
+
+    assert revision == RELEASE_TAG
+    assert_ash_warning_naming(capture, "direct_url.json", "with a url")
+    assert_not_echoed(ash_messages(capture))
+
+
+def test_a_record_without_a_url_is_named(ash, capture):
+    ash.write_record(json_text(without_member(valid_record(), "/url")))
+
+    revision = rac.get_ash_revision()
+
+    assert revision == RELEASE_TAG
+    assert_ash_warning_naming(capture, "direct_url.json", "with a url")
+
+
+def test_a_wrong_shape_record_of_a_prerelease_builds_nothing_but_says_why(
+    monkeypatch, tmp_path, capture
+):
+    ash = InstalledAsh(monkeypatch, tmp_path, version="3.8.0rc1")
+    ash.write_record(json_text([1]))
+
+    revision = rac.get_ash_revision()
+
+    assert revision is None
+    assert_ash_warning_naming(capture, "direct_url.json", "with a url")
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda d: without_member(
+            without_member(d, "/vcs_info/requested_revision"), "/vcs_info/commit_id"
+        ),
+        lambda d: with_value_at(
+            with_value_at(d, "/vcs_info/requested_revision", ""),
+            "/vcs_info/commit_id",
+            "",
+        ),
+        lambda d: with_value_at(d, "/vcs_info", {}),
+    ],
+    ids=["both-missing", "both-empty", "vcs-info-empty"],
+)
+def test_a_git_source_with_no_revision_is_named(ash, capture, mutate):
+    ash.write_record(json_text(mutate(valid_record())))
+
+    revision = rac.get_ash_revision()
+
+    assert revision == BUILT
+    assert_ash_warning_naming(capture, "direct_url.json", "commit_id")
+
+
+def test_a_repeated_requested_revision_is_refused_and_named(ash, capture):
+    ash.write_record(
+        json_text_with_repeated_member(
+            valid_record(), "/vcs_info/requested_revision", "v3.5.0"
+        )
+    )
+
+    revision = rac.get_ash_revision()
+
+    assert revision == BUILT
+    assert_ash_warning_naming(capture, "direct_url.json", "requested_revision")
+
+
+def test_a_record_nested_too_deep_falls_back_with_a_warning(ash, capture):
+    ash.write_record("[" * 100000)
+
+    revision = rac.get_ash_revision()
+
+    assert revision == BUILT
+    assert_ash_warning_naming(capture, "Failed to read direct_url.json")
+
+
+# Rows the current code already handles.
+
+
+@pytest.mark.parametrize(
+    ("mutate", "needles"),
+    [
+        (lambda d: with_value_at(d, "/url", 5), ("Failed to read direct_url.json",)),
+        (
+            lambda d: with_value_at(d, "/vcs_info/requested_revision", 7),
+            ("Failed to read direct_url.json",),
+        ),
+        (lambda d: with_value_at(d, "/vcs_info", ["git"]), ("lacks vcs_info",)),
+    ],
+    ids=["url-number", "revision-number", "vcs-info-list"],
+)
+def test_a_wrong_typed_field_falls_back_to_the_recorded_revision(
+    ash, capture, mutate, needles
+):
+    ash.write_record(json_text(mutate(valid_record())))
+
+    revision = rac.get_ash_revision()
+
+    assert revision == BUILT
+    assert_ash_warning_naming(capture, *needles)
+
+
+@pytest.mark.parametrize("kind", ["undecodable", "truncated"])
+def test_an_unreadable_record_falls_back_to_the_recorded_revision(ash, capture, kind):
+    if kind == "undecodable":
+        ash.write_record_bytes(UNDECODABLE_UTF8 + json_text(valid_record()).encode())
+    else:
+        ash.write_record(cut_inside(json_text(valid_record()), '"requested_revision"'))
+
+    revision = rac.get_ash_revision()
+
+    assert revision == BUILT
+    assert_ash_warning_naming(capture, "Failed to read direct_url.json")
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda d: with_member(d, "", "note", "x"),
+        lambda d: with_member(d, "/vcs_info", "branch", "main"),
+    ],
+    ids=["top-level", "vcs-info"],
+)
+def test_an_unknown_field_is_ignored(ash, capture, mutate):
+    ash.write_record(json_text(mutate(valid_record())))
+
+    revision = rac.get_ash_revision()
+
+    assert revision == RECORDED
+    assert_no_ash_warning(capture)
+
+
+def test_a_lone_surrogate_revision_is_returned_and_then_refused_by_the_gate(ash):
+    ash.write_record(
+        json_text_with_lone_surrogate_at(valid_record(), "/vcs_info/requested_revision")
+    )
+
+    revision = rac.get_ash_revision()
+
+    assert revision is not None
+    assert rac._validate_ash_revision(revision) is False
+
+
+def test_another_hosts_share_is_not_a_local_source(ash, monkeypatch):
+    monkeypatch.setattr(rac, "_on_windows", lambda: False, raising=False)
+    ash.write_record(json_text({"url": "file://otherhost/share/ash", "dir_info": {}}))
+
+    revision = rac.get_ash_revision()
+
+    assert revision == BUILT
+
+
+def test_a_tree_of_another_project_is_not_a_local_source(ash, tmp_path):
+    other = make_source_tree(tmp_path, "reused", project="other-project")
+    ash.write_record(json_text({"url": other.as_uri(), "dir_info": {}}))
+
+    revision = rac.get_ash_revision()
+
+    assert revision == BUILT
+
+
+# ---------------------------------------------------------------------------
+# the LOCAL build reads the same record
+# ---------------------------------------------------------------------------
+
+
+def test_a_recorded_tree_is_the_local_dockerfile(ash, tmp_path):
+    tree = make_source_tree(tmp_path)
+    ash.write_record(json_text({"url": tree.as_uri(), "dir_info": {}}))
+
+    found = rac._find_dockerfile("LOCAL")
+
+    assert found == tree / "Dockerfile"
+
+
+@pytest.mark.parametrize("kind", ["undecodable", "truncated", "repeated-url"])
+def test_an_unreadable_record_is_named_when_the_local_build_has_no_tree(
+    ash, tmp_path, capture, kind
+):
+    tree = make_source_tree(tmp_path)
+    document = {"url": tree.as_uri(), "dir_info": {}}
+    if kind == "undecodable":
+        ash.write_record_bytes(UNDECODABLE_UTF8 + json_text(document).encode())
+        needles = ("direct_url.json",)
+    elif kind == "truncated":
+        ash.write_record(cut_inside(json_text(document), '"dir_info"'))
+        needles = ("direct_url.json",)
+    else:
+        ash.write_record(
+            json_text_with_repeated_member(
+                document, "/url", "https://example.invalid/ash.git"
+            )
+        )
+        needles = ("direct_url.json", "key 'url'")
+
+    with pytest.raises(FileNotFoundError):
+        rac._find_dockerfile("LOCAL")
+
+    assert_ash_warning_naming(capture, *needles)
+    assert_not_echoed(ash_messages(capture))
+
+
+def test_a_reused_directory_is_refused_by_name(ash, tmp_path):
+    other = make_source_tree(tmp_path, "reused", project="other-project")
+    ash.write_record(json_text({"url": other.as_uri(), "dir_info": {}}))
+
+    with pytest.raises(FileNotFoundError) as excinfo:
+        rac._find_dockerfile("LOCAL")
+
+    message = str(excinfo.value)
+    assert "other-project" in message
+    assert "--ash-revision-to-install" in message

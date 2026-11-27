@@ -1,0 +1,280 @@
+"""Out-of-spec install records and the reinstall hint ASH prints.
+
+The hint is built from the record's source. A record that cannot name a source
+gives the release form, and that fallback is reported, not silent.
+"""
+
+from __future__ import annotations
+
+import importlib.metadata
+import shlex
+from pathlib import Path
+
+import pytest
+
+from automated_security_helper.utils import ash_install
+from tests.unit.data_loss.dl_kit.dl_mutations import (
+    CANARY,
+    UNDECODABLE_UTF8,
+    cut_inside,
+    json_text,
+    json_text_with_lone_surrogate_at,
+    json_text_with_repeated_member,
+    with_member,
+    with_value_at,
+    without_member,
+    write_bytes,
+    write_text,
+)
+from tests.unit.data_loss.dl_kit.dl_oracle import (
+    ash_messages,
+    assert_ash_warning_naming,
+    assert_no_ash_warning,
+    assert_not_echoed,
+)
+
+pytestmark = pytest.mark.unit
+
+COMMIT = "c" * 40
+GIT_URL = "https://github.com/awslabs/automated-security-helper.git"
+HINT = shlex.quote(f"git+{GIT_URL}@{COMMIT}")
+RELEASE = shlex.quote(f"git+{ash_install.ASH_REPO_URL}.git@v3.7.0")
+
+
+def _record():
+    return {
+        "url": GIT_URL,
+        "vcs_info": {"vcs": "git", "requested_revision": "v3.6.2", "commit_id": COMMIT},
+    }
+
+
+@pytest.fixture
+def dist_info(tmp_path, monkeypatch) -> Path:
+    directory = tmp_path / "automated_security_helper-3.7.0.dist-info"
+    directory.mkdir()
+    write_text(
+        directory / "METADATA",
+        "Name: automated-security-helper\nVersion: 3.7.0\n",
+    )
+    monkeypatch.setattr(ash_install, "_UNUSABLE_SAID", set(), raising=False)
+    monkeypatch.setattr(
+        ash_install,
+        "_distributions_declaring_this_module",
+        lambda root: ["automated-security-helper"],
+    )
+    monkeypatch.setattr(
+        ash_install,
+        "_same_named",
+        lambda name: [importlib.metadata.PathDistribution(directory)],
+    )
+    monkeypatch.setattr(ash_install, "get_ash_version", lambda: "3.7.0")
+    return directory
+
+
+def _install(dist_info: Path, text: str) -> None:
+    write_text(dist_info / "direct_url.json", text)
+
+
+# Rows the base reports nowhere: the release form with no line.
+
+
+@pytest.mark.parametrize(
+    ("document", "needles"),
+    [
+        ([_record()], ("JSON object",)),
+        (with_value_at(_record(), "/vcs_info/commit_id", 5), ("commit_id",)),
+        (with_value_at(_record(), "/url", 5), ("has no url",)),
+        (without_member(_record(), "/vcs_info/commit_id"), ("commit_id",)),
+        (without_member(_record(), "/url"), ("has no url",)),
+        ({"url": GIT_URL}, ("vcs_info",)),
+        (with_value_at(_record(), "/url", ""), ("has no url",)),
+        (with_value_at(_record(), "/vcs_info/vcs", ""), ("no vcs",)),
+        (
+            with_value_at(_record(), "/url", "https://example.invalid:99999/ash.git"),
+            ("a url that does not parse",),
+        ),
+        (
+            with_value_at(_record(), "/url", "file:///nonexistent-dl-clone"),
+            ("clone",),
+        ),
+        (
+            {"url": "https://example.invalid/ash", "dir_info": {}},
+            ("local file URL",),
+        ),
+        (
+            {"url": "file:///nonexistent-dl-dir", "dir_info": {}},
+            ("directory",),
+        ),
+        (
+            {
+                "url": "file:///nonexistent-dl/ash-3.7.0-py3-none-any.whl",
+                "archive_info": {},
+            },
+            ("archive",),
+        ),
+    ],
+    ids=[
+        "list",
+        "commit-number",
+        "url-number",
+        "commit-missing",
+        "url-missing",
+        "vcs-info-missing",
+        "url-empty",
+        "vcs-empty",
+        "port-out-of-range",
+        "gone-clone",
+        "dir-info-remote-url",
+        "gone-directory",
+        "gone-wheel",
+    ],
+)
+def test_an_unusable_record_gives_the_release_form_and_is_named(
+    dist_info, capture, document, needles
+):
+    _install(dist_info, json_text(document))
+
+    hint = ash_install.ash_install_arguments()
+
+    assert hint == RELEASE
+    assert_ash_warning_naming(capture, "direct_url.json", *needles)
+
+
+def test_a_bad_value_is_not_echoed(dist_info, capture):
+    _install(
+        dist_info,
+        json_text(
+            with_value_at(_record(), "/url", "https://example.invalid:99999/" + CANARY)
+        ),
+    )
+
+    hint = ash_install.ash_install_arguments()
+
+    assert hint == RELEASE
+    assert_ash_warning_naming(capture, "direct_url.json", "a url that does not parse")
+    assert_not_echoed(ash_messages(capture))
+
+
+def test_undecodable_bytes_are_named(dist_info, capture):
+    write_bytes(
+        dist_info / "direct_url.json",
+        UNDECODABLE_UTF8 + json_text(_record()).encode(),
+    )
+
+    hint = ash_install.ash_install_arguments()
+    record = ash_install._direct_url()
+
+    assert hint == RELEASE
+    assert record is None
+    assert_ash_warning_naming(capture, "direct_url.json", "UTF-8")
+
+
+def test_a_repeated_commit_is_refused_and_named(dist_info, capture):
+    _install(
+        dist_info,
+        json_text_with_repeated_member(_record(), "/vcs_info/commit_id", "e" * 40),
+    )
+
+    hint = ash_install.ash_install_arguments()
+    record = ash_install._direct_url()
+
+    assert hint == RELEASE
+    assert record is None
+    assert_ash_warning_naming(capture, "direct_url.json", "commit_id", "more than once")
+
+
+def test_a_truncated_record_is_named(dist_info, capture):
+    _install(dist_info, cut_inside(json_text(_record()), '"commit_id"'))
+
+    hint = ash_install.ash_install_arguments()
+
+    assert hint == RELEASE
+    assert_ash_warning_naming(capture, "direct_url.json", "JSON")
+
+
+@pytest.mark.parametrize(
+    ("text", "needle"),
+    [
+        ("", "an empty file"),
+        ("null\n", "not a JSON object"),
+        ("[" * 100000, "nests too deeply"),
+    ],
+    ids=["empty-file", "null", "too-deep"],
+)
+def test_an_empty_null_or_too_deep_record_is_named(dist_info, capture, text, needle):
+    _install(dist_info, text)
+
+    hint = ash_install.ash_install_arguments()
+
+    assert hint == RELEASE
+    assert_ash_warning_naming(capture, "direct_url.json", needle)
+
+
+def test_a_reason_is_said_once_per_process(dist_info, capture):
+    _install(dist_info, json_text([_record()]))
+
+    ash_install.ash_install_arguments()
+    ash_install.ash_install_arguments()
+    said = [m for m in ash_messages(capture) if "JSON object" in m]
+
+    assert len(said) == 1
+
+
+# PIN rows: nothing is lost at the base.
+
+
+def test_a_valid_record_names_its_commit(dist_info, capture):
+    _install(dist_info, json_text(_record()))
+
+    hint = ash_install.ash_install_arguments()
+
+    assert hint == HINT
+    assert_no_ash_warning(capture)
+
+
+def test_no_record_gives_the_release_form_without_a_warning(dist_info, capture):
+    hint = ash_install.ash_install_arguments()
+
+    assert hint == RELEASE
+    assert_no_ash_warning(capture)
+
+
+def test_an_unknown_vcs_is_written_as_recorded(dist_info, capture):
+    _install(dist_info, json_text(with_value_at(_record(), "/vcs_info/vcs", "hg")))
+
+    hint = ash_install.ash_install_arguments()
+
+    assert hint == shlex.quote(f"hg+{GIT_URL}@{COMMIT}")
+    assert_no_ash_warning(capture)
+
+
+def test_an_oversized_commit_is_written_as_recorded(dist_info, capture):
+    commit = "c" * (1 << 20)
+    document = with_value_at(_record(), "/vcs_info/commit_id", commit)
+    _install(dist_info, json_text(document))
+
+    hint = ash_install.ash_install_arguments()
+
+    assert hint == shlex.quote(f"git+{GIT_URL}@{commit}")
+    assert_no_ash_warning(capture)
+
+
+def test_a_lone_surrogate_commit_is_written_as_recorded(dist_info, capture):
+    _install(
+        dist_info, json_text_with_lone_surrogate_at(_record(), "/vcs_info/commit_id")
+    )
+
+    hint = ash_install.ash_install_arguments()
+
+    assert GIT_URL in hint
+    assert hint != RELEASE
+    assert_no_ash_warning(capture)
+
+
+def test_an_unknown_field_is_ignored(dist_info, capture):
+    _install(dist_info, json_text(with_member(_record(), "", "note", "x")))
+
+    hint = ash_install.ash_install_arguments()
+
+    assert hint == HINT
+    assert_no_ash_warning(capture)

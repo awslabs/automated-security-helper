@@ -5,6 +5,8 @@ import os
 from datetime import datetime, timedelta, timezone
 from datetime import datetime as _DatetimeType
 from pathlib import Path
+
+from automated_security_helper.utils.env_switches import switch_is_on
 import platform
 import time
 from typing import (
@@ -247,16 +249,14 @@ class ScanExecutionEngine:
         self._selection_origin: SelectionOrigin = selection_origin
 
         # Get debug and verbose flags from environment or config
-        debug_flag = bool(debug) or os.environ.get("ASH_DEBUG", "").lower() in [
-            "true",
-            "1",
-            "yes",
-        ]
-        verbose_flag = bool(verbose) or os.environ.get("ASH_VERBOSE", "").lower() in [
-            "true",
-            "1",
-            "yes",
-        ]
+        debug_value = os.environ.get("ASH_DEBUG", "")
+        verbose_value = os.environ.get("ASH_VERBOSE", "")
+        debug_flag = bool(debug) or switch_is_on(
+            "ASH_DEBUG", debug_value, ("true", "1", "yes"), fold=str.lower
+        )
+        verbose_flag = bool(verbose) or switch_is_on(
+            "ASH_VERBOSE", verbose_value, ("true", "1", "yes"), fold=str.lower
+        )
 
         # Discover external plugins if enabled
         ash_plugin_manager.set_context(self._context)

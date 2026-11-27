@@ -69,6 +69,10 @@ from importlib_metadata import packages_distributions
 from automated_security_helper.core.constants import ASH_REPO_URL
 from automated_security_helper.utils.get_ash_version import get_ash_version
 from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
+from automated_security_helper.utils.repeated_keys import (
+    RepeatedKeyError,
+    loads_refusing_repeated_keys,
+)
 
 #: ASH's distribution name. Only meaningful with a direct reference after it.
 ASH_DISTRIBUTION_NAME = "automated-security-helper"
@@ -507,14 +511,52 @@ def _direct_url() -> Any:
         chosen = _distributions_to_read(located[0])
         source = chosen[0] if chosen else distribution(located[0])
         raw = source.read_text("direct_url.json")
+    except UnicodeDecodeError:
+        _say_unusable_record("is not UTF-8 text")
+        return None
     except (PackageNotFoundError, OSError, ValueError, TypeError, AttributeError):
         return None
+    if raw is None:
+        return None
     if not raw:
+        _say_unusable_record("is an empty file")
         return None
     try:
-        return json.loads(raw)
-    except ValueError:
+        # A key written twice is refused: the last one would win unseen.
+        value = loads_refusing_repeated_keys(raw)
+    except RecursionError:
+        _say_unusable_record("nests too deeply to read")
         return None
+    except ValueError as error:
+        _say_unusable_record(
+            f"writes a key twice ({error})"
+            if isinstance(error, RepeatedKeyError)
+            else "is not JSON text this version can read"
+        )
+        return None
+    if value is None:
+        _say_unusable_record("is not a JSON object")
+    return value
+
+
+#: Reasons already reported in this process, so a hint built twice says it once.
+_UNUSABLE_SAID: set = set()
+
+
+def _say_unusable_record(reason: str) -> None:
+    """Say once that ``direct_url.json`` cannot name the source to reinstall.
+
+    The reason never holds a value from the record.
+    """
+    if reason in _UNUSABLE_SAID:
+        return
+    _UNUSABLE_SAID.add(reason)
+    ASH_LOGGER.warning(
+        f"direct_url.json, the record of how this ASH was installed, {reason}, so "
+        "the command printed to reinstall or extend this ASH names its release "
+        "instead of the source the record names.",
+        extra=NO_MARKUP,
+    )
 
 
 def _without_credentials(url: str) -> Optional[str]:
@@ -585,45 +627,68 @@ def _recorded_source(record: Any) -> Optional[Tuple[str, str]]:
     EACCES from ``is_dir`` and ``is_file``) is unusable rather than an error:
     the hint is built while something else is being reported.
     """
+    return _recorded_source_or_reason(record)[0]
+
+
+def _recorded_source_or_reason(
+    record: Any,
+) -> Tuple[Optional[Tuple[str, str]], Optional[str]]:
+    """``_recorded_source``'s answer with the reason a record gave none.
+
+    ``(None, None)`` for no record at all: an install from an index writes none
+    and there is nothing to say. The reason never holds a value from the record.
+    """
+    if record is None:
+        return None, None
     if not isinstance(record, dict):
-        return None
+        return None, "is not a JSON object"
     url = record.get("url")
     if not isinstance(url, str) or not url:
-        return None
+        return None, "has no url, or its url is empty or not text"
 
     vcs_info = record.get("vcs_info")
     if isinstance(vcs_info, dict):
         vcs = vcs_info.get("vcs")
         commit = vcs_info.get("commit_id")
         if not (isinstance(vcs, str) and vcs and isinstance(commit, str) and commit):
-            return None
+            return None, "has a vcs_info with no vcs or no commit_id"
         clone = _local_path_from_file_url(url)
         if clone is not None and not _is_dir(clone):
             # A clone on this host that is gone, as a local directory or archive
             # record is checked below; the remote spelling is checked by uv.
-            return None
+            return None, "names a git clone on this host that is gone"
         remote = _without_credentials(url)
         if remote is None:
-            return None
+            return None, "has a url that does not parse"
         source = f"{vcs}+{remote}@{commit}"
         subdirectory = record.get("subdirectory")
         if isinstance(subdirectory, str) and subdirectory:
             source = f"{source}#subdirectory={subdirectory}"
-        return "url", source
+        return ("url", source), None
 
     local = _local_path_from_file_url(url)
     dir_info = record.get("dir_info")
     if isinstance(dir_info, dict):
-        if local is None or not _is_dir(local):
-            return None
-        return ("editable" if dir_info.get("editable") is True else "path"), str(local)
+        if local is None:
+            return None, "has a dir_info whose url is not a local file URL"
+        if not _is_dir(local):
+            return None, "names a directory that is gone"
+        kind = "editable" if dir_info.get("editable") is True else "path"
+        return (kind, str(local)), None
 
     if isinstance(record.get("archive_info"), dict):
         if local is not None:
-            return ("url", local.as_uri()) if _is_file(local) else None
+            if _is_file(local):
+                return ("url", local.as_uri()), None
+            return None, "names an archive that is gone"
         remote = _remote_archive(url)
-        return ("url", remote) if remote is not None else None
-    return None
+        if remote is None:
+            return (
+                None,
+                "names an archive that is not an http or https URL with a host",
+            )
+        return ("url", remote), None
+    return None, "names no vcs_info, dir_info or archive_info"
 
 
 #: URL schemes whose user name is the account to log in as, never a credential.
@@ -658,8 +723,10 @@ def ash_install_arguments(extra: Optional[str] = None) -> str:
     there is no tag ``vunknown``. It never names ASH's distribution without a
     direct reference after it.
     """
-    recorded = _recorded_source(_direct_url())
+    recorded, reason = _recorded_source_or_reason(_direct_url())
     if recorded is None:
+        if reason is not None:
+            _say_unusable_record(reason)
         version = get_ash_version()
         ref = "" if version == "unknown" else f"@v{version}"
         kind, source = "url", f"git+{ASH_REPO_URL}.git{ref}"

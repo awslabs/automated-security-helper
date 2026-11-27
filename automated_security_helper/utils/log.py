@@ -32,6 +32,7 @@ from automated_security_helper.utils.console import ash_console, check_commands_
 # module's. Its home is utils/threads.py, which says why.
 from automated_security_helper.utils.threads import ash_thread as ash_thread
 from automated_security_helper.utils.process_env import setdefault_environ
+from automated_security_helper.utils.env_switches import say_once, switch_is_on
 from automated_security_helper.utils.terminal_text import (
     ShownText,
     commands_broken,
@@ -698,11 +699,8 @@ SHOW_LOCALS_VARIABLE = "ASH_DEBUG_SHOW_LOCALS"
 
 
 def _show_locals_requested() -> bool:
-    return os.environ.get("ASH_DEBUG_SHOW_LOCALS", "NO").upper() in [
-        "YES",
-        "1",
-        "TRUE",
-    ]
+    raw = os.environ.get("ASH_DEBUG_SHOW_LOCALS", "NO")
+    return switch_is_on("ASH_DEBUG_SHOW_LOCALS", raw, ("YES", "1", "TRUE"))
 
 
 def show_debug_locals() -> bool:
@@ -2061,7 +2059,8 @@ def get_logger(
         console_base_params["color_system"] = None
 
     # Add width constraint for container environments
-    if os.environ.get("ASH_IN_CONTAINER", "NO").upper() in ["YES", "1", "TRUE"]:
+    in_container = os.environ.get("ASH_IN_CONTAINER", "NO")
+    if switch_is_on("ASH_IN_CONTAINER", in_container, ("YES", "1", "TRUE")):
         console_base_params["width"] = 150
 
     # The stdio MCP transport uses stdout as its JSON-RPC channel, and the MCP
@@ -2076,11 +2075,10 @@ def get_logger(
     # because the caller that knows (the mcp command) is several layers above the
     # caller that configures logging (run_ash_scan._setup_logger), and the
     # in-process scan inherits the same environment.
-    log_to_stderr = use_stderr or os.environ.get("ASH_LOG_TO_STDERR", "NO").upper() in [
-        "YES",
-        "1",
-        "TRUE",
-    ]
+    stderr_switch = os.environ.get("ASH_LOG_TO_STDERR", "NO")
+    log_to_stderr = use_stderr or switch_is_on(
+        "ASH_LOG_TO_STDERR", stderr_switch, ("YES", "1", "TRUE")
+    )
 
     custom_console_params: dict[str, Any] = {
         "console": ash_console(stderr=log_to_stderr, **console_base_params)
@@ -2232,7 +2230,7 @@ def _coerce_log_level(value: str | int) -> Optional[int]:
     return logging._nameToLevel.get(name)
 
 
-def _last_resort_level() -> int:
+def _last_resort_level(*, on_unknown: "Optional[Callable[[str], None]]" = None) -> int:
     """The level the last resort takes homeless records at: ASH_LOG_LEVEL when
     the environment names a level, WARNING otherwise.
 
@@ -2249,6 +2247,8 @@ def _last_resort_level() -> int:
         level = _coerce_log_level(value)
         if level is not None:
             return level
+        if on_unknown is not None:
+            on_unknown(value)
     return logging.WARNING
 
 
@@ -2307,7 +2307,10 @@ def configure_last_resort_level(level: "str | int | None" = None) -> None:
     gate with every hosted scan.
     """
     resolved = None if level is None else _coerce_log_level(level)
-    _LAST_RESORT.setLevel(_last_resort_level() if resolved is None else resolved)
+    unknown: list[str] = []
+    _LAST_RESORT.setLevel(
+        _last_resort_level(on_unknown=unknown.append) if resolved is None else resolved
+    )
     # The gate is meant to be the only filter a homeless record meets, but a
     # logger whose level was never set takes its parent's (root's WARNING), and
     # that refuses an INFO or DEBUG record before it can reach a gate set below
@@ -2319,6 +2322,14 @@ def configure_last_resort_level(level: "str | int | None" = None) -> None:
         and _LAST_RESORT.level < ASH_LOGGER.getEffectiveLevel()
     ):
         ASH_LOGGER.setLevel(_LAST_RESORT.level)
+    if unknown:
+        say_once(
+            "ASH_LOG_LEVEL",
+            unknown[0],
+            "ASH_LOG_LEVEL names no logging level, so records no handler takes are "
+            "shown at WARNING and above. Set it to a level name, such as INFO or "
+            "DEBUG, or a number.",
+        )
 
 
 class _RoutedLastResort(ShownHandlerErrors, logging.Handler):
