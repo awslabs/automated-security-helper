@@ -4,10 +4,12 @@ never delivered with one of them silently lost.
 """
 
 import io
+import struct
 import sys
 import unicodedata
 import warnings
 import zipfile
+import zlib
 
 import pytest
 
@@ -305,6 +307,113 @@ def test_members_named_like_windows_devices_are_delivered_elsewhere(previous):
     assert tree["aux.c"] == b"int aux;\n"
     assert tree["docs/nul"] == b"nul\n"
     assert tree[GUIDE[0]] == GUIDE[1]
+
+
+def unicode_path_extra(primary: bytes, unicode_name: str) -> bytes:
+    """A Unicode Path extra field (0x7075): version 1, the CRC32 of the primary
+    name's bytes, and the name in UTF-8."""
+    body = b"\x01" + struct.pack("<L", zlib.crc32(primary)) + unicode_name.encode()
+    return struct.pack("<HH", 0x7075, len(body)) + body
+
+
+def archive_naming_member(
+    placeholder: str, primary: bytes, unicode_name: str, data: bytes
+) -> bytes:
+    """README, a member stored under *placeholder* (ASCII, the same length as
+    *primary*) that carries a 0x7075 field naming *unicode_name* for the bytes
+    *primary*, then the guide. The placeholder is replaced by *primary*."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr(README[0], README[1])
+        info = zipfile.ZipInfo(placeholder)
+        info.extra = unicode_path_extra(primary, unicode_name)
+        archive.writestr(info, data)
+        archive.writestr(GUIDE[0], GUIDE[1])
+    return with_name_bytes_replaced(buffer.getvalue(), placeholder.encode(), primary)
+
+
+def field_was_adopted(data: bytes) -> bool:
+    """Whether this interpreter's reader gave a member the name its 0x7075 field
+    carries."""
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        return any(info.filename != info.orig_filename for info in archive.infolist())
+
+
+MEMBER_DATA = b"data the member carries\n"
+
+
+def assert_adopted_name_refused(data, primary, workspace, bound, *needles):
+    """A reader that adopted the field makes extraction open the field's name,
+    so the archive is refused by name. A reader that did not (Python before
+    3.12) opens the primary name, which is delivered whole."""
+    if field_was_adopted(data):
+        with pytest.raises(ValueError) as excinfo:
+            deliver_zip(data, session_id=SESSION, workspace_root=workspace)
+        assert_refusal(excinfo, ValueError, *needles)
+        assert_previous_kept(workspace, bound)
+    else:
+        tree = read_tree(
+            deliver_zip(data, session_id=SESSION, workspace_root=workspace)
+        )
+        assert tree[primary.decode("ascii")] == MEMBER_DATA
+
+
+@pytest.mark.parametrize(
+    "unicode_name,needles",
+    [
+        pytest.param(
+            "docs\\x.md", ("backslash in zip entry name",), id="backslash-in-field"
+        ),
+        pytest.param(
+            "/etc/x.md", ("absolute path in zip", "/etc/x.md"), id="absolute-in-field"
+        ),
+        pytest.param(
+            "../x.md", ("path traversal in zip", "../x.md"), id="parent-in-field"
+        ),
+    ],
+)
+def test_a_name_a_unicode_path_field_gives_a_member_is_judged_like_any_name(
+    previous, unicode_name, needles
+):
+    workspace, bound = previous
+    data = archive_naming_member("docs/x.md", b"docs/x.md", unicode_name, MEMBER_DATA)
+    assert_adopted_name_refused(data, b"docs/x.md", workspace, bound, *needles)
+
+
+def test_a_unicode_path_field_with_a_clean_name_is_delivered_whole(previous):
+    # The primary name is cp437 text with an e-acute (byte 0x82); the field gives
+    # its UTF-8 spelling. Extraction opens the field's name.
+    workspace, _ = previous
+    primary = b"docs/caf" + bytes([0x82]) + b".md"
+    unicode_name = "docs/caf" + chr(0xE9) + ".md"
+    data = archive_naming_member("docs/cafQ.md", primary, unicode_name, MEMBER_DATA)
+    tree = read_tree(deliver_zip(data, session_id=SESSION, workspace_root=workspace))
+    assert len(tree) == 3
+    assert tree[README[0]] == README[1]
+    assert tree[GUIDE[0]] == GUIDE[1]
+    expected = unicode_name if field_was_adopted(data) else primary.decode("cp437")
+    assert tree[expected] == MEMBER_DATA
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows opens device names")
+def test_a_drive_relative_device_name_is_refused_naming_it(previous):
+    # The drive is stripped when the member is written, so "C:nul" is opened as
+    # "nul", the device.
+    workspace, bound = previous
+    data = zip_bytes([README, ("C:nul", MEMBER_DATA), GUIDE])
+    with pytest.raises(ValueError) as excinfo:
+        deliver_zip(data, session_id=SESSION, workspace_root=workspace)
+    assert_refusal(excinfo, ValueError, "device name", "'C:nul'")
+    assert_previous_kept(workspace, bound)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows opens device names")
+def test_a_device_name_given_by_a_unicode_path_field_is_refused_naming_it(previous):
+    workspace, bound = previous
+    data = archive_naming_member("docs/x", b"docs/x", "docs/nul", MEMBER_DATA)
+    assert_adopted_name_refused(
+        data, b"docs/x", workspace, bound, "device name", "'docs/nul'"
+    )
 
 
 def test_a_member_with_an_empty_name_refuses_the_archive(previous):

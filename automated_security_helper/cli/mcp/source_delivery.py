@@ -2720,13 +2720,15 @@ def _zip_extraction_key(name: str) -> str:
 
     Built the way this platform's extraction builds it, so two members that land
     on one file have one key. Everywhere, empty, ``.`` and ``..`` components are
-    dropped, as ``ZipFile`` drops them when it builds the path. A ``..`` reaches
-    this function only when a NUL hides it from the member-name check, which
-    reads the name before the NUL cut that ``ZipFile`` applies. On Windows the
-    drive is stripped, each of ``:<>|"?*`` becomes ``_``, trailing dots and
-    spaces are cut from each component and components left empty are dropped.
-    ``ZipFile`` cuts dots only before Python 3.12, but Windows itself drops the
-    trailing spaces of a path component, so the cut is the same on every version.
+    dropped, as ``ZipFile`` drops them when it builds the path. The member-name
+    check refuses a ``..`` part, so one reaches this function only in the name
+    a Unicode Path extra field (0x7075, adopted by Python 3.12 and later)
+    gives a member, which that check reads only as a second spelling. On
+    Windows the drive is stripped, each of ``:<>|"?*`` becomes ``_``, trailing
+    dots and spaces are cut from each component and components left empty are
+    dropped. ``ZipFile`` cuts dots only before Python 3.12, but Windows itself
+    drops the trailing spaces of a path component, so the cut is the same on
+    every version.
     """
 
     if os.name == "nt":
@@ -2741,13 +2743,22 @@ def _zip_extraction_key(name: str) -> str:
 
 
 def _validate_zip_member(name: str) -> None:
-    """Reject path-traversal entries before extracting.
+    """Reject names extraction would not keep as the archive spells them.
 
     Specifically rejected:
 
+    * an empty name
+    * a NUL, which the reader cuts the name at
+    * a backslash
     * absolute paths (``/etc/passwd``, ``C:\\…``)
     * components starting with ``..``
     * any component equal to ``..``
+    * on Windows, a component named like a device (see
+      :func:`_refuse_windows_device_name`)
+
+    The caller judges the name as the archive spells it and, when a Unicode
+    Path extra field gave the member another name, that name too: extraction
+    opens the second one.
     """
 
     if not name:
@@ -2776,15 +2787,23 @@ def _validate_zip_member(name: str) -> None:
     for p in parts:
         if p == "..":
             raise ValueError(f"path traversal in zip: {name!r}")
-    if os.name == "nt":
-        # On Windows a file named like a device opens the device: NUL discards
-        # what is written and CON writes it to the console, so the member would
-        # be delivered nowhere. The same name is an ordinary file elsewhere.
-        for p in parts:
-            if p.partition(".")[0].rstrip(" ").upper() in _WINDOWS_DEVICE_NAMES:
-                raise ValueError(
-                    f"Windows device name {p!r} in zip entry name: {name!r}"
-                )
+    _refuse_windows_device_name(parts, name)
+
+
+def _refuse_windows_device_name(parts: list[str], name: str) -> None:
+    """Refuse, on Windows only, a path part named like a device.
+
+    A file named like a device opens the device: NUL discards what is written and
+    CON writes it to the console, so the member would be delivered nowhere. The
+    same name is an ordinary file elsewhere. *parts* are judged as given, so the
+    caller passes the parts extraction opens (see :func:`_zip_extraction_key`).
+    """
+
+    if os.name != "nt":
+        return
+    for p in parts:
+        if p.partition(".")[0].rstrip(" ").upper() in _WINDOWS_DEVICE_NAMES:
+            raise ValueError(f"Windows device name {p!r} in zip entry name: {name!r}")
 
 
 @_while_no_scan_runs(removes_workspace=False)
@@ -3010,6 +3029,11 @@ def _finalize_zip_upload(
                 # by ``filename`` was refused on POSIX and admitted on Windows
                 # as a nested path; one spelling is judged on every platform.
                 _validate_zip_member(info.orig_filename)
+                if info.filename != info.orig_filename:
+                    # A Unicode Path extra field (0x7075, Python 3.12 and later)
+                    # replaced the name: extraction opens this one, so every
+                    # name check holds for it too.
+                    _validate_zip_member(info.filename)
                 if info.is_dir() and info.file_size:
                     # Extraction makes the directory and returns without reading
                     # the member, so the data it carries would be dropped.
@@ -3023,6 +3047,8 @@ def _finalize_zip_upload(
                     # over the other, the later winning, with nothing said. The
                     # path is judged as this platform's extraction builds it.
                     extracted_key = _zip_extraction_key(info.filename)
+                    # The parts extraction opens: drive stripped, names mapped.
+                    _refuse_windows_device_name(extracted_key.split("/"), info.filename)
                     if extracted_key in extracted_as:
                         raise ValueError(
                             f"zip entries {extracted_as[extracted_key]!r} and "
