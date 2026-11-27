@@ -5,6 +5,7 @@ warning names the paths the tree lacks.
 git is replaced by a stand-in that answers with data; nothing is cloned.
 """
 
+import os
 from unittest.mock import patch
 
 import pytest
@@ -48,6 +49,9 @@ def session_cleared(tmp_path):
 def deliver(tmp_path, runner, *, ref=None):
     workspace = tmp_path / "ws"
     workspace.mkdir(exist_ok=True)
+    # A workspace root other accounts can list is reported by ASH; the mode is
+    # set here so the cases do not depend on the umask of the process running them.
+    os.chmod(workspace, 0o700)
     with patch.object(sd, "_run_git", side_effect=runner):
         target = sd.set_source_git(
             url=URL, ref=ref, workspace_root=workspace, session_id=SESSION

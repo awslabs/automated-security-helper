@@ -251,21 +251,64 @@ def test_a_member_with_an_empty_name_refuses_the_archive(previous):
     assert_previous_kept(workspace, bound)
 
 
-def test_a_member_name_that_is_not_utf8_refuses_the_archive(previous):
-    workspace, bound = previous
+QUIDE = b"docs/gQide.md"
+NOT_UTF8 = b"docs/g" + bytes([0xFF]) + b"ide.md"
+
+
+def archive_with_odd_name() -> bytes:
+    """README, a member named QUIDE, the guide; the name's bytes are then
+    replaced by NOT_UTF8 (same length)."""
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
         archive.writestr(README[0], README[1])
-        info = zipfile.ZipInfo("docs/gQide.md")
-        info.flag_bits |= 0x800
-        archive.writestr(info, b"x")
+        archive.writestr(QUIDE.decode("ascii"), b"x")
         archive.writestr(GUIDE[0], GUIDE[1])
-    data = with_name_bytes_replaced(
-        buffer.getvalue(), b"docs/gQide.md", b"docs/g" + bytes([0xFF]) + b"ide.md"
-    )
+    return with_name_bytes_replaced(buffer.getvalue(), QUIDE, NOT_UTF8)
+
+
+def with_utf8_flag(data: bytes, name: bytes) -> bytes:
+    """*data* with the UTF-8 name flag set on the local and central headers of
+    the member called *name*. ZipFile.writestr clears the flag it is given, so
+    the bits are set in the bytes."""
+    patched = bytearray(data)
+    found = 0
+    start = 0
+    while (at := data.find(name, start)) != -1:
+        start = at + 1
+        if data[at - 30 : at - 26] == b"PK\x03\x04":
+            flag_at = at - 30 + 6
+        elif data[at - 46 : at - 42] == b"PK\x01\x02":
+            flag_at = at - 46 + 8
+        else:
+            continue
+        patched[flag_at + 1] |= 0x08
+        found += 1
+    assert found == 2, "the name must have a local and a central header"
+    return bytes(patched)
+
+
+def test_a_member_name_that_is_not_utf8_refuses_the_archive(previous):
+    # The archive says the names are UTF-8, one of them is not, and the reader
+    # cannot decode it: refused as a ValueError before anything is extracted.
+    workspace, bound = previous
+    data = with_utf8_flag(archive_with_odd_name(), NOT_UTF8)
     with pytest.raises(ValueError):
         deliver_zip(data, session_id=SESSION, workspace_root=workspace)
     assert_previous_kept(workspace, bound)
+
+
+def test_a_member_name_with_an_odd_byte_and_no_utf8_flag_is_delivered_whole(previous):
+    # Without the flag the reader decodes the name as cp437, where every byte is
+    # a character: nothing is refused and every member is delivered.
+    workspace, _ = previous
+    bound = deliver_zip(
+        archive_with_odd_name(), session_id=SESSION, workspace_root=workspace
+    )
+    tree = read_tree(bound)
+    assert len(tree) == 3
+    assert tree[README[0]] == README[1]
+    assert tree[GUIDE[0]] == GUIDE[1]
+    assert b"x" in tree.values()
 
 
 def test_an_archive_cut_before_its_end_record_is_refused(previous):
