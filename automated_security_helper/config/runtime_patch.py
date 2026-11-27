@@ -24,7 +24,11 @@ Defense-in-depth checks (in order):
 6. For `add` / `replace` ops, the value must not match any regex in
    `denied_value_patterns` whose key overlaps the op's path under the same
    subtree reading as (5).
-7. The result, after applying the patch, must validate as a full `AshConfig`.
+7. An `add` at a top-level key the configuration does not declare is refused,
+   because the configuration ignores such a key and the op would change
+   nothing. `apply_runtime_patch` makes this check after (1) to (6), before it
+   applies the patch; `check_runtime_ops` does not make it.
+8. The result, after applying the patch, must validate as a full `AshConfig`.
 
 A single failing op aborts the entire patch. The base config is never mutated.
 
@@ -1249,10 +1253,22 @@ def check_runtime_ops(
 ) -> None:
     """Enforce the runtime allowlist on JSON-Patch ops without applying them.
 
-    The rules ``apply_runtime_patch`` applies before it patches anything, for a
-    caller that needs the verdict on each op whatever the op would change, such
-    as ``cli/mcp/workspace._gate_client_overrides``. Raises
-    ``RuntimePatchDeniedError`` on the first op a rule refuses. ``config`` is the
+    Most of the rules ``apply_runtime_patch`` applies before it patches anything,
+    for a caller that needs the verdict on each op whatever the op would change,
+    such as ``cli/mcp/workspace._gate_client_overrides``. Made here: rules (1) to
+    (6) of the module docstring, the refusal of a malformed op, the off-host
+    reporter rule and, when ``config`` is not ``None``, the refusal of a config whose
+    key can name a built-in (``_refuse_a_profile_whose_key_can_name_a_built_in``).
+    Two refusals are made in ``apply_runtime_patch`` only: the refusal of an op
+    that goes through a mapping holding a key the config's files write as a
+    reference (``_refuse_a_key_read_from_the_environment``), and the refusal of
+    an ``add`` at a top-level key the configuration does not declare
+    (``_refuse_an_add_the_configuration_drops``). An ``add`` at a top-level key
+    the configuration does not declare therefore passes here when the allowlist
+    permits it, and a caller that applies the ops another way, as the workspace
+    gate does through ``apply_config_overrides``, gets it through to that engine.
+
+    Raises ``RuntimePatchDeniedError`` on the first op a rule refuses. ``config`` is the
     config the ops would apply to, when there is one: its plugin sections and
     plugin modules add to the plugin keys a glob denial is matched over
     (``known_plugin_keys``), an op that only turns an off-host reporter off is
