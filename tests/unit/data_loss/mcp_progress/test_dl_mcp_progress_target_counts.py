@@ -6,6 +6,7 @@ named once per version of the file; one document that repeats a key is left out
 whole and named. The other scanners and the other buckets are unchanged.
 """
 
+import json
 import os
 import sys
 
@@ -295,11 +296,23 @@ def test_a_file_cut_inside_a_character_at_its_end_is_still_being_written(
     tmp_path, capture
 ):
     out = tmp_path / "ash_output"
-    text = json_text(with_member(TARGET_DOCUMENTS["semgrep"], "", "note", "é"))
+    character = chr(0xE9)
+    # json_text writes every character outside ASCII as an escape, which leaves
+    # no character to cut; ensure_ascii=False writes it as its two UTF-8 bytes.
+    text = json.dumps(
+        with_member(TARGET_DOCUMENTS["semgrep"], "", "note", character),
+        indent=2,
+        ensure_ascii=False,
+    )
     data = text.encode("utf-8")
-    cut = data.index("é".encode("utf-8")) + 1
+    written = data[: data.index(character.encode("utf-8")) + 1]
+    # The input reaches the arm this case pins: what is written ends inside the
+    # character, which the decoder reports as a sequence cut off at the very end.
+    with pytest.raises(UnicodeDecodeError) as cut_short:
+        written.decode("utf-8")
+    assert cut_short.value.reason == "unexpected end of data"
     write_targets(out)
-    write_target_bytes(out, "semgrep", data[:cut])
+    write_target_bytes(out, "semgrep", written)
     scan, statuses = scan_view(out)
     assert statuses["semgrep"][2] == "running"
     assert scan.scanner_status_counts["running"] == 1
