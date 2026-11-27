@@ -1363,12 +1363,17 @@ def _collect_ignorefiles_and_all_files(
                     if (
                         not excluded
                         and nested_negations_added
-                        and _holds_a_wildcard(relative_display(dir_path, path))
+                        and (
+                            _holds_a_wildcard(relative_display(dir_path, path))
+                            or _is_cdk_cloud_assembly(dir_path)
+                        )
                     ):
                         # Re-included only by a nested negation, in a directory whose
                         # name the ignore files inside it would read as a pattern
                         # against its siblings: left out, as the root rules alone
-                        # leave it, and said so below.
+                        # leave it, and said so below. A cloud assembly is kept as
+                        # an assembly instead, as the root rules alone keep it:
+                        # walked for its templates, its ignore files not read.
                         if root_rules_parser is None:
                             root_rules_parser = IgnoreParser()
                             for rule_text, rule_base in root_rules:
