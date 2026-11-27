@@ -52,6 +52,8 @@ pytestmark = [
 
 PID = os.getpid()
 EXTRA_NAME = container_name(PID, "000000ff")
+# An integer no float can hold: float() of it raises OverflowError.
+TOO_LARGE_FOR_A_FLOAT = 10**400
 
 
 def _listed(written, *letters):
@@ -76,6 +78,11 @@ _BAD_CONTAINER_RECORDS = [
     ("record-is-a-list", lambda b: json_text([b]), ("JSON object",)),
     ("record-is-null", lambda b: json_text(None), ("JSON object",)),
     ("nested-too-deep", lambda b: "[" * 100000, ("nests too deeply",)),
+    (
+        "created-too-large",
+        lambda b: json_text(with_value_at(b, "/created", TOO_LARGE_FOR_A_FLOAT)),
+        ("created time too large",),
+    ),
     (
         "name-missing",
         lambda b: json_text(without_member(b, "/name")),
@@ -258,6 +265,11 @@ _BAD_ENV_DIR_RECORDS = [
         ("creator_start",),
     ),
     ("record-is-null", lambda r, dirs: None, ("JSON object",)),
+    (
+        "created-too-large",
+        lambda r, dirs: with_value_at(r, "/created", TOO_LARGE_FOR_A_FLOAT),
+        ("created time too large",),
+    ),
     ("dir-as-number", lambda r, dirs: with_value_at(r, "/dir", 5), ("its dir",)),
     (
         "pid-missing",
@@ -450,3 +462,67 @@ def test_an_env_dir_record_under_its_own_name_with_a_gone_creator_is_swept(
 
     assert results == [directory.name]
     assert_no_ash_warning(capture)
+
+
+# A created time no float can hold stops no sweep, is named, and is never echoed.
+
+
+def test_a_created_time_too_large_for_a_float_stops_no_container_sweep(
+    tmp_path, monkeypatch, capture
+):
+    state = prepare_state(tmp_path, monkeypatch)
+    written = write_container_records(state)
+    b_file, b_record = written["b"]
+    write_text(
+        b_file, json_text(with_value_at(b_record, "/created", TOO_LARGE_FOR_A_FLOAT))
+    )
+    stub = runtime_stub(tmp_path)
+    calls = record_run_command(monkeypatch)
+
+    container_leftovers.sweep_leftover_containers([str(stub)])
+    named = sorted(argv[-1] for argv in calls if argv[1:3] == ["rm", "-f"])
+
+    assert named == sorted([written["a"][1]["name"], written["c"][1]["name"]])
+    assert b_file.exists()
+    assert_ash_warning_naming(capture, b_file.name, "created time too large")
+    assert_not_echoed(ash_messages(capture), str(TOO_LARGE_FOR_A_FLOAT))
+
+
+def test_a_created_time_too_large_for_a_float_stops_no_env_dir_sweep(
+    tmp_path, monkeypatch, capture
+):
+    state, parent, written = _env_fixture(tmp_path, monkeypatch)
+    a_directory, a_file, a_record = written["a"]
+    _b_directory, b_file, b_record = written["b"]
+    write_text(a_file, json_text(with_value_at(a_record, "/creator_start", GONE_START)))
+    write_text(
+        b_file, json_text(with_value_at(b_record, "/created", TOO_LARGE_FOR_A_FLOAT))
+    )
+
+    removed = container_leftovers.sweep_env_dirs()
+    results = list(removed)
+
+    assert results == [a_directory.name]
+    assert (written["b"][0] / "container.env").exists()
+    assert (written["c"][0] / "container.env").exists()
+    assert_ash_warning_naming(capture, b_file.name, "created time too large")
+    assert_not_echoed(ash_messages(capture), str(TOO_LARGE_FOR_A_FLOAT))
+
+
+def test_a_record_with_a_created_time_too_large_is_aged_by_its_file(
+    tmp_path, monkeypatch, capture
+):
+    state = prepare_state(tmp_path, monkeypatch)
+    written = write_container_records(state)
+    b_file, b_record = written["b"]
+    write_text(
+        b_file, json_text(with_value_at(b_record, "/created", TOO_LARGE_FOR_A_FLOAT))
+    )
+    old = container_leftovers._now() - container_leftovers.RECORD_MAX_AGE_SECONDS - 3600
+    os.utime(b_file, (old, old))
+
+    listed = container_leftovers.leftover_records()
+    results = list(listed)
+
+    assert results == _listed(written, "a", "c")
+    assert not b_file.exists()
