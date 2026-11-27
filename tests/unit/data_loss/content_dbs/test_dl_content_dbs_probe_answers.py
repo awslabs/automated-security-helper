@@ -160,7 +160,7 @@ def test_a_repeated_build_time_in_trivys_answer_is_named_not_resolved(
         ),
         pytest.param(
             lambda status: json_text_with_lone_surrogate_at(status, "/built"),
-            "",
+            "ValueError",
             id="lone-surrogate",
         ),
         pytest.param(
@@ -255,6 +255,9 @@ def test_a_key_the_answer_does_not_define_is_ignored(tmp_path, monkeypatch, capt
 
     _siblings_unchanged(records, bad="")
     assert_no_ash_warning(capture)
+    assert_not_echoed(
+        [*ash_messages(capture), *(record.error or "" for record in records.values())]
+    )
 
 
 def test_the_probes_run_with_ashs_empty_tool_config(tmp_path, monkeypatch, capture):
@@ -267,7 +270,10 @@ def test_the_probes_run_with_ashs_empty_tool_config(tmp_path, monkeypatch, captu
     assess(ctx, _GRYPE_MIDDLE, monkeypatch, probe)
 
     empty = staleness.EMPTY_TOOL_CONFIG.as_posix()
-    grype = [command for command in seen if command[1] == "db"][0]
-    trivy = [command for command in seen if command[1] == "version"][0]
-    assert grype[grype.index("-c") + 1] == empty
-    assert trivy[trivy.index("--config") + 1] == empty
+    grypes = [command for command in seen if "db" in command]
+    trivies = [command for command in seen if "version" in command]
+    assert grypes, f"no grype status command was run; the commands seen: {seen}"
+    assert trivies, f"no trivy version command was run; the commands seen: {seen}"
+    grype, trivy = grypes[0], trivies[0]
+    assert "-c" in grype and grype[grype.index("-c") + 1] == empty, grype
+    assert "--config" in trivy and trivy[trivy.index("--config") + 1] == empty, trivy

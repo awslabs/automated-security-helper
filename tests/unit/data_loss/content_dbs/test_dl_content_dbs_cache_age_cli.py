@@ -72,6 +72,7 @@ def test_a_build_time_with_a_lone_surrogate_is_refused_without_being_printed(cap
     )
 
     assert code == 2
+    assert "--built is not an RFC 3339 timestamp with a timezone" in err
     assert LONE_SURROGATE not in out + err
 
 
