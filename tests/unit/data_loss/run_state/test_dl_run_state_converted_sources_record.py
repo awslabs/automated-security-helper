@@ -1,8 +1,10 @@
 """How the converted-sources record and the span-map sidecar keep their siblings.
 
 A converter writes a record of what it converted and, per generated file, a
-sidecar of line spans. One bad entry costs only itself (or only its converter's
-file, which is named); every other converter's entries and every other row are
+sidecar of line spans. One bad entry costs only itself. A record that cannot be
+read, or is not a JSON object, costs only its converter's entries and is named in
+a warning. A record that is a link is skipped without a line: the suite pins the
+skip, not the silence. Every other converter's entries and every other row are
 read exactly as written. A repeated key in the record is not pinned: the read is
 last-wins, and pinning that would cement it.
 """
@@ -173,9 +175,42 @@ def test_the_control_reads_every_row(span_tree):
     }
 
 
-def test_a_row_that_leaves_the_tree_is_left_out_and_its_siblings_kept(span_tree):
-    found = _rows(span_tree, [_row(1), _row(2, source_file="../nb.ipynb"), _row(3)])
+def test_a_row_naming_another_file_than_the_recorded_one_is_left_out_with_siblings_kept(
+    span_tree,
+):
+    # The other file is real and inside the tree, so only the comparison with the
+    # recorded source can leave its row out.
+    source, _ = span_tree
+    write_text(source / "other.ipynb", "{}")
+    found = _rows(span_tree, [_row(1), _row(2, source_file="other.ipynb"), _row(3)])
     assert found == {1: _row(1), 3: _row(3)}
+
+
+def test_a_recorded_source_that_climbs_out_of_the_tree_maps_nothing(
+    span_tree, tmp_path
+):
+    source, sidecar = span_tree
+    # The file the name reaches exists, so the climb is the only fault left.
+    write_text(tmp_path / "nb.ipynb", "{}")
+    rows = [_row(number, source_file="../nb.ipynb") for number in (1, 2, 3)]
+    write_text(sidecar, json_text(rows))
+    assert _read_span_rows(sidecar, source, "../nb.ipynb") == {}
+
+
+def test_a_recorded_source_that_is_a_link_to_a_file_outside_maps_nothing(
+    span_tree, tmp_path
+):
+    source, sidecar = span_tree
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    write_text(outside / "nb.ipynb", "{}")
+    (source / "nb.ipynb").unlink()
+    try:
+        (source / "nb.ipynb").symlink_to(outside / "nb.ipynb")
+    except OSError:
+        pytest.fail("this platform cannot make the link the case needs")
+    write_text(sidecar, json_text([_row(number) for number in (1, 2, 3)]))
+    assert _read_span_rows(sidecar, source, "nb.ipynb") == {}
 
 
 def test_a_row_whose_number_is_a_bool_is_left_out_and_its_siblings_kept(span_tree):
@@ -185,7 +220,15 @@ def test_a_row_whose_number_is_a_bool_is_left_out_and_its_siblings_kept(span_tre
 
 def test_a_sidecar_over_the_size_limit_names_nothing(span_tree):
     source, sidecar = span_tree
-    write_bytes(sidecar, b" " * (MAX_SPAN_MAP_BYTES + 1))
+    # JSON allows white space after the document, so these two sidecars hold the
+    # same rows and differ only in size: the one at the limit is read, and one
+    # byte more is refused for its size alone.
+    document = json_text([_row(1)])
+    at_the_limit = document + " " * (MAX_SPAN_MAP_BYTES - len(document))
+    write_text(sidecar, at_the_limit)
+    assert len(at_the_limit) == MAX_SPAN_MAP_BYTES
+    assert _read_span_rows(sidecar, source, "nb.ipynb") == {1: _row(1)}
+    write_text(sidecar, at_the_limit + " ")
     assert _read_span_rows(sidecar, source, "nb.ipynb") == {}
 
 
