@@ -586,10 +586,22 @@ class UnusedSuppressionsReporter(ReporterPluginBase[UnusedSuppressionsReporterCo
                 value = written_scope.get(field, getattr(scope, field, None))
                 if value is not None:
                     scope_data[field] = value
+            # The entry-level resource_id sugar was folded into the scope with
+            # its resolved value; the written form (a reference, when the file
+            # read it from the environment) is the entry's, never the value.
+            if suppression.resource_id is not None:
+                scope_data["resource_id"] = data["resource_id"]
             # Engine names only: the id carries names only, and a block's
-            # values can be read from the environment.
-            if scope.engines:
-                scope_data["engines"] = {name: {} for name in sorted(scope.engines)}
+            # values can be read from the environment. The names are those the
+            # id is built from (the written form).
+            written_engines = written_scope.get("engines")
+            engines = (
+                written_engines
+                if isinstance(written_engines, dict) and written_engines
+                else scope.engines
+            )
+            if engines:
+                scope_data["engines"] = {str(name): {} for name in sorted(engines)}
             data["scope"] = scope_data
         return data
 

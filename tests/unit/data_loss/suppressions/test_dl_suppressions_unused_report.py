@@ -13,6 +13,7 @@ from automated_security_helper.plugin_modules.ash_builtin.reporters.unused_suppr
     UnusedSuppressionsReporter,
 )
 from tests.unit.data_loss.dl_kit.dl_mutations import (
+    CANARY,
     LONE_SURROGATE,
     oversized_text,
     write_text,
@@ -69,6 +70,44 @@ def _report(tmp_path, document, used_ids):
 def _ids(config, *indexes):
     entries = config.global_settings.suppressions
     return [entries[i].id for i in indexes]
+
+
+def test_an_environment_read_resource_id_is_reported_by_its_reference(
+    tmp_path, monkeypatch
+):
+    from automated_security_helper.config.resolve_config import resolve_config
+    from tests.unit.data_loss.dl_kit.dl_oracle import assert_not_echoed
+
+    monkeypatch.setenv("DL_TARGET", CANARY + "-resource")
+    path = write_text(
+        tmp_path / ".ash.yaml",
+        "project_name: demo\n"
+        "global_settings:\n"
+        "  suppressions:\n"
+        f"    - rule_id: {RULE}\n"
+        f"      path: {STACK}\n"
+        "      reason: scoped\n"
+        "      resource_id: ${DL_TARGET}\n"
+        "      scope:\n"
+        "        engines:\n"
+        "          cdk-nag:\n"
+        "            applies_to: Resource::*\n",
+    )
+    config = resolve_config(config_path=path, source_dir=tmp_path)
+    context = PluginContext(
+        source_dir=tmp_path,
+        output_dir=tmp_path / "output",
+        work_dir=tmp_path / "work",
+        config=config,
+    )
+    model = AshAggregatedResults()
+    model.used_suppressions = set()
+    text = UnusedSuppressionsReporter(context=context).report(model)
+    data = json.loads(text)
+    assert len(data["unused_suppressions"]) == 1
+    assert data["unused_suppressions"][0]["resource_id"] == "${DL_TARGET}"
+    assert data["unused_suppressions"][0]["scope"]["resource_id"] == "${DL_TARGET}"
+    assert_not_echoed([text])
 
 
 def test_control_all_used(tmp_path, capture):
