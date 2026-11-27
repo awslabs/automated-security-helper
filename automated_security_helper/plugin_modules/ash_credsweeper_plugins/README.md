@@ -37,6 +37,10 @@ scanners:
 
 CredSweeper's own config, rules, ML threshold and ignore handling are not exposed: each reads from, or can hide findings in, the scanned tree. Tune findings with ASH suppressions.
 
+## Links leaving the tree
+
+CredSweeper skips every link while it walks, to a file or to a directory, so ASH gives it no exclusion for one and does not refuse a directory that holds one. ASH passes a directory as `--path`, never a file, because a file named there is read even when it is a link.
+
 ## Severity
 
 | CredSweeper confidence | ASH severity | SARIF level |

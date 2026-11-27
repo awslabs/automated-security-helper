@@ -37,7 +37,7 @@ ash dependencies install --config-overrides 'ash_plugin_modules+=["automated_sec
 
 ## What is scanned
 
-**Links leaving the tree**: how CredSweeper treats a link has not been measured, so ASH does not run it on a directory holding a link, to a file or to a directory, whose target is outside that directory. credsweeper is then `ERROR`, the error names the link, and CredSweeper is not started. Remove the link, or exclude credsweeper for that scan. The check reads no ignore file, so a link in a directory a `.gitignore` excludes, such as the interpreter link in a virtual environment, counts.
+**Links leaving the tree**: CredSweeper skips every link while it walks, to a file or to a directory, so ASH gives it no exclusion for one and does not refuse a directory that holds one. ASH passes a directory as `--path`, never a file, because a file named there is read even when it is a link. This is read from the source of CredSweeper 1.19.7, not measured with a run.
 
 CredSweeper is handed the whole target and walks it itself. Its rules and its model ship in the package. A finding is reported at the file and line. ASH passes `credsweeper --hashed`, so the report the tool writes holds no credential text, and ASH never reads the matched line or value: the SARIF snippet is always `REDACTED`.
 

@@ -13,6 +13,7 @@ the CredSweeper guide documents (a JSON array; per finding ``rule``, ``severity`
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -33,6 +34,10 @@ from automated_security_helper.plugin_modules.ash_credsweeper_plugins.credsweepe
     rate_confidence,
 )
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
+from automated_security_helper.utils.link_exclusions import (
+    LinkLeavingTree,
+    links_leaving_target,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -346,6 +351,71 @@ class TestInvocation:
         scanner = _scanner(tree, tmp_path, scan_timeout=77)
         _run(scanner, fake, monkeypatch)
         assert 0 < fake.calls[0]["timeout"] <= 77
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
+)
+class TestLinks:
+    """A link leaving the tree changes nothing for credsweeper, which skips every link.
+
+    credsweeper 1.19.7 (``file_handler/file_path_extractor.py`` L41-47) skips each
+    entry ``os.path.islink`` calls a link while it walks ``--path``, to a file or to a
+    directory, and has no option that follows one. It reads through a link in one way:
+    a file named directly as ``--path`` (L35-39). So what ASH passes there is a
+    directory, and nothing else about the argv depends on a link.
+    """
+
+    @pytest.fixture
+    def linked(self, tree, tmp_path) -> Path:
+        """``tree`` with a link to a file and one to a directory, both leaving it."""
+        outside = tmp_path / "outside"
+        (outside / "dir").mkdir(parents=True)
+        (outside / "secret.txt").write_text("outside\n", encoding="utf-8")
+        (tree / "link_out.txt").symlink_to(outside / "secret.txt")
+        (tree / "services" / "link_dir").symlink_to(
+            outside / "dir", target_is_directory=True
+        )
+        return tree
+
+    def test_control_the_tree_holds_a_link_of_each_kind_leaving_it(self, linked):
+        assert links_leaving_target(linked) == [
+            LinkLeavingTree("link_out.txt", False),
+            LinkLeavingTree("services/link_dir", True),
+        ]
+
+    def test_a_target_holding_them_is_run_and_no_link_is_named(
+        self, linked, tmp_path, monkeypatch
+    ):
+        fake = FakeCredSweeper()
+
+        report = _run(_scanner(linked, tmp_path), fake, monkeypatch)
+
+        assert isinstance(report, SarifReport)
+        assert len(fake.calls) == 1
+        assert not [a for a in fake.argv if "link_out" in a or "link_dir" in a]
+
+    def test_the_scan_path_is_a_directory_never_a_file(
+        self, linked, tmp_path, monkeypatch
+    ):
+        """``.`` for the source directory, and an absolute directory for another."""
+        source_run = FakeCredSweeper()
+        _run(_scanner(linked, tmp_path), source_run, monkeypatch)
+        below_run = FakeCredSweeper()
+        _run(
+            _scanner(linked, tmp_path),
+            below_run,
+            monkeypatch,
+            target=linked / "services",
+        )
+
+        (source_path,) = [a for a in source_run.argv if a.startswith("--path=")]
+        (below_path,) = [a for a in below_run.argv if a.startswith("--path=")]
+
+        assert source_path == "--path=."
+        assert (linked / source_path.split("=", 1)[1]).is_dir()
+        assert below_path == f"--path={(linked / 'services').absolute().as_posix()}"
+        assert Path(below_path.split("=", 1)[1]).is_dir()
 
 
 class TestScan:

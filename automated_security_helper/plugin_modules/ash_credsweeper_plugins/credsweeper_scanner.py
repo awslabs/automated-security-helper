@@ -46,6 +46,25 @@ Never passed, because each reads from the scanned tree or hides findings:
 ``--git``, ``--diff_path``, ``--doc``, ``--depth``. The tool's defaults are kept: its
 built-in rules, model and ML threshold (medium).
 
+Links leaving the tree
+----------------------
+CredSweeper skips every link while it walks, so ASH gives it no exclusion for one and
+does not refuse a target that holds one. Read from CredSweeper 1.19.7 (tag
+``v1.19.7``, which ASH's ``>=1.19.6,<2.0.0`` range resolves to; the walk's file is
+the same in 1.19.6): ``credsweeper/file_handler/file_path_extractor.py`` L41-47 walks
+the ``--path`` directory with ``os.walk`` and no ``followlinks``, and skips each
+entry for which ``os.path.islink`` is true before it is stat-ed or opened. A link to
+a file is never read, and a link to a directory is not entered. No option turns this
+off (the parser, ``credsweeper/cli.py`` L101-295, has none), and the tool's own test
+``test_skip_symlink_n`` (``tests/file_handler/test_file_path_extractor.py``
+L162-184) makes a link of each kind and expects only the real file back.
+
+One route reads through a link: a file named directly as ``--path`` (L35-39, where
+``os.path.isfile`` follows links and nothing tests ``islink``). ASH passes a
+directory only, ``.`` for the source directory and its absolute path for any other
+target (``_scan_path``), and a unit test pins that. This is a reading of the source
+at that version and of the tool's own test, not a run of the tool.
+
 Exit status and output
 ----------------------
 ``main()`` returns 0 for a completed scan (findings or none) and 1 when the scan
@@ -125,7 +144,6 @@ from automated_security_helper.schemas.sarif_schema_model import (
     Level,
     SarifReport,
 )
-from automated_security_helper.utils.link_exclusions import unmeasured_link_refusal
 from automated_security_helper.utils.sandbox.policy import SandboxRequirements
 from automated_security_helper.utils.scan_output_dirs import committed_output_files
 from automated_security_helper.utils.uv_tool_runner import get_uv_tool_command
@@ -622,7 +640,12 @@ class CredSweeperScanner(ScannerPluginBase[CredSweeperScannerConfig]):
         return None
 
     def _scan_path(self, target: Path) -> str:
-        """``.`` for the source directory, the absolute path otherwise."""
+        """``.`` for the source directory, the absolute path otherwise.
+
+        The value names a directory (``scan()`` takes a directory target), which the
+        tool walks, skipping each link in it. A file named as ``--path`` would be
+        read through a link (see "Links leaving the tree" above).
+        """
         if Path(target).absolute() == self._source_dir().absolute():
             return "."
         return Path(target).absolute().as_posix()
@@ -655,13 +678,9 @@ class CredSweeperScanner(ScannerPluginBase[CredSweeperScannerConfig]):
         ``global_ignore_paths`` is not passed to the tool: ASH applies it to every
         scanner's SARIF.
 
-        A target holding a link whose target leaves it is refused before anything
-        else, with no exit code: how credsweeper treats such a link has not been
-        measured, so it is not started on one.
+        A link leaving the target is neither refused nor named in the argv: the tool
+        skips every link it meets (see "Links leaving the tree" above).
         """
-        refusal = unmeasured_link_refusal(target, "credsweeper")
-        if refusal is not None:
-            raise ScannerError(refusal)
         if self.results_dir is None:
             raise ScannerError("CredSweeperScanner has no results directory")
         # One instance scans source and then converted; the base keeps the worst

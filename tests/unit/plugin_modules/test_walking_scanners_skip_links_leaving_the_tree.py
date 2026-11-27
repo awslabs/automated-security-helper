@@ -33,13 +33,17 @@ the kinds below, so a new one cannot be added without deciding which:
   copy: nothing a link leads to reaches what snyk reads. The refusal is checked
   here for every kind of link, and the copy alone in the cells at the end, with the
   refusal set aside.
-- credsweeper, dependency-check, ggshield, gosec, kics, kingfisher, polaris and
-  secretlint refuse such a target too, and the tool is not started. No module,
-  README or capture of them records how the tool treats a link, so no "follows no
-  link" claim can be made for them (polaris reads through one, and ASH only drops its
-  results afterwards). They share snyk-code's refusal text
-  (``utils/link_exclusions.links_leaving_refusal``); a scanner whose tool is later
-  measured not to follow such links can move to ``FOLLOWS_NO_LINK``.
+- credsweeper skips every link while it walks, a link to a file and a link to a
+  directory alike (read from its 1.19.7 source, which its scanner module cites). It
+  is given no exclusion and refuses nothing, and its behavior test pins that
+  ``--path`` names a directory, since a file named there is read through a link.
+- dependency-check, ggshield, gosec, kics, kingfisher, polaris and secretlint refuse
+  such a target too, and the tool is not started. No module, README or capture of
+  them records how the tool treats a link, so no "follows no link" claim can be made
+  for them (polaris reads through one, and ASH only drops its results afterwards).
+  They share snyk-code's refusal text (``utils/link_exclusions.links_leaving_refusal``);
+  a scanner whose tool is later measured not to follow such links can move to
+  ``FOLLOWS_NO_LINK``.
 """
 
 from __future__ import annotations
@@ -117,10 +121,12 @@ LINK_HANDLING = {
     # Likewise `betterleaks dir`, whose --follow-symlinks defaults to false.
     "betterleaks": FOLLOWS_NO_LINK,
     "snyk-code": REFUSES_THE_TARGET,
+    # credsweeper's walk skips every link (credsweeper_scanner.py, "Links leaving the
+    # tree": the 1.19.7 source, read and not run).
+    "credsweeper": FOLLOWS_NO_LINK,
     # No module, README or capture of these records how the tool treats a link
     # leaving its target, so no "follows no link" claim can be made: each refuses
     # the target, through utils/link_exclusions.py (unmeasured_link_refusal).
-    "credsweeper": REFUSES_THE_TARGET,
     "dependency-check": REFUSES_THE_TARGET,
     "ggshield": REFUSES_THE_TARGET,
     "gosec": REFUSES_THE_TARGET,
