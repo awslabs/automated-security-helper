@@ -136,7 +136,12 @@ def test_a_replacement_in_stderr_alone_is_recorded_without_a_warning(capture):
 
 def test_a_caller_that_asks_for_another_handler_gets_no_count(capture):
     raw = b"line one\nca" + UNDECODABLE_UTF8 + b"\nline three\n"
+    # What that handler wrote for the bad bytes, and a replacement character the
+    # tool itself printed: only the replace handler makes the count, so a count
+    # taken for any handler would find this one character and report it.
     text = raw.decode("utf-8", "backslashreplace")
+    text += "line four " + REPLACEMENT + "\n"
+    assert text.count(REPLACEMENT) == 1
     response = _through_completed(text, errors="backslashreplace")
     assert response["stdout"] == text
     assert "replaced_characters" not in response
