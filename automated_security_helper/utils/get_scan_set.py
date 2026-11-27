@@ -401,6 +401,27 @@ def _warn_directory_link_not_followed(full_path: str, root: str | Path) -> None:
     )
 
 
+def _warn_about_directory_links_not_followed(
+    source: str | Path, spec: IgnoreParser, links: Iterable[str]
+) -> None:
+    """Warn about each link in *links* that the full spec does not leave out.
+
+    The walk that builds the scan set collects the links to directories outside
+    the tree that it does not descend, because the ignore files that may name them
+    are found by that same walk. A link the spec excludes (``bazel-bin``, ``.venv``)
+    is left out on the ignore files' say, as a file they name would be, so it is
+    not news; the link is not followed either way. A link the spec cannot be asked
+    about is warned about.
+    """
+    for link in links:
+        try:
+            excluded = spec.match(Path(os.path.abspath(link)))
+        except _IGNORE_RULE_ERRORS:
+            excluded = False
+        if not excluded:
+            _warn_directory_link_not_followed(link, source)
+
+
 def _walk_without_link_directories(top: str | Path, onerror=None, on_link_leaving=None):
     """``os.walk(top)`` that never descends a link or junction to a directory.
 
@@ -1120,6 +1141,7 @@ def _collect_ignorefiles_and_all_files(
     earlier_output_dirs_reached: Optional[List[Tuple[str, Path]]] = None,
     links_not_scanned: Optional[List[str]] = None,
     pruned_directories: Optional[Dict[str, int]] = None,
+    directory_links_leaving: Optional[List[str]] = None,
 ) -> tuple[List[str], List[str]]:
     """Walk the directory tree once to collect ignore files and all file paths.
 
@@ -1193,6 +1215,12 @@ def _collect_ignorefiles_and_all_files(
             are in neither list returned, so :func:`report_ignore_file_exclusions`
             names these directories where an ignore file that was refused, or one
             of whose negations could not be compiled, may have brought them back.
+        directory_links_leaving: Filled, when given, with each link to a directory
+            whose target leaves *path* (as walked), in walk order, instead of
+            warning about it at once: no link is descended either way. The caller
+            warns once the ignore files have been applied, and only for a link they
+            do not exclude (:func:`_warn_about_directory_links_not_followed`).
+            Left out, each such link is warned about as the walk reaches it.
 
     Returns a tuple of (ignore_file_paths, all_file_paths).
     """
@@ -1285,7 +1313,11 @@ def _collect_ignorefiles_and_all_files(
     for root, dirs, files in _walk_without_link_directories(
         path,
         onerror=_warn_directory_not_listed,
-        on_link_leaving=lambda link: _warn_directory_link_not_followed(link, path),
+        on_link_leaving=(
+            directory_links_leaving.append
+            if directory_links_leaving is not None
+            else lambda link: _warn_directory_link_not_followed(link, path)
+        ),
     ):
         root_path = Path(os.path.abspath(root))
         kept_dirs = []
@@ -4274,6 +4306,7 @@ def scan_set(
         # Single os.walk pass collects both ignore files and the full file list
         earlier_output_dirs: List[Tuple[str, Path]] = []
         walked_links: List[str] = []
+        directory_links: List[str] = []
         discovered_ignores, all_files = _collect_ignorefiles_and_all_files(
             source,
             ignorefile,
@@ -4287,6 +4320,7 @@ def scan_set(
             earlier_output_dirs_reached=earlier_output_dirs,
             links_not_scanned=walked_links,
             pruned_directories=pruned_directories,
+            directory_links_leaving=directory_links,
         )
         for directory, found in own_output_counts.items():
             if found:
@@ -4328,6 +4362,9 @@ def scan_set(
             debug=debug,
             skipped_negations=refused_negations,
         )
+        # Warned about only now, with the full spec built: a link to a directory
+        # outside the tree that the ignore files name is not news.
+        _warn_about_directory_links_not_followed(source, spec, directory_links)
         ashscanset_list = get_files_not_matching_spec(
             source,
             spec,
