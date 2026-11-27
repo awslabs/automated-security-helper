@@ -23179,6 +23179,48 @@ def test_the_dependency_check_page_names_the_opt_outs_the_msbuild_flag_and_the_s
 
 
 @pytest.mark.unit
+def test_the_coverage_page_lists_dependency_check_for_what_its_argv_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """coverage.md (By stack; By scanner) and dependency_check-plugin.md (the opening
+    paragraph).
+
+    ASH never passes ``--enableExperimental``, so the tool's experimental analyzers,
+    the Python and Go ones among them, are off: it reads no ``requirements.txt`` or
+    ``go.mod``, and it does not resolve the dependencies of a standalone ``pom.xml``.
+    The By stack table therefore names dependency-check for the npm row alone, and the
+    By scanner row and the plugin page say the analyzers are off. The argv of one run
+    is read for the flag and the table for the rows that name the scanner; the control
+    is that exactly one row does.
+    """
+    from automated_security_helper.plugin_modules.ash_dependency_check_plugins.dependency_check_scanner import (
+        DependencyCheckScanner,
+    )
+
+    assert_on_page(
+        DEPENDENCY_CHECK_PLUGIN,
+        "ASH leaves the tool's experimental analyzers off, so it reads neither "
+        "`requirements.txt` nor `go.mod`, and it does not resolve the dependencies a "
+        "standalone `pom.xml` declares.",
+    )
+    assert_on_page(
+        COVERAGE_PAGE,
+        "its experimental analyzers, the Python and Go ones among them, are off, and "
+        "it does not resolve the dependencies a standalone `pom.xml` declares",
+    )
+    monkeypatch.delenv("NVD_API_KEY", raising=False)
+    scanner, source, report = _alpha_scanner(DependencyCheckScanner, tmp_path)
+    argv = scanner._build_arguments(source, report)
+    assert not any(token.startswith("--enableExperimental") for token in argv), argv
+    rows = [
+        row["What your repository has"]
+        for row in _coverage_table(COVERAGE_PAGE, "## By stack")
+        if "dependency-check" in _coverage_names(row["Alpha plugins"])
+    ]
+    assert rows == ["npm, Yarn, and pnpm dependencies"], rows
+
+
+@pytest.mark.unit
 def test_the_ggshield_page_names_the_release_the_off_switch_the_key_gate_and_the_exit_codes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

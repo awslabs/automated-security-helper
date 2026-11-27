@@ -6,10 +6,13 @@
 What it runs
 ------------
 ``dependency-check`` (https://github.com/dependency-check/DependencyCheck, Apache-2.0)
-over the scan target. It identifies third-party libraries (Java, .NET, JavaScript,
-Python, Ruby, Go and others) and reports the known vulnerabilities, mostly from the
-NVD, that match them. It is a Java program: a Java runtime must be installed. The
-plugin is off until its module is listed in ``ash_plugin_modules``.
+over the scan target. It identifies third-party libraries (Java and .NET archives, npm,
+Yarn and pnpm files) and reports the known vulnerabilities, mostly from the NVD, that
+match them. ASH leaves the tool's experimental analyzers off (see Invocation), so it
+reads neither ``requirements.txt`` nor ``go.mod``, and it does not resolve the
+dependencies a standalone ``pom.xml`` declares. It is a Java program: a Java runtime
+must be installed. The plugin is off until its module is listed in
+``ash_plugin_modules``.
 
 This is the template scan flow (as betterleaks): ``_execute_scan`` builds the argv
 and the report path, the base ``scan()`` runs the tool and reads the report. The
@@ -58,7 +61,9 @@ directory and the source target is ``.``.
 
 Never passed: ``--failOnCVSS`` (ASH rates the findings), ``--noupdate`` (an online
 run must refresh the database), ``--purge``, ``--updateonly``, ``--suppression``
-and ``--hints`` (they read files or URLs the tree could name).
+and ``--hints`` (they read files or URLs the tree could name). ``--enableExperimental``
+is never passed either, so the tool's experimental analyzers, the Python and Go ones
+among them, stay off.
 
 Severity
 --------

@@ -1,6 +1,6 @@
 # Dependency-Check (community plugin)
 
-[OWASP Dependency-Check](https://github.com/dependency-check/DependencyCheck) is a software composition analysis tool. It identifies the third-party libraries in a tree from file names, hashes and package manifests (Java and .NET archives, `package-lock.json`, `requirements.txt`, Ruby, Go and others), matches them to CPE identifiers, and reports the known vulnerabilities that apply, mostly from the NVD. ASH runs it over the scan target and reads the SARIF report it writes. ASH pins release v13.0.0.
+[OWASP Dependency-Check](https://github.com/dependency-check/DependencyCheck) is a software composition analysis tool. It identifies the third-party libraries in a tree from file names, hashes and package manifests (Java and .NET archives, npm, Yarn and pnpm files), matches them to CPE identifiers, and reports the known vulnerabilities that apply, mostly from the NVD. ASH leaves the tool's experimental analyzers off, so it reads neither `requirements.txt` nor `go.mod`, and it does not resolve the dependencies a standalone `pom.xml` declares. ASH runs it over the scan target and reads the SARIF report it writes. ASH pins release v13.0.0.
 
 ## Enabling it
 

@@ -1,6 +1,6 @@
 # ASH Dependency-Check Plugin
 
-[OWASP Dependency-Check](https://github.com/dependency-check/DependencyCheck) identifies third-party libraries in a tree (Java, .NET, JavaScript, Python, Ruby, Go and others) and reports the known vulnerabilities, mostly from the NVD, that match them. ASH runs it over the scan target and reads the SARIF report it writes.
+[OWASP Dependency-Check](https://github.com/dependency-check/DependencyCheck) identifies third-party libraries in a tree (Java and .NET archives, npm, Yarn and pnpm files) and reports the known vulnerabilities, mostly from the NVD, that match them. ASH leaves the tool's experimental analyzers off, so it reads neither `requirements.txt` nor `go.mod`, and it does not resolve the dependencies a standalone `pom.xml` declares. ASH runs it over the scan target and reads the SARIF report it writes.
 
 ## Enabling
 

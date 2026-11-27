@@ -16,9 +16,9 @@ Alpha plugins run only when you load their module with `ash_plugin_modules` or
 | Python code | bandit, semgrep, opengrep | snyk-code |
 | JavaScript and TypeScript code | semgrep, opengrep | snyk-code |
 | Java, Go, Ruby, C#, PHP, and other languages | semgrep, opengrep (as far as their rules cover the language) | gosec (Go only), snyk-code |
-| Python dependencies (`requirements.txt`, lockfiles) | grype, trivy, syft | dependency-check, guarddog, trivy-repo |
+| Python dependencies (`requirements.txt`, lockfiles) | grype, trivy, syft | guarddog, trivy-repo |
 | npm, Yarn, and pnpm dependencies | npm-audit, grype, trivy, syft | dependency-check (`package-lock.json`), guarddog, trivy-repo |
-| Other dependency manifests and lockfiles (`go.mod`, `pom.xml`, and the others grype and trivy recognize) | grype, trivy, syft | dependency-check, guarddog, trivy-repo |
+| Other dependency manifests and lockfiles (`go.mod`, `pom.xml`, and the others grype and trivy recognize) | grype, trivy, syft | guarddog, trivy-repo |
 | CloudFormation templates | cfn-nag, cfn-lint, cfn-guard, cdk-nag, checkov | kics, trivy-repo |
 | AWS CDK apps | cfn-nag, cfn-lint, cfn-guard, cdk-nag, checkov (on the templates `cdk synth` writes to `cdk.out`); bandit, semgrep, opengrep (on the app code; bandit reads only Python) | trivy-repo |
 | Terraform | checkov | kics, trivy-repo |
@@ -78,7 +78,7 @@ them to the tool.
 | zizmor | SAST | Selected files: GitHub Actions workflows and composite actions | yes | no |
 | betterleaks | Secrets | Whole directory: the files on disk, not git history | no | no |
 | credsweeper | Secrets | Whole directory: the files on disk, not git history | no | no |
-| dependency-check | SCA | Whole directory: the libraries it identifies from file names, hashes, and package manifests | no | no |
+| dependency-check | SCA | Whole directory: the libraries it identifies from file names, hashes, and package manifests (Java and .NET archives, npm, Yarn, and pnpm files); its experimental analyzers, the Python and Go ones among them, are off, and it does not resolve the dependencies a standalone `pom.xml` declares | no | no |
 | ferret-scan | Secrets | Whole directory, including files `.gitignore` excludes | no | no |
 | ggshield | Secrets | Whole directory, sent to GitGuardian's service | no | no |
 | gosec | SAST | Whole directory: the Go packages of the module there (`./...`), without `_test.go` files unless `include_tests` is on | no | no |
