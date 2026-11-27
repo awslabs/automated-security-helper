@@ -340,6 +340,33 @@ class TestLinkRule:
     @pytest.mark.parametrize(
         "path",
         [
+            "GO.MOD",
+            "Go.Mod",
+            "GO.SUM",
+            "go.work.SUM",
+            "GO.WORK",
+            "sub/GO.MOD",
+            "Vendor/modules.txt",
+            "vendor/MODULES.TXT",
+            "sub/VENDOR/Modules.Txt",
+        ],
+    )
+    def test_a_link_the_go_command_opens_by_name_is_read_in_any_case(
+        self, tmp_path, path
+    ):
+        """A case-insensitive volume opens ``GO.MOD`` and ``Vendor/modules.txt`` by
+        the names the go command looks up, so the names are compared without case."""
+        assert gosec_reads_link(LinkLeavingTree(path, False), tmp_path)
+
+    def test_a_go_mod_in_another_case_marks_the_module_root_too(self, tmp_path):
+        (tmp_path / "my dir").mkdir()
+        (tmp_path / "my dir" / "GO.MOD").write_text("module example.com/m\n")
+
+        assert gosec_reads_link(LinkLeavingTree("my dir/pkg", True), tmp_path)
+
+    @pytest.mark.parametrize(
+        "path",
+        [
             "x.syso",
             "_x.go",
             ".x.go",
@@ -486,6 +513,10 @@ class TestLinks:
             ("pkg/shared", "dir"),
             ("a/b/c", "dir"),
             ("pkg/_x", "dir"),
+            ("GO.MOD", "go.mod"),
+            ("Go.Sum", "notes.txt"),
+            ("Vendor/modules.txt", "notes.txt"),
+            ("vendor/MODULES.TXT", "notes.txt"),
         ],
         ids=[
             "Go source",
@@ -501,6 +532,10 @@ class TestLinks:
             "directory an import can cross",
             "nested directory",
             "directory with a leading underscore",
+            "go.mod in upper case",
+            "go.sum in mixed case",
+            "modules.txt below Vendor",
+            "MODULES.TXT below vendor",
         ],
     )
     def test_a_link_the_toolchain_reads_is_refused_before_the_tool_starts(

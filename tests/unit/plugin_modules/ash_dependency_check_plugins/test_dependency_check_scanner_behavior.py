@@ -504,6 +504,51 @@ class TestLinkRule:
         ) in text
         assert {"yarn.lock", "pnpm-lock.yaml"} <= set(ds.NODE_LOCK_FILES)
 
+    @pytest.mark.parametrize(
+        "lock",
+        [
+            "PACKAGE-LOCK.JSON",
+            "Package-Lock.json",
+            "NPM-SHRINKWRAP.JSON",
+            "YARN.LOCK",
+            "Pnpm-Lock.yaml",
+        ],
+    )
+    def test_a_lock_file_in_another_case_counts_as_that_lock_file(self, tmp_path, lock):
+        """A case-insensitive volume opens ``PACKAGE-LOCK.JSON`` as the lock file."""
+        self._write(tmp_path, f"web/{lock}")
+
+        link = LinkLeavingTree("web/package.json", False)
+
+        assert dependency_check_reads_link(link, tmp_path)
+
+    @pytest.mark.parametrize("name", ["PACKAGE.JSON", "Package.Json", "package.JSON"])
+    def test_a_package_json_link_in_another_case_is_read(self, tmp_path, name):
+        self._write(tmp_path, "web/package-lock.json")
+
+        link = LinkLeavingTree(f"web/{name}", False)
+
+        assert dependency_check_reads_link(link, tmp_path)
+
+    @pytest.mark.parametrize(
+        "path, is_directory, manifest",
+        [
+            ("Node_Modules", True, "package.json"),
+            ("NODE_MODULES/left-pad", True, "PACKAGE.JSON"),
+            ("web/Node_Modules/@babel/core", True, "web/Package-Lock.json"),
+            ("node_modules/left-pad/PACKAGE.JSON", False, "package.json"),
+            ("Node_Modules/@babel/core/Package.Json", False, "package.json"),
+        ],
+    )
+    def test_a_link_below_node_modules_in_another_case_is_read(
+        self, tmp_path, path, is_directory, manifest
+    ):
+        self._write(tmp_path, manifest)
+
+        link = LinkLeavingTree(path, is_directory)
+
+        assert dependency_check_reads_link(link, tmp_path)
+
     def test_a_package_json_link_with_no_lock_file_beside_it_is_not_read(
         self, tmp_path
     ):
@@ -650,12 +695,22 @@ class TestLinks:
                 "package.json",
                 "web/package.json",
             ),
+            ("Node_Modules", "dir", "package.json"),
+            ("web/NODE_MODULES/left-pad", "dir", "web/PACKAGE-LOCK.JSON"),
+            (
+                "web/node_modules/left-pad/PACKAGE.JSON",
+                "package.json",
+                "web/Package.json",
+            ),
         ],
         ids=[
             "the node_modules directory",
             "a package directory",
             "a scoped package directory",
             "a package's manifest",
+            "Node_Modules in another case",
+            "a package directory below NODE_MODULES, beside an upper-case lock file",
+            "a package's manifest in upper case",
         ],
     )
     def test_a_link_at_a_path_the_package_analyzer_builds_is_refused(
@@ -806,6 +861,35 @@ class TestLockKeys:
         assert f"'web/{name}': its \"packages\" object names '../../outside'" in text
         assert "leaves the scanned tree" in text
         assert "--exclude-scanners dependency-check" in text
+        assert fake.calls == []
+
+    @pytest.mark.parametrize("name", ["PACKAGE-LOCK.JSON", "Npm-Shrinkwrap.json"])
+    def test_a_lock_file_in_another_case_has_its_keys_checked(
+        self, tree, tmp_path, on_path, monkeypatch, name
+    ):
+        """A case-insensitive volume opens it as the lock file the analyzer reads."""
+        self._lock(tree, f"web/{name}", "", "../../outside")
+        fake = FakeDependencyCheck(tree)
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        text = str(refused.value)
+        assert f"'web/{name}': its \"packages\" object names '../../outside'" in text
+        assert fake.calls == []
+
+    def test_a_lock_below_a_directory_named_like_node_modules_is_read(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        """The analyzers refuse a canonical path that holds ``/node_modules/``, compared
+        as written, so a lock below ``Node_Modules`` is read, and its keys are checked."""
+        self._lock(tree, "Node_Modules/pkg/package-lock.json", "../../../../outside")
+        fake = FakeDependencyCheck(tree)
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert "'Node_Modules/pkg/package-lock.json'" in str(refused.value)
         assert fake.calls == []
 
     def test_a_key_that_stays_inside_the_tree_is_run_on(
