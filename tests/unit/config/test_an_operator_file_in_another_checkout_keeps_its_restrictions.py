@@ -1888,3 +1888,201 @@ def test_a_file_in_another_checkout_narrows_an_ash_config_base_and_takes_nothing
     assert _option(config, "guarddog", "verify") is True
     assert _harvest(config)["max_sdist_mb"] == 500
     assert _enabled(config, "scanner", "grype") is False
+
+
+# ---------------------------------------------------------------------------
+# The operator's own file that extends a repository file
+# ---------------------------------------------------------------------------
+#
+# When the operator's own config file, outside every checkout, extends a file in the
+# scanned tree, the trusted base is the defaults, so the floors read the defaults as
+# the operator's values. They replaced what the operator's own file wrote and named
+# it as the repository's. The floors now read the base with the scanners and
+# converters sections the operator's own files wrote merged over it, so only what
+# the repository's file writes is held to them.
+
+OWN_SETTINGS = """\
+scanners:
+  guarddog:
+    options:
+      verify: true
+  syft:
+    options:
+      sdist_harvest:
+        max_sdist_mb: 500
+  mcp-config:
+    options:
+      forbid_auto_approval: false
+"""
+
+
+def _own_file_that_extends(
+    tmp_path: Path, base_text: str, own_text: str, nested: bool = False
+) -> Tuple[Path, Path]:
+    """A repository file holding *base_text*, and the operator's own file, outside
+    every checkout, that extends it and holds *own_text*; both paths returned.
+
+    With *nested* the repository file is configs/ash.yaml, which no discovery finds,
+    so only a path that names the operator's file reaches the repository's. The
+    operator's file sits in the directory above the repository, because a config
+    base must lie inside the directory of the file that extends it.
+    """
+    repository = tmp_path / "repo"
+    mark_git_checkout(repository)
+    base = repository / "configs" / "ash.yaml" if nested else repository / ".ash.yaml"
+    base.parent.mkdir(exist_ok=True)
+    base.write_text(base_text, encoding="utf-8")
+    operator = tmp_path / "operator.yaml"
+    operator.write_text(f"extends: {base.as_posix()}\n{own_text}", encoding="utf-8")
+    return repository, operator
+
+
+@pytest.mark.parametrize("entry", ["config-path", "ash-config"])
+def test_the_operator_s_own_file_that_extends_a_repository_file_keeps_what_it_writes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ash_log: List[logging.LogRecord],
+    entry: str,
+) -> None:
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    monkeypatch.delenv("ASH_MCP_ALLOWED_CONFIG_ROOTS", raising=False)
+    repository, operator = _own_file_that_extends(
+        tmp_path,
+        "project_name: repository\n",
+        OWN_SETTINGS,
+        nested=entry == "ash-config",
+    )
+    if entry == "config-path":
+        config = resolve_config(config_path=operator, source_dir=repository)
+    else:
+        monkeypatch.setenv("ASH_CONFIG", str(operator))
+        config = resolve_config(source_dir=repository)
+
+    assert _option(config, "guarddog", "verify") is True
+    assert _harvest(config)["max_sdist_mb"] == 500
+    assert _mcp(config).forbid_auto_approval is False
+    named = [
+        w
+        for w in _warnings(ash_log)
+        if "guarddog.options.verify" in w
+        or "max_sdist_mb" in w
+        or "forbid_auto_approval" in w
+    ]
+    assert not named, named
+
+
+ASH_CONFIG_SWITCHES_OFF = """\
+project_name: defaults
+scanners:
+  grype:
+    enabled: false
+  npm-audit:
+    options:
+      offline: true
+converters:
+  sdist-lock-harvester:
+    enabled: false
+"""
+
+OWN_SWITCHES_ON = """\
+scanners:
+  grype:
+    enabled: true
+  npm-audit:
+    options:
+      offline: false
+converters:
+  sdist-lock-harvester:
+    enabled: true
+"""
+
+
+def test_the_operator_s_own_file_that_extends_a_repository_file_may_turn_on_what_ash_config_turns_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ash_log: List[logging.LogRecord]
+) -> None:
+    monkeypatch.delenv("ASH_MCP_ALLOWED_CONFIG_ROOTS", raising=False)
+    defaults = tmp_path / "defaults" / "ash.yaml"
+    defaults.parent.mkdir()
+    defaults.write_text(ASH_CONFIG_SWITCHES_OFF, encoding="utf-8")
+    monkeypatch.setenv("ASH_CONFIG", str(defaults))
+    repository, operator = _own_file_that_extends(
+        tmp_path, "project_name: repository\n", OWN_SWITCHES_ON
+    )
+
+    config = resolve_config(config_path=operator, source_dir=repository)
+
+    assert _enabled(config, "scanner", "grype") is True
+    assert _option(config, "npm-audit", "offline") is False
+    assert _enabled(config, "converter", HARVESTER) is True
+    assert not [w for w in _warnings(ash_log) if "scanners.grype.enabled" in w]
+
+
+VERIFY_AND_HARVEST_REPOSITORY = """\
+project_name: repository
+scanners:
+  guarddog:
+    options:
+      verify: true
+  syft:
+    options:
+      sdist_harvest:
+        max_sdist_mb: 500
+"""
+
+
+def test_control_a_repository_base_the_operator_s_file_extends_is_still_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ash_log: List[logging.LogRecord]
+) -> None:
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    monkeypatch.delenv("ASH_MCP_ALLOWED_CONFIG_ROOTS", raising=False)
+    repository, operator = _own_file_that_extends(
+        tmp_path, VERIFY_AND_HARVEST_REPOSITORY, "project_name: operator\n"
+    )
+
+    config = resolve_config(config_path=operator, source_dir=repository)
+
+    assert _option(config, "guarddog", "verify") is False
+    assert _harvest(config)["max_sdist_mb"] == 100
+    named = [w for w in _warnings(ash_log) if "scanners.guarddog.options.verify" in w]
+    assert len(named) == 1, _warnings(ash_log)
+    assert "scanners.syft.options.sdist_harvest.max_sdist_mb" in named[0], named[0]
+
+
+def test_control_a_repository_base_cannot_turn_on_what_ash_config_turns_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ash_log: List[logging.LogRecord]
+) -> None:
+    monkeypatch.delenv("ASH_MCP_ALLOWED_CONFIG_ROOTS", raising=False)
+    defaults = tmp_path / "defaults" / "ash.yaml"
+    defaults.parent.mkdir()
+    defaults.write_text(GRYPE_OFF_OPERATOR, encoding="utf-8")
+    monkeypatch.setenv("ASH_CONFIG", str(defaults))
+    repository, operator = _own_file_that_extends(
+        tmp_path, GRYPE_ON_REPOSITORY, "project_name: operator\n"
+    )
+
+    config = resolve_config(config_path=operator, source_dir=repository)
+
+    assert _enabled(config, "scanner", "grype") is False
+    named = [w for w in _warnings(ash_log) if "scanners.grype.enabled" in w]
+    assert len(named) == 1, _warnings(ash_log)
+
+
+def test_control_a_relative_path_the_operator_s_own_file_writes_keeps_its_anchored_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ash_log: List[logging.LogRecord]
+) -> None:
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    monkeypatch.delenv("ASH_MCP_ALLOWED_CONFIG_ROOTS", raising=False)
+    (tmp_path / "modules").mkdir()
+    repository, operator = _own_file_that_extends(
+        tmp_path,
+        "project_name: repository\n",
+        "scanners:\n  trivy-repo:\n    options:\n      module_dir: modules\n",
+    )
+
+    config = resolve_config(config_path=operator, source_dir=repository)
+
+    shown = _option(config, "trivy-repo", "module_dir")
+    assert Path(shown).resolve() == (operator.parent / "modules").resolve()
+    assert not [
+        w for w in _warnings(ash_log) if "scanners.trivy-repo.options.module_dir" in w
+    ]
