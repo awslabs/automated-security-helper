@@ -17,6 +17,7 @@ Three mechanisms, each pinned against the behavior it replaced:
 """
 
 import json
+import logging
 
 import pytest
 
@@ -26,6 +27,7 @@ from automated_security_helper.core.resource_management.scan_tracking import (
     get_scan_progress_info,
     get_scanner_progress,
 )
+from automated_security_helper.utils.log import ASH_LOGGER
 
 pytestmark = pytest.mark.unit
 
@@ -89,18 +91,30 @@ class TestAnUnreadableScannerFileIsNotAPass:
         assert progress.finished_scanners == 0
         assert progress.scanner_status_counts["running"] == 1
 
-    def test_a_document_that_is_not_an_object_reads_as_failed(self, tmp_path):
+    def test_a_document_that_is_not_an_object_reads_as_failed(self, tmp_path, capture):
         """A document that is not an object will not become one by waiting, so
-        the scanner reads as failed (and is named once), not as running."""
+        the scanner reads as failed on every poll, not as running, and the file
+        is named once over two polls."""
         out = tmp_path / "ash_output"
-        _write_result(out, "bandit", "source", '"a string"')
+        path = _write_result(out, "bandit", "source", '"a string"')
 
-        progress = create_scan_progress_from_files("scan-1", out)
+        first_poll = create_scan_progress_from_files("scan-1", out)
+        second_poll = create_scan_progress_from_files("scan-1", out)
 
-        scanner = progress.scanners["bandit"]["source"]
-        assert scanner.status is MCScannerStatus.FAILED
-        assert progress.scanner_status_counts["running"] == 0
-        assert progress.scanner_status_counts["failed"] == 1
+        for progress in (first_poll, second_poll):
+            scanner = progress.scanners["bandit"]["source"]
+            assert scanner.status is MCScannerStatus.FAILED
+            assert progress.scanner_status_counts["running"] == 0
+            assert progress.scanner_status_counts["failed"] == 1
+        named = [
+            record.getMessage()
+            for record in capture.records
+            if record.name == ASH_LOGGER.name
+            and record.levelno >= logging.WARNING
+            and str(path) in record.getMessage()
+        ]
+        assert len(named) == 1
+        assert "not an object" in named[0]
 
     def test_a_readable_file_still_reads_as_finished(self, tmp_path):
         out = tmp_path / "ash_output"
