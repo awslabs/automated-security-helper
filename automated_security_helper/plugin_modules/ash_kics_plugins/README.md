@@ -1,6 +1,6 @@
 # ASH KICS Plugin
 
-[KICS](https://github.com/Checkmarx/kics) (Keeping Infrastructure as Code Secure) finds misconfigurations in infrastructure-as-code. ASH runs it as `kics scan` over the scan target: Terraform, CloudFormation, Kubernetes, Ansible, OpenAPI, Pulumi, Azure Resource Manager, Google Deployment Manager, Dockerfile, Docker Compose and the other platforms KICS reads. ASH pins KICS v2.1.20.
+[KICS](https://github.com/Checkmarx/kics) (Keeping Infrastructure as Code Secure) finds misconfigurations in infrastructure-as-code. ASH runs it as `kics scan` over the scan target: Terraform, CloudFormation, Kubernetes, Ansible, OpenAPI, Pulumi, Azure Resource Manager, Google Deployment Manager, Dockerfile, Docker Compose and the other platforms KICS reads. You install KICS: ASH does not provision it yet. ASH was written against KICS v2.1.20.
 
 ## Enabling
 
@@ -25,7 +25,7 @@ With the module listed, `kics` runs by default. `scanners.kics.enabled: false` t
 
 ## Installing the tool
 
-The KICS release archive holds the `kics` binary only. The queries and libraries come from the same release's assets, which ASH looks for in `assets` beside the binary or in `../share/kics/assets`. Installing the module's tool puts both in place:
+The KICS release archive holds the `kics` binary only. The queries and libraries come from the same release's assets, which ASH looks for in `assets` beside the binary or in `../share/kics/assets`. ASH does not install KICS yet, so you put both there. Once the download rows listed under "Central registration still owed" exist, installing the module's tool puts both in place:
 
 <!-- doctest: illustrative reason="downloads and installs the scanner's tool" -->
 ```bash
@@ -56,6 +56,7 @@ This module touches nothing outside its directory and its tests. Until an integr
 - `core/scanner_inventory.py`: the module in the community plugin list.
 - `tests/unit/walked_package.py`: `"plugin_modules/ash_kics_plugins"` in `PACKAGE_DIRS` (until it is there, whole-tree collection stops with "not named in PACKAGE_DIRS").
 - The shared register tests keep one row per scanner, and each fails until its row exists: `CORPORA["kics"]` in `test_scanner_facets_corpus_consistency.py` (`CorpusSpec("kics", sarif=("captured/*.sarif",))`); `_NATIVE_FIXTURES["kics"]` in `test_scanner_operational_facets_consistency.py` (`("kics/captured/positive.sarif", opsf.OutputFormat.SARIF)`); `_DROPPED_FIXTURES["KicsScanner"]` in `test_scanner_facets_resource_id_conformance.py` (`("kics/captured/positive.json", "search_key", "aws_s3_bucket[b].acl=public-read")`); and the scanner count, 22 to 23, in `test_scanner_facets_registry_totality.py` and `test_scanner_operational_facets_consistency.py`. With `CORPORA["kics"]` added, the corpus check reads every `kics` cell `ok` (measured over the committed captures).
+- When the rows exist, the register row (`runtime`, `platforms` and `provenance.source`) and the texts that now say you install KICS change with them: the two install hints in `kics_scanner.py`, the opening paragraph of this README and of the plugin page, and the page's container and Nix bullets.
 
 ## Documentation
 

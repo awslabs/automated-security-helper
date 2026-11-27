@@ -16,8 +16,8 @@ scan that does not list this plugin module is unchanged.
 This is the template-scanner shape (``_execute_scan``): one invocation per target
 that writes its report files, which the base ``scan()`` then reads.
 
-Invocation (measured on KICS v2.1.20, the pinned release)
----------------------------------------------------------
+Invocation (measured on KICS v2.1.20; the pin is deferred)
+----------------------------------------------------------
 ``kics scan --no-progress --no-color --silent --disable-secrets
 --disable-full-descriptions --ignore-on-exit=results --exclude-gitignore
 --report-formats=json,sarif --output-name=kics --output-path=<dir>
@@ -147,11 +147,13 @@ tell CRITICAL from HIGH, and the more severe reading is the one used. A warning 
 
 Install
 -------
-The release archive holds the ``kics`` binary only. The pinned ``assets`` (queries
-and libraries) are a second pinned download that is unpacked into ``assets`` beside
-the binary (or ``../share/kics/assets``); ASH looks in those two places. v2.1.20 is
-the newest KICS release that publishes binary archives (v2.1.21 to v2.2.1 publish
-none), so the pin is that release.
+The user installs KICS: ASH has no download rows for it yet, and the pin is deferred
+(the register row's ``platforms`` note says why). The release archive holds the
+``kics`` binary only. The ``assets`` directory (queries and libraries) comes from the
+same release and goes in ``assets`` beside the binary (or ``../share/kics/assets``);
+ASH looks in those two places. v2.1.20 is the newest KICS release that publishes
+binary archives (v2.1.21 to v2.2.1 publish none), so it is the release this module
+was measured on and the one a pin would name.
 
 Sandbox
 -------
@@ -244,8 +246,8 @@ RULE_LEVEL_FALLBACK: Dict[str, str] = {
     "none": "INFO",
 }
 
-#: Where, relative to the directory of the ``kics`` executable, the pinned
-#: ``assets`` directory (holding ``queries`` and ``libraries``) is looked for.
+#: Where, relative to the directory of the ``kics`` executable, the ``assets``
+#: directory (holding ``queries`` and ``libraries``) is looked for.
 ASSET_DIR_CANDIDATES = (
     Path("assets"),
     Path("..") / "share" / "kics" / "assets",
@@ -596,12 +598,14 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
 
     @model_validator(mode="after")
     def setup_custom_install_commands(self) -> "KicsScanner":
-        """Install from the pinned release in ``utils/tool_downloads.py``.
+        """Install from the ``kics`` rows of the download table, once it has them.
 
-        The ``kics`` rows are a central edit the integration lane makes (see the
-        plugin's README). Until they exist the scanner still constructs, with no
-        install command: a missing row must not make the scanner unconstructible,
-        because that breaks discovery for every scan that lists the module.
+        ``utils/tool_downloads.py`` has none yet, so today ``ash dependencies install
+        --tool kics`` installs nothing and the user installs KICS. The rows are a
+        central edit the integration lane makes (see the plugin's README). Until they
+        exist the scanner still constructs, with no install command: a missing row
+        must not make the scanner unconstructible, because that breaks discovery for
+        every scan that lists the module.
         """
         try:
             self.custom_install_commands.update(pinned_tool_install_commands("kics"))
@@ -644,9 +648,9 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
                 return assets
         raise ScannerError(
             "kics was found but its queries were not: the release archive holds only "
-            "the binary, and ASH looks for the pinned assets directory (with "
-            f"queries and libraries in it) at {', '.join(tried)}. Install both with "
-            "`ash dependencies install --tool kics`."
+            "the binary, and ASH looks for the assets directory (with queries and "
+            f"libraries in it) at {', '.join(tried)}. ASH does not install KICS yet: "
+            "put the release's assets directory in one of those places."
         )
 
     def _empty_config(self, output_dir: Path) -> Path:
@@ -866,10 +870,9 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
         found = find_executable(self.command or "kics")
         if not found:
             ASH_LOGGER.warning(
-                "kics executable not found in PATH. Install it with "
-                "`ash dependencies install --config-overrides "
-                "'ash_plugin_modules+=[\"automated_security_helper.plugin_modules."
-                "ash_kics_plugins\"]' --tool kics`."
+                "kics executable not found in PATH. ASH does not install KICS yet: "
+                "install it from a KICS release, with its assets directory (queries "
+                "and libraries) beside the executable or in ../share/kics/assets."
             )
         return found is not None
 

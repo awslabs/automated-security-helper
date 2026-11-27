@@ -47,5 +47,5 @@ was changed.
 
 ## Refresh
 
-Install the pinned release and its assets, run the argv above over each fixture tree, and
-replace the files. A change in KICS' report shape fails the captured-report tests.
+Install KICS v2.1.20 and its assets as the Tool section says, run the argv above over each
+fixture tree, and replace the files. A change in KICS' report shape fails the captured-report tests.

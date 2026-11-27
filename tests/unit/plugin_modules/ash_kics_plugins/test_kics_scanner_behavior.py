@@ -3,8 +3,8 @@
 
 """KicsScanner: the invocation, the severity mapping, the exit status and the install.
 
-The report tests read output shaped like what KICS v2.1.20 (the pinned release)
-wrote for a one-file Terraform tree that declares a public-read S3 bucket
+The report tests read output shaped like what KICS v2.1.20 wrote for a one-file
+Terraform tree that declares a public-read S3 bucket
 (``kics scan --report-formats=json,sarif --output-name=kics``). The SARIF and JSON
 documents below are that output with the taxonomies, relationships and help links
 removed; the expected findings are written out by hand from it, not derived from the
@@ -292,7 +292,7 @@ def tree(tmp_path) -> Path:
 
 @pytest.fixture
 def kics_install(tmp_path, monkeypatch) -> Path:
-    """A ``kics`` on PATH with the pinned assets beside it."""
+    """A ``kics`` on PATH with an ``assets`` directory beside it."""
     bin_dir = tmp_path / "kicsbin"
     (bin_dir / "assets" / "queries").mkdir(parents=True)
     (bin_dir / "assets" / "libraries").mkdir(parents=True)
@@ -456,6 +456,27 @@ class TestInvocation:
         with pytest.raises(ScannerError, match="queries"):
             _run(scanner, fake, monkeypatch)
         assert fake.calls == []
+
+    def test_the_missing_assets_message_says_how_to_provide_them(
+        self, tree, tmp_path, monkeypatch
+    ):
+        """ASH has no ``kics`` download rows, so ``ash dependencies install --tool kics``
+        installs nothing. The message says that ASH does not install KICS, names the
+        two places it looks for the assets, and does not send the user to that
+        command."""
+        bare = tmp_path / "bare"
+        bare.mkdir()
+        (bare / "kics").write_text("#!/bin/sh\n")
+        monkeypatch.setattr(
+            ks, "find_executable", lambda cmd: (bare / "kics").as_posix()
+        )
+        with pytest.raises(ScannerError) as raised:
+            _scanner(tree, tmp_path)._assets_dir()
+        message = str(raised.value)
+        assert "does not install KICS" in message
+        assert "bare/assets" in message and "share/kics/assets" in message
+        assert "dependencies install" not in message
+        assert "--tool kics" not in message
 
     def test_an_absent_binary_never_reaches_the_tool(self, tree, tmp_path, monkeypatch):
         """The base scan() stops at the dependency check, so nothing is started."""
@@ -879,14 +900,19 @@ class TestDependencyCheck:
     def test_a_binary_on_the_path_is_found(self, tree, tmp_path, kics_install):
         assert _scanner(tree, tmp_path).validate_plugin_dependencies() is True
 
-    def test_the_install_hint_names_the_module_and_the_tool(
+    def test_the_hint_says_how_kics_is_provided_and_names_no_install_command(
         self, tree, tmp_path, monkeypatch, caplog
     ):
+        """No ``kics`` download rows exist, so ``ash dependencies install --tool kics``
+        has nothing to install and the hint must not send the user to it. It says that
+        ASH does not install KICS and where the assets go."""
         monkeypatch.setattr(ks, "find_executable", lambda cmd: None)
         with caplog.at_level("WARNING"):
             _scanner(tree, tmp_path).validate_plugin_dependencies()
-        assert "ash_kics_plugins" in caplog.text
-        assert "--tool kics" in caplog.text
+        assert "does not install KICS" in caplog.text
+        assert "../share/kics/assets" in caplog.text
+        assert "dependencies install" not in caplog.text
+        assert "--tool kics" not in caplog.text
 
 
 def _download_rows_exist() -> bool:

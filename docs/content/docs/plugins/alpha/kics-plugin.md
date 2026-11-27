@@ -1,6 +1,6 @@
 # KICS (community plugin)
 
-[KICS](https://github.com/Checkmarx/kics) (Keeping Infrastructure as Code Secure) finds security misconfigurations in infrastructure-as-code by running Rego queries over it. ASH runs it as `kics scan` over the scan target and reads its SARIF and JSON reports. KICS covers platforms the other IaC scanners ASH ships read less of, including OpenAPI, Pulumi and Azure Resource Manager. ASH pins KICS v2.1.20.
+[KICS](https://github.com/Checkmarx/kics) (Keeping Infrastructure as Code Secure) finds security misconfigurations in infrastructure-as-code by running Rego queries over it. ASH runs it as `kics scan` over the scan target and reads its SARIF and JSON reports. KICS covers platforms the other IaC scanners ASH ships read less of, including OpenAPI, Pulumi and Azure Resource Manager. You install KICS: ASH does not provision it yet. ASH was written against KICS v2.1.20.
 
 ## Enabling it
 
@@ -28,12 +28,12 @@ KICS runs beside the builtin IaC scanners, not instead of them, so a misconfigur
 
 KICS publishes its binary and its queries separately: the release archive holds the `kics` executable only, and the queries and libraries it evaluates are a second download from the same release. ASH needs both.
 
-- **Container mode:** the ASH image does not include KICS yet; install it as in local mode, or bring a `kics` with its queries beside it.
+- **Container mode:** the ASH image does not include KICS yet; bring a `kics` with its queries beside it.
 - **Local mode:** once the pinned download rows are added to ASH, `ash dependencies install --tool kics`, with the module listed in `ash_plugin_modules` (or added with `--config-overrides 'ash_plugin_modules+=["automated_security_helper.plugin_modules.ash_kics_plugins"]'`), downloads the pinned release archive and the pinned queries, verifies each against the SHA256 digest pinned in ASH, and installs them. The queries go in an `assets` directory beside the `kics` executable (or in `../share/kics/assets`), which is where ASH looks. Linux, macOS and Windows on x86_64 and arm64 are supported.
-- **Nix mode:** the flake does not supply KICS. Install it with `ash dependencies install`.
+- **Nix mode:** the flake does not supply KICS. Bring a `kics` with its queries beside it.
 - Any `kics` already on `PATH` is also used, provided its `assets/queries` and `assets/libraries` directories are in one of those two places. A `kics` binary with no queries beside it fails the scan with a message naming the directories ASH looked in.
 
-v2.1.20 is the newest KICS release that publishes binary archives; releases v2.1.21 to v2.2.1 publish none, so ASH stays on v2.1.20 until KICS publishes binaries again.
+v2.1.20 is the newest KICS release that publishes binary archives; releases v2.1.21 to v2.2.1 publish none, so v2.1.20 is the release ASH was written against and the one a pin would name until KICS publishes binaries again.
 
 ## What is scanned
 
