@@ -186,6 +186,7 @@ from automated_security_helper.workspace.policy import (
     policy_for_project,
     policy_search_root,
     refuse_package_paths_naming_no_project,
+    report_entries_reaching_no_project,
     resolve_workspace_policy,
 )
 from automated_security_helper.workspace.scanner_pins import (
@@ -1805,6 +1806,13 @@ def _apply_workspace_policy(
             every_project_prefix=[project.relative_path for project in projects],
             quote_values=not delivered,
         )
+        if source is not None:
+            report_entries_reaching_no_project(
+                workspace_policy,
+                resolved_for.values(),
+                every_project_prefix=[project.relative_path for project in projects],
+                policy_file=source,
+            )
     if delivered and source is not None and workspace_policy is not None:
         _check_a_client_supplied_policy(
             source,

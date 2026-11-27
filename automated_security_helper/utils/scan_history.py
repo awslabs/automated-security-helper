@@ -71,7 +71,11 @@ from automated_security_helper.utils.finding_diff import (
     check_comparable,
 )
 from automated_security_helper.utils.finding_identity import canonical
-from automated_security_helper.utils.log import ASH_LOGGER
+from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
+from automated_security_helper.utils.repeated_keys import (
+    RepeatedKeyError,
+    loads_refusing_repeated_keys,
+)
 
 if TYPE_CHECKING:
     from automated_security_helper.models.asharp_model import AshAggregatedResults
@@ -355,11 +359,51 @@ def prune_history(
             continue
         removed.append(name)
     if removed:
+        held = _places_held_by_no_readable_run(directory, names, keep_runs, keep_name)
+        if held:
+            # The count is of names, so each of these holds one of keep_runs'
+            # places and one more readable, older record went in its place.
+            ASH_LOGGER.warning(
+                f"Pruning {directory} to keep_runs={keep_runs} removed "
+                f"{', '.join(removed)} while {len(held)} kept record(s) hold a "
+                f"place in the count: "
+                f"{'; '.join(f'{name} {why}' for name, why in held)}. Each one "
+                "keeps a readable run out of the history; remove it, or raise "
+                "keep_runs.",
+                extra=NO_MARKUP,
+            )
         ASH_LOGGER.info(
             f"Pruned {len(removed)} run record(s) past keep_runs={keep_runs} "
             f"from {directory}: {', '.join(removed)}"
         )
     return removed
+
+
+def _places_held_by_no_readable_run(
+    directory: Path, names: list[str], keep_runs: int, keep_name: str | None
+) -> list[tuple[str, str]]:
+    """The kept names that hold one of *keep_runs*' places without being a
+    readable run of this series, each with why.
+
+    A record that cannot be read, or one named with a start second after the
+    record this call keeps, which sorts newest and is never pruned. Reads at
+    most *keep_runs* records, each under the read cap.
+    """
+    kept_match = _RECORD_NAME.match(keep_name) if keep_name else None
+    held: list[tuple[str, str]] = []
+    for name in names[max(0, len(names) - keep_runs) :]:
+        if name == keep_name:
+            continue
+        record, problem = _record_and_problem(directory / name)
+        why = [f"cannot be read ({problem})"] if record is None else []
+        match = _RECORD_NAME.match(name)
+        if kept_match is not None and match and match["stamp"] > kept_match["stamp"]:
+            why.append(
+                "is dated after this run, so it sorts newest and is never pruned"
+            )
+        if why:
+            held.append((name, " and ".join(why)))
+    return held
 
 
 def write_run_record(
@@ -430,100 +474,144 @@ _COVERAGE_KEYS = (
 )
 
 
-def _valid_coverage(coverage: Any) -> bool:
+def _coverage_problem(coverage: Any) -> str:
+    """Why *coverage* is not the shape the trend indexes, or "" when it is."""
     if not isinstance(coverage, dict):
-        return False
-    if any(key not in coverage for key in _COVERAGE_KEYS):
-        return False
+        return "its coverage is not an object"
+    for key in _COVERAGE_KEYS:
+        if key not in coverage:
+            return f"its coverage has no '{key}'"
     # The scanner lists are read into sets, so they must be lists of strings.
-    return all(
-        isinstance(coverage[key], list)
-        and all(isinstance(name, str) for name in coverage[key])
-        for key in ("expected_scanners", "evaluated_scanners")
-    )
+    for key in ("expected_scanners", "evaluated_scanners"):
+        if not isinstance(coverage[key], list) or not all(
+            isinstance(name, str) for name in coverage[key]
+        ):
+            return f"its coverage list '{key}' holds a value that is not text"
+    return ""
 
 
-def _valid_row(row: Any) -> bool:
+def _row_problem(row: Any) -> str:
+    """Why *row* is not a finding row the trend consumes, or "" when it is."""
     if not isinstance(row, dict):
-        return False
+        return "is not an object"
     row_id = row.get("id")
     # finding ids are collected into sets and sorted by the trend
     if row_id is not None and not isinstance(row_id, str):
-        return False
+        return "has a value of the wrong type in 'id'"
     # The trend upper-cases the severity, groups by the scanner name and sorts
     # on the rule, file, id and line (finding_trend._severity, wire, the sorts;
     # cli/trend's text formatter), so a value of another type where one of these
     # belongs crashed ``ash trend`` instead of the record being skipped.
-    if not all(
-        value is None or isinstance(value, str)
-        for value in (
-            row.get("severity"),
-            row.get("scanner"),
-            row.get("rule_id"),
-            row.get("file_path"),
-            row.get("identity_message"),
-            row.get("source_report"),
-        )
+    for field in (
+        "severity",
+        "scanner",
+        "rule_id",
+        "file_path",
+        "identity_message",
+        "source_report",
     ):
-        return False
-    if not all(
-        value is None or (isinstance(value, int) and not isinstance(value, bool))
-        for value in (row.get("line_start"), row.get("line_end"))
-    ):
-        return False
+        value = row.get(field)
+        if value is not None and not isinstance(value, str):
+            return f"has a value of the wrong type in '{field}'"
+    for field in ("line_start", "line_end"):
+        value = row.get(field)
+        if value is not None and (
+            not isinstance(value, int) or isinstance(value, bool)
+        ):
+            return f"has a value of the wrong type in '{field}'"
     base = row.get("identity_base")
     if base is None:
-        return True
+        return ""
     if not isinstance(base, str):
-        return False
+        return "has a value of the wrong type in 'identity_base'"
     try:
         json.loads(base)  # the trend parses it with no fallback
     except ValueError:
-        return False
-    return True
+        return "has an identity_base that is not JSON"
+    return ""
 
 
-def _valid_record(data: Any) -> bool:
-    """Whether *data* has the exact shape the trend consumes without guards.
+def _record_shape_problem(data: Any, expected_id: str) -> str:
+    """Why *data* is not the shape the trend consumes without guards, or "".
 
     ``build_trend`` indexes the coverage keys and parses each row's
     ``identity_base`` with no fallback, so any shape this admits beyond what
     the consumer handles crashes ``ash trend`` instead of being skipped;
-    keep it as strict as the consumer.
+    keep it as strict as the consumer. A bad row leaves its whole record out,
+    which the reason says, with the number of findings that goes with it.
     """
-    return (
-        isinstance(data, dict)
-        and data.get("record_version") == RECORD_VERSION
-        and isinstance(data.get("report_id"), str)
-        and isinstance(data.get("findings"), list)
-        and all(_valid_row(row) for row in data["findings"])
-        and _valid_coverage(data.get("coverage"))
-    )
+    if not isinstance(data, dict):
+        return "it is not a JSON object"
+    if data.get("record_version") != RECORD_VERSION:
+        return (
+            f"its record_version is not {RECORD_VERSION} "
+            "(a newer ASH may have written it)"
+        )
+    if not isinstance(data.get("report_id"), str):
+        return "its report_id is not text"
+    findings = data.get("findings")
+    if not isinstance(findings, list):
+        return "its findings value is not a list"
+    for index, row in enumerate(findings):
+        problem = _row_problem(row)
+        if problem:
+            return (
+                f"its finding at /findings/{index} {problem}; a record is read "
+                f"whole, so all {len(findings)} of its findings are left out "
+                "with it"
+            )
+    problem = _coverage_problem(data.get("coverage"))
+    if problem:
+        return problem
+    if data["report_id"] != expected_id:
+        return "its report_id is not the name of the file it is in"
+    return ""
+
+
+def _record_and_problem(record_path: Path) -> tuple[dict[str, Any] | None, str]:
+    """The record at *record_path* and "", or None and why it is not one.
+
+    The reason names what is wrong by field, pointer or place, never by a value
+    from the file.
+    """
+    match = _RECORD_NAME.match(record_path.name)
+    if match is None:
+        return None, "its name is not a run record's"
+    if _is_link(record_path):
+        return None, "it is a link"
+    try:
+        if record_path.stat().st_size > _MAX_RECORD_BYTES:
+            return None, f"it is larger than {_MAX_RECORD_BYTES} bytes"
+        data = loads_refusing_repeated_keys(record_path.read_text(encoding="utf-8"))
+    except RepeatedKeyError as exc:  # before ValueError: it is one
+        # A record ASH wrote never repeats a key, so the file was edited or is
+        # not one of ours; which of the two values is meant cannot be told.
+        return None, str(exc)
+    except UnicodeDecodeError as exc:
+        return None, f"it is not UTF-8 (byte offset {exc.start})"
+    except json.JSONDecodeError as exc:  # place only: json's text can quote the file
+        return None, f"it is not valid JSON (line {exc.lineno}, column {exc.colno})"
+    # RecursionError too: json.loads raises it for nesting past the interpreter's
+    # limit, and the module's promise is that a bad record is skipped, never an
+    # error into ``ash trend``.
+    except RecursionError:
+        return None, "it is nested deeper than the parser reads"
+    except OSError as exc:
+        return None, f"it could not be read ({exc.strerror or type(exc).__name__})"
+    except ValueError as exc:  # the integer digit limit
+        return None, f"it could not be parsed ({type(exc).__name__})"
+    problem = _record_shape_problem(data, match["id"])
+    return (None, problem) if problem else (data, "")
 
 
 def read_run_record(path: str | os.PathLike[str]) -> dict[str, Any] | None:
     """The run record at *path*, or None for anything that is not one.
 
     None for a missing, unreadable, corrupt or oversized file, a link, a record
-    from another ``record_version``, and a record whose ``report_id`` is not the
-    name of the file it is in.
+    from another ``record_version``, a record that writes a key twice, and a
+    record whose ``report_id`` is not the name of the file it is in.
     """
-    record_path = Path(path)
-    match = _RECORD_NAME.match(record_path.name)
-    if match is None or _is_link(record_path):
-        return None
-    try:
-        if record_path.stat().st_size > _MAX_RECORD_BYTES:
-            return None
-        data = json.loads(record_path.read_text(encoding="utf-8"))
-    # RecursionError too: json.loads raises it for nesting past the interpreter's
-    # limit, and the module's promise is that a bad record is skipped, never an
-    # error into ``ash trend``.
-    except (OSError, ValueError, RecursionError):
-        return None
-    if not _valid_record(data) or data["report_id"] != match["id"]:
-        return None
-    return data
+    return _record_and_problem(Path(path))[0]
 
 
 def read_history(output_dir: str | os.PathLike[str]) -> list[dict[str, Any]]:
@@ -549,8 +637,14 @@ def read_history_counted(
     records: list[dict[str, Any]] = []
     names = _record_names(directory)
     for name in names:
-        record = read_run_record(directory / name)
-        if record is not None:
+        record, problem = _record_and_problem(directory / name)
+        if record is None:
+            ASH_LOGGER.warning(
+                f"Run record {name} in {directory} is left out of the history: "
+                f"{problem}.",
+                extra=NO_MARKUP,
+            )
+        else:
             records.append(record)
     skipped = len(names) - len(records)
     if skipped:
