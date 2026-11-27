@@ -12,9 +12,6 @@ from pathlib import Path
 
 import pytest
 
-from automated_security_helper.plugin_modules.ash_builtin.converters.jupyter_converter import (
-    _InvalidReport,
-)
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     CANARY,
     json_text,
@@ -307,13 +304,24 @@ def _bare_converter(tmp_path, monkeypatch):
     return jupyter_converter(context), str(Path(context.source_dir) / MIDDLE)
 
 
+def _report_naming(cell):
+    """What the converter reads from nbformat's stderr when it names one cell, built
+    without a launch. The type is read when a case runs, so a converter without it
+    fails these cases alone."""
+    from automated_security_helper.plugin_modules.ash_builtin.converters.jupyter_converter import (
+        _InvalidReport,
+    )
+
+    return _InvalidReport((cell,), False)
+
+
 def test_a_format_3_cell_is_numbered_as_nbformat_numbers_it_after_the_upgrade(
     tmp_path, monkeypatch, capture
 ):
     converter, path = _bare_converter(tmp_path, monkeypatch)
     nb = with_value_at(FORMAT_3_NB, "/worksheets/1/cells/1/cell_type", CANARY)
 
-    converter._report_invalid_notebook(path, nb, _InvalidReport((2,), False))
+    converter._report_invalid_notebook(path, nb, _report_naming(2))
 
     (failed,) = converter.failed_inputs
     assert failed.path == MIDDLE
@@ -328,7 +336,7 @@ def test_a_format_3_code_cell_reads_as_a_cell_by_its_input(
 ):
     converter, path = _bare_converter(tmp_path, monkeypatch)
 
-    converter._report_invalid_notebook(path, FORMAT_3_NB, _InvalidReport((2,), False))
+    converter._report_invalid_notebook(path, FORMAT_3_NB, _report_naming(2))
 
     assert converter.failed_inputs == []
     assert_ash_warning_naming(capture, MIDDLE, "first at /cells/2", "format 3")
@@ -339,7 +347,7 @@ def test_a_cell_number_the_notebook_has_no_cell_for_is_not_read_as_a_cell(
 ):
     converter, path = _bare_converter(tmp_path, monkeypatch)
 
-    converter._report_invalid_notebook(path, MIDDLE_NB, _InvalidReport((9,), False))
+    converter._report_invalid_notebook(path, MIDDLE_NB, _report_naming(9))
 
     (failed,) = converter.failed_inputs
     assert failed.kind == "input"

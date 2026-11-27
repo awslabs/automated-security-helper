@@ -218,8 +218,8 @@ def test_a_key_written_twice_refuses_that_notebook_and_names_the_key(
     )
 
 
-WITHHELD = jupyter_converter._WITHHELD
-SEGMENT_BOUND = jupyter_converter._MAX_POINTER_SEGMENTS
+# What the reason shows in place of a name the notebook format does not define.
+WITHHELD = "withheld"
 
 # A key written twice where a notebook's keys are its author's own: the name of the
 # repeated key, or of an object above it, carries the CANARY. The reason names the
@@ -283,10 +283,12 @@ def test_a_repeated_key_the_notebook_format_does_not_define_is_not_shown(
 def test_a_long_path_is_cut_and_says_how_many_levels_it_leaves_out(
     tmp_path, monkeypatch, capture
 ):
-    assert SEGMENT_BOUND >= 3
+    # The bound is read when the case runs, so a converter without one fails here.
+    bound = jupyter_converter._MAX_POINTER_SEGMENTS
+    assert bound >= 3
     document = MIDDLE_NB
     pointer = "/cells/1/metadata"
-    for level in range(SEGMENT_BOUND):
+    for level in range(bound):
         document = with_member(document, pointer, f"{CANARY}-{level}", {})
         pointer += f"/{CANARY}-{level}"
     document = with_member(document, pointer, "x", 1)
@@ -295,10 +297,10 @@ def test_a_long_path_is_cut_and_says_how_many_levels_it_leaves_out(
 
     _siblings_converted(context, middle_present=False)
     failed = _refused_input(converter, "not a Jupyter notebook: ")
-    # The repeating object is 3 + SEGMENT_BOUND segments down: the first
-    # SEGMENT_BOUND are shown (three of the format's own words, then the
-    # placeholder), and the 3 below them are counted.
-    shown = "/cells/1/metadata" + f"/{WITHHELD}" * (SEGMENT_BOUND - 3)
+    # The repeating object is 3 + bound segments down: the first bound are shown
+    # (three of the format's own words, then the placeholder), and the 3 below
+    # them are counted.
+    shown = "/cells/1/metadata" + f"/{WITHHELD}" * (bound - 3)
     assert failed.reason == (
         "not a Jupyter notebook: key "
         f"'{WITHHELD}' appears more than once in the object 3 levels below {shown}"
