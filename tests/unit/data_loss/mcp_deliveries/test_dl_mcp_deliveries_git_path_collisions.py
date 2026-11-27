@@ -38,6 +38,13 @@ def resolved_git(monkeypatch):
     monkeypatch.setattr(sd, "_git_executable", lambda: "/opt/git/bin/git")
 
 
+@pytest.fixture(autouse=True)
+def session_cleared(tmp_path):
+    """The session's record is cleared even when an assertion fails."""
+    yield
+    sd.clear_source(SESSION, workspace_root=tmp_path / "ws")
+
+
 def deliver(tmp_path, runner, *, ref=None):
     workspace = tmp_path / "ws"
     workspace.mkdir(exist_ok=True)
@@ -58,7 +65,6 @@ def test_a_clean_clone_is_delivered_whole_without_a_warning(tmp_path, capture):
     target, workspace = deliver(tmp_path, runner)
     assert_mapping_survives(DELIVERED, read_tree(target), bad_key=None)
     assert_no_ash_warning(capture)
-    sd.clear_source(SESSION, workspace_root=workspace)
 
 
 def test_a_collision_git_reports_is_named_and_the_delivery_succeeds(tmp_path, capture):
@@ -75,7 +81,6 @@ def test_a_collision_git_reports_is_named_and_the_delivery_succeeds(tmp_path, ca
     assert "(e.g." not in record.getMessage()
     # No git command was added to report it: the same sequence as a clean clone.
     assert subcommands(runner) == ["clone", "rev-parse"]
-    sd.clear_source(SESSION, workspace_root=workspace)
 
 
 def test_a_collision_in_a_delivery_with_a_ref_is_not_reported_by_git(tmp_path, capture):
@@ -86,4 +91,3 @@ def test_a_collision_in_a_delivery_with_a_ref_is_not_reported_by_git(tmp_path, c
     assert read_tree(target)["README.md"] == DELIVERED["README.md"]
     assert subcommands(runner) == ["clone", "fetch", "checkout"]
     assert_no_ash_warning(capture)
-    sd.clear_source(SESSION, workspace_root=workspace)

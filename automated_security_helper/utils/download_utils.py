@@ -1285,8 +1285,8 @@ def read_receipt(destination: Path, installed_as: str) -> Optional[dict]:
         # O_NONBLOCK: a FIFO swapped in at the receipt path after the is_file
         # check would block this open; the regular-file check below refuses it.
         fd = os.open(path, os.O_RDONLY | _O_NOFOLLOW | _O_BINARY | _O_NONBLOCK)
-    except OSError as e:
-        ASH_LOGGER.debug(f"Ignoring unreadable install receipt at {path} ({e})")
+    except OSError:
+        _warn_unreadable_receipt(path, "it could not be opened")
         return None
     try:
         with os.fdopen(fd, "rb") as handle:
