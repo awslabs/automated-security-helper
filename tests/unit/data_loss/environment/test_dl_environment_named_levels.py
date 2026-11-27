@@ -135,6 +135,51 @@ def test_the_number_after_critical_gates_at_warning_and_is_named(
     assert_ash_warning_naming(capture, "ASH_LOG_LEVEL")
 
 
+# A run of digits is a number, and int() refuses one past its length limit. The
+# read at the start of the process then raised, and so did every import of the
+# module, where any other value names a level or names none.
+
+
+def test_a_number_of_more_digits_than_int_takes_gates_at_warning(gate, monkeypatch):
+    # One digit past the limit int() has by default, built here and not written out.
+    monkeypatch.setenv("ASH_LOG_LEVEL", "9" * 4301)
+
+    level = log._last_resort_level()
+    # What the module builds at import.
+    stand_in = log._ShownLastResort()
+    stand_in_level = stand_in.level
+
+    assert level == logging.WARNING
+    assert stand_in_level == logging.WARNING
+
+
+def test_a_number_of_more_digits_than_int_takes_is_named_and_never_echoed(
+    gate, monkeypatch, capture
+):
+    digits = "9" * 4301
+    monkeypatch.setenv("ASH_LOG_LEVEL", digits)
+
+    log.configure_last_resort_level()
+    level = gate.level
+    messages = ash_messages(capture)
+    named = [r for r in ash_warnings(capture) if "ASH_LOG_LEVEL" in r.getMessage()]
+
+    assert level == logging.WARNING
+    assert len(named) == 1
+    assert_not_echoed(messages, digits)
+
+
+@pytest.mark.parametrize("value", ["0010", "  10 "], ids=["zeros", "blanks"])
+def test_a_padded_number_keeps_its_level(value, gate, monkeypatch, capture):
+    monkeypatch.setenv("ASH_LOG_LEVEL", value)
+
+    log.configure_last_resort_level()
+    level = gate.level
+
+    assert level == logging.DEBUG
+    assert_no_ash_warning(capture)
+
+
 def test_an_entry_point_with_an_unknown_name_reads_the_variable(
     gate, monkeypatch, capture
 ):

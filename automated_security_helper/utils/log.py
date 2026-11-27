@@ -2248,13 +2248,19 @@ def _coerce_log_level(value: str | int) -> Optional[int]:
 
     A number is ASCII decimal digits only: ``str.isdigit`` admits a superscript
     or a circled digit that ``int()`` refuses, which raised ValueError from the
-    environment read at import.
+    environment read at import. A run of digits ``int()`` refuses for its length
+    (more than 4300 unless the interpreter sets another limit) is no level either.
     """
     if isinstance(value, int):
         return value
     name = value.strip().upper()
     if name.isascii() and name.isdecimal():
-        return int(name)
+        try:
+            return int(name)
+        except ValueError:
+            # More digits than int() takes: no level can be that number, and the
+            # error stopped every import of this module.
+            return None
     return logging._nameToLevel.get(name)
 
 
