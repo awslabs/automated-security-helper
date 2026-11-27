@@ -67,6 +67,21 @@ from automated_security_helper.utils.log import ASH_LOGGER
 GITLAB_SCHEMA_VERSION = "1"
 """The only supported schema version as of GitLab 17.x (May 2026)."""
 
+#: The stored SBOM's top-level lists the minimal document leaves out.
+_LEFT_OUT_OF_THE_MINIMAL_DOCUMENT = (
+    "dependencies",
+    "services",
+    "externalReferences",
+    "compositions",
+    "vulnerabilities",
+    "annotations",
+    "formulation",
+    "declarations",
+    "definitions",
+    "properties",
+    "signature",
+)
+
 # Mapping from Syft's ``syft:package:type`` values to GitLab's expected
 # (package_manager, language) pair.
 SYFT_TYPE_TO_GITLAB: dict[str, tuple[str, str]] = {
@@ -779,10 +794,27 @@ class GitLabCycloneDXReporter(ReporterPluginBase[GitLabCycloneDXReporterConfig])
 
         components = doc.get("components")
         if not components:
-            ASH_LOGGER.debug(
-                "gitlab-cyclonedx: CycloneDX model has no components, "
-                "emitting minimal empty SBOM."
-            )
+            left_out = [
+                (
+                    f"{name} ({len(doc[name])} {'entry' if len(doc[name]) == 1 else 'entries'})"
+                    if isinstance(doc[name], list)
+                    else name
+                )
+                for name in _LEFT_OUT_OF_THE_MINIMAL_DOCUMENT
+                if doc.get(name)
+            ]
+            if left_out:
+                ASH_LOGGER.warning(
+                    "gitlab-cyclonedx: the SBOM lists no components, so the GitLab "
+                    "report is the minimal document, which leaves out the SBOM's "
+                    + ", ".join(left_out)
+                    + "; the stored results keep them."
+                )
+            else:
+                ASH_LOGGER.debug(
+                    "gitlab-cyclonedx: CycloneDX model has no components, "
+                    "emitting minimal empty SBOM."
+                )
             # Every SBOM a scanner writes has metadata or a serial number; the
             # default model, and its dump read back from a results file, have
             # neither (the ``cyclonedx`` reporter's test for the same case).
