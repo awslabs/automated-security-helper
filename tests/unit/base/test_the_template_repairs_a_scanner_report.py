@@ -349,17 +349,22 @@ def test_an_override_of_scan_that_raises_leaves_no_record(plugin_context, tmp_pa
 
 
 def test_no_scanner_module_resets_the_record_itself():
-    """One reset, in the base class. A copy in each scanner's own ``scan`` was nine
-    copies and then sixteen, and a scanner that forgot it reported the previous
-    target's repairs."""
+    """One reset in the base class, and one call of it in the executor, which starts
+    every target's scan. A copy in each scanner's own ``scan`` was nine copies and
+    then sixteen, and a scanner that forgot it reported the previous target's
+    repairs. The executor's call covers a ``scan`` the base class's wrapper never
+    saw (one bound on the instance, say), so no scanner has a reason to carry its
+    own."""
     import automated_security_helper
 
     package = Path(automated_security_helper.__file__).parent
     base = package / "base" / "scanner_plugin.py"
+    executor = package / "core" / "phases" / "scanner_executor.py"
     calls = [
         path.relative_to(package).as_posix()
         for path in sorted(package.rglob("*.py"))
-        if path != base and "_start_ingest_record(" in path.read_text(encoding="utf-8")
+        if path not in (base, executor)
+        and "_start_ingest_record(" in path.read_text(encoding="utf-8")
     ]
 
     assert calls == []
