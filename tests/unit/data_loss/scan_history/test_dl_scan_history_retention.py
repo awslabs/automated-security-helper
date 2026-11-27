@@ -24,6 +24,8 @@ from tests.unit.data_loss.dl_kit.dl_oracle import (
 from tests.unit.data_loss.scan_history.dl_history_records import (
     FUTURE_ID,
     history_dir,
+    new_run_results,
+    parse_overflows_on_deep_text,
     record_id,
     run_record,
     write_record,
@@ -118,6 +120,40 @@ def test_a_record_from_a_newer_format_holds_a_place_and_is_named(tmp_path, captu
     assert removed == [_name(1)]
     assert_ash_warning_naming(
         capture, _name(3), "cannot be read (its record_version is not 1"
+    )
+
+
+def test_a_record_nested_past_the_parser_holds_a_place_and_the_scan_is_still_recorded(
+    tmp_path, capture, monkeypatch
+):
+    deep = parse_overflows_on_deep_text(monkeypatch)
+    directory = history_dir(tmp_path)
+    write_record(directory, run_record(1))
+    write_record(directory, run_record(2))
+    write_record(
+        directory,
+        with_value_at(run_record(3), "/findings/1/identity_base", deep),
+        name=_name(3),
+    )
+
+    path = scan_history.record_run(
+        new_run_results(record_id(4)), tmp_path, keep_runs=KEEP
+    )
+
+    assert path == directory / KEEP_NAME
+    assert path.exists()
+    assert _present(tmp_path) == [_name(2), _name(3), _name(4)]
+    assert not [
+        record
+        for record in ash_warnings(capture)
+        if "Could not record" in record.getMessage()
+    ]
+    assert_ash_warning_naming(
+        capture,
+        "keep_runs=3",
+        _name(1),
+        _name(3),
+        "identity_base nested deeper than the parser reads",
     )
 
 

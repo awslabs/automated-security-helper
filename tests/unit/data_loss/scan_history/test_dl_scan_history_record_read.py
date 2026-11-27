@@ -40,6 +40,7 @@ from tests.unit.data_loss.dl_kit.dl_oracle import (
 from tests.unit.data_loss.scan_history.dl_history_records import (
     finding_row,
     history_dir,
+    parse_overflows_on_deep_text,
     record_id,
     run_record,
     write_record,
@@ -106,6 +107,29 @@ def test_a_row_value_is_never_echoed(tmp_path, capture):
 
     assert_ash_warning_naming(capture, "/findings/1", "'severity'")
     assert_not_echoed(ash_messages(capture))
+
+
+def test_an_identity_base_nested_past_the_parser_leaves_its_record_out_and_names_it(
+    tmp_path, capture, monkeypatch
+):
+    deep = parse_overflows_on_deep_text(monkeypatch)
+    mutated = with_value_at(run_record(2), "/findings/1/identity_base", deep)
+    r1, r3, path = _three(tmp_path, mutated)
+
+    records, seen = _read(tmp_path)
+
+    assert scan_history.read_run_record(path) is None
+    assert_siblings_survive(
+        [r1, mutated, r3], records, bad_index=1, key=lambda r: r["report_id"]
+    )
+    assert seen == 3
+    assert_ash_warning_naming(
+        capture,
+        SECOND_NAME,
+        "/findings/1",
+        "identity_base nested deeper than the parser reads",
+        "all 3 of its findings",
+    )
 
 
 @given(

@@ -528,6 +528,11 @@ def _row_problem(row: Any) -> str:
         json.loads(base)  # the trend parses it with no fallback
     except ValueError:
         return "has an identity_base that is not JSON"
+    # RecursionError is not a ValueError: a string nested past the interpreter's
+    # limit raised it out of this check, so out of the whole history read and out
+    # of the prune that follows a write, instead of leaving the one record out.
+    except RecursionError:
+        return "has an identity_base nested deeper than the parser reads"
     return ""
 
 

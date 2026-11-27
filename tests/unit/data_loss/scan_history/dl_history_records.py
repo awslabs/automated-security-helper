@@ -107,3 +107,67 @@ def write_history(tmp_path: Any, records: list) -> Path:
     for record in records:
         write_record(directory, record)
     return directory
+
+
+DEEP_TEXT = "[" * 5000 + "]" * 5000
+"""Text nested far past what a JSON parser reads before it gives up."""
+
+
+def parse_overflows_on_deep_text(monkeypatch) -> str:
+    """Make ``json.loads`` raise RecursionError for ``DEEP_TEXT``; return it.
+
+    CPython 3.10 to 3.13 raise it for text nested that deep, and 3.14's
+    stack-sized guard reads far deeper, so a row about that refusal would depend
+    on the interpreter. Every other text is parsed as before.
+    """
+    real_loads = json.loads
+
+    def loads(text, *args, **kwargs):
+        if isinstance(text, str) and text == DEEP_TEXT:
+            raise RecursionError("maximum recursion depth exceeded")
+        return real_loads(text, *args, **kwargs)
+
+    monkeypatch.setattr(json, "loads", loads)
+    return DEEP_TEXT
+
+
+def new_run_results(report_id: str) -> Any:
+    """The parsed results of a scan that ``scan_history.record_run`` records
+    under *report_id*: one bandit finding, no filter, a comparable scan."""
+    from automated_security_helper.utils.scan_results_file import (
+        parse_full_scan_results,
+    )
+
+    payload = {
+        "metadata": {
+            "report_id": report_id,
+            "project_name": "project",
+            "changed_files_only": False,
+            "expected_scanners": ["bandit"],
+        },
+        "scanner_results": {"bandit": {"status": "PASSED"}},
+        "sarif": {
+            "version": "2.1.0",
+            "runs": [
+                {
+                    "tool": {"driver": {"name": "bandit"}},
+                    "results": [
+                        {
+                            "ruleId": "B101",
+                            "message": {"text": "message for B101"},
+                            "properties": {"issue_severity": "HIGH"},
+                            "locations": [
+                                {
+                                    "physicalLocation": {
+                                        "artifactLocation": {"uri": "src/app.py"},
+                                        "region": {"startLine": 10},
+                                    }
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+        },
+    }
+    return parse_full_scan_results(json.dumps(payload).encode("utf-8"))
