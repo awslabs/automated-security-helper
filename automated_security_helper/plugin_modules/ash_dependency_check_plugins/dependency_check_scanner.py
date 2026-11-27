@@ -211,6 +211,13 @@ modules unless named.
   a ``..`` segment reaches outside it with no link at all. The npm analyzers refuse a
   file whose canonical path holds ``/node_modules/`` or ``/bower_components/``
   (``AbstractNpmAnalyzer.java`` L129-131), so a lock below one is not read.
+* Those analyzers open the paths they build through any link to a directory inside the
+  tree: the operating system follows it, and the analyzers do not look at what is on
+  the way. So a link leaving the tree in a directory that a link inside the tree leads
+  to is read under the name of that link as well. With ``web/node_modules`` leading to
+  ``vendor_nm``, the link ``vendor_nm/left-pad`` is read as
+  ``web/node_modules/left-pad``. ``_refuse_links_leaving`` puts each link to the rule
+  below at every path an analyzer can build to it (``through_directory_links``).
 
 A link leaving the target is therefore refused when it is a ``package.json`` beside a
 regular ``package-lock.json``, ``npm-shrinkwrap.json``, ``yarn.lock`` or
@@ -997,6 +1004,7 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
             "dependency-check.",
             dependency_check_reads_link,
             skipped,
+            through_directory_links=True,
         )
         if refusal is not None:
             raise ScannerError(refusal)

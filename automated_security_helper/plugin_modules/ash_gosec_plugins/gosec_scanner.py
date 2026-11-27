@@ -76,6 +76,16 @@ Links leaving the tree
       ASH applies only those two tests, so a name that fails another test of that
       function is refused as well. A directory such as ``.x``, ``_x`` or ``testdata``
       is importable, and one in the path does not exempt the link.
+    * The go command is the tool here that follows a link to a directory inside the
+      tree: an import path is joined to a directory with no test of what is on the
+      way, so a package is reached through such a link as through any directory. gosec's
+      own walk enters none. A link leaving the tree in a directory that a link inside
+      the tree leads to is therefore read under that link's name too: with
+      ``pkg/alias`` leading to ``my files``, a link ``my files/x`` is read as
+      ``pkg/alias/x``, and an import of ``<module>/pkg/alias/x`` reaches it though no
+      import path holds ``my files``. ``_refuse_links_leaving`` puts each link to the
+      rule above at every path an import can take to it
+      (``through_directory_links``).
 
     gosec has no option that names one path (``-exclude-dir`` names a directory by
     regular expression and drops its whole package), so a link it reads cannot be
@@ -572,6 +582,7 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
             "directory. gosec has no option that leaves one out. Remove or rename the "
             "link, or use --exclude-scanners gosec.",
             gosec_reads_link,
+            through_directory_links=True,
         )
         if refusal is not None:
             raise ScannerError(refusal)

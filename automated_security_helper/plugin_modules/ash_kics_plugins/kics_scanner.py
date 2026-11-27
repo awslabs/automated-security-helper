@@ -179,7 +179,13 @@ named.
   (Helm ``pkg/chart/loader/directory.go`` L108 and L118, ``internal/sympath/walk.go``
   L36 and L69-70), so every link below such a directory is read, whatever its name.
   Helm leaves out what the chart's ``.helmignore`` names (``directory.go`` L55-64),
-  which ASH does not evaluate.
+  which ASH does not evaluate. Because Helm follows a link to a directory, a link
+  leaving the tree in a directory that a link below a chart leads to is read under
+  that link's name: with ``chart/files`` leading to ``shared``, the link
+  ``shared/key.pem`` is read as ``chart/files/key.pem``. The scan walk follows no
+  link (above), so it is Helm's loader that does this, and ``_refuse_links_leaving``
+  puts each link to the rule below at every path Helm can reach it by
+  (``through_directory_links``).
 * No option keeps one link out. KICS has no flag about links
   (``internal/console/assets/scan-flags.json``). ``--exclude-paths`` stats each value,
   which follows a link, and keeps the result under the value's base name
@@ -867,6 +873,7 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
             "It has no option that leaves one out. Rename or remove the link, or use "
             "--exclude-scanners kics.",
             kics_reads_link,
+            through_directory_links=True,
         )
         if refusal is not None:
             raise ScannerError(refusal)

@@ -29,6 +29,16 @@ allows (``get_scan_set.file_links_leaving_tree`` is the walk they share):
   for that tool only, before the tool starts (``reachable_link_refusal``). The
   walk leaves out the directories the tool is itself told to skip
   (``links_leaving_target``), since the tool never opens what is in them.
+  Three of those tools follow a link to a directory inside the tree: kics through
+  Helm's loader, gosec through the go command's import paths, and dependency-check
+  through the paths its npm analyzers build. The walk does not enter such a link, so
+  a link leaving the tree in a directory that one of them leads to is read under the
+  name of that link as well. For those three the tool's rule is put to the link at
+  every path it can be reached by (``reachable_link_refusal`` with
+  ``through_directory_links``, built on ``inside_tree_directory_links``). The search
+  ends on a link loop and is bounded by ``MAX_LINK_DEPTH`` and
+  ``MAX_REACHING_PATHS``: a tree over either bound is refused for that tool, with the
+  bound named.
 
 The same goes for the operator's ``global_settings.ignore_paths``
 (``ignored_entries``): ASH drops the findings in those paths after the scan, but a
@@ -45,7 +55,9 @@ from typing import (
     Callable,
     Collection,
     Dict,
+    FrozenSet,
     Iterable,
+    Iterator,
     List,
     Mapping,
     NamedTuple,
@@ -209,10 +221,28 @@ class LinkLeavingTree(NamedTuple):
 LinkReader = Callable[[LinkLeavingTree, Path], bool]
 
 
+#: The most links inside the tree that one path to a link leaving it may pass through
+#: (``reachable_link_refusal`` with ``through_directory_links``). A chain that would
+#: pass through one more is not followed, and the tool refuses the target.
+MAX_LINK_DEPTH = 16
+
+#: The most paths, over one target, that ``reachable_link_refusal`` puts to a tool
+#: beyond the one where the walk found each link. The one past it is not followed,
+#: and the tool refuses the target.
+MAX_REACHING_PATHS = 20000
+
+
 def _relative_posix(path: str | Path) -> str:
     """``path``, below the target, as ``/``-joined text; empty for the target itself."""
     text = Path(path).as_posix()
     return "" if text == "." else text.strip("/")
+
+
+def _skipped_directories(skip_directories: Iterable[str | Path]) -> List[str]:
+    """``skip_directories`` as ``/``-joined paths below the target, the target left out."""
+    return [
+        text for text in (_relative_posix(path) for path in skip_directories) if text
+    ]
 
 
 def links_leaving_target(
@@ -234,9 +264,7 @@ def links_leaving_target(
     """
     directory_links: List[str] = []
     file_links = file_links_leaving_tree(target, directory_links=directory_links)
-    skipped = [
-        text for text in (_relative_posix(path) for path in skip_directories) if text
-    ]
+    skipped = _skipped_directories(skip_directories)
     found = [LinkLeavingTree(path, False) for path in file_links]
     found += [LinkLeavingTree(path, True) for path in directory_links]
     return sorted(
@@ -246,16 +274,107 @@ def links_leaving_target(
     )
 
 
-def link_refusal_text(target: str | Path, tool: str, path: str, because: str) -> str:
+def link_refusal_text(
+    target: str | Path,
+    tool: str,
+    path: str,
+    because: str,
+    reached_as: str | None = None,
+) -> str:
     """``Not running <tool> on <target>: <path>: link leaves the scanned tree, and <because>``.
 
     The one wording every refusal for a link has, snyk-code's included. ``path`` is
     the link's path below ``target``, written with ``repr`` so a name with a
-    control character is read as one.
+    control character is read as one. When the tool reads the link only under
+    another path, through links inside the tree, ``reached_as`` is that path and the
+    text says so after ``tree``.
     """
+    reached = (
+        ""
+        if reached_as is None
+        else f" (reached as {reached_as!r} through links inside the tree)"
+    )
     return (
         f"Not running {tool} on {Path(target).as_posix()}: "
-        f"{path!r}: {REASON_LINK_LEAVES_TREE}, and {because}"
+        f"{path!r}: {REASON_LINK_LEAVES_TREE}{reached}, and {because}"
+    )
+
+
+class ReachingPathsLimit(Exception):
+    """The links inside a tree lead to a link leaving it by more than ASH follows."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        #: What went over its bound, written to finish "lead to it by ...".
+        self.reason = reason
+
+
+class _PathsThroughLinks:
+    """The paths by which a tool that follows links to directories reaches a path.
+
+    Built from ``inside_tree_directory_links``: each link inside the tree and the
+    directory it leads to. A path below a directory a link leads to is reached under
+    the link's name as well (``a/b`` is ``l/b`` when ``l`` leads to ``a``), and the
+    link may itself sit in a directory another link leads to, so the paths are found
+    chain by chain, the shortest first. A chain enters each link at most once, which
+    is what ends a loop. The bounds are ``MAX_LINK_DEPTH`` for one chain and
+    ``MAX_REACHING_PATHS`` for the paths over every path asked about (one instance
+    serves one target).
+    """
+
+    def __init__(self, directory_links: Mapping[str, str]) -> None:
+        self._links_to: Dict[str, List[str]] = {}
+        for link, leads_to in directory_links.items():
+            self._links_to.setdefault(leads_to, []).append(link)
+        self._left = MAX_REACHING_PATHS
+
+    def to(self, path: str, skipped: Sequence[str] = ()) -> Iterator[str]:
+        """Every other path ``path`` is reached by, the paths of fewer links first.
+
+        A path under one of ``skipped`` is neither returned nor followed.
+
+        Raises:
+            ReachingPathsLimit: A chain would pass through more than
+                ``MAX_LINK_DEPTH`` links, or the paths over this instance's lifetime
+                would be more than ``MAX_REACHING_PATHS``.
+        """
+        seen = {path}
+        frontier: List[Tuple[str, FrozenSet[str]]] = [(path, frozenset())]
+        while frontier:
+            following: List[Tuple[str, FrozenSet[str]]] = []
+            for current, entered in frontier:
+                parts = current.split("/")
+                for depth in range(1, len(parts)):
+                    below = "/".join(parts[depth:])
+                    for link in self._links_to.get("/".join(parts[:depth]), ()):
+                        reached = f"{link}/{below}"
+                        if link in entered or reached in seen:
+                            continue
+                        if any(reached.startswith(f"{skip}/") for skip in skipped):
+                            continue
+                        if len(entered) >= MAX_LINK_DEPTH:
+                            raise ReachingPathsLimit(
+                                "a chain of more links than ASH follows "
+                                f"(over {MAX_LINK_DEPTH})"
+                            )
+                        self._left -= 1
+                        if self._left < 0:
+                            raise ReachingPathsLimit(
+                                "more paths than ASH follows "
+                                f"(over {MAX_REACHING_PATHS})"
+                            )
+                        seen.add(reached)
+                        following.append((reached, entered | {link}))
+                        yield reached
+            frontier = following
+
+
+def _over_the_bound(tool: str, reason: str) -> str:
+    """The ``because`` for a link the search through links inside the tree gave up on."""
+    return (
+        f"links inside the tree lead to it by {reason}, so ASH cannot tell whether "
+        f"{tool} reads it. Remove or rename the links inside the tree, or use "
+        f"--exclude-scanners {tool}."
     )
 
 
@@ -265,6 +384,7 @@ def reachable_link_refusal(
     because: str,
     reaches: LinkReader,
     skip_directories: Iterable[str | Path] = (),
+    through_directory_links: bool = False,
 ) -> str | None:
     """The text that refuses ``target`` for the first link its tool can read, or None.
 
@@ -275,18 +395,50 @@ def reachable_link_refusal(
     the scanner's error with the text, so this module imports nothing from
     ``core``.
 
+    A tool that follows a link to a directory inside the tree reads a link leaving it
+    under the name of that link too, and the walk does not enter one. With
+    ``through_directory_links`` each link is put to ``reaches`` at every path the tool
+    can reach it by after the one where the walk found it: the paths formed by
+    entering links inside the tree on the way down (``inside_tree_directory_links``,
+    the shortest chains first, a link entered once in a chain). The link is named
+    by its own path, with the path the tool reads it by when that is another. A link
+    the search cannot finish (a chain over ``MAX_LINK_DEPTH`` links, or paths over
+    ``MAX_REACHING_PATHS`` for the target) is refused, with the bound named: ASH
+    cannot tell whether the tool reads it.
+
     Args:
         target: The directory the tool would be given.
         tool: What is not run, as the message words it (``kics``).
         because: Why a link of that kind stops it, finishing the sentence after
             ``and``: the tool's rule, and what the user can do.
-        reaches: ``(link, target) -> bool``: whether the tool reads that link.
-        skip_directories: Directories below ``target`` the tool is told to skip.
+        reaches: ``(link, target) -> bool``: whether the tool reads that link. For a
+            path reached through links, ``link`` holds that path, in the kind of the
+            link found.
+        skip_directories: Directories below ``target`` the tool is told to skip. No
+            path under one is put to ``reaches``, through links or not.
+        through_directory_links: Whether the tool follows links to directories
+            inside ``target``.
     """
     root = Path(target)
-    for link in links_leaving_target(root, skip_directories):
+    skipped = _skipped_directories(skip_directories)
+    paths: _PathsThroughLinks | None = None
+    for link in links_leaving_target(root, skipped):
         if reaches(link, root):
             return link_refusal_text(root, tool, link.path, because)
+        if not through_directory_links:
+            continue
+        if paths is None:
+            paths = _PathsThroughLinks(inside_tree_directory_links(root))
+        try:
+            for reached in paths.to(link.path, skipped):
+                if reaches(LinkLeavingTree(reached, link.is_directory), root):
+                    return link_refusal_text(
+                        root, tool, link.path, because, reached_as=reached
+                    )
+        except ReachingPathsLimit as limit:
+            return link_refusal_text(
+                root, tool, link.path, _over_the_bound(tool, limit.reason)
+            )
     return None
 
 
