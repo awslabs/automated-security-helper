@@ -378,17 +378,23 @@ def _builtin_plugin_package() -> Any:
     return ash_builtin
 
 
-def _shipped_plugin_configs(attribute: str) -> Dict[str, Any]:
+def _shipped_plugin_configs(
+    attribute: str, *, opt_in_only: bool = False
+) -> Dict[str, Any]:
     """{plugin name: its config model} for each plugin ASH's own plugin modules list.
 
     ``attribute`` is ``ASH_SCANNERS``, ``ASH_CONVERTERS`` or ``ASH_REPORTERS``, the lists
     each module under ``automated_security_helper.plugin_modules`` exports.
+    ``opt_in_only`` leaves out ``ash_builtin``, so the plugins left are those of the
+    shipped modules a scan loads only when they are named.
     """
     import automated_security_helper.plugin_modules as plugin_modules
 
     _builtin_plugin_package()
     found: Dict[str, Any] = {}
     for module_info in pkgutil.iter_modules(plugin_modules.__path__):
+        if opt_in_only and module_info.name == "ash_builtin":
+            continue
         module = importlib.import_module(
             f"{plugin_modules.__name__}.{module_info.name}"
         )
@@ -22878,6 +22884,39 @@ def test_the_plugins_overview_names_every_package_a_repo_config_cannot_load() ->
     table = {package.rsplit(".", 1)[-1] for package in OFF_HOST_PLUGIN_PACKAGES}
     assert table, "the off-host table is empty: the probe found nothing"
     assert named == table, (sorted(named - table), sorted(table - named))
+
+
+@pytest.mark.unit
+def test_the_plugins_overview_names_each_plugin_that_is_off_when_loaded() -> None:
+    """plugins/index.md (Where plugins come from).
+
+    The page says the plugins of the shipped modules are enabled as soon as their module
+    is loaded, and names the exceptions. The exceptions are the plugins whose config
+    class defaults ``enabled`` to false, read from the code over every scanner, reporter
+    and converter outside ``ash_builtin``. A plugin added later that ships off fails this
+    test until the page names it, and a name on the page that ships on fails it too.
+    """
+    assert_on_page(
+        _PLUGINS_INDEX,
+        "The plugins in the modules that ship with ASH are enabled as soon as their "
+        "module is loaded, so loading one adds its scanners to a default scan; set "
+        "`enabled: false` for a plugin in your config to turn it off.",
+    )
+    defaults = {
+        name: config.model_fields["enabled"].default
+        for attribute in ("ASH_SCANNERS", "ASH_REPORTERS", "ASH_CONVERTERS")
+        for name, config in _shipped_plugin_configs(attribute, opt_in_only=True).items()
+    }
+    off = {name for name, enabled in defaults.items() if enabled is False}
+    assert off and len(off) < len(defaults), (sorted(off), sorted(defaults))
+    exceptions = re.search(
+        r"The exceptions are (.*?)\. "
+        r"A third-party plugin's config class sets its own default",
+        _normalize(_page_text(_PLUGINS_INDEX)),
+    )
+    assert exceptions, "the sentence that names the plugins which ship off changed"
+    named = set(re.findall(r"`([a-z][a-z0-9-]*)`", exceptions.group(1)))
+    assert named == off, (sorted(named - off), sorted(off - named))
 
 
 # --------------------------------------------------------------------------- #

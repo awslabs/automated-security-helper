@@ -36,7 +36,7 @@ To check what a module provides before you scan with it, list the plugins with t
 ash plugin list --ash-plugin-modules automated_security_helper.plugin_modules.ash_ferret_plugins
 ```
 
-The plugins in the modules that ship with ASH are enabled as soon as their module is loaded, so loading one adds its scanners to a default scan; set `enabled: false` for a plugin in your config to turn it off. The exceptions are the four AWS reporters, which stay off until the operator turns each one on ([AWS reporters](aws.md#enable)). A third-party plugin's config class sets its own default. ASH imports the names from every source together, in order, and a name given twice is imported once. Every source splits an entry on commas, so `"a_ash_plugins, b_ash_plugins"` names two modules. This lists the scanners of two alpha modules named in one value:
+The plugins in the modules that ship with ASH are enabled as soon as their module is loaded, so loading one adds its scanners to a default scan; set `enabled: false` for a plugin in your config to turn it off. The exceptions are `ggshield`, which stays off until its section of the config sets `enabled: true` ([ggshield plugin](../docs/plugins/alpha/ggshield-plugin.md#enabling-it)), and the AWS reporters `aws-security-hub`, `bedrock-summary-reporter`, `cloudwatch-logs` and `s3`, which stay off until the operator turns each one on ([AWS reporters](aws.md#enable)). A third-party plugin's config class sets its own default. ASH imports the names from every source together, in order, and a name given twice is imported once. Every source splits an entry on commas, so `"a_ash_plugins, b_ash_plugins"` names two modules. This lists the scanners of two alpha modules named in one value:
 
 ```bash
 ash plugin list \
