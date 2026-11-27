@@ -133,6 +133,19 @@ def _is_exclusion_name(name: str, *, gitignore_excludes: bool = False) -> bool:
     return name.endswith(_IGNORE_SUFFIXES)
 
 
+_SHOWN_REPEAT_LIMIT = 300
+
+
+def _shown_repeat(repeat: RepeatedKey) -> str:
+    """``repeat.describe()`` cut to ``_SHOWN_REPEAT_LIMIT`` characters, with a mark
+    that says it was cut and how long it was, so a key of any length, or a key
+    written thousands of times, takes a bounded place in a warning."""
+    text = repeat.describe()
+    if len(text) <= _SHOWN_REPEAT_LIMIT:
+        return text
+    return f"{text[:_SHOWN_REPEAT_LIMIT]}... (cut; {len(text)} characters in all)"
+
+
 def _writings(mapping: yaml.MappingNode, name: str) -> tuple[int, ...]:
     """The 1-based line of every writing of the scalar key ``name`` in ``mapping``."""
     return tuple(
@@ -208,7 +221,7 @@ def _excludes(path: Path, root: Path) -> bool:
         # an unparsable one does above.
         ASH_LOGGER.warning(
             f"The snyk policy file {relative_display(path, root)}: "
-            f"{counted.describe()}. snyk's reading of a repeated key is not "
+            f"{_shown_repeat(counted)}. snyk's reading of a repeated key is not "
             "known, so the file counts as excluding files.",
             extra=NO_MARKUP,
         )
@@ -220,7 +233,7 @@ def _excludes(path: Path, root: Path) -> bool:
         # excludes nothing.
         ASH_LOGGER.warning(
             f"The snyk policy file {relative_display(path, root)}: "
-            f"{other.describe()}. That is not the top-level exclude key or its "
+            f"{_shown_repeat(other)}. That is not the top-level exclude key or its "
             "code or global key, the keys that hold what snyk code test leaves "
             "out, so ASH judges the file by its exclude sections.",
             extra=NO_MARKUP,

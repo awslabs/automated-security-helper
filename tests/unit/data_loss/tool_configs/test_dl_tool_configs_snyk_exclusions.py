@@ -184,6 +184,30 @@ def test_a_counted_repeat_written_after_an_uncounted_one_lists_the_file(
     assert_not_echoed(ash_messages(capture))
 
 
+#: The bound the warnings keep on the key, and on the whole message.
+_MESSAGE_BOUND = 2000
+
+
+def test_a_key_of_half_a_megabyte_is_named_by_its_start_and_cut(tmp_path, capture):
+    key = "k" * 400_000 + CANARY
+    # Written as explicit keys: YAML does not allow an implicit key past 1024
+    # characters, and the file must still parse.
+    body = f"ignore:\n  ? {key}\n  : 1\n  ? {key}\n  : 2\n"
+    source = _tree(tmp_path, body.encode("utf-8"))
+    assert tree_exclusion_files(source) == []
+    record = assert_ash_warning_naming(capture, "sub/.snyk", "k" * 40, "cut")
+    assert len(record.getMessage()) < _MESSAGE_BOUND, len(record.getMessage())
+    assert_not_echoed(ash_messages(capture))
+
+
+def test_a_line_list_longer_than_the_bound_is_cut(tmp_path, capture):
+    body = "exclude: {}\n" * 2000
+    source = _tree(tmp_path, body.encode("utf-8"))
+    assert tree_exclusion_files(source) == [source / "sub" / ".snyk"]
+    record = assert_ash_warning_naming(capture, "sub/.snyk", "'exclude'", "cut")
+    assert len(record.getMessage()) < _MESSAGE_BOUND, len(record.getMessage())
+
+
 def test_the_warning_names_the_repeat_that_counts_not_the_one_met_first(
     tmp_path, capture
 ):

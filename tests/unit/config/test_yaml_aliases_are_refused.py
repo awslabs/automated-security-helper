@@ -377,8 +377,10 @@ NOT_ASH_CONFIGURATION = {
     "plugin_modules/ash_builtin/scanners/grype_scanner.py",
     # A .snyk policy file in the scanned tree, in Snyk's format, which allows
     # aliases. snyk-code reads it only to see whether its exclude sections list
-    # anything (_excludes), which follows no alias; refusing one would count a
-    # valid policy as unreadable.
+    # anything (_excludes), which composes the file and walks it for a repeated
+    # key: an alias is the node it names and is searched once, and nothing
+    # there refuses one, since refusing one would count a valid policy as
+    # unreadable.
     "plugin_modules/ash_snyk_plugins/snyk_code_scanner.py",
     # Each of these reads a tool's own file or a scalar of a tool's format, not
     # ASH configuration: trivy's --config file (_trivy_scanner_base), bandit's
