@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from automated_security_helper.utils import env_switches, pre_installed_tool
+from automated_security_helper.utils import pre_installed_tool
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     CANARY,
     UNDECODABLE_UTF8,
@@ -25,6 +25,7 @@ from tests.unit.data_loss.dl_kit.dl_oracle import (
     assert_no_ash_warning,
     assert_not_echoed,
 )
+from tests.unit.data_loss.environment.dl_switch_readers import forget_said_switches
 
 pytestmark = [
     pytest.mark.unit,
@@ -38,7 +39,7 @@ VARIABLE = "ASH_TOOL_VERDICT_STORE_DIR"
 
 @pytest.fixture
 def repo(tmp_path, monkeypatch) -> Path:
-    monkeypatch.setattr(env_switches, "_SAID", set())
+    forget_said_switches(monkeypatch)
     directory = tmp_path / "repo"
     directory.mkdir()
     monkeypatch.chdir(directory)

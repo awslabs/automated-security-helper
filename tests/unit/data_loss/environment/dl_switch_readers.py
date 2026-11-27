@@ -14,6 +14,35 @@ BUILT_OFFLINE = "ASH_OFFLINE_AT_BUILD_TIME"
 SHOW_LOCALS = "ASH_DEBUG_SHOW_LOCALS"
 
 
+class _SwitchModule:
+    """The ``env_switches`` module, imported when a case first reads from it.
+
+    A module that imports it at the top stops collecting where the module does
+    not exist; through this object each case fails for what it measures.
+    """
+
+    def __getattr__(self, name):
+        from automated_security_helper.utils import env_switches as module
+
+        return getattr(module, name)
+
+
+env_switches = _SwitchModule()
+
+
+def forget_said_switches(monkeypatch) -> None:
+    """Start a case with no switch word remembered as already said.
+
+    Where the module does not exist nothing is remembered, so there is nothing
+    to forget.
+    """
+    try:
+        from automated_security_helper.utils import env_switches as module
+    except ImportError:
+        return
+    monkeypatch.setattr(module, "_SAID", set())
+
+
 def _built_offline(monkeypatch, value):
     environ: Dict[str, str] = {} if value is None else {BUILT_OFFLINE: value}
     return content_databases.built_offline(environ)

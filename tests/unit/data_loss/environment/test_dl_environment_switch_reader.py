@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 
 from automated_security_helper.core import constants
-from automated_security_helper.utils import env_switches
 from tests.unit.data_loss.dl_kit.dl_mutations import CANARY
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     ash_messages,
@@ -16,13 +15,17 @@ from tests.unit.data_loss.dl_kit.dl_oracle import (
     assert_no_ash_warning,
     assert_not_echoed,
 )
+from tests.unit.data_loss.environment.dl_switch_readers import (
+    env_switches,
+    forget_said_switches,
+)
 
 pytestmark = pytest.mark.unit
 
 
 @pytest.fixture(autouse=True)
 def fresh_memory(monkeypatch):
-    monkeypatch.setattr(env_switches, "_SAID", set())
+    forget_said_switches(monkeypatch)
 
 
 def test_on_words_are_compared_after_folding_only():

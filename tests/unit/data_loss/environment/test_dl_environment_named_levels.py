@@ -9,7 +9,7 @@ import sys
 import pytest
 
 from automated_security_helper.config import mcp_sandbox
-from automated_security_helper.utils import env_switches, log
+from automated_security_helper.utils import log
 from automated_security_helper.utils.log import ASH_LOGGER
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     CANARY,
@@ -23,6 +23,7 @@ from tests.unit.data_loss.dl_kit.dl_oracle import (
     assert_no_ash_warning,
     assert_not_echoed,
 )
+from tests.unit.data_loss.environment.dl_switch_readers import forget_said_switches
 
 pytestmark = [
     pytest.mark.unit,
@@ -35,7 +36,7 @@ pytestmark = [
 @pytest.fixture
 def gate(monkeypatch):
     """The last resort's gate and the logger's level, put back afterwards."""
-    monkeypatch.setattr(env_switches, "_SAID", set())
+    forget_said_switches(monkeypatch)
     last_resort_before = log._LAST_RESORT.level
     logger_before = ASH_LOGGER.level
     try:

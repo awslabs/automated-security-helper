@@ -11,7 +11,6 @@ import sys
 
 import pytest
 
-from automated_security_helper.utils import env_switches
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     CANARY,
     LONE_SURROGATE,
@@ -27,6 +26,7 @@ from tests.unit.data_loss.dl_kit.dl_oracle import (
 from tests.unit.data_loss.environment.dl_switch_readers import (
     BUILT_OFFLINE,
     READERS,
+    forget_said_switches,
     gha_cache_disabled,
 )
 
@@ -40,7 +40,7 @@ pytestmark = [
 
 @pytest.fixture(autouse=True)
 def fresh_memory(monkeypatch):
-    monkeypatch.setattr(env_switches, "_SAID", set())
+    forget_said_switches(monkeypatch)
 
 
 _UNKNOWN_WORDS = {
