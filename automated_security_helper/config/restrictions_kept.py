@@ -68,17 +68,24 @@ the config's value is left to the scanner, which holds it to its own checks
 among them, because ``confine_scanner_config_files`` already gives it the trusted
 base's value.
 
-Such a config may turn network fetching off, and never on past the operator's
-value. A scanner the operator sets ``offline: true`` stays offline, whether the
-config leaves the option out or sets it false. guarddog's ``verify`` and syft's
-sdist harvest (``enabled``, and a ``max_sdist_mb`` above the operator's) are on only
-where the operator's config has them on. trivy-repo runs ``misconfig``, whose
-Terraform checks fetch the module sources a ``.tf`` file names, and ``vuln``, which
-opens the vulnerability database, only when the operator's ``scanners`` list holds
-them; a list left with nothing takes the operator's. checkov, grype and syft and the
-sdist-lock-harvester converter fetch when they run online (policies, a database,
-update checks, the sdists a lockfile pins), so a switch the operator turns off for
-one of them stays off, as it does for the eight off-host scanners.
+Such a config may turn off the network fetching these settings control, and may not
+turn it on past the operator's value. A scanner the operator sets ``offline: true``
+stays offline, whether the config leaves the option out or sets it false.
+guarddog's ``verify`` and syft's sdist harvest (``enabled``, and a ``max_sdist_mb``
+above the operator's) are on only where the operator's config has them on.
+trivy-repo runs ``misconfig``, whose Terraform checks fetch the module sources a
+``.tf`` file names, and ``vuln``, which opens the vulnerability database, only when
+the operator's ``scanners`` list holds them; a list left with nothing takes the
+operator's. trivy's own ``scanners`` list is the operator's where it leaves ``vuln``
+out: trivy takes no other set from such a config, and its default holds ``vuln``.
+checkov, grype and syft and the sdist-lock-harvester converter fetch when they run
+online (policies, a database, update checks, the sdists a lockfile pins), so a
+switch the operator turns off for one of them stays off, as it does for the eight
+off-host scanners. A delivered file that writes ``offline``, ``verify``, the sdist
+harvest or either trivy ``scanners`` list is refused, as before, unless it writes
+the operator's own value, so for those the floor acts on what it leaves out. Other
+fetches are not held here: guarddog's ``sandbox`` setting, and the tool a scanner's
+dependency check installs.
 
 What is not done here
 ---------------------
@@ -222,11 +229,14 @@ def keep_operator_floors(
     A floor is a setting such a config may narrow but not loosen past the
     operator's value, or past the plugin's default where the operator sets none;
     turning network fetching on is one such loosening. A path or program the
-    operator sets (``OPERATOR_SET``) may not be changed at all. The config
-    replaces the operator's config rather than adding to it, so a section or option
-    it leaves out takes the operator's value, and a value it writes that loosens a
-    floor, or changes one of those, is replaced by the operator's. One warning
-    names each value the config wrote and this step replaced; an omission is not the
+    operator sets (``OPERATOR_SET``) may not be changed at all, nor may trivy's
+    ``scanners`` list where the operator's leaves ``vuln`` out (``OPERATOR_LIST``).
+    The config replaces the operator's config rather than adding to it, so a
+    section or option it leaves out reads as the plugin's default and is held to the
+    floor like a value it writes: it takes the operator's value where the default
+    would loosen it, and keeps the default where that is already narrower
+    (guarddog's ``verify`` left out stays off). One warning names each setting the
+    config wrote that this step replaced, never its value; an omission is not the
     config's choice and is not named.
 
     Args:
@@ -279,8 +289,10 @@ def keep_operator_floors(
         )
         ASH_LOGGER.warning(
             f"Ignoring {', '.join(sorted(set(ignored)))} from {files}: a config "
-            "that is not the operator's may narrow these but not loosen them past "
-            f"the operator's values, and {source.reason}. {tail}"
+            "that is not the operator's may not loosen these past the operator's "
+            "config, or past the defaults where the operator sets none, or replace "
+            "a path, program or scanner list the operator chose, and "
+            f"{source.reason}. {tail}"
         )
 
 
@@ -420,7 +432,10 @@ def _turn_off(
 #: default or an empty one included; where the operator sets none, the config's
 #: value is left to the scanner. ``KEPT_OUT``: the values the floor names stay out
 #: of a list when the operator's list lacks them, and a list left with nothing takes
-#: the operator's. ``LOWEST``: the lower of the two numbers.
+#: the operator's. ``LOWEST``: the lower of the two numbers. ``OPERATOR_LIST``: where
+#: the operator's list leaves out one of the values the floor names, the operator's
+#: list replaces any other list the config holds; where it holds them all, or the
+#: operator sets none, the config's list is left to the scanner.
 TRUE_NARROWS = "true-narrows"
 FALSE_NARROWS = "false-narrows"
 URL_PREFIXES = "url-prefixes"
@@ -428,6 +443,7 @@ COMMAND_PREFIXES = "command-prefixes"
 OPERATOR_SET = "operator-set"
 KEPT_OUT = "kept-out"
 LOWEST = "lowest"
+OPERATOR_LIST = "operator-list"
 
 
 class Floor(NamedTuple):
@@ -466,6 +482,11 @@ OPERATOR_FLOORS: Dict[Tuple[str, str], Floor] = {
         ["vuln", "secret", "misconfig", "license"],
         List[str],
         frozenset({"misconfig", "vuln"}),
+    ),
+    # trivy takes no scanners set from a config that is not the operator's but its
+    # default, which holds vuln, and vuln opens the vulnerability database.
+    ("trivy", "scanners"): Floor(
+        OPERATOR_LIST, ["vuln"], List[str], frozenset({"vuln"})
     ),
     ("syft", "sdist_harvest.enabled"): Floor(FALSE_NARROWS, True, bool),
     ("syft", "sdist_harvest.max_sdist_mb"): Floor(LOWEST, 100, int),
@@ -690,6 +711,12 @@ def _floored(floor: Floor, operator: Any, current: Any) -> Any:
         new = _kept_out(floor.members, list(current), list(operator))
     elif floor.rule == LOWEST:
         new = min(operator, current)
+    elif floor.rule == OPERATOR_LIST:
+        new = (
+            copy.deepcopy(operator)
+            if any(member not in operator for member in floor.members)
+            else current
+        )
     else:
         raise ValueError(f"unknown floor rule {floor.rule!r}")
     return _UNCHANGED if _same_option_value(new, current) else new

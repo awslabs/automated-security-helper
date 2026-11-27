@@ -34,10 +34,12 @@ own data:
 Any of the four can be turned on with ``scanners.trivy.options.scanners``, by the
 operator: ``--config-overrides`` or a config file outside every git checkout and the
 scanned directory (``utils/config_trust.set_by_operator``). Set from a config inside
-a git checkout or the scanned directory, any set but the default is ignored with a warning, and trivy runs ``vuln``: a
-repository could otherwise turn ``vuln`` off (``scanners: [license]``) and its
-vulnerability findings, and the database check, would vanish with nothing in the
-report saying so.
+a git checkout or the scanned directory, any set but the default is ignored with a
+warning, and trivy runs ``vuln``, or the operator's own set where that set leaves
+``vuln`` out (``config/restrictions_kept.keep_operator_floors`` gives such a config
+the operator's set): a repository could otherwise turn ``vuln`` off
+(``scanners: [license]``) and its vulnerability findings, and the database check,
+would vanish with nothing in the report saying so.
 
 ``ignore_unfixed`` defaults to False, unlike ``trivy-repo``: a vulnerability with
 no fixed version is still a vulnerability, and grype reports them by default. ASH
