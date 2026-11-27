@@ -1662,14 +1662,32 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
         package = advisory.get("module_name")
         if not package:
             return None
+        # A part of the advisory that is not the shape npm writes (a number where
+        # the CWE list is, a number where the installed copies are) is not read
+        # as one. The record is still built, so the advisory merges and counts
+        # with the others, and is marked unreadable: the conversion leaves that
+        # one advisory out and counts it, and keeps the rest of the report.
+        unreadable = False
         cwe = advisory.get("cwe") or []
+        if isinstance(cwe, str):
+            cwes: List[Any] = [cwe]
+        elif isinstance(cwe, (list, tuple)):
+            cwes = list(cwe)
+        else:
+            cwes, unreadable = [], True
+        found = advisory.get("findings") or []
+        if not isinstance(found, (list, tuple)):
+            found, unreadable = [], True
         versions: Dict[str, List[str]] = {}
-        for finding in advisory.get("findings") or []:
+        for finding in found:
             if not isinstance(finding, dict) or not finding.get("version"):
                 continue
+            listed = finding.get("paths") or []
+            if not isinstance(listed, (list, tuple)):
+                listed, unreadable = [], True
             paths = versions.setdefault(str(finding["version"]), [])
-            paths.extend(str(p) for p in finding.get("paths") or [] if p not in paths)
-        return {
+            paths.extend(str(p) for p in listed if p not in paths)
+        record: Dict[str, Any] = {
             "package": str(package),
             "id": advisory.get("id"),
             "title": advisory.get("title"),
@@ -1678,12 +1696,15 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
             "cvss": advisory.get("cvss")
             if isinstance(advisory.get("cvss"), dict)
             else {},
-            "cwe": [cwe] if isinstance(cwe, str) else list(cwe),
+            "cwe": cwes,
             "vulnerable_versions": advisory.get("vulnerable_versions") or "*",
             "patched_versions": advisory.get("patched_versions"),
             "versions": versions,
             "paths_key": "dependency_paths",
         }
+        if unreadable:
+            record["unreadable"] = True
+        return record
 
     @classmethod
     def _berry_advisory_record(cls, line: Dict[str, Any]) -> Dict[str, Any] | None:
@@ -1963,6 +1984,8 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
             if key not in merged:
                 merged[key] = record
                 continue
+            if record.get("unreadable"):
+                merged[key]["unreadable"] = True
             for version, paths in record["versions"].items():
                 known = merged[key]["versions"].setdefault(version, [])
                 known.extend(p for p in paths if p not in known)
@@ -2024,7 +2047,12 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
         rule_ids = self._advisory_ids(
             [self._record_entry(record) for record in records], titles
         )
-        for record, vuln_id in zip(records, rule_ids):
+        # What the tool's report held: one entry for each advisory record, the
+        # count the left-out ones are told against.
+        self._ingest_record.results_read += len(records)
+
+        def convert(record: Dict[str, Any], vuln_id: str) -> None:
+            """The rule and results of one advisory record."""
             pkg_name = record["package"]
             severity = str(record["severity"])
             level = _SEVERITY_LEVEL.get(severity, Level.warning.value)
@@ -2131,6 +2159,30 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
                 )
                 emitted[(vuln_id, uri, version)] = result
                 results.append(result)
+
+        place = ("advisories", "*")
+        for record, vuln_id in zip(records, rule_ids):
+            if record.get("unreadable"):
+                # A part of the advisory is not the shape the tool writes: the
+                # advisory is left out and counted, the rest of the report read.
+                self._ingest_record.note(
+                    "left_out", unreadable_code(TypeError()), place, rule_id=vuln_id
+                )
+                continue
+            results_before = len(results)
+            emitted_before = set(emitted)
+            rule_was_there = vuln_id in rules_dict
+            try:
+                convert(record, vuln_id)
+            except Exception as error:
+                # What this advisory had added is taken back, so a left-out
+                # advisory leaves no rule without a result and no partial copy.
+                del results[results_before:]
+                for key in set(emitted) - emitted_before:
+                    del emitted[key]
+                if not rule_was_there:
+                    rules_dict.pop(vuln_id, None)
+                self._leave_out_an_advisory(error, place, vuln_id)
 
     def _copies_outside_every_range(
         self,
@@ -2802,6 +2854,28 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
             )
         )
 
+    def _copies_a_rule_takes_with_it(
+        self,
+        pkg_name: str,
+        via: Dict[str, Any],
+        entry_nodes: List[Any],
+        disagreeing: Set[Any],
+        lock_rel: str | None,
+        lock_index: NpmLockIndex | None,
+    ) -> int:
+        """How many installed copies the advisory *via* would have had a result
+        for, and at least one: the copies of the entry its own range does not
+        exclude (``_advisory_skips_copy``), or the advisory itself when that
+        leaves none, since the advisory is what was lost."""
+        covered = 0
+        for node_path in entry_nodes:
+            _, identity = self._node_place(pkg_name, node_path, lock_rel, lock_index)
+            if not self._advisory_skips_copy(
+                via, node_path, identity.get(PACKAGE_VERSION_KEY), disagreeing
+            ):
+                covered += 1
+        return max(covered, 1)
+
     def _leave_out_an_advisory(
         self,
         error: Exception,
@@ -3044,8 +3118,21 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
                             )
                         except Exception as error:
                             # An advisory whose rule cannot be built is left
-                            # out, counted and named, and the rest is read.
-                            self._leave_out_an_advisory(error, via_place, vuln_id)
+                            # out, counted and named, and the rest is read. Each
+                            # installed copy its results would have covered goes
+                            # with it, so each is counted: one note for an
+                            # advisory on several copies read as one result lost.
+                            for _ in range(
+                                self._copies_a_rule_takes_with_it(
+                                    pkg_name,
+                                    via,
+                                    entry_nodes,
+                                    disagreeing,
+                                    lock_rel,
+                                    lock_index,
+                                )
+                            ):
+                                self._leave_out_an_advisory(error, via_place, vuln_id)
                             continue
                         rules_dict[vuln_id] = rule
 
