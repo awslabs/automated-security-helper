@@ -29,7 +29,6 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     ash_warnings,
     assert_ash_warning_naming,
-    assert_mapping_survives,
     assert_no_ash_warning,
 )
 from tests.unit.data_loss.mcp_progress.dl_mcp_progress import (
@@ -116,6 +115,13 @@ def control_views(tmp_path):
     return progress_view(out), scan_view(out)[1]
 
 
+def assert_other_scanners_unchanged(expected, actual):
+    """Every scanner but the one the case changes reads exactly as in the control."""
+    assert {k: v for k, v in actual.items() if k != "semgrep"} == {
+        k: v for k, v in expected.items() if k != "semgrep"
+    }
+
+
 def test_the_control_reads_every_scanner_in_both_views(tmp_path, capture):
     out = tmp_path / "ash_output"
     write_targets(out)
@@ -142,8 +148,8 @@ def test_a_bucket_that_is_text_is_left_out_and_named_once(tmp_path, capture):
     scan, statuses = scan_view(out)
     assert progress["semgrep"][0] == 4
     assert statuses["semgrep"][0] == 4
-    assert_mapping_survives(expected_progress, progress, bad_key="semgrep")
-    assert_mapping_survives(expected_scan, statuses, bad_key="semgrep")
+    assert_other_scanners_unchanged(expected_progress, progress)
+    assert_other_scanners_unchanged(expected_scan, statuses)
     named = [
         record
         for record in ash_warnings(capture)
@@ -197,6 +203,28 @@ def test_a_negative_bucket_is_left_out_and_named(tmp_path, capture):
     )
 
 
+def test_two_buckets_that_differ_only_in_case_are_added_and_named(tmp_path, capture):
+    expected_progress, expected_scan = control_views(tmp_path)
+    capture.clear()
+    out = tmp_path / "ash_output"
+    mutated = with_member(TARGET_DOCUMENTS["semgrep"], "/severity_counts", "High", 2)
+    files = write_targets(out, {"semgrep": json_text(mutated)})
+    progress = progress_view(out)
+    scan, statuses = scan_view(out)
+    assert progress["semgrep"][0] == 7
+    assert progress["semgrep"][1]["high"] == 3
+    assert statuses["semgrep"][0] == 7
+    assert statuses["semgrep"][1]["high"] == 3
+    assert_other_scanners_unchanged(expected_progress, progress)
+    assert_other_scanners_unchanged(expected_scan, statuses)
+    assert_ash_warning_naming(
+        capture,
+        str(files["semgrep"]),
+        "severity count 'high' written in more than one case",
+        "added together",
+    )
+
+
 def test_a_file_over_the_bound_is_left_out_and_named(tmp_path, capture):
     out = tmp_path / "ash_output"
     text = padded_to(
@@ -231,8 +259,8 @@ def test_an_undecodable_file_reads_as_not_finished(tmp_path, capture):
     scan, statuses = scan_view(out)
     assert scan.scanner_status_counts["running"] == 1
     assert progress_view(out)["semgrep"][2] == []
-    assert_mapping_survives(expected_progress, progress_view(out), bad_key="semgrep")
-    assert_mapping_survives(expected_scan, statuses, bad_key="semgrep")
+    assert_other_scanners_unchanged(expected_progress, progress_view(out))
+    assert_other_scanners_unchanged(expected_scan, statuses)
     assert_no_ash_warning(capture)
 
 
@@ -248,8 +276,8 @@ def test_a_repeated_key_leaves_out_the_one_document_and_names_it(tmp_path, captu
     scan, statuses = scan_view(out)
     assert progress["semgrep"][2] == []
     assert scan.scanner_status_counts["running"] == 1
-    assert_mapping_survives(expected_progress, progress, bad_key="semgrep")
-    assert_mapping_survives(expected_scan, statuses, bad_key="semgrep")
+    assert_other_scanners_unchanged(expected_progress, progress)
+    assert_other_scanners_unchanged(expected_scan, statuses)
     assert_ash_warning_naming(
         capture,
         str(files["semgrep"]),

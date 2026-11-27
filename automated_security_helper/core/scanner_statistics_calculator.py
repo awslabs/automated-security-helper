@@ -635,9 +635,15 @@ class ScannerStatisticsCalculator:
                     "nothing to the scanner's counts"
                 )
                 continue
-            counts, left_out, not_severities = (
+            counts, left_out, not_severities, booleans = (
                 ScannerStatisticsCalculator._read_dict_counts(recorded)
             )
+            if booleans:
+                names = ", ".join(repr(str(name)) for name in booleans)
+                ASH_LOGGER.warning(
+                    f"Severity count(s) {names} of {where} are booleans, not "
+                    "numbers; they are counted as 1 for true and 0 for false"
+                )
             if left_out:
                 names = ", ".join(repr(str(name)) for name in left_out)
                 ASH_LOGGER.warning(
@@ -657,22 +663,29 @@ class ScannerStatisticsCalculator:
     @staticmethod
     def _read_dict_counts(
         counts: Dict[Any, Any],
-    ) -> Tuple[ScannerSeverityCount, List[Any], List[Any]]:
-        """(the readable buckets summed, the buckets left out, names that are not severities).
+    ) -> Tuple[ScannerSeverityCount, List[Any], List[Any], List[Any]]:
+        """(the readable buckets summed, the buckets left out, names that are not
+        severities, the boolean buckets counted as 1 or 0).
 
         Each severity bucket is validated alone, so a value read before ("2",
-        2.0) reads the same; a boolean, a value that does not validate and a
-        negative number are left out and named, and the report's other buckets
-        still count.
+        2.0) reads the same; a value that does not validate and a negative
+        number are left out and named, and the report's other buckets still
+        count. A boolean is counted as it always was (True as 1, False as 0): a
+        scanner whose only count is a boolean must not read as having found
+        nothing. It is named, so the report that holds it is not trusted to say
+        the gate passed.
         """
         total = ScannerSeverityCount()
         left_out: List[Any] = []
         not_severities: List[Any] = []
+        booleans: List[Any] = []
         for name, value in counts.items():
             if name in SEVERITY_COUNT_FIELDS:
+                if isinstance(value, bool):
+                    booleans.append(name)
+                    setattr(total, name, getattr(total, name) + int(value))
+                    continue
                 try:
-                    if isinstance(value, bool):
-                        raise ValueError("a boolean is not a count")
                     bucket = ScannerSeverityCount.model_validate({name: value})
                 except ValueError:
                     left_out.append(name)
@@ -684,7 +697,7 @@ class ScannerStatisticsCalculator:
                 setattr(total, name, getattr(total, name) + number)
             elif name not in _SEVERITY_SUMMARY_KEYS:
                 not_severities.append(name)
-        return total, left_out, not_severities
+        return total, left_out, not_severities, booleans
 
     @staticmethod
     def dict_result_counts(
@@ -725,7 +738,10 @@ class ScannerStatisticsCalculator:
             counts = report.get("severity_counts")
             if not isinstance(counts, dict):
                 return True
-            if ScannerStatisticsCalculator._read_dict_counts(counts)[1]:
+            _, left_out, _, booleans = ScannerStatisticsCalculator._read_dict_counts(
+                counts
+            )
+            if left_out or booleans:
                 return True
         return False
 

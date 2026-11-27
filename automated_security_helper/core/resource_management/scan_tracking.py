@@ -627,7 +627,8 @@ def _report_once(path: Path, element: str, message: str) -> None:
 
 
 def _unreadable_counts(entry: Dict[str, Any]) -> List[Tuple[str, str]]:
-    """(element, consequence) for each count ``_counts_of_document`` drops.
+    """(element, consequence) for each count ``_counts_of_document`` drops, and
+    each bucket it reads from keys that differ only in case.
 
     The elements are named by key, never by value.
     """
@@ -655,8 +656,11 @@ def _unreadable_counts(entry: Dict[str, Any]) -> List[Tuple[str, str]]:
                 )
             )
         else:
+            readable: Set[str] = set()
+            folded: Set[str] = set()
             for key, value in counts.items():
-                if str(key).lower() in _SEVERITY_SUMMARY_KEYS:
+                name = str(key).lower()
+                if name in _SEVERITY_SUMMARY_KEYS:
                     continue
                 if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                     problems.append(
@@ -665,6 +669,16 @@ def _unreadable_counts(entry: Dict[str, Any]) -> List[Tuple[str, str]]:
                             "it is left out of the progress counts",
                         )
                     )
+                elif name in readable and name not in folded:
+                    folded.add(name)
+                    problems.append(
+                        (
+                            f"severity count {name!r} written in more than one case",
+                            "the values are added together",
+                        )
+                    )
+                else:
+                    readable.add(name)
     return problems
 
 
@@ -772,20 +786,25 @@ def _counts_of_document(
     """
     count = data.get("finding_count")
     counts = data.get("severity_counts")
+    # Two keys that differ only in case ("High" and "high") are one bucket: their
+    # counts are added, so neither is dropped for the other.
+    buckets: Optional[Dict[str, int]] = None
+    if isinstance(counts, dict):
+        buckets = {}
+        for key, value in counts.items():
+            name = str(key).lower()
+            if (
+                isinstance(value, int)
+                and not isinstance(value, bool)
+                and value >= 0
+                and name not in _SEVERITY_SUMMARY_KEYS
+            ):
+                buckets[name] = buckets.get(name, 0) + value
     return (
         count
         if isinstance(count, int) and not isinstance(count, bool) and count >= 0
         else None,
-        {
-            str(key).lower(): value
-            for key, value in counts.items()
-            if isinstance(value, int)
-            and not isinstance(value, bool)
-            and value >= 0
-            and str(key).lower() not in _SEVERITY_SUMMARY_KEYS
-        }
-        if isinstance(counts, dict)
-        else None,
+        buckets,
     )
 
 

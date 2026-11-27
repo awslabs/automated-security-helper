@@ -3,10 +3,12 @@
 A scanner that returns a dict instead of SARIF leaves its counts on the target
 report. A bucket that is not a whole number, or is negative, must be left out
 and named, and the report's other buckets and the scanner's other reports must
-still count.
+still count. A boolean bucket is counted as it always was (true as 1) and named,
+so a scanner whose only count is a boolean never reads as clean.
 """
 
 import copy
+import json
 
 import pytest
 
@@ -14,8 +16,16 @@ from automated_security_helper.core.enums import ScannerStatus
 from automated_security_helper.core.scanner_statistics_calculator import (
     ScannerStatisticsCalculator,
 )
-from automated_security_helper.core.unified_metrics import get_unified_scanner_metrics
+from automated_security_helper.core.unified_metrics import (
+    _populate_summary_stats_from_unified_metrics,
+    get_unified_scanner_metrics,
+)
+from automated_security_helper.interactions.run_ash_scan import (
+    ScanOptions,
+    _gating_actionable_count,
+)
 from automated_security_helper.models.asharp_model import ScannerTargetStatusInfo
+from automated_security_helper.utils.inner_run_outcome import record_reports_written
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     CANARY,
     LONE_SURROGATE,
@@ -26,7 +36,6 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     ash_messages,
     assert_ash_warning_naming,
-    assert_mapping_survives,
     assert_no_ash_warning,
     assert_not_echoed,
 )
@@ -73,6 +82,13 @@ def control():
     return counts_of(copy.deepcopy(ADDITIONAL_REPORTS))
 
 
+def assert_other_scanners_unchanged(expected, actual):
+    """Every scanner but the one the case changes counts exactly as in the control."""
+    assert {k: v for k, v in actual.items() if k != "semgrep"} == {
+        k: v for k, v in expected.items() if k != "semgrep"
+    }
+
+
 def test_the_control_counts_every_report(capture):
     got = counts_of(copy.deepcopy(ADDITIONAL_REPORTS))
     assert got["semgrep"] == (0, 1, 3, 0, 3, 0)
@@ -86,7 +102,7 @@ def test_a_bucket_that_is_not_a_number_costs_only_itself(capture):
     )
     got = counts_of(mutated)
     assert got["semgrep"] == (0, 1, 1, 0, 3, 0)
-    assert_mapping_survives(control(), got, bad_key="semgrep")
+    assert_other_scanners_unchanged(control(), got)
     assert_ash_warning_naming(
         capture, WHERE, "'high'", "left out of the scanner's counts"
     )
@@ -128,7 +144,7 @@ def test_a_negative_bucket_no_longer_cancels_the_scanners_other_reports(capture)
     )
     got = counts_of(mutated)
     assert got["semgrep"] == (0, 1, 1, 0, 3, 0)
-    assert_mapping_survives(control(), got, bad_key="semgrep")
+    assert_other_scanners_unchanged(control(), got)
     assert_ash_warning_naming(
         capture, WHERE, "'high'", "left out of the scanner's counts"
     )
@@ -163,7 +179,6 @@ def test_an_unknown_field_on_the_report_is_kept_and_silent(capture):
         pytest.param(None, id="a-null"),
         pytest.param({"n": 1}, id="a-mapping"),
         pytest.param(-3, id="a-negative"),
-        pytest.param(True, id="a-boolean"),
     ],
 )
 def test_an_unreadable_bucket_costs_only_its_own_count(capture, value):
@@ -218,3 +233,69 @@ def test_a_readable_count_lets_the_documented_stale_failed_read_stand(capture):
 def test_a_count_the_calculator_leaves_out_keeps_the_recorded_failed_row(capture):
     assert _failed_status({"high": -2}) == "FAILED"
     assert_ash_warning_naming(capture, "'high'", "left out of the scanner's counts")
+
+
+@pytest.mark.parametrize(
+    ("value", "expected_high"),
+    [
+        pytest.param(True, 2, id="a-true-boolean"),
+        pytest.param(False, 1, id="a-false-boolean"),
+    ],
+)
+def test_a_boolean_bucket_is_counted_as_it_always_was_and_named(
+    capture, value, expected_high
+):
+    mutated = with_value_at(
+        ADDITIONAL_REPORTS, "/semgrep/converted/severity_counts/high", value
+    )
+    got = counts_of(mutated)
+    assert got["semgrep"] == (0, 1, expected_high, 0, 3, 0)
+    assert_other_scanners_unchanged(control(), got)
+    assert ScannerStatisticsCalculator.dict_counts_unrecorded(
+        reports_model(mutated), "semgrep"
+    )
+    assert_ash_warning_naming(capture, WHERE, "'high'", "are booleans")
+    assert_not_echoed(ash_messages(capture))
+
+
+def _a_scanner_whose_only_count_is_a_boolean():
+    report = dict_report("semgrep", "source", high=True)
+    report["scanner_severity_threshold"] = "MEDIUM"
+    model = reports_model({"semgrep": {"source": report}})
+    model.ash_config.global_settings.severity_threshold = "MEDIUM"
+    model.scanner_results = {
+        "semgrep": ScannerTargetStatusInfo(status=ScannerStatus.FAILED)
+    }
+    return model
+
+
+def test_a_scanner_whose_only_count_is_a_boolean_still_has_a_finding(capture):
+    model = _a_scanner_whose_only_count_is_a_boolean()
+    metrics = get_unified_scanner_metrics(model)
+    (semgrep,) = [m for m in metrics if m.scanner_name == "semgrep"]
+    assert (semgrep.high, semgrep.total, semgrep.actionable) == (1, 1, 1)
+    assert semgrep.status == "FAILED"
+    _populate_summary_stats_from_unified_metrics(model, metrics)
+    stats = model.metadata.summary_stats
+    assert (stats.high, stats.total, stats.actionable) == (1, 1, 1)
+    assert_ash_warning_naming(capture, "'high'", "are booleans")
+
+
+@pytest.mark.parametrize(
+    "baseline_with_report", [True, False], ids=["baseline-with-report", "no-report"]
+)
+def test_a_scanner_whose_only_count_is_a_boolean_still_fails_the_exit_count(
+    tmp_path, capture, baseline_with_report
+):
+    model = _a_scanner_whose_only_count_is_a_boolean()
+    model.sarif = sarif_for("bandit", [])
+    if baseline_with_report:
+        setattr(model.metadata, "baseline", {"sha256": "x", "matched": 0})
+        report = tmp_path / "out" / "reports" / "ash.sarif"
+        report.parent.mkdir(parents=True)
+        report.write_text(
+            json.dumps(model.sarif.model_dump(by_alias=True, exclude_none=True))
+        )
+        record_reports_written(model, [("ash.sarif", "sarif")])
+    opts = ScanOptions(source_dir=tmp_path, output_dir=tmp_path / "out")
+    assert _gating_actionable_count(model, opts, baseline_with_report) == 1

@@ -156,7 +156,9 @@ def test_a_negative_bucket_is_named_and_the_critical_finding_is_kept(tmp_path, c
     ctx, files = run_monitor(tmp_path, semgrep_only(mutated))
     messages = progress_messages(ctx)
     assert_siblings_survive(
-        CONTROL, messages, bad_index=1, key=lambda message: message.split(" ")[0]
+        [CONTROL[0], CONTROL[2]],
+        [message for message in messages if not message.startswith("semgrep ")],
+        bad_index=None,
     )
     assert messages[1] == (
         "semgrep completed source scan: 1 critical; "
@@ -303,11 +305,14 @@ def test_refused_results_are_said_to_the_client_and_the_log(
         for text in warnings
     )
     assert client_texts(ctx, "info") == []
+    # The log names the directory; the reply's own text, already shown text, goes
+    # to the client once and is not given to the log a second time.
     assert_ash_warning_naming(
         capture,
         "Scan completed, but its results could not be read",
-        "not a regular file",
+        str(tmp_path),
     )
+    assert all("not a regular file" not in text for text in ash_messages(capture))
 
 
 def test_summary_stats_that_are_not_an_object_never_read_as_clean(

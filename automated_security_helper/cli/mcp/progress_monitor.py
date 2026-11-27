@@ -209,12 +209,17 @@ async def _handle_scan_completed(
     )
     if not final_results.get("success", False):
         # A scan that completed but whose results were refused is not silent: the
-        # client is told the results could not be read, and why.
+        # client is told the results could not be read, and why. The reply's
+        # error is already shown text (create_error_response), so the log line
+        # names the directory only: the client gets the reason once, in its
+        # escaped form, and the log is not given the same text a second time.
         refused = (
             f"Scan completed, but its results could not be read: "
             f"{final_results.get('error') or 'no reason was given'}"
         )
-        logger.warning(refused)
+        logger.warning(
+            f"Scan completed, but its results could not be read ({output_dir})"
+        )
         return await _safe_send(
             connection_alive,
             lambda: ctx.warning(raw_controls_on_one_line(refused)),  # ty: ignore[deprecated]
