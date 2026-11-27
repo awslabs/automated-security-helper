@@ -267,6 +267,21 @@
   cfn-guard, cfn-lint, cfn-nag and hadolint keep the findings of the templates and
   chunks they could read.
 
+- **A scanner row says when ASH could not read part of a scanner's report.** When one
+  result in a tool's report is unreadable in a way ASH cannot repair without guessing,
+  ASH leaves that result out and keeps the rest, where it used to refuse the whole
+  report. A row that would have read `PASSED` or `SKIPPED` without that result now reads
+  `ERROR`, because the result left out may have been the only finding or the only one
+  at or above the threshold. A `FAILED` row stays `FAILED`. The row's `error_reason` is
+  one sentence of counts and kinds, for example `ASH left out 1 of the 12 results its
+  tool reported, which it could not read (a required field missing)`, and its
+  `error_reason_code` is `output_left_out`. The text, Markdown and HTML reports list a
+  line for each such scanner under "Scanner output ASH could not read", whatever its
+  status is. The scanner's `output_left_out` record in `ash_aggregated_results.json`
+  holds the counts by kind and where the parts were, as field names and list positions,
+  never a value or a path. Repairs that keep every finding change no status and are not
+  listed in the human reports.
+
 - **`Invoke-ASH` now matches `./ash` and the `ash` CLI on two container-run details.**
   It passes `GITHUB_ACTIONS`, `TF_BUILD` and `TEAMCITY_VERSION` into the container when
   set (by name, or with their values when `OCI_RUNNER_WRAPPER` is set; a value that holds

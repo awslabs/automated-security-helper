@@ -268,6 +268,54 @@ for name, row in sorted(results["scanner_results"].items()):
 detect-secrets FAILED 1
 ```
 
+### Scanner output ASH could not read {#output-left-out}
+
+A scanner's tool sometimes writes a report with a part its format does not allow: a
+region with a line below 1, a key the format does not define, a number where it wants
+text. ASH reads that report on a copy and handles each such part one of two ways,
+depending on whether the finding survives it.
+
+A repair keeps the finding. When removing or rewriting the part changes nothing the
+finding says (its severity, its kind, whether a suppression covers it, its rule, its
+locations, its message), ASH drops the part or writes the number as text, and the
+finding stays in the results. A repair changes no scanner's status, and the human reports
+do not list it. It shows in three places:
+
+- The results JSON. A scanner whose report needed a repair has an `output_left_out`
+  record in its entries under `additional_reports` in `ash_aggregated_results.json`,
+  with the number of results read, the number of parts repaired, and each kind of repair
+  with its count.
+- The SARIF ASH writes. The repair is a warning notification on the scanner's run, and a
+  warning fails no scan.
+- `ash.log`. One warning per scanner and target.
+
+Each repair is named by kind and by where it was, as field names and list positions. The
+record never holds a value from the report, a path, a host or a user name.
+
+A left-out result does not keep the finding. When a result is unreadable in a way ASH
+cannot repair without guessing, such as a missing message or a severity level the format
+does not allow, ASH leaves that one result out and keeps the rest of the report. The
+`output_left_out` record counts it under `left_out`. The text, Markdown and HTML reports
+list one line for each such scanner, under "Scanner output ASH could not read", whatever
+its status is and whether or not the report includes its summary. In the text report:
+
+```text
+Scanner output ASH could not read:
+- scanner-name: ASH left out 1 of the 12 results its tool reported, which it could not read (a required field missing).
+```
+
+A result that is left out may have been the only finding, or the only one at or above the
+threshold, so the rest of the report cannot show the scan was clean. ASH grades the row
+the way it grades a target no rule was evaluated against. A `PASSED` or `SKIPPED` row
+becomes `ERROR`, with `error_reason_code` set to `output_left_out` and the same sentence
+as its `error_reason`. A `FAILED` row stays `FAILED`: its findings are real, and the line
+says what else was lost. A scanner whose report only needed repairs keeps the status its
+findings give.
+
+The reason code for this is `output_left_out`: ASH left out some results its tool
+reported, which it could not read. An `ERROR` row with this code is also listed under
+"Scanners that did not run", with the same sentence.
+
 ## The `ash results` command group {#results-group}
 
 The commands that work on results a scan already wrote, and run no scan themselves, live
