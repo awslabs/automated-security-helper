@@ -1,6 +1,6 @@
 # ASH Dependency-Check Plugin
 
-[OWASP Dependency-Check](https://github.com/dependency-check/DependencyCheck) identifies third-party libraries in a tree (Java and .NET archives and npm files) and reports the known vulnerabilities, mostly from the NVD, that match them. ASH leaves the tool's experimental analyzers off, so it reads neither `requirements.txt` nor `go.mod`, and it does not resolve the dependencies a standalone `pom.xml` declares. It also turns off the analyzers that start a program of their own, among them the ones for `yarn.lock` and pnpm lock files, so those files are not analyzed. ASH runs it over the scan target and reads the SARIF report it writes.
+[OWASP Dependency-Check](https://github.com/dependency-check/DependencyCheck) identifies third-party libraries in a tree (Java and .NET archives and npm files) and reports the known vulnerabilities, mostly from the NVD, that match them. ASH leaves the tool's experimental analyzers off, so it reads neither `requirements.txt` nor `go.mod`, and it does not resolve the dependencies a standalone `pom.xml` declares. It also turns off the analyzers that start a program of their own and the MSBuild analyzer, so it does not audit `yarn.lock`, pnpm lock files or `Gemfile.lock`, does not run the assembly analyzer over `.dll` and `.exe` files, and does not read `.csproj` or `.vbproj` files. ASH runs it over the scan target and reads the SARIF report it writes.
 
 ## Enabling
 

@@ -23318,10 +23318,12 @@ def test_the_dependency_check_page_lists_the_six_analyzers_that_start_a_program(
         ),
         (
             "ASH passes all six flags, the two experimental ones included, so a "
-            "change to the tool's defaults cannot turn them on. The yarn and pnpm "
-            "analyzers are the ones that read `yarn.lock` and pnpm lock files, so "
-            "those files are not analyzed. The npm analyzers stay on, because they "
-            "start no program: the npm audit request is listed under What it sends."
+            "change to the tool's defaults cannot turn them on. The yarn audit, pnpm "
+            "audit and Bundler audit analyzers are the ones that audit `yarn.lock`, "
+            "pnpm lock files and `Gemfile.lock`, and the assembly analyzer is the one "
+            "that analyzes `.dll` and `.exe` files, so those audits and that analysis "
+            "do not run. The npm analyzers stay on, because they start no program: "
+            "the npm audit request is listed under What it sends."
         ),
     ):
         assert_on_page(DEPENDENCY_CHECK_PLUGIN, sentence)
@@ -23390,12 +23392,15 @@ def test_the_coverage_page_lists_dependency_check_for_what_its_argv_reads(
     ASH never passes ``--enableExperimental``, so the tool's experimental analyzers,
     the Python and Go ones among them, are off: it reads no ``requirements.txt`` or
     ``go.mod``, and it does not resolve the dependencies of a standalone ``pom.xml``.
-    ASH passes ``--disableYarnAudit`` and ``--disablePnpmAudit`` too, and those two
-    analyzers are the ones that read ``yarn.lock`` and pnpm lock files, so it analyzes
-    neither. The By stack table therefore names dependency-check for the npm row alone
-    (and only for its ``package-lock.json``), and the By scanner row and the plugin page
-    say the analyzers are off. The argv of one run is read for the flags and the table
-    for the rows that name the scanner; the control is that exactly one row does.
+    ASH passes ``--disableYarnAudit``, ``--disablePnpmAudit`` and
+    ``--disableBundleAudit`` too, and those analyzers are the ones that audit
+    ``yarn.lock``, pnpm lock files and ``Gemfile.lock``; ``--disableAssembly`` stops
+    the assembly analysis of ``.dll`` and ``.exe`` files, and ``--disableMSBuild``
+    stops the reading of ``.csproj`` and ``.vbproj`` files. The By stack table
+    therefore names dependency-check for the npm row alone (and only for its
+    ``package-lock.json``), and the By scanner row and the plugin page say what is off.
+    The argv of one run is read for the flags and the table for the rows that name the
+    scanner; the control is that exactly one row does.
     """
     from automated_security_helper.plugin_modules.ash_dependency_check_plugins.dependency_check_scanner import (
         DependencyCheckScanner,
@@ -23409,9 +23414,10 @@ def test_the_coverage_page_lists_dependency_check_for_what_its_argv_reads(
     )
     assert_on_page(
         DEPENDENCY_CHECK_PLUGIN,
-        "It also turns off the analyzers that start a program of their own, among "
-        "them the ones for `yarn.lock` and pnpm lock files, so those files are not "
-        "analyzed.",
+        "It also turns off the analyzers that start a program of their own and the "
+        "MSBuild analyzer, so it does not audit `yarn.lock`, pnpm lock files or "
+        "`Gemfile.lock`, does not run the assembly analyzer over `.dll` and `.exe` "
+        "files, and does not read `.csproj` or `.vbproj` files.",
     )
     assert_on_page(
         COVERAGE_PAGE,
@@ -23420,16 +23426,26 @@ def test_the_coverage_page_lists_dependency_check_for_what_its_argv_reads(
     )
     assert_on_page(
         COVERAGE_PAGE,
-        "the analyzers for `yarn.lock` and pnpm lock files are off too, so it does "
-        "not analyze those files",
+        "the analyzers that start a program and the MSBuild analyzer are off too, so "
+        "it does not audit `yarn.lock`, pnpm lock files, or `Gemfile.lock`, does not "
+        "run the assembly analyzer over `.dll` and `.exe` files, and does not read "
+        "`.csproj` or `.vbproj` files",
     )
     monkeypatch.delenv("NVD_API_KEY", raising=False)
     scanner, source, report = _alpha_scanner(DependencyCheckScanner, tmp_path)
     argv = scanner._build_arguments(source, report)
     assert not any(token.startswith("--enableExperimental") for token in argv), argv
-    # _build_arguments, the flags of the two analyzers that read the yarn and pnpm
-    # lock files, in the argument list of one run.
-    assert "--disableYarnAudit" in argv and "--disablePnpmAudit" in argv, argv
+    # _build_arguments, the flags of the analyzers the texts say are off, in the
+    # argument list of one run: the yarn audit, pnpm audit and Bundler audit analyzers,
+    # the assembly analyzer and the MSBuild analyzer.
+    for flag in (
+        "--disableYarnAudit",
+        "--disablePnpmAudit",
+        "--disableBundleAudit",
+        "--disableAssembly",
+        "--disableMSBuild",
+    ):
+        assert argv.count(flag) == 1, (flag, argv)
     rows = [
         row["What your repository has"]
         for row in _coverage_table(COVERAGE_PAGE, "## By stack")

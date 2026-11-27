@@ -1199,6 +1199,30 @@ class TestWhatDependencyCheckSends:
         ) in text
         assert "go list -m all" not in text
 
+    #: Each kind of file the opening of the module text says ASH no longer analyzes,
+    #: with the flag that turns off the analyzer that read it.
+    FILES_NO_LONGER_ANALYZED = (
+        ("``yarn.lock``", "--disableYarnAudit"),
+        ("pnpm lock files", "--disablePnpmAudit"),
+        ("``Gemfile.lock``", "--disableBundleAudit"),
+        ("``.dll`` and ``.exe`` files", "--disableAssembly"),
+        ("``.csproj`` or ``.vbproj`` files", "--disableMSBuild"),
+    )
+
+    @pytest.mark.parametrize("kind, flag", FILES_NO_LONGER_ANALYZED)
+    def test_the_module_text_names_each_kind_of_file_a_disabled_analyzer_read(
+        self, tree, tmp_path, on_path, monkeypatch, kind, flag
+    ):
+        """The opening of the module text names the kind of file, and the argument
+        list holds the flag that turns off the analyzer that read it."""
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeDependencyCheck(tree, clean=True)
+        _run(scanner, fake, monkeypatch)
+        assert fake.argv.count(flag) == 1, (flag, fake.argv)
+        text = " ".join((ds.__doc__ or "").split())
+        opening = text.partition("It is a Java program")[0]
+        assert kind in opening, (kind, opening)
+
     def test_the_module_text_does_not_list_the_yarn_and_pnpm_audits_among_the_sends_that_stay(
         self,
     ):

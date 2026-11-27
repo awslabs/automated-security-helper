@@ -11,9 +11,11 @@ npm files) and reports the known vulnerabilities, mostly from the NVD, that matc
 ASH leaves the tool's experimental analyzers off (see Invocation), so it reads neither
 ``requirements.txt`` nor ``go.mod``, and it does not resolve the dependencies a
 standalone ``pom.xml`` declares. It also turns off the analyzers that start a program
-of their own, among them the ones for ``yarn.lock`` and pnpm lock files, so those files
-are not analyzed. It is a Java program: a Java runtime must be installed. The plugin is
-off until its module is listed in ``ash_plugin_modules``.
+of their own and the MSBuild analyzer (see Invocation), so it does not audit
+``yarn.lock``, pnpm lock files or ``Gemfile.lock``, does not run the assembly analyzer
+over ``.dll`` and ``.exe`` files, and does not read ``.csproj`` or ``.vbproj`` files.
+It is a Java program: a Java runtime must be installed. The plugin is off until its
+module is listed in ``ash_plugin_modules``.
 
 This is the template scan flow (as betterleaks): ``_execute_scan`` builds the argv
 and the report path, the base ``scan()`` runs the tool and reads the report. The
@@ -84,8 +86,10 @@ directory and the source target is ``.``.
   directory, and ASH cannot bound what they ask of it, so the six analyzers are off. The
   two experimental ones are off in the tool until ``--enableExperimental``, which ASH
   never passes; their flags are passed anyway, so a change to that default cannot turn
-  them on. The analyzers for ``yarn.lock`` and pnpm lock files are among the six, so those
-  files are not analyzed. NodeAudit stays on, and ``--disableNodeAudit`` is never passed:
+  them on. The yarn audit, pnpm audit and Bundler audit analyzers, which audit
+  ``yarn.lock``, pnpm lock files and ``Gemfile.lock``, and the assembly analyzer, which
+  analyzes ``.dll`` and ``.exe`` files, are among the six, so those audits and that
+  analysis do not run. NodeAudit stays on, and ``--disableNodeAudit`` is never passed:
   it starts no program, and its request is listed under Sends. The other analyzers keep
   the tool's defaults.
 * ``--exclude=**/<dir>/**``: ASH's own output directory when it is inside the

@@ -1,6 +1,6 @@
 # Dependency-Check (community plugin)
 
-[OWASP Dependency-Check](https://github.com/dependency-check/DependencyCheck) is a software composition analysis tool. It identifies the third-party libraries in a tree from file names, hashes and package manifests (Java and .NET archives and npm files), matches them to CPE identifiers, and reports the known vulnerabilities that apply, mostly from the NVD. ASH leaves the tool's experimental analyzers off, so it reads neither `requirements.txt` nor `go.mod`, and it does not resolve the dependencies a standalone `pom.xml` declares. It also turns off the analyzers that start a program of their own, among them the ones for `yarn.lock` and pnpm lock files, so those files are not analyzed. ASH runs it over the scan target and reads the SARIF report it writes. ASH pins release v13.0.0.
+[OWASP Dependency-Check](https://github.com/dependency-check/DependencyCheck) is a software composition analysis tool. It identifies the third-party libraries in a tree from file names, hashes and package manifests (Java and .NET archives and npm files), matches them to CPE identifiers, and reports the known vulnerabilities that apply, mostly from the NVD. ASH leaves the tool's experimental analyzers off, so it reads neither `requirements.txt` nor `go.mod`, and it does not resolve the dependencies a standalone `pom.xml` declares. It also turns off the analyzers that start a program of their own and the MSBuild analyzer, so it does not audit `yarn.lock`, pnpm lock files or `Gemfile.lock`, does not run the assembly analyzer over `.dll` and `.exe` files, and does not read `.csproj` or `.vbproj` files. ASH runs it over the scan target and reads the SARIF report it writes. ASH pins release v13.0.0.
 
 ## Enabling it
 
@@ -57,7 +57,7 @@ Flags ASH passes, each as one `--flag=value` token:
   - Go modules: `go mod edit` in the tool's temporary directory, then `go list -json -m -mod=readonly all` in the directory of each `go.mod`. The tool leaves it off until `--enableExperimental`.
   - .NET assemblies: `dotnet --info` (only when no dotnet path is set), then `dotnet` on the tool's GrokAssembly helper, once on its own and then over each `.dll` and `.exe`, all in the tool's working directory.
 
-  ASH passes all six flags, the two experimental ones included, so a change to the tool's defaults cannot turn them on. The yarn and pnpm analyzers are the ones that read `yarn.lock` and pnpm lock files, so those files are not analyzed. The npm analyzers stay on, because they start no program: the npm audit request is listed under [What it sends](#what-it-sends).
+  ASH passes all six flags, the two experimental ones included, so a change to the tool's defaults cannot turn them on. The yarn audit, pnpm audit and Bundler audit analyzers are the ones that audit `yarn.lock`, pnpm lock files and `Gemfile.lock`, and the assembly analyzer is the one that analyzes `.dll` and `.exe` files, so those audits and that analysis do not run. The npm analyzers stay on, because they start no program: the npm audit request is listed under [What it sends](#what-it-sends).
 - `--exclude=**/<directory>/**`: ASH's own output directory when it is inside the source tree, so the copies of files ASH converted are not analyzed.
 - `--propertyfile=<file>`: only when `NVD_API_KEY` is set.
 
