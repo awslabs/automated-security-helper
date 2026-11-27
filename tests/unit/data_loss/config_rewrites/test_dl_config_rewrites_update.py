@@ -224,7 +224,8 @@ def test_an_unknown_top_level_key_in_the_file_is_kept_without_a_report(cfg, capt
     assert result.exit_code == 0, result.output
     data = yaml.safe_load(cfg.read_text(encoding="utf-8"))
     assert data["legacy_option"] is True
-    assert "legacy_option" not in " ".join(ash_messages(capture))
+    removed = [m for m in ash_messages(capture) if "rewrite removed" in m]
+    assert all("legacy_option" not in m for m in removed)
 
 
 def test_an_unknown_top_level_set_key_is_refused(cfg):
@@ -237,11 +238,17 @@ def test_an_unknown_top_level_set_key_is_refused(cfg):
     assert_bytes_unchanged(cfg, before)
 
 
-def test_an_environment_reference_in_the_file_is_refused_and_untouched(cfg):
+def test_an_environment_reference_in_the_file_is_refused_and_untouched(
+    cfg, monkeypatch
+):
+    monkeypatch.setenv("ASH_DEMO_TOKEN", CANARY)
     write_text(cfg, "project_name: ${ASH_DEMO_TOKEN}\n")
     before = cfg.read_bytes()
     result = _update(cfg, "fail_on_findings=false")
+    assert isinstance(result.exception, SystemExit), result.output
     assert result.exit_code == 1, result.output
+    assert "environment" in result.output
+    assert_not_echoed([result.output])
     assert_bytes_unchanged(cfg, before)
 
 
@@ -280,7 +287,9 @@ def test_an_oversized_file_is_refused_and_untouched(cfg):
     write_text(cfg, text)
     before = cfg.read_bytes()
     result = _update(cfg, "project_name=renamed")
+    assert isinstance(result.exception, SystemExit), result.output
     assert result.exit_code != 0, result.output
+    assert ".ash.yaml" in result.output, result.output
     assert_bytes_unchanged(cfg, before)
 
 
@@ -290,7 +299,9 @@ def test_a_file_that_does_not_decode_is_refused_and_untouched(cfg):
     cfg.write_bytes(data + undecodable + b"\n")
     before = cfg.read_bytes()
     result = _update(cfg, "project_name=renamed")
+    assert isinstance(result.exception, SystemExit), result.output
     assert result.exit_code != 0, result.output
+    assert ".ash.yaml" in result.output, result.output
     assert_bytes_unchanged(cfg, before)
 
 

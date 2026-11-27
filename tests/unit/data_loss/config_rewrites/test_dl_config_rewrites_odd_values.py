@@ -1,8 +1,8 @@
-"""Odd values through the rewriting commands: never a half-written file.
+"""Odd values through the rewriting commands: nothing is lost on the way.
 
-These cases state invariants that hold whether the command refuses the value or
-writes it: the file is either byte-for-byte what it was, or a complete file that
-decodes as UTF-8 and still holds every suppression.
+A rewrite stages the new text and renames it over the file, so there is no
+half-written file to look for. What can go wrong is a lost setting, so each case
+compares every suppression the file held.
 """
 
 from pathlib import Path
@@ -13,7 +13,9 @@ import yaml
 from tests.unit.data_loss.config_rewrites.dl_config_rewrites import (
     COMMENTED_CONFIG,
     LINT_FIXTURE,
+    rule_fields,
     run_config,
+    suppressions_of,
     wizard_answers,
 )
 from tests.unit.data_loss.dl_kit.dl_mutations import (
@@ -24,6 +26,17 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
 
 pytestmark = pytest.mark.unit
 
+THREE = [
+    ("B101", "src/one.py", "reviewed one"),
+    ("B102", "src/two.py", "reviewed two"),
+    ("B103", "src/three.py", "reviewed three"),
+]
+LINT_ORDER = [
+    ("B102", "src/two.py", "reviewed two"),
+    ("B101", "src/one.py", "reviewed one"),
+    ("B103", "src/three.py", "reviewed three"),
+]
+
 
 @pytest.fixture
 def cfg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -32,65 +45,56 @@ def cfg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path / ".ash.yaml"
 
 
-def _unchanged_or_whole(cfg: Path, before: bytes) -> None:
-    after = cfg.read_bytes()
-    if after == before:
-        return
-    data = yaml.safe_load(after.decode("utf-8"))
-    entries = data["global_settings"]["suppressions"]
-    assert [e["rule_id"] for e in entries][:3] == ["B101", "B102", "B103"][
-        : len(entries)
-    ]
+def _with_surrogate_in_the_third_reason(text: str) -> str:
+    return yaml_text_with_lone_surrogate_at(
+        yaml.safe_load(text), "/global_settings/suppressions/2/reason"
+    )
 
 
-def test_update_with_a_lone_surrogate_value_leaves_no_half_written_file(cfg):
+def test_update_writes_a_lone_surrogate_value_and_keeps_every_suppression(cfg):
     write_text(cfg, COMMENTED_CONFIG)
-    before = cfg.read_bytes()
-    run_config(
+    result = run_config(
         ["update", "--config", str(cfg), "--set", "project_name=demo" + LONE_SURROGATE]
     )
-    _unchanged_or_whole(cfg, before)
+    assert result.exit_code == 0, result.output
+    data = yaml.safe_load(cfg.read_text(encoding="utf-8"))
+    assert data["project_name"] == "demo" + LONE_SURROGATE
+    assert rule_fields(suppressions_of(cfg)) == THREE
 
 
-def test_wizard_over_a_file_with_a_lone_surrogate_leaves_no_half_written_file(cfg):
-    document = yaml.safe_load(COMMENTED_CONFIG)
-    text = yaml_text_with_lone_surrogate_at(
-        document, "/global_settings/suppressions/2/reason"
-    )
-    write_text(cfg, text)
-    before = cfg.read_bytes()
-    run_config(["wizard", "--config", str(cfg)], stdin=wizard_answers("demo"))
-    _unchanged_or_whole(cfg, before)
+def test_wizard_keeps_every_suppression_of_a_file_holding_a_lone_surrogate(cfg):
+    write_text(cfg, _with_surrogate_in_the_third_reason(COMMENTED_CONFIG))
+    result = run_config(["wizard", "--config", str(cfg)], stdin=wizard_answers("demo"))
+    assert result.exit_code == 0, result.output
+    entries = suppressions_of(cfg)
+    assert rule_fields(entries)[:2] == THREE[:2]
+    assert entries[2]["rule_id"] == "B103"
+    assert LONE_SURROGATE in entries[2]["reason"]
 
 
-def test_lint_fix_over_a_file_with_a_lone_surrogate_leaves_no_half_written_file(cfg):
-    document = yaml.safe_load(LINT_FIXTURE)
-    text = yaml_text_with_lone_surrogate_at(
-        document, "/global_settings/suppressions/2/reason"
-    )
-    write_text(cfg, text)
-    before = cfg.read_bytes()
-    run_config(["lint", "--config", str(cfg), "--fix", "--non-interactive"])
-    after = cfg.read_bytes()
-    assert after == before or after.decode("utf-8")
+def test_lint_fix_keeps_every_suppression_of_a_file_holding_a_lone_surrogate(cfg):
+    write_text(cfg, _with_surrogate_in_the_third_reason(LINT_FIXTURE))
+    result = run_config(["lint", "--config", str(cfg), "--fix", "--non-interactive"])
+    assert result.exit_code == 0, result.output
+    entries = suppressions_of(cfg)
+    assert rule_fields(entries)[:2] == LINT_ORDER[:2]
+    assert entries[2]["rule_id"] == "B103"
+    assert LONE_SURROGATE in entries[2]["reason"]
 
 
-def test_update_with_an_empty_value_does_not_corrupt_the_other_settings(cfg):
+def test_update_with_an_empty_value_keeps_every_suppression_or_refuses(cfg):
     write_text(cfg, COMMENTED_CONFIG)
     before = cfg.read_bytes()
     result = run_config(["update", "--config", str(cfg), "--set", "project_name="])
-    if result.exit_code == 0:
-        data = yaml.safe_load(cfg.read_text(encoding="utf-8"))
-        assert [e["rule_id"] for e in data["global_settings"]["suppressions"]] == [
-            "B101",
-            "B102",
-            "B103",
-        ]
-    else:
+    if isinstance(result.exception, SystemExit) and result.exit_code != 0:
+        assert "project_name" in result.output
         assert cfg.read_bytes() == before
+    else:
+        assert result.exit_code == 0, result.output
+        assert rule_fields(suppressions_of(cfg)) == THREE
 
 
-def test_update_with_an_index_past_the_end_of_the_list_leaves_the_file_whole(cfg):
+def test_update_with_an_index_past_the_end_of_the_list_refuses_or_keeps_the_list(cfg):
     write_text(cfg, COMMENTED_CONFIG)
     before = cfg.read_bytes()
     result = run_config(
@@ -102,13 +106,9 @@ def test_update_with_an_index_past_the_end_of_the_list_leaves_the_file_whole(cfg
             "global_settings.suppressions.7.reason=x",
         ]
     )
-    if result.exit_code != 0:
-        assert cfg.read_bytes() == before
+    if isinstance(result.exception, SystemExit) and result.exit_code != 0:
         assert "suppressions" in result.output
+        assert cfg.read_bytes() == before
     else:
-        data = yaml.safe_load(cfg.read_text(encoding="utf-8"))
-        assert [e["rule_id"] for e in data["global_settings"]["suppressions"]][:3] == [
-            "B101",
-            "B102",
-            "B103",
-        ]
+        assert result.exit_code == 0, result.output
+        assert rule_fields(suppressions_of(cfg))[:3] == THREE

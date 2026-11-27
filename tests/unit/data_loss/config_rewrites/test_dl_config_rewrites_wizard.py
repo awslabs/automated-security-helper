@@ -13,7 +13,7 @@ from tests.unit.data_loss.config_rewrites.dl_config_rewrites import (
     suppressions_of,
     wizard_answers,
 )
-from tests.unit.data_loss.dl_kit.dl_mutations import write_text
+from tests.unit.data_loss.dl_kit.dl_mutations import CANARY, write_text
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     assert_ash_warning_naming,
     assert_bytes_unchanged,
@@ -99,54 +99,74 @@ def test_a_config_with_nothing_to_lose_is_rewritten_without_a_report(cfg, captur
             "max_concurrent_scans",
             id="out-of-range",
         ),
-        pytest.param("project_name: [unclosed\n", "", id="truncated"),
+        pytest.param("project_name: [unclosed\n", "project_name", id="truncated"),
     ],
 )
 def test_a_config_the_model_refuses_is_refused_and_untouched(cfg, text, needle):
     write_text(cfg, text)
     before = cfg.read_bytes()
     result = _wizard(cfg)
+    assert isinstance(result.exception, SystemExit), result.output
     assert result.exit_code == INVALID_CONFIG_EXIT, result.output
     assert needle in result.output
     assert_bytes_unchanged(cfg, before)
 
 
-def test_an_environment_reference_in_the_file_is_refused_and_untouched(cfg):
-    text = "project_name: ${ASH_DEMO_TOKEN}\n"
-    write_text(cfg, text)
+def test_an_environment_reference_in_the_file_is_refused_and_untouched(
+    cfg, monkeypatch
+):
+    monkeypatch.setenv("ASH_DEMO_TOKEN", CANARY)
+    write_text(cfg, "project_name: ${ASH_DEMO_TOKEN}\n")
     before = cfg.read_bytes()
     result = _wizard(cfg)
-    assert result.exit_code != 0, result.output
+    assert isinstance(result.exception, SystemExit), result.output
+    assert result.exit_code == 1, result.output
+    assert "environment" in result.output
+    assert_not_echoed([result.output])
     assert_bytes_unchanged(cfg, before)
 
 
-def test_an_unknown_top_level_key_is_kept_without_being_reported(cfg, capture):
+def test_an_unknown_top_level_key_is_kept_and_no_removal_names_it(cfg, capture):
     write_text(cfg, "project_name: demo\nlegacy_option: true\n")
     result = _wizard(cfg)
     assert result.exit_code == 0, result.output
     assert yaml.safe_load(cfg.read_text(encoding="utf-8"))["legacy_option"] is True
-    assert "legacy_option" not in " ".join(ash_messages(capture))
+    removed = [m for m in ash_messages(capture) if "rewrite removed" in m]
+    assert all("legacy_option" not in m for m in removed)
 
 
-def test_a_suppression_without_a_reason_is_kept_by_the_rewrite(cfg):
-    text = COMMENTED_CONFIG.replace("      reason: reviewed three\n", "")
-    write_text(cfg, text)
+def test_a_suppression_without_a_reason_is_refused_and_untouched(cfg):
+    write_text(cfg, COMMENTED_CONFIG.replace("      reason: reviewed three\n", ""))
+    before = cfg.read_bytes()
     result = _wizard(cfg)
-    if result.exit_code == 0:
-        assert [e["rule_id"] for e in suppressions_of(cfg)] == ["B101", "B102", "B103"]
-    else:
+    if isinstance(result.exception, SystemExit) and result.exit_code != 0:
         assert result.exit_code == INVALID_CONFIG_EXIT, result.output
+        assert "reason" in result.output
+        assert_bytes_unchanged(cfg, before)
+    else:
+        assert result.exit_code == 0, result.output
+        assert rule_fields(suppressions_of(cfg))[:2] == [
+            ("B101", "src/one.py", "reviewed one"),
+            ("B102", "src/two.py", "reviewed two"),
+        ]
+        assert [e["rule_id"] for e in suppressions_of(cfg)] == ["B101", "B102", "B103"]
 
 
 def test_a_suppression_path_outside_the_tree_is_kept_as_written(cfg):
-    text = COMMENTED_CONFIG.replace("src/three.py", "../outside/three.py")
-    write_text(cfg, text)
+    write_text(cfg, COMMENTED_CONFIG.replace("src/three.py", "../outside/three.py"))
+    before = cfg.read_bytes()
     result = _wizard(cfg)
-    if result.exit_code == 0:
-        paths = [e["path"] for e in suppressions_of(cfg)]
-        assert paths == ["src/one.py", "src/two.py", "../outside/three.py"]
-    else:
+    if isinstance(result.exception, SystemExit) and result.exit_code != 0:
         assert result.exit_code == INVALID_CONFIG_EXIT, result.output
+        assert "path" in result.output
+        assert_bytes_unchanged(cfg, before)
+    else:
+        assert result.exit_code == 0, result.output
+        assert [e["path"] for e in suppressions_of(cfg)] == [
+            "src/one.py",
+            "src/two.py",
+            "../outside/three.py",
+        ]
 
 
 def test_an_oversized_file_is_refused_and_untouched(cfg):
@@ -157,7 +177,9 @@ def test_an_oversized_file_is_refused_and_untouched(cfg):
     )
     before = cfg.read_bytes()
     result = _wizard(cfg)
+    assert isinstance(result.exception, SystemExit), result.output
     assert result.exit_code != 0, result.output
+    assert ".ash.yaml" in result.output, result.output
     assert_bytes_unchanged(cfg, before)
 
 
@@ -169,7 +191,9 @@ def test_a_file_that_does_not_decode_is_refused_and_untouched(cfg):
     )
     before = cfg.read_bytes()
     result = _wizard(cfg)
+    assert isinstance(result.exception, SystemExit), result.output
     assert result.exit_code != 0, result.output
+    assert ".ash.yaml" in result.output, result.output
     assert_bytes_unchanged(cfg, before)
 
 

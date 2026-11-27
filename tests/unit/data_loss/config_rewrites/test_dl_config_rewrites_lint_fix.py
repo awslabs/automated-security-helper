@@ -10,7 +10,7 @@ from tests.unit.data_loss.config_rewrites.dl_config_rewrites import (
     run_config,
     suppressions_of,
 )
-from tests.unit.data_loss.dl_kit.dl_mutations import write_text
+from tests.unit.data_loss.dl_kit.dl_mutations import CANARY, write_text
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     assert_ash_warning_naming,
     assert_bytes_unchanged,
@@ -34,7 +34,10 @@ def _lint_fix(cfg: Path):
 
 
 def test_the_fix_reports_the_comments_its_rewrite_removes(cfg, capture):
-    write_text(cfg, LINT_FIXTURE)
+    write_text(
+        cfg,
+        LINT_FIXTURE.replace("# Reviewed entries.", f"# Reviewed entries {CANARY}."),
+    )
     result = _lint_fix(cfg)
     assert "Fixed 1 issue" in result.output, result.output
     assert_ash_warning_naming(
@@ -84,50 +87,86 @@ def test_a_fix_that_applies_nothing_writes_nothing_and_reports_nothing(cfg, capt
     assert "rewrite removed" not in " ".join(ash_messages(capture))
 
 
-def test_an_environment_reference_in_the_file_is_refused_and_untouched(cfg):
+def _assert_refused(result, cfg: Path, before: bytes, *words: str) -> None:
+    """A refusal, not a crash: SystemExit with a non-zero code, the words in the
+    output, the file as it was."""
+    assert isinstance(result.exception, SystemExit), (
+        f"{type(result.exception).__name__}: {result.output}"
+    )
+    assert result.exit_code != 0, result.output
+    for word in words:
+        assert word in result.output, result.output
+    assert_bytes_unchanged(cfg, before)
+
+
+def test_an_environment_reference_in_the_file_is_refused_and_untouched(
+    cfg, monkeypatch
+):
+    monkeypatch.setenv("ASH_DEMO_TOKEN", CANARY)
     write_text(
         cfg,
         LINT_FIXTURE.replace("project_name: demo", "project_name: ${ASH_DEMO_TOKEN}"),
     )
     before = cfg.read_bytes()
     result = _lint_fix(cfg)
-    assert result.exit_code != 0, result.output
-    assert_bytes_unchanged(cfg, before)
+    _assert_refused(result, cfg, before, "environment")
+    assert_not_echoed([result.output])
 
 
-def test_a_toml_config_is_left_untouched(tmp_path, monkeypatch):
+def test_a_toml_config_with_a_fixable_issue_is_refused_and_untouched(
+    tmp_path, monkeypatch
+):
     monkeypatch.chdir(tmp_path)
     path = tmp_path / ".ash.toml"
-    write_text(path, '# note\nproject_name = "demo"\n')
+    write_text(
+        path,
+        '# note\nproject_name = "demo"\n[[global_settings.suppressions]]\n'
+        'rule_id = "B101"\npath = "src/one.py"\nline_start = 10\nreason = "r"\n',
+    )
     before = path.read_bytes()
-    run_config(["lint", "--config", str(path), "--fix", "--non-interactive"])
+    result = run_config(["lint", "--config", str(path), "--fix", "--non-interactive"])
+    assert isinstance(result.exception, SystemExit), result.output
+    assert result.exit_code != 0, result.output
+    assert "toml" in result.output.lower(), result.output
     assert_bytes_unchanged(path, before)
 
 
 @pytest.mark.parametrize(
-    ("replacement", "needle"),
+    ("old", "new", "needle", "value"),
     [
         pytest.param(
-            "fail_on_incomplete_scanners: sometimes\n",
+            "project_name: demo\n",
+            "project_name: demo\nfail_on_incomplete_scanners: sometimes\n",
             "fail_on_incomplete_scanners",
+            "sometimes",
             id="wrong-type",
         ),
         pytest.param(
-            "global_settings:\n  severity_threshold: SEVERE\n",
+            "severity_threshold: MEDIUM",
+            "severity_threshold: SEVERE",
             "severity_threshold",
+            "SEVERE",
             id="bad-enum",
         ),
     ],
 )
-def test_a_value_the_model_refuses_stays_as_written_or_the_file_is_refused(
-    cfg, replacement, needle
+def test_a_value_the_model_refuses_survives_the_fix_or_the_file_is_refused(
+    cfg, old, new, needle, value
 ):
-    text = replacement + "project_name: demo\n"
-    write_text(cfg, text)
+    write_text(cfg, LINT_FIXTURE.replace(old, new, 1))
     before = cfg.read_bytes()
     result = _lint_fix(cfg)
-    after = cfg.read_text(encoding="utf-8")
-    assert after == before.decode("utf-8") or needle in after, result.output
+    if isinstance(result.exception, SystemExit):
+        assert result.exit_code == 3, result.output
+        assert needle in result.output, result.output
+        assert_bytes_unchanged(cfg, before)
+    else:
+        assert value in cfg.read_text(encoding="utf-8"), result.output
+        assert rule_fields(suppressions_of(cfg)) == [
+            ("B102", "src/two.py", "reviewed two"),
+            ("B101", "src/one.py", "reviewed one"),
+            ("B103", "src/three.py", "reviewed three"),
+        ]
 
 
 def test_an_oversized_file_is_refused_and_untouched(cfg):
@@ -138,8 +177,8 @@ def test_an_oversized_file_is_refused_and_untouched(cfg):
     )
     before = cfg.read_bytes()
     result = _lint_fix(cfg)
-    assert result.exit_code != 0, result.output
-    assert_bytes_unchanged(cfg, before)
+    _assert_refused(result, cfg, before, ".ash.yaml")
+    assert result.exit_code == 3, result.output
 
 
 def test_a_file_that_does_not_decode_is_refused_and_untouched(cfg):
@@ -150,16 +189,16 @@ def test_a_file_that_does_not_decode_is_refused_and_untouched(cfg):
     )
     before = cfg.read_bytes()
     result = _lint_fix(cfg)
-    assert result.exit_code != 0, result.output
-    assert_bytes_unchanged(cfg, before)
+    _assert_refused(result, cfg, before, ".ash.yaml")
+    assert result.exit_code == 3, result.output
 
 
 def test_a_truncated_file_is_refused_and_untouched(cfg):
     write_text(cfg, "project_name: demo\nglobal_settings:\n  suppressions: [\n")
     before = cfg.read_bytes()
     result = _lint_fix(cfg)
-    assert result.exit_code != 0, result.output
-    assert_bytes_unchanged(cfg, before)
+    _assert_refused(result, cfg, before, ".ash.yaml")
+    assert result.exit_code == 3, result.output
 
 
 def test_a_declined_fix_writes_nothing(cfg, capture):
