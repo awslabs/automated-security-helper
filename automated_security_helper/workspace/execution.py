@@ -2536,6 +2536,18 @@ def _verdict_results(
             extra=NO_MARKUP,
         )
     listed = runs[0].get("results")
+    if listed and not isinstance(listed, (list, dict, str)):
+        # A non-zero value that cannot be iterated (``true``, a number): the
+        # project failed on it before this check existed, and it still does,
+        # now with a reason that names the field. It is never counted as zero
+        # or replaced by the scan's own results, either of which could pass a
+        # project this report cannot vouch for.
+        message = (
+            f"its SARIF report {target.name} holds a 'runs[0].results' that is "
+            "not a list, so its verdict cannot be counted"
+        )
+        ASH_LOGGER.warning(f"Project '{project.key}': {message}.", extra=NO_MARKUP)
+        raise ValueError(message)
     if not isinstance(listed, list):
         ASH_LOGGER.warning(
             f"Project '{project.key}': the first run of its SARIF report "

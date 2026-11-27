@@ -143,6 +143,45 @@ def test_a_first_run_with_no_results_list_counts_none_and_says_so(
     )
 
 
+@pytest.mark.parametrize("value", [True, 7], ids=["true", "non-zero-number"])
+def test_a_first_run_whose_results_cannot_be_iterated_fails_naming_the_field(
+    tmp_path, capture, value
+):
+    report = with_value_at(REPORT, "/runs/0/results", value)
+
+    with pytest.raises(ValueError) as excinfo:
+        _read(tmp_path, text=json_text(report))
+
+    assert "runs[0].results" in str(excinfo.value)
+    assert_ash_warning_naming(capture, "Project 'api'", "runs[0].results")
+
+
+@pytest.mark.parametrize(
+    "value", [None, False, 0, ""], ids=["null", "false", "zero", "empty"]
+)
+def test_a_first_run_whose_results_read_as_zero_still_count_zero_and_say_so(
+    tmp_path, capture, value
+):
+    report = with_value_at(REPORT, "/runs/0/results", value)
+
+    entries = _read(tmp_path, text=json_text(report))
+
+    assert entries == []
+    assert_ash_warning_naming(capture, "Project 'api'", "has no results list")
+
+
+def test_a_project_whose_first_run_results_is_true_is_recorded_as_failed(
+    tmp_path, capture
+):
+    report = with_value_at(REPORT, "/runs/0/results", True)
+
+    outcome = _scan_one_project(tmp_path, report)
+
+    entry = outcome.payload.projects[0]
+    assert entry.status is ProjectRunStatus.FAILED
+    assert "runs[0].results" in str(entry.error)
+
+
 def test_an_empty_results_list_counts_zero_without_a_warning(tmp_path, capture):
     entries = _read(
         tmp_path, text=json_text(with_value_at(REPORT, "/runs/0/results", []))
