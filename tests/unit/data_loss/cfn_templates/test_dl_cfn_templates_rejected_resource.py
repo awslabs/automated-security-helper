@@ -39,15 +39,21 @@ pytestmark = pytest.mark.unit
 
 MODELED = "carries a Resources mapping but could not be modeled as CloudFormation"
 MIDDLE = "/Resources/MiddleTopic"
+#: A resource type the model refuses for its "!", with the canary inside it.
+BAD_TYPE = "AWS::SNS::" + CANARY + "!"
 
 
 def _json_with_surrogate_type() -> str:
     text = json_text(template_document())
-    return text.replace(
-        '"AWS::SNS::Topic"', '"AWS::SNS::Topic' + json_escape_of(LONE_SURROGATE) + '"'
-    )
+    bad_type = '"AWS::SNS::' + CANARY + json_escape_of(LONE_SURROGATE) + '"'
+    return text.replace('"AWS::SNS::Topic"', bad_type)
 
 
+# Every bad value that exists is built around the canary, so a message that
+# printed the value would fail assert_not_echoed. Two cases have no value to
+# print: "missing-field" leaves the Type member out, and "empty-field" writes it
+# as the empty string; for those the check can only confirm that the refusal
+# still names the file and the error type.
 REFUSED = {
     "wrong-type": (
         "stack.yaml",
@@ -67,9 +73,7 @@ REFUSED = {
     ),
     "bad-enum": (
         "stack.yaml",
-        yaml_text(
-            with_value_at(template_document(), MIDDLE + "/Type", "AWS::SNS::Topic!")
-        ),
+        yaml_text(with_value_at(template_document(), MIDDLE + "/Type", BAD_TYPE)),
     ),
     "lone-surrogate": ("stack.json", _json_with_surrogate_type()),
 }
@@ -90,7 +94,7 @@ def test_a_rejected_resource_refuses_the_template_by_file_and_error_type(
 
 
 def test_a_resource_that_is_a_list_is_a_failed_target_and_the_siblings_are_selected(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, capture
 ):
     bad = yaml_text(with_value_at(template_document(), MIDDLE, [CANARY]))
     context = discovery_tree(
@@ -116,6 +120,12 @@ def test_a_resource_that_is_a_list_is_a_failed_target_and_the_siblings_are_selec
             ),
         )
     ]
+    assert found.unparseable == []
+    assert found.unreadable == []
+    assert found.skipped == []
+    assert found.refused == []
+    assert_ash_warning_naming(capture, "stack.yaml", MODELED, "ValidationError")
+    assert_not_echoed(ash_messages(capture))
 
 
 def test_an_undecodable_template_is_a_failed_target_and_the_siblings_are_selected(
@@ -141,6 +151,10 @@ def test_an_undecodable_template_is_a_failed_target_and_the_siblings_are_selecte
     (entry,) = found.unreadable
     assert entry[0].endswith("stack.yaml")
     assert entry[1] == "the file could not be read: UnicodeDecodeError"
+    assert found.unmodelable == []
+    assert found.unparseable == []
+    assert found.skipped == []
+    assert found.refused == []
 
 
 def test_a_truncated_template_is_named_as_unparseable_and_the_siblings_are_selected(
@@ -166,6 +180,10 @@ def test_a_truncated_template_is_named_as_unparseable_and_the_siblings_are_selec
     assert entry[1].startswith(
         "it could be a CloudFormation template but could not be parsed"
     )
+    assert found.unmodelable == []
+    assert found.unreadable == []
+    assert found.skipped == []
+    assert found.refused == []
 
 
 def test_a_key_the_model_does_not_know_is_kept_on_the_resource(tmp_path, capture):
