@@ -161,9 +161,9 @@ def test_wrong_type_a_value_that_is_not_a_mapping_is_named_as_left_out(
     assert_ash_warning_naming(
         capture,
         ".ash.yaml",
-        "mcp_resource_management",
-        "mcp-resource-management",
-        "value",
+        "writes both mcp_resource_management and mcp-resource-management",
+        "leaves out mcp_resource_management's value",
+        "Keep one spelling",
     )
 
 

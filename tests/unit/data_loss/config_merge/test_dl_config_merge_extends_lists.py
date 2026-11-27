@@ -18,6 +18,7 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
 )
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     ash_messages,
+    ash_warnings,
     assert_ash_warning_naming,
     assert_no_ash_warning,
     assert_not_echoed,
@@ -59,6 +60,15 @@ def _rule_ids(config):
     return [s.rule_id for s in config.global_settings.suppressions]
 
 
+def _positions_phrase(positions):
+    """The positions as the report writes them: "position 4", "positions 1 and
+    4", "positions 0, 1 and 4"."""
+    shown = [str(position) for position in positions]
+    if len(shown) == 1:
+        return f"position {shown[0]}"
+    return f"positions {', '.join(shown[:-1])} and {shown[-1]}"
+
+
 def test_control_a_child_that_adds_no_list_keeps_the_base_list_whole(tmp_path, capture):
     write_text(tmp_path / "base.yaml", BASE)
     write_text(
@@ -75,15 +85,13 @@ def test_control_a_child_that_adds_no_list_keeps_the_base_list_whole(tmp_path, c
 
 def test_missing_field_a_child_without_the_list_keeps_the_bases(tmp_path, capture):
     write_text(tmp_path / "base.yaml", BASE)
-    write_text(
-        tmp_path / ".ash.yaml",
-        "extends: base.yaml\nglobal_settings:\n  severity_threshold: HIGH\n",
-    )
+    write_text(tmp_path / ".ash.yaml", "extends: base.yaml\nglobal_settings: {}\n")
 
     config = resolve_config(source_dir=tmp_path)
 
     assert _rule_ids(config) == ["B101", "B105", "B603"]
-    assert config.global_settings.severity_threshold == "HIGH"
+    assert config.global_settings.severity_threshold == "LOW"
+    assert config.project_name == "dl-base"
     assert_no_ash_warning(capture)
 
 
@@ -136,7 +144,7 @@ def test_repeated_key_the_report_is_made_once_for_one_resolution(tmp_path, captu
 
     mentions = [
         record
-        for record in capture.records
+        for record in ash_warnings(capture)
         if "/global_settings/suppressions" in record.getMessage()
     ]
     assert len(mentions) == 1
@@ -317,7 +325,8 @@ def test_the_report_names_exactly_the_base_entries_the_child_leaves_out(
             capture,
             ".ash.yaml",
             "/global_settings/suppressions",
-            f"{len(left_out)} of the {len(base)} entries",
+            f"{len(left_out)} of the {len(base)} entries there are not read "
+            f"({_positions_phrase(left_out)})",
         )
     else:
         assert_no_ash_warning(capture)
