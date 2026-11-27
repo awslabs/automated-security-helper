@@ -142,7 +142,10 @@ def test_a_staged_name_in_another_unicode_form_is_named(tmp_path, monkeypatch, c
 
     scanned = _scan(monkeypatch, tmp_path, tree, staged)
 
-    assert_siblings_survive(staged, [n for n in scanned if "caf" not in n], bad_index=1)
+    # The whole scan set, not a view with the odd name filtered out: the file on disk
+    # is spelled in the other form, so it is not the staged one and is not scanned,
+    # and the two staged files that are found are all there is.
+    assert scanned == ["lib/util.py", "src/main.py"]
     _named(capture, composed)
 
 
