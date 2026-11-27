@@ -1787,6 +1787,7 @@ def set_source_git(
     depth: int = 1,
     workspace_root: Optional[Path] = None,
     session_id: str,
+    collided_paths: Optional[List[str]] = None,
 ) -> Path:
     """Clone ``url`` (optionally at ``ref``) into the session workspace.
 
@@ -1813,6 +1814,13 @@ def set_source_git(
         workspace_root: Override workspace root; defaults to
             :func:`resolve_workspace_root`.
         session_id: MCP session identifier used to scope the clone.
+        collided_paths: Optional list the caller passes to learn which paths the
+            delivered tree lost to its volume. When the delivery succeeds the paths
+            git reported as colliding (a clone with no ``ref``) or the paths the
+            volume merged (a clone at a ``ref``) are appended to it, as plain
+            names, once the new tree is in place and recorded. A delivery that
+            fails leaves it as it was. The delivery is never refused for them: the
+            warning logged at the delivery site names them too.
 
     Returns:
         The absolute path of the cloned working tree.
@@ -1861,7 +1869,12 @@ def set_source_git(
         session_id,
     )
     return _clone_into_session(
-        url, ref, depth=depth, workspace_root=workspace_root, session_id=session_id
+        url,
+        ref,
+        depth=depth,
+        workspace_root=workspace_root,
+        session_id=session_id,
+        collided_paths=collided_paths,
     )
 
 
@@ -1982,8 +1995,14 @@ def _clone_into_session(
     depth: int,
     workspace_root: Optional[Path],
     session_id: str,
+    collided_paths: Optional[List[str]] = None,
 ) -> Path:
-    """Clone a validated ``url`` into the session workspace; see ``set_source_git``."""
+    """Clone a validated ``url`` into the session workspace; see ``set_source_git``.
+
+    ``collided_paths``, when given, is extended with the paths the new tree lost to
+    its volume (``_clone``'s answer) once the tree is in place and recorded; a
+    delivery that fails leaves it as it was.
+    """
 
     root = workspace_root if workspace_root is not None else resolve_workspace_root()
     session_dir = _created_session_dir(root, session_id)
@@ -2006,6 +2025,7 @@ def _clone_into_session(
 
     swapped = False
     replaced: Optional[Path] = None
+    collided: List[str] = []
     # Read before the clone: only a session that has a source to free, or previous
     # source trees kept, is told that freeing them makes room (``_DISK_FULL_HINT``,
     # ``_DISK_FULL_KEPT_HINT``).
@@ -2019,7 +2039,7 @@ def _clone_into_session(
     try:
         env = _git_environment(session_dir)
         try:
-            _clone(url, ref, git=git, depth=depth, target=staging, env=env)
+            collided = _clone(url, ref, git=git, depth=depth, target=staging, env=env)
         except GitCommandError as e:
             if e.disk_full:
                 raise GitCommandError(
@@ -2040,6 +2060,9 @@ def _clone_into_session(
             _discard_staging(staging)
 
     _set_session_source_dir(session_id, target)
+    if collided_paths is not None:
+        # Only a delivery that has worked reports what its tree lacks.
+        collided_paths.extend(collided)
     if replaced is not None:
         # The new tree is in place and recorded; what is left of the old one is
         # session scratch that the next delivery, clear_source or the end of the
@@ -2198,17 +2221,35 @@ def _with_the_disk_advice(
 _COLLIDED_PATHS_MARKER = "the following paths have collided"
 
 
-def _report_collided_paths(stderr: str) -> None:
+#: Most paths one warning about merged paths names; the rest are counted.
+_MERGED_PATHS_NAMED = 20
+
+
+def _unquoted(name: str) -> str:
+    """``name`` without the single quotes git puts around a path it reports."""
+
+    if len(name) >= 2 and name[0] == "'" and name[-1] == "'":
+        return name[1:-1]
+    return name
+
+
+def _report_collided_paths(stderr: str) -> List[str]:
     """Name the repository paths git could not all write to this volume.
 
     git exits 0 and writes one file of each colliding group, so the delivered
     tree lacks the others and nothing else says so. The paths are file names,
     never file content.
+
+    Returns:
+        The paths git named, in the order it listed them, as plain names (the
+        quotes git puts around each are taken off), so the client that asked for
+        the delivery can be told which paths its tree lacks. Empty when git
+        reported no collision. The warning names them as git quoted them.
     """
     _, marker, tail = stderr.partition(_COLLIDED_PATHS_MARKER)
     if not marker:
-        return
-    paths = [
+        return []
+    named = [
         line.strip()
         for line in tail.splitlines()
         if line.startswith("  ") and line.strip()
@@ -2217,8 +2258,153 @@ def _report_collided_paths(stderr: str) -> None:
         "git delivered one file of each group of repository paths that differ "
         "only in case or Unicode normalization on this volume; the delivered "
         "tree lacks the others of: %s",
-        ", ".join(paths) or "(git named none)",
+        ", ".join(named) or "(git named none)",
     )
+    return [_unquoted(name) for name in named]
+
+
+def _lstat_inside(target: Path, relative: str) -> Optional[os.stat_result]:
+    """``os.lstat`` of the repository path ``relative`` under ``target``, or None.
+
+    None answers a path with nothing at it, a path the volume cannot look up (a
+    name too long, one it cannot encode), and one the lookup would have to leave
+    the tree or run through a symbolic link to reach (an absolute path, a ``.`` or
+    ``..`` part, a parent that is a link). git writes nothing through a link, so
+    such a path is not in the tree, and following it would look at whatever the
+    link points at outside it. It never raises: a lookup that fails is a path that
+    is not there, and the report this serves must not fail a delivery.
+    """
+
+    parts = relative.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        return None
+    here = target
+    try:
+        for part in parts[:-1]:
+            here = here / part
+            if stat.S_ISLNK(os.lstat(here).st_mode):
+                return None
+        return os.lstat(here / parts[-1])
+    except (OSError, ValueError):
+        return None
+
+
+def _volume_merged(target: Path, members: List[str]) -> bool:
+    """Whether ``target``'s volume merged the repository paths of one group.
+
+    The group is merged when one of its members is not in the tree, or when two
+    of them are one file (equal device and inode, the way a volume that folds case
+    or normalization resolves both names to the file it wrote). A member whose
+    inode number is 0, which some volumes report for every file, is never taken
+    for the same file as another.
+    """
+
+    seen: set[Tuple[int, int]] = set()
+    for member in members:
+        found = _lstat_inside(target, member)
+        if found is None:
+            return True
+        if found.st_ino == 0:
+            continue
+        identity = (found.st_dev, found.st_ino)
+        if identity in seen:
+            return True
+        seen.add(identity)
+    return False
+
+
+def _merged_paths(target: Path, listed: str) -> List[str]:
+    """The checked-out repository paths that ``target``'s volume merged.
+
+    ``listed`` is the output of ``git ls-files -z`` run in ``target``: every path
+    the checkout put in the index, NUL-separated. ``git checkout`` prints no
+    collision report (only ``git clone`` does), so a checkout of a ref on a volume
+    that folds case or Unicode normalization writes one file for each group of
+    paths that differ only that way and says nothing. The paths are grouped by
+    ``NFC`` normalization and ``casefold``; a group of two or more is merged when
+    ``_volume_merged`` finds one of its members missing or two of them one file.
+    On a volume that tells the names apart nothing is found, so a tree the volume
+    delivers whole is delivered as before.
+
+    Two limits come with the method. A name that ``_run_git`` does not read back
+    as git wrote it (bytes the locale's encoding cannot decode become ``\\xNN``
+    text, and a carriage return becomes a newline) can read as missing when it
+    shares a group, and its group is then named though the volume merged nothing.
+    A fold the volume applies that ``NFC`` plus ``casefold`` does not (a name that
+    only a trailing dot or space, or a reserved name, distinguishes on some
+    volumes) is not seen. Paths are looked at, never read: no file content is
+    opened.
+
+    Returns:
+        The paths of every merged group, every member of it (the one written and
+        the ones lost), in the order the listing gave them; empty when none.
+    """
+
+    groups: Dict[str, Dict[str, None]] = {}
+    for path in listed.split("\0"):
+        if path:
+            key = unicodedata.normalize("NFC", path).casefold()
+            groups.setdefault(key, {})[path] = None
+    merged: List[str] = []
+    for group in groups.values():
+        members = list(group)
+        if len(members) >= 2 and _volume_merged(target, members):
+            merged.extend(members)
+    return merged
+
+
+def _report_merged_paths(
+    target: Path, *, program: Tuple[str, ...], env: Dict[str, str]
+) -> List[str]:
+    """Name the paths the checkout of a ref lost to this volume; see ``_merged_paths``.
+
+    One read-only ``git ls-files`` lists what the checkout put in ``target``. A
+    listing that fails (git exits non-zero, cannot be run, or runs past the
+    timeout) refuses nothing: the delivery went as it did before the listing was
+    made, so one warning says that the paths this volume merged are not named, and
+    the delivery goes on.
+
+    Returns:
+        The merged paths, as ``_merged_paths``; empty when none were found or the
+        listing failed.
+    """
+
+    try:
+        listing = _run_git_step(
+            git_argv(
+                *_GIT_CONFIG, "-C", str(target), "ls-files", "-z", program=program
+            ),
+            env=env,
+            what="git ls-files",
+            error_type=McpErrorType.GIT_CHECKOUT_FAILED.value,
+        )
+    except (GitCommandError, GitTimeoutError) as e:
+        _logger.warning(
+            "git ls-files could not be run to look for repository paths this "
+            "volume merged (%s); the paths it merged, if any, are not named",
+            e,
+        )
+        return []
+    if listing.returncode != 0:
+        _logger.warning(
+            "git ls-files failed (exit %s) while looking for repository paths this "
+            "volume merged: %s; the paths it merged, if any, are not named",
+            listing.returncode,
+            listing.stderr.strip() or listing.stdout.strip() or "(no message)",
+        )
+        return []
+    merged = _merged_paths(target, listing.stdout)
+    if merged:
+        shown = ", ".join(repr(path) for path in merged[:_MERGED_PATHS_NAMED])
+        if len(merged) > _MERGED_PATHS_NAMED:
+            shown += f", and {len(merged) - _MERGED_PATHS_NAMED} more"
+        _logger.warning(
+            "git delivered one file of each group of repository paths that differ "
+            "only in case or Unicode normalization on this volume; the delivered "
+            "tree lacks the others of: %s",
+            shown,
+        )
+    return merged
 
 
 def _clone(
@@ -2229,7 +2415,7 @@ def _clone(
     target: Path,
     env: Dict[str, str],
     git: Optional[str] = None,
-) -> None:
+) -> List[str]:
     """Run the clone, and for a ref the fetch and checkout, into ``target``.
 
     ``git`` is ``_git_executable()``'s answer, resolved here when not given; the
@@ -2239,6 +2425,15 @@ def _clone(
     whole or partial, and the caller deletes it (``_clone_into_session`` does, in a
     ``finally``). Deleting it here as well would delete the same tree twice, and a
     tree that cannot be deleted would replace git's own error with a workspace error.
+
+    Returns:
+        The repository paths the tree lost to the volume it was written on, as
+        plain names, each named in a warning as well; empty when there are none.
+        Without a ``ref`` they are the paths git's clone report names
+        (``_report_collided_paths``). With one, git's checkout prints no report,
+        so one read-only ``git ls-files`` follows it and the paths found are the
+        merged groups (``_report_merged_paths``). A tree with lost paths is
+        delivered like any other: they are named, never refused.
 
     Raises:
         GitCommandError: when the clone or the checkout fails, or when git cannot be
@@ -2319,8 +2514,7 @@ def _clone(
                 "has no commits or does not exist. Name a ref to deliver.",
                 McpErrorType.GIT_CLONE_FAILED.value,
             )
-        _report_collided_paths(result.stderr)
-        return
+        return _report_collided_paths(result.stderr)
 
     # A shallow clone is single-branch, so a ref off the default branch is not in
     # it. The fetch brings it, and records it only in FETCH_HEAD: a named branch
@@ -2380,6 +2574,9 @@ def _clone(
             McpErrorType.GIT_CHECKOUT_FAILED.value,
             disk_full=_is_disk_full(detail),
         )
+    # git's checkout of a ref says nothing about paths the volume merged (only a
+    # clone prints that report), so the checked-out paths are listed and looked at.
+    return _report_merged_paths(target, program=program, env=env)
 
 
 # ---------------------------------------------------------------------------

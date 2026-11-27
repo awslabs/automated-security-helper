@@ -55,6 +55,10 @@ def assert_previous_kept(workspace, bound) -> None:
     assert list((workspace / SESSION / "incoming").glob("*.zip")) == []
 
 
+class NotRefused(AssertionError):
+    """The archive was delivered where it had to be refused."""
+
+
 def duplicate_members(second_name: str) -> bytes:
     """README, the first app.py, a second member under *second_name*, then the
     guide. An exact repeat makes zipfile warn about the duplicate name, which
@@ -195,7 +199,7 @@ def test_names_that_differ_only_in_case_are_both_kept_where_the_volume_keeps_bot
 )
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=NotRefused,
     reason=(
         "whether names that differ only in letter case are refused on every "
         "platform or only where the volume folds them is the owner's call"
@@ -216,7 +220,7 @@ def test_names_that_differ_only_in_case_are_refused_naming_both(previous):
 )
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=NotRefused,
     reason=(
         "whether names that differ only in Unicode normalization are refused on "
         "every platform or only where the volume folds them is the owner's call"
@@ -233,14 +237,16 @@ def test_names_that_differ_only_in_normalization_are_refused_naming_both(previou
 
 
 def refusal_of(data: bytes, workspace) -> str:
-    """The text of the refusal. A delivery that raises nothing is an
-    AssertionError, the type the strict xfail markers expect, so a missing
-    refusal reads XFAIL and a later fix reads XPASS(strict)."""
+    """The text of the refusal. A delivery that raises nothing is a NotRefused,
+    the one type the strict xfail markers expect, so a missing refusal reads XFAIL
+    and a later fix reads XPASS(strict). Any other failure in a case body (a
+    refusal that names one member, a previous tree that was lost) is a failure,
+    not an XFAIL."""
     try:
         deliver_zip(data, session_id=SESSION, workspace_root=workspace)
     except ValueError as exc:
         return str(exc)
-    raise AssertionError("the archive was delivered with one of two names lost")
+    raise NotRefused("the archive was delivered with one of two names lost")
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows maps names on extraction")
@@ -380,19 +386,38 @@ def test_a_name_a_unicode_path_field_gives_a_member_is_judged_like_any_name(
     assert_adopted_name_refused(data, b"docs/x.md", workspace, bound, *needles)
 
 
-def test_a_unicode_path_field_with_a_clean_name_is_delivered_whole(previous):
-    # The primary name is cp437 text with an e-acute (byte 0x82); the field gives
-    # its UTF-8 spelling. Extraction opens the field's name.
+@pytest.mark.skipif(
+    sys.version_info < (3, 12),
+    reason="a Unicode Path extra field names a member only from Python 3.12 on",
+)
+def test_a_unicode_path_field_with_a_clean_name_is_delivered_whole(
+    previous, monkeypatch
+):
+    # The primary name is ASCII and differs from the name the field gives, so the
+    # reader adopts the field's name, the finalize judges that name a second time,
+    # and extraction opens it: the member is delivered under the field's name.
     workspace, _ = previous
-    primary = b"docs/caf" + bytes([0x82]) + b".md"
+    primary_name = "docs/cafQ.md"
     unicode_name = "docs/caf" + chr(0xE9) + ".md"
-    data = archive_naming_member("docs/cafQ.md", primary, unicode_name, MEMBER_DATA)
+    data = archive_naming_member(
+        primary_name, primary_name.encode("ascii"), unicode_name, MEMBER_DATA
+    )
+    assert field_was_adopted(data)
+    real = sd._validate_zip_member
+    checked: list[str] = []
+
+    def record_then_check(name: str) -> None:
+        checked.append(name)
+        real(name)
+
+    monkeypatch.setattr(sd, "_validate_zip_member", record_then_check)
     tree = read_tree(deliver_zip(data, session_id=SESSION, workspace_root=workspace))
+    assert checked == [README[0], primary_name, unicode_name, GUIDE[0]]
     assert len(tree) == 3
     assert tree[README[0]] == README[1]
     assert tree[GUIDE[0]] == GUIDE[1]
-    expected = unicode_name if field_was_adopted(data) else primary.decode("cp437")
-    assert tree[expected] == MEMBER_DATA
+    assert tree[unicode_name] == MEMBER_DATA
+    assert primary_name not in tree
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows opens device names")

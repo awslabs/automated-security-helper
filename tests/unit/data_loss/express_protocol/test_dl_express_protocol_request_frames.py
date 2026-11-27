@@ -64,10 +64,13 @@ def make_request(tmp_path):
 
 
 class Outcome:
-    def __init__(self, started, lines, sock):
+    def __init__(self, started, lines, sock, received_fds_from):
         self.started = started
         self.lines = lines
         self.sock = sock
+        # The connections the daemon read descriptors from (socket.recv_fds), in
+        # order. A connection whose peer is refused must not be among them.
+        self.received_fds_from = received_fds_from
 
     @property
     def replies(self):
@@ -78,16 +81,19 @@ def accept(monkeypatch, script, *, peer_ok=True, then="eof"):
     """Run one connection through the daemon's accept and handshake."""
     started = []
     lines = []
+    received_fds_from = []
     owned = own_fds()
     sock = ScriptedSocket(script, then=then)
 
     def tripwire_fork():
         pytest.fail("the daemon forked on a request that should not start a scan")
 
+    def recv_fds(connection, bufsize, maxfds):
+        received_fds_from.append(connection)
+        return (bytes([1]), owned.fds, 0, None)
+
     monkeypatch.setattr(runtime, "peer_is_this_user", lambda s: peer_ok)
-    monkeypatch.setattr(
-        socket, "recv_fds", lambda s, bufsize, maxfds: (bytes([1]), owned.fds, 0, None)
-    )
+    monkeypatch.setattr(socket, "recv_fds", recv_fds)
     monkeypatch.setattr(daemon_module, "_log", lines.append)
     monkeypatch.setattr(os, "fork", tripwire_fork)
     try:
@@ -101,7 +107,7 @@ def accept(monkeypatch, script, *, peer_ok=True, then="eof"):
             daemon._accept(ScriptedListener(sock))
     finally:
         owned.close_all()
-    return Outcome(started, lines, sock)
+    return Outcome(started, lines, sock, received_fds_from)
 
 
 def script_of(document) -> bytes:
@@ -115,6 +121,10 @@ def test_the_unmutated_request_reaches_the_scan_whole(monkeypatch, tmp_path):
     assert_mapping_survives(request, got.started[0], bad_key=None)
     assert_mapping_survives(request["env"], got.started[0]["env"], bad_key=None)
     assert got.lines == []
+    # The daemon received the client's descriptors once, from the accepted
+    # connection. This shows the stand-in is reached, so that its silence in the
+    # case of a refused peer means the daemon did not ask.
+    assert got.received_fds_from == [got.sock]
 
 
 @pytest.mark.parametrize(
@@ -277,6 +287,9 @@ def test_a_peer_that_is_not_this_user_gets_nothing(monkeypatch, tmp_path):
     got = accept(monkeypatch, script_of(make_request(tmp_path)), peer_ok=False)
     assert got.started == []
     assert got.sock.recv_calls == 0
+    # No descriptor was received from the refused peer: the peer check comes
+    # before anything is read from the connection, descriptors included.
+    assert got.received_fds_from == []
     assert got.sock.sent == []
     assert got.lines == ["refused a connection whose peer uid is not this user"]
 

@@ -7330,7 +7330,12 @@ def mcp_set_source_git(
         session_id: MCP session identifier scoping the workspace.
 
     Returns:
-        ``{"success": True, "source_dir": str}`` on success. Otherwise
+        ``{"success": True, "source_dir": str}`` on success, with one more key,
+        ``"collided_paths": [str, ...]``, when the server's volume could not write
+        every path of the tree: the repository paths of each group that differ
+        only in case or Unicode normalization, the one written and the others the
+        delivered tree lacks. The delivery is not refused for them, and the key is
+        absent when there are none. Otherwise
         ``{"success": False, "error": str, "error_type": str}``, where
         ``error_type`` is one of:
 
@@ -7476,6 +7481,7 @@ def mcp_set_source_git(
             "error_type": McpErrorType.SSH_KEY_NOT_REGISTERED.value,
         }
 
+    collided: List[str] = []
     try:
         source_dir = set_source_git(
             url=url,
@@ -7483,6 +7489,7 @@ def mcp_set_source_git(
             ssh_key_id=ssh_key_id,
             depth=depth,
             session_id=session_id,
+            collided_paths=collided,
         )
     except SourceDeliveryBusyError as e:
         # A RuntimeError too, so it is caught first: a client retries this one
@@ -7526,7 +7533,13 @@ def mcp_set_source_git(
     # bug. It is not a failed clone: it goes to the tool's own handler, which logs
     # it as unexpected and answers with its class name.
 
-    return {"success": True, "source_dir": str(source_dir)}
+    answer: Dict[str, Any] = {"success": True, "source_dir": str(source_dir)}
+    if collided:
+        # The delivery went through, and the client is told which of its paths the
+        # tree lacks: git's report goes to the server's log, which a client never
+        # reads.
+        answer["collided_paths"] = collided
+    return answer
 
 
 def mcp_set_source_zip_chunk(

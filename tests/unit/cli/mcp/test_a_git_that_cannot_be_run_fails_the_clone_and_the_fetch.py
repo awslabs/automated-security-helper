@@ -125,7 +125,9 @@ def _deliver(delivery: Dict[str, Any], ref: str | None, url: str | None = None) 
 
 
 def _subcommand(cmd: List[str]) -> str:
-    return next(part for part in cmd if part in ("clone", "fetch", "checkout"))
+    return next(
+        part for part in cmd if part in ("clone", "fetch", "checkout", "ls-files")
+    )
 
 
 def _left_by_the_delivery(delivery: Dict[str, Any]) -> List[str]:
@@ -206,7 +208,7 @@ def test_a_fetch_that_exits_non_zero_is_still_tolerated(delivery, monkeypatch) -
 
     delivered = _deliver(delivery, "main")
 
-    assert ran == ["clone", "fetch", "checkout"]
+    assert ran == ["clone", "fetch", "checkout", "ls-files"]
     assert delivered == delivery["source"]
     assert (delivered / "a.py").is_file()
     assert sd.get_session_source_dir(SESSION) == delivered
@@ -225,7 +227,7 @@ def test_a_delivery_git_can_run_for_is_delivered(delivery, monkeypatch) -> None:
 
     delivered = _deliver(delivery, "main")
 
-    assert ran == ["clone", "fetch", "checkout"]
+    assert ran == ["clone", "fetch", "checkout", "ls-files"]
     assert (delivered / "a.py").is_file()
 
 

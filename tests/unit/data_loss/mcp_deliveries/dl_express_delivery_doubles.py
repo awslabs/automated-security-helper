@@ -9,7 +9,7 @@ import hashlib
 import io
 import zipfile
 from pathlib import Path
-from typing import Mapping
+from typing import Mapping, Optional, Sequence
 from unittest.mock import MagicMock
 
 from automated_security_helper.cli.mcp import source_delivery as sd
@@ -68,10 +68,26 @@ class GitCalls:
         self.argvs: list = []
 
 
-def fake_git(files_by_path: Mapping[str, bytes], *, clone_stderr: str = ""):
+NUL = chr(0)
+
+
+def fake_git(
+    files_by_path: Mapping[str, bytes],
+    *,
+    clone_stderr: str = "",
+    listed: Optional[Sequence[str]] = None,
+    listing_returncode: int = 0,
+    listing_stderr: str = "",
+    listing_raises: Optional[BaseException] = None,
+):
     """A stand-in for the module's git runner: a clone writes *files_by_path*
-    under the target and answers exit 0 with *clone_stderr*; a rev-parse
-    answers exit 0; every argv is recorded on ``.calls.argvs``."""
+    under the target and answers exit 0 with *clone_stderr*; a rev-parse, a fetch
+    and a checkout answer exit 0; a ls-files lists *listed* (the paths of
+    *files_by_path* when it is not given), each followed by a NUL, and answers
+    *listing_returncode* with *listing_stderr*, or raises *listing_raises*; every
+    argv is recorded on ``.calls.argvs``. The tree is written by the clone only,
+    so a listing that names more paths than were written stands for a checkout
+    onto a volume that wrote one file of a group of colliding paths."""
     calls = GitCalls()
 
     def run(cmd, **kwargs):
@@ -87,6 +103,14 @@ def fake_git(files_by_path: Mapping[str, bytes], *, clone_stderr: str = ""):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(data)
             result.stderr = clone_stderr
+        if "ls-files" in cmd:
+            if listing_raises is not None:
+                raise listing_raises
+            result.returncode = listing_returncode
+            result.stderr = listing_stderr
+            if listing_returncode == 0:
+                names = list(files_by_path) if listed is None else list(listed)
+                result.stdout = "".join(f"{name}{NUL}" for name in names)
         return result
 
     run.calls = calls

@@ -80,7 +80,9 @@ def _git(marker: str, *, fail_at: Optional[str] = None, how: str = "exit") -> An
     """
 
     def run_git(cmd, *, env, grows_in=None):
-        name = next(part for part in cmd if part in ("clone", "fetch", "checkout"))
+        name = next(
+            part for part in cmd if part in ("clone", "fetch", "checkout", "ls-files")
+        )
         if name == "clone":
             target = Path(cmd[-1])
             target.mkdir(parents=True, exist_ok=True)

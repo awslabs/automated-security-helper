@@ -128,7 +128,8 @@ def test_every_git_command_follows_no_http_redirect_and_skips_lfs_smudge(
     )
 
     assert result.get("success") is True, result
-    assert len(git) == 3, git
+    # The clone, the fetch, the checkout, and the listing of what it checked out.
+    assert len(git) == 4, git
     for subcommand in ("clone", "fetch", "checkout"):
         hit = next((call for call in git if subcommand in call["cmd"]), None)
         assert hit is not None, (subcommand, git)
@@ -153,7 +154,8 @@ def test_every_git_command_starts_no_background_maintenance(git, monkeypatch) ->
     )
 
     assert result.get("success") is True, result
-    assert len(git) == 3, git
+    # The clone, the fetch, the checkout, and the listing of what it checked out.
+    assert len(git) == 4, git
     for subcommand in ("clone", "fetch", "checkout"):
         hit = next((call for call in git if subcommand in call["cmd"]), None)
         assert hit is not None, (subcommand, git)
