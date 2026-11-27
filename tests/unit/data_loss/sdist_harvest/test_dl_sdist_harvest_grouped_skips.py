@@ -159,7 +159,8 @@ def test_skips_from_one_lockfile_keep_their_exact_text(tmp_path, monkeypatch):
         "sub/uv.lock": uv_lock_text([_good("gammapkg", "3.0.0", C)]),
         "other/uv.lock": uv_lock_text([_good("epsilonpkg", "5.0.0", E)]),
     }
-    converter = harvester(tmp_path, monkeypatch, lockfiles, served=_served())
+    served = _served()
+    converter = harvester(tmp_path, monkeypatch, lockfiles, served=served)
 
     converter.convert()
 
@@ -171,3 +172,4 @@ def test_skips_from_one_lockfile_keep_their_exact_text(tmp_path, monkeypatch):
         "fetch is authorized; the SBOM does not cover the embedded lockfiles of: "
         "betapkg 2.0.0 (no sdist sha256 pin), zetapkg 6.0.0 (no sdist sha256 pin)"
     )
+    assert served.calls == [URLS["alphapkg"], URLS["gammapkg"], URLS["epsilonpkg"]]

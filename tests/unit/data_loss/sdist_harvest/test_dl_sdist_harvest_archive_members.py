@@ -139,9 +139,8 @@ def test_a_link_for_the_root_lockfile_is_named_through_the_converter(
             [lock_entry("pkg", "1.0.0", sdist=sdist_for("pkg", "1.0.0", payload))]
         )
     }
-    converter = harvester(
-        tmp_path, monkeypatch, lockfiles, served=ServedSdists({url: payload})
-    )
+    served = ServedSdists({url: payload})
+    converter = harvester(tmp_path, monkeypatch, lockfiles, served=served)
 
     converter.convert()
 
@@ -151,6 +150,7 @@ def test_a_link_for_the_root_lockfile_is_named_through_the_converter(
         capture, f"member '{ROOT_NAME}' is not read: it is a link"
     )
     assert_ash_warning_naming(capture, STAND_IN)
+    assert served.calls == [url]
 
 
 def test_with_no_root_lockfile_the_deeper_copy_is_the_documented_choice(
