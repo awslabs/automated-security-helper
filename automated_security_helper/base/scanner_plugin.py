@@ -81,6 +81,7 @@ from typing import (
     Set,
     Tuple,
     TypeVar,
+    cast,
 )
 from abc import abstractmethod
 
@@ -430,6 +431,45 @@ T = TypeVar("T", bound=ScannerPluginConfigBase)
 #: Marks a ``validate_plugin_dependencies`` that already runs the forced-binary
 #: record read first, so ``__pydantic_init_subclass__`` never wraps one twice.
 _FORCED_RECORD_PREFIX_MARK = "_ash_reads_forced_binary_record"
+
+
+#: The methods that scan one target. Each gets a record of what reading the target's
+#: report repaired, started when it is called and forgotten when it raises.
+_SCAN_ENTRY_POINTS = ("scan", "scan_image")
+
+#: Marks a scan method that already starts the target's record, so it is never
+#: wrapped twice.
+_TARGET_RECORD_MARK = "_ash_starts_the_target_record"
+
+
+_ScanMethod = TypeVar("_ScanMethod", bound=Callable[..., Any])
+
+
+def _with_a_record_for_the_target(method: _ScanMethod) -> _ScanMethod:
+    """*method*, which scans one target, started with a fresh ingest record.
+
+    One plugin instance scans source and then converted, so a record that carried
+    over would report the previous target's repairs on a target that returned early
+    (an empty tree, missing dependencies). A scan that raises leaves no record
+    either: its report was refused or never built, so nothing it repaired changed a
+    report that anyone holds. Done here once, for every override, in place of a
+    reset copied into each scanner's own ``scan``.
+    """
+    if getattr(method, _TARGET_RECORD_MARK, False):
+        return method
+
+    @functools.wraps(method)
+    def with_a_record_for_the_target(self, *args, **kwargs):
+        self._start_ingest_record()
+        try:
+            return method(self, *args, **kwargs)
+        except BaseException:
+            self._start_ingest_record()
+            raise
+
+    setattr(with_a_record_for_the_target, _TARGET_RECORD_MARK, True)
+    # Typed as the method it wraps, so an override is still checked against it.
+    return cast(_ScanMethod, with_a_record_for_the_target)
 
 
 class ScannerPluginBase(PluginBase, Generic[T]):
@@ -865,6 +905,12 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         ``_forced_binary_precluded_reason`` hook, never by skipping the wrap.
         """
         super().__pydantic_init_subclass__(**kwargs)
+        # Every override of the two scan entry points gets its own ingest record
+        # for the target, the same way (see _with_a_record_for_the_target).
+        for entry_point in _SCAN_ENTRY_POINTS:
+            scanning = cls.__dict__.get(entry_point)
+            if scanning is not None and callable(scanning):
+                setattr(cls, entry_point, _with_a_record_for_the_target(scanning))
         override = cls.__dict__.get("validate_plugin_dependencies")
         if override is None or not callable(override):
             return
@@ -2155,6 +2201,23 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         if sentence is not None:
             self._plugin_log(sentence, target_type=target_type, level=logging.WARNING)
 
+    def _refuse_a_repaired_report_with_no_run(self, report: SarifReport) -> None:
+        """Refuse *report* when reading it changed the document and it holds no run.
+
+        A document that names SARIF (it has ``runs`` or ``version``) and holds no
+        run once the parts the model does not define are dropped is not a scan
+        that found nothing: the repair is what left it empty. Returned, it would
+        be graded as a clean scan and the repair would only be logged. A report
+        that needed no repair is the tool's own statement, and is left to the
+        scanner as before.
+        """
+        if report.runs or self._ingest_record.is_empty:
+            return
+        raise ScannerError(
+            "its results file holds no SARIF run once the parts ASH could not "
+            "read were set aside, so there is nothing to grade"
+        )
+
     def _with_the_ingest_note(self, extras: Dict[str, Any]) -> Dict[str, Any]:
         """*extras* with the warning for what reading the report repaired.
 
@@ -2531,6 +2594,7 @@ class ScannerPluginBase(PluginBase, Generic[T]):
             return None
         return timeout if timeout > 0 else None
 
+    @_with_a_record_for_the_target
     def scan(
         self,
         target: "Path",
@@ -2570,9 +2634,6 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         self.output = []
         # The record of which of the error lines are ASH's own goes with them.
         self._reset_errors()
-        # And what reading this target's report repairs: an empty tree or a
-        # skipped scan must not report the previous target's repairs.
-        self._start_ingest_record()
 
         if self._target_is_empty(target):
             self._plugin_log(
@@ -2804,7 +2865,7 @@ class ScannerPluginBase(PluginBase, Generic[T]):
             raise ScannerError(
                 f"its results file is not SARIF ASH can read, so its findings "
                 f"could not be graded: {error_text(e)}"
-            )
+            ) from e
         self._say_what_the_ingest_repaired(target_type)
         if not sarif_report.runs:
             # Every field of a SARIF log is optional, so `{}` validates. No run
@@ -2944,6 +3005,7 @@ class ScannerPluginBase(PluginBase, Generic[T]):
 
         return detect_engine_socket()
 
+    @_with_a_record_for_the_target
     def scan_image(
         self,
         image: "ImageLocator",
@@ -2973,7 +3035,6 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         self.end_time = None
         self.output = []
         self._reset_errors()
-        self._start_ingest_record()
         self._staged_scan_files = None
         self._staged_all_filtered = False
         self._nothing_scanned_reason = None

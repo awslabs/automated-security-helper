@@ -10,14 +10,14 @@ iterable". Each passed the check or failed it for a reason that had nothing to d
 the findings, and none of them said which part of the report was out of place.
 
 A result now counts only when it is an object inside a ``results`` list inside a run
-that is an object inside the ``runs`` list. A container of any other kind counts for none
-and is noted on the scanner's record, by where it sits and never by what it holds.
+that is an object inside the ``runs`` list. A container of any other kind counts for none,
+and the count records nothing: what the reader repairs or refuses is the reader's to note.
 
 Every case reads the format's capture, with one part changed, through the real
-scanner's ``scan()`` with the tool's run stubbed. The cases that leave nothing readable
-are refused with the words of that refusal. The cases that leave readable results beside
-the part are refused by the reader, which cannot repair a field of the wrong type, and
-the record says where the field sat.
+scanner's ``scan()`` with the tool's run stubbed. The reader reads the report first, at
+exit 1 as at exit 0. A report it cannot repair (a field of the wrong type, beside
+readable results or not) is refused as not SARIF ASH can read, and the record holds
+nothing. A report that reads and holds no result is refused by the count.
 """
 
 from __future__ import annotations
@@ -46,9 +46,6 @@ from tests.unit.data_loss.scanner_outputs.mutations import (
 pytestmark = pytest.mark.unit
 
 _SNYK: Format = next(fmt for fmt in ALPHA_FORMATS if fmt.id == "F31")
-
-#: Where the place of the field is written by the record.
-_SECOND_RESULTS = "runs/1/results"
 
 
 def _read(document: Any, exit_code: int, work: Callable) -> Outcome:
@@ -110,32 +107,55 @@ def _runs_are(value: Any) -> Callable[[dict[str, Any]], None]:
     return mutate
 
 
-_NOTHING_READABLE = {
+#: A document the reader cannot read, whose count would be none: refused as not SARIF.
+_NOTHING_READABLE_AND_NOT_SARIF = {
     "results-text": _results_are(BAD),
     "results-object": _results_are_an_object,
-    "results-empty": _results_are([]),
-    "results-null": _results_are(None),
     "runs-number": _runs_are(5),
     "runs-true": _runs_are(True),
     "runs-text": _runs_are(BAD),
+}
+
+#: A document the reader reads and that holds no result: refused by the count.
+_READABLE_AND_EMPTY = {
+    "results-empty": _results_are([]),
+    "results-null": _results_are(None),
     "runs-empty": _runs_are([]),
 }
 
 
-@pytest.mark.parametrize("name", sorted(_NOTHING_READABLE))
-def test_exit_one_with_no_readable_result_is_refused_as_holding_none(
+@pytest.mark.parametrize("name", sorted(_NOTHING_READABLE_AND_NOT_SARIF))
+def test_exit_one_with_a_document_the_reader_cannot_read_is_refused_as_not_sarif(
     name: str, work: Callable
 ) -> None:
-    """snyk said it found issues and the file holds none ASH can read: refused, with
-    that reason. A ``TypeError``, or a count of characters, stood in for it."""
+    """snyk said it found issues and the file is not a report ASH can read: refused
+    as that, at exit 1 as at exit 0, and nothing is recorded. A ``TypeError``, or a
+    count of characters, stood in for it."""
     document, _ = start_document(_SNYK)
-    _NOTHING_READABLE[name](document)
+    _NOTHING_READABLE_AND_NOT_SARIF[name](document)
+
+    outcome = _read(document, 1, work)
+
+    assert outcome.refused, f"{name}: {outcome.describe()}"
+    assert "not SARIF ASH can read" in outcome.error, f"{name}: {outcome.error!r}"
+    assert "is not iterable" not in outcome.error, f"{name}: {outcome.error!r}"
+    assert outcome.record is None, f"{name}: {outcome.record}"
+    assert not _leaks(outcome), f"{name}: the bad value reached {_leaks(outcome)}"
+
+
+@pytest.mark.parametrize("name", sorted(_READABLE_AND_EMPTY))
+def test_exit_one_with_a_readable_document_that_holds_no_result_is_refused_as_holding_none(
+    name: str, work: Callable
+) -> None:
+    """snyk said it found issues and the file, which reads, holds none: refused, with
+    that reason."""
+    document, _ = start_document(_SNYK)
+    _READABLE_AND_EMPTY[name](document)
 
     outcome = _read(document, 1, work)
 
     assert outcome.refused, f"{name}: {outcome.describe()}"
     assert "holds no results" in outcome.error, f"{name}: {outcome.error!r}"
-    assert "is not iterable" not in outcome.error, f"{name}: {outcome.error!r}"
     assert not _leaks(outcome), f"{name}: the bad value reached {_leaks(outcome)}"
 
 
@@ -149,11 +169,11 @@ _UNREADABLE_BESIDE_A_READABLE_RUN = {
 
 
 @pytest.mark.parametrize("name", sorted(_UNREADABLE_BESIDE_A_READABLE_RUN))
-def test_a_run_whose_results_are_not_a_list_is_refused_with_its_place_noted(
+def test_a_run_whose_results_are_not_a_list_is_refused_and_records_no_drop(
     name: str, work: Callable
 ) -> None:
-    """The readable run passes the count, and the reader then refuses the document: it
-    cannot repair a field of the wrong type. The record says where the field sat."""
+    """The reader refuses the document: it cannot repair a field of the wrong type.
+    Nothing was dropped, so the record holds no drop."""
     document, _ = _with_a_second_run(_UNREADABLE_BESIDE_A_READABLE_RUN[name])
 
     outcome = _read(document, 1, work)
@@ -161,9 +181,8 @@ def test_a_run_whose_results_are_not_a_list_is_refused_with_its_place_noted(
     assert outcome.refused, f"{name}: {outcome.describe()}"
     assert "not SARIF ASH can read" in outcome.error, f"{name}: {outcome.error!r}"
     assert "holds no results" not in outcome.error, f"{name}: {outcome.error!r}"
-    assert _elements(outcome) == [("dropped", "results_not_a_list", _SECOND_RESULTS)], (
-        f"{name}: {outcome.record}"
-    )
+    assert _elements(outcome) == [], f"{name}: {outcome.record}"
+    assert outcome.record is None, f"{name}: {outcome.record}"
     assert not _leaks(outcome), f"{name}: the bad value reached {_leaks(outcome)}"
 
 
@@ -177,7 +196,7 @@ def test_a_run_whose_results_are_not_a_list_is_refused_with_its_place_noted(
         st.dictionaries(st.text(max_size=5), st.integers(), max_size=3),
     )
 )
-def test_any_value_where_the_second_runs_results_belong_is_refused_and_placed(
+def test_any_value_where_the_second_runs_results_belong_is_refused_and_records_none(
     value: Any, work: Callable
 ) -> None:
     document, _ = _with_a_second_run(value)
@@ -187,9 +206,7 @@ def test_any_value_where_the_second_runs_results_belong_is_refused_and_placed(
     assert outcome.refused, outcome.describe()
     assert "not SARIF ASH can read" in outcome.error, outcome.error
     assert "is not iterable" not in outcome.error, outcome.error
-    assert _elements(outcome) == [("dropped", "results_not_a_list", _SECOND_RESULTS)], (
-        outcome.record
-    )
+    assert outcome.record is None, outcome.record
     assert not _leaks(outcome), f"the bad value reached {_leaks(outcome)}"
 
 
