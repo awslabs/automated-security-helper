@@ -71,7 +71,7 @@ EMPTY = {"scanner_statuses": {}, "skipped_scanners": []}
 
 @pytest.fixture(autouse=True)
 def _fresh_record(monkeypatch):
-    monkeypatch.setattr(scan_tracking, "_REPORTED_UNREADABLE", set())
+    monkeypatch.setattr(scan_tracking, "_REPORTED_UNREADABLE", set(), raising=False)
 
 
 def summary_of(tmp_path, document=None, text=None):

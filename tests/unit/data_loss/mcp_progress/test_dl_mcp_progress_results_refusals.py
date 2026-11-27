@@ -11,7 +11,9 @@ import sys
 import pytest
 
 from automated_security_helper.core.resource_management.error_handling import (
+    ErrorCategory,
     MCPResourceError,
+    safe_read_json_file,
 )
 from automated_security_helper.core.resource_management.scan_tracking import (
     get_scan_results,
@@ -220,6 +222,19 @@ def test_an_unknown_top_level_field_is_absent_from_the_answer_and_not_named(
     assert "extra_field" not in answer["raw_results"]
     assert_no_ash_warning(capture)
     assert_not_echoed(ash_messages(capture))
+
+
+def test_a_document_nested_past_the_decoder_is_refused_as_a_format_error(tmp_path):
+    """A real document nested past the decoder, whichever parse function the
+    reader uses: no data, and a named format error."""
+    path = tmp_path / "deep.json"
+    path.write_text("[" * 100_000, encoding="utf-8")
+    data, error = safe_read_json_file(path)
+    assert data is None
+    assert error is not None
+    assert error.context["error_category"] == ErrorCategory.INVALID_FORMAT.value
+    assert str(path) in str(error)
+    assert "nested too deeply" in str(error)
 
 
 def test_a_document_that_is_not_an_object_is_refused(tmp_path, capture):
