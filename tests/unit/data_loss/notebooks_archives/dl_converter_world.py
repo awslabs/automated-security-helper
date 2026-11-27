@@ -135,8 +135,12 @@ class RecordingRunner:
         self.notebooks: List[dict] = []
         self.cwds: List[Any] = []
         self.staged_paths: List[Path] = []
+        #: The route each launch came through: "direct" for a launch the converter
+        #: made itself, "uv" for one that went through the uv tool runner.
+        self.routes: List[str] = []
 
     def __call__(self, cmd, **kwargs):
+        self.routes.append(kwargs.pop("route", "direct"))
         staged = staged_notebook(cmd)
         self.staged_paths.append(staged)
         self.notebooks.append(json.loads(staged.read_text("utf-8")))
@@ -220,7 +224,7 @@ def uv_route(
     uv.is_uv_available.return_value = True
     uv.unavailable_reason.return_value = "uv is not installed"
     uv.run_tool.side_effect = lambda **kwargs: runner(
-        ["jupyter", "nbconvert", *kwargs["args"]], cwd=kwargs.get("cwd")
+        ["jupyter", "nbconvert", *kwargs["args"]], cwd=kwargs.get("cwd"), route="uv"
     )
     monkeypatch.setattr(uv_tool_runner, "get_uv_tool_runner", lambda: uv)
     converter._nbconvert_route = "uv"

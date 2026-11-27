@@ -66,6 +66,7 @@ def _run(tmp_path, monkeypatch, middle, runner=None):
     started = direct_route(monkeypatch, converter, runner)
     converter.convert()
     assert started == []
+    assert runner.routes and set(runner.routes) == {"direct"}, runner.routes
     return context, converter, runner
 
 
@@ -241,6 +242,7 @@ def test_a_file_extension_that_is_not_plain_is_dropped_and_named(
     converter.convert()
 
     assert started == []
+    assert runner.routes and set(runner.routes) == {"direct"}, runner.routes
     converted = converted_by_source(context)
     assert converted[MIDDLE] == code_text(r_notebook)
     assert converted[FIRST] == code_text(FIRST_NB)
@@ -272,6 +274,7 @@ def test_a_notebook_that_links_out_of_the_tree_is_refused_alone(
     converter.convert()
 
     assert started == []
+    assert runner.routes and set(runner.routes) == {"direct"}, runner.routes
     assert [refused.path for refused in converter.refused_inputs] == [MIDDLE]
     assert_ash_warning_naming(capture, "Skipped converter input", "middle.ipynb")
     converted = converted_by_source(context)

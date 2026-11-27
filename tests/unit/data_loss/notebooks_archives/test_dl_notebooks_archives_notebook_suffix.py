@@ -45,9 +45,11 @@ def _convert(tmp_path, monkeypatch, middle_name):
     )
     use_scan_set(monkeypatch, JUPYTER, paths)
     converter = jupyter_converter(context)
-    started = direct_route(monkeypatch, converter, like_nbconvert())
+    runner = like_nbconvert()
+    started = direct_route(monkeypatch, converter, runner)
     converter.convert()
     assert started == []
+    assert runner.routes and set(runner.routes) == {"direct"}, runner.routes
     return context, converter
 
 

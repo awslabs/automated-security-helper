@@ -62,6 +62,9 @@ def _run(tmp_path, monkeypatch, middle_text, runner, route=direct_route):
     started = route(monkeypatch, converter, runner)
     converter.convert()
     assert started == []
+    # Every launch came through the route the case set up, not the other one.
+    taken = "uv" if route is uv_route else "direct"
+    assert runner.routes and set(runner.routes) == {taken}, runner.routes
     return context, converter
 
 
