@@ -156,6 +156,10 @@ from automated_security_helper.models.core import (
     IgnorePathWithReason,
 )
 from automated_security_helper.utils.log import ASH_LOGGER
+from automated_security_helper.utils.repeated_keys import (
+    RepeatedKeyError,
+    loads_refusing_repeated_keys,
+)
 from automated_security_helper.utils.severity_ladder import (
     SEVERITIES,
     sarif_level_fails_threshold,
@@ -514,10 +518,18 @@ def _read_policy_document(path: Path, named: Path, quote_values: bool) -> object
         raise _refuse(f"{label} could not be parsed {undecoded}")
 
     kind = ""
+    repeated = ""
     try:
         if named.suffix.lower() == ".json":
-            return json.loads(raw)
+            return loads_refusing_repeated_keys(raw)
         return load_config_yaml(raw)
+    except RepeatedKeyError as exc:
+        # Before the ValueError clause below: a repeat is one. The helper's
+        # text names the key and the object holding it, never a value. JSON
+        # keeps only the last of a repeated key, so a second ceiling would
+        # replace the first, and a second list would drop every entry of the
+        # first.
+        repeated = str(exc)
     except (yaml.YAMLError, ValueError, RecursionError) as exc:
         # json.JSONDecodeError and a constructor's ValueError (!!int) are
         # ValueErrors. The type and place only: the parser's message quotes the
@@ -525,6 +537,12 @@ def _read_policy_document(path: Path, named: Path, quote_values: bool) -> object
         # and the constructor's quotes the value (unparsed_config_reason).
         kind = parse_error_kind(exc)
     # Outside the handler, so the parser's error is not its context.
+    if repeated:
+        raise _refuse(
+            f"{label} could not be parsed: {repeated}. JSON keeps only the last "
+            "of a repeated key, so the earlier value would be dropped; remove "
+            "the repeat."
+        )
     raise _refuse(f"{label} could not be parsed {kind}")
 
 
