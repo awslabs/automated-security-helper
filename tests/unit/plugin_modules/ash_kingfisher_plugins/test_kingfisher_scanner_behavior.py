@@ -277,6 +277,11 @@ class TestInvocation:
             _run(scanner, fake, monkeypatch)
         assert "--no-validate" in fake.argv
         assert "scanners.kingfisher.options.validate_credentials" in caplog.text
+        # The warning names the same two sources the plugin page names: a config
+        # inside a git checkout or the scanned directory, and an MCP client.
+        assert "a config inside a git checkout or the scanned directory" in caplog.text
+        assert "or from an MCP client, so it is ignored" in caplog.text
+        assert "sends no credential anywhere" in caplog.text
 
     def test_the_converted_target_is_an_absolute_path(
         self, tree, tmp_path, on_path, monkeypatch

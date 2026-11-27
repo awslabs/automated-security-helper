@@ -83,9 +83,13 @@ Validation
 ----------
 ``options.validate_credentials`` is off, and only the operator can turn it on: the
 way ``snyk-code`` keeps its network-using options out of the scanned tree's reach,
-through ``SET_BY_THE_OPERATOR``. The strict sandbox below grants no network, so
-validation requests cannot succeed inside it; the option is meant for runs outside the
-scanner sandbox.
+through ``SET_BY_THE_OPERATOR``. A setting from a config inside a git checkout or the
+scanned directory, or from an MCP client, is ignored with a warning
+(``_validate_credentials``). The client denial of ``/scanners/kingfisher/**``
+(``config/ash_config.py``, ``ALWAYS_DENIED_PATHS``) refuses a client's setting before
+it gets here, so for a client that clause is defense in depth. The strict sandbox
+below grants no network when it is on, and ``sandbox.mode`` is off by default, so
+validation requests go out once the operator turns validation on.
 
 Sandbox
 -------
@@ -176,9 +180,10 @@ class KingfisherScannerConfigOptions(ScannerOptionsBase):
                 "Let Kingfisher validate each finding against the provider's live "
                 "API. Off by default: ASH runs `kingfisher scan --no-validate`, "
                 "because validation sends the candidate credential to a third party. "
-                "The scanner sandbox grants no network, so validation only works "
-                f"outside it. {SET_BY_THE_OPERATOR} Set by such a config, it is "
-                "ignored with a warning."
+                "The scanner sandbox grants no network when it is on, and "
+                "`sandbox.mode` is off by default, so validation requests go out "
+                f"once the operator turns validation on. {SET_BY_THE_OPERATOR} Set "
+                "by such a config, it is ignored with a warning."
             ),
         ),
     ] = False
@@ -333,7 +338,8 @@ class KingfisherScanner(ScannerPluginBase[KingfisherScannerConfig]):
                 unconfirmed=(
                     "options.validate_credentials, operator-only, sends candidate "
                     "credentials to each provider; the strict sandbox grants no "
-                    "network, so it only works outside the sandbox"
+                    "network when it is on, and sandbox.mode is off by default, so "
+                    "the requests go out once the operator turns validation on"
                 ),
             ),
             output=opsf.OutputFacet(
@@ -480,7 +486,13 @@ class KingfisherScanner(ScannerPluginBase[KingfisherScannerConfig]):
         return None
 
     def _validate_credentials(self) -> bool:
-        """Whether Kingfisher may validate findings against provider APIs."""
+        """Whether Kingfisher may validate findings against provider APIs.
+
+        A true setting from a config inside a git checkout or the scanned directory,
+        or from an MCP client, is ignored with a warning. The client half is defense
+        in depth: ``/scanners/kingfisher/**`` is denied to every client
+        (``ALWAYS_DENIED_PATHS``), which refuses a client's setting first.
+        """
         if not self._options().validate_credentials:
             return False
         return self._operator_gated(

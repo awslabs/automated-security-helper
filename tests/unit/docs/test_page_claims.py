@@ -23254,6 +23254,17 @@ def test_the_kingfisher_page_names_the_pin_the_exit_codes_and_that_validation_is
         "secret from the scanned tree to a third party, and the scanned repository "
         "must not be able to cause that.",
     )
+    assert_on_page(
+        KINGFISHER_PLUGIN,
+        "Set in a config inside one, or by an MCP client, it is ignored with a "
+        "warning and Kingfisher still runs with `--no-validate`.",
+    )
+    assert_on_page(
+        KINGFISHER_PLUGIN,
+        "The scanner sandbox grants Kingfisher no network when it is on, and "
+        "`sandbox.mode` is off by default, so validation requests go out once the "
+        "operator turns validation on.",
+    )
     from automated_security_helper.plugin_modules.ash_kingfisher_plugins.kingfisher_scanner import (
         KingfisherScanner,
         KingfisherScannerConfigOptions,
@@ -23266,6 +23277,11 @@ def test_the_kingfisher_page_names_the_pin_the_exit_codes_and_that_validation_is
     assert KingfisherScanner.success_exit_codes == {0, 200, 205}
     # :171-184, validation off by default, and :513-532, the flag that says so.
     assert KingfisherScannerConfigOptions().validate_credentials is False
+    # The option's own description says about the sandbox what the page says.
+    field = KingfisherScannerConfigOptions.model_fields["validate_credentials"]
+    described = field.description or ""
+    assert "grants no network when it is on" in described, described
+    assert "`sandbox.mode` is off by default" in described, described
     scanner, source, report = _alpha_scanner(KingfisherScanner, tmp_path)
     argv = scanner._build_arguments(source, report)
     assert argv[:2] == ["kingfisher", "scan"], argv
