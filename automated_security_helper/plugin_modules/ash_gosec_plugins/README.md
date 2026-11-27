@@ -52,8 +52,11 @@ gosec loads packages through the `go` command, which opens a link to a source fi
 `go.work.sum` or `vendor/modules.txt`, and builds an imported package through a link to a
 directory. gosec has no option that leaves one path out. ASH does not run it on a
 directory holding such a link leaving it, and the error names the link. A link to a
-directory is refused unless a name in its path cannot be part of an import path, since
-ASH cannot tell which packages are imported. A link to any other file is not opened by
+directory is refused unless a name in its path below its module root (the directory of
+the nearest `go.mod`) cannot be part of an import path, since ASH cannot tell which
+packages are imported. A link leaving the tree in a directory that another link inside
+the tree leads to is judged under that link's name too, and the error then names the
+path the `go` command reaches it by. A link to any other file is not opened by
 the `go` command, so ASH leaves it alone (a header that a cgo file includes is read by
 the C compiler under any name, which ASH does not cover).
 
