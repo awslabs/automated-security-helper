@@ -544,7 +544,25 @@ def _parse_record_file(fd: int, file_name: str) -> Tuple[Optional[Any], Optional
         # JSON null is a record that is no object, like every other non-object;
         # only a file that is gone is "no record".
         return None, "is not a JSON object"
+    if isinstance(value, dict) and _created_is_too_large(value):
+        return None, "holds a created time too large to read (its created field)"
     return value, None
+
+
+def _created_is_too_large(record: Dict[str, Any]) -> bool:
+    """Whether ``created`` is an integer no float can hold.
+
+    Its age is read as a float, which raises for such an integer; one record
+    like that would otherwise stop every sweep, and it would never be aged.
+    """
+    created = record.get("created")
+    if not isinstance(created, int) or isinstance(created, bool):
+        return False
+    try:
+        float(created)
+    except OverflowError:
+        return True
+    return False
 
 
 def _record_or_reason(
