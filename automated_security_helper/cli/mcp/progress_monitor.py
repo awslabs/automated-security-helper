@@ -9,7 +9,17 @@ import asyncio
 import os
 import stat
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 from mcp.server.mcpserver import Context
 
@@ -22,6 +32,7 @@ from automated_security_helper.core.resource_management.scan_registry import (
 )
 from automated_security_helper.core.resource_management.scan_tracking import (
     _SEVERITY_SUMMARY_KEYS,
+    UNKNOWN_SEVERITY,
 )
 from automated_security_helper.utils.log import ASH_LOGGER
 from automated_security_helper.utils.repeated_keys import loads_refusing_repeated_keys
@@ -126,7 +137,7 @@ def _build_findings_summary(severity_counts: dict) -> str:
     )
 
 
-def _findings_in(final_results: dict) -> Tuple[int, dict, List[str]]:
+def _findings_in(final_results: dict) -> Tuple[int, dict, List[str], Optional[str]]:
     """The finding count and per-severity counts of a ``mcp_get_scan_results`` reply.
 
     The reply carries the aggregated results' ``summary_stats``: its
@@ -143,18 +154,25 @@ def _findings_in(final_results: dict) -> Tuple[int, dict, List[str]]:
     no count at all (no ``summary_stats``, or one holding neither a
     ``severity_counts`` nor a ``total``) names that among its problems: only a
     recorded count that reads zero is a clean scan.
+
+    The fourth item is the text for summary keys of ``severity_counts`` (a
+    ``total`` or an ``actionable`` count) that declare findings beyond the
+    buckets, or fewer than them, or None. It is not one of the problems: those
+    counts were read, and the findings beyond the buckets are in the counts
+    returned, as unknown severity.
     """
     problems: List[str] = []
+    summary_note: Optional[str] = None
     stats = final_results.get("summary_stats")
     if stats is None:
         problems.append("the reply records no summary_stats")
-        return 0, {}, problems
+        return 0, {}, problems, None
     if not isinstance(stats, dict):
         problems.append(f"summary_stats is a {type(stats).__name__}, not an object")
-        return 0, {}, problems
+        return 0, {}, problems, None
     if stats.get("severity_counts") is None and stats.get("total") is None:
         problems.append("summary_stats records neither severity_counts nor total")
-        return 0, {}, problems
+        return 0, {}, problems, None
     raw_counts = stats.get("severity_counts")
     severity_counts: Dict[str, int] = {}
     if raw_counts is not None:
@@ -164,11 +182,15 @@ def _findings_in(final_results: dict) -> Tuple[int, dict, List[str]]:
                 f"{type(raw_counts).__name__}, not an object"
             )
         else:
-            severity_counts, unreadable = _readable_counts(raw_counts)
+            severity_counts, unreadable, summary = _readable_counts(raw_counts)
             if unreadable:
                 problems.append(
                     f"severity count(s) {', '.join(unreadable)} of summary_stats "
                     "are not non-negative whole numbers"
+                )
+            if summary is not None:
+                summary_note = _summary_problem(
+                    "severity_counts of summary_stats", summary
                 )
     total = stats.get("total")
     if total is not None and (
@@ -185,7 +207,7 @@ def _findings_in(final_results: dict) -> Tuple[int, dict, List[str]]:
             for severity, count in severity_counts.items()
             if str(severity).lower() != "suppressed"
         )
-    return total, severity_counts, problems
+    return total, severity_counts, problems, summary_note
 
 
 async def _handle_scan_completed(
@@ -235,7 +257,9 @@ async def _handle_scan_completed(
             "Failed to send completion warning",
         )
 
-    findings_count, severity_counts, problems = _findings_in(final_results)
+    findings_count, severity_counts, problems, summary_note = _findings_in(
+        final_results
+    )
 
     if problems:
         unreadable_message = (
@@ -246,6 +270,17 @@ async def _handle_scan_completed(
         connection_alive = await _safe_send(
             connection_alive,
             lambda: ctx.warning(raw_controls_on_one_line(unreadable_message)),  # ty: ignore[deprecated]
+            "Failed to send completion warning",
+        )
+
+    if summary_note is not None:
+        # Summary keys that declare findings beyond the buckets, or fewer than
+        # them: said on their own, since those counts were read, and the counts
+        # sent below already hold what the buckets leave out.
+        logger.warning(summary_note)
+        connection_alive = await _safe_send(
+            connection_alive,
+            lambda: ctx.warning(raw_controls_on_one_line(summary_note)),  # ty: ignore[deprecated]
             "Failed to send completion warning",
         )
 
@@ -387,34 +422,102 @@ def _read_scanner_severity(result_path: Path) -> dict:
     return counts
 
 
-def _readable_counts(severity_counts: dict) -> Tuple[Dict[str, int], List[str]]:
-    """The buckets that are whole numbers of zero or more, and the other buckets' names.
+class _SummaryNote(NamedTuple):
+    """What the summary keys of a count object declare against its buckets.
+
+    ``names`` are the summary keys, through ``repr``. ``unknown`` is how many
+    findings the declared total holds beyond the buckets, which were counted as
+    unknown severity; 0 means the declared total is below the buckets and
+    nothing was added.
+    """
+
+    names: List[str]
+    unknown: int
+
+
+def _readable_counts(
+    severity_counts: dict,
+) -> Tuple[Dict[str, int], List[str], Optional[_SummaryNote]]:
+    """The buckets that are whole numbers of zero or more, the other buckets'
+    names, and what the summary keys declare against the buckets.
 
     A negative bucket would cancel a positive one and a boolean or a fraction
     would be shown as a count, so each is left out and named (through ``repr``,
     never its value) rather than summed.
+
+    A ``total`` or ``actionable`` key is no bucket, and is never worded as one.
+    What it declares is its largest readable ``total``, else its largest
+    readable ``actionable`` (the two are never added). ASH's own total is the sum
+    of the severity counts that are not suppressed, so a total above that sum
+    declares findings the buckets do not hold: the difference is counted as
+    unknown severity (added to an unknown bucket the object already holds), so a
+    merged or hand-written file that records only a total keeps its findings.
+    The third item then names the summary keys and the number. A total below
+    the sum counts the buckets alone and the third item says so; a total equal
+    to it says nothing. With no readable summary value, an object that holds
+    only summary keys is named among the unreadable counts: it never reads as a
+    clean scan.
     """
     readable: Dict[str, int] = {}
     unreadable: List[str] = []
     totals: List[str] = []
+    declared_counts: Dict[str, int] = {}
     for key, count in severity_counts.items():
-        if str(key).lower() in _SEVERITY_SUMMARY_KEYS:
+        is_count = isinstance(count, int) and not isinstance(count, bool) and count >= 0
+        summary_name = str(key).lower()
+        if summary_name in _SEVERITY_SUMMARY_KEYS:
             # A total beside the buckets is no bucket: counted, it would add
-            # findings that do not exist.
+            # findings that do not exist. Its name is kept for the texts, and a
+            # readable value for what it declares.
             totals.append(repr(str(key)))
-        elif (
-            isinstance(key, str)
-            and isinstance(count, int)
-            and not isinstance(count, bool)
-            and count >= 0
-        ):
+            if is_count:
+                declared_counts[summary_name] = max(
+                    count, declared_counts.get(summary_name, 0)
+                )
+        elif isinstance(key, str) and is_count:
             readable[key] = count
         else:
             unreadable.append(repr(str(key)))
-    if totals and not readable:
-        # Counts that are only totals record no bucket: never a clean scan.
-        unreadable.extend(totals)
-    return readable, unreadable
+    declared = declared_counts.get("total", declared_counts.get("actionable"))
+    if declared is None:
+        if totals and not readable:
+            # Counts that are only totals record no bucket: never a clean scan.
+            unreadable.extend(totals)
+        return readable, unreadable, None
+    bucket_sum = sum(
+        count for key, count in readable.items() if key.lower() != "suppressed"
+    )
+    if declared < bucket_sum:
+        return readable, unreadable, _SummaryNote(totals, 0)
+    if declared == bucket_sum:
+        return readable, unreadable, None
+    # The object declares findings its buckets do not hold. They are findings
+    # too: the difference is counted as unknown severity, under an unknown
+    # bucket the object already holds in any letter case, else a new one.
+    unknown_key = next(
+        (key for key in readable if key.lower() == UNKNOWN_SEVERITY), UNKNOWN_SEVERITY
+    )
+    beyond = declared - bucket_sum
+    readable[unknown_key] = readable.get(unknown_key, 0) + beyond
+    return readable, unreadable, _SummaryNote(totals, beyond)
+
+
+def _summary_problem(where: str, note: _SummaryNote) -> str:
+    """The text for summary keys that declare findings beyond the buckets, or fewer.
+
+    *where* names the object (a locator, never a value).
+    """
+    names = ", ".join(note.names)
+    if note.unknown:
+        return (
+            f"{where} records summary count(s) {names} beyond its severity "
+            f"buckets, and {note.unknown} finding(s) were counted as unknown "
+            "severity"
+        )
+    return (
+        f"{where} records a total below its severity buckets; the buckets are "
+        f"counted and summary count(s) {names} are not"
+    )
 
 
 def _format_scanner_message(
@@ -496,7 +599,7 @@ async def _process_scanner_result(
     completed_scanners.add(scanner_key)
 
     try:
-        severity_counts, unreadable = _readable_counts(
+        severity_counts, unreadable, summary = _readable_counts(
             _read_scanner_severity(result_path)
         )
         if unreadable:
@@ -508,6 +611,17 @@ async def _process_scanner_result(
             connection_alive = await _safe_send(
                 connection_alive,
                 lambda: ctx.warning(raw_controls_on_one_line(unreadable_message)),  # ty: ignore[deprecated]
+                "Failed to send warning message",
+            )
+        if summary is not None:
+            # The file's summary keys declare findings beyond its buckets (the
+            # kept counts hold them as unknown severity) or fewer than them:
+            # said once with the file, beside the message that words the counts.
+            summary_message = _summary_problem(f"Result file {result_path}", summary)
+            logger.warning(summary_message)
+            connection_alive = await _safe_send(
+                connection_alive,
+                lambda: ctx.warning(raw_controls_on_one_line(summary_message)),  # ty: ignore[deprecated]
                 "Failed to send warning message",
             )
         message = _format_scanner_message(

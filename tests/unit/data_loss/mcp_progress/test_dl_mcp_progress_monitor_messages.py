@@ -8,6 +8,7 @@ of the other scanners must be unchanged.
 
 import asyncio
 import os
+import re
 from unittest.mock import AsyncMock
 
 import pytest
@@ -98,6 +99,58 @@ def semgrep_only(document):
 def assert_siblings_unchanged(messages):
     assert messages[0] == CONTROL[0]
     assert messages[-1] == CONTROL[2]
+
+
+def semgrep_counts(counts):
+    """Semgrep's document with *counts* as its severity counts and CANARY in a
+    member beside them, where no count reads it."""
+    mutated = with_value_at(MONITOR_DOCUMENTS["semgrep"], "/severity_counts", counts)
+    return with_member(mutated, "", "note", CANARY)
+
+
+def log_texts(capture):
+    return [record.getMessage() for record in ash_warnings(capture)]
+
+
+def said(texts, *needles):
+    """The texts that hold every needle."""
+    return [text for text in texts if all(needle in text for needle in needles)]
+
+
+def assert_said_once(capture, ctx, *needles):
+    """One WARNING on the ash logger and one client warning hold every needle."""
+    assert len(said(log_texts(capture), *needles)) == 1, log_texts(capture)
+    warnings = client_texts(ctx, "warning")
+    assert len(said(warnings, *needles)) == 1, warnings
+
+
+def assert_nothing_else_said(capture, ctx, count):
+    """The monitor said *count* texts to the log and *count* to the client."""
+    assert len(log_texts(capture)) == count, log_texts(capture)
+    assert len(client_texts(ctx, "warning")) == count, client_texts(ctx, "warning")
+
+
+def residual_needles(where, names, beyond):
+    """What the text for a total beyond the buckets holds."""
+    return (
+        where,
+        "summary count(s)",
+        *names,
+        "beyond its severity buckets",
+        f"{beyond} finding(s) were counted as unknown severity",
+    )
+
+
+def assert_no_summary_bucket(message):
+    """No word of the message counts a total or an actionable bucket."""
+    assert re.search(r"\d+ (total|actionable)", message, re.IGNORECASE) is None, message
+
+
+def assert_nothing_echoed(capture, ctx):
+    assert_not_echoed(ash_messages(capture))
+    assert_not_echoed(progress_messages(ctx))
+    for level in ("debug", "info", "warning", "error"):
+        assert_not_echoed(client_texts(ctx, level))
 
 
 def test_the_control_announces_every_scanner(tmp_path, capture):
@@ -295,18 +348,147 @@ def test_a_total_beside_the_buckets_is_no_bucket(tmp_path, capture):
     assert_no_ash_warning(capture)
 
 
-def test_counts_that_are_only_totals_never_read_as_clean(tmp_path, capture):
+@pytest.mark.parametrize(
+    ("counts", "words", "named", "beyond"),
+    [
+        pytest.param({"total": 3}, "3 unknown", ["'total'"], 3, id="a-total"),
+        # The total is read, the actionable count beside it is not added to it.
+        pytest.param(
+            {"TOTAL": 3, "actionable": 2},
+            "3 unknown",
+            ["'TOTAL'", "'actionable'"],
+            3,
+            id="a-total-and-an-actionable-count",
+        ),
+        pytest.param(
+            {"actionable": 2},
+            "2 unknown",
+            ["'actionable'"],
+            2,
+            id="an-actionable-count",
+        ),
+        # Three declared, one in the high bucket: the other two are findings the
+        # buckets do not hold.
+        pytest.param(
+            {"total": 3, "high": 1},
+            "1 high, 2 unknown",
+            ["'total'"],
+            2,
+            id="a-total-beside-a-bucket",
+        ),
+        # A bucket of zero holds nothing, so the whole total is beyond it.
+        pytest.param(
+            {"total": 3, "high": 0},
+            "3 unknown",
+            ["'total'"],
+            3,
+            id="a-total-beside-a-bucket-of-zero",
+        ),
+    ],
+)
+def test_a_total_beyond_the_buckets_is_counted_as_unknown_severity_and_named(
+    tmp_path, capture, counts, words, named, beyond
+):
+    ctx, files = run_monitor(tmp_path, semgrep_only(semgrep_counts(counts)))
+    messages = progress_messages(ctx)
+    # The message words the findings the file declares, as unknown severity, and
+    # no word of it counts a total or an actionable bucket.
+    assert messages[1] == f"semgrep completed source scan: {words}"
+    assert_no_summary_bucket(messages[1])
+    assert_siblings_unchanged(messages)
+    where = str(files["semgrep"])
+    assert_said_once(capture, ctx, *residual_needles(where, named, beyond))
+    assert_nothing_else_said(capture, ctx, 1)
+    assert_nothing_echoed(capture, ctx)
+
+
+def test_a_total_beside_an_unreadable_bucket_is_counted_and_each_is_named(
+    tmp_path, capture
+):
+    ctx, files = run_monitor(
+        tmp_path, semgrep_only(semgrep_counts({"total": 3, "high": CANARY}))
+    )
+    messages = progress_messages(ctx)
+    # The bucket is left out, as before, and the total declares all three.
+    assert messages[1] == (
+        "semgrep completed source scan: 3 unknown; "
+        "severity count(s) 'high' could not be read"
+    )
+    assert_no_summary_bucket(messages[1])
+    assert_siblings_unchanged(messages)
+    where = str(files["semgrep"])
+    assert_said_once(capture, ctx, where, "'high'", "could not be read")
+    assert_said_once(capture, ctx, *residual_needles(where, ["'total'"], 3))
+    assert_nothing_else_said(capture, ctx, 2)
+    # Neither text names the other's key.
+    for text in (*log_texts(capture), *client_texts(ctx, "warning")):
+        assert ("'high'" in text) != ("'total'" in text)
+    assert_nothing_echoed(capture, ctx)
+
+
+def test_a_total_below_the_buckets_counts_the_buckets_and_names_the_file(
+    tmp_path, capture
+):
+    mutated = semgrep_counts({"total": 1, "high": 2, "low": 1})
+    ctx, files = run_monitor(tmp_path, semgrep_only(mutated))
+    messages = progress_messages(ctx)
+    # The buckets are counted, never fewer, and no finding is added beyond them.
+    assert messages[1] == "semgrep completed source scan: 2 high, 1 low"
+    assert_siblings_unchanged(messages)
+    assert_said_once(
+        capture,
+        ctx,
+        str(files["semgrep"]),
+        "'total'",
+        "a total below its severity buckets",
+    )
+    assert_nothing_else_said(capture, ctx, 1)
+    for text in (*log_texts(capture), *client_texts(ctx, "warning")):
+        assert "counted as unknown severity" not in text
+    assert_nothing_echoed(capture, ctx)
+
+
+@pytest.mark.parametrize(
+    ("counts", "words"),
+    [
+        pytest.param({"total": 1, "high": 1}, "1 high", id="a-total-equal-to-a-bucket"),
+        # ASH's own total leaves the suppressed bucket out, so 2 high findings
+        # and a total of 2 agree, and the suppressed count is worded as it was.
+        pytest.param(
+            {"total": 2, "high": 2, "suppressed": 5},
+            "2 high, 5 suppressed",
+            id="a-total-that-leaves-the-suppressed-bucket-out",
+        ),
+    ],
+)
+def test_a_total_that_matches_the_buckets_says_nothing(
+    tmp_path, capture, counts, words
+):
+    ctx, _files = run_monitor(tmp_path, semgrep_only(semgrep_counts(counts)))
+    messages = progress_messages(ctx)
+    assert messages[1] == f"semgrep completed source scan: {words}"
+    assert_siblings_unchanged(messages)
+    assert client_texts(ctx, "warning") == []
+    assert_no_ash_warning(capture)
+    assert_nothing_echoed(capture, ctx)
+
+
+def test_a_total_that_is_text_is_named_as_unreadable_as_before(tmp_path, capture):
     mutated = with_value_at(
-        MONITOR_DOCUMENTS["semgrep"], "/severity_counts", {"total": 3}
+        MONITOR_DOCUMENTS["semgrep"], "/severity_counts", {"total": CANARY}
     )
     ctx, files = run_monitor(tmp_path, semgrep_only(mutated))
     messages = progress_messages(ctx)
+    # No readable summary count, so nothing is declared: the file is named as
+    # holding counts that could not be read, never as a clean scan.
     assert messages[1] == (
         "semgrep completed source scan: severity count(s) 'total' could not be read"
     )
     assert "No issues found" not in messages[1]
     assert_siblings_unchanged(messages)
     assert_ash_warning_naming(capture, str(files["semgrep"]), "'total'")
+    assert_nothing_else_said(capture, ctx, 1)
+    assert_nothing_echoed(capture, ctx)
 
 
 def test_a_total_beside_the_buckets_of_a_completion_reply_is_no_bucket(
@@ -322,14 +504,81 @@ def test_a_total_beside_the_buckets_of_a_completion_reply_is_no_bucket(
     assert_no_ash_warning(capture)
 
 
-def test_completion_counts_that_are_only_totals_never_read_as_clean(
+@pytest.mark.parametrize(
+    ("counts", "words", "beyond"),
+    [
+        pytest.param({"total": 3}, "3 findings: 3 unknown", 3, id="a-total"),
+        # Three declared, one in the critical bucket: the other two are findings
+        # the buckets do not hold.
+        pytest.param(
+            {"critical": 1, "total": 3},
+            "3 findings: 1 critical, 2 unknown",
+            2,
+            id="a-total-beside-a-bucket",
+        ),
+    ],
+)
+def test_a_completion_total_beyond_the_buckets_is_counted_as_unknown_severity(
+    monkeypatch, tmp_path, capture, counts, words, beyond
+):
+    reply = {
+        "success": True,
+        "summary_stats": {"severity_counts": counts, "note": CANARY},
+    }
+    ctx = complete(monkeypatch, tmp_path, reply)
+    assert client_texts(ctx, "info") == [f"Scan completed with {words}"]
+    assert_no_summary_bucket(client_texts(ctx, "info")[0])
+    # Said on its own: these counts were read, so the text is not one of the
+    # counts that could not be.
+    assert_said_once(
+        capture, ctx, *residual_needles("summary_stats", ["'total'"], beyond)
+    )
+    assert_nothing_else_said(capture, ctx, 1)
+    assert not said(client_texts(ctx, "warning"), "could not be read")
+    assert_nothing_echoed(capture, ctx)
+
+
+def test_a_completion_total_below_the_buckets_counts_the_buckets_and_names_it(
     monkeypatch, tmp_path, capture
 ):
-    reply = {"success": True, "summary_stats": {"severity_counts": {"total": 3}}}
+    reply = {
+        "success": True,
+        "summary_stats": {
+            "severity_counts": {"critical": 3, "total": 1},
+            "note": CANARY,
+        },
+    }
     ctx = complete(monkeypatch, tmp_path, reply)
+    assert client_texts(ctx, "info") == ["Scan completed with 3 findings: 3 critical"]
+    assert_said_once(
+        capture,
+        ctx,
+        "summary_stats",
+        "'total'",
+        "a total below its severity buckets",
+    )
+    assert_nothing_else_said(capture, ctx, 1)
+    for text in (*log_texts(capture), *client_texts(ctx, "warning")):
+        assert "counted as unknown severity" not in text
+    assert_nothing_echoed(capture, ctx)
+
+
+def test_a_completion_total_that_is_text_is_named_as_unreadable_as_before(
+    monkeypatch, tmp_path, capture
+):
+    reply = {
+        "success": True,
+        "summary_stats": {"severity_counts": {"total": CANARY}},
+    }
+    ctx = complete(monkeypatch, tmp_path, reply)
+    # No readable summary count, so nothing is declared and nothing is counted:
+    # the reply is named as holding counts that could not be read, never as a
+    # clean scan.
     assert client_texts(ctx, "info") == []
     assert any("'total'" in text for text in client_texts(ctx, "warning"))
-    assert_ash_warning_naming(capture, "'total'")
+    assert_ash_warning_naming(capture, "'total'", "summary_stats")
+    assert_nothing_else_said(capture, ctx, 1)
+    assert_nothing_echoed(capture, ctx)
 
 
 @pytest.mark.parametrize(
