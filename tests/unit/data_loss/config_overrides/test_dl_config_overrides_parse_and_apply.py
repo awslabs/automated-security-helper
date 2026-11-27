@@ -24,6 +24,7 @@ from tests.unit.data_loss.config_yaml_model.dl_config_documents import (
 )
 from tests.unit.data_loss.dl_kit.dl_mutations import CANARY, oversized_text
 from tests.unit.data_loss.dl_kit.dl_oracle import (
+    assert_bytes_unchanged,
     assert_no_ash_warning,
     assert_not_echoed,
     assert_refusal,
@@ -59,10 +60,33 @@ def _through_both_routes(loaded, tmp_path, override):
     return apply, operator
 
 
+def _refused_on(route, loaded, tmp_path, override):
+    """The refusal *override* gets on *route*, once it is shown that the call
+    raised and that the refusal changed nothing: not the config file's bytes on
+    either route, and, on the apply route, not the configuration it was applied
+    to. The operator route loads a configuration of its own and never touches the
+    loaded one, so that check is made on the apply route only."""
+    path, config, dumped = loaded
+    before = path.read_bytes()
+    apply, operator = _through_both_routes(loaded, tmp_path, override)
+
+    with pytest.raises(ASHConfigValidationError) as excinfo:
+        {"apply": apply, "operator": operator}[route]()
+
+    assert_bytes_unchanged(path, before)
+    if route == "apply":
+        assert config.model_dump(mode="json", by_alias=True) == dumped
+        assert survivors(config) == survivors_of(DOCUMENT)
+    return excinfo
+
+
 _MAPPING_APPEND = 'global_settings+={"severity_threshold": "LOW"}'
 _EMPTY_ITEM = "output_formats=[sarif,,html]"
+# The second writing's value holds the canary: the parse refuses the repeat
+# before any check of the value's type, so the refusal has no reason to quote it.
 _REPEAT_OBJECT = (
-    'mcp_resource_management={"max_concurrent_scans":5,"max_concurrent_scans":2}'
+    'mcp_resource_management={"max_concurrent_scans":5,'
+    f'"max_concurrent_scans":"{CANARY}"}}'
 )
 _REPEAT_IN_LIST = (
     'global_settings.ignore_paths=[{"path":"dlcanary-a/","reason":"r","path":"b/"}]'
@@ -71,10 +95,7 @@ _REPEAT_IN_LIST = (
 
 @pytest.mark.parametrize("route", ["apply", "operator"])
 def test_an_append_onto_a_mapping_is_refused(loaded, tmp_path, route):
-    apply, operator = _through_both_routes(loaded, tmp_path, _MAPPING_APPEND)
-
-    with pytest.raises(ASHConfigValidationError) as excinfo:
-        {"apply": apply, "operator": operator}[route]()
+    excinfo = _refused_on(route, loaded, tmp_path, _MAPPING_APPEND)
 
     assert_refusal(
         excinfo,
@@ -83,17 +104,11 @@ def test_an_append_onto_a_mapping_is_refused(loaded, tmp_path, route):
         "'global_settings' holds a mapping, not a list",
     )
     assert "LOW" not in str(excinfo.value)
-    # The configuration is untouched, and its suppressions are all still there.
-    assert loaded[1].model_dump(mode="json", by_alias=True) == loaded[2]
-    assert survivors(loaded[1]) == survivors_of(DOCUMENT)
 
 
 @pytest.mark.parametrize("route", ["apply", "operator"])
 def test_an_empty_list_item_is_refused_naming_its_position(loaded, tmp_path, route):
-    apply, operator = _through_both_routes(loaded, tmp_path, _EMPTY_ITEM)
-
-    with pytest.raises(ASHConfigValidationError) as excinfo:
-        {"apply": apply, "operator": operator}[route]()
+    excinfo = _refused_on(route, loaded, tmp_path, _EMPTY_ITEM)
 
     assert_refusal(
         excinfo,
@@ -137,55 +152,73 @@ def test_a_trailing_comma_in_a_list_loses_nothing(loaded):
 def test_a_repeated_key_in_a_json_value_is_refused(
     loaded, tmp_path, route, override, needles
 ):
-    apply, operator = _through_both_routes(loaded, tmp_path, override)
-
-    with pytest.raises(ASHConfigValidationError) as excinfo:
-        {"apply": apply, "operator": operator}[route]()
+    excinfo = _refused_on(route, loaded, tmp_path, override)
 
     assert_refusal(excinfo, ASHConfigValidationError, *needles)
     assert_not_echoed([str(excinfo.value)])
-    assert loaded[1].model_dump(mode="json", by_alias=True) == loaded[2]
 
 
-def test_a_number_past_the_digit_limit_is_refused_on_the_operator_route(
-    loaded, tmp_path
-):
+@pytest.mark.parametrize(
+    "route, needles",
+    [
+        pytest.param(
+            "apply",
+            (
+                "Failed to apply the config override for 'global_settings.ignore_paths': ValueError",
+            ),
+            id="apply",
+        ),
+        pytest.param(
+            "operator",
+            (
+                "Invalid config override: 'global_settings.ignore_paths'",
+                "could not be read (ValueError)",
+            ),
+            id="operator",
+        ),
+    ],
+)
+def test_a_number_past_the_digit_limit_is_refused(loaded, tmp_path, route, needles):
     limit = sys.get_int_max_str_digits()
-    assert limit > 0
-    _, operator = _through_both_routes(
-        loaded,
-        tmp_path,
-        "global_settings.ignore_paths=[" + "1" * (limit + 1) + "]",
-    )
+    if limit == 0:
+        pytest.skip("this interpreter puts no limit on the digits of a number")
+    override = "global_settings.ignore_paths=[" + "1" * (limit + 1) + "]"
 
-    with pytest.raises(ASHConfigValidationError) as excinfo:
-        operator()
+    excinfo = _refused_on(route, loaded, tmp_path, override)
 
-    assert_refusal(
-        excinfo,
-        ASHConfigValidationError,
-        "Invalid config override: 'global_settings.ignore_paths'",
-        "could not be read (ValueError)",
-    )
+    assert_refusal(excinfo, ASHConfigValidationError, *needles)
 
 
-def test_nesting_past_the_recursion_limit_is_refused_on_the_operator_route(
-    loaded, tmp_path
-):
-    depth = sys.getrecursionlimit() + 100
-    _, operator = _through_both_routes(
-        loaded, tmp_path, "project_name=" + "[" * depth + "]" * depth
-    )
+@pytest.mark.parametrize(
+    "route, needles",
+    [
+        pytest.param(
+            "apply",
+            ("Failed to apply the config override for 'project_name': RecursionError",),
+            id="apply",
+        ),
+        pytest.param(
+            "operator",
+            (
+                "Invalid config override: 'project_name'",
+                "could not be read (RecursionError)",
+            ),
+            id="operator",
+        ),
+    ],
+)
+def test_nesting_past_the_recursion_limit_is_refused(loaded, tmp_path, route, needles):
+    # Fixed, and far past every interpreter's limit. The JSON reader's own limit is
+    # not the interpreter's on every version, so a depth only just past
+    # sys.getrecursionlimit() is refused by the parse on some versions and by the
+    # copy that anchors paths on others; this one is refused at the parse or at the
+    # copy on every version.
+    depth = max(sys.getrecursionlimit(), 50_000) + 100
+    override = "project_name=" + "[" * depth + "]" * depth
 
-    with pytest.raises(ASHConfigValidationError) as excinfo:
-        operator()
+    excinfo = _refused_on(route, loaded, tmp_path, override)
 
-    assert_refusal(
-        excinfo,
-        ASHConfigValidationError,
-        "Invalid config override: 'project_name'",
-        "could not be read (RecursionError)",
-    )
+    assert_refusal(excinfo, ASHConfigValidationError, *needles)
 
 
 def test_an_override_for_a_key_the_model_lacks_is_said_once_on_the_operator_route(
@@ -229,6 +262,9 @@ def test_a_value_that_is_not_an_object_is_refused_by_the_model_naming_the_key(
     _, config, _ = loaded
 
     with pytest.raises(ASHConfigValidationError) as excinfo:
+        # Deliberately not JSON: the closing bracket of the list is missing, so the
+        # value is read as the text it is, and the model refuses text where a list
+        # belongs.
         apply_config_overrides(
             config, ['global_settings.ignore_paths=[{"path":"a/","reason":"r"}']
         )

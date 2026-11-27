@@ -39,7 +39,7 @@ def _get(path, tmp_path, override):
     )
 
 
-def _update(path, tmp_path, setting):
+def _update(path, setting):
     return runner.invoke(
         config_app,
         ["update", "--config", str(path), "--set", setting],
@@ -47,31 +47,37 @@ def _update(path, tmp_path, setting):
 
 
 @pytest.mark.parametrize(
-    "override, needle",
+    "override, key, needle",
     [
         pytest.param(
             'global_settings+={"severity_threshold":"LOW"}',
+            "global_settings",
             "holds a mapping",
             id="get-append-onto-a-mapping",
         ),
         pytest.param(
             "output_formats=[sarif,,html]",
+            "output_formats",
             "empty item at position 2",
             id="get-empty-list-item",
         ),
         pytest.param(
-            "fail_on_findings=maybe", "fail_on_findings", id="get-bad-override"
+            "fail_on_findings=maybe",
+            "fail_on_findings",
+            "fail_on_findings",
+            id="get-bad-override",
         ),
     ],
 )
 def test_config_get_refuses_a_bad_override_and_prints_no_config(
-    config_file, tmp_path, override, needle
+    config_file, tmp_path, override, key, needle
 ):
     before = config_file.read_bytes()
 
     result = _get(config_file, tmp_path, override)
 
     assert result.exit_code == 3, result.output
+    assert key in result.output
     assert needle in result.output
     assert "project_name: demo" not in result.output
     assert_bytes_unchanged(config_file, before)
@@ -88,33 +94,37 @@ def test_config_get_applies_a_good_override_read_only(config_file, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "setting, needle",
+    "setting, key, needle",
     [
         pytest.param(
             'global_settings+={"severity_threshold":"LOW"}',
+            "global_settings",
             "holds a mapping",
             id="update-append-onto-a-mapping",
         ),
         pytest.param(
             'mcp_resource_management={"max_concurrent_scans":5,"max_concurrent_scans":2}',
+            "mcp_resource_management",
             "appears more than once",
             id="update-repeated-json-key",
         ),
         pytest.param(
             "output_formats=[sarif,,html]",
+            "output_formats",
             "empty item at position 2",
             id="update-empty-list-item",
         ),
     ],
 )
 def test_config_update_refuses_a_bad_setting_and_leaves_the_file(
-    config_file, tmp_path, setting, needle
+    config_file, setting, key, needle
 ):
     before = config_file.read_bytes()
 
-    result = _update(config_file, tmp_path, setting)
+    result = _update(config_file, setting)
 
     assert result.exit_code == 3, result.output
+    assert key in result.output
     assert needle in result.output
     assert_bytes_unchanged(config_file, before)
 
@@ -133,6 +143,7 @@ def test_validate_plugin_dependencies_refuses_a_bad_override(config_file, tmp_pa
     )
 
     assert result.exit_code == 3, result.output
+    assert "fail_on_findings" in result.output
     assert_bytes_unchanged(config_file, before)
 
 
