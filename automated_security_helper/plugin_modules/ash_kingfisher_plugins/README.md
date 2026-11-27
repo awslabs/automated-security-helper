@@ -43,6 +43,10 @@ scanners:
       severity_threshold: null
 ```
 
+## Links leaving the tree
+
+Kingfisher follows no link while it walks, to a file or to a directory, so ASH gives it no exclusion for one and refuses nothing for one, except a link named `.git` that leaves the scanned directory, at any depth. Kingfisher's repository audit opens what such a link leads to, so ASH does not run Kingfisher on that directory, and the error names the link.
+
 ## Documentation
 
 Live validation, severity, exit codes, suppressions and offline use: [the Kingfisher plugin page](https://awslabs.github.io/automated-security-helper/docs/plugins/community/kingfisher-plugin/).

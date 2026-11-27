@@ -12,6 +12,7 @@ that serves those captures, so they run on every platform without the binary.
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -30,9 +31,14 @@ from automated_security_helper.plugin_modules.ash_kingfisher_plugins.kingfisher_
     KingfisherScanner,
     KingfisherScannerConfig,
     KingfisherScannerConfigOptions,
+    kingfisher_reads_link,
 )
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
 from automated_security_helper.utils.config_trust import record_provenance
+from automated_security_helper.utils.link_exclusions import (
+    LinkLeavingTree,
+    links_leaving_target,
+)
 from automated_security_helper.utils.sandbox.policy import SandboxRequirements
 
 pytestmark = pytest.mark.unit
@@ -315,6 +321,199 @@ class TestInvocation:
         scanner = _scanner(tree, tmp_path)
         fake = FakeKingfisher()
         _run(scanner, fake, monkeypatch, target=tmp_path / "gone")
+        assert fake.calls == []
+
+
+class TestLinkRule:
+    """Which link leaving the tree Kingfisher reads: a ``.git`` one, and no other.
+
+    v2.19.1 drops every link its walk meets (``src/input.rs`` L128-144). Its search
+    for repositories joins ``.git`` to each directory and follows it
+    (``src/scanner/roots.rs`` L131-133), and each repository found is opened with
+    gix for the audit record (``src/scanner/runner.rs`` L731-732).
+    """
+
+    @pytest.mark.parametrize(
+        "path, is_directory",
+        [
+            (".git", True),
+            (".git", False),
+            ("sub/.git", True),
+            ("a/b/.git", False),
+            (".GIT", True),
+            ("sub/.Git", False),
+        ],
+    )
+    def test_a_git_link_is_read_at_any_depth_whatever_it_leads_to(
+        self, tmp_path, path, is_directory
+    ):
+        assert kingfisher_reads_link(LinkLeavingTree(path, is_directory), tmp_path)
+
+    @pytest.mark.parametrize(
+        "path, is_directory",
+        [
+            ("link_out.txt", False),
+            ("creds", True),
+            (".venv/bin/python", False),
+            (".gitignore", False),
+            (".gitattributes", False),
+            (".github", True),
+            (".git-credentials", False),
+            ("x.git", True),
+            ("git", True),
+            ("repo.git/HEAD", False),
+        ],
+    )
+    def test_any_other_link_is_not_read(self, tmp_path, path, is_directory):
+        assert not kingfisher_reads_link(LinkLeavingTree(path, is_directory), tmp_path)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
+)
+class TestLinks:
+    """A link leaving the tree stops the scan only when it is a ``.git`` link."""
+
+    @pytest.fixture
+    def outside(self, tmp_path) -> Path:
+        """A directory beside the tree: a file, a directory and a pointer file."""
+        outside = tmp_path / "outside"
+        (outside / "dir").mkdir(parents=True)
+        (outside / "secret.txt").write_text("outside\n", encoding="utf-8")
+        (outside / "pointer").write_text("gitdir: ../elsewhere\n", encoding="utf-8")
+        return outside
+
+    @staticmethod
+    def _link(root: Path, rel: str, leads_to: Path) -> None:
+        link = root / rel
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(leads_to, target_is_directory=leads_to.is_dir())
+
+    @pytest.mark.parametrize(
+        "rel, leads_to",
+        [
+            ("link_out.txt", "secret.txt"),
+            ("creds", "dir"),
+            (".venv/bin/python", "secret.txt"),
+            ("deep/er/link_dir", "dir"),
+            (".gitignore", "secret.txt"),
+            (".github", "dir"),
+            ("x.git", "dir"),
+            ("git", "dir"),
+        ],
+        ids=[
+            "file",
+            "directory",
+            "virtual environment interpreter",
+            "nested directory",
+            ".gitignore",
+            ".github",
+            "x.git",
+            "git",
+        ],
+    )
+    def test_a_link_that_is_not_a_git_entry_is_run_on_and_never_named(
+        self, tree, tmp_path, outside, on_path, monkeypatch, rel, leads_to
+    ):
+        self._link(tree, rel, outside / leads_to)
+        fake = FakeKingfisher()
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert [link.path for link in links_leaving_target(tree)] == [rel]
+        assert _findings(report) == POSITIVE_EXPECTED
+        assert len(fake.calls) == 1
+        assert not [arg for arg in fake.argv if arg.endswith(rel)]
+
+    @pytest.mark.parametrize(
+        "rel, leads_to",
+        [
+            (".git", "dir"),
+            (".git", "pointer"),
+            ("sub/.git", "dir"),
+            ("a/b/.git", "pointer"),
+            (".GIT", "dir"),
+        ],
+        ids=[
+            "root, to a directory",
+            "root, to a pointer file",
+            "nested, to a directory",
+            "deeper, to a pointer file",
+            "other case",
+        ],
+    )
+    def test_a_git_link_leaving_the_tree_is_refused_before_the_tool_starts(
+        self, tree, tmp_path, outside, on_path, monkeypatch, rel, leads_to
+    ):
+        self._link(tree, rel, outside / leads_to)
+        fake = FakeKingfisher()
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        text = str(refused.value)
+        assert f"'{rel}': link leaves the scanned tree" in text, text
+        assert "kingfisher's repository audit opens what a .git link leads to" in text
+        assert fake.calls == []
+
+    def test_the_first_git_link_in_path_order_is_the_one_named(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        self._link(tree, "sub/.git", outside / "dir")
+        self._link(tree, ".git", outside / "dir")
+        self._link(tree, "link_out.txt", outside / "secret.txt")
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), FakeKingfisher(), monkeypatch)
+
+        assert "'.git': link leaves the scanned tree" in str(refused.value)
+        assert "sub/.git" not in str(refused.value)
+
+    def test_a_git_link_that_stays_inside_the_tree_is_run_on(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        (tree / "gitdata").mkdir()
+        (tree / "gitdata" / "HEAD").write_text("ref: refs/heads/main\n")
+        (tree / ".git").symlink_to(tree / "gitdata", target_is_directory=True)
+        fake = FakeKingfisher()
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert links_leaving_target(tree) == []
+        assert _findings(report) == POSITIVE_EXPECTED
+        assert len(fake.calls) == 1
+
+    def test_a_git_directory_that_is_no_link_is_run_on(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        (tree / ".git").mkdir()
+        (tree / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+        fake = FakeKingfisher()
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert _findings(report) == POSITIVE_EXPECTED
+        assert len(fake.calls) == 1
+
+    def test_the_converted_target_is_refused_the_same_way(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        converted = tmp_path / "out" / "converted"
+        converted.mkdir(parents=True)
+        (converted / "x.py").write_text("print(1)\n")
+        self._link(converted, "pkg/.git", outside / "dir")
+        fake = FakeKingfisher()
+
+        with pytest.raises(ScannerError) as refused:
+            _run(
+                _scanner(tree, tmp_path),
+                fake,
+                monkeypatch,
+                target=converted,
+                target_type="converted",
+            )
+
+        assert "'pkg/.git': link leaves the scanned tree" in str(refused.value)
         assert fake.calls == []
 
 

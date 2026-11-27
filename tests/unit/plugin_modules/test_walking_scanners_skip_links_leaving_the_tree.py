@@ -37,11 +37,16 @@ the kinds below, so a new one cannot be added without deciding which:
   directory alike (read from its 1.19.7 source, which its scanner module cites). It
   is given no exclusion and refuses nothing, and its behavior test pins that
   ``--path`` names a directory, since a file named there is read through a link.
-- dependency-check, ggshield, gosec, kics, kingfisher, polaris and secretlint refuse
-  such a target too, and the tool is not started. No module, README or capture of
-  them records how the tool treats a link, so no "follows no link" claim can be made
-  for them (polaris reads through one, and ASH only drops its results afterwards).
-  They share snyk-code's refusal text (``utils/link_exclusions.links_leaving_refusal``);
+- kingfisher follows no link while it walks, but its repository audit opens what a
+  ``.git`` link leads to (read from its v2.19.1 source, which its scanner module
+  cites). So it refuses a target holding a ``.git`` link that leaves it, at any depth,
+  and is run on every other tree. ``LINK_CASES`` holds the trees, and the scanner's
+  own behavior test runs the tool on them.
+- dependency-check, ggshield, gosec, kics, polaris and secretlint refuse such a
+  target too, and the tool is not started. No module, README or capture of them
+  records how the tool treats a link, so no "follows no link" claim can be made for
+  them (polaris reads through one, and ASH only drops its results afterwards). They
+  share snyk-code's refusal text (``utils/link_exclusions.links_leaving_refusal``);
   a scanner whose tool is later measured not to follow such links can move to
   ``FOLLOWS_NO_LINK``.
 """
@@ -52,6 +57,7 @@ import contextlib
 import re
 import sys
 from pathlib import Path
+from typing import NamedTuple
 from unittest.mock import patch
 
 import pytest
@@ -124,6 +130,10 @@ LINK_HANDLING = {
     # credsweeper's walk skips every link (credsweeper_scanner.py, "Links leaving the
     # tree": the 1.19.7 source, read and not run).
     "credsweeper": FOLLOWS_NO_LINK,
+    # Kingfisher's walk and its search for repositories drop every link, but its audit
+    # opens what a .git link leads to (kingfisher_scanner.py, "Links leaving the
+    # tree": the v2.19.1 source, read and not run). The trees are LINK_CASES's.
+    "kingfisher": REFUSES_A_REACHABLE_LINK,
     # No module, README or capture of these records how the tool treats a link
     # leaving its target, so no "follows no link" claim can be made: each refuses
     # the target, through utils/link_exclusions.py (unmeasured_link_refusal).
@@ -131,7 +141,6 @@ LINK_HANDLING = {
     "ggshield": REFUSES_THE_TARGET,
     "gosec": REFUSES_THE_TARGET,
     "kics": REFUSES_THE_TARGET,
-    "kingfisher": REFUSES_THE_TARGET,
     "secretlint": REFUSES_THE_TARGET,
     # Polaris reads through such a link (polaris_scanner.py, module docstring) and
     # ASH only drops the results afterwards (_index_target), which none of the other
@@ -444,6 +453,40 @@ HANDLING_FILES = {
 }
 
 
+class LinkCase(NamedTuple):
+    """A tree for a scanner that refuses only a link its tool reads, and what it does.
+
+    ``files`` are added to ``HANDLING_FILES``; ``links`` are made as ``_tree`` makes
+    them (a target of ``outside`` or ``outside/...`` leads out of the tree, any other
+    target to a path inside it). ``refused`` is the path of the link the scanner's
+    refusal names, or None when no link of the tree stops the scan.
+    """
+
+    files: dict[str, str]
+    links: dict[str, str]
+    refused: str | None
+
+
+#: For each scanner of kind REFUSES_A_REACHABLE_LINK, the trees its rule is checked
+#: on: each has a case whose link its tool reads, and one whose link it cannot reach.
+#: The scanner's own behavior test runs the tool on the same trees.
+LINK_CASES: dict[str, dict[str, LinkCase]] = {
+    "kingfisher": {
+        "a .git link to a directory": LinkCase({}, {".git": "outside"}, ".git"),
+        "a .git link to a file": LinkCase({}, {".git": "outside/config.yml"}, ".git"),
+        "a nested .git link": LinkCase({}, {"deep/er/.git": "outside"}, "deep/er/.git"),
+        "a link to a file": LinkCase({}, {"link_out.py": "outside/secret.py"}, None),
+        "a link to a directory": LinkCase({}, {"creds": "outside"}, None),
+        "a virtual environment's interpreter": LinkCase(
+            {}, {".venv/bin/python": "outside/secret.py"}, None
+        ),
+        "a .git link that stays inside the tree": LinkCase(
+            {"gitdata/HEAD": "ref: refs/heads/main\n"}, {".git": "gitdata"}, None
+        ),
+    },
+}
+
+
 @pytest.mark.parametrize("name", sorted(LINK_HANDLING))
 @pytest.mark.unit
 def test_each_scanners_link_handling_holds(tmp_path, monkeypatch, name):
@@ -515,6 +558,10 @@ def test_each_scanners_link_handling_holds(tmp_path, monkeypatch, name):
         assert "link leaves the scanned tree" in refusal, refusal
         return
 
+    if handling == REFUSES_A_REACHABLE_LINK:
+        # Which links it refuses depends on the tool, so its trees are LINK_CASES's.
+        return
+
     if name in _OWN_SCAN:
         argv = _recorded_argv(scanner, source)
     else:
@@ -525,6 +572,50 @@ def test_each_scanners_link_handling_holds(tmp_path, monkeypatch, name):
     else:
         assert handling == FOLLOWS_NO_LINK
         assert naming_the_link == [], argv
+
+
+def _link_case_params():
+    return [
+        pytest.param(name, case_id, id=f"{name}: {case_id}")
+        for name, cases in LINK_CASES.items()
+        for case_id in cases
+    ]
+
+
+@pytest.mark.unit
+def test_every_scanner_that_refuses_a_reachable_link_has_trees_of_both_kinds():
+    """Each has a link its rule refuses and one it leaves alone, so neither is vacuous."""
+    refusing = {
+        name
+        for name, handling in LINK_HANDLING.items()
+        if handling == REFUSES_A_REACHABLE_LINK
+    }
+
+    assert set(LINK_CASES) == refusing
+    for name, cases in LINK_CASES.items():
+        refused = [case_id for case_id, case in cases.items() if case.refused]
+        assert refused, f"{name} has no link its rule refuses"
+        assert len(refused) < len(cases), f"{name} has no link its rule leaves alone"
+
+
+@pytest.mark.parametrize("name, case_id", _link_case_params())
+@pytest.mark.unit
+def test_a_link_is_refused_only_when_its_tool_reads_it(
+    tmp_path, monkeypatch, name, case_id
+):
+    """A link the scanner's tool reads stops the scan: the error names it and the
+    tool is not started. Any other link is left alone by the scanner's own check."""
+    monkeypatch.delenv("ASH_OFFLINE", raising=False)
+    case = LINK_CASES[name][case_id]
+    source = _tree(tmp_path, {**HANDLING_FILES, **case.files}, case.links)
+    _, scanner = _scanner_for(name, source, tmp_path)
+
+    if case.refused is None:
+        scanner._refuse_links_leaving(source)
+        return
+
+    refusal = _refusal(scanner, source)
+    assert f"'{case.refused}': link leaves the scanned tree" in refusal, refusal
 
 
 # ---------------------------------------------------------------------------

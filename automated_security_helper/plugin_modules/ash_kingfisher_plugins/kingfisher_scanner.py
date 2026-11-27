@@ -54,6 +54,34 @@ is read as a flag. The subprocess working directory is the source directory, so
 reported paths are source-relative. Kingfisher writes them with a leading ``./``,
 which ``_post_process_sarif`` removes.
 
+Links leaving the tree
+----------------------
+Kingfisher follows no link while it walks, to a file or to a directory, except that
+its repository audit opens what a ``.git`` link leads to. Read from v2.19.1 (commit
+0b57b812; paths are in Kingfisher's repository unless noted) and the ``ignore`` crate
+it walks with (0.4.34). Following links is off in code and no option turns it on
+(``src/input.rs`` L168, L181). A link entry reaches the visitor with its own metadata
+and is dropped (``src/input.rs`` L128-144), a link to a directory is visited and not
+entered (``crates/ignore/src/walk.rs`` of the ``ignore`` crate, L1777-1779), and the
+search for repositories that runs before the walk skips links too
+(``src/scanner/roots.rs`` L108-110). So ASH gives Kingfisher no exclusion for a link
+and refuses a target for none, except a ``.git`` link.
+
+A directory is a repository when ``.git`` exists in it, tested through links
+(``roots.rs`` L131-133). The search tests the scan root and, with
+``--scan-nested-repos`` (on by default, ``src/cli/commands/inputs.rs`` L425-426), each
+real directory below it (``roots.rs`` L116). Each repository it finds is opened with
+gix for the audit record, whatever ``--git-history`` says (``src/scanner/runner.rs``
+L731-732; ``src/scan_audit.rs`` L478, which reads its HEAD at L530 and its shallow
+state at L571-573). A ``.git`` link that leaves the scanned tree therefore has
+Kingfisher open the repository it leads to. No option keeps it off one: ``--exclude``
+is tested on the walk's entries, and the search joins ``.git`` to a directory instead
+of listing it, so a pattern naming the link does not stop it (``roots.rs`` L104, L116,
+L133). ``_refuse_links_leaving`` refuses a target that holds a ``.git`` link leaving
+it, at any depth, naming the link, before Kingfisher starts (``kingfisher_reads_link``).
+What gix opens inside a real ``.git`` directory was not read, so a link there is not
+refused. This is a reading of the source at that version, not a run of the tool.
+
 Severity
 --------
 Every finding is CRITICAL, SARIF level ``error``, kind ``fail``, as every finding of
@@ -149,7 +177,10 @@ from automated_security_helper.schemas.sarif_schema_model import (
 from automated_security_helper.utils.download_utils import (
     pinned_tool_install_commands,
 )
-from automated_security_helper.utils.link_exclusions import unmeasured_link_refusal
+from automated_security_helper.utils.link_exclusions import (
+    LinkLeavingTree,
+    reachable_link_refusal,
+)
 from automated_security_helper.utils.log import ASH_LOGGER
 from automated_security_helper.utils.sandbox.policy import SandboxRequirements
 from automated_security_helper.utils.scan_output_dirs import committed_output_files
@@ -170,6 +201,22 @@ VALIDATED_EXIT_CODE = 205
 
 #: The option path ``_operator_gated`` is asked about.
 _VALIDATE_OPTION_PATH = "scanners.kingfisher.options.validate_credentials"
+
+#: The entry Kingfisher's search for repositories joins to each directory it visits.
+_GIT_ENTRY = ".git"
+
+
+def kingfisher_reads_link(link: LinkLeavingTree, target: Path) -> bool:
+    """Whether Kingfisher opens ``link``, a link leaving ``target``: a ``.git`` one.
+
+    Every other link is dropped by its walk and by its search for repositories, a
+    link to a file and a link to a directory alike (see "Links leaving the tree" in
+    the module docstring). The name is compared without regard to case: a
+    case-insensitive filesystem opens ``.GIT`` as ``.git``, and ASH does not ask
+    which kind this is. A link to a file counts as well, since gix reads a ``.git``
+    file as the pointer to the repository.
+    """
+    return link.name.casefold() == _GIT_ENTRY
 
 
 class KingfisherScannerConfigOptions(ScannerOptionsBase):
@@ -551,6 +598,29 @@ class KingfisherScanner(ScannerPluginBase[KingfisherScannerConfig]):
     # The scan
     # ------------------------------------------------------------------
 
+    def _refuse_links_leaving(self, target: Path) -> None:
+        """Refuse a target holding a ``.git`` link that leaves it; no other link counts.
+
+        Kingfisher follows no link while it walks, but its repository audit opens
+        what a ``.git`` link leads to (see "Links leaving the tree" in the module
+        docstring). The links come from ``links_leaving_target``, which reads no
+        ignore file and finds a link at any depth.
+
+        Raises:
+            ScannerError: Naming the first such link. Kingfisher is then not run on
+                ``target``.
+        """
+        refusal = reachable_link_refusal(
+            target,
+            "kingfisher",
+            "kingfisher's repository audit opens what a .git link leads to, even with "
+            "--git-history=none. Remove the link, or use --exclude-scanners "
+            "kingfisher.",
+            kingfisher_reads_link,
+        )
+        if refusal is not None:
+            raise ScannerError(refusal)
+
     def _execute_scan(
         self,
         target: Path,
@@ -562,13 +632,11 @@ class KingfisherScanner(ScannerPluginBase[KingfisherScannerConfig]):
         ``global_ignore_paths`` is not translated into Kingfisher flags: it is applied
         to every scanner's SARIF by ``apply_suppressions_to_sarif``.
 
-        A target holding a link whose target leaves it is refused before anything
-        else, with no exit code: how Kingfisher treats such a link has not been
-        measured, so it is not started on one.
+        A target holding a ``.git`` link that leaves it is refused before anything
+        else, with no exit code (``_refuse_links_leaving``). Every other link is left
+        alone: Kingfisher follows none.
         """
-        refusal = unmeasured_link_refusal(target, "kingfisher")
-        if refusal is not None:
-            raise ScannerError(refusal)
+        self._refuse_links_leaving(target)
         if self.results_dir is None:
             raise ScannerError("KingfisherScanner has no results directory")
         # The executor runs this instance over the source and then the converted
