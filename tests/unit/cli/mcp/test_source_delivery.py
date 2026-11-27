@@ -189,7 +189,7 @@ class TestSetSourceGit:
             pid = 1
 
             def communicate(self, timeout=None):
-                return "", ""
+                return b"", b""
 
         def fake_popen(cmd, **kw):
             seen.append((cmd, kw))

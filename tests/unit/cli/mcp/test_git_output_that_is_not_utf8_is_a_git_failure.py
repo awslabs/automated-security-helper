@@ -19,11 +19,11 @@ any other output:
 
 A byte that cannot be decoded is written as its ``\\xNN`` escape, so the message
 keeps it. The bytes used here are invalid as UTF-8 and undefined in Windows code
-page 1252, so they cannot be decoded on either. git's output is read in the
-locale's encoding, so the escape is expected only where that encoding is UTF-8
-(``_keeps_the_bytes``): in a Latin-1 locale every byte decodes, and in a Japanese
-Windows locale some of these bytes pair into characters. The other checks do not
-depend on the locale.
+page 1252, so they cannot be decoded on either. git's messages are read as UTF-8
+on Windows, where git writes UTF-8 whatever the code page is, and in the locale's
+encoding elsewhere. So the escape is expected on Windows and where the locale's
+encoding is UTF-8 (``_keeps_the_bytes``): in a Latin-1 locale every byte decodes.
+The other checks do not depend on the locale.
 
 A failed clone has put part of a tree on disk before git exits, so the stand-in
 writes a file into the clone target whatever its status is, and the tests check
@@ -56,14 +56,18 @@ SESSION = "session-gitdecode"
 #: Invalid as UTF-8 (each is a continuation byte with no lead byte) and undefined
 #: in code page 1252.
 NOT_UTF8 = b"\x81\x8d\x8f\x90\x9d"
-#: How the delivery writes NOT_UTF8 in a message in a UTF-8 locale.
+#: How the delivery writes NOT_UTF8 in a message on Windows and in a UTF-8 locale.
 ESCAPED = "\\x81\\x8d\\x8f\\x90\\x9d"
 
 
 def _keeps_the_bytes(result: Dict[str, Any]) -> None:
-    """The message keeps the undecodable bytes as their escapes, where the locale's
-    encoding is UTF-8, which is the encoding they are invalid in."""
-    if codecs.lookup(locale.getpreferredencoding(False)).name == "utf-8":
+    """The message keeps the undecodable bytes as their escapes, where git's
+    messages are read as UTF-8, the encoding they are invalid in: on Windows, and
+    where the locale's encoding is UTF-8."""
+    if (
+        sys.platform == "win32"
+        or codecs.lookup(locale.getpreferredencoding(False)).name == "utf-8"
+    ):
         assert ESCAPED in result["error"], result
 
 

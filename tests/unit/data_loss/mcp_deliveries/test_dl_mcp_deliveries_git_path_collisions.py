@@ -7,7 +7,9 @@ tool.
 git is replaced by a stand-in that answers with data; nothing is cloned.
 """
 
+import locale
 import os
+import sys
 from unittest.mock import patch
 
 import pytest
@@ -385,3 +387,28 @@ def test_a_lookup_does_not_follow_a_link_or_leave_the_tree(tmp_path):
 def test_the_quotes_git_puts_around_a_path_are_not_part_of_it():
     paths = ["it's.md", "It's.md"]
     assert sd._report_collided_paths(git_collision_stderr(paths)) == paths
+
+
+def test_on_windows_git_output_is_read_as_utf8_whatever_the_code_page(monkeypatch):
+    monkeypatch.setattr(
+        locale, "getpreferredencoding", lambda do_setlocale=True: "cp1252"
+    )
+    name = "docs/" + chr(0xDC) + "ber.md"
+    message = sd._git_message_text((name + "\r\n").encode("utf-8"), windows=True)
+    assert message == name + "\n"
+    listing = sd._git_paths_text((name + NUL).encode("utf-8"), windows=True)
+    assert listing == name + NUL
+    # The control: off Windows the locale's encoding still reads a message.
+    raw = (chr(0xDC) + "ber").encode("utf-8")
+    assert sd._git_message_text(raw, windows=False) == raw.decode("cp1252")
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="os.fsencode does not round-trip a surrogate escape on Windows",
+)
+def test_a_listing_keeps_every_byte_git_wrote_on_posix():
+    raw = b"docs/n\xffte\r.md\0"
+    text = sd._git_paths_text(raw, windows=False)
+    assert "\r" in text
+    assert os.fsencode(text) == raw
