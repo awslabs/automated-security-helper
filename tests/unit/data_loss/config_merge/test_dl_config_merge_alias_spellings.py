@@ -146,6 +146,43 @@ def test_repeated_key_a_base_with_both_spellings_names_what_is_left_out(
     )
 
 
+def _both_spellings(left_out, kept):
+    return (
+        f"mcp_resource_management:\n  max_concurrent_scans: {left_out}\n"
+        f"mcp-resource-management:\n  max_concurrent_scans: {kept}\n"
+    )
+
+
+@pytest.mark.parametrize("lead", ["patch: []\n", ""], ids=["patch-file", "single-file"])
+def test_repeated_key_two_spellings_that_set_equal_values_leave_nothing_out(
+    tmp_path, capture, lead
+):
+    write_text(tmp_path / ".ash.yaml", lead + _both_spellings(KEPT, KEPT))
+
+    config = resolve_config(source_dir=tmp_path)
+
+    assert config.mcp_resource_management.max_concurrent_scans == KEPT
+    assert_no_ash_warning(capture)
+
+
+@pytest.mark.parametrize("lead", ["patch: []\n", ""], ids=["patch-file", "single-file"])
+def test_control_two_spellings_that_set_different_values_are_still_named(
+    tmp_path, capture, lead
+):
+    write_text(tmp_path / ".ash.yaml", lead + _both_spellings(KEPT + 1, KEPT))
+
+    config = resolve_config(source_dir=tmp_path)
+
+    assert config.mcp_resource_management.max_concurrent_scans == KEPT
+    assert_ash_warning_naming(
+        capture,
+        ".ash.yaml",
+        "writes both mcp_resource_management and mcp-resource-management",
+        "leaves out what mcp_resource_management sets (max_concurrent_scans)",
+        "Keep one spelling",
+    )
+
+
 def test_wrong_type_a_value_that_is_not_a_mapping_is_named_as_left_out(
     tmp_path, capture
 ):

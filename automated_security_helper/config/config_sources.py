@@ -3681,13 +3681,18 @@ def _fold(
     """One document's spellings of ``setting``, read as the model reads them.
 
     ``pairs`` holds each spelling the document writes with its value. The
-    spellings a whole setting leaves out are appended to ``found``.
+    spellings a whole setting leaves out are appended to ``found``, except one
+    that sets nothing or sets what the spelling the model reads sets.
     """
     if setting.whole:
         if found is not None and len(pairs) > 1:
-            kept = pairs[-1][0]
+            kept, kept_value = pairs[-1]
             for spelling, value in pairs[:-1]:
-                if value is None or (isinstance(value, dict) and not value):
+                if (
+                    value is None
+                    or value == kept_value
+                    or (isinstance(value, dict) and not value)
+                ):
                     continue
                 keys = (
                     tuple(str(key) for key in value) if isinstance(value, dict) else ()
