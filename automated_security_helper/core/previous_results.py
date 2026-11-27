@@ -237,12 +237,15 @@ class PreviousResults:
                     if not others
                     else f" (only {len(others)} other "
                     f"{'entry' if len(others) == 1 else 'entries'}: "
-                    f"{shown_on_one_line(', '.join(sorted(others)))})"
+                    f"{', '.join(sorted(others))})"
                 )
+                # One pass over the whole message, raw names inside.
                 ASH_LOGGER.warning(
-                    f"{self.held} holds no scan results{detail}, so it is not taken "
-                    "for the previous results; it is removed and the results in "
-                    f"{self.output_dir} are set aside"
+                    shown_on_one_line(
+                        f"{self.held} holds no scan results{detail}, so it is not "
+                        "taken for the previous results; it is removed and the "
+                        f"results in {self.output_dir} are set aside"
+                    )
                 )
                 _remove(self.held)
             else:
@@ -358,9 +361,11 @@ class PreviousResults:
         if not_results:
             count = len(not_results)
             ASH_LOGGER.warning(
-                f"Removed {count} {'entry' if count == 1 else 'entries'} of "
-                f"{directory} that {'is' if count == 1 else 'are'} not scan results: "
-                f"{shown_on_one_line(', '.join(sorted(not_results)))}"
+                shown_on_one_line(
+                    f"Removed {count} {'entry' if count == 1 else 'entries'} of "
+                    f"{directory} that {'is' if count == 1 else 'are'} not scan "
+                    f"results: {', '.join(sorted(not_results))}"
+                )
             )
         if copies:
             count = len(copies)
