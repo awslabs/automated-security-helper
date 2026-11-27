@@ -1,6 +1,7 @@
 """A child config's list replaces the list its bases set: the rule holds and the
 entries it leaves out are named."""
 
+import json
 import re
 
 import pytest
@@ -23,6 +24,12 @@ from tests.unit.data_loss.dl_kit.dl_oracle import (
 )
 
 pytestmark = pytest.mark.unit
+
+#: A key holding a newline. YAML reads one from a double-quoted scalar's escape
+#: (a newline written inside the quotes is folded to a space), and the warning
+#: shows it as that escape's hex form, a backslash then x0a.
+NEWLINE_KEY = "dl" + chr(10) + "key"
+NEWLINE_KEY_SHOWN = "dl" + chr(92) + "x0akey"
 
 BASE = """\
 project_name: dl-base
@@ -210,6 +217,29 @@ def test_unknown_field_a_list_under_a_key_the_model_does_not_read_is_reported(
     assert_ash_warning_naming(
         capture, ".ash.yaml", "/scanners/not-loaded/options/paths", "3 of the 3 entries"
     )
+
+
+def test_unknown_field_a_key_holding_a_newline_is_named_on_one_line(tmp_path, capture):
+    quoted = json.dumps(NEWLINE_KEY)
+    write_text(
+        tmp_path / "base.yaml",
+        f"scanners:\n  not-loaded:\n    options:\n      {quoted}: [a, b, c]\n",
+    )
+    write_text(
+        tmp_path / ".ash.yaml",
+        "extends: base.yaml\n"
+        f"scanners:\n  not-loaded:\n    options:\n      {quoted}: [d]\n",
+    )
+
+    resolve_config(source_dir=tmp_path)
+
+    record = assert_ash_warning_naming(
+        capture,
+        ".ash.yaml",
+        "/scanners/not-loaded/options/" + NEWLINE_KEY_SHOWN,
+        "3 of the 3 entries",
+    )
+    assert chr(10) not in record.getMessage()
 
 
 def test_unknown_field_a_slashed_key_read_from_the_environment_is_not_printed_in_a_pointer(

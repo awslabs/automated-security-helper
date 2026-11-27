@@ -1,6 +1,8 @@
 """The workspace overlay's list replaces the project's list: the rule holds and
 the entries it leaves out are named, once."""
 
+import json
+
 import pytest
 
 from automated_security_helper.config.resolve_config import resolve_config
@@ -22,6 +24,12 @@ pytestmark = pytest.mark.unit
 #: A key the operator's overlay reads from the environment: its resolved value
 #: is what a message must not print.
 PLANTED_KEY = "dl-planted-key-value"
+
+#: A key holding a newline. YAML reads one from a double-quoted scalar's escape
+#: (a newline written inside the quotes is folded to a space), and the warning
+#: shows it as that escape's hex form, a backslash then x0a.
+NEWLINE_KEY = "dl" + chr(10) + "key"
+NEWLINE_KEY_SHOWN = "dl" + chr(92) + "x0akey"
 
 PROJECT = """\
 global_settings:
@@ -135,10 +143,26 @@ def test_unknown_field_a_list_under_a_key_the_model_does_not_read_is_reported(
         "scanners:\n  not-loaded:\n    options:\n      paths: [d]\n",
     )
 
-    record = assert_ash_warning_naming(
-        capture, "/scanners/<key>/options/paths", "3 of the 3 entries"
+    assert_ash_warning_naming(
+        capture, "/scanners/not-loaded/options/paths", "3 of the 3 entries"
     )
-    assert "not-loaded" not in record.getMessage()
+
+
+def test_unknown_field_a_key_holding_a_newline_is_named_on_one_line(tmp_path, capture):
+    quoted = json.dumps(NEWLINE_KEY)
+
+    _resolve(
+        tmp_path,
+        f"scanners:\n  not-loaded:\n    options:\n      {quoted}: [a, b, c]\n",
+        f"scanners:\n  not-loaded:\n    options:\n      {quoted}: [d]\n",
+    )
+
+    record = assert_ash_warning_naming(
+        capture,
+        "/scanners/not-loaded/options/" + NEWLINE_KEY_SHOWN,
+        "3 of the 3 entries",
+    )
+    assert chr(10) not in record.getMessage()
 
 
 def test_unknown_field_a_key_the_overlay_read_from_the_environment_is_not_printed(
@@ -155,7 +179,7 @@ def test_unknown_field_a_key_the_overlay_read_from_the_environment_is_not_printe
     )
 
     record = assert_ash_warning_naming(
-        capture, "/scanners/<key>/options/<value>", "3 of the 3 entries"
+        capture, "/scanners/not-loaded/options/<value>", "3 of the 3 entries"
     )
     assert PLANTED_KEY not in record.getMessage()
     assert_not_echoed(ash_messages(capture), PLANTED_KEY)
