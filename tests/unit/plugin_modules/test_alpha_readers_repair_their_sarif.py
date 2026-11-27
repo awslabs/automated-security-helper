@@ -252,6 +252,47 @@ def test_ferret_reads_a_control_character_inside_a_string(ferret):
     assert _warnings(report) == [_sentence("ferret-scan", _CONTROL)]
 
 
+@pytest.mark.parametrize("base_id", [["%SRCROOT%"], {"id": "%SRCROOT%"}])
+def test_ferret_leaves_out_the_one_result_whose_base_id_is_not_text(ferret, base_id):
+    """The base ids are resolved before the report is read as SARIF. One result with
+    a base id that is a list or an object (neither can be looked up) used to raise
+    there and lose every result; it is left to the reading step, which leaves that
+    result out and keeps the others."""
+    document = _document(_FERRET_TOOL, _result("SSN", 3), _result("EMAIL", 3, "b.txt"))
+    run = document["runs"][0]
+    run["originalUriBaseIds"] = {"%SRCROOT%": {"uri": "file:///src/"}}
+    where = [
+        r["locations"][0]["physicalLocation"]["artifactLocation"]
+        for r in run["results"]
+    ]
+    where[0]["uriBaseId"] = base_id
+    where[1]["uriBaseId"] = "%SRCROOT%"
+
+    report, _ = _ferret_scan(ferret, _encoded(document))
+
+    assert _rule_ids(report) == ["EMAIL"]
+    record = ferret.output_ingest_record
+    assert record is not None
+    assert (record["left_out"], record["results_read"]) == (1, 2)
+    location = report.runs[0].results[0].locations[0].physicalLocation.root
+    assert location.artifactLocation.uri == "file:///src/b.txt"
+
+
+def test_ferret_resolves_nothing_against_a_base_whose_uri_is_not_text(ferret):
+    """A base declared with a uri that is not text cannot be joined to a path: the
+    result keeps its relative location, as for any base that is not declared."""
+    document = _document(_FERRET_TOOL, _result("SSN", 3))
+    run = document["runs"][0]
+    run["originalUriBaseIds"] = {"%SRCROOT%": {"uri": 5}}
+    run["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"][
+        "uriBaseId"
+    ] = "%SRCROOT%"
+
+    report, _ = _ferret_scan(ferret, _encoded(document))
+
+    assert _rule_ids(report) == ["SSN"]
+
+
 def test_ferret_says_nothing_of_a_report_that_needed_no_repair(ferret):
     report, log = _ferret_scan(
         ferret, _encoded(_document(_FERRET_TOOL, _result("SSN", 3)))
