@@ -23651,18 +23651,18 @@ def test_the_kingfisher_page_names_the_pin_the_exit_codes_and_that_validation_is
         "ASH passes `--no-validate` whatever `validate_credentials` says, and one "
         "INFO line in the scan log says the option was not used.",
     )
-    from automated_security_helper.config.client_config_policy import (
-        SHIPPED_DEFAULT_DENIED_PATHS,
-    )
+    from automated_security_helper.config.ash_config import ALWAYS_DENIED_PATHS
     from automated_security_helper.plugin_modules.ash_kingfisher_plugins.kingfisher_scanner import (
         KingfisherScanner,
         KingfisherScannerConfigOptions,
     )
     from automated_security_helper.utils.tool_downloads import TOOL_VERSIONS
 
-    # SHIPPED_DEFAULT_DENIED_PATHS, the newest entry: the whole section a client may not
-    # touch, which is why its setting is refused before the scanner reads it.
-    assert "/scanners/kingfisher/**" in SHIPPED_DEFAULT_DENIED_PATHS[-1]
+    # ALWAYS_DENIED_PATHS: the whole section is denied to every client, whatever
+    # denied_paths a profile writes, because ASH adds these entries to every list.
+    # That is the list "denied to every client" rests on, which is why a client's
+    # setting is refused before the scanner reads it.
+    assert "/scanners/kingfisher/**" in ALWAYS_DENIED_PATHS
 
     # TOOL_VERSIONS, in utils/tool_downloads.py, the pinned release.
     assert TOOL_VERSIONS["kingfisher"] == "v2.19.1"
