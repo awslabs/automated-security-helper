@@ -14,12 +14,10 @@ import sys
 import pytest
 
 from automated_security_helper.base import scanner_plugin as scanner_plugin_module
+from automated_security_helper.utils import install_providers as ip
 from automated_security_helper.utils.install_providers import (
-    FORCED_FILE_CHANGED,
     ForcedBinary,
     forced_binaries_record_path,
-    forced_binaries_record_problem,
-    forced_binary_on_record,
     read_forced_binaries,
     record_forced_binaries,
     validate_forced_binary,
@@ -76,7 +74,7 @@ def _siblings_on_record(tools, bad: str | None) -> None:
     for key in _NAMES:
         if key == bad:
             continue
-        found = forced_binary_on_record(key)
+        found = ip.forced_binary_on_record(key)
         assert isinstance(found, ForcedBinary), (key, found)
         assert found.path == tools[key]
         assert found.sha256 == forced(key, tools[key]).sha256
@@ -85,7 +83,7 @@ def _siblings_on_record(tools, bad: str | None) -> None:
 def test_the_record_as_written_reads_back_whole_with_no_warning(scene, capture):
     tools, path, _ = scene
 
-    assert forced_binaries_record_problem() is None
+    assert ip.forced_binaries_record_problem() is None
     assert set(read_forced_binaries()) == set(_NAMES)
     _siblings_on_record(tools, None)
     assert_no_ash_warning(capture)
@@ -144,13 +142,13 @@ def test_a_record_that_cannot_be_read_says_why(scene, damage, needle):
     tools, path, document = scene
     write_bytes(path, damage(document, tools))
 
-    problem = forced_binaries_record_problem()
+    problem = ip.forced_binaries_record_problem()
 
     assert problem is not None and needle in problem
     assert str(path) in problem
     # The reader's contract is kept: no force is used, and nothing raises.
     assert read_forced_binaries() == {}
-    assert forced_binary_on_record("checkov") == problem
+    assert ip.forced_binary_on_record("checkov") == problem
 
 
 @pytest.mark.parametrize(("damage", "needle"), _DOCUMENT_PROBLEMS)
@@ -158,8 +156,13 @@ def test_a_run_over_a_record_that_cannot_be_read_keeps_its_bytes(
     scene, capture, damage, needle
 ):
     tools, path, document = scene
+    # A value the record carries that no message may repeat.
+    document = with_value_at(
+        document, "/binaries/checkov/recorded_by", "set by " + CANARY
+    )
     write_bytes(path, damage(document, tools))
     before = path.read_bytes()
+    assert CANARY.encode() in before
 
     record_forced_binaries([forced("grype", tools["grype"])])
 
@@ -203,7 +206,7 @@ def test_an_entry_that_cannot_be_used_is_named_and_its_siblings_are_kept(
     tools, path, document = scene
     write_text(path, json_text(damage(document, tools)))
 
-    reason = forced_binary_on_record("semgrep")
+    reason = ip.forced_binary_on_record("semgrep")
 
     assert isinstance(reason, str)
     assert reason.startswith(f"its entry in {path}")
@@ -218,7 +221,7 @@ def test_a_path_with_a_lone_surrogate_is_named_and_raises_nothing(scene):
         path, json_text_with_lone_surrogate_at(document, "/binaries/semgrep/path")
     )
 
-    reason = forced_binary_on_record("semgrep")
+    reason = ip.forced_binary_on_record("semgrep")
 
     assert isinstance(reason, str)
     assert "names a path this system cannot open" in reason
@@ -229,7 +232,7 @@ def test_a_file_that_was_deleted_after_it_was_recorded_is_the_changed_file(scene
     tools, _, _ = scene
     tools["semgrep"].unlink()
 
-    assert forced_binary_on_record("semgrep") == FORCED_FILE_CHANGED
+    assert ip.forced_binary_on_record("semgrep") == ip.FORCED_FILE_CHANGED
     _siblings_on_record(tools, "semgrep")
 
 
@@ -402,6 +405,6 @@ def test_a_forced_file_whose_content_changed_is_no_longer_the_validated_one(scen
     tools["checkov"].write_text("#!/bin/sh\necho replaced\n", encoding="utf-8")
     tools["checkov"].chmod(0o755)
 
-    assert forced_binary_on_record("checkov") == FORCED_FILE_CHANGED
+    assert ip.forced_binary_on_record("checkov") == ip.FORCED_FILE_CHANGED
     _siblings_on_record(tools, "checkov")
     assert forced_binaries_record_path() == path
