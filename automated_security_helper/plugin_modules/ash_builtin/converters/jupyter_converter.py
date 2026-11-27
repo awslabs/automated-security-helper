@@ -109,6 +109,94 @@ _STAGED_NAME = "notebook"
 #: separator or ``..`` would place the output outside the directory it was given.
 _PLAIN_EXTENSION = re.compile(r"\.[A-Za-z0-9_+-]{1,16}")
 
+#: The member names the notebook format itself defines: the only keys a failed
+#: input's reason shows. They are the names in nbformat's JSON schemas for notebook
+#: format 4 and, where format 3 differs, format 3: the top level (``cells``,
+#: ``metadata``, ``nbformat``, ``nbformat_minor``; format 3 keeps its cells under
+#: ``worksheets``), a cell (``cell_type``, ``id``, ``source``, ``metadata``,
+#: ``outputs``, ``attachments``, ``execution_count``; a format 3 code cell keeps its
+#: text under ``input`` and its number under ``prompt_number``), an output
+#: (``output_type``, ``name``, ``text``, ``data``, ``ename``, ``evalue``,
+#: ``traceback``) and the description of the kernel (``kernelspec``,
+#: ``language_info``, ``language``, ``display_name``, ``file_extension``,
+#: ``nbconvert_exporter``). Any other key is the notebook author's own (cell
+#: metadata, widget state, an output's mime types) and can be a token or an id.
+_NOTEBOOK_MEMBERS = frozenset(
+    {
+        "cells",
+        "metadata",
+        "nbformat",
+        "nbformat_minor",
+        "worksheets",
+        "cell_type",
+        "id",
+        "source",
+        "input",
+        "outputs",
+        "attachments",
+        "execution_count",
+        "prompt_number",
+        "output_type",
+        "name",
+        "text",
+        "data",
+        "ename",
+        "evalue",
+        "traceback",
+        "kernelspec",
+        "language_info",
+        "language",
+        "display_name",
+        "file_extension",
+        "nbconvert_exporter",
+    }
+)
+#: The members of the notebook format whose value is a list of objects, so a number
+#: right after one in a path is a position in that list and not a key.
+_NOTEBOOK_LISTS = frozenset({"cells", "worksheets", "outputs"})
+#: What a failed input's reason shows in place of a key the notebook format does
+#: not define.
+_WITHHELD = "withheld"
+#: The most path segments a failed input's reason shows for where a key repeats; a
+#: longer path says how many levels it leaves out.
+_MAX_POINTER_SEGMENTS = 6
+
+
+def _repeat_reason(repeated: RepeatedKeyError) -> str:
+    """Where a notebook writes a key twice, in ASH's own words.
+
+    A key, or a segment of the path to its object, is shown only when it is a
+    member name the notebook format defines (``_NOTEBOOK_MEMBERS``) or a position
+    in one of the format's lists. Any other is shown as ``withheld``: inside
+    cell metadata, widget state or an output's data the keys are the notebook
+    author's, and can be a token or an id. A path of more than
+    ``_MAX_POINTER_SEGMENTS`` segments is shown to that depth and says how many
+    levels lie below it.
+    """
+    key = repeated.key if repeated.key in _NOTEBOOK_MEMBERS else _WITHHELD
+    segments = repeated.pointer.split("/")[1:] if repeated.pointer else []
+    if not segments:
+        return f"key '{key}' appears more than once at the top level"
+    shown = []
+    for index, segment in enumerate(segments[:_MAX_POINTER_SEGMENTS]):
+        is_position = (
+            index > 0
+            and segments[index - 1] in _NOTEBOOK_LISTS
+            and segment.isascii()
+            and segment.isdigit()
+        )
+        shown.append(
+            segment if segment in _NOTEBOOK_MEMBERS or is_position else _WITHHELD
+        )
+    path = "".join(f"/{segment}" for segment in shown)
+    below = len(segments) - len(shown)
+    if below:
+        where = f"{below} level{'' if below == 1 else 's'} below {path}"
+    else:
+        where = f"at {path}"
+    return f"key '{key}' appears more than once in the object {where}"
+
+
 #: nbformat's line when a notebook nbconvert read does not validate; nbconvert logs it
 #: and converts the notebook anyway, leaving out what it cannot render.
 _NBFORMAT_INVALID = "Notebook JSON is invalid"
@@ -235,11 +323,14 @@ def _parse_notebook(
     Decided from the copy before nbconvert runs, so a file that was never a
     notebook (malformed JSON, a Git LFS pointer, a fixture stub) is recorded as
     an input error, which a reviewed suppression can accept, rather than a tool
-    failure, which nothing can. The reason is ASH's own words and quotes nothing
+    failure, which nothing can. The reason is ASH's own words and quotes no value
     from the file: a failed input's reason reaches the results and the reports.
-    A notebook that writes a key twice, at any depth, is refused with the key and
-    where it repeats, since readers disagree on which of the two values is the
-    notebook's.
+    A notebook that writes a key twice, at any depth, is refused with where the
+    key repeats, since readers disagree on which of the two values is the
+    notebook's. The key and the path to its object are shown only as far as the
+    notebook format defines them: any other key is shown as ``withheld``, since a
+    key inside cell metadata, widget state or an output can be a token or an id
+    (``_repeat_reason``).
 
     The structure check follows the declared nbformat version, because nbconvert
     reads every version with ``as_version=4``: a version 4 or later file keeps
@@ -262,8 +353,9 @@ def _parse_notebook(
     except RepeatedKeyError as repeated:
         # Readers disagree on a notebook that writes a key twice: json.loads and
         # nbformat keep the last, a reader that keeps the first gets other cells.
-        # The key and where it repeats name the place; no value is quoted.
-        return None, str(repeated)
+        # Where the key repeats names the place; no value is quoted, and a key the
+        # notebook format does not define is not shown either.
+        return None, _repeat_reason(repeated)
     except ValueError:
         return None, "its text is not JSON"
     except RecursionError:

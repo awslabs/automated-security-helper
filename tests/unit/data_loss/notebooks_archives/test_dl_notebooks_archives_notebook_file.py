@@ -19,6 +19,7 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
     cut_inside,
     json_text,
     json_text_with_repeated_member,
+    with_member,
     with_value_at,
     without_member,
 )
@@ -213,6 +214,97 @@ def test_a_key_written_twice_refuses_that_notebook_and_names_the_key(
         assert needle in failed.reason
     assert_ash_warning_naming(capture, MIDDLE, *needles)
     assert converter.candidate_input_count() == 2
+    assert_not_echoed(
+        ash_messages(capture) + [item.reason for item in converter.failed_inputs]
+    )
+
+
+WITHHELD = jupyter_converter._WITHHELD
+SEGMENT_BOUND = jupyter_converter._MAX_POINTER_SEGMENTS
+
+# A key written twice where a notebook's keys are its author's own: the name of the
+# repeated key, or of an object above it, carries the CANARY. The reason names the
+# place by the notebook format's own words and shows the rest as the placeholder.
+HIDDEN_POSITIONS = {
+    "cell-metadata-key": (
+        with_member(MIDDLE_NB, "/cells/1/metadata", CANARY + "-key", "first"),
+        "/cells/1/metadata/" + CANARY + "-key",
+        "second",
+        f"key '{WITHHELD}' appears more than once in the object at /cells/1/metadata",
+    ),
+    "cell-metadata-parent": (
+        with_member(MIDDLE_NB, "/cells/1/metadata", CANARY + "-group", {"x": 1}),
+        "/cells/1/metadata/" + CANARY + "-group/x",
+        2,
+        (
+            f"key '{WITHHELD}' appears more than once in the object at "
+            f"/cells/1/metadata/{WITHHELD}"
+        ),
+    ),
+    "output-data-key": (
+        with_value_at(
+            MIDDLE_NB,
+            "/cells/1/outputs",
+            [
+                {
+                    "output_type": "display_data",
+                    "data": {CANARY + "-mime": "a"},
+                    "metadata": {},
+                }
+            ],
+        ),
+        "/cells/1/outputs/0/data/" + CANARY + "-mime",
+        "b",
+        (
+            f"key '{WITHHELD}' appears more than once in the object at "
+            "/cells/1/outputs/0/data"
+        ),
+    ),
+}
+
+
+@pytest.mark.parametrize("position", list(HIDDEN_POSITIONS), ids=list(HIDDEN_POSITIONS))
+def test_a_repeated_key_the_notebook_format_does_not_define_is_not_shown(
+    position, tmp_path, monkeypatch, capture
+):
+    document, pointer, second, where = HIDDEN_POSITIONS[position]
+    text = json_text_with_repeated_member(document, pointer, second)
+    assert CANARY in text
+    context, converter, _ = _run(tmp_path, monkeypatch, text)
+
+    _siblings_converted(context, middle_present=False)
+    failed = _refused_input(converter, "not a Jupyter notebook: ")
+    assert failed.reason == "not a Jupyter notebook: " + where
+    assert_ash_warning_naming(capture, MIDDLE, where)
+    assert_not_echoed(
+        ash_messages(capture) + [item.reason for item in converter.failed_inputs]
+    )
+
+
+def test_a_long_path_is_cut_and_says_how_many_levels_it_leaves_out(
+    tmp_path, monkeypatch, capture
+):
+    assert SEGMENT_BOUND >= 3
+    document = MIDDLE_NB
+    pointer = "/cells/1/metadata"
+    for level in range(SEGMENT_BOUND):
+        document = with_member(document, pointer, f"{CANARY}-{level}", {})
+        pointer += f"/{CANARY}-{level}"
+    document = with_member(document, pointer, "x", 1)
+    text = json_text_with_repeated_member(document, pointer + "/x", 2)
+    context, converter, _ = _run(tmp_path, monkeypatch, text)
+
+    _siblings_converted(context, middle_present=False)
+    failed = _refused_input(converter, "not a Jupyter notebook: ")
+    # The repeating object is 3 + SEGMENT_BOUND segments down: the first
+    # SEGMENT_BOUND are shown (three of the format's own words, then the
+    # placeholder), and the 3 below them are counted.
+    shown = "/cells/1/metadata" + f"/{WITHHELD}" * (SEGMENT_BOUND - 3)
+    assert failed.reason == (
+        "not a Jupyter notebook: key "
+        f"'{WITHHELD}' appears more than once in the object 3 levels below {shown}"
+    )
+    assert_ash_warning_naming(capture, MIDDLE, "3 levels below")
     assert_not_echoed(
         ash_messages(capture) + [item.reason for item in converter.failed_inputs]
     )
