@@ -987,9 +987,10 @@ class ScanIncompleteness:
     #: own and not in the payload, which carries the rows.
     missing_reasons: Tuple[Tuple[str, str], ...] = ()
     #: (name, reason) for each scanner whose run ended with a tool ASH could not
-    #: stop; the reason names the process id. Not behind the completeness gate:
-    #: the tool may still write into the output directory after the gate has read
-    #: it, so this one fails the run whatever the gate says.
+    #: stop; the reason names the process id, or, for a record in a shape that is
+    #: no reason, the kind of record. Not behind the completeness gate: the tool
+    #: may still write into the output directory after the gate has read it, so
+    #: this one fails the run whatever the gate says.
     could_not_stop: Tuple[Tuple[str, str], ...] = ()
 
     def __bool__(self) -> bool:
@@ -1052,6 +1053,17 @@ def scanners_that_could_not_stop(
     carry the tool's own output, and a tool that prints the same words is data,
     not a stop that failed. One reason per scanner: they all name the same
     ending, and the exit-code arm prints each row once.
+
+    Every report of a scanner is read, so a record that is no reason is named
+    whatever its place among the reports. The row's reason is the first record
+    that is text. A record that is neither text nor ``None`` (a boolean, a
+    number, a mapping, a list) is no reason, and it fails the run all the same:
+    the key exists to say that a tool could not be stopped, so a record this
+    reader does not recognize is read as that and never as a tool that stopped.
+    The scanner then gets a row when no report of it holds text, and the reason
+    of that row names the kinds of those records, in a fixed order, and never
+    their values. Empty text is named and adds no row of its own, and ``None``
+    is the shape of a run that stopped.
     """
     rows: List[Tuple[str, str]] = []
     if results is None:
@@ -1069,6 +1081,7 @@ def scanners_that_could_not_stop(
             )
             continue
         reason = None
+        not_text_kinds: set[str] = set()
         for key, report in reports.items():
             where = f"additional_reports[{scanner!r}][{key!r}]"
             if not isinstance(report, dict):
@@ -1079,17 +1092,39 @@ def scanners_that_could_not_stop(
                 continue
             recorded = report.get("could_not_stop")
             if isinstance(recorded, str) and recorded:
-                reason = recorded
-                break
-            if recorded is not None:
-                # A record of a tool that could not be stopped, in a shape that is
-                # no reason: said, so it is not passed over unseen. The run's
-                # outcome is unchanged.
-                kind = "empty text" if recorded == "" else type(recorded).__name__
+                # The first reason is the row's. The reports after it are still
+                # read, so a record of this scanner that is no reason is named
+                # whatever its place.
+                if reason is None:
+                    reason = recorded
+                continue
+            if recorded is None:
+                continue
+            if isinstance(recorded, str):
+                # Empty text says nothing about a tool, so it adds no row of its
+                # own; another report of the scanner may still fail the run.
                 ASH_LOGGER.warning(
                     f"The could_not_stop record of {where} is not a reason "
-                    f"(found {kind}); it does not fail the run"
+                    "(found empty text); it does not by itself fail the run"
                 )
+                continue
+            # A record in a shape that is no reason fails closed: the key exists
+            # to say a tool could not be stopped, and a results file ASH did not
+            # write is not read as the tool having stopped. Its kind is named,
+            # never its value.
+            kind = type(recorded).__name__
+            not_text_kinds.add(kind)
+            ASH_LOGGER.warning(
+                f"The could_not_stop record of {where} is not a reason "
+                f"(found {kind}); it fails the run"
+            )
+        if reason is None and not_text_kinds:
+            # Sorted, so the order of the reports does not change the row.
+            reason = (
+                "a stop record that is not a reason (found "
+                + ", ".join(sorted(not_text_kinds))
+                + ")"
+            )
         if reason is not None:
             rows.append((scanner, reason))
     return rows
