@@ -71,9 +71,15 @@ def _assert_every_sibling_reported(yaml_text: str) -> dict:
     scanner names are also in the recorded metadata and in every result, so a
     report that wrote no scanner rows would still hold them. The scanner rows are
     compared by the keys of ``scanner_results``, the rules by the results' own
-    ``ruleId`` and the refused inputs by their ``path``."""
+    ``ruleId`` and the refused inputs by their ``path``.
+
+    The report writes each mapping with its keys sorted, so the scanner rows come
+    out in name order and not in the order the results file wrote them: they are
+    compared as sorted names, and a lost row or an extra one still differs. The
+    rules and the refused inputs are lists, which the report writes in the order
+    the file held them, so those two are compared in that order."""
     document = yaml.safe_load(yaml_text)
-    assert list(document["scanner_results"]) == ROWS
+    assert sorted(document["scanner_results"]) == sorted(ROWS)
     assert [
         result["ruleId"] for result in document["sarif"]["runs"][0]["results"]
     ] == RULES
@@ -347,5 +353,6 @@ def test_results_with_no_findings_and_no_sarif_report_still_report(tmp_path):
     yaml_text = _report_from(tmp_path, _results(tmp_path, document))
 
     # The rows are the report's own: the keys of scanner_results, not names that
-    # the recorded metadata or a result would hold if every row were lost.
-    assert list(yaml.safe_load(yaml_text)["scanner_results"]) == ROWS
+    # the recorded metadata or a result would hold if every row were lost. The
+    # report writes them in name order, so they are compared as sorted names.
+    assert sorted(yaml.safe_load(yaml_text)["scanner_results"]) == sorted(ROWS)
