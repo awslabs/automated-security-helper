@@ -6914,6 +6914,40 @@ def _warn_of_invalid_sarif_elements(path: Path, named: List[str]) -> None:
     )
 
 
+def _readable_result_qualifies(result, threshold_for, run, min_sev_rank: int) -> bool:
+    """Whether a result that could not be judged still qualifies by its own severity.
+
+    The count over the written report reads each result in one step: whether a
+    suppression is in effect, then the scanner's threshold, then the severity.
+    A result whose suppression cannot be read (a ``suppressions`` that is not a
+    list) raises at the first of those, before its severity is looked at, so it
+    is counted as one finding of unknown severity and read at MEDIUM. That
+    reading does not meet a minimum of high or critical, so a result that
+    states HIGH or CRITICAL was set aside for the model's own results, and a
+    scan whose only such finding sat in the report exited 0.
+
+    This reads the severity the result states on its own, apart from the part
+    that raised, and says whether it meets *min_sev_rank* and fails its
+    scanner's threshold. A threshold that cannot be read counts as failing.
+    Only a result given as a mapping is read: anything else has no severity to
+    read. Where the answer is True the caller marks the report as holding a
+    qualifying result; it counts the element as one finding either way, so the
+    count is never lower than without this.
+    """
+    if not isinstance(result, dict):
+        return False
+    try:
+        severity = _resolve_result_severity(result)
+    except (AttributeError, TypeError, KeyError, ValueError):
+        return False
+    if _SEVERITY_RANK.get(severity, 1) < min_sev_rank:
+        return False
+    try:
+        return _result_fails_its_scanner_threshold(result, threshold_for, run)
+    except (AttributeError, TypeError, KeyError, ValueError):
+        return True
+
+
 def _gating_actionable_count(
     results: AshAggregatedResults,
     opts: ScanOptions,
@@ -7035,7 +7069,11 @@ def _gating_actionable_count(
             # What an element that cannot be judged counts as: one finding read
             # at the severity a result with no level is read at (MEDIUM). It
             # then meets --min-severity like any result, so a minimum above
-            # that one is still answered by the model's own results.
+            # that one is still answered by the model's own results. An
+            # element whose severity can still be read is judged by it too
+            # (_readable_result_qualifies): it qualifies on its own when it
+            # meets the minimum and fails its scanner's threshold, so a
+            # minimum above MEDIUM does not set it aside.
             unreadable_qualifies = _SEVERITY_RANK[MinSeverity.MEDIUM] >= min_sev_rank
             # Set when such an element was counted as a finding. A repeated key
             # stands for the findings its first copy may hold.
@@ -7102,13 +7140,20 @@ def _gating_actionable_count(
                     except (AttributeError, TypeError, KeyError, ValueError):
                         # What a malformed mapping raises. The result cannot be
                         # judged, so it counts as one finding of unknown
-                        # severity: it is never dropped.
+                        # severity: it is never dropped. Its own severity, where
+                        # it can still be read, is judged as well, so a result
+                        # that states HIGH or CRITICAL is not lost to the
+                        # MEDIUM reading at a minimum above it.
                         invalid_elements.append(
                             f"runs[{run_number}].results[{result_number}]"
                         )
                         unreadable += 1
                         sarif_active += 1
                         unjudged_counted = True
+                        if _readable_result_qualifies(
+                            r, threshold_for, sarif_run, min_sev_rank
+                        ):
+                            file_has_qualifying = True
                         continue
                     sarif_active += 1
                     if qualifies:

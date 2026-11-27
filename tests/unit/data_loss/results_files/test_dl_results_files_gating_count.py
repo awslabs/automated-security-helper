@@ -368,6 +368,96 @@ def test_an_unreadable_results_still_meets_the_minimum_severity(
     assert _count(tmp_path, results, min_severity) == expected
 
 
+def _one_result_with_an_unreadable_suppression(
+    severity: str, level: str = "error"
+) -> dict:
+    """A report holding ONE result that states *severity* and writes a
+    `suppressions` that is the number 7, where a list is written. Whether the
+    result is suppressed cannot be read; its own severity can."""
+    document = _report_document()
+    document["runs"][0]["results"] = [_finding(0, severity, level)]
+    return with_member(document, "/runs/0/results/0", "suppressions", 7)
+
+
+@pytest.mark.parametrize(
+    "severity, min_severity",
+    [("CRITICAL", "high"), ("CRITICAL", "critical"), ("HIGH", "high")],
+    ids=["critical-at-high", "critical-at-critical", "high-at-high"],
+)
+def test_a_result_whose_suppression_cannot_be_read_is_judged_by_the_severity_it_states(
+    tmp_path, monkeypatch, capture, severity, min_severity
+):
+    """The result states a severity at or above the minimum, and its scanner's
+    threshold (LOW) fails it: only its suppression cannot be read. The model's
+    own results hold nothing, so a count of 0 would show the result was read as
+    a MEDIUM one, which a minimum of high or critical sets aside, and the scan
+    would exit 0 over a finding the report holds."""
+    results, _ = _setup(
+        tmp_path,
+        monkeypatch,
+        _one_result_with_an_unreadable_suppression(severity),
+        model_has_a_finding=False,
+        model_actionable=0,
+    )
+
+    assert _count(tmp_path, results, min_severity) == 1
+    assert_ash_warning_naming(capture, "ash.sarif", "runs[0].results[0]")
+
+
+@pytest.mark.parametrize(
+    "severity, level, min_severity, expected",
+    [
+        # Its own severity reads LOW, below the minimum, and nothing else in the
+        # report or the model qualifies: the minimum still applies.
+        ("LOW", "note", "high", 0),
+        # A minimum it meets, as it did before.
+        ("CRITICAL", "error", "low", 1),
+        # A result that cannot be judged is read at MEDIUM, which a minimum of
+        # medium accepts: the reading is unchanged.
+        ("LOW", "note", "medium", 1),
+    ],
+    ids=["low-note-at-high", "critical-at-low", "low-note-at-medium"],
+)
+def test_a_result_whose_suppression_cannot_be_read_keeps_the_count_it_had(
+    tmp_path, monkeypatch, severity, level, min_severity, expected
+):
+    results, _ = _setup(
+        tmp_path,
+        monkeypatch,
+        _one_result_with_an_unreadable_suppression(severity, level),
+        model_has_a_finding=False,
+        model_actionable=0,
+    )
+
+    assert _count(tmp_path, results, min_severity) == expected
+
+
+def test_a_result_whose_suppression_cannot_be_read_still_has_to_fail_its_scanners_threshold(
+    tmp_path, monkeypatch
+):
+    """The result states HIGH, which meets a minimum of high, but its scanner's
+    threshold is CRITICAL, which a HIGH result does not fail. It is not a
+    qualifying result, so the model's own results (none) answer and the count is
+    0, as for any result its scanner's threshold lets through."""
+    from automated_security_helper.config.ash_config import AshConfig
+
+    results, _ = _setup(
+        tmp_path,
+        monkeypatch,
+        _one_result_with_an_unreadable_suppression("HIGH"),
+        model_has_a_finding=False,
+        model_actionable=0,
+    )
+    results.ash_config = AshConfig.model_validate(
+        {
+            "project_name": "gating",
+            "global_settings": {"severity_threshold": "CRITICAL"},
+        }
+    )
+
+    assert _count(tmp_path, results, "high") == 0
+
+
 WHOLE_FILE_ROWS = {
     "no-runs": (lambda doc: without_member(doc, "/runs"), "runs"),
     "cut": (
@@ -420,6 +510,22 @@ def test_a_key_the_report_writes_twice_counts_its_last_copy_and_is_named(
     assert _count(tmp_path, results) == 3
     assert_ash_warning_naming(capture, "ash.sarif", "key 'results'")
     assert_not_echoed(ash_messages(capture))
+
+
+def test_a_key_the_report_writes_twice_still_counts_its_last_copy_at_a_high_minimum(
+    tmp_path, monkeypatch
+):
+    """The same report, read at a minimum of high: the last copy holds three HIGH
+    results that meet it and fail their scanner's threshold, so the count is
+    theirs (3), not the model's (1)."""
+    text = json_text_with_repeated_member(
+        with_value_at(_report_document(), "/runs/0/results", []),
+        "/runs/0/results",
+        _findings_with_the_canary(),
+    )
+    results, _ = _setup(tmp_path, monkeypatch, text)
+
+    assert _count(tmp_path, results, "high") == 3
 
 
 @pytest.mark.parametrize(
