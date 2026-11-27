@@ -381,7 +381,9 @@ def test_a_definition_whose_name_is_not_utf8_is_refused_before_it_is_read(tmp_pa
     root = tmp_path / "ws"
     root.mkdir()
     name = os.fsdecode(b"ws-" + UNDECODABLE_UTF8 + b".code-workspace")
-    path = write_definition(root, name=name)
+    # The file holds no JSON, so code that read it before judging its name would
+    # refuse with a parse error instead of the name's refusal.
+    path = write_definition(root, name=name, text="{")
 
     with pytest.raises(WorkspacePathNotUtf8Error) as excinfo:
         load_workspace_file(path)

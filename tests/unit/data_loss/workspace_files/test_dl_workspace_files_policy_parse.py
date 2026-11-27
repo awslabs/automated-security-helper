@@ -426,7 +426,10 @@ def test_a_project_config_cannot_be_the_policy_file(tmp_path):
 def test_the_permit_gate_runs_before_any_read(tmp_path, capture):
     root = tmp_path / "ws"
     document = with_value_at(POLICY, "/workspace/suppressions/1/reason", CANARY)
-    path = write_policy(root, document)
+    # The file holds the canary and stops at a key, so it cannot be parsed: code
+    # that read it before the gate would refuse with a parse error instead.
+    text = cut_before(json_text(document), '"ignore_paths"')
+    path = write_policy(root, text=text)
 
     with pytest.raises(WorkspaceDefinitionError) as excinfo:
         resolve_workspace_policy(
