@@ -392,7 +392,6 @@ class TestLinkRule:
         [
             "my docs",
             "docs/my docs",
-            "my dir/pkg",
             "x@v1",
             "a,b",
             "a(b)",
@@ -405,7 +404,46 @@ class TestLinkRule:
     def test_a_link_to_a_directory_no_import_path_can_hold_is_not_read(
         self, tmp_path, path
     ):
+        """With no ``go.mod`` below the target, every element of the path counts."""
         assert not gosec_reads_link(LinkLeavingTree(path, True), tmp_path)
+
+    @pytest.mark.parametrize(
+        "path, module_roots, read",
+        [
+            # The go command joins an import path to the module root, the directory of
+            # the nearest go.mod, so an element above that root is no part of one.
+            ("my dir/pkg", ["my dir"], True),
+            ("my dir/shared", ["my dir"], True),
+            ("a/my dir/pkg", ["a/my dir"], True),
+            ("my dir/sub dir/pkg", ["my dir/sub dir"], True),
+            ("my svc/vendor/github.com/foo/bar", ["my svc"], True),
+            # An element below the root that no import path can hold still exempts it.
+            ("my dir/pkg/my docs", ["my dir"], False),
+            ("my dir/pkg/x@v1", ["my dir"], False),
+            ("a/b c/d", ["a"], False),
+            # The nearest go.mod decides: the one in the link's own directory, then
+            # the ones above it.
+            ("a/b c/d", ["a", "a/b c"], True),
+            ("a/b/c", ["a", "a/b"], True),
+            ("a/b c/d/e f", ["a", "a/b c"], False),
+            # No go.mod at or below the target: the target is the root.
+            ("my dir/pkg", [], False),
+        ],
+    )
+    def test_the_elements_that_count_are_those_below_the_nearest_go_mod(
+        self, tmp_path, path, module_roots, read
+    ):
+        for root in module_roots:
+            (tmp_path / root).mkdir(parents=True, exist_ok=True)
+            (tmp_path / root / "go.mod").write_text("module example.com/m\n")
+
+        assert gosec_reads_link(LinkLeavingTree(path, True), tmp_path) is read
+
+    def test_a_go_mod_at_the_target_is_the_root_the_old_rule_used(self, tmp_path):
+        (tmp_path / "go.mod").write_text("module example.com/m\n")
+
+        assert gosec_reads_link(LinkLeavingTree("pkg/shared", True), tmp_path)
+        assert not gosec_reads_link(LinkLeavingTree("my docs/shared", True), tmp_path)
 
 
 @pytest.mark.skipif(
@@ -536,6 +574,68 @@ class TestLinks:
         assert links_leaving_target(tree) == []
         assert _findings(report) == POSITIVE_EXPECTED
         assert len(fake.calls) == 1
+
+    def test_a_link_in_a_module_below_a_directory_with_a_space_is_refused(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        """``my svc`` holds the module, so the import path is ``example.com/svc/shared``."""
+        (tree / "my svc").mkdir()
+        (tree / "my svc" / "go.mod").write_text("module example.com/svc\n\ngo 1.22\n")
+        self._link(tree, "my svc/shared", outside / "dir")
+        fake = FakeGosec()
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        text = str(refused.value)
+        assert "'my svc/shared': link leaves the scanned tree" in text, text
+        assert "gosec loads packages through the go command" in text
+        assert fake.calls == []
+
+    def test_a_link_in_a_directory_with_a_space_below_a_module_is_run_on(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        """The module is ``my svc``'s, and ``my files`` below it is no import path."""
+        (tree / "my svc").mkdir()
+        (tree / "my svc" / "go.mod").write_text("module example.com/svc\n\ngo 1.22\n")
+        self._link(tree, "my svc/my files/x", outside / "dir")
+        fake = FakeGosec()
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert [link.path for link in links_leaving_target(tree)] == [
+            "my svc/my files/x"
+        ]
+        assert _findings(report) == POSITIVE_EXPECTED
+        assert len(fake.calls) == 1
+
+    def test_a_link_reached_through_a_link_in_a_nested_module_is_refused(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        """The review's shape, in a module below the target: ``pkg/alias`` leads to
+        ``my files``, whose ``x`` leaves the tree, and the root is ``my svc``."""
+        module = tree / "my svc"
+        (module / "pkg").mkdir(parents=True)
+        (module / "go.mod").write_text("module example.com/svc\n\ngo 1.22\n")
+        (module / "main.go").write_text(
+            'package main\n\nimport _ "example.com/svc/pkg/alias/x"\n\nfunc main() {}\n'
+        )
+        (module / "my files").mkdir()
+        (module / "my files" / "x").symlink_to(
+            outside / "dir", target_is_directory=True
+        )
+        (module / "pkg" / "alias").symlink_to(
+            module / "my files", target_is_directory=True
+        )
+        fake = FakeGosec()
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        text = str(refused.value)
+        assert "'my svc/my files/x': link leaves the scanned tree" in text, text
+        assert "reached as 'my svc/pkg/alias/x' through links inside the tree" in text
+        assert fake.calls == []
 
     def test_the_first_link_the_toolchain_reads_is_the_one_named(
         self, tree, tmp_path, outside, on_path, monkeypatch
