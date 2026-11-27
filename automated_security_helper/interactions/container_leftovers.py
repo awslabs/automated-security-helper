@@ -344,7 +344,8 @@ def _why_the_state_dir_was_not_opened(directory: Path) -> Optional[str]:
 
     None for a directory that is not there, which is the state before any run
     has recorded anything. The answer is read from the path after the failed open
-    and only words the warning; nothing is decided from it.
+    (or the failed attempt to make it) and only words the warning; nothing is
+    decided from it.
     """
     try:
         status = os.lstat(directory)
@@ -391,8 +392,11 @@ def _open_state_dir(directory: Path, *, report: bool = True) -> Optional[int]:
     records and no sweep.
 
     A directory refused for what it is (a link, a file, someone else's) is said
-    once per process, at warning, so a sweep that reads nothing says why; one that
-    is not there says nothing. A caller that words the refusal itself passes
+    once per process, at warning, so a sweep that reads nothing says why. So is one
+    that cannot be opened for no reason the path shows: a path this user may not
+    reach, or a directory that is there and that the open refuses. The message
+    names the directory by what chooses it, never by its path. One that is not
+    there says nothing. A caller that words the refusal itself passes
     ``report=False``.
     """
     if sys.platform == "win32":
@@ -479,7 +483,8 @@ def record_container(
 
     Returns the record's path, or None when it could not be written. A run is
     not refused for that: the container then has no sweep owner, which is the
-    state every run was in before records existed.
+    state every run was in before records existed. A state directory it cannot
+    use is said once per process, in the words the sweeps use for it.
     """
     directory = state_dir()
     if directory is None:
@@ -487,18 +492,19 @@ def record_container(
     try:
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     except OSError as e:
-        # Its own reason: a read-only or missing home is not a directory that
-        # belongs to someone else, which is what the warning below says.
+        # Its own reason, at debug: a read-only or missing home is not a directory
+        # that belongs to someone else. Where the path is there but cannot be used
+        # (a file, or a path this user cannot reach), the shared reason follows,
+        # once per process; a path that is not there says nothing.
         ASH_LOGGER.debug(
             f"Not recording container {name}: could not create {directory}: {e}"
         )
+        _say_state_dir_unused(_why_the_state_dir_was_not_opened(directory))
         return None
-    fd = _open_state_dir(directory, report=False)
+    # The refusal is said by the opener, as the sweeps say it: once per process,
+    # without the path.
+    fd = _open_state_dir(directory)
     if fd is None:
-        ASH_LOGGER.warning(
-            f"Could not record container {name} for cleanup: {directory} is not a "
-            "directory of this user's, or is a symlink."
-        )
         return None
     record: Dict[str, Any] = {
         "kind": _KIND_CONTAINER,

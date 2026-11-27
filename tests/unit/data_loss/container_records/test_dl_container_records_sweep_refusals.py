@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -21,6 +23,7 @@ from tests.unit.data_loss.container_records.dl_leftover_state import (
 from tests.unit.data_loss.dl_kit.dl_mutations import CANARY, json_text, write_text
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     ash_messages,
+    ash_warnings,
     assert_ash_warning_naming,
     assert_no_ash_warning,
     assert_not_echoed,
@@ -103,6 +106,103 @@ def test_a_state_directory_that_is_not_there_is_not_named(
     results = list(listed)
 
     assert results == []
+    assert_no_ash_warning(capture)
+
+
+# The same state directory, met when a run takes its record rather than when a
+# later start sweeps: the refusal is said once per process, in the words the sweeps
+# use, and never with the path.
+
+NEW_CONTAINER = "ash-scan-1-0a1b2c3d"
+
+
+def test_a_state_directory_that_cannot_be_reached_is_named_when_a_record_is_taken(
+    tmp_path, monkeypatch, capture
+):
+    state = prepare_state(tmp_path, monkeypatch, name=f"state-{CANARY}")
+    unreachable = str(state)
+    real_lstat = os.lstat
+    real_open = os.open
+
+    def lstat(path, *args, **kwargs):
+        if os.fspath(path) == unreachable:
+            raise PermissionError(errno.EACCES, "Permission denied", unreachable)
+        return real_lstat(path, *args, **kwargs)
+
+    def open_(path, *args, **kwargs):
+        if os.fspath(path) == unreachable:
+            raise PermissionError(errno.EACCES, "Permission denied", unreachable)
+        return real_open(path, *args, **kwargs)
+
+    # This directory's path only: every other path goes to the real call.
+    monkeypatch.setattr(os, "lstat", lstat)
+    monkeypatch.setattr(os, "open", open_)
+
+    recorded = container_leftovers.record_container(NEW_CONTAINER)
+    warnings = ash_warnings(capture)
+
+    assert recorded is None
+    assert len(warnings) == 1
+    assert_ash_warning_naming(
+        capture, container_leftovers.STATE_DIR_ENV, "cannot be opened"
+    )
+    assert_not_echoed(ash_messages(capture))
+
+
+def test_a_symlinked_state_directory_is_named_once_when_a_record_is_taken(
+    tmp_path, monkeypatch, capture
+):
+    state = prepare_state(tmp_path, monkeypatch, name="real-state")
+    link = tmp_path / f"linked-state-{CANARY}"
+    link.symlink_to(state)
+    monkeypatch.setenv(container_leftovers.STATE_DIR_ENV, str(link))
+
+    recorded = container_leftovers.record_container(NEW_CONTAINER)
+    again = container_leftovers.record_container(NEW_CONTAINER + "0")
+    warnings = ash_warnings(capture)
+
+    assert recorded is None
+    assert again is None
+    assert len(warnings) == 1
+    assert_ash_warning_naming(
+        capture, container_leftovers.STATE_DIR_ENV, "is a symbolic link"
+    )
+    assert_not_echoed(ash_messages(capture))
+
+
+def test_a_state_directory_that_is_a_file_is_named_when_a_record_is_taken(
+    tmp_path, monkeypatch, capture
+):
+    prepare_state(tmp_path, monkeypatch)
+    plain = write_text(tmp_path / f"state-file-{CANARY}", "not a directory\n")
+    monkeypatch.setenv(container_leftovers.STATE_DIR_ENV, str(plain))
+
+    recorded = container_leftovers.record_container(NEW_CONTAINER)
+    warnings = ash_warnings(capture)
+
+    assert recorded is None
+    assert len(warnings) == 1
+    assert_ash_warning_naming(
+        capture, container_leftovers.STATE_DIR_ENV, "is not a directory"
+    )
+    assert_not_echoed(ash_messages(capture))
+
+
+def test_a_state_directory_that_is_not_there_and_cannot_be_made_says_nothing_at_warning(
+    tmp_path, monkeypatch, capture
+):
+    prepare_state(tmp_path, monkeypatch)
+    missing = tmp_path / "not-made-yet" / "state"
+    monkeypatch.setenv(container_leftovers.STATE_DIR_ENV, str(missing))
+
+    def refuse(self, *args, **kwargs):
+        raise PermissionError(errno.EACCES, "Permission denied", str(self))
+
+    monkeypatch.setattr(Path, "mkdir", refuse)
+
+    recorded = container_leftovers.record_container(NEW_CONTAINER)
+
+    assert recorded is None
     assert_no_ash_warning(capture)
 
 
