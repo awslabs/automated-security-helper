@@ -17,13 +17,14 @@ A document that is not valid is refused with :class:`JsonSpanError`, which carri
 these files can hold tokens.
 
 When an object repeats a key the last value wins, as in ``json.loads``, and the span table
-holds the last occurrence too.
+holds the last occurrence too. Each repeat is recorded in ``JsonSpans.repeats``, so a
+reader can name what the last value replaced.
 """
 
 import bisect
 import json
 import re
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 from automated_security_helper.utils.mcp_config.model import (
     Span,
@@ -48,6 +49,15 @@ class JsonSpanError(ValueError):
         self.col = col
 
 
+class RepeatedMember(NamedTuple):
+    """A key an object writes again: the member's pointer, then the span of the key
+    written earlier and of the key written later (the value read is the later one)."""
+
+    pointer: str
+    earlier: Span
+    later: Span
+
+
 class JsonSpans:
     """The parsed value and its span tables."""
 
@@ -56,10 +66,12 @@ class JsonSpans:
         value: Any,
         spans: Dict[str, Span],
         key_spans: Dict[str, Span],
+        repeats: Optional[List[RepeatedMember]] = None,
     ):
         self.value = value
         self.spans = spans
         self.key_spans = key_spans
+        self.repeats = list(repeats or [])
 
 
 class _Parser:
@@ -69,6 +81,7 @@ class _Parser:
         self.i = 0
         self.spans: Dict[str, Span] = {}
         self.key_spans: Dict[str, Span] = {}
+        self.repeats: List[RepeatedMember] = []
         self._line_starts: List[int] = [0]
         for m in re.finditer("\n", text):
             self._line_starts.append(m.end())
@@ -208,8 +221,13 @@ class _Parser:
             self.i += 1
             self.skip()
             child = pointer_join(pointer, key)
+            earlier = self.key_spans.get(child) if key in members else None
             members[key] = self.parse_value(child, depth + 1)
             self.key_spans[child] = self.span(key_start, key_end)
+            if earlier is not None:
+                self.repeats.append(
+                    RepeatedMember(child, earlier, self.key_spans[child])
+                )
             self.skip()
             if self.i >= self.n:
                 raise self.fail("unterminated object")
@@ -224,4 +242,4 @@ def parse_json_with_spans(text: str) -> JsonSpans:
     """Parse ``text`` and return the value with its pointer-to-span tables."""
     parser = _Parser(text)
     value = parser.parse_document()
-    return JsonSpans(value, parser.spans, parser.key_spans)
+    return JsonSpans(value, parser.spans, parser.key_spans, parser.repeats)

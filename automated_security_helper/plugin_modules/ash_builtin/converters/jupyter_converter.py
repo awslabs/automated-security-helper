@@ -52,6 +52,10 @@ from automated_security_helper.utils.get_scan_set import (
     scan_set,
 )
 from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
+from automated_security_helper.utils.repeated_keys import (
+    RepeatedKeyError,
+    loads_refusing_repeated_keys,
+)
 from automated_security_helper.utils.normalizers import get_normalized_filename
 from automated_security_helper.utils.suppression_matcher import (
     active_ignore_paths,
@@ -104,6 +108,26 @@ _STAGED_NAME = "notebook"
 #: exporter appends the notebook's value to the output name, so one holding a path
 #: separator or ``..`` would place the output outside the directory it was given.
 _PLAIN_EXTENSION = re.compile(r"\.[A-Za-z0-9_+-]{1,16}")
+
+#: nbformat's line when a notebook nbconvert read does not validate; nbconvert logs it
+#: and converts the notebook anyway, leaving out what it cannot render.
+_NBFORMAT_INVALID = "Notebook JSON is invalid"
+#: How nbformat's message places a cell: ``instance['cells'][3]``.
+_NBFORMAT_CELL = re.compile(r"\['cells'\]\[(\d+)\]")
+
+
+def _invalid_cells(stderr: object) -> Optional[List[str]]:
+    """The ``/cells/N`` pointers nbformat names in nbconvert's stderr, in cell order
+    (``[]`` when it names none), or None when nbconvert reported no validation error.
+
+    Only positions are read: the message quotes the offending value, and none of
+    that text is returned.
+    """
+    if not isinstance(stderr, str) or _NBFORMAT_INVALID not in stderr:
+        return None
+    indexes = sorted({int(found) for found in _NBFORMAT_CELL.findall(stderr)})
+    return [f"/cells/{index}" for index in indexes]
+
 
 #: The most bytes of UTF-8 the folded part of a converted file's name may take.
 #: A file name is 255 bytes at most on the common filesystems; the rest of the
@@ -213,6 +237,9 @@ def _parse_notebook(
     an input error, which a reviewed suppression can accept, rather than a tool
     failure, which nothing can. The reason is ASH's own words and quotes nothing
     from the file: a failed input's reason reaches the results and the reports.
+    A notebook that writes a key twice, at any depth, is refused with the key and
+    where it repeats, since readers disagree on which of the two values is the
+    notebook's.
 
     The structure check follows the declared nbformat version, because nbconvert
     reads every version with ``as_version=4``: a version 4 or later file keeps
@@ -231,7 +258,12 @@ def _parse_notebook(
     except UnicodeDecodeError:
         return None, "its text is not UTF-8"
     try:
-        notebook = json.loads(text)
+        notebook = loads_refusing_repeated_keys(text)
+    except RepeatedKeyError as repeated:
+        # Readers disagree on a notebook that writes a key twice: json.loads and
+        # nbformat keep the last, a reader that keeps the first gets other cells.
+        # The key and where it repeats name the place; no value is quoted.
+        return None, str(repeated)
     except ValueError:
         return None, "its text is not JSON"
     except RecursionError:
@@ -686,8 +718,34 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
             getattr(verdict, "version", None),
         )
 
+    def _report_invalid_notebook(self, display: Optional[str], stderr: object) -> None:
+        """Say so when nbconvert exited 0 on a notebook nbformat reports invalid.
+
+        nbconvert keeps what it can read of such a notebook, so the run reads as a
+        success while a cell may be missing from the converted file. The warning
+        names the notebook and the cells nbformat names, never a value: the report
+        quotes the offending value, so none of its text is logged.
+        """
+        cells = _invalid_cells(stderr)
+        if cells is None or display is None:
+            return
+        where = ", ".join(cells) if cells else "a place it did not name"
+        shown = relative_display(display, self.context.source_dir)
+        ASH_LOGGER.warning(
+            shown_on_one_line(
+                f"nbconvert converted '{shown}' although nbformat reports it invalid "
+                f"at {where}; the converted file may lack what nbconvert could not read"
+            ),
+            extra=NO_MARKUP,
+        )
+
     def _execute_nbconvert_via_uv(
-        self, cmd: List[str], timeout: int = 60, cwd: Optional[Path] = None
+        self,
+        cmd: List[str],
+        timeout: int = 60,
+        cwd: Optional[Path] = None,
+        *,
+        display: Optional[str] = None,
     ) -> bool:
         """Execute jupyter nbconvert command via UV tool runner.
 
@@ -716,7 +774,7 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
         if cwd is None:
             with tempfile.TemporaryDirectory(prefix="ash-nbconvert-cwd-") as empty:
                 return self._execute_nbconvert_via_uv(
-                    cmd, timeout=timeout, cwd=Path(empty)
+                    cmd, timeout=timeout, cwd=Path(empty), display=display
                 )
         try:
             from automated_security_helper.utils.uv_tool_runner import (
@@ -785,6 +843,7 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
             # and it converted nothing ASH can rely on.
             if run_succeeded(result):
                 ASH_LOGGER.debug("jupyter execution via UV succeeded")
+                self._report_invalid_notebook(display, getattr(result, "stderr", None))
                 return True
             if isinstance(result, PostRunErrorProcess):
                 # ASH's failure after the start, whatever the code: no verdict
@@ -877,7 +936,10 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
             return False
 
     def _notebooks_in_scan_set(self) -> List[str]:
-        """Every ``.ipynb`` in the scan set, found without invoking nbconvert.
+        """Every notebook in the scan set, found without invoking nbconvert.
+
+        A name ending in ``.ipynb`` in any case counts, as the archive converter reads
+        a member's suffix, so a capital suffix does not hide a notebook.
 
         Extracted from ``convert`` so ``candidate_input_count`` can answer from the same
         predicate rather than a second copy of it. A second copy is the specific thing to
@@ -904,7 +966,7 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
                 None if workspace_output_dir is None else str(workspace_output_dir)
             ),
         )
-        return [f for f in ipynb_files if f.endswith(".ipynb")]
+        return [f for f in ipynb_files if f.lower().endswith(".ipynb")]
 
     def _would_hand_to_nbconvert(self, ipynb_file: str) -> bool:
         """Whether convert() would launch nbconvert on this notebook: its content,
@@ -1032,7 +1094,10 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
 
     @staticmethod
     def _stage_notebook(
-        content: bytes, staged: Path, notebook: Optional[Dict[str, Any]] = None
+        content: bytes,
+        staged: Path,
+        notebook: Optional[Dict[str, Any]] = None,
+        display: Optional[str] = None,
     ) -> str:
         """Write the notebook nbconvert will read, and choose its exporter.
 
@@ -1079,6 +1144,17 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
                     ):
                         del language_info["file_extension"]
                         removed = True
+                        if display is not None:
+                            ASH_LOGGER.warning(
+                                shown_on_one_line(
+                                    f"Converting '{display}': "
+                                    "/metadata/language_info/file_extension is not "
+                                    "a plain extension, so the copy nbconvert reads "
+                                    "leaves it out and the converted file takes "
+                                    "nbconvert's default extension"
+                                ),
+                                extra=NO_MARKUP,
+                            )
                 if removed:
                     content = json.dumps(notebook).encode("utf-8")
         staged.write_bytes(content)
@@ -1145,7 +1221,9 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
 
         sandboxed = sandbox_requested(self.context)
         if not sandboxed and self.use_uv_tool and self._nbconvert_route in (None, "uv"):
-            if self._execute_nbconvert_via_uv(cmd, timeout=60, cwd=run_dir):
+            if self._execute_nbconvert_via_uv(
+                cmd, timeout=60, cwd=run_dir, display=display
+            ):
                 return
             # uv was the check's choice, so no jupyter-nbconvert from PATH runs in
             # its place: a second run after nbconvert failed on the notebook would
@@ -1237,6 +1315,7 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
             raise subprocess.CalledProcessError(
                 result.returncode, direct, result.stdout, result.stderr
             )
+        self._report_invalid_notebook(display, getattr(result, "stderr", None))
 
     def _output_base(self, ipynb_file: str, taken: Dict[str, str]) -> Path:
         """``<results_dir>/<name>-converted``, where this notebook's output goes.
@@ -1485,7 +1564,12 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
                     run_dir.mkdir()
                     output_dir = Path(nbconvert_out)
                     staged_notebook = run_dir.joinpath(f"{_STAGED_NAME}.ipynb")
-                    exporter = self._stage_notebook(content, staged_notebook, parsed)
+                    exporter = self._stage_notebook(
+                        content,
+                        staged_notebook,
+                        parsed,
+                        relative_display(ipynb_file, self.context.source_dir),
+                    )
                     with confinement:
                         self._run_nbconvert(
                             staged_notebook, output_dir, ipynb_file, exporter

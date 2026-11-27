@@ -134,15 +134,54 @@ def _scalar_text(value: Any) -> Optional[str]:
     return None
 
 
-def _string_map(value: Any) -> Dict[str, str]:
+def _note(
+    notes: Optional[List[str]],
+    pointer: str,
+    sentence: str,
+    spans: Dict[str, Span],
+    key_spans: Dict[str, Span],
+) -> None:
+    """Add one note, ``<pointer> <sentence> (line N)``; a no-op without ``notes``."""
+    if notes is not None:
+        notes.append(f"{pointer} {sentence}{_on_line(pointer, key_spans, spans)}")
+
+
+def _string_map(
+    value: Any,
+    pointer: str = "",
+    what: str = "",
+    notes: Optional[List[str]] = None,
+    spans: Optional[Dict[str, Span]] = None,
+    key_spans: Optional[Dict[str, Span]] = None,
+) -> Dict[str, str]:
+    spans = spans or {}
+    key_spans = key_spans or {}
     if not isinstance(value, dict):
+        _note(
+            notes,
+            pointer,
+            f"is not an object, so the server is read with no {what}",
+            spans,
+            key_spans,
+        )
         return {}
     out: Dict[str, str] = {}
     for key, item in value.items():
         text = _scalar_text(item)
         if text is not None:
             out[str(key)] = text
+        else:
+            _note(
+                notes,
+                pointer_join(pointer, str(key)),
+                f"is not a string, number or boolean, so it is left out of the {what}",
+                spans,
+                key_spans,
+            )
     return out
+
+
+_NOT_TEXT = "is not a non-empty string, so it is not read as the server's"
 
 
 def _entry(
@@ -153,7 +192,14 @@ def _entry(
     pointer: str,
     spans: Dict[str, Span],
     key_spans: Dict[str, Span],
+    notes: Optional[List[str]] = None,
 ) -> McpServerEntry:
+    def note(field_pointer: str, sentence: str) -> None:
+        _note(notes, field_pointer, sentence, spans, key_spans)
+
+    def field_note(field: str, sentence: str) -> None:
+        note(pointer_join(pointer, field), sentence)
+
     url: Optional[str] = None
     url_pointer: Optional[str] = None
     implied_transport: Optional[str] = None
@@ -164,6 +210,8 @@ def _entry(
             url_pointer = pointer_join(pointer, field)
             implied_transport = implied
             break
+        if field in raw:
+            field_note(field, f"{_NOT_TEXT} url")
 
     transport = implied_transport
     if transport is None:
@@ -172,9 +220,28 @@ def _entry(
             if isinstance(candidate, str) and candidate:
                 transport = candidate
                 break
+            if field in raw:
+                field_note(field, f"{_NOT_TEXT} transport")
 
     command = raw.get("command")
+    if "command" in raw and not isinstance(command, str):
+        field_note("command", "is not a string, so the server is read with no command")
     args = raw.get("args")
+    if "args" in raw and not isinstance(args, list):
+        field_note("args", "is not a list, so the server is read with no arguments")
+    arguments: List[str] = []
+    if isinstance(args, list):
+        for index, item in enumerate(args):
+            text = _scalar_text(item)
+            if text is None:
+                note(
+                    pointer_join(pointer_join(pointer, "args"), str(index)),
+                    "is not a string, number or boolean, so it is left out of the "
+                    "arguments",
+                )
+            else:
+                arguments.append(text)
+    headers_field = "headers" if "headers" in raw else "http_headers"
     approve = {field: raw[field] for field in fmt.auto_approve_fields if field in raw}
     prefix = pointer + "/"
     return McpServerEntry(
@@ -184,14 +251,26 @@ def _entry(
         pointer=pointer,
         kind="remote" if url is not None else "stdio",
         command=command if isinstance(command, str) else None,
-        args=[t for t in (_scalar_text(a) for a in args) if t is not None]
-        if isinstance(args, list)
-        else [],
-        env=_string_map(raw.get("env")),
+        args=arguments,
+        env=_string_map(
+            raw.get("env"),
+            pointer_join(pointer, "env"),
+            "environment",
+            notes if "env" in raw else None,
+            spans,
+            key_spans,
+        ),
         url=url,
         url_pointer=url_pointer,
         transport=transport,
-        headers=_string_map(raw.get("headers", raw.get("http_headers"))),
+        headers=_string_map(
+            raw.get(headers_field),
+            pointer_join(pointer, headers_field),
+            "headers",
+            notes if headers_field in raw else None,
+            spans,
+            key_spans,
+        ),
         auto_approve=approve,
         spans={k: v for k, v in spans.items() if k == pointer or k.startswith(prefix)},
         key_spans={
@@ -200,8 +279,43 @@ def _entry(
     )
 
 
+def _on_line(pointer: str, key_spans: Dict[str, Span], spans: Dict[str, Span]) -> str:
+    """`` (line N)`` for the key at ``pointer``, else its value, else nothing."""
+    span = key_spans.get(pointer) or spans.get(pointer)
+    return f" (line {span.line})" if span is not None else ""
+
+
+def _repeat_notes(repeats: Any) -> List[str]:
+    """One line for each key the document writes more than once.
+
+    The records are grouped by pointer in document order: the first gives the line of
+    the earlier writing and of the later one, each further record adds its later line.
+    The value read is the last, as ``json.loads`` reads it. A line names the pointer
+    and the lines, never a value.
+    """
+    lines_by_pointer: Dict[str, List[int]] = {}
+    for repeat in repeats:
+        lines = lines_by_pointer.setdefault(repeat.pointer, [repeat.earlier.line])
+        lines.append(repeat.later.line)
+    notes: List[str] = []
+    for pointer, lines in lines_by_pointer.items():
+        joined = (
+            " and ".join(str(n) for n in lines)
+            if len(lines) == 2
+            else ", ".join(str(n) for n in lines[:-1]) + f" and {lines[-1]}"
+        )
+        notes.append(
+            f"{pointer} is written more than once (lines {joined}); "
+            f"only the one at line {lines[-1]} is read"
+        )
+    return notes
+
+
 def parse_mcp_config_text(
-    text: str, rel_path: str, fmt: Optional[McpConfigFormat] = None
+    text: str,
+    rel_path: str,
+    fmt: Optional[McpConfigFormat] = None,
+    notes: Optional[List[str]] = None,
 ) -> List[McpServerEntry]:
     """Read the servers out of one config file's text.
 
@@ -209,6 +323,10 @@ def parse_mcp_config_text(
     format. Returns ``[]`` for a path that is not a target. Raises
     :class:`McpConfigParseError` for a target that is not valid; the error names a
     line and column and never quotes the text.
+
+    When ``notes`` is given, one line is appended for each element the reading leaves
+    out or changes; each names the pointer and the line and never quotes a value. What
+    is returned does not depend on ``notes``.
     """
     fmt = fmt or detect_format(rel_path)
     if fmt is None:
@@ -222,17 +340,35 @@ def parse_mcp_config_text(
     except JsonSpanError as exc:
         raise McpConfigParseError(source_file, exc.reason, exc.line, exc.col) from None
 
+    if notes is not None:
+        notes.extend(_repeat_notes(getattr(parsed, "repeats", ())))
+
     document = parsed.value
     if not isinstance(document, dict):
+        if notes is not None:
+            notes.append("the document is not an object, so no server is read")
         return []
     servers = document.get(fmt.servers_key)
+    base = pointer_join("", fmt.servers_key)
     if not isinstance(servers, dict):
+        # An absent servers key is a config with no servers; a key that is
+        # present and not an object leaves every server of the file unread.
+        if notes is not None and fmt.servers_key in document:
+            notes.append(
+                f"{base} is not an object, so none of its servers is read"
+                f"{_on_line(base, parsed.key_spans, parsed.spans)}"
+            )
         return []
 
-    base = pointer_join("", fmt.servers_key)
     entries: List[McpServerEntry] = []
     for name, raw in servers.items():
         if not isinstance(raw, dict):
+            if notes is not None:
+                pointer = pointer_join(base, str(name))
+                notes.append(
+                    f"{pointer} is not an object, so the server is not read"
+                    f"{_on_line(pointer, parsed.key_spans, parsed.spans)}"
+                )
             continue
         entries.append(
             _entry(
@@ -243,13 +379,17 @@ def parse_mcp_config_text(
                 pointer_join(base, str(name)),
                 parsed.spans,
                 parsed.key_spans,
+                notes,
             )
         )
     return entries
 
 
 def parse_mcp_config_file(
-    path: Path, rel_path: str, fmt: Optional[McpConfigFormat] = None
+    path: Path,
+    rel_path: str,
+    fmt: Optional[McpConfigFormat] = None,
+    notes: Optional[List[str]] = None,
 ) -> List[McpServerEntry]:
     """Read one config file from disk; see :func:`parse_mcp_config_text`.
 
@@ -270,7 +410,7 @@ def parse_mcp_config_file(
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         raise McpConfigParseError(source_file, "file is not UTF-8") from None
-    return parse_mcp_config_text(text, rel_path, fmt)
+    return parse_mcp_config_text(text, rel_path, fmt, notes)
 
 
 def format_by_id(format_id: str) -> McpConfigFormat:

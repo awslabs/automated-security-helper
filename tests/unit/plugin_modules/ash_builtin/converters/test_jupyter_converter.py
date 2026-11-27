@@ -1838,7 +1838,7 @@ class TestConvert:
 
         uv_cwds = []
 
-        def fake_uv(cmd, timeout=60, cwd=None):
+        def fake_uv(cmd, timeout=60, cwd=None, *, display=None):
             # Stand in for nbconvert succeeding under uv: write the output file.
             uv_cwds.append(cwd)
             output_file(cmd).write_text("converted\n", encoding="utf-8")

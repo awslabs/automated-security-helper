@@ -970,8 +970,12 @@ class McpConfigScanner(ScannerPluginBase[McpConfigScannerConfig]):
         except UnicodeDecodeError:
             notes.append(f"{display}: skipped, the file is not UTF-8")
             return []
+        found: List[str] = []
         try:
-            return parse_mcp_config_text(text, display)
+            entries = parse_mcp_config_text(text, display, notes=found)
+            # What the reading left out or changed, named by place, never by value.
+            notes.extend(f"{display}: {note}" for note in found)
+            return entries
         except McpConfigParseError as error:
             where = f" at line {error.line}, column {error.col}" if error.line else ""
             # The reason names a position and never quotes the file.
