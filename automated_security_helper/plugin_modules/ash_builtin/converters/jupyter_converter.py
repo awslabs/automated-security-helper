@@ -327,9 +327,16 @@ def _cells_missing_from(converted: str, cells: List[Any], upgraded: bool) -> Lis
     counted once and each cell takes its own, so the work is linear in the notebook
     and the converted file together.
 
-    A line that starts with ``%`` or ``!`` is not looked for, and a cell that starts
-    with ``%%`` is not checked: the python exporter rewrites them
-    (``_REWRITTEN_LINE_START``).
+    What the exporter writes differently by design is not counted as missing:
+
+    - A markdown or raw cell, and a format 3 heading cell, is not looked for
+      (``_TEXT_CELL_TYPES``): the python exporter writes markdown as comments and a
+      raw cell by its mimetype, and another exporter can leave them out. They hold
+      text, not code.
+    - A line that starts with ``%`` or ``!`` is not looked for, and a cell whose
+      first line starts with ``%%`` is not checked (``_REWRITTEN_LINE_START``): the
+      python exporter rewrites an IPython magic or shell escape into a
+      ``get_ipython()`` call, so the line is not in the file as written.
     """
     lines_of_file = (line.strip() for line in converted.splitlines())
     available = Counter(line for line in lines_of_file if line)
