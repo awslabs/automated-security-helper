@@ -8,10 +8,7 @@ from pydantic import ValidationError
 from automated_security_helper.config.ash_config import AshConfig
 from automated_security_helper.models.core import AshSuppression
 from automated_security_helper.utils.suppression_matcher import active_ignore_paths
-from automated_security_helper.utils.unknown_keys import (
-    ENTRY_DOCUMENT,
-    WARN_UNKNOWN_KEYS,
-)
+from automated_security_helper.utils.unknown_keys import WARN_UNKNOWN_KEYS
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     CANARY,
     LONE_SURROGATE,
@@ -58,6 +55,9 @@ def _validate(document, *, located=True, fail=False):
     warned = []
     context = {"strict_file_load": True, WARN_UNKNOWN_KEYS: warned}
     if located:
+        # Read here, so a tree without the name fails this case alone.
+        from automated_security_helper.utils.unknown_keys import ENTRY_DOCUMENT
+
         context[ENTRY_DOCUMENT] = document
     config = AshConfig.model_validate(document, strict=True, context=context)
     return config, warned
@@ -186,6 +186,8 @@ def test_the_entry_validator_names_its_place_directly():
     entry = dict(document["global_settings"]["suppressions"][1], expiry="2099-01-31")
     document["global_settings"]["suppressions"][1] = entry
     warned = []
+    from automated_security_helper.utils.unknown_keys import ENTRY_DOCUMENT
+
     AshSuppression.model_validate(
         entry, context={WARN_UNKNOWN_KEYS: warned, ENTRY_DOCUMENT: document}
     )

@@ -110,11 +110,12 @@ def _output(result):
 
 def test_control_reads_every_entry_and_writes_the_same_bytes(tree, capture):
     document = _document(tree)
-    _write_lock(tree, json_text(document))
+    text = json.dumps(document, indent=2, sort_keys=True) + "\n"
+    _write_lock(tree, text)
     lock = AshLock.load(tree)
     assert _loaded(lock) == _expected(document)
     assert all(lock.status(key) == "ok" for key in SCOPES)
-    assert lock.unwritten == []
+    assert lock.to_text() == (tree / LOCK_RELATIVE_PATH).read_text(encoding="utf-8")
     assert_no_ash_warning(capture)
 
 
