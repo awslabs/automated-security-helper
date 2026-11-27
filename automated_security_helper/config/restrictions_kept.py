@@ -65,8 +65,11 @@ named.
 mcp-config's five checks resolve to the operator's value or the config's,
 whichever is on. Its two prefix lists keep only the entries under one of the
 operator's prefixes, compared with the scanner's own URL and command-path
-matching. An empty list, or one with nothing left, keeps the operator's list, and
-an operator who sets no list accepts any.
+matching. A command entry is matched as the scanner matches a command, as written,
+so a bare name such as ``npx`` is kept only where the operator's list allows that
+bare command, and an entry that is a path only under one of the operator's paths. An
+empty list, or one with nothing left, keeps the operator's list, and an operator who
+sets no list accepts any.
 
 trivy-repo's ``module_dir``, actionlint's ``shellcheck`` and ``pyflakes``, and
 cfn-guard's ``rules_paths`` name what the operator chose for a scanner to run with:
@@ -894,13 +897,16 @@ def _url_under(entry: str, operator: Sequence[str]) -> bool:
 
 
 def _command_under(entry: str, operator: Sequence[str]) -> bool:
-    """Whether the command prefix ``entry`` is under one of the operator's.
+    """Whether every command the prefix ``entry`` admits is one the operator's admit.
 
-    A ``.`` prefix admits no command, so keeping it only narrows. Every command path
-    the entry admits is the normalized entry or starts with it and a ``/``, which
-    the operator's prefix then admits too.
+    A ``.`` prefix admits no command, so keeping it only narrows. Otherwise ``entry``
+    is matched as the scanner matches a command (``command_prefix_matches``), as
+    written: a bare name such as ``npx`` admits exactly that bare command, so it is
+    under an operator entry that admits that command; an entry that is a path admits
+    its normalized self and the paths below it, so it is under an operator entry that
+    is a path and holds it, and never under a bare name, which admits no command that
+    carries a path.
     """
-    path = posixpath.normpath(entry.replace("\\", "/"))
-    return path == "." or any(
-        command_prefix_matches(path, prefix) for prefix in operator
-    )
+    if posixpath.normpath(entry.replace("\\", "/")) == ".":
+        return True
+    return any(command_prefix_matches(entry, prefix) for prefix in operator)
