@@ -510,6 +510,111 @@ class TestTheEmitterListsWhatWasLeftOut:
         ]
 
 
+def _target(
+    *, read: int, left_out: int, code: str | None = "result_unreadable:missing"
+):
+    """One target's record as the executor files it, with its changes."""
+    record: dict = {"results_read": read, "repaired": 0, "left_out": left_out}
+    if code is not None:
+        record["changes"] = [{"action": "left_out", "code": code, "count": left_out}]
+    return {"scanner_name": "gitleaks", "status": "error", "output_left_out": record}
+
+
+def _model_of(**targets) -> AshAggregatedResults:
+    """A scan in which gitleaks has one report per target, written in the order
+    the keyword arguments are given."""
+    model = AshAggregatedResults(ash_config=get_default_config())
+    model.scanner_results["gitleaks"] = ScannerTargetStatusInfo(
+        status=ScannerStatus.ERROR
+    )
+    model.additional_reports["gitleaks"] = dict(targets)
+    model._flat_cache = None
+    return model
+
+
+class TestAScannerWhoseTargetsBothLeftResultsOut:
+    """One line for the scanner, for its total, whichever target was written first."""
+
+    TOTAL = (
+        "ASH left out 3 of the 15 results its tool reported, which it could not "
+        "read (a required field missing)."
+    )
+
+    @pytest.mark.parametrize("first", ["source", "converted"])
+    def test_the_line_is_the_scanners_total_in_either_order(self, first):
+        reports = {
+            "source": _target(read=12, left_out=1),
+            "converted": _target(read=3, left_out=2),
+        }
+        ordered = {first: reports[first]} | {
+            key: value for key, value in reports.items() if key != first
+        }
+
+        entries = output_left_out(_model_of(**ordered))
+
+        assert entries == [("gitleaks", self.TOTAL)]
+
+    def test_kinds_from_both_targets_are_named(self):
+        entries = output_left_out(
+            _model_of(
+                source=_target(read=12, left_out=1),
+                converted=_target(read=3, left_out=2, code="result_unreadable:enum"),
+            )
+        )
+
+        [(_, sentence)] = entries
+        assert sentence.startswith("ASH left out 3 of the 15 results")
+        assert "a required field missing" in sentence
+        assert "a value the schema does not allow" in sentence
+
+    def test_targets_that_carry_no_kinds_are_told_by_their_counts(self):
+        entries = output_left_out(
+            _model_of(
+                source=_target(read=12, left_out=1, code=None),
+                converted=_target(read=3, left_out=2, code=None),
+            )
+        )
+
+        assert entries == [
+            (
+                "gitleaks",
+                (
+                    "ASH left out 3 of the 15 results its tool reported, which "
+                    "it could not read."
+                ),
+            )
+        ]
+
+    def test_a_target_that_left_nothing_out_adds_nothing(self):
+        entries = output_left_out(
+            _model_of(
+                source=_target(read=12, left_out=1),
+                converted=_target(read=9, left_out=0),
+            )
+        )
+
+        assert entries == [
+            (
+                "gitleaks",
+                (
+                    "ASH left out 1 of the 12 results its tool reported, which "
+                    "it could not read (a required field missing)."
+                ),
+            )
+        ]
+
+    def test_the_emitter_gives_one_line_for_the_scanner(self):
+        model = _model_of(
+            converted=_target(read=3, left_out=2),
+            source=_target(read=12, left_out=1),
+        )
+
+        entries = ReportContentEmitter(model).get_scanner_output_left_out()
+
+        assert [entry["scanner"] for entry in entries] == ["gitleaks"]
+        assert entries[0]["sentence"] == self.TOTAL
+
+
 LINE = "ASH left out 1 of the 12 results its tool reported"
 
 

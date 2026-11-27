@@ -55,6 +55,7 @@ from automated_security_helper.core.exceptions import (
 )
 from automated_security_helper.core.status_order import grade as grade_status
 from automated_security_helper.models.workspace import is_workspace_scan
+from automated_security_helper.schemas.scanner_output_ingest import IngestRecord
 from automated_security_helper.utils.log import ASH_LOGGER
 from automated_security_helper.utils.short_reason import (
     is_short_reason,
@@ -888,22 +889,59 @@ def output_left_out(asharp_model: AshAggregatedResults) -> list[tuple[str, str]]
     """
     entries: list[tuple[str, str]] = []
     for scanner_name in sorted(asharp_model.additional_reports or {}):
-        for target_report in own_target_reports(asharp_model, scanner_name).values():
-            record = target_report.get("output_left_out")
+        reports = own_target_reports(asharp_model, scanner_name)
+        records: list[tuple[int, dict]] = []
+        for key in sorted(reports, key=_report_order):
+            record = reports[key].get("output_left_out")
             if not isinstance(record, dict):
                 continue
             count = record.get("left_out")
             if not isinstance(count, int) or isinstance(count, bool) or count < 1:
                 continue
-            sentence = record.get("sentence")
-            shown = (
-                str(sentence).strip()
-                if is_short_reason(sentence)
-                else DEFAULT_SENTENCES[ReasonCode.OUTPUT_LEFT_OUT]
-            )
-            entries.append((scanner_name, shown))
-            break
+            records.append((count, record))
+        if records:
+            entries.append((scanner_name, _left_out_sentence(records)))
     return entries
+
+
+def _left_out_sentence(records: list[tuple[int, dict]]) -> str:
+    """The line for one scanner whose per-target reports left results out.
+
+    *records* are the ``(left_out count, record)`` pairs of the scanner's own
+    targets in ``_report_order``. A scanner with one such target is told by the
+    sentence the executor recorded for it (when it still passes
+    :func:`is_short_reason`, else the default). A scanner whose source and
+    converted targets both left results out is told once, for its total: the
+    counts and the kinds of every target added up, never one target's alone,
+    so the line does not depend on the order the reports were written in.
+    """
+    default = DEFAULT_SENTENCES[ReasonCode.OUTPUT_LEFT_OUT]
+    if len(records) == 1:
+        sentence = records[0][1].get("sentence")
+        return str(sentence).strip() if is_short_reason(sentence) else default
+    total = sum(count for count, _ in records)
+    read = 0
+    changes: list[Any] = []
+    for _, record in records:
+        results_read = record.get("results_read")
+        if type(results_read) is int and results_read >= 0:
+            read += results_read
+        recorded = record.get("changes")
+        for change in recorded if isinstance(recorded, list) else []:
+            if isinstance(change, dict) and change.get("action") == "left_out":
+                changes.append(change)
+    # The kinds come from the records' changes, read back the way a record that
+    # crossed a process boundary is. They name the total only when they add up
+    # to it; a record without them is told by its counts alone.
+    combined = IngestRecord.from_summary({"results_read": read, "changes": changes})
+    sentence = combined.sentence() if combined.left_out == total else None
+    if sentence is None:
+        noun = "result" if max(read, total) == 1 else "results"
+        sentence = (
+            f"ASH left out {total} of the {max(read, total)} {noun} its tool "
+            "reported, which it could not read."
+        )
+    return sentence if is_short_reason(sentence) else default
 
 
 def format_duration(duration_seconds: Optional[float]) -> str:
