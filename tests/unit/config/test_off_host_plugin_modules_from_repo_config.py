@@ -23,9 +23,19 @@ plugin module, and this file holds it to what the plugins declare, in both
 directions (``test_every_plugin_package_that_sends_data_off_the_host_is_listed``): a
 package outside ``ash_builtin`` is listed when a reporter of it sets
 ``sends_off_host = True`` or when a scanner of it declares, in the network row of its
-operational facets, a fetch that sends something derived from the scan off the host.
-The control plants a test-only plugin that declares each such send in a package the
-table lacks, and the derivation has to flag it.
+operational facets, a send of data ASH reads from the scan: the scanned source, a
+package lookup, a candidate credential sent to its issuer, or a report to the tool's
+vendor. The control plants a test-only plugin that declares each such send in a
+package the table lacks, and the derivation has to flag it.
+
+The derivation does not read a fetch of a resource that ASH, the tool or the operator
+chose (a vulnerability database, a ruleset registry, a bundle of checks): the request
+carries nothing from the scan. Two fetches ask for resources the scanned repository
+names, and the derivation does not read them either: trivy-repo fetches the source of
+each Terraform module the repository's files name (a registry module, an archive, or a
+``git::`` address, against which the host's git runs), and guarddog's ``verify``
+downloads every dependency the scanned manifest names. The table does not list
+``ash_trivy_plugins`` or ``ash_guarddog_plugins``.
 """
 
 import ast
@@ -599,8 +609,8 @@ _REVIEWED_DYNAMIC_IMPORTS = {
 
 
 #: Scanners that ask the sandbox for a network (``sandbox_requirements.network`` or
-#: ``network_requires_grant``) and declare no send of something derived from the scan,
-#: in the packages an in-tree config can add, with what the network is for. A scanner
+#: ``network_requires_grant``) and declare no send of data ASH reads from the scan, in
+#: the packages an in-tree config can add, with what the network is for. A scanner
 #: reaches the network through the program it runs, which the import walk below cannot
 #: see, so its sandbox declaration is read as well as its operational facets, and the
 #: two have to agree. A new one fails the test below until it is added here, or until
@@ -610,7 +620,9 @@ _REVIEWED_DYNAMIC_IMPORTS = {
 _REVIEWED_NETWORK_SCANNERS = {
     "trivy-repo": (
         "trivy, scanning against the databases ASH downloads before an online scan "
-        "(utils/content_db_refresh.py); it is handed no credential"
+        "(utils/content_db_refresh.py), and fetching the source of each Terraform "
+        "module the repository's files name when an online scan runs its "
+        "misconfiguration scanner; it is handed no credential"
     ),
 }
 
@@ -621,9 +633,17 @@ _REVIEWED_NETWORK_SCANNERS = {
 #: ``PACKAGE_METADATA``, ``ISSUER_VERIFICATION`` or ``VENDOR_REPORT``. A row that
 #: names one declares the send whether or not ASH turns it off, so KICS, whose three
 #: sends ASH switches off, and Kingfisher, whose validation only the operator can turn
-#: on, are derived like the scanners that always send. A fetch of content
-#: (``VULN_DB``, ``CHECKS_BUNDLE``, ``MODULE_SOURCES``, ``PACKAGE_DOWNLOADS``) sends
-#: nothing derived from the scan and is not in this list.
+#: on, are derived like the scanners that always send. The other fetches are not in
+#: this list. A fetch of a vulnerability database, a ruleset registry, a bundle of
+#: checks, an advisory feed, a platform's policies or an image's digest asks for a
+#: resource that ASH, the tool or the operator chose, so its request carries nothing
+#: from the scan. Two fetches ask for resources the scanned repository names:
+#: ``MODULE_SOURCES`` (trivy-repo fetches the source of each Terraform module the
+#: repository's files name, and a ``git::`` source runs the host's git against the
+#: address the repository chose) and ``PACKAGE_DOWNLOADS`` (guarddog's ``verify``
+#: downloads every dependency the scanned manifest names). They are not in this list
+#: either, so ``ash_trivy_plugins`` and ``ash_guarddog_plugins`` are not derived and
+#: the table does not list them.
 _SENDING_FETCHES = (
     opsf.Fetched.SOURCE_UPLOAD,
     opsf.Fetched.PACKAGE_METADATA,
@@ -884,6 +904,11 @@ def test_every_plugin_package_that_sends_data_off_the_host_is_listed(
     dependency-check's telemetry); the row declares them anyway, and the package stays
     listed as a second layer.
 
+    A fetch the derivation does not read is not a send of data from the scan. Two of
+    them ask for resources the scanned repository names: ``ash_trivy_plugins`` declares
+    ``MODULE_SOURCES`` and ``ash_guarddog_plugins`` declares ``PACKAGE_DOWNLOADS``, and
+    the table does not list either package (see ``_SENDING_FETCHES``).
+
     The import walk and the sandbox declarations stay as cross-checks of the
     declarations: a reporter that reaches the network by an import sets
     ``sends_off_host``, and a scanner that asks the sandbox for a network declares
@@ -916,6 +941,10 @@ def test_every_plugin_package_that_sends_data_off_the_host_is_listed(
         if row is None
     )
     assert not unread, f"scanners that declare no operational facets: {unread}"
+    # No alpha package declares a send of data from the scan. Two of them declare a
+    # fetch from resources the scanned repository names (``ash_trivy_plugins``:
+    # MODULE_SOURCES; ``ash_guarddog_plugins``: PACKAGE_DOWNLOADS), which the
+    # derivation does not read.
     assert not set(derived) & set(ALPHA)
 
     reporting: Set[str] = set()
@@ -978,8 +1007,10 @@ def test_every_declared_send_has_words_a_text_may_name_it_with():
 #: The test-only scanners the control plants, one per package: the fetch kind and
 #: fetches the network row declares, and whether the derivation has to flag the
 #: package. The first four each declare one kind of send the derivation reads. The
-#: last two declare nothing it reads: a fetch of content that sends nothing derived
-#: from the scan (trivy-repo's row), and no fetch.
+#: last two declare nothing it reads: the three fetches trivy-repo's row declares
+#: (a vulnerability database and a bundle of checks, whose requests carry nothing from
+#: the scan, and module sources, which ask for resources the scanned repository
+#: names), and no fetch. The derivation does not read any of the three.
 _PLANTED_SCANNERS: Dict[str, Tuple[opsf.FetchKind, Tuple[opsf.Fetched, ...], bool]] = {
     "ash_planted_upload_plugins": (
         opsf.FetchKind.SERVICE_UPLOAD,
@@ -1100,9 +1131,10 @@ def test_the_derivation_flags_a_planted_plugin_the_table_lacks(
     Each planted package is read by the probe that reads the shipped ones. A scanner
     that declares ``SOURCE_UPLOAD``, ``PACKAGE_METADATA``, ``ISSUER_VERIFICATION`` or
     ``VENDOR_REPORT``, and a reporter that sets ``sends_off_host``, must each be
-    derived, as the kind of send it declares. A scanner that fetches only content
-    (the databases and checks trivy-repo fetches), one with no fetch, and a reporter
-    that leaves ``sends_off_host`` False must not be.
+    derived, as the kind of send it declares. A scanner that declares only the three
+    fetches trivy-repo declares (``VULN_DB``, ``CHECKS_BUNDLE`` and ``MODULE_SOURCES``,
+    the last of which asks for resources the scanned repository names), one with no
+    fetch, and a reporter that leaves ``sends_off_host`` False must not be.
     """
     planted_root = tmp_path / "planted"
     planted_root.mkdir()

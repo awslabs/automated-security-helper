@@ -272,6 +272,50 @@ def test_the_community_caution_names_the_modules_only_the_operator_loads() -> No
     assert named == expected, (sorted(named - expected), sorted(expected - named))
 
 
+def test_the_community_caution_names_the_two_fetches_the_repository_addresses() -> None:
+    """The caution block names the two alpha scanners that fetch from addresses the
+    scanned repository names, and says their modules are not in its list.
+
+    The off-host table holds the packages whose plugins send data ASH reads from the
+    scan. ``trivy-repo`` declares ``MODULE_SOURCES``: trivy downloads the source of each
+    Terraform module block it evaluates, and the repository chose the source.
+    ``guarddog`` declares ``PACKAGE_DOWNLOADS``: its ``verify`` option downloads every
+    dependency the scanned manifest names. The probe reads both declarations and that
+    neither package is in the table, so a scanner that stopped declaring the fetch, or
+    a package added to the table, fails here until the sentence changes.
+    """
+    from automated_security_helper.base import scanner_operational_facets as opsf
+    from automated_security_helper.config.plugin_module_trust import (
+        OFF_HOST_PLUGIN_PACKAGES,
+    )
+    from automated_security_helper.plugin_modules.ash_guarddog_plugins.guarddog_scanner import (
+        GuardDogScanner,
+    )
+    from automated_security_helper.plugin_modules.ash_trivy_plugins.trivy_repo_scanner import (
+        TrivyRepoScanner,
+    )
+
+    assert_on_page(
+        COMMUNITY_INDEX,
+        "Two other plugins fetch from addresses the scanned repository names: in an "
+        "online scan, the `trivy-repo` scanner downloads the source of every Terraform "
+        "module it evaluates (a registry module, an archive, or a `git::` source "
+        "fetched with the host's git), and the `guarddog` scanner, with `verify` on, "
+        "downloads every dependency a manifest names. Their modules are not in that "
+        "list, and a config file inside the scanned tree can add them.",
+    )
+    packages = alpha_scanners()
+    table = {package.rsplit(".", 1)[-1] for package in OFF_HOST_PLUGIN_PACKAGES}
+    for scanner, scanner_class, fetched in (
+        ("trivy-repo", TrivyRepoScanner, opsf.Fetched.MODULE_SOURCES),
+        ("guarddog", GuardDogScanner, opsf.Fetched.PACKAGE_DOWNLOADS),
+    ):
+        network = scanner_class.operational_facets.network
+        assert fetched in network.fetches, (scanner, network.fetches)
+        assert scanner in packages, (scanner, sorted(packages))
+        assert packages[scanner] not in table, (scanner, packages[scanner])
+
+
 def test_the_community_index_links_resolve() -> None:
     assert missing_links(COMMUNITY_INDEX) == []
 

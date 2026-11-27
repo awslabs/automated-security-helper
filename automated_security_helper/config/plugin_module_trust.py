@@ -163,9 +163,14 @@ class PluginModuleReferenceError(RuntimeError):
 #: (base/scanner_operational_facets.py) declares ``SOURCE_UPLOAD`` under
 #: ``SERVICE_UPLOAD``, ``PACKAGE_METADATA``, ``ISSUER_VERIFICATION`` or
 #: ``VENDOR_REPORT``. A row declares a send whether or not ASH turns it off (kics,
-#: and dependency-check's telemetry). The test also checks that each text names the
-#: sends its package declares. A text holds no parenthesis and no comma: it is shown
-#: as ``'<module>' (<text>)``, and the entries of one warning are joined with commas.
+#: and dependency-check's telemetry). A fetch of a resource that ASH, the tool or the
+#: operator chose sends nothing from the scan and is not read. Two fetches ask for
+#: resources the scanned repository names and are not read either: trivy-repo's
+#: module sources and the dependencies guarddog's ``verify`` downloads, so
+#: ``ash_trivy_plugins`` and ``ash_guarddog_plugins`` are not listed. The test also
+#: checks that each text names the sends its package declares. A text holds no
+#: parenthesis and no comma: it is shown as ``'<module>' (<text>)``, and the entries
+#: of one warning are joined with commas.
 OFF_HOST_PLUGIN_SENDS: Dict[str, str] = {
     "automated_security_helper.plugin_modules.ash_aws_plugins": (
         "its reporters send findings off the host"
