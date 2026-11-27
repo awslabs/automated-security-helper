@@ -3481,6 +3481,17 @@ def validate_base_ref(base_ref: str) -> str:
     )
 
 
+def _z_output_is_whole(output: bytes) -> bool:
+    """Whether *output*, what a git command printed with ``-z``, is whole.
+
+    git ends every ``-z`` record with NUL, so output that is not empty and does
+    not end in one was cut inside its last name. The names before the cut are
+    git's, the cut one names no file, and the records after it are missing, in a
+    number nobody knows: the answer is no more git's than one from a failed diff.
+    """
+    return not output or output.endswith(b"\0")
+
+
 def get_changed_files(
     base_ref: str = "origin/main", cwd: Optional[Path] = None
 ) -> Optional[List[Path]]:
@@ -3488,7 +3499,8 @@ def get_changed_files(
 
     Falls back to ``None`` (meaning "report every finding") when:
     * ``git`` is not available on ``PATH``, or
-    * *base_ref* does not exist in the local repository.
+    * *base_ref* does not exist in the local repository, or
+    * the diff failed, or its output ends inside a name (:func:`_z_output_is_whole`).
 
     Args:
         base_ref: The git ref to diff against.  Defaults to ``origin/main``.
@@ -3505,7 +3517,9 @@ def get_changed_files(
     name holding a byte above 0x7f, a control character, a double quote or a
     backslash came back C-quoted, and a leading or trailing space was lost; such
     a name matched no file, and the findings in it were dropped. Each name is
-    decoded as Python decodes a file name (:func:`_git_text`).
+    decoded as Python decodes a file name (:func:`_git_text`). Output that ends
+    inside a name is not read: the names after the cut are missing, so it is
+    answered as a failed diff, one warning and ``None``.
 
     Raises:
         InvalidBaseRefError: when :func:`validate_base_ref` refuses *base_ref*.
@@ -3595,6 +3609,16 @@ def get_changed_files(
         )
         return None
 
+    if not _z_output_is_whole(result.stdout):
+        # No name and no part of one is in the line: the cut one is not a file.
+        ASH_LOGGER.warning(
+            "git diff against %s printed a changed-file list that ends inside a "
+            "name, so the names after the cut are missing; reporting every finding",
+            base_ref,
+            extra=NO_MARKUP,
+        )
+        return None
+
     # Every name ends in NUL, so the last entry is empty; nothing is stripped, since
     # a leading or trailing space is part of a name.
     return [Path(_git_text(name)) for name in result.stdout.split(b"\0") if name]
@@ -3610,7 +3634,8 @@ def get_staged_files(cwd: Optional[Path] = None) -> Optional[List[Path]]:
     deletions, because a deleted file cannot be scanned. For a rename or a copy,
     ``--name-only`` prints the post-image name, so the new path is what gets
     scanned. The ``-z`` and ``core.quotepath=false`` handling, the trailing
-    ``--`` and the decoding are :func:`get_changed_files`'s, for the same
+    ``--``, the decoding and the refusal of output that ends inside a name
+    (:func:`_z_output_is_whole`) are :func:`get_changed_files`'s, for the same
     reasons.
 
     Args:
@@ -3620,9 +3645,9 @@ def get_staged_files(cwd: Optional[Path] = None) -> Optional[List[Path]]:
     Returns:
         A list of :class:`~pathlib.Path` objects relative to the repository
         root, empty when nothing is staged, or ``None`` when the list could not
-        be read (git missing, not a repository, a timeout). The caller decides
-        what ``None`` means: a scan asked for ``--staged`` refuses to run
-        rather than silently scanning everything.
+        be read (git missing, not a repository, a timeout, output cut inside a
+        name). The caller decides what ``None`` means: a scan asked for
+        ``--staged`` refuses to run rather than silently scanning everything.
     """
     git = _git_executable()
     if git is None:
@@ -3669,6 +3694,16 @@ def get_staged_files(cwd: Optional[Path] = None) -> Optional[List[Path]]:
         ASH_LOGGER.warning(
             "git diff --cached failed (rc=%d); the staged file list could not be read",
             result.returncode,
+            extra=NO_MARKUP,
+        )
+        return None
+
+    if not _z_output_is_whole(result.stdout):
+        # No name and no part of one is in the line: the cut one is not a file.
+        ASH_LOGGER.warning(
+            "git diff --cached printed a staged-file list that ends inside a name, "
+            "so the names after the cut are missing; the staged file list could "
+            "not be read",
             extra=NO_MARKUP,
         )
         return None
