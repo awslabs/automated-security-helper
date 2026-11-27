@@ -4,7 +4,8 @@ A name that holds a byte which is not UTF-8 is written in the record form (its
 lone surrogate as the escape's text). A key that already spells that escape has
 the same record form, so the two cannot both be kept. The documented rule is that
 the later value stays; these cases hold that rule and require a warning that names
-the shared form, never a value.
+the shared form, never a value. Reading a results file's stored configuration back
+is the one place that names not even the form: its keys are that file's own data.
 """
 
 from __future__ import annotations
@@ -155,18 +156,22 @@ def test_two_members_of_a_set_are_held_once_and_reported(capture):
 def test_two_keys_that_read_back_as_one_name_keep_the_later_value_and_are_reported(
     capture,
 ):
-    document = {"alpha": 1, TWIN: "earlier-" + CANARY, RAW: "later", "omega": 3}
+    spelled = "k" + CANARY + json_escape_of(chr(0xDCE9))
+    held = "k" + CANARY + chr(0xDCE9)
+    document = {"alpha": 1, spelled: "earlier-" + CANARY, held: "later", "omega": 3}
 
     result = undecodables_of_texts(document)
 
-    assert result == {"alpha": 1, RAW: "later", "omega": 3}
+    assert result == {"alpha": 1, held: "later", "omega": 3}
     assert_ash_warning_naming(
         capture,
         "read back as one name",
         "2 keys of one mapping",
-        str(shown_on_one_line(RAW)),
+        "keeps the value of the last of them",
     )
+    # The keys are a results file's own data: no message names one, in either form.
     assert_not_echoed(ash_messages(capture))
+    assert_not_echoed(ash_messages(capture), value=json_escape_of(chr(0xDCE9)))
 
 
 @dl_settings(uses_tmp_path=True)
