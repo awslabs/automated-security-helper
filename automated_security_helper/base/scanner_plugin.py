@@ -2149,7 +2149,13 @@ class ScannerPluginBase(PluginBase, Generic[T]):
 
         Returns:
             (final_args, results_file, subprocess_env) where subprocess_env is
-            a dict merged with os.environ (or None to inherit the parent env).
+            the tool's whole environment, or None to inherit the parent's. A dict
+            is not merged with os.environ: a name it leaves out is absent from the
+            child even when the parent holds it, which is how a scanner keeps a
+            variable from its tool (KICS and Dependency-Check build theirs from
+            ``snapshot_environ()`` less the names they remove). ASH adds only its
+            own settings on the way to the child (the offline, runtime-compat and
+            uv variables) and drops PATH entries that are not anchored.
         """
         raise NotImplementedError(
             f"{self.__class__.__name__} must implement _execute_scan() "
