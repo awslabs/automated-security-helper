@@ -430,7 +430,11 @@ class RepeatedConfigKeyError(ASHConfigSourceError):
 
     def __reduce__(self):
         # The default rebuild passes the message, which is not a RepeatedKey.
-        return (type(self), (self.repeat,))
+        # The rebuild runs __init__ again, which sets nothing a caller set on the
+        # error afterwards (the file a command says it refused, a note, the
+        # values carried for redaction), so the instance's own state is handed
+        # back and restored after it, as ASHConfigUnsetVariableError does.
+        return (type(self), (self.repeat,), self.__dict__)
 
 
 _ENV_TAG = "!ENV"

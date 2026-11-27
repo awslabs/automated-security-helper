@@ -283,13 +283,21 @@ def test_the_repeat_error_survives_a_copy_and_a_pickle():
     text = yaml_text_with_repeated_key(DOCUMENT, _NESTED[0], _NESTED[1])
     with pytest.raises(_repeat_error()) as excinfo:
         load_yaml_config(io.StringIO(text))
+    refused = excinfo.value
+    # What a command sets on a refusal it caught: the file it says it refused,
+    # and a note. A rebuild that runs __init__ again leaves both behind.
+    refused.ash_config_file = Path("named.ash.yaml")
+    refused.add_note("a note the caller added")
 
     for rebuilt in (
-        copy.copy(excinfo.value),
-        pickle.loads(pickle.dumps(excinfo.value)),
+        copy.copy(refused),
+        copy.deepcopy(refused),
+        pickle.loads(pickle.dumps(refused)),
     ):
-        assert str(rebuilt) == str(excinfo.value)
-        assert rebuilt.repeat == excinfo.value.repeat
+        assert str(rebuilt) == str(refused)
+        assert rebuilt.repeat == refused.repeat
+        assert rebuilt.ash_config_file == Path("named.ash.yaml")
+        assert getattr(rebuilt, "__notes__", None) == ["a note the caller added"]
 
 
 @pytest.mark.parametrize(
