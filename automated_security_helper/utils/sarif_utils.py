@@ -78,7 +78,12 @@ from automated_security_helper.utils.package_identity import (
 )
 from automated_security_helper.models.asharp_model import ScannerSeverityCount
 from automated_security_helper.utils.secret_masking import mask_secret_in_text
-from automated_security_helper.utils.ash_lock import AshLock, AshLockError
+from automated_security_helper.utils.ash_lock import (
+    AshLock,
+    AshLockError,
+    scan_receipts,
+    scan_scope,
+)
 from automated_security_helper.utils.shared_finding_ids import (
     shared_correlation_ids_by_position,
     shared_ids_by_position,
@@ -1007,9 +1012,10 @@ _STATE_NOT_DEFINED = "names a state SARIF does not define"
 #: mapping in a result read back from its JSON, a model or a stand-in otherwise.
 _NOT_AN_OBJECT = (str, bytes, bytearray, int, float, list, tuple, set, frozenset)
 
-#: (rule id, uri, problem) of the suppressions values already warned about, so a
-#: result that every count and report reads is named once per process.
-_WARNED_SUPPRESSION_VALUES: set = set()
+#: The kind of warning ``_warn_about_suppressions_value`` keeps scan receipts for
+#: (``ash_lock.ScanReceipts``), by (rule id, uri, problem), so a result that every
+#: count and report reads is named once per scan.
+_SUPPRESSIONS_VALUE = "suppressions-value"
 
 
 def _read_suppressions(suppressions: Any) -> tuple[list, list[str]]:
@@ -1111,8 +1117,8 @@ def _first_location_uri(result: Any) -> str | None:
 
 
 def _warn_about_suppressions_value(result: Any, problem: str, in_effect: bool) -> None:
-    """Say, once per rule, location and problem, that a result's suppressions
-    value is not read as written.
+    """Say, once per rule, location, problem and scan, that a result's
+    suppressions value is not read as written.
 
     The result is named by its rule id and its first location's uri; the value
     is never shown.
@@ -1120,10 +1126,8 @@ def _warn_about_suppressions_value(result: Any, problem: str, in_effect: bool) -
     rule_id = _field_of(result, "ruleId")
     rule = rule_id if isinstance(rule_id, str) and rule_id else "(no rule id)"
     uri = _first_location_uri(result) or "(no location)"
-    marker = (rule, uri, problem)
-    if marker in _WARNED_SUPPRESSION_VALUES:
+    if not scan_receipts().first_time(_SUPPRESSIONS_VALUE, (rule, uri, problem)):
         return
-    _WARNED_SUPPRESSION_VALUES.add(marker)
     ASH_LOGGER.warning(
         f"The result for rule {rule} in {uri} has a suppressions value that "
         f"{problem}; it is read as "
@@ -2371,7 +2375,14 @@ def apply_suppressions_to_sarif(
         EvaluationBudget,
     )
 
-    with EvaluationBudget() as evaluation_budget:
+    # The warnings this pass makes are said once for the scan it belongs to: every
+    # pass of one scan (each scanner's, then the merged one) shares the scan's
+    # receipts, and the next scan in the same process, an MCP server's, is told
+    # again (utils/ash_lock.ScanReceipts).
+    with (
+        scan_scope(_scan_id_of(plugin_context)),
+        EvaluationBudget() as evaluation_budget,
+    ):
         return _apply_suppressions_within_budget(
             sarif_report,
             plugin_context,
@@ -2381,6 +2392,13 @@ def apply_suppressions_to_sarif(
             scanner_name,
             evaluation_budget,
         )
+
+
+def _scan_id_of(plugin_context: Any) -> str | None:
+    """The id of the scan *plugin_context* belongs to, or None for a context that
+    has none (a stand-in), whose pass then belongs to no scan's receipts."""
+    scan_id = getattr(plugin_context, "scan_id", None)
+    return scan_id if isinstance(scan_id, str) and scan_id else None
 
 
 def _apply_suppressions_within_budget(

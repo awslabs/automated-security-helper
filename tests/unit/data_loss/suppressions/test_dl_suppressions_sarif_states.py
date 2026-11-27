@@ -17,7 +17,6 @@ from automated_security_helper.core.resource_management.result_filters import (
     _counts_toward_exit_2,
     filter_actionable_only,
 )
-from automated_security_helper.utils import sarif_utils
 from automated_security_helper.utils.sarif_utils import (
     is_result_suppressed,
     suppressions_in_effect,
@@ -29,6 +28,9 @@ from tests.unit.data_loss.dl_kit.dl_oracle import (
     assert_ash_warning_naming,
     assert_no_ash_warning,
     assert_not_echoed,
+)
+from tests.unit.data_loss.suppressions.dl_suppressions_fixtures import (
+    forget_warnings_already_said,
 )
 
 pytestmark = pytest.mark.unit
@@ -100,12 +102,9 @@ UNCHANGED = [
 
 
 @pytest.fixture(autouse=True)
-def _fresh_warning_state(monkeypatch):
-    # Each row is told afresh: the receipts of what this process already said are
-    # replaced (read first, so a module that holds none is left alone).
-    seen = getattr(sarif_utils, "_WARNED_SUPPRESSION_VALUES", None)
-    if seen is not None:
-        monkeypatch.setattr(sarif_utils, "_WARNED_SUPPRESSION_VALUES", type(seen)())
+def _fresh_warning_state():
+    # Each row is told afresh: nothing the process has said already is kept.
+    forget_warnings_already_said()
 
 
 def _result(rule, uri, suppressions):
@@ -219,3 +218,15 @@ def test_a_result_with_no_suppressions_key_is_not_suppressed():
     result = _result("B101", "src/b.py", [])
     del result["suppressions"]
     assert is_result_suppressed(result) is False
+
+
+def test_a_malformed_value_is_named_once_in_each_scan(capture):
+    """Every count and report reads a result, so a scan names its value once; the
+    next scan in the same process, an MCP server's, is told again."""
+    from automated_security_helper.utils.ash_lock import scan_scope
+
+    result = _result("B101", "src/b.py", "accepted")
+    for scan_id in ("scan-one", "scan-two", "scan-two", "scan-one"):
+        with scan_scope(scan_id):
+            assert is_result_suppressed(result) is False
+    assert len(_value_warnings(capture)) == 2

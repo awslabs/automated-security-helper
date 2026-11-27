@@ -26,6 +26,7 @@ from automated_security_helper.utils.path_matching import (
     names_no_path,
 )
 from automated_security_helper.models.flat_vulnerability import FlatVulnerability
+from automated_security_helper.utils.ash_lock import scan_receipts
 from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
 from automated_security_helper.utils.scanned_tree import (
     TreeInputRefused,
@@ -981,8 +982,7 @@ def find_inline_suppressions(
             # merging shards has no source tree at all).
             ASH_LOGGER.debug(f"Could not read {shown} for inline suppressions: {exc}")
             return suppressions
-        if shown not in _WARNED_UNREAD_SOURCE:
-            _WARNED_UNREAD_SOURCE.add(shown)
+        if scan_receipts().first_time(_UNREAD_SOURCE, shown):
             why = (
                 exc.strerror
                 if isinstance(exc, OSError) and exc.strerror
@@ -1052,8 +1052,14 @@ def find_inline_suppressions(
     return suppressions
 
 
-#: Files already reported as unreadable for inline suppressions, by shown name.
-_WARNED_UNREAD_SOURCE: Set[str] = set()
+#: The kinds of warning this module keeps scan receipts for
+#: (``ash_lock.ScanReceipts``): a file reported as unreadable for inline
+#: suppressions, by shown name, and what each file has been told about its
+#: directives (``_DirectiveRecord``), by shown name. Each is said once per scan,
+#: so a file read for every finding in it, and by every pass of the scan, says
+#: each once, and a later scan in the same process says each again.
+_UNREAD_SOURCE = "inline-source-unread"
+_DIRECTIVE_FILES = "inline-directive-problems"
 
 #: The most directive problems one file is told about. A file with more is told
 #: how many were left out (``_report_directive_problems_left_out``), so nothing is
@@ -1073,10 +1079,6 @@ class _DirectiveRecord:
     #: How many problems the last "and N more" line said were left out.
     left_out_told: int = 0
 
-
-#: By shown file name: the directive problems already reported, so a file read
-#: for every finding in it says each once.
-_WARNED_DIRECTIVES: Dict[str, _DirectiveRecord] = {}
 
 #: Any ``ash-ignore`` marker, whatever follows the word: where a directive was
 #: meant to begin.
@@ -1209,7 +1211,7 @@ def _warn_unread_directives(
             reasons.append("its rule id holds bytes that are not UTF-8")
     left_out = 0
     for why in dict.fromkeys(reasons):
-        record = _WARNED_DIRECTIVES.setdefault(shown_file, _DirectiveRecord())
+        record = scan_receipts().record(_DIRECTIVE_FILES, shown_file, _DirectiveRecord)
         if (line_number, why) in record.told:
             continue
         if len(record.told) >= MAX_DIRECTIVE_WARNINGS_PER_FILE:
@@ -1232,7 +1234,7 @@ def _report_directive_problems_left_out(shown_file: str, left_out: int) -> None:
     """
     if not left_out:
         return
-    record = _WARNED_DIRECTIVES.setdefault(shown_file, _DirectiveRecord())
+    record = scan_receipts().record(_DIRECTIVE_FILES, shown_file, _DirectiveRecord)
     if record.left_out_told == left_out:
         return
     record.left_out_told = left_out

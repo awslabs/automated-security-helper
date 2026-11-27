@@ -26,7 +26,10 @@ from tests.unit.data_loss.dl_kit.dl_oracle import (
     assert_no_ash_warning,
     assert_not_echoed,
 )
-from tests.unit.data_loss.suppressions.dl_suppressions_fixtures import sarif_report
+from tests.unit.data_loss.suppressions.dl_suppressions_fixtures import (
+    forget_warnings_already_said,
+    sarif_report,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -39,14 +42,9 @@ C_PY = "# ash-ignore-next-line: B603 fixed argument list\nsubprocess.run(['ls'])
 
 
 @pytest.fixture(autouse=True)
-def _fresh_warning_state(monkeypatch):
-    # Each test is told afresh: what the module has already said is replaced by
-    # an empty record of the same type. A name the module no longer holds fails
-    # here, where a patch of a missing name would have changed nothing.
-    for name in ("_WARNED_UNREAD_SOURCE", "_WARNED_DIRECTIVES"):
-        monkeypatch.setattr(
-            suppression_matcher, name, type(getattr(suppression_matcher, name))()
-        )
+def _fresh_warning_state():
+    # Each test is told afresh: nothing the process has said already is kept.
+    forget_warnings_already_said()
 
 
 @pytest.fixture
@@ -62,17 +60,26 @@ def _summary(found):
     return [(s.line_number, s.rule_id) for s in found]
 
 
-def _pass(tree):
+def _context(tree):
+    """The context of one scan: its id is new, so it is a scan of its own."""
     (tree / "out").mkdir(exist_ok=True)
+    return PluginContext(
+        source_dir=tree,
+        output_dir=tree / "out",
+        config=AshConfig(project_name="dl"),
+    )
+
+
+def _pass(tree, context=None):
+    """One suppression pass over the three files: a scan of its own unless the
+    context of an earlier pass is handed back."""
+    if context is None:
+        context = _context(tree)
     report = apply_suppressions_to_sarif(
         sarif_report(
             [("B602", "src/a.py"), ("B101", "src/b.py"), ("B603", "src/c.py")]
         ),
-        PluginContext(
-            source_dir=tree,
-            output_dir=tree / "out",
-            config=AshConfig(project_name="dl"),
-        ),
+        context,
         exclude_output_dir=False,
     )
     state = {}
@@ -498,3 +505,46 @@ def test_each_file_has_its_own_limit(tree, capture):
         write_text(tree / name, _problem_lines(limit + 2))
         assert _find(tree, name) == []
     assert len(ash_warnings(capture)) == 2 * (limit + 1)
+
+
+def _said(capture, *needles):
+    return [
+        r for r in ash_warnings(capture) if all(n in r.getMessage() for n in needles)
+    ]
+
+
+def test_a_directive_problem_is_told_again_to_the_next_scan_over_the_same_tree(
+    tree, capture
+):
+    """An MCP server runs scan after scan in one process. What had been said was
+    remembered for the life of the process, so the second scan over a tree was
+    told nothing; it is remembered for the scan, and a new context is a new scan."""
+    _rewrite(tree, "def check(value):\n    assert value  # ash-ignore:\n")
+    _pass(tree)
+    _pass(tree)
+    assert len(_said(capture, "src/b.py", "names no rule id")) == 2
+
+
+def test_the_passes_of_one_scan_tell_a_directive_problem_once(tree, capture):
+    """Each scanner's pass and the merged pass of one scan share its context, so
+    its receipts: the problem is still said once."""
+    _rewrite(tree, "def check(value):\n    assert value  # ash-ignore:\n")
+    context = _context(tree)
+    for _ in range(3):
+        _pass(tree, context)
+    assert len(_said(capture, "src/b.py", "names no rule id")) == 1
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="a file with no permission bits is unreadable only to a non-root user",
+)
+def test_an_unreadable_file_is_told_again_to_the_next_scan(tree, capture):
+    path = tree / "src/b.py"
+    os.chmod(path, 0)
+    try:
+        _pass(tree)
+        _pass(tree)
+    finally:
+        os.chmod(path, 0o644)
+    assert len(_said(capture, "src/b.py", "Could not read")) == 2
