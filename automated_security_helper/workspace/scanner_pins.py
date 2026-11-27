@@ -107,7 +107,9 @@ _SPECIFIER_RE = re.compile(
 
 # A version this module can order: release segment only, no epoch, no pre/post/
 # dev release, no local version.
-_RELEASE_RE = re.compile(r"^\d+(?:\.\d+)*$")
+#
+# PEP 440's digits are ASCII; ``\d`` alone also matches other scripts' digits.
+_RELEASE_RE = re.compile(r"^\d+(?:\.\d+)*$", re.ASCII)
 
 _PREFIX_SUFFIX = ".*"
 
@@ -174,7 +176,12 @@ def _parse_release(text: str) -> Optional[ReleaseTuple]:
     """Parse a plain release version, or return None if it is outside the subset."""
     if not _RELEASE_RE.match(text):
         return None
-    return tuple(int(part) for part in text.split("."))
+    try:
+        return tuple(int(part) for part in text.split("."))
+    except ValueError:
+        # A component past the interpreter's integer digit limit: not a version
+        # this module can order, so the comparison is undecidable and refused.
+        return None
 
 
 def _expand_compatible_release(version: ReleaseTuple) -> Optional[List[_Constraint]]:
