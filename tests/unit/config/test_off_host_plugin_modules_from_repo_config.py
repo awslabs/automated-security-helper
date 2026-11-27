@@ -17,25 +17,38 @@ turns off. The aws and snyk plugins are enabled by default, so naming the packag
 enough to send the data off the host. The other four are a second layer behind each
 scanner's own settings. Only the operator can add them now. See
 config/plugin_module_trust.py.
+
+The table is declared there, because the layer rules forbid ``config`` importing a
+plugin module, and this file holds it to what the plugins declare, in both
+directions (``test_every_plugin_package_that_sends_data_off_the_host_is_listed``): a
+package outside ``ash_builtin`` is listed when a reporter of it sets
+``sends_off_host = True`` or when a scanner of it declares, in the network row of its
+operational facets, a fetch that sends something derived from the scan off the host.
+The control plants a test-only plugin that declares each such send in a package the
+table lacks, and the derivation has to flag it.
 """
 
 import ast
 import json
 import logging
+import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 from unittest.mock import patch
 
 import pytest
 import yaml
 
+from automated_security_helper.base import scanner_operational_facets as opsf
 from automated_security_helper.config.plugin_module_trust import (
+    OFF_HOST_PLUGIN_PACKAGES,
     OFF_HOST_PLUGIN_SENDS,
     off_host_package,
 )
 from automated_security_helper.config.resolve_config import resolve_config
+from automated_security_helper.core.enums import OfflineStrategy
 from automated_security_helper.utils.log import ASH_LOGGER
 from tests.utils.helpers import checkout_env, importing_this_checkout
 
@@ -77,6 +90,9 @@ ALPHA = [
 ]
 BUILTIN = "automated_security_helper.plugin_modules.ash_builtin"
 REPO = Path(__file__).resolve().parents[3]
+#: The conformance tests' fixture plugin (a declarative stand-in, never registered):
+#: the control plants its scanner's register row with a different network row.
+FIXTURE_PLUGIN = REPO / "tests" / "unit" / "plugin_conformance" / "fixture_plugin"
 
 
 @pytest.fixture
@@ -170,11 +186,14 @@ def test_each_text_names_its_send():
 @pytest.mark.unit
 def test_the_dependency_check_text_names_each_send_that_stays_on():
     """The text names each send the scanner keeps on, so the warning a refused entry
-    gets says what loading the module lets the tool do. ASH turns off the telemetry
-    call and OSS Index, which the text does not need to name."""
+    gets says what loading the module lets the tool do. It names the telemetry call
+    ASH turns off too, because the scanner's row declares it (``VENDOR_REPORT``) and
+    ``test_each_text_names_the_sends_its_plugins_declare`` holds the text to the row.
+    OSS Index, which ASH turns off and no row declares, the text need not name."""
     text = OFF_HOST_PLUGIN_SENDS[DEPENDENCY_CHECK]
     for send in DEPENDENCY_CHECK_SENDS:
         assert send in text, (send, text)
+    assert "telemetry call that ASH turns off" in text, text
 
 
 @pytest.mark.unit
@@ -570,13 +589,14 @@ _REVIEWED_DYNAMIC_IMPORTS = {
 
 
 #: Scanners that ask the sandbox for a network (``sandbox_requirements.network`` or
-#: ``network_requires_grant``), in the packages an in-tree config can add, with what
-#: the network is for. A scanner reaches the network through the program it runs,
-#: which the import walk below cannot see, so its declaration is read instead. A new
-#: one fails the test below until it is added here, or its package is added to
-#: OFF_HOST_PLUGIN_PACKAGES. A scanner that is also handed a credential
-#: (``sandbox_requirements.env_names``) sends with the operator's identity, so it
-#: cannot be listed here.
+#: ``network_requires_grant``) and declare no send of something derived from the scan,
+#: in the packages an in-tree config can add, with what the network is for. A scanner
+#: reaches the network through the program it runs, which the import walk below cannot
+#: see, so its sandbox declaration is read as well as its operational facets, and the
+#: two have to agree. A new one fails the test below until it is added here, or until
+#: its plugin declares what it sends, which lists its package. A scanner that is also
+#: handed a credential (``sandbox_requirements.env_names``) sends with the operator's
+#: identity, so it cannot be listed here.
 _REVIEWED_NETWORK_SCANNERS = {
     "trivy-repo": (
         "trivy, scanning against the databases ASH downloads before an online scan "
@@ -584,34 +604,97 @@ _REVIEWED_NETWORK_SCANNERS = {
     ),
 }
 
-#: Packages in OFF_HOST_PLUGIN_PACKAGES whose scanner asks the sandbox for no network
-#: and still has a send, with the scanner and the send. No declaration says so, so
-#: the walk above cannot derive them: each was read by hand. The test below fails
-#: when the scanner is no longer in its package (renamed, moved), and when the
-#: package is derived after all (the scanner now asks for a network, so its entry
-#: here is stale and goes).
-_REVIEWED_NO_NETWORK_SENDERS = {
-    KICS: (
-        "kics",
-        (
-            "three sends of KICS' own, error reports, the full-descriptions request "
-            "and the version check, which ASH turns off (kics_scanner.py, What KICS "
-            "sends); the package stays listed as a second layer, because the "
-            "switches follow KICS v2.1.20's source and the binary's traffic was not "
-            "captured"
-        ),
-    ),
-    KINGFISHER: (
-        "kingfisher",
-        (
-            "validation requests that carry each candidate credential to the "
-            "provider that issued it, sent only when the operator sets "
-            "options.validate_credentials; the sandbox grants no network, so they "
-            "go out only when sandbox.mode is off (kingfisher_scanner.py, "
-            "Validation)"
-        ),
-    ),
+#: What a plugin declares that sends something derived from the scan off the host,
+#: as the derivation below reads it. A reporter says so with ``sends_off_host =
+#: True``. A scanner says so in the network row of its operational facets
+#: (base/scanner_operational_facets.py): ``SOURCE_UPLOAD`` under a service upload,
+#: ``PACKAGE_METADATA``, ``ISSUER_VERIFICATION`` or ``VENDOR_REPORT``. A row that
+#: names one declares the send whether or not ASH turns it off, so KICS, whose three
+#: sends ASH switches off, and Kingfisher, whose validation only the operator can turn
+#: on, are derived like the scanners that always send. A fetch of content
+#: (``VULN_DB``, ``CHECKS_BUNDLE``, ``MODULE_SOURCES``, ``PACKAGE_DOWNLOADS``) sends
+#: nothing derived from the scan and is not in this list.
+_SENDING_FETCHES = (
+    opsf.Fetched.SOURCE_UPLOAD,
+    opsf.Fetched.PACKAGE_METADATA,
+    opsf.Fetched.ISSUER_VERIFICATION,
+    opsf.Fetched.VENDOR_REPORT,
+)
+#: The key a reporter's ``sends_off_host`` goes under in a package's declared sends.
+_REPORTER_SENDS = "sends_off_host"
+#: For each kind of declared send, the words a table text may name it with. A text
+#: must hold one of them for every kind its package declares, so a text that stopped
+#: saying what the package sends, or never said what a new declaration adds, fails.
+_SEND_WORDS = {
+    _REPORTER_SENDS: ("findings",),
+    opsf.Fetched.SOURCE_UPLOAD.value: ("scanned source", "scanned files"),
+    opsf.Fetched.PACKAGE_METADATA.value: ("looks packages up", "npm audit"),
+    opsf.Fetched.ISSUER_VERIFICATION.value: ("credentials",),
+    opsf.Fetched.VENDOR_REPORT.value: ("error-report", "telemetry"),
 }
+
+#: Run in a subprocess, because loading a plugin package registers its plugins for
+#: the rest of the process: what each package named by ``argv[2:]``, or every package
+#: under ``automated_security_helper.plugin_modules`` when none is named, lists and
+#: declares. ``argv[1]`` is a ``os.pathsep``-separated list of directories to put on
+#: ``sys.path`` first (empty for none). Per package, as JSON: ``reporters`` (the
+#: modules of its reporters and event handlers, for the import walk), ``scanners``,
+#: ``network_scanners`` (those that ask the sandbox for a network, and whether each
+#: is handed a credential), ``sending_reporters`` (the reporters that set
+#: ``sends_off_host``) and ``network_rows`` (each scanner's declared fetch kind and
+#: fetches, or None for a scanner that declares no operational facets).
+_DECLARATIONS_PROBE = """
+import importlib, json, os, pkgutil, sys
+
+import automated_security_helper.plugin_modules as pm
+from automated_security_helper.base.plugin_config import plugin_config_key
+from automated_security_helper.base.scanner_operational_facets import (
+    declared_operational_facets,
+)
+from automated_security_helper.utils.sandbox.policy import SandboxRequirements
+
+if sys.argv[1]:
+    sys.path[0:0] = sys.argv[1].split(os.pathsep)
+
+
+def describe(module):
+    handlers = getattr(module, "ASH_EVENT_HANDLERS", {}) or {}
+    scanners = list(getattr(module, "ASH_SCANNERS", []))
+    reporters = list(getattr(module, "ASH_REPORTERS", []))
+    needs = {
+        plugin_config_key(c): getattr(c, "sandbox_requirements", None) for c in scanners
+    }
+    rows = {}
+    for cls in scanners:
+        facets = declared_operational_facets(cls)
+        rows[plugin_config_key(cls)] = None if facets is None else {
+            "fetch_kind": facets.network.fetch_kind.value,
+            "fetches": [fetched.value for fetched in facets.network.fetches],
+        }
+    return {
+        "reporters": sorted(
+            {c.__module__ for c in reporters}
+            | {f.__module__ for fs in handlers.values() for f in fs}),
+        "scanners": sorted(needs),
+        # A scanner that decides per instance (a property) reads as None: networked
+        # and not known to be without a credential.
+        "network_scanners": {
+            key: bool(need.env_names)
+            if isinstance(need, SandboxRequirements) else None
+            for key, need in needs.items()
+            if not isinstance(need, SandboxRequirements)
+            or need.network or need.network_requires_grant},
+        "sending_reporters": sorted(
+            plugin_config_key(c) for c in reporters
+            if getattr(c, "sends_off_host", False) is True),
+        "network_rows": rows,
+    }
+
+
+names = sys.argv[2:] or [
+    pm.__name__ + "." + info.name for info in pkgutil.iter_modules(pm.__path__)]
+print(json.dumps({name: describe(importlib.import_module(name)) for name in names}))
+"""
 
 
 def _module_file(name: str, repo: Path) -> Path:
@@ -692,65 +775,141 @@ def _reached(module: str, repo: Path = REPO) -> Dict[str, Set[str]]:
     return found
 
 
-@pytest.mark.integration
-def test_every_plugin_package_that_sends_data_off_the_host_is_listed(tmp_path):
-    """Derived from the code: each package's ASH_REPORTERS, event handlers and ASH_SCANNERS.
+def _declared_sends(record: Dict[str, Any]) -> Dict[str, List[str]]:
+    """What one package's plugins declare that sends something off the host, as
+    ``{kind of send: the plugins that declare it}``; empty when they declare none.
 
-    A reporter or event handler sends from the ASH process, so the modules it
-    reaches are walked for network imports. A scanner sends through the program it
-    runs, so its ``sandbox_requirements`` are read. A scanner that asks for no
-    network and still has a send (kics, kingfisher) cannot be derived: its package
-    is in ``_REVIEWED_NO_NETWORK_SENDERS``, read by hand, and the test checks that
-    the scanner is still in it. ash_builtin's scanners are not checked:
-    ``load_internal_plugins`` loads that package on every scan, so a config naming
-    it adds nothing.
+    A reporter declares it with ``sends_off_host``. A scanner declares it in the
+    network row of its operational facets: ``SOURCE_UPLOAD`` under a service upload
+    (the row refuses either without the other), ``PACKAGE_METADATA``,
+    ``ISSUER_VERIFICATION`` or ``VENDOR_REPORT``. A scanner with no row declares
+    nothing here, and the test below refuses a shipped scanner that has none.
+    """
+    sends: Dict[str, List[str]] = {}
+    for key in record["sending_reporters"]:
+        sends.setdefault(_REPORTER_SENDS, []).append(key)
+    for key, row in record["network_rows"].items():
+        if row is None:
+            continue
+        for fetched in _SENDING_FETCHES:
+            if fetched.value not in row["fetches"]:
+                continue
+            if (
+                fetched is opsf.Fetched.SOURCE_UPLOAD
+                and row["fetch_kind"] != opsf.FetchKind.SERVICE_UPLOAD.value
+            ):
+                continue
+            sends.setdefault(fetched.value, []).append(key)
+    return sends
+
+
+def _derived_off_host_packages(
+    records: Dict[str, Dict[str, Any]],
+) -> Dict[str, Dict[str, List[str]]]:
+    """``{package: what its plugins declare}`` for each plugin package outside
+    ``ash_builtin`` whose plugins declare a send off the host.
+
+    ``ash_builtin`` is out of scope: ``load_internal_plugins`` loads that package on
+    every scan, so a config naming it adds nothing.
+    """
+    derived: Dict[str, Dict[str, List[str]]] = {}
+    for package, record in records.items():
+        if package == BUILTIN:
+            continue
+        sends = _declared_sends(record)
+        if sends:
+            derived[package] = sends
+    return derived
+
+
+def _table_differences(declared: Iterable[str]) -> Tuple[Set[str], Set[str]]:
+    """The two directions of the comparison: the packages in ``declared`` that the
+    table lacks, and the packages the table lists that ``declared`` lacks."""
+    declared_set, listed = set(declared), set(OFF_HOST_PLUGIN_PACKAGES)
+    return declared_set - listed, listed - declared_set
+
+
+def _probe(
+    cwd: Path, *packages: str, paths: Iterable[Path] = ()
+) -> Dict[str, Dict[str, Any]]:
+    """``_DECLARATIONS_PROBE``'s answer for ``packages``, or for every plugin package
+    ASH ships when none is named, from a child with ``paths`` first on its path."""
+    result = subprocess.run(  # nosec B603 - fixed argv: this interpreter, literal probe
+        [
+            sys.executable,
+            "-c",
+            importing_this_checkout(_DECLARATIONS_PROBE),
+            os.pathsep.join(str(path) for path in paths),
+            *packages,
+        ],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=600,
+    )
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+@pytest.fixture(scope="module")
+def shipped_declarations(tmp_path_factory) -> Dict[str, Dict[str, Any]]:
+    """What every plugin package ASH ships lists and declares, read once per module."""
+    return _probe(tmp_path_factory.mktemp("declarations"))
+
+
+@pytest.mark.integration
+def test_every_plugin_package_that_sends_data_off_the_host_is_listed(
+    shipped_declarations,
+):
+    """The table equals the packages whose plugins declare a send off the host.
+
+    Derived from the plugins' own declarations: a plugin package outside
+    ``ash_builtin`` is off-host when a reporter in its ``ASH_REPORTERS`` sets
+    ``sends_off_host``, or a scanner in its ``ASH_SCANNERS`` declares, in the network
+    row of its operational facets, ``SOURCE_UPLOAD`` under a service upload,
+    ``PACKAGE_METADATA``, ``ISSUER_VERIFICATION`` or ``VENDOR_REPORT``. The table has
+    to equal that set, both ways: a package that declares a send and is not listed is
+    one a delivered config can load, and a listed package that declares none is an
+    entry nothing keeps true. ASH turns some of those sends off (kics, and
+    dependency-check's telemetry); the row declares them anyway, and the package stays
+    listed as a second layer.
+
+    The import walk and the sandbox declarations stay as cross-checks of the
+    declarations: a reporter that reaches the network by an import sets
+    ``sends_off_host``, and a scanner that asks the sandbox for a network declares
+    what it sends or is reviewed in ``_REVIEWED_NETWORK_SCANNERS``. ash_builtin's
+    scanners are not derived, because that package is loaded on every scan.
 
     Loaded in a subprocess, because loading a plugin package registers its
     plugins for the rest of the process.
     """
-    code = (
-        "import json, pkgutil\n"
-        "import automated_security_helper.plugin_modules as pm\n"
-        "import importlib\n"
-        "from automated_security_helper.base.plugin_config import plugin_config_key\n"
-        "from automated_security_helper.utils.sandbox.policy import SandboxRequirements\n"
-        "out = {}\n"
-        "for info in pkgutil.iter_modules(pm.__path__):\n"
-        "    name = pm.__name__ + '.' + info.name\n"
-        "    module = importlib.import_module(name)\n"
-        "    handlers = getattr(module, 'ASH_EVENT_HANDLERS', {}) or {}\n"
-        "    needs = {plugin_config_key(c): c.sandbox_requirements\n"
-        "             for c in getattr(module, 'ASH_SCANNERS', [])}\n"
-        # A scanner that decides per instance (a property) reads as None: networked
-        # and not known to be without a credential.
-        "    out[name] = {\n"
-        "        'reporters': sorted(\n"
-        "            {c.__module__ for c in getattr(module, 'ASH_REPORTERS', [])}\n"
-        "            | {f.__module__ for fs in handlers.values() for f in fs}),\n"
-        "        'scanners': sorted(needs),\n"
-        "        'network_scanners': {\n"
-        "            key: bool(need.env_names)\n"
-        "            if isinstance(need, SandboxRequirements) else None\n"
-        "            for key, need in needs.items()\n"
-        "            if not isinstance(need, SandboxRequirements)\n"
-        "            or need.network or need.network_requires_grant}}\n"
-        "print(json.dumps(out))\n"
+    in_process = shipped_declarations
+    assert BUILTIN in in_process
+    derived = _derived_off_host_packages(in_process)
+    missing, stale = _table_differences(derived)
+    declared_by_missing = {package: derived[package] for package in sorted(missing)}
+    assert not missing, (
+        "plugin packages whose plugins declare a send off the host and that "
+        f"OFF_HOST_PLUGIN_SENDS lacks: {declared_by_missing}"
     )
-    from automated_security_helper.config.plugin_module_trust import (
-        OFF_HOST_PLUGIN_PACKAGES,
+    assert not stale, (
+        f"OFF_HOST_PLUGIN_SENDS lists {sorted(stale)}, whose plugins declare no send "
+        "off the host: declare it (sends_off_host, or the network row of the "
+        "scanner's operational facets), or drop the entry"
     )
-
-    result = subprocess.run(  # nosec B603 - fixed argv: this interpreter, literal probe
-        [sys.executable, "-c", importing_this_checkout(code)],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        check=True,
+    # The denominator: every scanner a shipped package lists has an operational row,
+    # so a missing row is never read as "sends nothing".
+    unread = sorted(
+        f"{package}: {key}"
+        for package, record in in_process.items()
+        for key, row in record["network_rows"].items()
+        if row is None
     )
-    in_process: Dict[str, Dict] = json.loads(result.stdout.strip().splitlines()[-1])
+    assert not unread, f"scanners that declare no operational facets: {unread}"
+    assert not set(derived) & set(ALPHA)
 
     reporting: Set[str] = set()
-    scanning: Set[str] = set()
+    networked: Set[str] = set()
     reviewed: Dict[str, Optional[bool]] = {}
     unreviewed: Dict[str, Set[str]] = {}
     for package, found in in_process.items():
@@ -768,22 +927,195 @@ def test_every_plugin_package_that_sends_data_off_the_host_is_listed(tmp_path):
             if scanner in _REVIEWED_NETWORK_SCANNERS:
                 reviewed[scanner] = credential
             else:
-                scanning.add(package)
-    assert BUILTIN in in_process
-    derived = reporting | scanning
-    hand_reviewed = set(_REVIEWED_NO_NETWORK_SENDERS)
-    assert derived | hand_reviewed == set(OFF_HOST_PLUGIN_PACKAGES)
+                networked.add(package)
+    # The walks are alive: they find what they have always found.
     assert AWS in reporting
-    assert {SNYK, DEPENDENCY_CHECK, GGSHIELD} <= scanning
-    assert not derived & set(ALPHA)
-    # A hand-reviewed package is not also derived (its entry would be stale), and its
-    # scanner is still one of the package's.
-    assert not derived & hand_reviewed
-    for package, (scanner, _send) in _REVIEWED_NO_NETWORK_SENDERS.items():
-        assert scanner in in_process.get(package, {}).get("scanners", []), package
+    assert {SNYK, DEPENDENCY_CHECK, GGSHIELD} <= networked
+    # And what they find is declared.
+    assert reporting <= set(derived), sorted(reporting - set(derived))
+    assert networked <= set(derived), sorted(networked - set(derived))
     # Each reviewed scanner still asks for a network, and none is handed a credential.
     assert reviewed == dict.fromkeys(_REVIEWED_NETWORK_SCANNERS, False)
     assert not unreviewed
+
+
+@pytest.mark.integration
+def test_each_text_names_the_sends_its_plugins_declare(shipped_declarations):
+    """The table's text for a package says what its plugins declare.
+
+    For every kind of send a package declares, its text holds one of the words
+    ``_SEND_WORDS`` gives for that kind, so a text that stopped saying what the
+    package sends, or never said what a new declaration added, fails: the warning a
+    refused entry gets is the text.
+    """
+    derived = _derived_off_host_packages(shipped_declarations)
+    assert derived, "the derivation found no package: the probe read nothing"
+    for package, sends in derived.items():
+        text = OFF_HOST_PLUGIN_SENDS.get(package, "")
+        for kind, plugins in sends.items():
+            assert any(word in text for word in _SEND_WORDS[kind]), (
+                f"{package}: {sorted(plugins)} declare {kind}, and the text names it "
+                f"with none of {_SEND_WORDS[kind]}: {text!r}"
+            )
+
+
+@pytest.mark.unit
+def test_every_declared_send_has_words_a_text_may_name_it_with():
+    assert set(_SEND_WORDS) == {_REPORTER_SENDS, *(f.value for f in _SENDING_FETCHES)}
+    assert all(_SEND_WORDS.values())
+
+
+#: The test-only scanners the control plants, one per package: the fetch kind and
+#: fetches the network row declares, and whether the derivation has to flag the
+#: package. The first four each declare one kind of send the derivation reads. The
+#: last two declare nothing it reads: a fetch of content that sends nothing derived
+#: from the scan (trivy-repo's row), and no fetch.
+_PLANTED_SCANNERS: Dict[str, Tuple[opsf.FetchKind, Tuple[opsf.Fetched, ...], bool]] = {
+    "ash_planted_upload_plugins": (
+        opsf.FetchKind.SERVICE_UPLOAD,
+        (opsf.Fetched.SOURCE_UPLOAD,),
+        True,
+    ),
+    "ash_planted_lookup_plugins": (
+        opsf.FetchKind.CONTENT_FETCH,
+        (opsf.Fetched.PACKAGE_METADATA,),
+        True,
+    ),
+    "ash_planted_verify_plugins": (
+        opsf.FetchKind.CONTENT_FETCH,
+        (opsf.Fetched.ISSUER_VERIFICATION,),
+        True,
+    ),
+    "ash_planted_report_plugins": (
+        opsf.FetchKind.CONTENT_FETCH,
+        (opsf.Fetched.VENDOR_REPORT,),
+        True,
+    ),
+    "ash_planted_content_plugins": (
+        opsf.FetchKind.CONTENT_FETCH,
+        (
+            opsf.Fetched.VULN_DB,
+            opsf.Fetched.CHECKS_BUNDLE,
+            opsf.Fetched.MODULE_SOURCES,
+        ),
+        False,
+    ),
+    "ash_planted_quiet_plugins": (opsf.FetchKind.NONE, (), False),
+}
+#: The test-only reporters the control plants: the value of ``sends_off_host``, which
+#: is also whether the derivation has to flag the package.
+_PLANTED_REPORTERS: Dict[str, bool] = {
+    "ash_planted_sending_reporter_plugins": True,
+    "ash_planted_local_reporter_plugins": False,
+}
+#: A scanner that keeps the conformance fixture's register row (the smallest one that
+#: validates, tests/unit/plugin_conformance) and replaces its network row.
+_PLANTED_SCANNER = """
+from ash_fixture_plugin.scanner import FixtureScanner
+
+from automated_security_helper.base import scanner_operational_facets as opsf
+
+NETWORK = opsf.NetworkFacet.model_validate_json({row!r})
+
+
+class PlantedScanner(FixtureScanner):
+    operational_facets = FixtureScanner.operational_facets.model_copy(
+        update={{"network": NETWORK}}
+    )
+
+
+ASH_SCANNERS = [PlantedScanner]
+"""
+_PLANTED_REPORTER = """
+class PlantedReporter:
+    sends_off_host = {declared}
+
+
+ASH_REPORTERS = [PlantedReporter]
+"""
+
+
+def _planted_network_row(
+    kind: opsf.FetchKind, fetches: Tuple[opsf.Fetched, ...]
+) -> opsf.NetworkFacet:
+    """A valid network row for ``kind`` and ``fetches``, built in this process, so
+    the vocabulary's own validator vouches for it before it is planted."""
+    uploading = kind is opsf.FetchKind.SERVICE_UPLOAD
+    return opsf.NetworkFacet(
+        fetch_kind=kind,
+        fetches=fetches,
+        prefetch=(),
+        offline_outcome=(
+            opsf.OfflineOutcome.NOT_RUN if uploading else opsf.OfflineOutcome.UNCHANGED
+        ),
+        offline_reason="a planted upload is skipped offline" if uploading else None,
+        offline_strategy=(
+            OfflineStrategy.SKIP_OFFLINE if uploading else OfflineStrategy.BUNDLED
+        ),
+        sandbox_network=(
+            opsf.SandboxNetwork.NONE
+            if kind is opsf.FetchKind.NONE
+            else opsf.SandboxNetwork.ONLINE
+        ),
+        source="a test-only row",
+    )
+
+
+def _plant_packages(root: Path) -> Dict[str, bool]:
+    """Write one test-only plugin package per planted case under ``root``, and answer
+    ``{package: whether the derivation has to flag it}``."""
+    expected: Dict[str, bool] = {}
+    sources: Dict[str, str] = {}
+    for package, (kind, fetches, flagged) in _PLANTED_SCANNERS.items():
+        row = _planted_network_row(kind, fetches)
+        sources[package] = _PLANTED_SCANNER.format(row=row.model_dump_json())
+        expected[package] = flagged
+    for package, declared in _PLANTED_REPORTERS.items():
+        sources[package] = _PLANTED_REPORTER.format(declared=declared)
+        expected[package] = declared
+    for package, source in sources.items():
+        (root / package).mkdir()
+        (root / package / "__init__.py").write_text(source, encoding="utf-8")
+    return expected
+
+
+@pytest.mark.integration
+def test_the_derivation_flags_a_planted_plugin_the_table_lacks(
+    tmp_path, shipped_declarations
+):
+    """Control: a test-only plugin that declares a send, in a package the table lacks,
+    is flagged, and the comparison the test above makes fails on it unless it is set
+    aside.
+
+    Each planted package is read by the probe that reads the shipped ones. A scanner
+    that declares ``SOURCE_UPLOAD``, ``PACKAGE_METADATA``, ``ISSUER_VERIFICATION`` or
+    ``VENDOR_REPORT``, and a reporter that sets ``sends_off_host``, must each be
+    derived, as the kind of send it declares. A scanner that fetches only content
+    (the databases and checks trivy-repo fetches), one with no fetch, and a reporter
+    that leaves ``sends_off_host`` False must not be.
+    """
+    planted_root = tmp_path / "planted"
+    planted_root.mkdir()
+    expected = _plant_packages(planted_root)
+
+    records = _probe(tmp_path, *expected, paths=(planted_root, FIXTURE_PLUGIN))
+
+    assert set(records) == set(expected), sorted(records)
+    derived = _derived_off_host_packages({**shipped_declarations, **records})
+    flagged = {package for package in expected if package in derived}
+    assert flagged == {package for package, must in expected.items() if must}, derived
+    for package, (_kind, fetches, must) in _PLANTED_SCANNERS.items():
+        if must:
+            assert set(derived[package]) == {f.value for f in fetches}, derived[package]
+    for package, declared in _PLANTED_REPORTERS.items():
+        if declared:
+            assert set(derived[package]) == {_REPORTER_SENDS}, derived[package]
+    # Not set aside, the planted packages fail the comparison: they declare a send
+    # and the table lacks them. Set aside, the comparison is what it is without them.
+    missing, stale = _table_differences(derived)
+    assert flagged <= missing, (sorted(flagged), sorted(missing))
+    set_aside = _derived_off_host_packages(shipped_declarations)
+    assert _table_differences(set_aside) == (missing - flagged, stale)
 
 
 @pytest.mark.unit

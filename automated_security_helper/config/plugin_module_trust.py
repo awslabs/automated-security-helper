@@ -31,7 +31,8 @@ scanner sandbox; ``ash_snyk_plugins``' scanner sends the scanned source to Snyk 
 the operator's Snyk token; ``ash_ggshield_plugins``' scanner sends the content of
 every file it reads to GitGuardian with the operator's API key;
 ``ash_dependency_check_plugins``' scanner downloads vulnerability data, looks packages
-up on Maven Central, sends an npm audit payload and runs yarn audit and pnpm audit;
+up on Maven Central, sends an npm audit payload, runs yarn audit and pnpm audit, and
+makes a telemetry call that ASH turns off;
 ``ash_kingfisher_plugins``' scanner sends each credential it finds to the provider
 that issued it, once the operator turns validation on; and
 ``ash_kics_plugins``' scanner has three sends of its own, which ASH turns off (the
@@ -153,13 +154,18 @@ class PluginModuleReferenceError(RuntimeError):
 
 
 #: ASH's plugin packages whose plugins send data off the host, or hold sends that ASH
-#: turns off, with what each sends, as the warning names it. A package whose
-#: reporters reach the network or whose scanner asks the sandbox for one is derived
-#: from the code by
-#: tests/unit/config/test_off_host_plugin_modules_from_repo_config.py. A scanner that
-#: asks for no network and still sends (kics, kingfisher) is listed there by hand,
-#: with the reason. A text holds no parenthesis and no comma: it is shown as
-#: ``'<module>' (<text>)``, and the entries of one warning are joined with commas.
+#: turns off, with what each sends, as the warning names it. The table is declared
+#: here, because the layer rules forbid ``config`` importing a plugin module, and it
+#: is held to what the plugins declare, in both directions, by
+#: tests/unit/config/test_off_host_plugin_modules_from_repo_config.py. A package
+#: outside ``ash_builtin`` is listed when one of its reporters sets
+#: ``sends_off_host = True``, or when a scanner's operational-facets network row
+#: (base/scanner_operational_facets.py) declares ``SOURCE_UPLOAD`` under
+#: ``SERVICE_UPLOAD``, ``PACKAGE_METADATA``, ``ISSUER_VERIFICATION`` or
+#: ``VENDOR_REPORT``. A row declares a send whether or not ASH turns it off (kics,
+#: and dependency-check's telemetry). The test also checks that each text names the
+#: sends its package declares. A text holds no parenthesis and no comma: it is shown
+#: as ``'<module>' (<text>)``, and the entries of one warning are joined with commas.
 OFF_HOST_PLUGIN_SENDS: Dict[str, str] = {
     "automated_security_helper.plugin_modules.ash_aws_plugins": (
         "its reporters send findings off the host"
@@ -167,7 +173,8 @@ OFF_HOST_PLUGIN_SENDS: Dict[str, str] = {
     "automated_security_helper.plugin_modules.ash_dependency_check_plugins": (
         "its scanner downloads vulnerability data; looks packages up on Maven "
         "Central; sends a payload built from package-lock.json and package.json "
-        "to the npm audit service; and runs yarn audit and pnpm audit"
+        "to the npm audit service; runs yarn audit and pnpm audit; and makes a "
+        "telemetry call that ASH turns off"
     ),
     "automated_security_helper.plugin_modules.ash_ggshield_plugins": (
         "its scanner sends the content of the scanned files to GitGuardian"
