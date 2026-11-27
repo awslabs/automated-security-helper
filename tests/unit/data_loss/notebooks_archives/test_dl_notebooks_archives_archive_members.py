@@ -13,6 +13,9 @@ import zipfile
 
 import pytest
 
+import os
+
+from automated_security_helper.models.core import IgnorePathWithReason
 from automated_security_helper.plugin_modules.ash_builtin.converters import (
     archive_converter as module,
 )
@@ -37,11 +40,12 @@ C = b"gamma = 3\n"
 SIBLINGS = {"a.py": A, "c.py": C}
 
 
-def _tar(members) -> bytes:
+def _tar(members, **options) -> bytes:
     """A tar of ``(name, data, kind)`` members; kind is None for a file, else a
-    tarfile type letter."""
+    tarfile type letter. *options* go to ``tarfile.open``."""
     buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w", format=tarfile.PAX_FORMAT) as archive:
+    options.setdefault("format", tarfile.PAX_FORMAT)
+    with tarfile.open(fileobj=buffer, mode="w", **options) as archive:
         for name, data, kind in members:
             info = tarfile.TarInfo(name)
             if kind is None:
@@ -63,8 +67,10 @@ def _zip(members, *, compression=zipfile.ZIP_STORED) -> bytes:
     return buffer.getvalue()
 
 
-def _convert(tmp_path, monkeypatch, name, data, **limits):
+def _convert(tmp_path, monkeypatch, name, data, ignore_paths=None, **limits):
     context = plugin_context(tmp_path, monkeypatch)
+    if ignore_paths:
+        context.config.global_settings.ignore_paths = list(ignore_paths)
     (path,) = write_files(context, {name: data})
     use_scan_set(monkeypatch, ARCHIVE, [path])
     converter = archive_converter(context, **limits)
@@ -223,6 +229,108 @@ def test_a_zip_with_a_damaged_member_checksum_is_refused_whole_and_named(
     assert "b.py" in failed.reason
     assert files_extracted(converter) == {}
     assert_ash_warning_naming(capture, "vendor/bundle.zip")
+
+
+def test_a_zip_member_with_an_unreadable_compression_method_is_refused_alone(
+    tmp_path, monkeypatch, capture
+):
+    raw = bytearray(_zip([("a.py", A), ("b.py", B), ("c.py", C)]))
+    # The second central directory record is b.py's; the compression method is
+    # the two bytes 10 in.
+    record = raw.index(b"PK\x01\x02", raw.index(b"PK\x01\x02") + 1)
+    raw[record + 10 : record + 12] = (99).to_bytes(2, "little")
+    converter = _convert(tmp_path, monkeypatch, "vendor/bundle.zip", bytes(raw))
+
+    (refused,) = converter.refused_inputs
+    assert refused.path == "vendor/bundle.zip"
+    assert refused.member == "b.py"
+    assert "99" in refused.reason
+    assert converter.failed_inputs == []
+    assert files_extracted(converter) == SIBLINGS
+    assert_ash_warning_naming(capture, "Skipped member 'b.py'", "vendor/bundle.zip")
+
+
+def test_a_member_name_that_is_not_utf8_is_refused_alone_with_an_escaped_name(
+    tmp_path, monkeypatch, capture
+):
+    odd = "b" + chr(0xDCFF) + chr(0xDCFE) + ".py"
+    data = _tar(
+        _three(middle_name=odd),
+        format=tarfile.USTAR_FORMAT,
+        encoding="utf-8",
+        errors="surrogateescape",
+    )
+    converter = _convert(
+        tmp_path,
+        monkeypatch,
+        "vendor/bundle.tar",
+        data,
+        ignore_paths=[
+            IgnorePathWithReason(path="no/such/path/**", reason="not in the archive")
+        ],
+    )
+
+    (refused,) = converter.refused_inputs
+    assert refused.path == "vendor/bundle.tar"
+    assert refused.reason == module.MEMBER_NOT_UTF_8
+    assert not any(0xD800 <= ord(char) <= 0xDFFF for char in refused.member)
+    assert files_extracted(converter) == SIBLINGS
+    assert_ash_warning_naming(capture, "vendor/bundle.tar")
+
+
+def test_a_backslash_parent_member_is_refused_alone_and_named(
+    tmp_path, monkeypatch, capture
+):
+    name = ".." + chr(92) + "b.py"
+    converter = _convert(
+        tmp_path, monkeypatch, "vendor/bundle.tar", _tar(_three(middle_name=name))
+    )
+
+    _refused_alone(converter, module._MEMBER_PARENT, member=name)
+    assert_ash_warning_naming(capture, "vendor/bundle.tar")
+
+
+def test_a_tar_cut_inside_a_members_data_is_named_as_a_failed_input(
+    tmp_path, monkeypatch, capture
+):
+    big = b"y" * 1500
+    full = _tar(
+        [("a.py", A, None), ("b.py", big, None), ("c.py", C, None)],
+        format=tarfile.USTAR_FORMAT,
+    )
+    # a.py's header and data take 1024 bytes; b.py's header 512 more.
+    cut = full[: 1024 + 512 + 100]
+    converter = _convert(tmp_path, monkeypatch, "vendor/bundle.tar", cut)
+
+    (failed,) = converter.failed_inputs
+    assert failed.path == "vendor/bundle.tar"
+    assert failed.kind == "input"
+    assert converter.refused_inputs == []
+    # Whole-archive removal or an extraction in part: either is loud; a silent
+    # partial file is the only failure. What was extracted is not changed.
+    assert files_extracted(converter) in ({}, {"a.py": A})
+    assert_ash_warning_naming(capture, "vendor/bundle.tar")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs symbolic links")
+def test_an_archive_linking_out_of_the_tree_is_refused_and_nothing_is_extracted(
+    tmp_path, monkeypatch, capture
+):
+    outside = tmp_path / "elsewhere" / "bundle.tar"
+    outside.parent.mkdir()
+    outside.write_bytes(_tar(_three()))
+    context = plugin_context(tmp_path, monkeypatch)
+    link = tmp_path / "src" / "vendor" / "bundle.tar"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(outside)
+    use_scan_set(monkeypatch, ARCHIVE, [link])
+    converter = archive_converter(context)
+    converter.convert()
+
+    (refused,) = converter.refused_inputs
+    assert refused.path == "vendor/bundle.tar"
+    assert files_extracted(converter) == {}
+    assert_ash_warning_naming(capture, "Skipped converter input", "vendor/bundle.tar")
 
 
 def test_an_empty_archive_file_is_refused_whole_and_named(

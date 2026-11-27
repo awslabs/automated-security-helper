@@ -12,13 +12,16 @@ from automated_security_helper.utils.mcp_config import json_spans
 from automated_security_helper.utils.mcp_config.json_spans import parse_json_with_spans
 from automated_security_helper.utils.mcp_config.model import Span
 from tests.unit.data_loss.dl_kit.dl_mutations import (
+    CANARY,
     json_text,
     json_text_with_repeated_member,
     write_text,
 )
 from tests.unit.data_loss.dl_kit.dl_oracle import (
+    ash_messages,
     assert_ash_warning_naming,
     assert_no_ash_warning,
+    assert_not_echoed,
 )
 from tests.unit.data_loss.mcp_client_configs.dl_mcp_world import (
     DOCUMENT,
@@ -39,7 +42,7 @@ from tests.utils.process_guard import refuse_process_starts
 
 pytestmark = pytest.mark.unit
 
-NOTES_SECOND = {"command": "notes-server"}
+NOTES_SECOND = {"command": "notes-server-" + CANARY}
 
 
 def _notes_twice_text() -> str:
@@ -75,13 +78,14 @@ def test_a_server_written_twice_keeps_the_last_and_names_the_first():
     fields = fields_by_name(entries)
     assert fields["files"] == control["files"]
     assert fields["search"] == control["search"]
-    assert fields["notes"][3] == "notes-server"
+    assert fields["notes"][3] == NOTES_SECOND["command"]
     assert notes == [
         (
             f"/mcpServers/notes is written more than once (lines {first} and "
             f"{second}); only the one at line {second} is read"
         )
     ]
+    assert_not_echoed(notes)
 
 
 def test_the_scanner_names_the_shadowed_server_and_still_checks_the_rest(
@@ -111,6 +115,7 @@ def test_the_scanner_names_the_shadowed_server_and_still_checks_the_rest(
     assert_ash_warning_naming(
         capture, ".mcp.json", "/mcpServers/notes", f"line {second}"
     )
+    assert_not_echoed(ash_messages(capture) + [description(report)])
 
 
 def test_the_converter_names_the_shadowed_server_and_still_writes_the_rest(
@@ -134,6 +139,7 @@ def test_the_converter_names_the_shadowed_server_and_still_writes_the_rest(
     assert _command(written["files.sh"]) == _command(control["files.sh"])
     assert _command(written["search.sh"]) == _command(control["search.sh"])
     assert_ash_warning_naming(capture, "Converting '.mcp.json'", "/mcpServers/notes")
+    assert_not_echoed(ash_messages(capture))
 
 
 def _command(script: str) -> list:
@@ -242,4 +248,4 @@ def test_the_entry_the_reader_keeps_is_the_last_one_written():
     entries, _ = read(_notes_twice_text())
 
     (notes_entry,) = [entry for entry in entries if entry.server_name == "notes"]
-    assert entry_fields(notes_entry)[3:7] == ("notes-server", (), (), None)
+    assert entry_fields(notes_entry)[3:7] == (NOTES_SECOND["command"], (), (), None)

@@ -11,6 +11,7 @@ import pytest
 
 from automated_security_helper.utils.mcp_config import parse_mcp_config_text
 from tests.unit.data_loss.dl_kit.dl_mutations import (
+    CANARY,
     LONE_SURROGATE,
     json_text,
     with_member,
@@ -19,9 +20,11 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
     write_text,
 )
 from tests.unit.data_loss.dl_kit.dl_oracle import (
+    ash_messages,
     assert_ash_warning_naming,
     assert_mapping_survives,
     assert_no_ash_warning,
+    assert_not_echoed,
 )
 from tests.unit.data_loss.mcp_client_configs.dl_mcp_world import (
     DOCUMENT,
@@ -62,7 +65,7 @@ def test_control_three_servers_read_with_no_note():
 
 
 def test_a_server_that_is_a_string_is_left_out_and_named():
-    text = json_text(with_value_at(DOCUMENT, "/mcpServers/notes", "npx -y notes"))
+    text = json_text(with_value_at(DOCUMENT, "/mcpServers/notes", "npx -y " + CANARY))
     entries, notes = read(text)
     line = writing_lines(text, "notes")[0]
 
@@ -71,6 +74,7 @@ def test_a_server_that_is_a_string_is_left_out_and_named():
     assert notes == [
         f"/mcpServers/notes is not an object, so the server is not read (line {line})"
     ]
+    assert_not_echoed(notes)
 
 
 @pytest.mark.parametrize(
@@ -216,7 +220,9 @@ def test_the_scanner_names_a_servers_block_that_is_not_an_object(
         _write(
             context,
             ".mcp.json",
-            json_text(with_value_at(DOCUMENT, "/mcpServers", list(SERVERS.values()))),
+            json_text(
+                with_value_at(DOCUMENT, "/mcpServers", [*SERVERS.values(), CANARY])
+            ),
         )
     )
     _, report = run_scanner(context, monkeypatch, paths)
@@ -226,6 +232,7 @@ def test_the_scanner_names_a_servers_block_that_is_not_an_object(
     assert pointers["/servers/vscode_files"]
     assert ".mcp.json: /mcpServers is not an object" in description(report)
     assert_ash_warning_naming(capture, ".mcp.json", "/mcpServers is not an object")
+    assert_not_echoed(ash_messages(capture) + [description(report)])
 
 
 def test_the_converter_names_a_server_that_is_not_an_object_and_writes_the_rest(
@@ -238,7 +245,7 @@ def test_the_converter_names_a_server_that_is_not_an_object_and_writes_the_rest(
     assert_no_ash_warning(capture)
 
     context = plugin_context(tmp_path / "mutated", monkeypatch)
-    text = json_text(with_value_at(DOCUMENT, "/mcpServers/notes", "npx -y notes"))
+    text = json_text(with_value_at(DOCUMENT, "/mcpServers/notes", "npx -y " + CANARY))
     path = _write(context, ".mcp.json", text)
     _, results = run_converter(context, monkeypatch, [path])
 
@@ -249,3 +256,4 @@ def test_the_converter_names_a_server_that_is_not_an_object_and_writes_the_rest(
             line for line in written[name].splitlines() if "ash-mcp-span" not in line
         ] == [line for line in control[name].splitlines() if "ash-mcp-span" not in line]
     assert_ash_warning_naming(capture, "Converting '.mcp.json'", "/mcpServers/notes")
+    assert_not_echoed(ash_messages(capture))

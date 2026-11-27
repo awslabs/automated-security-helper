@@ -13,15 +13,18 @@ import pytest
 from automated_security_helper.utils.mcp_config import parse_mcp_config_text
 from automated_security_helper.utils.mcp_config.json_spans import parse_json_with_spans
 from tests.unit.data_loss.dl_kit.dl_mutations import (
+    CANARY,
     json_text,
     with_member,
     with_value_at,
     write_text,
 )
 from tests.unit.data_loss.dl_kit.dl_oracle import (
+    ash_messages,
     assert_ash_warning_naming,
     assert_mapping_survives,
     assert_no_ash_warning,
+    assert_not_echoed,
 )
 from tests.unit.data_loss.mcp_client_configs.dl_mcp_world import (
     DOCUMENT,
@@ -64,7 +67,7 @@ FIELDS = [
     (
         "command-not-a-string",
         "command",
-        5,
+        {"value": CANARY},
         f"{NOTES}/command",
         "is not a string, so the server is read with no command",
     ),
@@ -120,7 +123,7 @@ FIELDS = [
     (
         "env-value-an-object",
         "env",
-        {"NOTES_MODE": {"x": 1}},
+        {"NOTES_MODE": {"x": CANARY}},
         f"{NOTES}/env/NOTES_MODE",
         f"{NOT_A_STRING}, so it is left out of the environment",
     ),
@@ -162,6 +165,7 @@ def test_a_field_of_the_wrong_type_is_named_and_the_rest_is_read_as_before(
     )
     assert fields["notes"][0:3] == control["notes"][0:3]
     assert notes == [f"{pointer} {sentence} (line {_line_of(text, pointer)})"]
+    assert_not_echoed(notes)
 
 
 def test_control_numbers_and_booleans_are_read_as_their_text_with_no_note():
@@ -254,7 +258,7 @@ def test_the_scanner_names_a_command_of_the_wrong_type_and_still_checks_the_rest
     assert_no_ash_warning(capture)
 
     context = plugin_context(tmp_path / "mutated", monkeypatch)
-    text = json_text(_with_notes_field("command", 5))
+    text = json_text(_with_notes_field("command", {"value": CANARY}))
     _, report = run_scanner(context, monkeypatch, [_write(context, text)])
 
     pointers = finding_pointers(report)
@@ -265,6 +269,7 @@ def test_the_scanner_names_a_command_of_the_wrong_type_and_still_checks_the_rest
     assert_ash_warning_naming(
         capture, ".mcp.json", "/mcpServers/notes/command", "is not a string"
     )
+    assert_not_echoed(ash_messages(capture) + [description(report)])
 
 
 def test_the_converter_names_a_command_of_the_wrong_type_and_writes_the_rest(
@@ -278,7 +283,7 @@ def test_the_converter_names_a_command_of_the_wrong_type_and_writes_the_rest(
     assert_no_ash_warning(capture)
 
     context = plugin_context(tmp_path / "mutated", monkeypatch)
-    text = json_text(_with_notes_field("command", 5))
+    text = json_text(_with_notes_field("command", {"value": CANARY}))
     _, results = run_converter(context, monkeypatch, [_write(context, text)])
 
     written = scripts(results)
@@ -290,3 +295,4 @@ def test_the_converter_names_a_command_of_the_wrong_type_and_writes_the_rest(
     assert_ash_warning_naming(
         capture, "Converting '.mcp.json'", "/mcpServers/notes/command"
     )
+    assert_not_echoed(ash_messages(capture))
