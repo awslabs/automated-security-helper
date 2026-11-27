@@ -22731,27 +22731,18 @@ def test_betterleaks_is_pinned_where_the_page_says_with_both_digests_on_every_pl
 # --------------------------------------------------------------------------- #
 
 _HOMEPAGE = "index.md"
+#: The sentence as a reader sees it. ``assert_on_page`` drops link targets, so the text
+#: pins the words and the link texts only; the test reads the targets from the page.
 _HOMEPAGE_ALPHA_SENTENCE = (
-    "More scanners ship with ASH as alpha plugins: "
-    "[Betterleaks](docs/plugins/alpha/betterleaks-plugin.md), "
-    "[CredSweeper](docs/plugins/alpha/credsweeper-plugin.md), "
-    "[Ferret Scan](docs/plugins/alpha/ferret-scan-plugin.md), "
-    "[ggshield](docs/plugins/alpha/ggshield-plugin.md), "
-    "[Kingfisher](docs/plugins/alpha/kingfisher-plugin.md) and "
-    "[Secretlint](docs/plugins/alpha/secretlint-plugin.md) for secrets, "
-    "[Dependency-Check](docs/plugins/alpha/dependency_check-plugin.md) for "
-    "vulnerable dependencies, "
-    "[gosec](docs/plugins/alpha/gosec-plugin.md) for Go source, "
-    "[GuardDog](docs/plugins/alpha/guarddog-plugin.md) for malicious packages, "
-    "[hadolint](docs/plugins/alpha/hadolint-plugin.md) for Dockerfiles, "
-    "[KICS](docs/plugins/alpha/kics-plugin.md) for infrastructure as code, "
-    "[Polaris](docs/plugins/alpha/polaris-plugin.md) for Kubernetes manifests, "
-    "[Snyk Code](docs/plugins/alpha/snyk-plugin.md) for SAST, and "
-    "[Trivy](docs/plugins/alpha/trivy-plugin.md) for repository scanning. "
+    "More scanners ship with ASH as alpha plugins: Betterleaks, CredSweeper, "
+    "Ferret Scan, ggshield, Kingfisher and Secretlint for secrets, "
+    "Dependency-Check for vulnerable dependencies, gosec for Go source, "
+    "GuardDog for malicious packages, hadolint for Dockerfiles, "
+    "KICS for infrastructure as code, Polaris for Kubernetes manifests, "
+    "Snyk Code for SAST, and Trivy for repository scanning. "
     "A scan runs one only when its module is named in `ash_plugin_modules` or "
-    "`--ash-plugin-modules`. See the "
-    "[alpha plugins](docs/plugins/alpha/index.md) and the "
-    "[scanners reference](reference/scanners.md) for every scanner."
+    "`--ash-plugin-modules`. See the alpha plugins and the scanners reference "
+    "for every scanner."
 )
 
 
@@ -22767,7 +22758,7 @@ def _shipped_scanner_split(
 
 
 @pytest.mark.unit
-def test_the_homepage_says_asha_ships_six_alpha_scanners_and_links_each(
+def test_the_homepage_names_and_links_every_alpha_scanner(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """index.md (Scanners).
@@ -22776,12 +22767,14 @@ def test_the_homepage_says_asha_ships_six_alpha_scanners_and_links_each(
     make it wrong: it names and links each alpha scanner instead, and this test reads
     which those are from the code. The alpha scanners are the scanners of the plugin
     modules a scan loads only when they are named, as the manifest registry and the
-    plugin modules themselves both say. The sentence links one page for each of
-    them, by the scanner's name, and none for a scanner that does not ship; the alpha
-    index and the scanners reference are the two links beside those; every link
-    resolves to a page under docs/content; and the scanners reference has a row for
-    every scanner the code ships, built in or alpha, which is what "every scanner" in
-    the sentence says.
+    plugin modules themselves both say. The links are read from the page's own
+    paragraph: ``assert_on_page`` drops a link's target, so a link to the wrong page
+    would match the pinned words. The paragraph links one page for each alpha scanner,
+    by the scanner's name, and each link's text names the scanner of the page it
+    links; it links none for a scanner that does not ship; the alpha index and the
+    scanners reference are the two links beside those; every link resolves to a page
+    under docs/content; and the scanners reference has a row for every scanner the
+    code ships, built in or alpha, which is what "every scanner" in the sentence says.
     """
     from automated_security_helper.plugin_manifests import scanner_manifests
     from automated_security_helper.plugins.enablement import modules_needing_naming
@@ -22796,7 +22789,15 @@ def test_the_homepage_says_asha_ships_six_alpha_scanners_and_links_each(
         if manifest.plugin_module in needing_naming
     }
     assert registered_alpha == alpha, sorted(registered_alpha ^ alpha)
-    links = re.findall(r"\]\(([^)#]+\.md)", _HOMEPAGE_ALPHA_SENTENCE)
+    # The raw paragraph, whitespace-collapsed, as the plugins overview test reads its
+    # row: _normalize would drop the targets read here.
+    paragraph = re.search(
+        r"More scanners ship with ASH as alpha plugins:.*?for every scanner\.",
+        " ".join(_page_text(_HOMEPAGE).split()),
+    )
+    assert paragraph, "the alpha scanners sentence no longer has the linked form"
+    pairs = re.findall(r"\[([^\]]+)\]\(([^)#]+\.md)", paragraph.group(0))
+    links = [link for _text, link in pairs]
     beside = ["docs/plugins/alpha/index.md", "reference/scanners.md"]
     scanner_pages = [link for link in links if link not in beside]
     assert all(link in links for link in beside), links
@@ -22825,6 +22826,16 @@ def test_the_homepage_says_asha_ships_six_alpha_scanners_and_links_each(
         assert len(pages_named_for(name)) == 1, (name, scanner_pages)
     linked_for = [link for name in sorted(alpha) for link in pages_named_for(name)]
     assert sorted(linked_for) == sorted(scanner_pages), (linked_for, scanner_pages)
+    # A link's text is its scanner's name, or the start of it ("Trivy" for trivy-repo):
+    # two links with their pages swapped name the same set of pages and fail here.
+    scanner_of = {
+        link: name for name in sorted(alpha) for link in pages_named_for(name)
+    }
+    for text, link in pairs:
+        if link in scanner_pages:
+            words = text.lower().replace(" ", "-")
+            name = scanner_of[link]
+            assert name == words or name.startswith(f"{words}-"), (text, link, name)
     reference = {
         row["Scanner"].strip("`")
         for row in _coverage_table(SCANNERS_PAGE, "# Scanners reference")
@@ -22926,7 +22937,8 @@ def test_the_plugins_overview_names_each_plugin_that_is_off_when_loaded() -> Non
 # Each page below is held the way the Betterleaks page is: a few of its sentences
 # are pinned with assert_on_page, and the scanner module that makes each one true
 # is read for it, a constant, a table or the argv it builds, so a page reworded or a
-# module changed fails here. The comments name the line of the module a pin rests on.
+# module changed fails here. The comments name the symbol of the module a pin rests
+# on, never its line, which moves with every edit above it.
 
 CREDSWEEPER_PLUGIN = "docs/plugins/alpha/credsweeper-plugin.md"
 DEPENDENCY_CHECK_PLUGIN = "docs/plugins/alpha/dependency_check-plugin.md"
@@ -22980,10 +22992,10 @@ def test_the_credsweeper_page_names_the_install_range_the_ratings_and_the_hashed
     )
 
     scanner, source, report = _alpha_scanner(CredSweeperScanner, tmp_path)
-    # CREDSWEEPER_DEFAULT_VERSION_CONSTRAINT (credsweeper_scanner.py:138) is the
+    # CREDSWEEPER_DEFAULT_VERSION_CONSTRAINT, in credsweeper_scanner.py, is the
     # constraint. The Python request is no constant of the module: it is the PIN row of
     # the runtime-compat facet in the scanner's register row
-    # (CredSweeperScanner.operational_facets, :450-473), which every installer reads
+    # (CredSweeperScanner.operational_facets), which every installer reads
     # through _get_tool_python_request. The page is held to what each of them gives
     # here, so the range is written once, in the row, and this test holds no copy.
     constraint = CREDSWEEPER_DEFAULT_VERSION_CONSTRAINT
@@ -23008,13 +23020,13 @@ def test_the_credsweeper_page_names_the_install_range_the_ratings_and_the_hashed
         "ASH passes `credsweeper --hashed`, so the report the tool writes holds no "
         "credential text,",
     )
-    # CONFIDENCE_MAP, UNKNOWN_CONFIDENCE and rate_confidence (:144-160): the confidence
-    # map and the rating of one it does not name.
+    # CONFIDENCE_MAP, UNKNOWN_CONFIDENCE and rate_confidence: the confidence map and
+    # the rating of one it does not name.
     rated = [rate_confidence(name) for name in ("strong", "moderate", "weak")]
     assert rated == [("HIGH", "error"), ("MEDIUM", "warning"), ("LOW", "note")]
     assert rate_confidence(None) == ("HIGH", "error")
     assert rate_confidence("unheard-of") == ("HIGH", "error")
-    # CredSweeperScanner._build_arguments (:630-641), the argv of one run.
+    # CredSweeperScanner._build_arguments, the argv of one run.
     argv = scanner._build_arguments(source, report)
     assert argv[:2] == ["credsweeper", "--path=."], argv
     assert "--hashed" in argv and "--no-error" in argv, argv
@@ -23057,9 +23069,9 @@ def test_the_dependency_check_page_names_the_release_the_cvss_bands_and_the_exit
         severity_for_score,
     )
 
-    # dependency_check_scanner.py:198, DEPENDENCY_CHECK_VERSION, the pinned release.
+    # DEPENDENCY_CHECK_VERSION, the pinned release.
     assert DEPENDENCY_CHECK_VERSION == "13.0.0"
-    # :298-308, severity_for_score, the band each edge of the table falls in.
+    # severity_for_score, the band each edge of the table falls in.
     bands = {
         10.0: ("CRITICAL", "error"),
         9.0: ("CRITICAL", "error"),
@@ -23072,12 +23084,11 @@ def test_the_dependency_check_page_names_the_release_the_cvss_bands_and_the_exit
         0.0: ("INFO", "note"),
     }
     assert {score: severity_for_score(score) for score in bands} == bands
-    # :322-333, rate_rule, a rule with a v3 or v4 score, with a v2 word only, and with
-    # neither.
+    # rate_rule, a rule with a v3 or v4 score, with a v2 word only, and with neither.
     assert rate_rule({"security-severity": "7.5"}) == ("HIGH", "error")
     assert rate_rule({"cvssv2_severity": "LOW"}) == ("LOW", "note")
     assert rate_rule({}) == ("MEDIUM", "warning")
-    # :392, success_exit_codes, only 0 is a finished run.
+    # success_exit_codes, only 0 is a finished run.
     assert DependencyCheckScanner.success_exit_codes == {0}
 
 
@@ -23099,8 +23110,8 @@ def test_the_dependency_check_page_names_the_opt_outs_the_msbuild_flag_and_the_s
     )
 
     scanner, source, report = _alpha_scanner(module.DependencyCheckScanner, tmp_path)
-    # dependency_check_scanner.py:219-224, the two names, and :336-351,
-    # dependency_check_environment, which sets both to true.
+    # TELEMETRY_ENV_NAMES, the two names, and dependency_check_environment, which sets
+    # both to true.
     first, second = module.TELEMETRY_ENV_NAMES
     env = module.dependency_check_environment({first: "false", second: "0"})
     assert (env[first], env[second]) == ("true", "true")
@@ -23111,11 +23122,11 @@ def test_the_dependency_check_page_names_the_opt_outs_the_msbuild_flag_and_the_s
         "`true` in the tool's environment, whatever your environment holds, and "
         "passes both through the scanner sandbox by name.",
     )
-    # :610-614, sandbox_requirements, which names both so the sandbox passes them on.
+    # sandbox_requirements, which names both so the sandbox passes them on.
     assert {first, second} <= set(
         module.DependencyCheckScanner.sandbox_requirements.env_names
     )
-    # :675-688, _build_arguments, the flag in the argument list of one run.
+    # _build_arguments, the flag in the argument list of one run.
     assert "--disableMSBuild" in scanner._build_arguments(source, report)
     assert_on_page(
         DEPENDENCY_CHECK_PLUGIN,
@@ -23184,11 +23195,12 @@ def test_the_ggshield_page_names_the_release_the_off_switch_the_key_gate_and_the
         GgshieldScannerConfig,
     )
 
-    # ggshield_scanner.py:153, the pinned release.
+    # GGSHIELD_DEFAULT_VERSION_CONSTRAINT, the pinned release.
     assert GGSHIELD_DEFAULT_VERSION_CONSTRAINT == "==1.56.1"
-    # :203, off until the operator turns it on.
+    # GgshieldScannerConfig.enabled, off until the operator turns it on.
     assert GgshieldScannerConfig().enabled is False
-    # :496-506, the reason a missing key gives, and the blank value read as unset.
+    # API_KEY_ENV and _api_key_missing_reason, the reason a missing key gives, and the
+    # blank value read as unset.
     assert API_KEY_ENV == "GITGUARDIAN_API_KEY"
     scanner, _source, _report = _alpha_scanner(GgshieldScanner, tmp_path)
     monkeypatch.delenv(API_KEY_ENV, raising=False)
@@ -23197,7 +23209,7 @@ def test_the_ggshield_page_names_the_release_the_off_switch_the_key_gate_and_the
     assert API_KEY_ENV in (scanner._api_key_missing_reason() or "")
     monkeypatch.setenv(API_KEY_ENV, "a-key-that-is-set")
     assert scanner._api_key_missing_reason() is None
-    # :429, success is 0 and 1.
+    # GgshieldScanner.success_exit_codes, success is 0 and 1.
     assert GgshieldScanner.success_exit_codes == {0, 1}
 
 
@@ -23235,7 +23247,8 @@ def test_the_gosec_page_names_the_command_it_runs_and_the_test_files_it_skips(
         GosecScannerConfigOptions,
     )
 
-    # gosec_scanner.py:414-425, the argv of one run, and :101-109, include_tests off.
+    # GosecScanner._build_arguments, the argv of one run, and
+    # GosecScannerConfigOptions.include_tests, off by default.
     scanner, source, report = _alpha_scanner(GosecScanner, tmp_path)
     assert scanner._build_arguments(source, report) == [
         "gosec",
@@ -23422,11 +23435,13 @@ def test_the_kingfisher_page_names_the_pin_the_exit_codes_and_that_validation_is
     )
     from automated_security_helper.utils.tool_downloads import TOOL_VERSIONS
 
-    # tool_downloads.py:638, the pinned release.
+    # TOOL_VERSIONS, in utils/tool_downloads.py, the pinned release.
     assert TOOL_VERSIONS["kingfisher"] == "v2.19.1"
-    # kingfisher_scanner.py:161-165 and :206-209, the exit codes of a finished run.
+    # NOTHING_FOUND_EXIT_CODE, FINDINGS_EXIT_CODE, VALIDATED_EXIT_CODE and
+    # KingfisherScanner.success_exit_codes, the exit codes of a finished run.
     assert KingfisherScanner.success_exit_codes == {0, 200, 205}
-    # :171-184, validation off by default, and :513-532, the flag that says so.
+    # KingfisherScannerConfigOptions.validate_credentials, off by default, and the
+    # --no-validate that KingfisherScanner._build_arguments inserts while it is off.
     assert KingfisherScannerConfigOptions().validate_credentials is False
     # The option's own description says about the sandbox what the page says.
     field = KingfisherScannerConfigOptions.model_fields["validate_credentials"]
@@ -23482,7 +23497,8 @@ def test_the_polaris_page_names_the_pin_the_ratings_and_that_the_tree_sets_no_co
         PolarisScannerConfigOptions,
     )
 
-    # polaris_install.py:35-67, the release, and a digest of both kinds per asset.
+    # POLARIS_VERSION, ASSETS, ARCHIVE_SHA256 and MEMBER_SHA256, in polaris_install.py:
+    # the release, and a digest of both kinds per asset.
     assert POLARIS_VERSION == "v10.2.6"
     assert ASSETS, "the install module pins no asset"
     assert set(ARCHIVE_SHA256) == set(MEMBER_SHA256) == set(ASSETS.values())
@@ -23490,12 +23506,13 @@ def test_the_polaris_page_names_the_pin_the_ratings_and_that_the_tree_sets_no_co
         url, archive, member, _install_as = pinned_asset(platform_name, arch)
         assert url.endswith(f"/{POLARIS_VERSION}/{filename}"), url
         assert archive and member and archive != member, (platform_name, arch)
-    # polaris_scanner.py:116-119, the ratings.
+    # POLARIS_SEVERITY_MAP, the ratings.
     assert POLARIS_SEVERITY_MAP == {
         "danger": ("HIGH", "error"),
         "warning": ("MEDIUM", "warning"),
     }
-    # :174-180, no option beyond the shared ones, and :437-448, the argv of one run.
+    # PolarisScannerConfigOptions, no option beyond the shared ones, and
+    # PolarisScanner._build_arguments, the argv of one run.
     assert set(PolarisScannerConfigOptions.model_fields) == set(
         ScannerOptionsBase.model_fields
     )
@@ -23538,9 +23555,10 @@ def test_the_secretlint_page_names_the_pin_the_rating_table_and_the_exit_rule(
         SecretlintScanner,
     )
 
-    # secretlint_scanner.py:122, the pinned release.
+    # SECRETLINT_VERSION, the pinned release.
     assert SECRETLINT_VERSION == "14.0.1"
-    # :137-144, the rating of each level, and of one the table does not name.
+    # SEVERITY_MAP and UNKNOWN_LEVEL_RATING, the rating of each level, and of one the
+    # table does not name.
     rated = {
         level: (getattr(sarif, "value", sarif), severity)
         for level, (sarif, severity) in SEVERITY_MAP.items()
@@ -23551,7 +23569,8 @@ def test_the_secretlint_page_names_the_pin_the_rating_table_and_the_exit_rule(
         "note": ("note", "LOW"),
     }
     assert UNKNOWN_LEVEL_RATING == SEVERITY_MAP["error"]
-    # :365, only 0 succeeds, and :410-426, the argv that makes a finding exit 0.
+    # SecretlintScanner.success_exit_codes, only 0 succeeds, and _build_arguments, the
+    # argv that makes a finding exit 0.
     assert SecretlintScanner.success_exit_codes == {0}
     scanner, source, report = _alpha_scanner(SecretlintScanner, tmp_path)
     argv = scanner._build_arguments(source, report)
