@@ -603,9 +603,11 @@ def load_shard_results(
                 text = handle.read()
             # A key a shard writes twice refuses the merge, as any other file
             # that cannot be read as one document does; a top-level key the
-            # model does not read is named with the shard's file.
-            document = results_document(text)
-            with warning_of_dropped_keys(results_file, document) as context:
+            # model does not read is named with the shard's file. The parsed copy
+            # is not kept while the model is built from the text.
+            with warning_of_dropped_keys(
+                results_file, results_document(text)
+            ) as context:
                 loaded.append(
                     (
                         results_file,

@@ -1191,8 +1191,8 @@ def report_command(
             text = f.read()
         # Checked once beside the model's own parse: a key written twice, and a
         # top-level key the model does not read, are named, not dropped silently.
-        document = results_document(text)
-        with warning_of_dropped_keys(results_file, document) as context:
+        # The parsed copy is not kept while the model is built from the text.
+        with warning_of_dropped_keys(results_file, results_document(text)) as context:
             model = AshAggregatedResults.model_validate_json(text, context=context)
     except Exception as e:
         # Not str(e): pydantic's text quotes the input, and this file holds

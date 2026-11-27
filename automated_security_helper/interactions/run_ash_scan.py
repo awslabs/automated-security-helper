@@ -1114,8 +1114,8 @@ def _read_back_inner_results(
             content = f.read()
         # A key written twice is refused as any malformed results file is, and a
         # top-level key a newer image wrote that this ASH does not read is named.
-        document = results_document(content)
-        with warning_of_dropped_keys(output_file, document) as context:
+        # The parsed copy is not kept while the model is built from the text.
+        with warning_of_dropped_keys(output_file, results_document(content)) as context:
             return AshAggregatedResults.model_validate_json(content, context=context)
     except (ValidationError, ValueError) as e:
         # UnicodeDecodeError is a ValueError, so the read is inside the handler.

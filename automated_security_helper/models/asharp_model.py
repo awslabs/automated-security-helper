@@ -1982,10 +1982,13 @@ class AshAggregatedResults(RecordModel):
             ValidationError: If the JSON data is missing required fields or has invalid values.
             RepeatedKeyError: If a JSON string writes a key twice in one object.
         """
-        document = (
-            json_data if isinstance(json_data, dict) else results_document(json_data)
-        )
-        with warning_of_dropped_keys(source, document) as context:
+        # The parsed copy is passed straight in and not kept: only the checks read
+        # it, and alive during the validation below it would be walked by every
+        # garbage collection that runs while the model is built.
+        with warning_of_dropped_keys(
+            source,
+            json_data if isinstance(json_data, dict) else results_document(json_data),
+        ) as context:
             if isinstance(json_data, str):
                 return cls.model_validate_json(json_data, context=context)
             return cls.model_validate(json_data, context=context)
@@ -2124,10 +2127,10 @@ class AshAggregatedResults(RecordModel):
         # As ash report, ash merge and --use-existing read a results file: one
         # warning says how many keys the records dropped, and from which file,
         # and one names the top-level keys the model does not read.
-        document = (
-            results_document(json_data) if isinstance(json_data, str) else json_data
-        )
-        with warning_of_dropped_keys(json_path, document) as context:
+        with warning_of_dropped_keys(
+            json_path,
+            results_document(json_data) if isinstance(json_data, str) else json_data,
+        ) as context:
             if isinstance(json_data, str):
                 return cls.model_validate_json(json_data, context=context)
             return cls.model_validate(json_data, context=context)
@@ -2295,9 +2298,11 @@ def warning_of_dropped_keys(
     *document* is the file's parsed JSON (``results_document``). When it holds
     top-level keys the model does not define, which the read ignores, a second
     warning names each one (a name longer than 64 characters by its length) and
-    the file, and never a value. *source* None says "results that name no file".
-    *said_before* counts without logging: a second read of a file the first read
-    already reported.
+    the file, and never a value. Only those names are kept, not the document, so
+    a reader that validates the text and passes the parse in without keeping it
+    has let go of the copy before the model is built. *source* None says "results
+    that name no file". *said_before* counts without logging: a second read of a
+    file the first read already reported.
     """
     context: Dict[str, int] = {_DROPPED_RECORD_KEYS: 0, _DROPPED_TOP_LEVEL_KEYS: 0}
     ignored: list = []
@@ -2307,6 +2312,9 @@ def warning_of_dropped_keys(
             key for key in document if isinstance(key, str) and key not in defined
         ]
         context[_DROPPED_TOP_LEVEL_KEYS] = len(ignored)
+    # Held here until the read ends, a parsed copy of the text would be walked by
+    # every garbage collection that runs while the model is built.
+    del document
     yield context
     if said_before:
         return

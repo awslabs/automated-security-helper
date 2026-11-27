@@ -946,6 +946,10 @@ class ASHScanOrchestrator(BaseModel):
             with warning_of_dropped_keys(
                 self.existing_results_path, existing_document
             ) as context:
+                # The checks are done with the parsed copy, so it is let go before
+                # the model is built from the text: kept alive, it would be walked
+                # by every garbage collection that runs meanwhile.
+                del existing_document
                 try:
                     asharp_model = AshAggregatedResults.model_validate_json(
                         existing_text,
