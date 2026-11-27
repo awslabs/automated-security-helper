@@ -25,6 +25,7 @@ from tests.unit.data_loss.dl_kit.dl_oracle import (
 )
 from tests.unit.data_loss.mcp_client_configs.dl_mcp_world import (
     DOCUMENT,
+    OTHER_FILES,
     SERVERS,
     description,
     entry_fields,
@@ -43,6 +44,29 @@ from tests.utils.process_guard import refuse_process_starts
 pytestmark = pytest.mark.unit
 
 NOTES_SECOND = {"command": "notes-server-" + CANARY}
+
+# The fixture's servers with the planted value in each command, so a note that
+# quotes a value of the copy that is not read shows up.
+PLANTED_DOCUMENT = {
+    "mcpServers": {
+        name: {**server, "command": f"{server['command']}-{CANARY}"}
+        for name, server in SERVERS.items()
+    }
+}
+
+
+def _not_read(pointer: str, line: int, read: int) -> str:
+    return (
+        f"{pointer} is written in an earlier copy of /mcpServers (line {line}), "
+        f"and the copy at line {read} does not write it, so the server is not read"
+    )
+
+
+def _read_instead(pointer: str, line: int, read: int) -> str:
+    return (
+        f"{pointer} is written in an earlier copy of /mcpServers (line {line}); "
+        f"the one at line {read} is read instead"
+    )
 
 
 def _notes_twice_text() -> str:
@@ -158,16 +182,223 @@ def _write(context, text, name=".mcp.json"):
 
 def test_a_servers_block_written_twice_names_every_server_it_shadows():
     text = json_text_with_repeated_member(
-        DOCUMENT, "/mcpServers", {"search": SERVERS["search"]}
+        PLANTED_DOCUMENT, "/mcpServers", {"search": SERVERS["search"]}
     )
     entries, notes = read(text)
     first, second = writing_lines(text, "mcpServers")
+    (files,) = writing_lines(text, "files")
+    (kept,) = writing_lines(text, "notes")
+    earlier_search, later_search = writing_lines(text, "search")
+
+    assert [entry.server_name for entry in entries] == ["search"]
+    assert fields_by_name(entries)["search"] == _control_fields()["search"]
+    assert notes == [
+        (
+            f"/mcpServers is written more than once (lines {first} and {second}); "
+            f"only the one at line {second} is read"
+        ),
+        _not_read("/mcpServers/files", files, second),
+        _not_read("/mcpServers/notes", kept, second),
+        _read_instead("/mcpServers/search", earlier_search, later_search),
+    ]
+    assert_not_echoed(notes)
+
+
+def test_a_servers_block_written_three_times_names_the_servers_of_both_earlier_copies():
+    text = (
+        "{\n"
+        '  "mcpServers": {\n'
+        '    "files": {"command": "npx"}\n'
+        "  },\n"
+        '  "mcpServers": {\n'
+        '    "notes": {"command": "npx"}\n'
+        "  },\n"
+        '  "mcpServers": {\n'
+        '    "search": {"command": "npx"}\n'
+        "  }\n"
+        "}\n"
+    )
+    entries, notes = read(text)
+    first, middle, last = writing_lines(text, "mcpServers")
+
+    assert [entry.server_name for entry in entries] == ["search"]
+    assert notes == [
+        (
+            f"/mcpServers is written more than once (lines {first}, {middle} and "
+            f"{last}); only the one at line {last} is read"
+        ),
+        _not_read("/mcpServers/files", writing_lines(text, "files")[0], last),
+        _not_read("/mcpServers/notes", writing_lines(text, "notes")[0], last),
+    ]
+
+
+def test_a_repeat_inside_a_server_a_later_copy_replaced_is_not_reported_as_read():
+    text = (
+        "{\n"
+        '  "mcpServers": {\n'
+        '    "notes": {"command": "one", "command": "two"},\n'
+        '    "notes": {"command": "three"}\n'
+        "  }\n"
+        "}\n"
+    )
+    entries, notes = read(text)
+    first, second = writing_lines(text, "notes")
+
+    assert fields_by_name(entries)["notes"][3] == "three"
+    assert notes == [
+        (
+            f"/mcpServers/notes is written more than once (lines {first} and "
+            f"{second}); only the one at line {second} is read"
+        )
+    ]
+    assert not any(f"only the one at line {first} is read" in note for note in notes)
+
+
+def test_a_repeat_inside_a_block_a_later_block_replaced_is_not_reported_as_read():
+    text = (
+        "{\n"
+        '  "mcpServers": {\n'
+        '    "notes": {"command": "one"},\n'
+        '    "notes": {"command": "two"}\n'
+        "  },\n"
+        '  "mcpServers": {\n'
+        '    "search": {"command": "npx"}\n'
+        "  }\n"
+        "}\n"
+    )
+    entries, notes = read(text)
+    first, second = writing_lines(text, "mcpServers")
+    last_notes_line = writing_lines(text, "notes")[-1]
 
     assert [entry.server_name for entry in entries] == ["search"]
     assert notes == [
         (
             f"/mcpServers is written more than once (lines {first} and {second}); "
             f"only the one at line {second} is read"
+        ),
+        _not_read("/mcpServers/notes", last_notes_line, second),
+    ]
+
+
+def test_only_the_repeats_of_the_copy_that_is_read_are_reported():
+    text = (
+        "{\n"
+        '  "mcpServers": {\n'
+        '    "a": {"command": "x", "command": "y"}\n'
+        "  },\n"
+        '  "mcpServers": {\n'
+        '    "b": {"command": "x", "command": "y"}\n'
+        "  },\n"
+        '  "mcpServers": {\n'
+        '    "c": {"command": "x", "command": "y"}\n'
+        "  }\n"
+        "}\n"
+    )
+    entries, notes = read(text)
+    (c_line,) = writing_lines(text, "c")
+    shadowed = "is written in an earlier copy of /mcpServers"
+
+    assert [entry.server_name for entry in entries] == ["c"]
+    assert any(
+        note.startswith("/mcpServers is written more than once") for note in notes
+    )
+    assert (
+        f"/mcpServers/c/command is written more than once (lines {c_line} and "
+        f"{c_line}); only the one at line {c_line} is read"
+    ) in notes
+    assert not any("/mcpServers/a/command" in note for note in notes)
+    assert not any("/mcpServers/b/command" in note for note in notes)
+    assert any(note.startswith(f"/mcpServers/a {shadowed}") for note in notes)
+    assert any(note.startswith(f"/mcpServers/b {shadowed}") for note in notes)
+
+
+def test_the_span_table_keeps_the_members_of_a_copy_a_later_copy_replaced():
+    text = (
+        "{\n"
+        '  "a": {\n'
+        '    "x": 1,\n'
+        '    "y": 2,\n'
+        '    "x": 3\n'
+        "  },\n"
+        '  "a": {\n'
+        '    "z": 4\n'
+        "  }\n"
+        "}\n"
+    )
+
+    parsed = parse_json_with_spans(text)
+
+    assert parsed.value == {"a": {"z": 4}}
+    assert [repeat.pointer for repeat in parsed.repeats] == ["/a"]
+    (repeat,) = parsed.repeats
+    (y_line,) = writing_lines(text, "y")
+    last_x_line = writing_lines(text, "x")[-1]
+    assert [(member.pointer, member.key_span.line) for member in repeat.shadowed] == [
+        ("/a/y", y_line),
+        ("/a/x", last_x_line),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("rel_path", "repeated", "control"),
+    [
+        pytest.param(
+            ".mcp.json",
+            json_text_with_repeated_member({**DOCUMENT, "extra": 1}, "/extra", 2),
+            json_text({**DOCUMENT, "extra": 2}),
+            id="top-level-key",
+        ),
+        pytest.param(
+            ".vscode/mcp.json",
+            json_text_with_repeated_member(
+                {
+                    "inputs": [{"id": "token", "type": "promptString"}],
+                    **OTHER_FILES[".vscode/mcp.json"],
+                },
+                "/inputs/0/type",
+                "pickString",
+            ),
+            json_text(
+                {
+                    "inputs": [{"id": "token", "type": "pickString"}],
+                    **OTHER_FILES[".vscode/mcp.json"],
+                }
+            ),
+            id="vscode-inputs",
+        ),
+    ],
+)
+def test_a_repeat_outside_the_servers_block_writes_no_note(rel_path, repeated, control):
+    entries, notes = read(repeated, rel_path)
+    control_entries, control_notes = read(control, rel_path)
+
+    assert control_notes == []
+    assert entries
+    assert [entry_fields(entry) for entry in entries] == [
+        entry_fields(entry) for entry in control_entries
+    ]
+    assert notes == []
+
+
+def test_a_repeat_outside_the_servers_block_leaves_the_servers_notes_alone():
+    text = (
+        "{\n"
+        '  "extra": 1,\n'
+        '  "extra": 2,\n'
+        '  "mcpServers": {\n'
+        '    "files": {"command": "npx"},\n'
+        '    "notes": {"command": "one"},\n'
+        '    "notes": {"command": "two"}\n'
+        "  }\n"
+        "}\n"
+    )
+    _, notes = read(text)
+    first, second = writing_lines(text, "notes")
+
+    assert notes == [
+        (
+            f"/mcpServers/notes is written more than once (lines {first} and "
+            f"{second}); only the one at line {second} is read"
         )
     ]
 

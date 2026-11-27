@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from automated_security_helper.utils.mcp_config.json_spans import (
     JsonSpanError,
+    ShadowedMember,
     parse_json_with_spans,
 )
 from automated_security_helper.utils.mcp_config.model import (
@@ -285,18 +286,37 @@ def _on_line(pointer: str, key_spans: Dict[str, Span], spans: Dict[str, Span]) -
     return f" (line {span.line})" if span is not None else ""
 
 
-def _repeat_notes(repeats: Any) -> List[str]:
-    """One line for each key the document writes more than once.
+def _repeat_notes(
+    repeats: Any, base: str, servers: Any, key_spans: Dict[str, Span]
+) -> List[str]:
+    """Notes for each key at or below the servers block that the document writes more
+    than once, and for each server an earlier copy of the block held.
 
     The records are grouped by pointer in document order: the first gives the line of
     the earlier writing and of the later one, each further record adds its later line.
-    The value read is the last, as ``json.loads`` reads it. A line names the pointer
-    and the lines, never a value.
+    The value read is the last, as ``json.loads`` reads it, and a note always names
+    that line. A note names the pointer and the lines, never a value.
+
+    A repeated servers block gets, after its own note, one note for each server its
+    earlier copies held: the line the server was written on there and, when a server
+    of that name is read from the last copy, the line it is read from. A repeat
+    elsewhere in the document changes no server and gets no note.
     """
     lines_by_pointer: Dict[str, List[int]] = {}
+    replaced: List[ShadowedMember] = []
     for repeat in repeats:
-        lines = lines_by_pointer.setdefault(repeat.pointer, [repeat.earlier.line])
+        pointer = repeat.pointer
+        if pointer != base and not pointer.startswith(base + "/"):
+            continue
+        lines = lines_by_pointer.setdefault(pointer, [repeat.earlier.line])
         lines.append(repeat.later.line)
+        if pointer == base:
+            replaced.extend(repeat.shadowed)
+    read = (
+        {pointer_join(base, str(name)) for name in servers}
+        if isinstance(servers, dict)
+        else set()
+    )
     notes: List[str] = []
     for pointer, lines in lines_by_pointer.items():
         joined = (
@@ -308,6 +328,21 @@ def _repeat_notes(repeats: Any) -> List[str]:
             f"{pointer} is written more than once (lines {joined}); "
             f"only the one at line {lines[-1]} is read"
         )
+        if pointer != base:
+            continue
+        for member in replaced:
+            where = (
+                f"{member.pointer} is written in an earlier copy of {base} "
+                f"(line {member.key_span.line})"
+            )
+            now = key_spans.get(member.pointer) if member.pointer in read else None
+            if now is not None:
+                notes.append(f"{where}; the one at line {now.line} is read instead")
+            else:
+                notes.append(
+                    f"{where}, and the copy at line {lines[-1]} does not write it, "
+                    "so the server is not read"
+                )
     return notes
 
 
@@ -340,16 +375,19 @@ def parse_mcp_config_text(
     except JsonSpanError as exc:
         raise McpConfigParseError(source_file, exc.reason, exc.line, exc.col) from None
 
-    if notes is not None:
-        notes.extend(_repeat_notes(getattr(parsed, "repeats", ())))
-
     document = parsed.value
+    base = pointer_join("", fmt.servers_key)
+    servers = document.get(fmt.servers_key) if isinstance(document, dict) else None
+    if notes is not None:
+        notes.extend(
+            _repeat_notes(
+                getattr(parsed, "repeats", ()), base, servers, parsed.key_spans
+            )
+        )
     if not isinstance(document, dict):
         if notes is not None:
             notes.append("the document is not an object, so no server is read")
         return []
-    servers = document.get(fmt.servers_key)
-    base = pointer_join("", fmt.servers_key)
     if not isinstance(servers, dict):
         # An absent servers key is a config with no servers; a key that is
         # present and not an object leaves every server of the file unread.

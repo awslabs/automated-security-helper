@@ -18,7 +18,13 @@ these files can hold tokens.
 
 When an object repeats a key the last value wins, as in ``json.loads``, and the span table
 holds the last occurrence too. Each repeat is recorded in ``JsonSpans.repeats``, so a
-reader can name what the last value replaced.
+reader can name what the last value replaced: the span of the key written earlier and of
+the key written later, and, when the earlier value was an object, its members with the
+span of each key in the earlier writing (the later writing overwrites the span table for
+every pointer the two share, so those spans are taken before the later value is parsed).
+The records come in the order the repeats are found, which is the order of the later
+writings. A repeat inside an earlier writing that a later writing replaced is not
+recorded: nothing it says is read.
 """
 
 import bisect
@@ -49,13 +55,25 @@ class JsonSpanError(ValueError):
         self.col = col
 
 
+class ShadowedMember(NamedTuple):
+    """A member of an object that a later writing of the same key replaced: the
+    member's pointer, and the span of its key in the earlier writing."""
+
+    pointer: str
+    key_span: Span
+
+
 class RepeatedMember(NamedTuple):
     """A key an object writes again: the member's pointer, then the span of the key
-    written earlier and of the key written later (the value read is the later one)."""
+    written earlier and of the key written later (the value read is the later one).
+
+    ``shadowed`` holds the members of the earlier value, in the order it wrote them,
+    when that value was an object; empty for any other value."""
 
     pointer: str
     earlier: Span
     later: Span
+    shadowed: Tuple[ShadowedMember, ...] = ()
 
 
 class JsonSpans:
@@ -81,7 +99,11 @@ class _Parser:
         self.i = 0
         self.spans: Dict[str, Span] = {}
         self.key_spans: Dict[str, Span] = {}
+        # Every repeat found, in the order found. A repeat found inside a value that a
+        # later copy of its key then replaced stays in the list; ``_replaced`` holds
+        # the index ranges of those, and ``live_repeats`` leaves them out.
         self.repeats: List[RepeatedMember] = []
+        self._replaced: List[Tuple[int, int]] = []
         self._line_starts: List[int] = [0]
         for m in re.finditer("\n", text):
             self._line_starts.append(m.end())
@@ -200,9 +222,50 @@ class _Parser:
             elif ch != "]":
                 raise self.fail("expected ',' or ']'")
 
+    def _members_of(self, pointer: str, value: Any) -> Tuple[ShadowedMember, ...]:
+        """The members of an object value that is about to be replaced, each with the
+        span of its key as that object wrote it, in the order written.
+
+        Taken before the replacing value is parsed: parsing it overwrites the span of
+        every key the two values share.
+        """
+        if not isinstance(value, dict):
+            return ()
+        found: List[ShadowedMember] = []
+        for name in value:
+            member = pointer_join(pointer, name)
+            span = self.key_spans.get(member)
+            if span is not None:
+                found.append(ShadowedMember(member, span))
+        found.sort(key=lambda item: (item.key_span.line, item.key_span.col))
+        return tuple(found)
+
+    def live_repeats(self) -> List[RepeatedMember]:
+        """The repeats found, less those found inside a value a later copy replaced.
+
+        What such a repeat says is never read: the document the reader sees holds the
+        later copy's value in its place.
+        """
+        if not self._replaced:
+            return self.repeats
+        change: Dict[int, int] = {}
+        for first, end in self._replaced:
+            change[first] = change.get(first, 0) + 1
+            change[end] = change.get(end, 0) - 1
+        inside = 0
+        live: List[RepeatedMember] = []
+        for index, repeat in enumerate(self.repeats):
+            inside += change.get(index, 0)
+            if not inside:
+                live.append(repeat)
+        return live
+
     def parse_object(self, pointer: str, depth: int) -> Dict[str, Any]:
         self.i += 1
         members: Dict[str, Any] = {}
+        # Where in ``self.repeats`` the records of the latest value of each key begin
+        # and end.
+        written: Dict[str, Tuple[int, int]] = {}
         while True:
             self.skip()
             if self.i >= self.n:
@@ -221,12 +284,20 @@ class _Parser:
             self.i += 1
             self.skip()
             child = pointer_join(pointer, key)
-            earlier = self.key_spans.get(child) if key in members else None
+            earlier: Optional[Span] = None
+            shadowed: Tuple[ShadowedMember, ...] = ()
+            if key in members:
+                earlier = self.key_spans.get(child)
+                shadowed = self._members_of(child, members[key])
+                if written[key][0] < written[key][1]:
+                    self._replaced.append(written[key])
+            first = len(self.repeats)
             members[key] = self.parse_value(child, depth + 1)
+            written[key] = (first, len(self.repeats))
             self.key_spans[child] = self.span(key_start, key_end)
             if earlier is not None:
                 self.repeats.append(
-                    RepeatedMember(child, earlier, self.key_spans[child])
+                    RepeatedMember(child, earlier, self.key_spans[child], shadowed)
                 )
             self.skip()
             if self.i >= self.n:
@@ -242,4 +313,4 @@ def parse_json_with_spans(text: str) -> JsonSpans:
     """Parse ``text`` and return the value with its pointer-to-span tables."""
     parser = _Parser(text)
     value = parser.parse_document()
-    return JsonSpans(value, parser.spans, parser.key_spans, parser.repeats)
+    return JsonSpans(value, parser.spans, parser.key_spans, parser.live_repeats())
