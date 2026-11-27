@@ -348,6 +348,93 @@ def test_an_explicit_key_that_overrides_a_merged_key_is_not_a_repeat():
     assert loaded["child"] == {"k": 9, "j": 2}
 
 
+_CHAINED_MERGES = (
+    "defaults: &d\n"
+    "  a: 1\n"
+    "services:\n"
+    "  web: &w\n"
+    "    <<: *d\n"
+    "    a: 2\n"
+    "worker:\n"
+    "  <<: *w\n"
+)
+
+_MERGE_TWO_LEVELS = (
+    "base: &b\n  k: 1\n  j: 2\nmid: &m\n  <<: *b\n  k: 3\ntop:\n  <<: *m\n  z: 0\n"
+)
+
+_MERGE_THREE_LEVELS = (
+    "base: &b\n  k: 1\n  j: 2\n"
+    "one: &o\n  <<: *b\n  k: 3\n"
+    "two: &t\n  <<: *o\n  k: 4\n"
+    "top:\n  <<: *t\n  z: 0\n"
+)
+
+_MERGE_LISTED_AND_NESTED = (
+    "base: &b\n  k: 1\n"
+    "other: &o\n  j: 2\n"
+    "mid: &m\n  <<: [*b, *o]\n  k: 5\n"
+    "holder:\n  inner:\n    <<: *m\n    k: 6\n"
+)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param(_CHAINED_MERGES, id="chained-merges"),
+        pytest.param(_MERGE_TWO_LEVELS, id="merge-two-levels"),
+        pytest.param(_MERGE_THREE_LEVELS, id="merge-three-levels"),
+        pytest.param(_MERGE_LISTED_AND_NESTED, id="merge-list-in-nested-mapping"),
+    ],
+)
+def test_a_document_that_chains_merges_loads_as_safe_load_does(text):
+    loaded = yaml.load(text, Loader=_Loader)  # nosec B506 - a SafeLoader
+    assert loaded == yaml.safe_load(text)
+
+
+def test_the_chained_merge_example_keeps_the_overriding_value():
+    loaded = yaml.load(_CHAINED_MERGES, Loader=_Loader)  # nosec B506 - a SafeLoader
+    assert loaded["worker"] == {"a": 2}
+    assert loaded["services"] == {"web": {"a": 2}}
+
+
+@pytest.mark.parametrize(
+    "text, line",
+    [
+        pytest.param("base: &x\n  k: 1\n  k: 2\nchild:\n  <<: *x\n", 2, id="anchor"),
+        pytest.param(
+            "base: &x\n  k: 1\nchild:\n  <<: *x\n  j: 1\n  j: 2\n", 5, id="merging"
+        ),
+        pytest.param(
+            "a: &x\n  k: 1\nb: &y\n  <<: *x\n  k: 2\nc:\n  <<: *y\n  q: 1\n  q: 2\n",
+            8,
+            id="after-a-chain",
+        ),
+    ],
+)
+def test_a_genuine_repeat_in_a_merged_document_is_still_refused(text, line):
+    with pytest.raises(yaml.constructor.ConstructorError) as raised:
+        yaml.load(text, Loader=_Loader)  # nosec B506 - a SafeLoader
+    assert f"first written at line {line}" in str(raised.value)
+
+
+def test_a_plain_equals_key_loads_as_safe_load_does():
+    text = "=: 1\nother: 2\n"
+    assert yaml.load(text, Loader=_Loader) == yaml.safe_load(text)  # nosec B506 - a SafeLoader
+    assert yaml.safe_load(text) == {"=": 1, "other": 2}
+
+
+def test_a_repeated_plain_equals_key_is_refused_by_its_text():
+    with pytest.raises(yaml.constructor.ConstructorError) as raised:
+        yaml.load("=: 1\nother: 2\n=: 3\n", Loader=_Loader)  # nosec B506 - a SafeLoader
+    assert "found key '=' a second time (first written at line 1)" in str(raised.value)
+
+
+def test_a_plain_equals_key_and_a_quoted_one_are_the_same_key():
+    with pytest.raises(yaml.constructor.ConstructorError, match="found key '=' a"):
+        yaml.load("=: 1\n'=': 2\n", Loader=_Loader)  # nosec B506 - a SafeLoader
+
+
 def test_a_document_with_no_repeat_loads_as_safe_load_does():
     text = (
         "a: 1\nb: [1, 2, {c: d}]\ne: &x\n  f: g\nh: *x\n"

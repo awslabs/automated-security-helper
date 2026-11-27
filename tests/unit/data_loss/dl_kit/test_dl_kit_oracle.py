@@ -174,6 +174,30 @@ def test_the_bad_element_kept_twice_fails():
         assert_siblings_survive(_EXPECTED, twice, bad_index=1, key=_id)
 
 
+def test_the_bad_element_kept_but_rewritten_fails():
+    repaired = [_EXPECTED[0], {"id": 2, "v": "REPAIRED"}, _EXPECTED[2]]
+    with pytest.raises(AssertionError) as raised:
+        assert_siblings_survive(_EXPECTED, repaired, bad_index=1, key=_id)
+    assert "changed" in str(raised.value)
+    assert "rewritten" in str(raised.value)
+    assert "position 1 (key 2)" in str(raised.value)
+
+
+def test_a_survivor_that_shares_the_bad_elements_key_is_not_confused_with_it():
+    shared = [{"id": 1, "v": "a"}, {"id": 2, "v": "b"}, {"id": 1, "v": "c"}]
+    assert_siblings_survive(shared, shared[:2], bad_index=2, key=_id)
+    assert_siblings_survive(shared, list(shared), bad_index=2, key=_id)
+    with pytest.raises(AssertionError, match="missing"):
+        assert_siblings_survive(shared, shared[1:2], bad_index=2, key=_id)
+
+
+def test_a_rewritten_bad_element_that_shares_a_survivors_key_still_fails():
+    shared = [{"id": 1, "v": "a"}, {"id": 2, "v": "b"}, {"id": 1, "v": "c"}]
+    rewritten = [shared[0], shared[1], {"id": 1, "v": "REPAIRED"}]
+    with pytest.raises(AssertionError, match="rewritten"):
+        assert_siblings_survive(shared, rewritten, bad_index=2, key=_id)
+
+
 # Mappings.
 
 

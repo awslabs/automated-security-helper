@@ -101,29 +101,45 @@ def assert_siblings_survive(
         (index, element) for index, element in enumerate(expected) if index != bad_index
     ]
     pool = list(enumerate(actual))
-    if bad_index is not None:
-        bad_key = key(expected[bad_index])
-        for slot, (position, element) in enumerate(pool):
-            if key(element) == bad_key:
-                del pool[slot]
-                break
     matched_positions: list[int] = []
+    # The survivors are matched first, so a survivor that shares the bad
+    # element's key is never confused with it. Among the candidates with the
+    # survivor's key, one that is equal to it wins over one that is not.
     for index, element in wanted:
         want_key = key(element)
-        for slot, (position, candidate) in enumerate(pool):
-            if key(candidate) == want_key:
-                del pool[slot]
-                matched_positions.append(position)
-                if not same(element, candidate):
-                    problems.append(
-                        f"changed: expected {_describe(index, want_key)} differs in actual "
-                        f"position {position}: expected {element!r}, actual {candidate!r}"
-                    )
-                break
-        else:
+        slots = [
+            slot
+            for slot, (_, candidate) in enumerate(pool)
+            if key(candidate) == want_key
+        ]
+        if not slots:
             problems.append(
                 f"missing: expected {_describe(index, want_key)} is not in actual"
             )
+            continue
+        chosen = next(
+            (slot for slot in slots if same(element, pool[slot][1])), slots[0]
+        )
+        position, candidate = pool.pop(chosen)
+        matched_positions.append(position)
+        if not same(element, candidate):
+            problems.append(
+                f"changed: expected {_describe(index, want_key)} differs in actual "
+                f"position {position}: expected {element!r}, actual {candidate!r}"
+            )
+    if bad_index is not None:
+        bad_element = expected[bad_index]
+        bad_key = key(bad_element)
+        for slot, (position, candidate) in enumerate(pool):
+            if key(candidate) == bad_key:
+                del pool[slot]
+                if not same(bad_element, candidate):
+                    problems.append(
+                        f"changed: the bad element {_describe(bad_index, bad_key)} "
+                        f"was rewritten in actual position {position}: "
+                        f"expected {bad_element!r}, actual {candidate!r}"
+                    )
+                break
     for position, candidate in pool:
         problems.append(f"unexpected: actual {_describe(position, key(candidate))}")
     if matched_positions != sorted(matched_positions):

@@ -18,6 +18,7 @@ import yaml
 import yaml.constructor
 
 _MERGE_TAG = "tag:yaml.org,2002:merge"
+_VALUE_TAG = "tag:yaml.org,2002:value"
 
 
 def _shown(text: str) -> str:
@@ -235,10 +236,10 @@ def refuse_repeated_mapping_keys(
 ) -> None:
     """Raise ``yaml.constructor.ConstructorError`` when *node* writes a key twice.
 
-    Call it before the constructor's own ``construct_mapping`` (so before
-    ``flatten_mapping`` folds merged keys in; on a node already flattened, a
-    merged key and an explicit one would look like a repeat). Merge keys and
-    keys that are not scalars are skipped.
+    Call it on a node before ``flatten_mapping`` has folded merged keys into
+    it (on a node already flattened, a merged key and an explicit one would
+    look like a repeat); :class:`RefusesRepeatedKeys` does this once per node.
+    Merge keys and keys that are not scalars are skipped.
 
     ``compare="text"``: two keys are equal when their written text is equal.
     ``compare="constructed"``: two keys are equal when the constructor builds
@@ -255,7 +256,9 @@ def refuse_repeated_mapping_keys(
     for key_node, _ in node.value:
         if not isinstance(key_node, yaml.ScalarNode) or key_node.tag == _MERGE_TAG:
             continue
-        if compare == "text":
+        if compare == "text" or key_node.tag == _VALUE_TAG:
+            # A plain ``=`` is tagged "value", which no constructor builds;
+            # PyYAML loads it as the string it is, so compare it by its text.
             marker: Any = key_node.value
         else:
             marker = constructor.construct_object(key_node, deep=False)
@@ -277,9 +280,36 @@ def refuse_repeated_mapping_keys(
 
 class RefusesRepeatedKeys:
     """Mixin for a PyYAML constructor or loader class; put it BEFORE the
-    loader in the bases so its ``construct_mapping`` runs first."""
+    loader in the bases so its methods run first.
+
+    Each mapping node is checked once, before anything changes it. PyYAML
+    folds a merged node into the mapping that merges it, in place, and builds
+    nested mappings in rounds by depth, so a node can be flattened before its
+    own turn comes. The check therefore also runs inside ``flatten_mapping``,
+    which PyYAML calls on every mapping and on every merged node before it
+    edits either; a node already checked is not checked again, so a chain of
+    merges loads exactly as ``yaml.safe_load`` loads it and only a key a
+    mapping really writes twice is refused."""
+
+    def _check_mapping_once(self, node) -> None:
+        checked = self.__dict__.get("_repeat_checked_nodes")
+        if checked is None:
+            checked = self.__dict__["_repeat_checked_nodes"] = set()
+        if node in checked:
+            return
+        checked.add(node)
+        refuse_repeated_mapping_keys(self, node)
+
+    def construct_document(self, node):
+        self.__dict__["_repeat_checked_nodes"] = set()
+        return super().construct_document(node)
+
+    def flatten_mapping(self, node):
+        if isinstance(node, yaml.MappingNode):
+            self._check_mapping_once(node)
+        return super().flatten_mapping(node)
 
     def construct_mapping(self, node, deep=False):
         if isinstance(node, yaml.MappingNode):
-            refuse_repeated_mapping_keys(self, node)
+            self._check_mapping_once(node)
         return super().construct_mapping(node, deep=deep)
