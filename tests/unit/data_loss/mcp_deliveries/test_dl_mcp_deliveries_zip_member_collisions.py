@@ -104,7 +104,9 @@ def test_a_member_spelled_another_way_to_one_path_refuses_the_archive(
     assert_previous_kept(workspace, bound)
 
 
-def test_a_name_cut_at_a_nul_collides_with_the_name_before_it(previous):
+def test_a_name_cut_at_a_nul_is_refused_naming_the_member(previous):
+    # The reader cuts the name at the NUL, so extraction would write this member
+    # over src/app.py.
     workspace, bound = previous
     data = zip_bytes([README, APP_ONE, ("src/app.pyQx", b"print('two')\n"), GUIDE])
     data = with_name_bytes_replaced(
@@ -112,13 +114,13 @@ def test_a_name_cut_at_a_nul_collides_with_the_name_before_it(previous):
     )
     with pytest.raises(ValueError) as excinfo:
         deliver_zip(data, session_id=SESSION, workspace_root=workspace)
-    assert_refusal(excinfo, ValueError, "'src/app.py'", "both extract to")
+    assert_refusal(excinfo, ValueError, "NUL in zip entry name", "src/app.py")
     assert_previous_kept(workspace, bound)
 
 
-def test_a_parent_part_hidden_by_a_nul_collides_with_the_name_it_reaches(previous):
-    # The member-name check reads the name as the archive spells it, where the
-    # last part is "..", a NUL and an "x", so it passes. Extraction reads the
+def test_a_parent_part_hidden_by_a_nul_is_refused_naming_the_member(previous):
+    # The member-name check once read the name as the archive spells it, where
+    # the last part is "..", a NUL and an "x", so it passed. Extraction reads the
     # name cut at the NUL, drops the ".." and writes over src/app.py.
     workspace, bound = previous
     spelled = b"src/app.py/.." + bytes([0]) + b"x"
@@ -126,10 +128,46 @@ def test_a_parent_part_hidden_by_a_nul_collides_with_the_name_it_reaches(previou
     data = with_name_bytes_replaced(data, b"src/app.py/..Qx", spelled)
     with pytest.raises(ValueError) as excinfo:
         deliver_zip(data, session_id=SESSION, workspace_root=workspace)
-    assert_refusal(
-        excinfo, ValueError, "'src/app.py'", "'src/app.py/..'", "both extract to"
-    )
+    assert_refusal(excinfo, ValueError, "NUL in zip entry name", "src/app.py/..")
     assert_previous_kept(workspace, bound)
+
+
+def test_a_member_whose_name_is_cut_to_a_directory_by_a_nul_is_refused(previous):
+    # Cut at the NUL the name is "docs/", a directory: extraction makes the
+    # directory and drops the member's data, so the archive names one file more
+    # than it delivers.
+    workspace, bound = previous
+    data = zip_bytes([README, ("docs/Qx", b"data the member carries\n"), GUIDE])
+    data = with_name_bytes_replaced(data, b"docs/Qx", b"docs/" + bytes([0]) + b"x")
+    with pytest.raises(ValueError) as excinfo:
+        deliver_zip(data, session_id=SESSION, workspace_root=workspace)
+    assert_refusal(excinfo, ValueError, "NUL in zip entry name", "docs/")
+    assert_previous_kept(workspace, bound)
+
+
+def test_a_directory_entry_that_carries_data_is_refused_naming_it(previous):
+    # A name ending in "/" is a directory to extraction, which never reads the
+    # member, so its data would be dropped.
+    workspace, bound = previous
+    data = zip_bytes([README, ("docs0", b"data the member carries\n"), GUIDE])
+    data = with_name_bytes_replaced(data, b"docs0", b"docs/")
+    with pytest.raises(ValueError) as excinfo:
+        deliver_zip(data, session_id=SESSION, workspace_root=workspace)
+    assert_refusal(excinfo, ValueError, "'docs/'", "directory entry", "carries")
+    assert_previous_kept(workspace, bound)
+
+
+def test_an_empty_directory_entry_is_still_delivered(previous):
+    workspace, _ = previous
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr(README[0], README[1])
+        archive.mkdir("docs")
+        archive.writestr(GUIDE[0], GUIDE[1])
+    bound = deliver_zip(buffer.getvalue(), session_id=SESSION, workspace_root=workspace)
+    tree = read_tree(bound)
+    assert tree[README[0]] == README[1]
+    assert tree[GUIDE[0]] == GUIDE[1]
 
 
 @pytest.mark.skipif(
@@ -240,6 +278,33 @@ def test_names_windows_would_map_to_one_file_are_both_kept_elsewhere(
     tree = read_tree(deliver_zip(data, session_id=SESSION, workspace_root=workspace))
     assert tree[first] == b"first\n"
     assert tree[second] == b"second\n"
+
+
+DEVICE_NAMES = ["docs/nul", "docs/con.txt", "aux.c", "COM1", "docs/lpt9.md"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows opens device names")
+@pytest.mark.parametrize(
+    "name",
+    [pytest.param(name, id=name.replace("/", "-")) for name in DEVICE_NAMES],
+)
+def test_a_member_named_like_a_windows_device_is_refused_naming_it(previous, name):
+    workspace, bound = previous
+    data = zip_bytes([README, (name, b"data the member carries\n"), GUIDE])
+    with pytest.raises(ValueError) as excinfo:
+        deliver_zip(data, session_id=SESSION, workspace_root=workspace)
+    assert_refusal(excinfo, ValueError, "device name", repr(name))
+    assert_previous_kept(workspace, bound)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX keeps these names")
+def test_members_named_like_windows_devices_are_delivered_elsewhere(previous):
+    workspace, _ = previous
+    data = zip_bytes([README, ("aux.c", b"int aux;\n"), ("docs/nul", b"nul\n"), GUIDE])
+    tree = read_tree(deliver_zip(data, session_id=SESSION, workspace_root=workspace))
+    assert tree["aux.c"] == b"int aux;\n"
+    assert tree["docs/nul"] == b"nul\n"
+    assert tree[GUIDE[0]] == GUIDE[1]
 
 
 def test_a_member_with_an_empty_name_refuses_the_archive(previous):

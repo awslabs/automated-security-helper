@@ -2707,6 +2707,14 @@ def _is_symlink_zipinfo(info: zipfile.ZipInfo) -> bool:
 _WINDOWS_ILLEGAL_NAME_CHARS = str.maketrans(':<>|"?*', "_______")
 
 
+#: File names Windows opens as devices, with or without an extension.
+_WINDOWS_DEVICE_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+    | {f"COM{n}" for n in range(1, 10)}
+    | {f"LPT{n}" for n in range(1, 10)}
+)
+
+
 def _zip_extraction_key(name: str) -> str:
     """The path ``zipfile`` extracts member *name* to, as a ``/`` path.
 
@@ -2744,6 +2752,13 @@ def _validate_zip_member(name: str) -> None:
 
     if not name:
         raise ValueError("zip entry has empty name")
+    if chr(0) in name:
+        # The reader cuts a name at its first NUL before it decides whether the
+        # member is a directory and where it is written, so a name judged here as
+        # the archive spells it is not the name extraction acts on: ``docs/`` plus
+        # a NUL and more was a directory to extraction, and the data it carried
+        # was dropped; ``x/..`` plus a NUL passed this check as a file name.
+        raise ValueError(f"NUL in zip entry name: {name!r}")
     if "\\" in name:
         # The zip format's separator is "/". An entry named with backslashes
         # passed the checks below as a nested path, since they read a backslash
@@ -2761,6 +2776,15 @@ def _validate_zip_member(name: str) -> None:
     for p in parts:
         if p == "..":
             raise ValueError(f"path traversal in zip: {name!r}")
+    if os.name == "nt":
+        # On Windows a file named like a device opens the device: NUL discards
+        # what is written and CON writes it to the console, so the member would
+        # be delivered nowhere. The same name is an ordinary file elsewhere.
+        for p in parts:
+            if p.partition(".")[0].rstrip(" ").upper() in _WINDOWS_DEVICE_NAMES:
+                raise ValueError(
+                    f"Windows device name {p!r} in zip entry name: {name!r}"
+                )
 
 
 @_while_no_scan_runs(removes_workspace=False)
@@ -2986,6 +3010,14 @@ def _finalize_zip_upload(
                 # by ``filename`` was refused on POSIX and admitted on Windows
                 # as a nested path; one spelling is judged on every platform.
                 _validate_zip_member(info.orig_filename)
+                if info.is_dir() and info.file_size:
+                    # Extraction makes the directory and returns without reading
+                    # the member, so the data it carries would be dropped.
+                    raise ValueError(
+                        f"zip entry {info.filename!r} is a directory entry that "
+                        f"carries {info.file_size} bytes of data; refusing the "
+                        "archive rather than drop them"
+                    )
                 if not info.is_dir():
                     # Two members that extract to one path would be written one
                     # over the other, the later winning, with nothing said. The
