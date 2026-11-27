@@ -88,6 +88,7 @@ def test_a_server_of_another_type_is_left_out_and_named(bad):
     line = writing_lines(text, "notes")[0]
 
     _siblings_survive(entries, bad_name="notes")
+    assert "notes" not in fields_by_name(entries)
     assert notes == [
         f"/mcpServers/notes is not an object, so the server is not read (line {line})"
     ]
