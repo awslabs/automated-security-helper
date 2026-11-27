@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from datetime import datetime, timezone
-from typing import Annotated, Literal, TYPE_CHECKING
+from typing import Annotated, Any, Literal, TYPE_CHECKING
 
 from pydantic import Field, field_validator
 
@@ -120,6 +120,32 @@ class TextReporterConfig(ReporterPluginConfigBase):
     extension: str = "summary.txt"
     enabled: bool = True
     options: TextReporterConfigOptions = TextReporterConfigOptions()
+
+
+OUTPUT_LEFT_OUT_HEADING = "Scanner output ASH could not read"
+
+
+def _output_left_out_lines(emitter: Any) -> list[str]:
+    """The "Scanner output ASH could not read" section as lines, or ``[]``.
+
+    One line per scanner whose report held a result ASH could not read and so
+    left out, whatever the scanner's status is. Like the coverage sections it
+    stays in the report whether or not the summary tables are on: a scanner that
+    kept its FAILED status still did not report that result.
+    """
+    entries = emitter.get_scanner_output_left_out()
+    if not entries:
+        return []
+    return [
+        f"{OUTPUT_LEFT_OUT_HEADING}:",
+        *(
+            str(
+                shown_on_one_line(f"- {entry['scanner']}: {entry['sentence']}"),
+            )
+            for entry in entries
+        ),
+        "",
+    ]
 
 
 def _coverage_sections(model: "AshAggregatedResults") -> list[str]:
@@ -319,7 +345,10 @@ class TextReporter(ReporterPluginBase[TextReporterConfig]):
             self.config = TextReporterConfig.model_validate(self.config)
         # Coverage facts no scanner row carries: they follow the summary's
         # tables when it is on and stand in its place when it is off.
-        coverage_parts = _coverage_sections(model)
+        coverage_parts = [
+            *_output_left_out_lines(emitter),
+            *_coverage_sections(model),
+        ]
         if self.config.options.include_summary:
             text_parts.append("SUMMARY")
             text_parts.append("-------")

@@ -69,6 +69,8 @@ class ReasonCode:
     # What a scanner's tool left undone.
     NOTHING_SCANNED = "nothing_scanned"
     FILES_NOT_READ = "files_not_read"
+    # What ASH could not read of the report its tool wrote.
+    OUTPUT_LEFT_OUT = "output_left_out"
     # What the statistics decide about a row no scanner reported on.
     TARGETS_FAILED = "targets_failed"
     COUNTERS_UNUSABLE = "counters_unusable"
@@ -151,6 +153,9 @@ DEFAULT_SENTENCES: dict[str, str] = {
         "its tool scanned no file, so its result says nothing about the files it was given"
     ),
     ReasonCode.FILES_NOT_READ: "its tool did not read some of the files it found",
+    ReasonCode.OUTPUT_LEFT_OUT: (
+        "ASH left out some results its tool reported, which it could not read"
+    ),
     ReasonCode.TARGETS_FAILED: "it failed on some of its targets",
     ReasonCode.COUNTERS_UNUSABLE: "its recorded target counts cannot be read",
     ReasonCode.STATUS_UNKNOWN: "its recorded status is not one ASH knows",

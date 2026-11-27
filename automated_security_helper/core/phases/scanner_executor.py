@@ -48,8 +48,10 @@ from automated_security_helper.models.asharp_model import (
 )
 from automated_security_helper.models.scan_results_container import (
     InputNotScanned,
+    OutputLeftOut,
     ScanResultsContainer,
 )
+from automated_security_helper.schemas.scanner_output_ingest import IngestRecord
 from automated_security_helper.utils.scan_output_dirs import (
     drop_results_in_ash_output_dirs,
     place_converted_results,
@@ -1019,6 +1021,64 @@ def _inputs_not_scanned(obj: Any) -> List[InputNotScanned]:
         if isinstance(path, str) and path and isinstance(reason, str) and reason:
             entries.append(InputNotScanned(path=path, reason=reason))
     return entries
+
+
+#: The most elements a scanner's output record names (the record's own bound).
+_OUTPUT_ELEMENTS_NAMED = 50
+
+#: The keys of an output record this reader takes from the plugin. ``sentence`` is
+#: not one: the executor writes it, from the record's counts.
+_OUTPUT_RECORD_KEYS = (
+    "results_read",
+    "repaired",
+    "left_out",
+    "changes",
+    "elements",
+    "elements_not_listed",
+)
+
+
+def _output_ingest_record(obj: Any) -> OutputLeftOut | None:
+    """What the plugin says ASH changed or left out reading its report, or None.
+
+    Coerced at the boundary like ``_inputs_not_scanned``: the plugin is an
+    arbitrary object (a MagicMock answers any attribute with another mock), so
+    only a dict of the shape ``scanner_output_ingest.IngestRecord.summary``
+    writes counts, and a dict of any other shape is no claim. The sentence the
+    reports show is written here, for a record that left a result out, from its
+    counts: the kinds of what was left out and how many, never a value, a path or
+    a name from the report.
+    """
+    value = getattr(obj, "output_ingest_record", None)
+    if not isinstance(value, dict):
+        return None
+    try:
+        record = OutputLeftOut.model_validate(
+            {key: value[key] for key in _OUTPUT_RECORD_KEYS if key in value}
+        )
+    except Exception:
+        return None
+    if len(record.elements) > _OUTPUT_ELEMENTS_NAMED:
+        record.elements_not_listed += len(record.elements) - _OUTPUT_ELEMENTS_NAMED
+        record.elements = record.elements[:_OUTPUT_ELEMENTS_NAMED]
+    if record.left_out > 0:
+        # Only the left-out changes: a repair, with its finding kept, is not
+        # part of what this line says.
+        left_out_only = IngestRecord.from_summary(
+            {
+                "results_read": record.results_read,
+                "changes": [
+                    {"action": c.action, "code": c.code, "count": c.count}
+                    for c in record.changes
+                    if c.action == "left_out"
+                ],
+            }
+        )
+        reason = FailureReason(
+            ReasonCode.OUTPUT_LEFT_OUT, left_out_only.sentence() or ""
+        )
+        record.sentence = reason.sentence
+    return record
 
 
 def _non_negative_int_attr(obj: Any, name: str) -> int:
@@ -2781,6 +2841,14 @@ class ScannerExecutor:
                         not_scanned = _inputs_not_scanned(scanner_plugin)
                         if not_scanned:
                             container.inputs_not_scanned = not_scanned
+                        # What reading the tool's report repaired or left out,
+                        # read after scan() returns like the inputs above and
+                        # assigned only when the plugin reports it, so a scanner
+                        # that changed nothing keeps its serialized report as it
+                        # was. The grading below acts on a result left out.
+                        output_record = _output_ingest_record(scanner_plugin)
+                        if output_record is not None:
+                            container.output_left_out = output_record
 
                     # A scan with no database had nothing to match against, so its
                     # zero findings are not a result. ERROR whatever the staleness
@@ -2906,6 +2974,31 @@ class ScannerExecutor:
                                 f"{len(unevaluated)} of its target(s)",
                             ),
                         )
+                    # A result ASH could not read and left out of the report is
+                    # not a clean result either: a scanner whose only (or only
+                    # gating) finding was that result would read PASSED where its
+                    # tool reported a finding. Graded like an unevaluated target:
+                    # PASSED and SKIPPED become ERROR, FAILED stays FAILED (its
+                    # findings are real and the line says what else was lost), and
+                    # repairs that kept every finding change no status. The reason
+                    # is the record's sentence, which holds counts and kinds only.
+                    left_out_record = (
+                        container.output_left_out
+                        if scan_called and not cause_recorded
+                        else None
+                    )
+                    if left_out_record is not None and left_out_record.left_out > 0:
+                        left_out_reason = FailureReason(
+                            ReasonCode.OUTPUT_LEFT_OUT, left_out_record.sentence or ""
+                        )
+                        container.add_error(left_out_reason.sentence)
+                        if container.status in (
+                            ScannerStatus.PASSED,
+                            ScannerStatus.SKIPPED,
+                        ):
+                            container.status = ScannerStatus.ERROR
+                        if container.status == ScannerStatus.ERROR:
+                            _file_reason(container, left_out_reason)
                     # A tool-level cause recorded for the run is never dropped by
                     # the per-target accounting. A timeout that killed one
                     # target's run among others that rendered used to surface

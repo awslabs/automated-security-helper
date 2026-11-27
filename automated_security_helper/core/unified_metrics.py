@@ -859,6 +859,42 @@ def inputs_not_scanned(
     return entries
 
 
+def output_left_out(asharp_model: AshAggregatedResults) -> list[tuple[str, str]]:
+    """``(scanner, sentence)`` for every scanner that had a result left out of its report.
+
+    Read off the serialized per-target reports (``ScanResultsContainer.
+    output_left_out``), one entry per scanner in scanner order, whatever the
+    scanner's status: a FAILED row says its findings are real and says nothing
+    of the results ASH could not read, and a PASSED row cannot say it at all.
+    A report that only had parts repaired, with every finding kept, has no entry.
+
+    The sentence is the one the executor recorded when it still passes
+    :func:`is_short_reason`, because a results file read back by ``ash report``
+    can hold any text in that field; otherwise it is the default sentence of
+    :attr:`ReasonCode.OUTPUT_LEFT_OUT`. Only a record of the shape the executor
+    writes is read: a count that is not a positive integer, or a record that is
+    not a mapping, is no claim.
+    """
+    entries: list[tuple[str, str]] = []
+    for scanner_name in sorted(asharp_model.additional_reports or {}):
+        for target_report in own_target_reports(asharp_model, scanner_name).values():
+            record = target_report.get("output_left_out")
+            if not isinstance(record, dict):
+                continue
+            count = record.get("left_out")
+            if not isinstance(count, int) or isinstance(count, bool) or count < 1:
+                continue
+            sentence = record.get("sentence")
+            shown = (
+                str(sentence).strip()
+                if is_short_reason(sentence)
+                else DEFAULT_SENTENCES[ReasonCode.OUTPUT_LEFT_OUT]
+            )
+            entries.append((scanner_name, shown))
+            break
+    return entries
+
+
 def format_duration(duration_seconds: Optional[float]) -> str:
     """Format duration in seconds to a human-readable string.
 

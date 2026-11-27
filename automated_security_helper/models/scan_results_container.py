@@ -20,8 +20,57 @@ from automated_security_helper.models.asharp_model import (
 )
 from automated_security_helper.models.vocab import Severity, SeverityThresholdText
 from automated_security_helper.utils.get_shortest_name import home_as_tilde
+from automated_security_helper.utils.undecodable_text import RecordModel
 
-__all__ = ["InputNotScanned", "ScanResultsContainer"]
+__all__ = [
+    "InputNotScanned",
+    "OutputChangeCount",
+    "OutputElement",
+    "OutputLeftOut",
+    "ScanResultsContainer",
+]
+
+
+class OutputChangeCount(RecordModel):
+    """How many parts of a scanner's report ASH changed in one way."""
+
+    action: str
+    code: str
+    count: int = Field(strict=True, ge=1)
+
+
+class OutputElement(RecordModel):
+    """One part of a scanner's report that ASH changed, named by where it was.
+
+    ``pointer`` holds list positions and the field names the report format
+    defines, and ``*`` for any other key, so it carries no value, path, host or
+    user name from the report.
+    """
+
+    action: str
+    code: str
+    pointer: str
+    rule_id: str | None = None
+
+
+class OutputLeftOut(RecordModel):
+    """What ASH changed or left out when it read one scanner's report.
+
+    ``repaired`` counts parts dropped or rewritten with their finding kept;
+    ``left_out`` counts whole results ASH could not read, which the report does
+    not hold. ``sentence`` is the one line the reports show when ``left_out`` is
+    above zero, with no value or path in it.
+    """
+
+    # Strict: a count that is a string or a float is not a count, and a record
+    # with one is read as no record (the executor's coercing reader).
+    results_read: int = Field(default=0, strict=True, ge=0)
+    repaired: int = Field(default=0, strict=True, ge=0)
+    left_out: int = Field(default=0, strict=True, ge=0)
+    changes: List[OutputChangeCount] = Field(default_factory=list)
+    elements: List[OutputElement] = Field(default_factory=list)
+    elements_not_listed: int = Field(default=0, strict=True, ge=0)
+    sentence: str | None = None
 
 
 class ScanResultsContainer(BaseModel):
@@ -193,6 +242,15 @@ class ScanResultsContainer(BaseModel):
     # (unified_metrics.inputs_not_scanned), because no status value says which input
     # went unexamined. Empty for a scanner that scanned everything it found.
     inputs_not_scanned: List[InputNotScanned] = Field(default_factory=list)
+
+    # What ASH changed or left out when it read this scanner's report: parts
+    # repaired with their finding kept, and whole results it could not read and
+    # so left out. Assigned, never appended to, and only when the scanner's tool
+    # report needed either, so every other scanner's serialized report keeps its
+    # exact shape (the per-target dump excludes unset fields). Rendered by the
+    # reports as "Scanner output ASH could not read" when ``left_out`` is above
+    # zero (unified_metrics.output_left_out).
+    output_left_out: OutputLeftOut | None = None
 
     def add_metadata(self, key: str, value: Any) -> None:
         """Add metadata to the container.

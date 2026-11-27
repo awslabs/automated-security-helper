@@ -19,6 +19,7 @@ from automated_security_helper.core.enums import ScannerStatus
 from automated_security_helper.core.unified_metrics import (
     fit_error_reason,
     get_unified_scanner_metrics,
+    output_left_out,
     recorded_error_sentence,
 )
 from automated_security_helper.core.scanner_statistics_calculator import (
@@ -577,6 +578,23 @@ class ReportContentEmitter:
             )
             group["scanners"].append(result["scanner_name"])
         return list(groups.values())
+
+    def get_scanner_output_left_out(self) -> List[Dict[str, str]]:
+        """The scanners whose report had a result ASH could not read, one entry each.
+
+        Each entry has the ``scanner`` and the ``sentence``, in scanner order,
+        whatever the scanner's status is: this is not a reason a scanner did not
+        run, since a FAILED scanner keeps its findings and its status, and a
+        scanner that ended in ERROR for this reason is also listed with it
+        under :meth:`get_scanners_not_run`. A scanner that only had parts of its
+        report repaired, every finding kept, has no entry. The sentence is the
+        recorded one when it is still a short sentence with no path in it (a
+        results file read back is not trusted) and the code's default otherwise.
+        """
+        return [
+            {"scanner": scanner, "sentence": sentence}
+            for scanner, sentence in output_left_out(self.model)
+        ]
 
     def _error_reason(self, result: Dict[str, Any]) -> Optional[str]:
         """The short reason an ERROR scanner is listed with, or None.

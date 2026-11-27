@@ -373,6 +373,28 @@ def coverage_markdown(summary: Dict[str, Any]) -> str:
     return "\n".join(parts)
 
 
+def _output_left_out_markdown(emitter: ReportContentEmitter) -> list[str]:
+    """The "Scanner output ASH could not read" section as lines, or ``[]``.
+
+    One line per scanner whose report held a result ASH could not read and so
+    left out, whatever the scanner's status is. Coverage fact like the inputs
+    not scanned: it stays in the report whatever its detail options say.
+    """
+    entries = emitter.get_scanner_output_left_out()
+    if not entries:
+        return []
+    return [
+        "### Scanner output ASH could not read",
+        "",
+        *(
+            f"- **{_text(shown_on_one_line(entry['scanner']))}**: "
+            f"{_text(shown_on_one_line(entry['sentence']))}"
+            for entry in entries
+        ),
+        "",
+    ]
+
+
 def _inputs_not_scanned_markdown(model: "AshAggregatedResults") -> list[str]:
     """The "Inputs not scanned" section as lines, or ``[]`` when there is none."""
     not_scanned = inputs_not_scanned(model)
@@ -594,7 +616,10 @@ class MarkdownReporter(ReporterPluginBase[MarkdownReporterConfig]):
         # Inputs no scanner or converter read are coverage facts, as the notices
         # above are: they stay in the report whatever its detail options say.
         # With the summary on they follow the summary's own sections.
-        not_scanned_lines = _inputs_not_scanned_markdown(model)
+        not_scanned_lines = [
+            *_output_left_out_markdown(emitter),
+            *_inputs_not_scanned_markdown(model),
+        ]
         refusal_lines = _converter_refusals_markdown(model)
 
         if options.include_summary:
