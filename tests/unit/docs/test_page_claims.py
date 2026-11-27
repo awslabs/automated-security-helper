@@ -23390,10 +23390,11 @@ def test_the_dependency_check_page_names_the_lock_files_a_package_json_link_is_r
         "the npm audit analyzer reads the `package.json` beside a `package-lock.json` "
         "or `npm-shrinkwrap.json`, and the npm package analyzer reads `node_modules` "
         "and the packages under it, below a directory that holds a `package.json` or "
-        "an npm lock file. The yarn audit and pnpm audit analyzers read the "
-        "`package.json` beside a `yarn.lock` or `pnpm-lock.yaml`. ASH turns both off, "
-        "and still refuses a link at that path, because the source read did not "
-        "survey the tool's other analyzers for what they open beside a file.",
+        "an npm lock file. The yarn audit analyzer reads the `package.json` beside a "
+        "`yarn.lock`, and the pnpm audit analyzer runs `pnpm audit` in the directory "
+        "of a `pnpm-lock.yaml`. ASH turns both off, and still refuses a `package.json` "
+        "link beside either lock file, because the source read did not survey the "
+        "tool's other analyzers for what they open beside a file.",
     )
     # _build_arguments, the two flags that turn those analyzers off.
     scanner, source, report = _alpha_scanner(module.DependencyCheckScanner, tmp_path)
