@@ -41,7 +41,7 @@ from automated_security_helper.schemas.sarif_schema_model import (
 )
 from automated_security_helper.utils.display_text import escape_controls
 from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP, VERBOSE_LEVEL
-from automated_security_helper.utils.repeated_keys import repeated_yaml_key
+from automated_security_helper.utils.repeated_keys import RepeatedKey, repeated_yaml_key
 from automated_security_helper.utils.get_scan_set import (
     file_links_leaving_tree,
     honors_ignore_files,
@@ -95,8 +95,11 @@ def tree_exclusion_files(
     A ``.snyk`` policy counts when its ``exclude.code`` or ``exclude.global`` has
     an entry, and an ignore file when it has a rule. One that is not a regular
     file inside the tree (snyk reads a link's target), cannot be read, cannot be
-    parsed, or writes a key twice (snyk's reading of that is not known) counts
-    too. ``.git`` is walked as well, as snyk's native filter
+    parsed, or writes the top-level ``exclude`` key twice, or the ``code`` or
+    ``global`` key of its ``exclude`` twice (snyk's reading of that is not
+    known), counts too. A key written twice anywhere else is named in a
+    warning, and the file is judged by its ``exclude`` sections. ``.git`` is
+    walked as well, as snyk's native filter
     walks it. A file named exactly ``.gitignore`` counts only with
     ``gitignore_excludes``: the scan set honors it too unless
     ``honor_ignore_files`` is false, and then the files it names are in the scan
@@ -130,6 +133,49 @@ def _is_exclusion_name(name: str, *, gitignore_excludes: bool = False) -> bool:
     return name.endswith(_IGNORE_SUFFIXES)
 
 
+def _writings(mapping: yaml.MappingNode, name: str) -> tuple[int, ...]:
+    """The 1-based line of every writing of the scalar key ``name`` in ``mapping``."""
+    return tuple(
+        key.start_mark.line + 1
+        for key, _value in mapping.value
+        if isinstance(key, yaml.ScalarNode) and key.value == name
+    )
+
+
+def _counted_repeat(root: Any) -> Optional[RepeatedKey]:
+    """The key a policy file writes twice that makes it count as excluding, or None.
+
+    Only the top-level ``exclude`` key, and the ``code`` and ``global`` keys of
+    the one ``exclude`` mapping, hold what ``snyk code test`` leaves out, so a
+    repeat at one of those places leaves the file's exclusions unknown. It is
+    found on the composed document itself, not as the one repeat
+    ``repeated_yaml_key`` meets first, which can be an unrelated key written
+    earlier in the file. Keys are compared by their scalar text, as there.
+    """
+    if not isinstance(root, yaml.MappingNode):
+        return None
+    top_level = _writings(root, "exclude")
+    if len(top_level) > 1:
+        return RepeatedKey("exclude", "", top_level)
+    section = next(
+        (
+            value
+            for key, value in root.value
+            if isinstance(key, yaml.ScalarNode) and key.value == "exclude"
+        ),
+        None,
+    )
+    if not isinstance(section, yaml.MappingNode):
+        return None
+    names = [
+        key.value for key, _value in section.value if isinstance(key, yaml.ScalarNode)
+    ]
+    for name in names:
+        if name in _POLICY_SECTIONS and names.count(name) > 1:
+            return RepeatedKey(name, "/exclude", _writings(section, name))
+    return None
+
+
 def _excludes(path: Path, root: Path) -> bool:
     try:
         with open_in_scanned_tree(path, root) as handle:
@@ -151,20 +197,34 @@ def _excludes(path: Path, root: Path) -> bool:
         # a policy, so it counts, like any file that cannot be parsed.
         return True
     try:
-        repeat = repeated_yaml_key(yaml.compose(text, Loader=yaml.SafeLoader))
+        composed = yaml.compose(text, Loader=yaml.SafeLoader)
+        counted = _counted_repeat(composed)
+        other = repeated_yaml_key(composed) if counted is None else None
     except (yaml.YAMLError, RecursionError, ValueError):
-        repeat = None
-    if repeat is not None:
-        # snyk's own reading of a repeated key is not known: it may take the
-        # first writing, the last or both. A file ASH cannot judge counts, as an
-        # unparsable one does above.
+        counted = other = None
+    if counted is not None:
+        # snyk's own reading of a repeated exclude key is not known: it may take
+        # the first writing, the last or both. A file ASH cannot judge counts, as
+        # an unparsable one does above.
         ASH_LOGGER.warning(
             f"The snyk policy file {relative_display(path, root)}: "
-            f"{repeat.describe()}. snyk's reading of a repeated key is not "
+            f"{counted.describe()}. snyk's reading of a repeated key is not "
             "known, so the file counts as excluding files.",
             extra=NO_MARKUP,
         )
         return True
+    if other is not None:
+        # A key written twice anywhere else cannot change what exclude.code or
+        # exclude.global hold, so the file is judged by those as usual: refusing
+        # the scan for it would lose every snyk code finding of a file that
+        # excludes nothing.
+        ASH_LOGGER.warning(
+            f"The snyk policy file {relative_display(path, root)}: "
+            f"{other.describe()}. That is not the top-level exclude key or its "
+            "code or global key, the keys that hold what snyk code test leaves "
+            "out, so ASH judges the file by its exclude sections.",
+            extra=NO_MARKUP,
+        )
     exclude = policy.get("exclude") if isinstance(policy, dict) else None
     return isinstance(exclude, dict) and any(
         exclude.get(section) for section in _POLICY_SECTIONS
