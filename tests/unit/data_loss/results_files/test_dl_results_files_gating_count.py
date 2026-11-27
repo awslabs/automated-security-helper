@@ -10,11 +10,12 @@ The count is never lower than it was before the report's elements were named:
   always was, and is named;
 * a result that cannot be judged counts as one finding, and the count is never
   below the model's;
-* a `results` that is not a list (an object, a string, a boolean or a number)
-  cannot be walked as results: it counts as one finding too, and --min-severity
-  is still answered by the model's own results when the report has no counted
-  result at or above it; a null is named and never lowers the count, but adds
-  no finding;
+* a `results` that is not a list (a non-empty object, a non-empty string, a
+  boolean or a number) cannot be walked as results: it counts as one finding
+  too, and --min-severity is still answered by the model's own results when the
+  report has no counted result at or above it; a null, an empty object and an
+  empty string state nothing: each is named and never lowers the count, but
+  adds no finding;
 * a report that cannot be read as a whole keeps the model's count, and says why;
 * a key the report writes twice is read as its last copy, as it always was, is
   named, and the count is never below the scan's own.
@@ -217,8 +218,9 @@ ELEMENT_ROWS = {
     ),
     # A `results` that is not a list cannot be walked as results, whatever it
     # is: the count never falls below the model's (1), where an object or a
-    # string read as holding nothing counted 0. A null states nothing, so it
-    # adds no finding of its own (see the clean-scan row below).
+    # string read as holding nothing counted 0. A null, an empty object and an
+    # empty string state nothing, so each adds no finding of its own (see the
+    # clean-scan rows below); the other values each count as one finding.
     "results-a-number": (
         lambda doc: with_value_at(doc, "/runs/0/results", 7),
         "runs[0].results",
@@ -267,7 +269,9 @@ def test_an_element_that_is_not_a_valid_result_is_named_and_still_counted(
 
 # With the model's own SARIF empty, the model's count is zeroed by the
 # --min-severity check, so a count that is still above 0 shows the report's
-# elements were counted and not set aside.
+# elements were counted and not set aside. A null, an empty object and an empty
+# string state nothing and add no finding, so they are not here (see the
+# clean-scan rows below).
 @pytest.mark.parametrize(
     "mutate, locator, expected",
     [
@@ -275,8 +279,6 @@ def test_an_element_that_is_not_a_valid_result_is_named_and_still_counted(
         ELEMENT_ROWS["result-that-cannot-be-judged"],
         ELEMENT_ROWS["run-not-an-object"],
         ELEMENT_ROWS["results-a-number"],
-        ELEMENT_ROWS["results-an-empty-object"],
-        ELEMENT_ROWS["results-an-empty-string"],
         ELEMENT_ROWS["results-a-string"],
         ELEMENT_ROWS["results-true"],
     ],
@@ -285,8 +287,6 @@ def test_an_element_that_is_not_a_valid_result_is_named_and_still_counted(
         "result-that-cannot-be-judged",
         "run-not-an-object",
         "results-a-number",
-        "results-an-empty-object",
-        "results-an-empty-string",
         "results-a-string",
         "results-true",
     ],
@@ -331,6 +331,48 @@ def test_a_null_results_adds_no_finding_to_a_scan_the_model_counts_as_clean(
         tmp_path,
         monkeypatch,
         with_value_at(_report_document(), "/runs/0/results", None),
+        model_has_a_finding=False,
+        model_actionable=0,
+    )
+
+    assert _count(tmp_path, results) == 0
+    assert_ash_warning_naming(capture, "ash.sarif", "runs[0].results")
+
+
+def test_the_warning_for_a_null_results_says_it_holds_none(
+    tmp_path, monkeypatch, capture
+):
+    """The warning says what each kind of element counts as, and a null
+    `results` counts as none: the scan the model counts as clean stays at 0, and
+    the line that names the field does not say a finding was counted for it."""
+    results, _ = _setup(
+        tmp_path,
+        monkeypatch,
+        with_value_at(_report_document(), "/runs/0/results", None),
+        model_has_a_finding=False,
+        model_actionable=0,
+    )
+
+    assert _count(tmp_path, results) == 0
+    assert_ash_warning_naming(capture, "ash.sarif", "runs[0].results", "holds none")
+
+
+@pytest.mark.parametrize(
+    "empty",
+    [{}, ""],
+    ids=["an-empty-object", "an-empty-string"],
+)
+def test_an_empty_results_object_or_string_adds_no_finding_to_a_scan_the_model_counts_as_clean(
+    tmp_path, monkeypatch, capture, empty
+):
+    """An empty object and an empty string state nothing, as a null does: each
+    is named, and the count is never below the model's, but neither is a
+    finding. A scan whose own count is 0 stays at 0, where each was counted as
+    one finding and a clean scan exited as if it had one."""
+    results, _ = _setup(
+        tmp_path,
+        monkeypatch,
+        with_value_at(_report_document(), "/runs/0/results", empty),
         model_has_a_finding=False,
         model_actionable=0,
     )

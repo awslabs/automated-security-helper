@@ -6899,16 +6899,22 @@ def _warn_of_a_repeated_sarif_key(path: Path, repeated_key: str) -> None:
 def _warn_of_invalid_sarif_elements(path: Path, named: List[str]) -> None:
     """Name the elements of the written report that are not valid results.
 
-    Naming them never lowers the count: each is read as a result with no level
-    where it can be read, and counts as one finding where it cannot."""
+    Naming them never lowers the count. What each kind of element counts as: a
+    result that is not an object is read as a result with no level; an element
+    that cannot be read (a run that is not an object, a ``results`` that is a
+    non-empty object or string, a boolean or a number, or a result whose
+    reading raised) counts as one finding; and a ``results`` written as null,
+    as an empty object or as an empty string states nothing, so it holds none."""
     shown = ", ".join(named[:10])
     if len(named) > 10:
         shown += f", and {len(named) - 10} more"
     ASH_LOGGER.warning(
         shown_on_one_line(
             f"{path.name} holds {len(named)} element(s) that are not valid "
-            f"results: {shown}. They are read as results with no level where "
-            f"they can be read, and one that cannot counts as one finding"
+            f"results: {shown}. A result that is not an object is read as one "
+            "with no level, an element that cannot be read counts as one "
+            "finding, and a `results` written as null or as an empty object "
+            "or string holds none"
         ),
         extra=NO_MARKUP,
     )
@@ -7087,16 +7093,18 @@ def _gating_actionable_count(
                     sarif_active += 1
                     unjudged_counted = True
                     continue
-                # An absent `results` is an empty list. A null is named, and
-                # the count is never below the model's, but it adds no finding
-                # of its own: it states nothing, so a scan the model counts as
-                # clean stays clean, and a scan it counts findings in keeps
-                # them. Any other value that is not a list (an object, a
-                # string, a boolean, a number) cannot be walked as results: it
-                # counts as one finding, and the count is never below the
-                # model's.
+                # An absent `results` is an empty list. A null, an empty object
+                # and an empty string state nothing: each is named, and the
+                # count is never below the model's, but it adds no finding of
+                # its own, so a scan the model counts as clean stays clean, and
+                # a scan it counts findings in keeps them. Any other value that
+                # is not a list (an object or a string that holds something, a
+                # boolean, a number) cannot be walked as results: it counts as
+                # one finding, and the count is never below the model's.
                 run_results = sarif_run.get("results", [])
-                if run_results is None:
+                if run_results is None or (
+                    isinstance(run_results, (dict, str)) and not run_results
+                ):
                     invalid_elements.append(f"runs[{run_number}].results")
                     unreadable += 1
                     continue
