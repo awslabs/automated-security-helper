@@ -335,6 +335,77 @@ class TestTheRowIsGradedOnWhatWasLeftOut:
         assert row.output_left_out is None
 
 
+def _two_rows(tmp_path, monkeypatch, record):
+    """Two executor rows for one cfn-nag instance: source, which leaves *record*
+    behind as a scanner that isolated an unreadable result would, then converted,
+    whose scan returns early, as a scanner's own ``scan()`` does when it has
+    nothing to audit (it never reaches the base ``scan()`` that starts a record)."""
+    context = _context(tmp_path)
+    scanner = CfnNagScanner(context=context, config=CfnNagScannerConfig())
+
+    def tool(command=None, **kwargs):
+        parts = [str(part) for part in command or []]
+        if "--input-path" in parts:
+            return dict(CLEAN)
+        return {"stdout": "", "stderr": "no stand-in response", "returncode": 86}
+
+    monkeypatch.setattr(
+        "automated_security_helper.utils.subprocess_utils."
+        "run_command_with_output_handling",
+        tool,
+    )
+    original = scanner.scan
+    answered: list = []
+
+    def scan(target, target_type, *args, **kwargs):
+        if target_type == "source":
+            report = original(target, target_type, *args, **kwargs)
+            answered.append(report)
+            scanner._ingest_record = record
+            return report
+        scanner.targets_attempted = 1
+        scanner.targets_failed = 0
+        return answered[0]
+
+    monkeypatch.setattr(scanner, "scan", scan)
+    with patch.object(
+        CfnNagScanner, "validate_plugin_dependencies", autospec=True, return_value=True
+    ):
+        executor = ScannerExecutor(
+            plugin_context=context, progress_display=MagicMock(), scanner_tasks=[]
+        )
+        rows = executor._execute_scanner(
+            "cfn-nag",
+            scanner,
+            [
+                {"path": context.source_dir, "type": "source"},
+                {"path": context.work_dir, "type": "converted"},
+            ],
+        )
+    return {row.target_type: row for row in rows}
+
+
+class TestAScanThatReturnsEarlyLeavesNoRecordOnItsTarget:
+    def test_control_the_source_row_carries_what_its_scan_recorded(
+        self, tmp_path, monkeypatch
+    ):
+        rows = _two_rows(tmp_path, monkeypatch, _record(left_out=1))
+
+        assert rows["source"].status == ScannerStatus.ERROR
+        assert rows["source"].output_left_out is not None
+        assert rows["source"].output_left_out.left_out == 1
+
+    def test_the_converted_row_does_not_carry_the_source_targets_record(
+        self, tmp_path, monkeypatch
+    ):
+        rows = _two_rows(tmp_path, monkeypatch, _record(left_out=1, repaired=2))
+
+        converted = rows["converted"]
+        assert converted.output_left_out is None
+        assert converted.error_reason_code != ReasonCode.OUTPUT_LEFT_OUT
+        assert converted.status != ScannerStatus.ERROR, converted.errors
+
+
 class TestTheCodeAndTheField:
     def test_the_code_has_a_default_sentence_that_is_short(self):
         sentence = DEFAULT_SENTENCES[ReasonCode.OUTPUT_LEFT_OUT]

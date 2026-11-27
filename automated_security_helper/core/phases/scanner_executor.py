@@ -1769,6 +1769,14 @@ class ScannerExecutor:
                             # reason and by the row, for a target whose tool
                             # never started.
                             scanner_plugin.clear_scan_exit_code()
+                        # The same for what reading the last target's report
+                        # repaired or left out: a scanner whose own scan()
+                        # returns early (nothing to audit) never reaches the
+                        # base scan() that starts a record, so the record read
+                        # after it would be the previous target's, filed on a
+                        # target whose report was never read.
+                        if isinstance(scanner_plugin, ScannerPluginBase):
+                            scanner_plugin._start_ingest_record()
                         # Resolved before the scan, so a scanner that cannot be
                         # sandboxed as requested never starts and never runs
                         # unsandboxed. The grade follows what was asked: a
