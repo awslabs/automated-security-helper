@@ -35,6 +35,10 @@ from automated_security_helper.models.vocab import (
     SeverityThreshold,
 )
 from automated_security_helper.utils.log import ASH_LOGGER
+from automated_security_helper.utils.repeated_keys import (
+    RepeatedKeyError,
+    loads_refusing_repeated_keys,
+)
 
 
 # Configure module logger
@@ -314,7 +318,20 @@ def safe_read_json_file(
             )
             return None, error
         try:
-            data = json.loads(text)
+            data = loads_refusing_repeated_keys(text)
+        except RepeatedKeyError as e:
+            # json.loads keeps the last of two equal keys, so one value would
+            # silently replace the other: the document is refused by key name.
+            error = MCPResourceError(
+                f"Invalid JSON format in file {path_obj}: {str(e)}",
+                context={
+                    "file_path": str(path_obj),
+                    "error_category": ErrorCategory.INVALID_FORMAT.value,
+                    "error_type": type(e).__name__,
+                    "error_message": str(e),
+                },
+            )
+            return None, error
         except json.JSONDecodeError as e:
             error = MCPResourceError(
                 f"Invalid JSON format in file {path_obj}: {str(e)}",
