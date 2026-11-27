@@ -21,8 +21,9 @@ status, under "Scanner output ASH could not read". Repairs are not listed.
 
 The cells drive :class:`CfnNagScanner` through the executor, as
 ``test_unevaluated_targets_refuse_passed.py`` does, and give the plugin a record
-once its scan returns: no scanner turns isolation on yet, so the record of a
-result left out is written by a plugin double here.
+once its scan returns, so each count and shape of the record is chosen here. The
+record a real scan writes for an unreadable result is read by the data-loss suite
+(``test_unreadable_elements_are_left_out.py``).
 """
 
 from __future__ import annotations

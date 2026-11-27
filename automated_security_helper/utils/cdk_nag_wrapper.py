@@ -1318,27 +1318,30 @@ def _violations_from_validation_report(
         # carried by ``failure`` instead.
         entry_rows: List[_NagFinding] = []
         for violation_index, violation in enumerate(violations):
-            if not isinstance(violation, Mapping):
-                # The top level and the plugin entries were type-checked; a violation
-                # that is not an object raised AttributeError out of the wrapper, which
-                # the scanner recorded as a failed template with a Python error for a
-                # reason. Skipped and said, as a construct with no path is.
-                ASH_LOGGER.warning(
-                    f"cdk-nag pack '{pack_label}' lists a violation that is "
-                    f"{type(violation).__name__}, not an object, so it is not reported"
-                )
-                continue
-            ingest.results_read += 1
-            # A rule name or a description that is not text raised out of the
-            # description check below or was refused by the SARIF model, and the
-            # template failed with it: each is read as text where it can be, and
-            # the finding is kept.
             violation_place = (
                 "pluginReports",
                 plugin_index,
                 "violations",
                 violation_index,
             )
+            ingest.results_read += 1
+            if not isinstance(violation, Mapping):
+                # The top level and the plugin entries were type-checked; a violation
+                # that is not an object raised AttributeError out of the wrapper, which
+                # the scanner recorded as a failed template with a Python error for a
+                # reason. Skipped and said, as a construct with no path is, and left
+                # out on the record, so the template does not read as one that
+                # reported everything.
+                ASH_LOGGER.warning(
+                    f"cdk-nag pack '{pack_label}' lists a violation that is "
+                    f"{type(violation).__name__}, not an object, so it is not reported"
+                )
+                ingest.note("left_out", "result_unreadable:model_type", violation_place)
+                continue
+            # A rule name or a description that is not text raised out of the
+            # description check below or was refused by the SARIF model, and the
+            # template failed with it: each is read as text where it can be, and
+            # the finding is kept.
             rule_id = ingest.text_or(
                 violation.get("ruleName") or "",
                 "",
@@ -1378,14 +1381,31 @@ def _violations_from_validation_report(
                     f"constructs as {type(constructs).__name__}, not a list, so its "
                     "violation cannot be placed on a resource and is not reported"
                 )
+                ingest.note(
+                    "left_out",
+                    "result_unreadable:list_type",
+                    (*violation_place, "violatingConstructs"),
+                    rule_id=rule_id,
+                )
                 continue
-            for construct in constructs:
+            for construct_index, construct in enumerate(constructs):
+                construct_place = (
+                    *violation_place,
+                    "violatingConstructs",
+                    construct_index,
+                )
                 if not isinstance(construct, Mapping):
                     ASH_LOGGER.warning(
                         f"cdk-nag rule '{rule_id}' from pack '{pack_label}' cites a "
                         f"construct that is {type(construct).__name__}, not an object, "
                         "so that violation cannot be placed on a resource and is not "
                         "reported"
+                    )
+                    ingest.note(
+                        "left_out",
+                        "result_unreadable:model_type",
+                        construct_place,
+                        rule_id=rule_id,
                     )
                     continue
                 construct_path = construct.get("constructPath") or ""
@@ -1397,6 +1417,12 @@ def _violations_from_validation_report(
                         f"cdk-nag rule '{rule_id}' from pack '{pack_label}' cites a "
                         "construct with no constructPath, so that violation cannot be "
                         "placed on a resource and is not reported"
+                    )
+                    ingest.note(
+                        "left_out",
+                        "result_unreadable:missing",
+                        construct_place,
+                        rule_id=rule_id,
                     )
                     continue
                 entry_rows.append(

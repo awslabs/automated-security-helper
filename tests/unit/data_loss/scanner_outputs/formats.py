@@ -42,7 +42,6 @@ from automated_security_helper.core.exceptions import ScannerError
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
 from automated_security_helper.utils.config_trust import record_provenance
 from tests.unit.base.scanner_support import is_resource_run
-from tests.unit.data_loss.scanner_outputs.catalog import NOT_YET
 from tests.unit.data_loss.scanner_outputs.mutations import (
     MARK,
     MAX_RESULTS,
@@ -203,18 +202,13 @@ def grid(
     formats: Iterable[Format],
     cases: Iterable[Case],
     kinds: set[str],
-    *,
-    expected_failure: bool = False,
 ) -> list[Any]:
     """Every (format, case) whose outcome is one of *kinds*, as test parameters."""
     params = []
     for fmt in formats:
         for case in cases:
             if case.expect_for(fmt.reading).kind in kinds:
-                marks = [NOT_YET] if expected_failure else []
-                params.append(
-                    pytest.param(fmt, case, id=f"{fmt.label}-{case.id}", marks=marks)
-                )
+                params.append(pytest.param(fmt, case, id=f"{fmt.label}-{case.id}"))
     return params
 
 

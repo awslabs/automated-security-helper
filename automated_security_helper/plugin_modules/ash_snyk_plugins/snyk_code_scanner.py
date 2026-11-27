@@ -1162,6 +1162,7 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
                     sarif_report: SarifReport = ingest_sarif(
                         normalize_rule_cwe_into_tags(scanner_results),
                         self._ingest_record,
+                        isolate=True,
                     )
                 except Exception as e:
                     # Refused, not returned as no result: the row would then read
@@ -1212,7 +1213,10 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
                                 arguments=recorded_arguments,
                                 startTimeUtc=self.start_time,
                                 endTimeUtc=self.end_time,
-                                executionSuccessful=self._exit_code_accepted(),
+                                executionSuccessful=(
+                                    self._exit_code_accepted()
+                                    and not self._left_a_result_out()
+                                ),
                                 exitCode=self.exit_code,
                                 exitCodeDescription="\n".join(self.errors),
                                 workingDirectory=ArtifactLocation(

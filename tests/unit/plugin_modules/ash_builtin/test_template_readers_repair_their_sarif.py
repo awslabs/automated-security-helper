@@ -102,10 +102,11 @@ def _result(rule: str, line: int, uri: str = "template.yaml") -> dict:
     }
 
 
-def _without_message(result: dict) -> dict:
-    """A result the step cannot repair: SARIF requires its message."""
-    broken = copy.deepcopy(result)
-    del broken["message"]
+def _without_the_tool_name(document: dict) -> dict:
+    """A document the step can neither repair nor isolate: SARIF requires the name of
+    the tool's driver, and no result is the one to leave out for its absence."""
+    broken = copy.deepcopy(document)
+    del broken["runs"][0]["tool"]["driver"]["name"]
     return broken
 
 
@@ -313,7 +314,7 @@ def test_cfn_guard_still_records_a_template_it_cannot_repair_as_unevaluated(
         scanner,
         source,
         _document(_GUARD_TOOL, _result("RULE_A", 3)),
-        _document(_GUARD_TOOL, _result("RULE_B", 0), _without_message(_result("C", 5))),
+        _without_the_tool_name(_document(_GUARD_TOOL, _result("RULE_B", 0))),
     )
 
     assert [r.ruleId for r in report.runs[0].results] == ["RULE_A"]
@@ -338,7 +339,7 @@ def test_cfn_guard_counts_the_repairs_of_the_templates_it_read_beside_a_refused_
         scanner,
         source,
         _document(_GUARD_TOOL, _result("RULE_A", 0)),
-        _document(_GUARD_TOOL, _result("RULE_B", 0), _without_message(_result("C", 5))),
+        _without_the_tool_name(_document(_GUARD_TOOL, _result("RULE_B", 0))),
     )
 
     assert [r.ruleId for r in report.runs[0].results] == ["RULE_A"]
@@ -371,7 +372,7 @@ def test_control_cfn_guard_with_the_model_alone_the_template_is_lost(
     with patch.object(
         cfn_guard_scanner,
         "ingest_sarif",
-        side_effect=lambda raw, record: SarifReport.model_validate(raw),
+        side_effect=lambda raw, record, **_: SarifReport.model_validate(raw),
     ):
         report = _guard_scan(
             scanner,
@@ -516,13 +517,10 @@ def test_cfn_lint_loses_only_the_template_it_cannot_repair_and_counts_the_other(
     repo = _lint_repo(tmp_path, "a.yaml", "b.yaml")
 
     def make(files):
-        results = []
-        for name in files:
-            result = _result("W2001", 0, name)
-            if name.endswith("b.yaml"):
-                del result["message"]
-            results.append(result)
-        return _bytes(_document(_LINT_TOOL, *results))
+        document = _document(_LINT_TOOL, *[_result("W2001", 0, name) for name in files])
+        if any(name.endswith("b.yaml") for name in files):
+            document = _without_the_tool_name(document)
+        return _bytes(document)
 
     fake = _WritesTheBatch(make)
     scanner = _lint(repo)
@@ -548,11 +546,7 @@ def test_cfn_lint_records_every_template_of_a_batch_it_cannot_repair(tmp_path):
 
     def make(files):
         return _bytes(
-            _document(
-                _LINT_TOOL,
-                _result("W2001", 0, files[0]),
-                _without_message(_result("W2001", 4, files[0])),
-            )
+            _without_the_tool_name(_document(_LINT_TOOL, _result("W2001", 0, files[0])))
         )
 
     fake = _WritesTheBatch(make)
@@ -574,7 +568,7 @@ def test_control_cfn_lint_with_the_model_alone_the_batch_is_lost(tmp_path):
     with patch.object(
         cfn_lint_scanner,
         "ingest_sarif",
-        side_effect=lambda raw, record: SarifReport.model_validate(raw),
+        side_effect=lambda raw, record, **_: SarifReport.model_validate(raw),
     ):
         report = _lint_scan(scanner, _WritesTheBatch(_one_result_per_file), repo)
 
@@ -595,7 +589,7 @@ def test_control_cfn_lint_with_the_model_alone_a_batch_with_a_clean_region_is_ke
     with patch.object(
         cfn_lint_scanner,
         "ingest_sarif",
-        side_effect=lambda raw, record: SarifReport.model_validate(raw),
+        side_effect=lambda raw, record, **_: SarifReport.model_validate(raw),
     ) as the_model_alone:
         report = _lint_scan(
             scanner,
@@ -732,10 +726,8 @@ def test_cfn_nag_still_records_a_template_it_cannot_repair_as_unevaluated(
 ):
     report = _nag_scan(
         nag,
-        _document(
-            _NAG_TOOL,
-            _result("F38", 0, "role.yaml"),
-            _without_message(_result("W48", 5, "role.yaml")),
+        _without_the_tool_name(
+            _document(_NAG_TOOL, _result("F38", 0, "role.yaml")),
         ),
     )
 
@@ -756,10 +748,8 @@ def test_cfn_nag_counts_the_repair_of_the_template_it_read_beside_a_refused_one(
     one answer repairs a region, and the other is refused after a repair of its
     own that is not counted."""
     readable = _document(_NAG_TOOL, _result("F38", 0, "role.yaml"))
-    refused = _document(
-        _NAG_TOOL,
-        _result("W48", 0, "queue.yaml"),
-        _without_message(_result("W48", 5, "queue.yaml")),
+    refused = _without_the_tool_name(
+        _document(_NAG_TOOL, _result("W48", 0, "queue.yaml"))
     )
 
     report = _nag_scan(nag, readable, refused, templates=("role.yaml", "queue.yaml"))
@@ -776,7 +766,7 @@ def test_control_cfn_nag_with_the_model_alone_the_template_is_lost(
     with patch.object(
         cfn_nag_scanner,
         "ingest_sarif",
-        side_effect=lambda raw, record: SarifReport.model_validate(raw),
+        side_effect=lambda raw, record, **_: SarifReport.model_validate(raw),
     ):
         report = _nag_scan(nag, _document(_NAG_TOOL, _result("F38", 0, "role.yaml")))
 
@@ -793,7 +783,7 @@ def test_control_cfn_nag_with_the_model_alone_a_template_with_a_clean_region_is_
     with patch.object(
         cfn_nag_scanner,
         "ingest_sarif",
-        side_effect=lambda raw, record: SarifReport.model_validate(raw),
+        side_effect=lambda raw, record, **_: SarifReport.model_validate(raw),
     ) as the_model_alone:
         report = _nag_scan(nag, _document(_NAG_TOOL, _result("F38", 3, "role.yaml")))
 

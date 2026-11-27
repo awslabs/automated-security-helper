@@ -22,6 +22,7 @@ from __future__ import annotations
 import copy
 import json
 import pickle
+import re
 from pathlib import Path
 from typing import Any, Callable, Iterable, NamedTuple
 from unittest import mock
@@ -2273,3 +2274,475 @@ def test_a_mark_before_a_document_is_still_noted():
     assert read_json_tolerant(b"\xef\xbb\xbf{}", record) == {}
 
     assert record.repaired == 1
+
+
+# --------------------------------------------------------------------------- #
+# Isolation: one result the table cannot repair is left out and the rest is kept
+#
+# ``isolate=True`` is what a reader asks for when it owes the report the grading
+# that keeps a run with a result left out from reading clean (the executor's, from
+# the record's ``left_out``). Without it every case above refuses, as before.
+# --------------------------------------------------------------------------- #
+
+_UNREADABLE_TEXT = "ASH-SUITE-BAD-VALUE"
+
+#: The results the gitleaks capture holds, and the one the cases break.
+_N_RESULTS = 5
+_K = 2
+
+
+def _unreadable_cases() -> list:
+    def on_result(change: Callable[[dict], None]) -> Callable[[dict, int], None]:
+        return lambda doc, k: change(_result(doc, k))
+
+    def replace_result(value: Any) -> Callable[[dict, int], None]:
+        return lambda doc, k: _run(doc)["results"].__setitem__(k, value)
+
+    return [
+        pytest.param(on_result(lambda r: r.pop("message")), id="message missing"),
+        pytest.param(on_result(lambda r: r.update(message={})), id="message empty"),
+        pytest.param(
+            on_result(lambda r: r["message"].update(text=1.10)),
+            id="message text a float",
+        ),
+        pytest.param(on_result(lambda r: r.update(level="info")), id="level info"),
+        pytest.param(
+            on_result(lambda r: r.update(level=_UNREADABLE_TEXT)), id="level a word"
+        ),
+        pytest.param(on_result(lambda r: r.update(kind="issue")), id="kind issue"),
+        pytest.param(
+            on_result(lambda r: r.update(suppressions=[{"kind": "inline"}])),
+            id="suppression of a kind the spec does not define",
+        ),
+        pytest.param(on_result(lambda r: r.update(ruleId=2.5)), id="rule id a float"),
+        pytest.param(on_result(lambda r: r.update(ruleIndex=-2)), id="rule index -2"),
+        pytest.param(on_result(lambda r: r.update(locations={})), id="locations map"),
+        pytest.param(replace_result(_UNREADABLE_TEXT), id="result a string"),
+        pytest.param(replace_result(5), id="result a number"),
+        pytest.param(replace_result(None), id="result null"),
+    ]
+
+
+def _without_result(doc: dict, index: int, run: int = 0) -> dict:
+    out = copy.deepcopy(doc)
+    del out["runs"][run]["results"][index]
+    return out
+
+
+def _code_for(error_type: str, prefix: str = "result_unreadable") -> str:
+    """The code the record owes for a model error of *error_type*, written here as the
+    spec of the code and not read from the module."""
+    return f"{prefix}:{re.sub(r'[^a-z0-9_]', '_', error_type.lower())}"
+
+
+def _rule_of(result: Any) -> str | None:
+    rule = result.get("ruleId") if isinstance(result, dict) else None
+    return (
+        rule if isinstance(rule, str) and re.fullmatch(_RULE_ID_SHAPE, rule) else None
+    )
+
+
+_RULE_ID_SHAPE = r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}"
+
+
+@pytest.mark.parametrize("mutate", _unreadable_cases())
+def test_one_unreadable_result_is_left_out_and_every_other_is_kept(mutate):
+    doc = copy.deepcopy(_BASES["gitleaks"])
+    mutate(doc, _K)
+    with pytest.raises(ValidationError) as plain:
+        SarifReport.model_validate(copy.deepcopy(doc))
+    before = json.dumps(doc, sort_keys=True, default=str)
+    record = IngestRecord()
+
+    report = ingest_sarif(doc, record, isolate=True)
+
+    assert json.dumps(doc, sort_keys=True, default=str) == before, "the input changed"
+    assert report == SarifReport.model_validate(_without_result(_BASES["gitleaks"], _K))
+    assert (record.results_read, record.repaired, record.left_out) == (
+        _N_RESULTS,
+        0,
+        1,
+    )
+    summary = record.summary()
+    assert summary is not None
+    assert [
+        (e["action"], e["code"], e["pointer"], e["rule_id"])
+        for e in summary["elements"]
+    ] == [
+        (
+            "left_out",
+            _code_for(_errors_of(plain.value)[0][1]),
+            f"runs/0/results/{_K}",
+            _rule_of(doc["runs"][0]["results"][_K]),
+        )
+    ]
+    assert _UNREADABLE_TEXT not in json.dumps(summary) + (record.sentence() or "")
+
+
+@pytest.mark.parametrize(
+    ("base", "mutate"), [pytest.param(b, m, id=i) for i, b, m in _REFUSED]
+)
+def test_isolation_leaves_out_exactly_the_results_the_table_refused_and_nothing_else(
+    base, mutate
+):
+    """Each case the table does not admit, read with isolation: a document whose every
+    error is inside one result keeps the others, and any other error still refuses it
+    with the model's own errors."""
+    doc = copy.deepcopy(_BASES[base])
+    mutate(doc)
+    with pytest.raises(ValidationError) as plain:
+        SarifReport.model_validate(copy.deepcopy(doc))
+    places = [loc for loc, _ in _errors_of(plain.value)]
+    inside = all(
+        len(loc) >= 4
+        and loc[0] == "runs"
+        and loc[2] == "results"
+        and isinstance(loc[3], int)
+        for loc in places
+    )
+    record = IngestRecord()
+
+    if inside:
+        report = ingest_sarif(doc, record, isolate=True)
+        assert record.left_out == len({loc[:4] for loc in places})
+        assert record.repaired == 0
+        left = {loc[3] for loc in places}
+        kept = [
+            r for i, r in enumerate(_BASES[base]["runs"][0]["results"]) if i not in left
+        ]
+        assert len(report.runs[0].results) == len(kept)
+    else:
+        with pytest.raises(ValidationError) as ingested:
+            ingest_sarif(doc, record, isolate=True)
+        assert record.is_empty
+        assert _errors_of(ingested.value) == _errors_of(plain.value)
+
+
+def test_without_isolation_the_same_unreadable_result_refuses_the_report():
+    """The control of the cases above: ``isolate`` is the whole difference."""
+    doc = copy.deepcopy(_BASES["gitleaks"])
+    _result(doc, _K).pop("message")
+    record = IngestRecord()
+
+    with pytest.raises(ValidationError):
+        ingest_sarif(doc, record)
+
+    assert record.is_empty
+
+
+def test_a_repair_in_one_result_and_an_unreadable_other_are_each_counted_once():
+    doc = copy.deepcopy(_BASES["gitleaks"])
+    _region(doc, 0)["startLine"] = 0
+    _result(doc, 3).pop("message")
+    record = IngestRecord()
+
+    report = ingest_sarif(doc, record, isolate=True)
+
+    owed = repaired_by_hand(
+        doc, [_dropped("region_line_unreadable", *_REGION)]
+    )  # the repair, by hand
+    del owed["runs"][0]["results"][3]
+    assert report == SarifReport.model_validate(owed)
+    assert (record.results_read, record.repaired, record.left_out) == (_N_RESULTS, 1, 1)
+    assert [(e["action"], e["pointer"]) for e in record.summary()["elements"]] == [
+        ("dropped", _pointer(_REGION)),
+        ("left_out", "runs/0/results/3"),
+    ]
+
+
+def test_a_result_that_is_left_out_is_not_also_counted_as_repaired():
+    """The result holds a part the table repairs and one it cannot: it is left out
+    whole, and none of its repairs is noted."""
+    doc = copy.deepcopy(_BASES["gitleaks"])
+    _region(doc, _K)["startLine"] = 0
+    _result(doc, _K).pop("message")
+    record = IngestRecord()
+
+    report = ingest_sarif(doc, record, isolate=True)
+
+    assert report == SarifReport.model_validate(_without_result(_BASES["gitleaks"], _K))
+    assert (record.repaired, record.left_out) == (0, 1)
+    assert [e["action"] for e in record.summary()["elements"]] == ["left_out"]
+
+
+def test_an_error_outside_every_result_still_refuses_and_the_record_is_left_as_found():
+    doc = copy.deepcopy(_BASES["gitleaks"])
+    _result(doc, 1).pop("message")
+    _driver(doc).pop("name")
+    record = IngestRecord()
+    record.note("rewritten", "bom")
+    before = record.summary()
+
+    with pytest.raises(ValidationError) as refused:
+        ingest_sarif(doc, record, isolate=True)
+
+    assert record.summary() == before
+    assert [loc for loc, _ in _errors_of(refused.value)] == [
+        ("runs", 0, "tool", "driver", "name")
+    ]
+
+
+def test_every_result_left_out_is_a_report_with_a_run_and_no_results():
+    doc = copy.deepcopy(_BASES["gitleaks"])
+    for index in range(_N_RESULTS):
+        _result(doc, index).pop("message")
+    record = IngestRecord()
+
+    report = ingest_sarif(doc, record, isolate=True)
+
+    assert len(report.runs) == 1 and not report.runs[0].results
+    assert (record.results_read, record.left_out) == (_N_RESULTS, _N_RESULTS)
+    assert record.sentence("gitleaks") == (
+        "ASH left out 5 of the 5 results its tool reported, which it could not read "
+        "(a required field missing)."
+    )
+
+
+def test_the_places_of_results_left_out_are_the_tools_own_places():
+    doc = copy.deepcopy(_BASES["gitleaks"])
+    _result(doc, 0).pop("message")
+    _result(doc, 2).pop("message")
+    _result(doc, 4).pop("message")
+    record = IngestRecord()
+
+    report = ingest_sarif(doc, record, isolate=True)
+
+    assert len(report.runs[0].results) == 2
+    assert sorted(e["pointer"] for e in record.summary()["elements"]) == [
+        "runs/0/results/0",
+        "runs/0/results/2",
+        "runs/0/results/4",
+    ]
+
+
+def test_a_result_of_another_run_is_left_out_by_its_own_place():
+    doc = copy.deepcopy(_BASES["gitleaks"])
+    doc["runs"].append(copy.deepcopy(doc["runs"][0]))
+    doc["runs"][1]["results"][1].pop("message")
+    record = IngestRecord()
+
+    report = ingest_sarif(doc, record, isolate=True)
+
+    assert [len(run.results) for run in report.runs] == [_N_RESULTS, _N_RESULTS - 1]
+    assert [e["pointer"] for e in record.summary()["elements"]] == ["runs/1/results/1"]
+    assert record.results_read == 2 * _N_RESULTS
+
+
+def test_more_than_fifty_results_left_out_are_counted_and_fifty_are_named():
+    doc = copy.deepcopy(_BASES["gitleaks"])
+    template = _result(doc, 0)
+    results = []
+    for _ in range(120):
+        bad = copy.deepcopy(template)
+        bad.pop("message")
+        results.append(bad)
+    _run(doc)["results"] = results + [copy.deepcopy(template)]
+    record = IngestRecord()
+
+    report = ingest_sarif(doc, record, isolate=True)
+
+    assert len(report.runs[0].results) == 1
+    summary = record.summary()
+    assert (summary["left_out"], summary["results_read"]) == (120, 121)
+    assert len(summary["elements"]) == 50 and summary["elements_not_listed"] == 70
+
+
+def test_the_notification_of_a_report_with_a_result_left_out_is_a_warning_that_says_so():
+    doc = copy.deepcopy(_BASES["gitleaks"])
+    _region(doc, 0)["startLine"] = 0
+    _result(doc, 3).pop("message")
+    record = IngestRecord()
+    ingest_sarif(doc, record, isolate=True)
+
+    (note,) = record.notifications("gitleaks")
+
+    assert note["level"] == "warning"
+    assert note["message"]["text"] == (
+        "ASH repaired 1 part of gitleaks' report that SARIF does not allow (a region "
+        "with no readable line). ASH left out 1 of the 5 results its tool reported, "
+        "which it could not read (a required field missing)."
+    )
+    Invocation(executionSuccessful=True, toolExecutionNotifications=[note])
+
+
+def test_a_record_with_a_result_left_out_reads_back_as_the_record_it_described():
+    doc = copy.deepcopy(_BASES["gitleaks"])
+    _result(doc, 1).pop("message")
+    record = IngestRecord()
+    ingest_sarif(doc, record, isolate=True)
+
+    again = IngestRecord.from_summary(record.summary())
+
+    assert again.summary() == record.summary()
+    assert again.sentence("gitleaks") == record.sentence("gitleaks")
+
+
+def test_ten_thousand_unreadable_results_are_left_out_in_a_bounded_number_of_rounds():
+    doc = copy.deepcopy(_BASES["gitleaks"])
+    template = _result(doc, 0)
+    results = []
+    for _ in range(10_000):
+        bad = copy.deepcopy(template)
+        bad.pop("message")
+        results.append(bad)
+    _run(doc)["results"] = results
+    record = IngestRecord()
+    calls = []
+    real = SarifReport.model_validate
+    with mock.patch.object(
+        SarifReport,
+        "model_validate",
+        side_effect=lambda raw: calls.append(1) or real(raw),
+    ):
+        report = ingest_sarif(doc, record, isolate=True)
+
+    assert not report.runs[0].results
+    assert record.left_out == 10_000
+    assert len(calls) == 2, "one refusal and one read of what was left"
+
+
+def test_a_lone_surrogate_in_the_unreadable_result_does_not_reach_the_record():
+    doc = copy.deepcopy(_BASES["gitleaks"])
+    _result(doc, _K)["level"] = "bad" + chr(0xDCE9)
+    record = IngestRecord()
+
+    ingest_sarif(doc, record, isolate=True)
+
+    text = json.dumps(record.summary()) + (record.sentence() or "")
+    assert chr(0xDCE9) not in text and "bad" not in text
+
+
+@pytest.mark.parametrize(
+    ("error_type", "owed"),
+    [
+        ("missing", "result_unreadable:missing"),
+        ("string_type", "result_unreadable:string_type"),
+        ("Literal Error", "result_unreadable:literal_error"),
+        ("a/b..c", "result_unreadable:a_b__c"),
+    ],
+)
+def test_a_left_out_code_is_the_models_error_type_written_as_a_code(error_type, owed):
+    assert scanner_output_ingest._left_out_code("result_unreadable", error_type) == owed
+
+
+@pytest.mark.parametrize(
+    ("error", "owed"),
+    [
+        (KeyError("x"), "result_unreadable:missing"),
+        (TypeError("x"), "result_unreadable:type_error"),
+        (ValueError("x"), "result_unreadable:value_error"),
+        (RuntimeError("x"), "result_unreadable:value_error"),
+    ],
+)
+def test_a_converters_left_out_code_comes_from_the_kind_of_error_and_never_its_text(
+    error, owed
+):
+    assert scanner_output_ingest.unreadable_code(error) == owed
+
+
+def test_a_converters_left_out_code_for_a_model_error_is_its_first_error_type():
+    with pytest.raises(ValidationError) as refused:
+        SarifReport.model_validate({"version": "2.1.0", "runs": [{"results": []}]})
+
+    code = scanner_output_ingest.unreadable_code(refused.value)
+
+    assert code == _code_for(_errors_of(refused.value)[0][1])
+
+
+def test_a_code_the_record_wrote_is_one_a_record_read_back_accepts():
+    record = IngestRecord()
+    record.note("left_out", scanner_output_ingest.unreadable_code(KeyError("x")))
+
+    assert IngestRecord.from_summary(record.summary()).left_out == 1
+
+
+# --- CycloneDX ---------------------------------------------------------------- #
+
+
+def _cdx_without_component(doc: dict, index: int) -> dict:
+    out = copy.deepcopy(doc)
+    del out["components"][index]
+    return out
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        pytest.param(lambda c: c.pop("type"), id="type missing"),
+        pytest.param(lambda c: c.update(type="unknown-type"), id="type not defined"),
+        pytest.param(lambda c: c.pop("name"), id="name missing"),
+        pytest.param(lambda c: c.update({"bom-ref": ""}), id="bom-ref empty"),
+        pytest.param(lambda c: c.update(scope="maybe"), id="scope not defined"),
+        pytest.param(lambda c: c.update(version=["x"]), id="version a list"),
+        pytest.param(lambda c: c.update(version=1.10), id="version a float"),
+        pytest.param(
+            lambda c: c.update(components=[{"type": "unknown-type", "name": "n"}]),
+            id="a component inside it that cannot be read",
+        ),
+    ],
+)
+def test_one_unreadable_component_is_left_out_and_the_others_are_kept(mutate):
+    doc = copy.deepcopy(_SYFT)
+    mutate(doc["components"][1])
+    with pytest.raises(ValidationError) as plain:
+        CycloneDXReport.model_validate(copy.deepcopy(doc))
+    record = IngestRecord()
+
+    report = ingest_cyclonedx(doc, record, isolate=True)
+
+    assert report == CycloneDXReport.model_validate(_cdx_without_component(_SYFT, 1))
+    assert (record.results_read, record.repaired, record.left_out) == (2, 0, 1)
+    assert [
+        (e["action"], e["code"], e["pointer"]) for e in record.summary()["elements"]
+    ] == [
+        (
+            "left_out",
+            _code_for(_errors_of(plain.value)[0][1], "component_unreadable"),
+            "components/1",
+        )
+    ]
+
+
+@pytest.mark.parametrize("mutate", [pytest.param(m, id=i) for i, m in _CDX_REFUSED])
+def test_isolation_leaves_out_only_a_component_and_refuses_everything_else_of_an_sbom(
+    mutate,
+):
+    doc = copy.deepcopy(_SYFT)
+    mutate(doc)
+    with pytest.raises(ValidationError) as plain:
+        CycloneDXReport.model_validate(copy.deepcopy(doc))
+    places = [loc for loc, _ in _errors_of(plain.value)]
+    inside = all(
+        len(loc) >= 2 and loc[0] == "components" and isinstance(loc[1], int)
+        for loc in places
+    )
+    record = IngestRecord()
+
+    if inside:
+        report = ingest_cyclonedx(doc, record, isolate=True)
+        assert record.left_out == len({loc[:2] for loc in places})
+        assert len(report.components) == len(_SYFT["components"]) - record.left_out
+    else:
+        with pytest.raises(ValidationError) as ingested:
+            ingest_cyclonedx(doc, record, isolate=True)
+        assert record.is_empty
+        assert _errors_of(ingested.value) == _errors_of(plain.value)
+
+
+def test_without_isolation_the_same_unreadable_component_refuses_the_sbom():
+    doc = copy.deepcopy(_SYFT)
+    doc["components"][1].pop("type")
+
+    with pytest.raises(ValidationError):
+        ingest_cyclonedx(doc, IngestRecord())
+
+
+def test_a_component_is_left_out_with_no_repair_of_its_own_noted():
+    doc = copy.deepcopy(_SYFT)
+    doc["components"][1].update(foundBy="x")
+    doc["components"][1].pop("type")
+    record = IngestRecord()
+
+    ingest_cyclonedx(doc, record, isolate=True)
+
+    assert (record.repaired, record.left_out) == (0, 1)

@@ -229,12 +229,7 @@ def check_doc_left_out(trial: DocTrial) -> None:
     assert not _leaks(trial), f"{case.id}: the bad value reached {_leaks(trial)}"
 
 
-def doc_grid(
-    formats: tuple[DocFormat, ...],
-    kinds: set[str],
-    *,
-    expected_failure: Any = None,
-) -> list[Any]:
+def doc_grid(formats: tuple[DocFormat, ...], kinds: set[str]) -> list[Any]:
     """Every (format, case) whose outcome is one of *kinds*, as test parameters."""
     import pytest
 
@@ -242,8 +237,5 @@ def doc_grid(
     for fmt in formats:
         for case in fmt.cases:
             if case.expect.kind in kinds:
-                marks = [expected_failure] if expected_failure is not None else []
-                params.append(
-                    pytest.param(fmt, case, id=f"{fmt.label}-{case.id}", marks=marks)
-                )
+                params.append(pytest.param(fmt, case, id=f"{fmt.label}-{case.id}"))
     return params

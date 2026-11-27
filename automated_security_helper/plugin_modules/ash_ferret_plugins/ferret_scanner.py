@@ -2427,7 +2427,7 @@ class FerretScanScanner(ScannerPluginBase[FerretScannerConfig]):
                 # other findings are kept (schemas.scanner_output_ingest); what
                 # cannot be repaired is refused below.
                 sarif_report: SarifReport = ingest_sarif(
-                    scanner_results, self._ingest_record
+                    scanner_results, self._ingest_record, isolate=True
                 )
             except ValidationError as e:
                 # Not returned as it is: the executor would store the raw document
@@ -2481,7 +2481,9 @@ class FerretScanScanner(ScannerPluginBase[FerretScannerConfig]):
                             arguments=recorded_arguments,
                             startTimeUtc=self.start_time,
                             endTimeUtc=self.end_time,
-                            executionSuccessful=self.exit_code == 0,
+                            executionSuccessful=(
+                                self.exit_code == 0 and not self._left_a_result_out()
+                            ),
                             exitCode=self.exit_code,
                             exitCodeDescription="\n".join(self.errors)
                             if self.errors

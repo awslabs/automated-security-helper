@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Callable
 
-from tests.unit.data_loss.scanner_outputs.catalog import NEEDS_THE_LEFT_OUT_STEP
+from tests.unit.data_loss.scanner_outputs.catalog import LEAVES_A_RESULT_OUT
 from tests.unit.data_loss.scanner_outputs.formats import (
     Format,
     read_unmutated,
@@ -71,9 +71,11 @@ def one_bad_element_costs_only_itself(fmt: Format, case: Case, work: Callable) -
     check_costs_only_itself(run_case(fmt, case, work))
 
 
-def a_report_this_branch_cannot_repair_is_refused_and_says_so(
+def a_report_that_is_refused_on_purpose_says_so(
     fmt: Format, case: Case, work: Callable
 ) -> None:
+    """A part ASH reads or resolves through is out of spec: the report is refused whole,
+    with words that name the refusal, and a unit that is refused costs no other."""
     trial = run_case(fmt, case, work)
     check_refused_and_named(trial, fmt.refusal_for(trial.document))
     if fmt.scope:
@@ -88,7 +90,7 @@ def a_report_this_branch_cannot_repair_is_refused_and_says_so(
 def one_unreadable_result_costs_only_itself(
     fmt: Format, case: Case, work: Callable
 ) -> None:
-    assert case.id in NEEDS_THE_LEFT_OUT_STEP
+    assert case.id in LEAVES_A_RESULT_OUT
     check_left_out(run_case(fmt, case, work))
 
 
@@ -122,6 +124,8 @@ def the_result_a_case_breaks_does_not_change_what_the_others_cost(
     trial = run_case(fmt, case, work, k=k)
     if trial.expect.kind in ("repaired", "kept"):
         check_costs_only_itself(trial)
+    elif trial.expect.kind == "left_out":
+        check_left_out(trial)
     else:
         check_refused_and_named(trial, fmt.refusal_for(trial.document))
 

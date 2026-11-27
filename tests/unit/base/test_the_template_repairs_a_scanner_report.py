@@ -236,12 +236,33 @@ def test_a_clean_report_notes_nothing_and_logs_nothing(
     assert not [m for m, _ in lines if "repaired" in m]
 
 
-def test_a_report_that_cannot_be_repaired_is_refused_with_the_same_words(
+def _without_a_tool_name(report: dict) -> dict:
+    """A report with a part outside its results that nothing can answer."""
+    del report["runs"][0]["tool"]["driver"]["name"]
+    return report
+
+
+def test_a_result_that_cannot_be_read_is_left_out_and_the_rest_is_kept(
     plugin_context, tmp_path
 ):
     broken = _result("r-one", 3)
     del broken["message"]
     scanner = _make_scanner(plugin_context, _report(_result("r-two", 0), broken))
+
+    report = _scan(scanner, tmp_path)
+
+    assert [r.ruleId for r in report.runs[0].results] == ["r-two"]
+    summary = scanner.output_ingest_record
+    assert (summary["left_out"], summary["repaired"]) == (1, 1)
+    assert summary["results_read"] == 2
+
+
+def test_a_report_that_cannot_be_repaired_is_refused_with_the_same_words(
+    plugin_context, tmp_path
+):
+    scanner = _make_scanner(
+        plugin_context, _without_a_tool_name(_report(_result("r-two", 0)))
+    )
 
     with pytest.raises(ScannerError) as refused:
         _scan(scanner, tmp_path)
@@ -257,9 +278,8 @@ def test_a_refused_file_leaves_no_note_of_how_it_was_read(
 ):
     """The byte-order mark is noted while the file is read, before the document is
     refused. The target gets no report, so nothing was repaired."""
-    broken = _result("r-one", 3)
-    del broken["message"]
-    written = b"\xef\xbb\xbf" + json.dumps(_report(broken)).encode()
+    refused_report = _without_a_tool_name(_report(_result("r-one", 3)))
+    written = b"\xef\xbb\xbf" + json.dumps(refused_report).encode()
     scanner = _make_scanner(plugin_context, written)
 
     with pytest.raises(ScannerError, match="not SARIF ASH can read"):
@@ -524,7 +544,9 @@ def test_the_control_without_the_ingest_step_the_report_is_lost(
 
     with patch(
         "automated_security_helper.base.scanner_plugin.ingest_sarif",
-        side_effect=lambda raw, record: SarifReport.model_validate(copy.deepcopy(raw)),
+        side_effect=lambda raw, record, **_: SarifReport.model_validate(
+            copy.deepcopy(raw)
+        ),
     ) as the_model_alone:
         with pytest.raises(
             ScannerError, match="its results file is not SARIF ASH can read"

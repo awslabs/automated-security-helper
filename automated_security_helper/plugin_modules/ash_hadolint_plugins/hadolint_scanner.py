@@ -956,7 +956,9 @@ class HadolintScanner(ScannerPluginBase[HadolintScannerConfig]):
         stdout = response.get("stdout") or ""
         if not stdout.strip():
             raise ScannerError("hadolint exited 0 but wrote no report")
-        report = ingest_sarif(read_json_text_tolerant(stdout, record), record)
+        report = ingest_sarif(
+            read_json_text_tolerant(stdout, record), record, isolate=True
+        )
         if not report.runs:
             raise ScannerError("hadolint wrote a SARIF report with no runs")
         return report

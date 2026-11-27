@@ -2029,7 +2029,9 @@ class CfnLintScanner(ScannerPluginBase[CfnLintScannerConfig]):
                         ],
                         startTimeUtc=self.start_time,
                         endTimeUtc=self.end_time,
-                        executionSuccessful=self.targets_failed == 0,
+                        executionSuccessful=(
+                            self.targets_failed == 0 and not self._left_a_result_out()
+                        ),
                         exitCode=self.exit_code,
                         exitCodeDescription="\n".join(self.errors),
                         workingDirectory=ArtifactLocation(
@@ -2100,6 +2102,7 @@ class CfnLintScanner(ScannerPluginBase[CfnLintScannerConfig]):
                             batch_file.read_bytes(), self._ingest_record
                         ),
                         self._ingest_record,
+                        isolate=True,
                     )
             except Exception as exc:  # unreadable output is a failed batch
                 failure = f"cfn-lint output was not valid SARIF ({exc})"

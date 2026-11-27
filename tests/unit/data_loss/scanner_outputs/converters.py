@@ -46,6 +46,7 @@ from tests.unit.data_loss.scanner_outputs.mutations import (
     BAD,
     DROPPED,
     KEPT,
+    LEFT_OUT,
     REFUSED,
     REWRITTEN,
     repaired,
@@ -117,7 +118,7 @@ def _npm_via(document: Any) -> dict[str, Any]:
 
 def _npm_entry_not_an_object(document: Any) -> str:
     document["vulnerabilities"][_PACKAGE] = BAD
-    return f"vulnerabilities/{_PACKAGE}"
+    return "vulnerabilities/*"
 
 
 _NPM_VIA = "vulnerabilities/*/via/0"
@@ -162,8 +163,7 @@ def _npm_cases() -> tuple[DocCase, ...]:
             "N-vulnerability-entry-not-an-object",
             "N",
             _npm_entry_not_an_object,
-            REFUSED,
-            words="is not an object",
+            LEFT_OUT,
             bad=BAD,
         )
     )
@@ -527,16 +527,14 @@ def _actionlint_cases() -> tuple[DocCase, ...]:
             "M-filepath-missing",
             "M",
             _lint_without_the_path,
-            REFUSED,
-            words="is missing kind, message or filepath",
+            LEFT_OUT,
             bad=BAD,
         ),
         DocCase(
             "N-error-not-an-object",
             "N",
             _lint_error_replaced(BAD),
-            REFUSED,
-            words="is not a JSON object",
+            LEFT_OUT,
             bad=BAD,
         ),
         DocCase(
@@ -617,6 +615,22 @@ def _cdk_at(field: str) -> str:
     return f"pluginReports/0/violations/{_VIOLATION}/{field}"
 
 
+def _cdk_violation_replaced(value: Any) -> Mutate:
+    def mutate(document: Any) -> str:
+        document["pluginReports"][0]["violations"][_VIOLATION] = value
+        return f"pluginReports/0/violations/{_VIOLATION}"
+
+    return mutate
+
+
+def _cdk_construct_replaced(value: Any) -> Mutate:
+    def mutate(document: Any) -> str:
+        _cdk_violation(document)["violatingConstructs"][0] = value
+        return _cdk_at("violatingConstructs/0")
+
+    return mutate
+
+
 def _cdk_nag_cases() -> tuple[DocCase, ...]:
     return (
         DocCase(
@@ -650,6 +664,27 @@ def _cdk_nag_cases() -> tuple[DocCase, ...]:
             "T",
             _setter(_cdk_violation, "description", {"a": 1}, _cdk_at("description")),
             repaired(REWRITTEN, "field_not_text"),
+        ),
+        DocCase(
+            "N-violation-not-an-object",
+            "N",
+            _cdk_violation_replaced(BAD),
+            LEFT_OUT,
+            bad=BAD,
+        ),
+        DocCase(
+            "N-construct-not-an-object",
+            "N",
+            _cdk_construct_replaced(BAD),
+            LEFT_OUT,
+            bad=BAD,
+        ),
+        DocCase(
+            "M-construct-path-missing",
+            "M",
+            _cdk_construct_replaced({"constructFqn": BAD}),
+            LEFT_OUT,
+            bad=BAD,
         ),
     )
 

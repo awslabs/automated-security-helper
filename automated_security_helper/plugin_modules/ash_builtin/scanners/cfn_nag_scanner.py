@@ -1474,6 +1474,7 @@ class CfnNagScanner(ScannerPluginBase[CfnNagScannerConfig]):
                         file_sarif = ingest_sarif(
                             read_json_text_tolerant(sarif_text, self._ingest_record),
                             self._ingest_record,
+                            isolate=True,
                         )
                     parsed_sarif += 1
                     _restore_cfn_nag_uris(

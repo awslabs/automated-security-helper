@@ -104,10 +104,11 @@ def _result(rule: str, line: int, uri: str = "a.txt", *, index: int | None = Non
     return result
 
 
-def _without_message(result: dict) -> dict:
-    """A result the step cannot repair: SARIF requires its message."""
-    broken = copy.deepcopy(result)
-    del broken["message"]
+def _without_the_tool_name(document: dict) -> dict:
+    """A document the step can neither repair nor isolate: SARIF requires the name of
+    the tool's driver, and no result is the one to leave out for its absence."""
+    broken = copy.deepcopy(document)
+    del broken["runs"][0]["tool"]["driver"]["name"]
     return broken
 
 
@@ -144,7 +145,7 @@ def _rule_ids(report) -> list[str]:
     return [result.ruleId for result in report.runs[0].results]
 
 
-def _strict(raw, record):
+def _strict(raw, record, **_):
     """Reading as it was before the repair: the model alone, and nothing noted."""
     return SarifReport.model_validate(raw)
 
@@ -275,8 +276,8 @@ def test_ferret_refuses_a_file_that_is_not_json_and_says_why(ferret):
 def test_ferret_refuses_a_report_the_step_cannot_repair_with_its_refusal_wording(
     ferret,
 ):
-    document = _document(
-        _FERRET_TOOL, _result("SSN", 0), _without_message(_result("EMAIL", 3))
+    document = _without_the_tool_name(
+        _document(_FERRET_TOOL, _result("SSN", 0), _result("EMAIL", 3))
     )
 
     with pytest.raises(ScannerError) as raised:
@@ -394,10 +395,12 @@ def test_snyk_says_nothing_of_a_report_that_needed_no_repair(snyk):
 def test_snyk_refuses_a_report_the_step_cannot_repair_and_says_so(snyk):
     """It used to be logged and returned as no result, so the row read only
     "returned no result"."""
-    document = _document(
-        _SNYK_TOOL,
-        _result("SnykRuleA", 7, "app.js"),
-        _without_message(_result("SnykRuleB", 8, "app.js")),
+    document = _without_the_tool_name(
+        _document(
+            _SNYK_TOOL,
+            _result("SnykRuleA", 7, "app.js"),
+            _result("SnykRuleB", 8, "app.js"),
+        )
     )
 
     with pytest.raises(ScannerError) as raised:
@@ -527,10 +530,12 @@ def test_trivy_repo_says_nothing_of_a_report_that_needed_no_repair(trivy):
 def test_trivy_repo_refuses_a_report_the_step_cannot_repair_and_says_so(trivy):
     """It used to be logged and returned as no result, so the row read only
     "returned no result"."""
-    document = _document(
-        _TRIVY_TOOL,
-        _result("CVE-2026-1", 1, "requirements.txt", index=0),
-        _without_message(_result("CVE-2026-2", 1, "requirements.txt", index=1)),
+    document = _without_the_tool_name(
+        _document(
+            _TRIVY_TOOL,
+            _result("CVE-2026-1", 1, "requirements.txt", index=0),
+            _result("CVE-2026-2", 1, "requirements.txt", index=1),
+        )
     )
 
     with pytest.raises(ScannerError) as raised:
@@ -717,7 +722,11 @@ _UNREADABLE_CHUNKS = [
     pytest.param("", id="empty"),
     pytest.param(json.dumps({"version": "2.1.0", "runs": []}), id="no-runs"),
     pytest.param(
-        _hadolint_text(_without_message(_result("DL3007", 2, _FIRST_FILE))),
+        json.dumps(
+            _without_the_tool_name(
+                _document(_HADOLINT_TOOL, _result("DL3007", 2, _FIRST_FILE))
+            )
+        ),
         id="unrepairable",
     ),
 ]
@@ -789,9 +798,14 @@ def test_hadolint_forgets_what_it_repaired_in_a_chunk_it_then_refused(
     """The chunk's region at line 0 could be repaired, its other result could not:
     the chunk is refused as a whole, so the repair changed nothing the report holds
     and is not counted."""
-    unreadable = _hadolint_text(
-        _result("DL3007", 0, _FIRST_FILE),
-        _without_message(_result("DL3009", 4, _FIRST_FILE)),
+    unreadable = json.dumps(
+        _without_the_tool_name(
+            _document(
+                _HADOLINT_TOOL,
+                _result("DL3007", 0, _FIRST_FILE),
+                _result("DL3009", 4, _FIRST_FILE),
+            )
+        )
     )
 
     report = _hadolint_scan(
@@ -904,7 +918,7 @@ def test_no_reader_prints_an_input_value_in_a_refusal_or_in_the_error_behind_it(
     scanner = request.getfixturevalue(fixture)
     document = {
         "version": "2.1.0",
-        "runs": [{"tool": {"driver": _SNYK_TOOL}, "results": [_PLANTED]}],
+        "runs": [{"tool": {"driver": {"name": [_PLANTED]}}, "results": []}],
     }
 
     with pytest.raises(ScannerError) as raised:

@@ -2475,7 +2475,9 @@ class CdkNagScanner(ScannerPluginBase[CdkNagScannerConfig]):
                             # closed the defect; it does not, and a reader who believed it would
                             # be looking in the wrong place. That the fields are unread inside
                             # ASH is a real gap and is not addressed here.
-                            executionSuccessful=scan_succeeded,
+                            executionSuccessful=(
+                                scan_succeeded and not self._left_a_result_out()
+                            ),
                             exitCode=0 if scan_succeeded else 1,
                             exitCodeDescription="\n".join(self.errors),
                             # Rules cdk-nag could not evaluate, reported as conditions of the

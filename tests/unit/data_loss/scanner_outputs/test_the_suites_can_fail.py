@@ -19,7 +19,7 @@ import pytest
 from hypothesis import given, seed
 from hypothesis import strategies as st
 
-from tests.unit.data_loss.scanner_outputs.catalog import NEEDS_THE_LEFT_OUT_STEP
+from tests.unit.data_loss.scanner_outputs.catalog import LEAVES_A_RESULT_OUT
 from tests.unit.data_loss.scanner_outputs.converters import CONVERTER_FORMATS
 from tests.unit.data_loss.scanner_outputs.cyclonedx import SBOM_FORMATS
 from tests.unit.data_loss.scanner_outputs.formats import (
@@ -243,7 +243,7 @@ def test_every_case_owes_one_of_the_four_outcomes():
     assert kinds == {"repaired", "kept", "left_out", "refused"}
 
 
-def test_the_expected_failures_are_the_cases_that_leave_a_result_out():
+def test_the_left_out_list_is_the_cases_that_leave_a_result_out():
     left_out = {c.id for c in SARIF_CASES if c.expect.kind == "left_out"}
     left_out |= {
         c.id
@@ -252,7 +252,7 @@ def test_the_expected_failures_are_the_cases_that_leave_a_result_out():
         if c.expect.kind == "left_out"
     }
 
-    assert NEEDS_THE_LEFT_OUT_STEP == left_out
+    assert LEAVES_A_RESULT_OUT == left_out
     assert left_out, "a suite with no such case checks nothing of the step"
 
 

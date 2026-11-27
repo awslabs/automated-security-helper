@@ -49,6 +49,7 @@ from automated_security_helper.base.uv_tool_mixin import (
 )
 from automated_security_helper.plugins.decorators import ash_scanner_plugin
 from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.schemas.scanner_output_ingest import unreadable_code
 from automated_security_helper.schemas.sarif_schema_model import (
     Level,
     MultiformatMessageString,
@@ -2793,6 +2794,53 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
             )
         )
 
+    def _leave_out_an_advisory(
+        self,
+        error: Exception,
+        pointer: Sequence[str | int],
+        rule_id: object,
+    ) -> None:
+        """Note that the advisory at *pointer* could not be converted, and why.
+
+        The code is the model's name for the first error when the SARIF model
+        refused it (``result_unreadable:string_type``), else the kind of the
+        exception; neither the error's text nor any value from the report is
+        kept. A ``ScannerError`` is the scanner's own refusal and goes on.
+        """
+        if isinstance(error, ScannerError):
+            raise error
+        self._ingest_record.note(
+            "left_out", unreadable_code(error), pointer, rule_id=rule_id
+        )
+
+    def _without_unreadable_entries(self, report: Dict[str, Any]) -> Dict[str, Any]:
+        """*report* without the ``vulnerabilities`` entries that are not objects.
+
+        npm writes one object for each package, so an entry that is a string, a
+        number or null is not an entry npm wrote and has no advisory to read. It
+        is left out and counted on the record, with the place of the map it was in
+        and not its name, and the other entries are converted: reading it as an
+        object crashed the conversion, and the scan ended in ERROR over one
+        entry. The same count is made for every entry of the map, so the record
+        says how many of them were read. The report is not changed.
+        """
+        entries = report.get("vulnerabilities")
+        if not isinstance(entries, dict):
+            return report
+        self._ingest_record.results_read += len(entries)
+        readable = {
+            name: entry for name, entry in entries.items() if isinstance(entry, dict)
+        }
+        for _ in range(len(entries) - len(readable)):
+            self._ingest_record.note(
+                "left_out",
+                "result_unreadable:model_type",
+                ("vulnerabilities", "*"),
+            )
+        if len(readable) == len(entries):
+            return report
+        return {**report, "vulnerabilities": readable}
+
     def _convert_npm_audit_to_sarif(
         self,
         npm_audit_results: Dict[str, Any],
@@ -2815,6 +2863,7 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
         Returns:
             SarifReport: SARIF report containing the scan findings
         """
+        npm_audit_results = self._without_unreadable_entries(npm_audit_results)
         lock_rel, lock_index = self._lock_context(lock_file, target_path)
         # The rule ids are worked out over the whole report (``_advisory_ids``),
         # not entry by entry: the rules are kept by id, so advisories of two
@@ -2860,18 +2909,8 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
         # Process vulnerabilities
         if "vulnerabilities" in npm_audit_results:
             for pkg_name, vuln_info in npm_audit_results["vulnerabilities"].items():
-                if not isinstance(vuln_info, dict):
-                    # The evidence rule reads the map, not its entries; an
-                    # entry that is not an object is a report npm did not
-                    # write, and reading it as one crashed the conversion
-                    # with an attribute error the scan reported as its own
-                    # failure. Named instead, so the message says what the
-                    # report held.
-                    raise ScannerError(
-                        f"npm audit report entry for {pkg_name!r} is not an "
-                        f"object ({type(vuln_info).__name__}), so the report "
-                        "cannot be read"
-                    )
+                # Every entry is an object here: one that is not was left out
+                # above (_without_unreadable_entries), counted and noted.
                 # Get severity
                 severity = vuln_info.get("severity", "moderate")
 
@@ -2976,22 +3015,30 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
                         # result declares its grade from the severity word.
                         if score is not None:
                             rule_props["security_severity"] = score
-                        rule = ReportingDescriptor(
-                            id=vuln_id,
-                            name=f"npm-audit-{vuln_id}",
-                            shortDescription=MultiformatMessageString(text=title),
-                            fullDescription=MultiformatMessageString(text=description),
-                            # Unset for an advisory without a URL: the model
-                            # types helpUri as a URL and refused "". And for one
-                            # whose URL is not a link ("N/A", a relative path),
-                            # which refused the whole report, noted.
-                            helpUri=self._ingest_record.url_or_none(
-                                via.get("url") or None,
-                                (*via_place, "url"),
-                                rule_id=vuln_id,
-                            ),
-                            properties=PropertyBag(**rule_props),
-                        )
+                        try:
+                            rule = ReportingDescriptor(
+                                id=vuln_id,
+                                name=f"npm-audit-{vuln_id}",
+                                shortDescription=MultiformatMessageString(text=title),
+                                fullDescription=MultiformatMessageString(
+                                    text=description
+                                ),
+                                # Unset for an advisory without a URL: the model
+                                # types helpUri as a URL and refused "". And for
+                                # one whose URL is not a link ("N/A", a relative
+                                # path), which refused the whole report, noted.
+                                helpUri=self._ingest_record.url_or_none(
+                                    via.get("url") or None,
+                                    (*via_place, "url"),
+                                    rule_id=vuln_id,
+                                ),
+                                properties=PropertyBag(**rule_props),
+                            )
+                        except Exception as error:
+                            # An advisory whose rule cannot be built is left
+                            # out, counted and named, and the rest is read.
+                            self._leave_out_an_advisory(error, via_place, vuln_id)
+                            continue
                         rules_dict[vuln_id] = rule
 
                     # Create a result for each installed copy (node), or one
@@ -3040,41 +3087,50 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
                             if identity.get(PACKAGE_VERSION_KEY)
                             else {}
                         )
-                        result = Result(
-                            ruleId=vuln_id,
-                            level=via_level,
-                            message=Message(
-                                root=Message1(
-                                    text=f"{title} in {pkg_name} {via_range}. {via.get('url', '')}"
-                                )
-                            ),
-                            locations=[
-                                _advisory_location(
+                        try:
+                            result = Result(
+                                ruleId=vuln_id,
+                                level=via_level,
+                                message=Message(
+                                    root=Message1(
+                                        text=f"{title} in {pkg_name} {via_range}. {via.get('url', '')}"
+                                    )
+                                ),
+                                locations=[
+                                    _advisory_location(
+                                        lock_shown,
+                                        pkg_location,
+                                        self._node_line(
+                                            node_path, lock_rel, lock_index
+                                        ),
+                                    )
+                                ],
+                                partialFingerprints=_identity_fingerprints(
                                     lock_shown,
-                                    pkg_location,
-                                    self._node_line(node_path, lock_rel, lock_index),
+                                    vuln_id,
+                                    pkg_name,
+                                    identity.get(PACKAGE_VERSION_KEY),
+                                    identity.get(PACKAGE_PATH_KEY) or node_path,
                                 )
-                            ],
-                            partialFingerprints=_identity_fingerprints(
-                                lock_shown,
-                                vuln_id,
-                                pkg_name,
-                                identity.get(PACKAGE_VERSION_KEY),
-                                identity.get(PACKAGE_PATH_KEY) or node_path,
+                                or None,
+                                properties=PropertyBag(
+                                    **identity,
+                                    **known_version,
+                                    vulnerable_versions=via_range,
+                                    recommendation=f"Update {pkg_name} to a non-vulnerable version",
+                                    severity=via_severity,
+                                    cwe=via.get("cwe", []),
+                                    cvss=cvss,
+                                    fix_available=vuln_info.get("fixAvailable", False),
+                                    **grade,
+                                ),
                             )
-                            or None,
-                            properties=PropertyBag(
-                                **identity,
-                                **known_version,
-                                vulnerable_versions=via_range,
-                                recommendation=f"Update {pkg_name} to a non-vulnerable version",
-                                severity=via_severity,
-                                cwe=via.get("cwe", []),
-                                cvss=cvss,
-                                fix_available=vuln_info.get("fixAvailable", False),
-                                **grade,
-                            ),
-                        )
+                        except Exception as error:
+                            # A result that cannot be built is left out, with
+                            # the advisory's other copies and every other
+                            # advisory read.
+                            self._leave_out_an_advisory(error, via_place, vuln_id)
+                            continue
                         emitted[(vuln_id, uri)] = result
                         results.append(result)
 

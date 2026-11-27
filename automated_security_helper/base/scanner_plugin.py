@@ -1810,6 +1810,10 @@ class ScannerPluginBase(PluginBase, Generic[T]):
             # Read first, as the container does: a recorded failure is
             # failure whatever the attempt count holds (None, 0 or more).
             return False
+        if self._left_a_result_out():
+            # A report with a result left out is not a complete run: the finding
+            # it held was never graded, whatever the tool's own code says.
+            return False
         if self.scan_kept_flag is not None or self.scan_post_run_error is not None:
             # Read before the attempt count: a scan stopped before it counted
             # a target has None or 0 attempted, and its recorded cause is
@@ -1821,6 +1825,15 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         if attempted < 0:
             return False
         return self.exit_code is None or self._sarif_exit_code_accepted()
+
+    def _left_a_result_out(self) -> bool:
+        """Whether reading this target's report left a result out as unreadable.
+
+        Read from :attr:`_ingest_record`, which describes the last target this
+        instance scanned. A scanner that writes its own ``executionSuccessful``
+        asks here too, so the flag and the row read the same record.
+        """
+        return bool(self._ingest_record.left_out)
 
     def _sarif_exit_code_accepted(self) -> bool:
         """Whether the aggregate code says the tool ran to completion, for
@@ -2858,7 +2871,9 @@ class ScannerPluginBase(PluginBase, Generic[T]):
             return self._post_process_sarif(report, final_args, target)
 
         try:
-            sarif_report: SarifReport = ingest_sarif(raw, self._ingest_record)
+            sarif_report: SarifReport = ingest_sarif(
+                raw, self._ingest_record, isolate=True
+            )
         except Exception as e:
             # Not returned as it is: the executor would grade a dict without a
             # verdict on its zero findings, which is how a clean scan reads.
