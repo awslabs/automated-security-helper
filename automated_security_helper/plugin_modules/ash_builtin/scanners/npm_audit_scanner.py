@@ -2712,6 +2712,14 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
             if isinstance(metadata, dict)
             else {}
         )
+        # Each lockfile's invocation said whether the run was successful when only
+        # the lockfiles before it had been converted, and the merged report keeps
+        # the first one: a result left out of a later lockfile was never in it.
+        # The flag is read again from the record of every lockfile.
+        successful = self._sarif_execution_successful()
+        for run in report.runs:
+            for invocation in run.invocations or []:
+                invocation.executionSuccessful = successful
         return self._noting_the_ingest_in(report)
 
     def _noting_the_ingest_in(self, report: SarifReport) -> SarifReport:
