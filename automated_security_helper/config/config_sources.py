@@ -229,6 +229,7 @@ import functools
 import inspect
 import io
 import json
+import math
 import os
 import re
 import secrets
@@ -318,7 +319,11 @@ from automated_security_helper.utils.link_chain import (
     names_a_windows_share,
 )
 from automated_security_helper.utils.link_locations import link_locations
-from automated_security_helper.utils.log import ASH_LOGGER
+from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
+from automated_security_helper.utils.repeated_keys import (
+    RepeatedKeyError,
+    loads_refusing_repeated_keys,
+)
 
 # tomllib is stdlib only from Python 3.11; requires-python starts at 3.10. There
 # it is tomli, the parser tomllib was taken from, which pyproject.toml declares
@@ -366,10 +371,34 @@ SOURCE_KIND_PYPROJECT = "pyproject"
 
 _PATCH_OPS = CONFIG_SOURCE_OPS
 _URL_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
-# The `tool` and `ash` keys as TOML lets them be written: bare, or as a basic or
-# a literal string (`"tool"`, `'ash'`), which name the same key.
-_TOOL_KEY = r"""(?:tool|"tool"|'tool')"""
-_ASH_KEY = r"""(?:ash|"ash"|'ash')"""
+# TOML's escape character, as a pattern.
+_TOML_ESCAPE = re.escape(chr(92))
+
+
+def _escape_hex_digits(code: int, width: int) -> str:
+    # Either case: TOML reads an escape's hex digits case-insensitively.
+    return "".join(
+        f"[{digit}{digit.upper()}]" if digit.isalpha() else digit
+        for digit in f"{code:0{width}x}"
+    )
+
+
+def _key_spellings(word: str) -> str:
+    """``word`` as a TOML key: bare, a literal string, or a basic string in which
+    any letter may be written as its short or its long escape; all of them name
+    the same key."""
+    letters = "".join(
+        f"(?:{re.escape(letter)}"
+        f"|{_TOML_ESCAPE}u{_escape_hex_digits(ord(letter), 4)}"
+        f"|{_TOML_ESCAPE}U{_escape_hex_digits(ord(letter), 8)})"
+        for letter in word
+    )
+    return rf"""(?:{word}|"{letters}"|'{word}')"""
+
+
+# The `tool` and `ash` keys as TOML lets them be written.
+_TOOL_KEY = _key_spellings("tool")
+_ASH_KEY = _key_spellings("ash")
 # A [tool.ash] or [tool.ash.*] header, a [[tool.ash.*]] array-of-tables header,
 # a top-level dotted `tool.ash...` key, or a top-level `tool = { ... }` inline
 # table that holds an `ash` key. Only consulted for a pyproject.toml that
@@ -423,6 +452,9 @@ def _tool_ash_declared(text: str) -> Optional[int]:
     match = _TOOL_ASH_PATTERN.search(text)
     if match is not None:
         return match.start()
+    inline = _ash_key_in_a_tool_inline_table(text)
+    if inline is not None:
+        return inline
     scanned_to = 0
     for header in _TOOL_TABLE_HEADER.finditer(text):
         if header.start() < scanned_to:
@@ -436,6 +468,56 @@ def _tool_ash_declared(text: str) -> Optional[int]:
         key = _ASH_KEY_LINE.search(text, header.end(), table_end)
         if key is not None:
             return key.start()
+    return None
+
+
+_TOOL_INLINE_OPEN = re.compile(rf"^[ \t]*{_TOOL_KEY}[ \t]*=[ \t]*\{{", re.MULTILINE)
+_ASH_IN_TABLE = re.compile(rf"{_ASH_KEY}[ \t]*[.=]")
+
+
+def _ash_key_in_a_tool_inline_table(text: str) -> Optional[int]:
+    """The offset of an ``ash`` key written directly inside a top-level
+    ``tool = { ... }`` inline table, wherever its lines break, or None.
+
+    The text did not parse, so this reads characters, not TOML: it follows the
+    braces and brackets, skips comments and strings, and tests for the key at
+    the start of each entry of the table itself, not of a table nested in it. An
+    unclosed table is read to the end of the text, which refuses more, not
+    less."""
+    scanned_to = 0
+    for opening in _TOOL_INLINE_OPEN.finditer(text):
+        if opening.start() < scanned_to:
+            continue
+        index = opening.end()
+        depth = 1
+        at_entry = True
+        while index < len(text) and depth > 0:
+            char = text[index]
+            if at_entry and char not in " \t\r\n,#":
+                at_entry = False
+                if depth == 1 and _ASH_IN_TABLE.match(text, index):
+                    return index
+            if char == "#":
+                newline = text.find("\n", index)
+                index = len(text) if newline < 0 else newline
+                continue
+            if char in "\"'":
+                if text.startswith(char * 3, index):
+                    closing = text.find(char * 3, index + 3)
+                    index = len(text) if closing < 0 else closing + 3
+                else:
+                    newline = text.find("\n", index)
+                    line = text[index : len(text) if newline < 0 else newline]
+                    index += _end_of_string(line, 0)
+                continue
+            if char in "{[":
+                depth += 1
+            elif char in "}]":
+                depth -= 1
+            elif char == "," and depth == 1:
+                at_entry = True
+            index += 1
+        scanned_to = index
     return None
 
 
@@ -1318,6 +1400,9 @@ def parse_error_kind(error: BaseException) -> str:
     """
     if isinstance(error, UnicodeDecodeError):
         return f"(not UTF-8 at byte offset {error.start})"
+    if isinstance(error, (RepeatedKeyError, _NonFiniteJsonNumber)):
+        # Built from keys and pointers only, never a value.
+        return f"({error})"
     kind = type(error).__name__
     if isinstance(error, json.JSONDecodeError):
         reason = error.msg
@@ -2413,6 +2498,76 @@ def toml_config_table(path: Path, text: str) -> Any:
     return document
 
 
+class _NonFiniteJsonNumber(ValueError):
+    """A JSON config's number that is NaN or infinite (NaN, Infinity,
+    -Infinity, or one past the float range such as 1e400). JSON has no such
+    number; Python's json reads one. The message gives where, never the token."""
+
+
+class _StopAtNonFinite(Exception):
+    """Raised inside ``json.loads`` at the first non-finite number."""
+
+
+class _NonFiniteMarker:
+    """Stands in for a non-finite number while its place is looked for."""
+
+
+_NON_FINITE = _NonFiniteMarker()
+
+
+def _refuse_non_finite(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise _StopAtNonFinite
+    return value
+
+
+def _marked_number(text: str) -> Any:
+    value = float(text)
+    return value if math.isfinite(value) else _NON_FINITE
+
+
+def _pointer_of_first(document: Any, marker: Any) -> Optional[str]:
+    """The RFC 6901 pointer of the first ``marker`` in ``document``, in key and
+    index order, or None."""
+    if document is marker:
+        return ""
+    if isinstance(document, dict):
+        children: List[Tuple[Any, Any]] = list(document.items())
+    elif isinstance(document, list):
+        children = list(enumerate(document))
+    else:
+        return None
+    for key, child in children:
+        found = _pointer_of_first(child, marker)
+        if found is not None:
+            segment = key if isinstance(key, int) else repr(str(key))[1:-1]
+            return "/" + str(segment).replace("~", "~0").replace("/", "~1") + found
+    return None
+
+
+def _json_document(text: str) -> Any:
+    """The document a JSON config's text parses to, refusing a key an object
+    writes twice (``RepeatedKeyError``: the key and its object's pointer) and a
+    number JSON does not have (``_NonFiniteJsonNumber``: its pointer)."""
+    try:
+        return loads_refusing_repeated_keys(
+            text, parse_constant=_refuse_non_finite, parse_float=_refuse_non_finite
+        )
+    except _StopAtNonFinite:
+        pass
+    # Outside the handler: parsed again with each such number read as a marker,
+    # so the refusal can say where the first one is.
+    marked = loads_refusing_repeated_keys(
+        text, parse_constant=_marked_number, parse_float=_marked_number
+    )
+    place = _pointer_of_first(marked, _NON_FINITE)
+    where = "the top level" if not place else place
+    raise _NonFiniteJsonNumber(
+        f"the number at {where} is not finite: JSON has no NaN or Infinity"
+    )
+
+
 def _read_config_file(
     path: Path,
     expect: Optional[FileIdentity],
@@ -2422,7 +2577,7 @@ def _read_config_file(
         # utf-8-sig: a leading byte order mark is dropped, as YAML and TOML drop
         # it; Windows PowerShell 5 writes one.
         return (
-            json.loads(read_config_bytes(path, expect=expect).decode("utf-8-sig")),
+            _json_document(read_config_bytes(path, expect=expect).decode("utf-8-sig")),
             [],
         )
     delivered = (refuse_env or config_is_client_delivered)(path)
@@ -2586,7 +2741,7 @@ def parse_config_text(
 def _parse_text_by_format(path: Path, text: str) -> Any:
     """The document ``text`` parses to, in the format ``path``'s name says."""
     if is_json_file(path):
-        return json.loads(text)
+        return _json_document(text)
     if is_toml_file(path):
         document = _toml_document(path, text)
         try:
@@ -2839,7 +2994,7 @@ def parse_config_text_literally(
     rest."""
     path = Path(path)
     if is_json_file(path):
-        return json.loads(text)
+        return _json_document(text)
     if is_toml_file(path):
         return _toml_document(path, text)
 
@@ -3485,25 +3640,181 @@ def _settings_of(model: type[BaseModel]) -> Dict[str, _Setting]:
     return settings
 
 
-def _fold(values: List[Any], setting: _Setting) -> Any:
-    """One document's spellings of ``setting``, read as the model reads them."""
+@dataclass(frozen=True)
+class _Dropped:
+    """What one merge left out: entries of a list it replaced, or a spelling it
+    folded away. Reported by ``_merge_drop_text``; the merge's result is the
+    documented rule's and does not change."""
+
+    #: The key path of the setting, one ``(key, shown)`` pair per segment.
+    #: ``shown`` is False for a key the model does not read as a field, which a
+    #: report that cannot tell whether the environment chose it leaves unnamed.
+    where: Tuple[Tuple[Any, bool], ...]
+    #: A list replaced: the entries of the old list the new one does not hold,
+    #: the number the old list held, and their positions in it.
+    count: int = 0
+    total: int = 0
+    positions: Tuple[int, ...] = ()
+    #: A spelling folded away: the one left out, the one read, and the keys the
+    #: left-out value set (empty when it is not a mapping).
+    spelling: str = ""
+    kept: str = ""
+    keys: Tuple[str, ...] = ()
+
+
+def _fold(
+    pairs: List[Tuple[str, Any]],
+    setting: _Setting,
+    where: Tuple[Tuple[Any, bool], ...] = (),
+    found: Optional[List[_Dropped]] = None,
+) -> Any:
+    """One document's spellings of ``setting``, read as the model reads them.
+
+    ``pairs`` holds each spelling the document writes with its value. The
+    spellings a whole setting leaves out are appended to ``found``.
+    """
     if setting.whole:
-        return values[-1]
-    folded = values[0]
-    for value in values[1:]:
-        folded = deep_merge(folded, value, setting.model)
+        if found is not None and len(pairs) > 1:
+            kept = pairs[-1][0]
+            for spelling, value in pairs[:-1]:
+                if value is None or (isinstance(value, dict) and not value):
+                    continue
+                keys = (
+                    tuple(str(key) for key in value) if isinstance(value, dict) else ()
+                )
+                found.append(
+                    _Dropped(
+                        where + ((setting.written, True),),
+                        spelling=spelling,
+                        kept=kept,
+                        keys=keys,
+                    )
+                )
+        return pairs[-1][1]
+    folded = pairs[0][1]
+    for _, value in pairs[1:]:
+        folded = deep_merge(folded, value, setting.model, drops=[])
     return folded
 
 
-def deep_merge(base: Any, overlay: Any, model: Optional[type[BaseModel]] = None) -> Any:
+def _spelling_drops_of(document: Any) -> List[_Dropped]:
+    """The spellings one document's top level writes twice, as ``_fold`` leaves
+    them out; for a file no merge reads."""
+    found: List[_Dropped] = []
+    if not isinstance(document, dict):
+        return found
+    for setting in dict.fromkeys(_settings_of(AshConfig).values()):
+        pairs = [(key, document[key]) for key in setting.spellings if key in document]
+        if len(pairs) > 1:
+            _fold(pairs, setting, (), found)
+    return found
+
+
+def deep_merge(
+    base: Any,
+    overlay: Any,
+    model: Optional[type[BaseModel]] = None,
+    *,
+    drops: Optional[List[_Dropped]] = None,
+    environment_values: Sequence[str] = (),
+) -> Any:
     """Merge `overlay` over `base` under the rules in the module docstring.
 
     ``model`` is the config model both mappings are read as (``AshConfig`` for
     a whole config document). With it, a setting is merged under the spellings
     the model reads (see "Spellings"); without it, keys that differ only in
     ``-`` versus ``_`` are one key.
+
+    What the merge leaves out is collected into ``drops`` when the caller hands
+    one in (the extends chain, which names the file that wrote it). With none, a
+    merge over a whole config document reports it as the overlay's, with each
+    of ``environment_values`` (what the documents read from the environment)
+    hidden in the text.
     """
+    found: List[_Dropped] = [] if drops is None else drops
+    merged = _merged(base, overlay, model, (), found)
+    if drops is None and model is AshConfig and found:
+        _report_merge_drops(found, environment_values)
+    return merged
+
+
+_MAPPING_KEY = object()
+_LIST_KEY = object()
+_SET_KEY = object()
+_TUPLE_KEY = object()
+
+
+def _equality_key(value: Any) -> Any:
+    """A hashable stand-in for ``value`` that is equal exactly where the values
+    are (``1``, ``1.0`` and ``True`` are one; two mappings with the same items
+    in another order are one), so a list can be searched by hash.
+
+    It covers every type the config loaders build: mappings, lists, sets (a
+    ``set`` and a ``frozenset`` with the same items are equal, so they share a
+    tag), and tuples (their own tag: a list is never equal to a tuple), at any
+    depth (a YAML ``!!omap`` entry is a list of tuples that can hold a
+    mapping), and the scalars, which hash.
+
+    Raises ``TypeError`` for any other value with no hash of its own; the
+    loaders never build one.
+    """
+    if isinstance(value, dict):
+        return (
+            _MAPPING_KEY,
+            frozenset((key, _equality_key(item)) for key, item in value.items()),
+        )
+    if isinstance(value, list):
+        return (_LIST_KEY, tuple(_equality_key(item) for item in value))
+    if isinstance(value, (set, frozenset)):
+        return (_SET_KEY, frozenset(_equality_key(item) for item in value))
+    if isinstance(value, tuple):
+        return (_TUPLE_KEY, tuple(_equality_key(item) for item in value))
+    hash(value)
+    return value
+
+
+def _positions_not_in(base: List[Any], overlay: List[Any]) -> List[int]:
+    """The positions of the entries of ``base`` that ``overlay`` does not hold,
+    in one pass over each list (a scan of ``overlay`` per entry of ``base`` is
+    quadratic, and both lists can come from the files of a scanned tree)."""
+    held = set()
+    # Only a value of a type the loaders never build lands here; were it
+    # common, the scan below would be the quadratic one again.
+    unhashed: List[Any] = []
+    for entry in overlay:
+        try:
+            held.add(_equality_key(entry))
+        except TypeError:
+            unhashed.append(entry)
+    left: List[int] = []
+    for position, entry in enumerate(base):
+        try:
+            if _equality_key(entry) in held:
+                continue
+        except TypeError:
+            pass
+        if unhashed and entry in unhashed:
+            continue
+        left.append(position)
+    return left
+
+
+def _merged(
+    base: Any,
+    overlay: Any,
+    model: Optional[type[BaseModel]],
+    where: Tuple[Tuple[Any, bool], ...],
+    found: List[_Dropped],
+) -> Any:
     if not isinstance(base, dict) or not isinstance(overlay, dict):
+        if isinstance(base, list) and isinstance(overlay, list):
+            left = _positions_not_in(base, overlay)
+            if left:
+                found.append(
+                    _Dropped(
+                        where, count=len(left), total=len(base), positions=tuple(left)
+                    )
+                )
         return copy.deepcopy(overlay)
     if None in overlay:
         # A null key is what a key written as a reference to a set but empty
@@ -3521,14 +3832,15 @@ def deep_merge(base: Any, overlay: Any, model: Optional[type[BaseModel]] = None)
     # reads: settled here, so no other key of the overlay reaches them below.
     settled: set[str] = set()
     for setting in dict.fromkeys(settings.values()):
-        upper = [rest.pop(key) for key in setting.spellings if key in rest]
+        upper = [(key, rest.pop(key)) for key in setting.spellings if key in rest]
         if not upper:
             continue
         settled.update(setting.spellings)
-        lower = [merged.pop(key) for key in setting.spellings if key in merged]
-        value = _fold(upper, setting)
+        lower = [(key, merged.pop(key)) for key in setting.spellings if key in merged]
+        here = where + ((setting.written, True),)
+        value = _fold(upper, setting, where, found)
         merged[setting.written] = (
-            deep_merge(_fold(lower, setting), value, setting.model)
+            _merged(_fold(lower, setting), value, setting.model, here, found)
             if lower
             else copy.deepcopy(value)
         )
@@ -3552,8 +3864,10 @@ def deep_merge(base: Any, overlay: Any, model: Optional[type[BaseModel]] = None)
                 continue
             lower_value: Any = merged.pop(same[0])
             for other in same[1:]:
-                lower_value = deep_merge(lower_value, merged.pop(other))
-            merged[key] = deep_merge(lower_value, rest.pop(key))
+                lower_value = _merged(lower_value, merged.pop(other), None, (), [])
+            merged[key] = _merged(
+                lower_value, rest.pop(key), None, where + ((key, False),), found
+            )
     # The rest: a key the model does not read as a field. Keys that differ
     # only in '-' versus '_' are one key here, as they always were, so an
     # overlay's unread spelling of a field still reaches the base's spelling of
@@ -3572,12 +3886,137 @@ def deep_merge(base: Any, overlay: Any, model: Optional[type[BaseModel]] = None)
         target = _resolve_dict_key(base_keys, key)
         if target in merged:
             field = settings.get(target)
-            merged[target] = deep_merge(
-                merged[target], value, field.model if field else None
+            merged[target] = _merged(
+                merged[target],
+                value,
+                field.model if field else None,
+                where + ((target, field is not None or model is None),),
+                found,
             )
         else:
             merged[target] = copy.deepcopy(value)
     return merged
+
+
+#: The texts one resolution has already reported about what a merge left out.
+#: ``resolve_config_document`` starts a fresh set, so a document merged twice
+#: (the load and the record of it) reports once; with none set, each is logged.
+_MERGE_REPORTED: ContextVar[Optional[Set[str]]] = ContextVar(
+    "ash_config_merge_reported", default=None
+)
+
+
+def _positions_text(positions: Sequence[int]) -> str:
+    shown = [str(position) for position in positions]
+    if len(shown) == 1:
+        return f"position {shown[0]}"
+    return f"positions {', '.join(shown[:-1])} and {shown[-1]}"
+
+
+def _pointer_of(drop: _Dropped, *, name_every_key: bool) -> str:
+    """The setting's path as an RFC 6901 pointer.
+
+    ``name_every_key`` is False where the keys cannot be known not to have come
+    from the environment: a key the model does not read as a field is then
+    shown as ``<key>``.
+    """
+    return "".join(
+        "/" + (_escape(str(key)) if shown or name_every_key else "<key>")
+        for key, shown in drop.where
+    )
+
+
+def _spelling_drop_text(drop: _Dropped, subject: str, *, name_every_key: bool) -> str:
+    """A document that writes two spellings of one setting, as a sentence about ``subject``."""
+    place = ""
+    if len(drop.where) > 1:
+        parent = _Dropped(drop.where[:-1])
+        place = f" under {_pointer_of(parent, name_every_key=name_every_key)}"
+    text = (
+        f"{subject} writes both {drop.spelling} and {drop.kept}{place}; the scan "
+        f"reads {drop.kept} and leaves out "
+    )
+    if drop.keys:
+        return f"{text}what {drop.spelling} sets ({', '.join(drop.keys)}). Keep one spelling."
+    return f"{text}{drop.spelling}'s value. Keep one spelling."
+
+
+def _list_count_text(drop: _Dropped) -> str:
+    noun = "entry" if drop.total == 1 else "entries"
+    return (
+        f"{drop.count} of the {drop.total} {noun} there are not read "
+        f"({_positions_text(drop.positions)})"
+    )
+
+
+def _log_merge_report(text: str) -> None:
+    reported = _MERGE_REPORTED.get()
+    if reported is not None:
+        if text in reported:
+            return
+        reported.add(text)
+    # NO_MARKUP: the text holds keys a file wrote.
+    ASH_LOGGER.warning(text, extra=NO_MARKUP)
+
+
+def _report_merge_drops(
+    found: Sequence[_Dropped], environment_values: Sequence[str] = ()
+) -> None:
+    """Name what an overlay's merge left out (``deep_merge`` with no collector).
+
+    A key the model does not read as a field is named as written (a level with
+    no model reads none), so a key the environment chose is hidden by value, as
+    the chain's report hides it (``_report_chain_drops``)."""
+    from automated_security_helper.config.config_validator import redact_values
+
+    for drop in found:
+        if drop.spelling:
+            text = _spelling_drop_text(drop, "The overlay config", name_every_key=False)
+        else:
+            pointer = _pointer_of(drop, name_every_key=False)
+            text = (
+                f"The overlay config replaces the list at {pointer} of the config "
+                f"it is layered over: {_list_count_text(drop)}."
+            )
+        _log_merge_report(redact_values(text, environment_values))
+
+
+def _report_chain_drops(
+    state: "_ChainState",
+    found: Sequence[_Dropped],
+    file: Path,
+    base: Optional[Path] = None,
+) -> None:
+    """Name what merging a file of the chain left out, in the file's own terms.
+
+    ``base`` is the base being merged in, or None for the file's own keys.
+    """
+    if not found or state.reader is read_config_file_literally:
+        return
+    from automated_security_helper.config.config_validator import redact_values
+
+    shown_file = state.shown(file)
+    if base is None:
+        subject = f"Config {shown_file}"
+    else:
+        subject = f"Base config {state.shown(base)}, extended by {shown_file},"
+    values = _values_of(state.read)
+    for drop in found:
+        if drop.spelling:
+            text = _spelling_drop_text(drop, subject, name_every_key=True)
+        else:
+            pointer = _pointer_of(drop, name_every_key=True)
+            earlier = (
+                "that the configs it extends set"
+                if base is None
+                else "that an earlier base set"
+            )
+            text = (
+                f"{subject} replaces the list at {pointer} {earlier}: "
+                f"{_list_count_text(drop)}. To add to that list instead, use a "
+                f"patch add at {pointer}/-."
+            )
+        _log_merge_report(redact_values(text, values))
 
 
 def _unescape(segment: str) -> str:
@@ -4435,6 +4874,32 @@ def _shown_fold_key(key: str, path: Path, data: Any, text: Optional[str]) -> str
     return key
 
 
+def _report_folded_sections(
+    state: "_ChainState",
+    folded_away: Sequence[Tuple[str, str, str, Tuple[Tuple[str, ...], ...]]],
+    real: Path,
+    unfolded: Any,
+    text: Optional[str],
+    read: List[EnvironmentReference],
+) -> None:
+    """Name the values a variant spelling of a plugin section lost to the
+    declared spelling, which the fold reads (plugin_section_names)."""
+    from automated_security_helper.config.config_validator import redact_values
+
+    values = _values_of(read)
+    for segment, variant, target, paths in folded_away:
+        shown = _shown_fold_key(variant, real, unfolded, text)
+        keys = ", ".join(".".join(path) if path else "whole value" for path in paths)
+        verb = "is" if len(paths) == 1 else "are"
+        message = (
+            f"Config {state.shown(real)}: {segment}.{shown} and {segment}.{target} "
+            f"are two spellings of the {target} section; where both set a key the "
+            f"scan reads {segment}.{target}, so {segment}.{shown}'s {keys} {verb} "
+            "not read. Keep one spelling."
+        )
+        _log_merge_report(redact_values(message, values))
+
+
 #: A reference in a ``patch`` operation's value: the operation's index, the
 #: path inside the value, and the reference.
 _OpReference = Tuple[int, Tuple[Any, ...], EnvironmentReference]
@@ -4997,8 +5462,10 @@ def _resolve(
     # file's references are recorded and before the merge below: the record,
     # the display and `extends` all see one spelling
     # (plugin_section_names). The linter reads the file unfolded itself.
+    unfolded = data
+    folded_away: List[Tuple[str, str, str, Tuple[Tuple[str, ...], ...]]] = []
     try:
-        data = fold_known_plugin_sections(data)
+        data = fold_known_plugin_sections(data, dropped=folded_away)
     except AmbiguousPluginSpellings as exc:
         # A colliding key can itself be read from the environment; the refusal
         # names such a key by its written form, never by the value it gave.
@@ -5023,6 +5490,10 @@ def _resolve(
         real, data, state.reader, state.texts.get(real), parsed_as=parsed_as
     )
     state.read.extend(read)
+    if folded_away and state.reader is not read_config_file_literally:
+        _report_folded_sections(
+            state, folded_away, real, unfolded, state.texts.get(real), read
+        )
     own_references, from_ops = _split_references(read, data)
     # This file's references and, after the loop below, its bases': the ones
     # its patch can move.
@@ -5061,6 +5532,10 @@ def _resolve(
         state.named.append(named)
         if owned is not None and operator_file:
             _owned_plugin_keys(data, owned)
+        if not stack:
+            # The config itself, which no merge reads: a base is reported by
+            # the merge of the file that extends it.
+            _report_chain_drops(state, _spelling_drops_of(data), real)
         return state.confined(real, named, data), data, owned
 
     # The `extends` entries this file read from the environment, as resolved.
@@ -5133,15 +5608,21 @@ def _resolve(
                     f"{state.shown(real)}, must be a mapping once its own "
                     f"'{PATCH_KEY}' is applied, got {type(base_document).__name__}"
                 )
-            merged = deep_merge(merged, base_document, AshConfig)
+            drops: List[_Dropped] = []
+            merged = deep_merge(merged, base_document, AshConfig, drops=drops)
+            _report_chain_drops(state, drops, real, base_path)
             if unconfined is not None:
-                unconfined = deep_merge(unconfined, base_unconfined, AshConfig)
+                unconfined = deep_merge(
+                    unconfined, base_unconfined, AshConfig, drops=[]
+                )
             if owned is not None and base_owned:
                 for segment_key, keys in base_owned.items():
                     owned.setdefault(segment_key, set()).update(keys)
-        merged = deep_merge(merged, own, AshConfig)
+        own_drops: List[_Dropped] = []
+        merged = deep_merge(merged, own, AshConfig, drops=own_drops)
+        _report_chain_drops(state, own_drops, real)
         if unconfined is not None:
-            unconfined = deep_merge(unconfined, own, AshConfig)
+            unconfined = deep_merge(unconfined, own, AshConfig, drops=[])
         if owned is not None and operator_file:
             _owned_plugin_keys(own, owned)
         if ops is not None:
@@ -5334,6 +5815,8 @@ def resolve_config_document(
         confine=confine,
         repository_file=repository_file,
     )
+    if reader is not read_config_file_literally:
+        _MERGE_REPORTED.set(set())
     data: Any = None
     blind_for: Optional[ASHConfigSourceError] = None
     # The root is read as the file its caller checked (`expect`), or as the file

@@ -209,7 +209,7 @@ class TestLoadedPlugins:
     def test_the_section_left_alone_is_logged_without_an_env_read_key(
         self, tmp_path, monkeypatch
     ):
-        """The debug line names the section's key, and names a key the config file
+        """The line names the section's key, and names a key the config file
         read from the environment by its place, not by its value."""
         from automated_security_helper.config import plugin_option_check
 

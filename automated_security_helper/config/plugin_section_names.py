@@ -23,7 +23,7 @@ name no winner, so they are refused as ambiguous.
 """
 
 import string
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from pydantic import BaseModel
 
@@ -175,12 +175,38 @@ def _merged_raw(variant: Any, declared: Any) -> Any:
     return merged
 
 
-def fold_known_plugin_sections(data: Any) -> Any:
+def _lost_to_declared(
+    variant: Any, declared: Any, path: Tuple[str, ...] = ()
+) -> List[Tuple[str, ...]]:
+    """The key paths (relative to the section) whose ``variant`` value
+    ``_merged_raw`` replaces with a different ``declared`` one. ``()`` stands
+    for the variant's whole value; nothing is lost where the two agree or the
+    variant sets nothing."""
+    if variant is None or variant == declared or variant == {}:
+        return []
+    if not (isinstance(variant, dict) and isinstance(declared, dict)):
+        return [path]
+    lost: List[Tuple[str, ...]] = []
+    for key, value in declared.items():
+        if key in variant:
+            lost.extend(_lost_to_declared(variant[key], value, path + (str(key),)))
+    return lost
+
+
+def fold_known_plugin_sections(
+    data: Any,
+    dropped: Optional[List[Tuple[str, str, str, Tuple[Tuple[str, ...], ...]]]] = None,
+) -> Any:
     """``data``, a config file's parsed mapping, with each known plugin's
     section keyed by its declared spelling. A copy; ``data`` is not changed.
 
     Raises ValueError when one mapping holds two non-declared spellings of one
     plugin, naming both spellings and no value.
+
+    Where a variant spelling and the declared one both set a key, the declared
+    spelling's value is read. With ``dropped``, each variant section that loses
+    a value this way is appended as ``(segment_key, variant, declared, paths)``
+    (see ``_lost_to_declared``); the result is the same either way.
     """
     if not isinstance(data, dict):
         return data
@@ -203,6 +229,10 @@ def fold_known_plugin_sections(data: Any) -> Any:
                 raise AmbiguousPluginSpellings(segment_key, earlier, key, target)
             seen_variant[target] = key
             value = result.pop(key)
+            if dropped is not None and target in result:
+                lost = _lost_to_declared(value, result[target])
+                if lost:
+                    dropped.append((segment_key, key, target, tuple(lost)))
             result[target] = (
                 _merged_raw(value, result[target]) if target in result else value
             )
