@@ -8,6 +8,7 @@ the run says so; the warning must name the files left out, not only count them.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -79,11 +80,13 @@ def _repo(tmp_path: Path) -> tuple[Path, Path]:
     return repo, repo / ".ash" / "ash_output"
 
 
-def _scan(monkeypatch, tmp_path, repo, output, outcome):
+def _scan(monkeypatch, tmp_path, repo, output, outcome, exclusions=None):
     no_process(monkeypatch, tmp_path, git_listing=True)
     answer_ls_files(monkeypatch, outcome, ".ash/ash_output")
     monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
-    return relative_names(repo, scan_set(source=str(repo), output=str(output)))
+    return relative_names(
+        repo, scan_set(source=str(repo), output=str(output), exclusions=exclusions)
+    )
 
 
 def _assert_named(capture, count_text, *names):
@@ -185,6 +188,59 @@ def test_at_most_the_cap_is_named_and_the_rest_counted(tmp_path, monkeypatch, ca
     )
     assert f"custom/{names[cap]}" not in record.getMessage()
     assert "and 1 more" in record.getMessage()
+
+
+_WARNING_SHAPE = re.compile(
+    r"^(?P<count>\d+) files? (?:was|were) already in ASH's output directory .*?"
+    r"left out of the scan set: (?P<names>.*?)\. ASH does not scan"
+)
+
+
+def _count_and_listed(message: str) -> tuple[int, int]:
+    """The number the warning states, and how many files it names or counts as more."""
+    match = _WARNING_SHAPE.match(message)
+    assert match, message
+    names, more = re.fullmatch(r"(.*?)(?: and (\d+) more)?", match["names"]).groups()
+    return int(match["count"]), len(names.split(", ")) + int(more or 0)
+
+
+def test_the_count_and_the_names_of_the_files_left_out_come_from_one_listing(
+    tmp_path, monkeypatch, capture
+):
+    repo, output = _repo(tmp_path)
+    # More files than the warning names, so its "and N more" is part of the check.
+    for index in range(gss._NAMED_IN_A_WARNING):
+        write_in(output / "custom" / f"more-{index:02d}.py", "x = 1\n")
+    real = gss._files_in_own_output
+    listings: list[str] = []
+
+    def one_more_file_each_time(directory, committed=()):
+        # A file written to the directory between two listings of it.
+        listings.append(directory)
+        late = [
+            os.path.join(directory, f"late-{number}.py")
+            for number in range(1, len(listings) + 1)
+        ]
+        return [*real(directory, committed), *late]
+
+    monkeypatch.setattr(gss, "_files_in_own_output", one_more_file_each_time)
+    exclusions: dict = {}
+
+    _scan(
+        monkeypatch,
+        tmp_path,
+        repo,
+        output,
+        GitAnswer(128, b"", b"x"),
+        exclusions=exclusions,
+    )
+
+    record = assert_ash_warning_naming(capture, "already in ASH's output directory")
+    stated, listed = _count_and_listed(record.getMessage())
+    assert stated > gss._NAMED_IN_A_WARNING
+    assert listed == stated, record.getMessage()
+    assert exclusions["output_dir_file_count"] == stated
+    assert_not_echoed(ash_messages(capture))
 
 
 @pytest.mark.skipif(

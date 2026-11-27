@@ -141,7 +141,13 @@ def resolve_uri_reading(text: str, base: Optional[Path] = None) -> Optional[Path
 def undecodables_of_texts(value: Any) -> Any:
     """*value*, a JSON-compatible record, with each str read back as by
     :func:`undecodable_of_text`: a dict's keys and values and a list's items, into
-    new containers. *value* itself is returned when nothing changed."""
+    new containers. *value* itself is returned when nothing changed.
+
+    Two keys that read back as one name keep the later value. The warning gives
+    how many collided and what became of the earlier values, and names no key in
+    any form: *value* can be a results file's stored configuration, whose keys are
+    that file's own data and are named in a log only by the section that holds
+    them."""
     if isinstance(value, str):
         return undecodable_of_text(value)
     if isinstance(value, dict):
@@ -158,6 +164,7 @@ def undecodables_of_texts(value: Any) -> Any:
                 "earlier ones. One spelled a byte's escape and another held the "
                 "byte itself.",
                 only_repeated=True,
+                name_the_form=False,
             )
         unchanged = all(
             new_key is key and new_item is item
@@ -241,6 +248,7 @@ def _say_names_collided(
     *,
     only_repeated: bool = False,
     owner: str = "",
+    name_the_form: bool = True,
 ) -> None:
     """Warn, once per form, that several names have one record form.
 
@@ -248,6 +256,9 @@ def _say_names_collided(
     *only_repeated* they are every member's form and a form is named when two or
     more members share it; otherwise each entry is a form that was met again, and
     the first occurrence is counted too. Only the form is named, never a value.
+    With *name_the_form* False not even the form is: the warning says how many
+    names collided and what became of them, for a caller whose names are another
+    document's data.
     """
     # Deferred: the module imports nothing of ASH at load, so no cycle can arise.
     from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
@@ -260,11 +271,12 @@ def _say_names_collided(
         total = seen if only_repeated else seen + 1
         if total < 2:
             continue
-        shown = form if isinstance(form, str) else repr(form)
-        ASH_LOGGER.warning(
-            shown_on_one_line(f"{total} {what}{owner} {verb}, '{shown}', so {outcome}"),
-            extra=NO_MARKUP,
-        )
+        if name_the_form:
+            shown = form if isinstance(form, str) else repr(form)
+            sentence = f"{total} {what}{owner} {verb}, '{shown}', so {outcome}"
+        else:
+            sentence = f"{total} {what}{owner} {verb}, so {outcome}"
+        ASH_LOGGER.warning(shown_on_one_line(sentence), extra=NO_MARKUP)
 
 
 def _rebuilt(value: Any, items: List[Any]) -> Any:

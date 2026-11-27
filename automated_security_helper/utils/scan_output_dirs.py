@@ -98,9 +98,10 @@ from automated_security_helper.core.constants import ASH_WORK_DIR_NAME
 from automated_security_helper.core.exceptions import ScanSetUnreadableError
 from automated_security_helper.utils.error_text import redact_then_split
 from automated_security_helper.utils.git_command import decode_git_output, git_argv
-from automated_security_helper.utils.log import ASH_LOGGER
+from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
 from automated_security_helper.utils.output_dir_links import same_by_identity
 from automated_security_helper.utils.process_env import snapshot_environ
+from automated_security_helper.utils.terminal_text import shown_on_one_line
 from automated_security_helper.utils.undecodable_text import (
     path_in_record_form,
     resolve_uri_reading,
@@ -2005,6 +2006,24 @@ def record_converted_sources(
     return target
 
 
+def _say_a_converter_entry_was_left_out(entry: str, why: str) -> None:
+    """Warn that *entry*, a name under the work directory, is not read, and what
+    the filter does without it.
+
+    *entry* is the converter directory and file the way the other warnings of
+    :func:`converted_sources_of` name them. Nothing a link points to and nothing the
+    record holds is shown, and the line is one line whatever the names hold.
+    """
+    ASH_LOGGER.warning(
+        shown_on_one_line(
+            f"Skipped {entry}: {why}; the --changed-files-only filter keeps that "
+            "converter's findings rather than placing them by their sources, and "
+            "its findings are not mapped back to the files they were generated from"
+        ),
+        extra=NO_MARKUP,
+    )
+
+
 def converted_sources_of(context: Any) -> Dict[str, str]:
     """Every converter's converted-path -> source mapping of the run, merged.
 
@@ -2015,7 +2034,11 @@ def converted_sources_of(context: Any) -> Dict[str, str]:
     values paths in the scanned tree. A file that cannot be read or is not a JSON
     object of strings is skipped with a warning, and an entry that is not a pair
     of non-empty strings is left out: the filter then keeps the findings it cannot
-    place and says so, rather than one bad file failing the scan.
+    place and says so, rather than one bad file failing the scan. A record that is
+    a link or is not a regular file is not read, and a converter directory that is
+    a link is not entered: each is left out the same way, with a warning that names
+    the entry and never what it points to or holds. A converter directory with no
+    record at all is quiet.
 
     Empty for a context with no work directory and no output directory to derive
     one from, and for a work directory that does not exist.
@@ -2026,18 +2049,35 @@ def converted_sources_of(context: Any) -> Dict[str, str]:
     ):
         return {}
     work = _work_dir_of(context)
+    converter_dirs: List[Path] = []
+    linked_dirs: List[Path] = []
     try:
-        converter_dirs = sorted(
-            entry
-            for entry in work.iterdir()
-            if entry.is_dir() and not entry.is_symlink()
-        )
+        for entry in sorted(work.iterdir()):
+            if not entry.is_dir():
+                continue
+            (linked_dirs if entry.is_symlink() else converter_dirs).append(entry)
     except OSError:
         return {}
+    for linked in linked_dirs:
+        _say_a_converter_entry_was_left_out(
+            f"{linked.name}/", "it is a link to a directory, which is not followed"
+        )
     mapping: Dict[str, str] = {}
     for converter_dir in converter_dirs:
         file = converter_dir.joinpath(CONVERTED_SOURCES_FILE_NAME)
         if file.is_symlink() or not file.is_file():
+            # A directory under the work directory need not hold a record, so
+            # nothing there is quiet. A link, a directory or a FIFO in its place is
+            # not read, and the filter's answer without it is named.
+            if os.path.lexists(file):
+                _say_a_converter_entry_was_left_out(
+                    f"{converter_dir.name}/{CONVERTED_SOURCES_FILE_NAME}",
+                    (
+                        "it is a link, which is not followed"
+                        if file.is_symlink()
+                        else "it is not a regular file"
+                    ),
+                )
             continue
         try:
             data = json.loads(file.read_bytes().decode("utf-8"))
