@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""The environment a template scanner returns is the tool's whole environment.
+"""The environment a template scanner returns is the one its tool starts from.
 
 Why this file exists
 --------------------
@@ -14,6 +14,15 @@ Dependency-Check drops a spelling of its two telemetry opt-outs that differs onl
 case. The base class's docstring said the dict was "merged with os.environ", which
 would not have removed any of them, and no test held the behavior the two scanners
 rely on.
+
+The child does not always get the dict as it is. ASH adds settings of its own to it
+(the offline, runtime-compat and uv variables, and its decision on in-tree tools),
+drops a ``UV_PYTHON`` that names an interpreter inside the scanned tree, and cleans
+PATH. With the scanner sandbox on, the child starts from the sandbox plan's
+environment instead: the dict reduced to the sandbox's allowlist. The docstring of
+``_execute_scan`` says which is which. This file runs with the sandbox off, its
+default, and pins what the two scanners rely on there: a name the dict leaves out is
+not in the environment the spawn gets, and a name only the dict holds is.
 
 The spawn is stubbed at the plain runner, ``subprocess_utils._run_plain``, which sits
 underneath ``_run_subprocess`` and the runner that calls it, so the dict reaches the
@@ -109,7 +118,8 @@ def test_a_name_the_returned_environment_lacks_is_not_in_the_childs(
     assert inherited.call_args.kwargs["env"][PARENT_ONLY] == "held-by-the-parent"
 
     # The scan: scan() takes the environment _execute_scan returns and the spawn gets
-    # it as the child's whole environment.
+    # it as the environment the child starts from (the sandbox, which would start the
+    # child from its own plan's environment instead, is off here).
     with (
         patch(_PLAIN_RUNNER, side_effect=refused) as run,
         pytest.raises(ScannerError),
