@@ -1607,12 +1607,27 @@ class UVToolRunner:
                 )
 
                 tools = []
-                for line in result.stdout.strip().split("\n"):
-                    if line.strip():
-                        tool_name = line.strip().split()[0]
-                        if tool_name == "-":
-                            tool_name = line.strip().split()[1]  # Add sub-commands too
-                        tools.append(tool_name)
+                for number, line in enumerate(
+                    result.stdout.strip().split("\n"), start=1
+                ):
+                    words = line.split()
+                    if not words:
+                        continue
+                    tool_name = words[0]
+                    if tool_name == "-":
+                        if len(words) < 2:
+                            from automated_security_helper.utils.log import (
+                                ASH_LOGGER,
+                            )
+
+                            ASH_LOGGER.warning(
+                                f"uv tool list: line {number} is a '-' with no "
+                                "executable name after it; it is left out of the "
+                                "tool listing"
+                            )
+                            continue
+                        tool_name = words[1]  # Add sub-commands too
+                    tools.append(tool_name)
 
                 self._tool_list_memo = (uv, stamp, list(tools), time.monotonic())
                 return tools

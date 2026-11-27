@@ -117,6 +117,7 @@ from automated_security_helper.utils.subprocess_utils import (
 )
 from automated_security_helper.utils.uv_tool_runner import UV_NO_CONFIG
 from automated_security_helper.utils.install_providers import (
+    FORCED_FILE_CHANGED,
     KNOWN_PROVIDERS,
     CommandKind,
     EnvOptions,
@@ -125,6 +126,8 @@ from automated_security_helper.utils.install_providers import (
     Refused,
     RouteContext,
     classify_install_command,
+    forced_binaries_record_problem,
+    forced_binary_on_record,
     forced_binary_still_usable,
     in_tree_path_refusal,
     is_virtualenv,
@@ -134,7 +137,6 @@ from automated_security_helper.utils.install_providers import (
     pyvenv_cfg_version,
     read_forced_binaries,
     record_forced_binaries,
-    recorded_forced_binary,
     request_satisfied,
     route_install,
     validate_forced_binary,
@@ -2593,24 +2595,34 @@ def _recorded_forces(
 
     The reader the record exists for: a selected plugin not re-forced or erased by
     this run's flags keeps its recorded force, judged afresh by the file check and
-    the recorded SHA-256 (``recorded_forced_binary``), so a later flag-less
+    the recorded SHA-256 (``forced_binary_on_record``), so a later flag-less
     ``ash dependencies install`` resolves the scanner to the forced path instead
     of PATH or uv. A record whose file is no longer the validated one is named, so
     the operator learns the force went stale rather than watching detection
-    quietly fall back to PATH.
+    quietly fall back to PATH. A record that cannot be read is named once and no
+    recorded force is used; an entry that cannot be used is named with its reason.
     """
     recorded: Dict[str, ForcedBinary] = {}
     erased = set(erase)
+    problem = forced_binaries_record_problem()
+    if problem is not None:
+        print(
+            f"[yellow]Not using any recorded forced binary: {escape(problem)}. A "
+            "--binary-path run keeps the record unchanged under a new name and "
+            "writes a new one; re-run --binary-path <scanner>=<path> for each "
+            "scanner it held.[/yellow]"
+        )
+        return recorded
     on_record = read_forced_binaries()
     for _, name, _ in selected:
         if name in forced_by_plugin or name in erased or name not in on_record:
             continue
-        binary = recorded_forced_binary(name)
-        if binary is None:
+        binary = forced_binary_on_record(name)
+        if not isinstance(binary, ForcedBinary):
+            reason = binary or FORCED_FILE_CHANGED
             print(
                 f"[yellow]Ignoring the recorded forced binary for {escape(name)}: "
-                "the file is no longer the one --binary-path validated (moved, not "
-                "an executable regular file, or its content changed). Re-run "
+                f"{escape(reason)}. Re-run "
                 f"--binary-path {escape(name)}=<path>, or erase the record with "
                 f"--binary-path {escape(name)}=.[/yellow]"
             )

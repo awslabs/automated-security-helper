@@ -107,6 +107,7 @@ PROBE_SUBJECT_MODULES = frozenset(
         "core/phases/test_scanner_threads_keep_the_tree_scope.py",
         "core/test_inventory_installs_nothing.py",
         "core/test_unselected_scanners_are_not_resolved.py",
+        "data_loss/content_dbs/test_dl_content_dbs_probe_answers.py",
         "plugin_modules/ash_builtin/converters/test_jupyter_converter_sandbox.py",
         "plugin_modules/ash_builtin/converters/test_notebook_conversion_launches_one_tool.py",
         "plugin_modules/ash_builtin/scanners/test_pre_installed_tool_offline.py",

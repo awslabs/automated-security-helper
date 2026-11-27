@@ -37,7 +37,10 @@ The rules, which a reader of ``ash.cdx.json`` can rely on:
   (``dependsOn`` and ``provides``) follows it. One merge logs one warning however
   many components it re-references: the count and the first few shared
   ``bom-ref`` values. Each re-referenced component has a debug line of its own.
-  A component with neither key is never matched, so both copies stay.
+  A component with neither key is never matched, so both copies stay. A key one
+  SBOM gives as a ``bom-ref`` and the other as a ``purl`` is a repeat only when the
+  two are the same package; otherwise both stay, the second under its own
+  ``bom-ref``.
 * A harvest-stamped component of the second SBOM (it carries the
   ``ash:sbom-harvest:sdist-sha256`` property, written by
   ``utils/sdist_harvest.py``) whose ``purl`` the merged SBOM already lists under a
@@ -56,7 +59,8 @@ The rules, which a reader of ``ash.cdx.json`` can rely on:
   lost with the component that held it.
 * ``dependencies`` are united by ``ref``. When a ref is in both, its ``dependsOn``
   and its ``provides`` are each the union of the two lists, first-seen order.
-* A report with no header and no components is the empty default
+* A report that holds nothing (no header, serial number, components,
+  dependencies or other list) is the empty default
   (``AshAggregatedResults.cyclonedx`` starts as one). It never wins over a report
   that holds something, and it is replaced by the first report that arrives.
 
@@ -82,7 +86,11 @@ Limits:
   ``properties`` and ``signature``) comes from the first SBOM, and the second
   one's is not carried. syft writes only a header, components and dependencies,
   so nothing it produces is lost. A scanner that writes more is where this needs
-  to grow.
+  to grow. One warning names each list of the second SBOM that is not carried,
+  with its count, and its metadata when the first SBOM has none.
+* A repeat whose first copy has no ``bom-ref`` leaves the second SBOM's dependency
+  entries for the dropped ``bom-ref`` naming no component; one warning names those
+  ``bom-ref`` values.
 * When a ``bom-ref`` is re-assigned, only references from the second SBOM's
   ``dependencies`` follow it, because no other list of the second SBOM is carried.
 
@@ -130,17 +138,43 @@ _SHARED_REF = "shared-ref"  # a held component has its bom-ref and is another pa
 _REFS_NAMED = 3
 
 
+#: The top-level lists of an SBOM that a merge does not combine: the first SBOM's
+#: are kept and the second SBOM's are left out, and a warning names them.
+_NOT_CARRIED = (
+    "services",
+    "externalReferences",
+    "compositions",
+    "vulnerabilities",
+    "annotations",
+    "formulation",
+    "declarations",
+    "definitions",
+    "properties",
+    "signature",
+)
+
+#: What a report can hold besides a header, a serial number and components.
+_OTHER_CONTENT = ("dependencies", *_NOT_CARRIED)
+
+
+def _holds(value: Any) -> bool:
+    """Whether a top-level field holds something: a list that is not empty, or an object."""
+    return bool(value) if isinstance(value, list) else value is not None
+
+
 def sbom_is_empty(report: CycloneDXReport) -> bool:
-    """Whether *report* holds nothing: no header, no serial number, no component.
+    """Whether *report* holds nothing: no header, serial number, component or other list.
 
     The test the CycloneDX reporter makes to tell the default report from an SBOM
     a scanner produced (``reporters/cyclonedx_reporter.py``): every SBOM a scanner
-    writes has metadata or a serial number.
+    writes has metadata or a serial number. A report that holds dependencies or
+    another list is not empty here, whatever else it lacks.
     """
     return (
         report.metadata is None
         and report.serialNumber is None
         and not report.components
+        and not any(_holds(getattr(report, name)) for name in _OTHER_CONTENT)
     )
 
 
@@ -205,41 +239,55 @@ def _same_package(held: Component, incoming: Component) -> bool:
 
 
 def _note(
-    component: Component, keys: set[str], held_by_ref: dict[str, list[Component]]
+    component: Component, keys: set[str], held_by_key: dict[str, list[Component]]
 ) -> None:
     """Note the key of *component*, not the ones nested in it, as taken.
 
-    *keys* gets the component's key, and *held_by_ref* its ``bom-ref`` with the
-    components that hold it.
+    *keys* gets the component's key, and *held_by_key* that key with the
+    components that hold it: a component holds its ``bom-ref``, or, when it has
+    none, its ``purl``.
     """
     key = component_key(component)
     if key is not None:
         keys.add(key)
-    if component.bom_ref is not None:
-        held_by_ref.setdefault(component.bom_ref.root, []).append(component)
+        held_by_key.setdefault(key, []).append(component)
 
 
 def _record(
     components: Iterable[Component],
     keys: set[str],
-    held_by_ref: dict[str, list[Component]],
+    held_by_key: dict[str, list[Component]],
 ) -> None:
     """Note the keys of *components*, and of those nested in them, as taken."""
     for component in _walk(components):
-        _note(component, keys, held_by_ref)
+        _note(component, keys, held_by_key)
 
 
 def _verdict(
-    component: Component, keys: set[str], held_by_ref: dict[str, list[Component]]
+    component: Component, keys: set[str], held_by_key: dict[str, list[Component]]
 ) -> str:
-    """What the merge does with *component*, given the keys already taken."""
+    """What the merge does with *component*, given the keys already taken.
+
+    A key one SBOM gives as a ``bom-ref`` and the other as a ``purl`` is a repeat
+    only when the two components are the same package; otherwise both stay.
+    """
     key = component_key(component)
     if key is None or key not in keys:
         return _NEW
+    holders = held_by_key.get(key, [])
     if component.bom_ref is None:
-        return _REPEAT
-    holders = held_by_ref.get(component.bom_ref.root, [])
-    if not holders or any(_same_package(held, component) for held in holders):
+        # Its key is its purl: a repeat only when a holder of that text is the
+        # same package.
+        if any(_same_package(held, component) for held in holders):
+            return _REPEAT
+        return _NEW
+    by_ref = [held for held in holders if held.bom_ref is not None]
+    if not by_ref:
+        # The text is held only as the purl of components that have no bom-ref.
+        if any(_same_package(held, component) for held in holders):
+            return _REPEAT
+        return _NEW
+    if any(_same_package(held, component) for held in by_ref):
         return _REPEAT
     return _SHARED_REF
 
@@ -309,6 +357,13 @@ def _verdicts(
     new, old = _rows(incoming_all), _rows(held_all)
     in_held = old.filter(pl.col("key").is_not_null()).select("key").unique()
     in_held = in_held.with_columns(pl.lit(True).alias("in_held"))
+    # A key a held component has as its ``purl``, because it has no ``bom-ref``.
+    held_as_purl = (
+        old.filter(pl.col("ref").is_null() & pl.col("key").is_not_null())
+        .select("key")
+        .unique()
+        .with_columns(pl.lit(True).alias("held_as_purl"))
+    )
     # An incoming component of a held ``bom-ref`` that is one of its held packages.
     # Two components with a purl are one package when the purl is equal; when either
     # has none, when type, group, name and version are.
@@ -335,9 +390,11 @@ def _verdicts(
     )
     settled = (
         new.join(in_held, on="key", how="left")
+        .join(held_as_purl, on="key", how="left")
         .join(same, on="n", how="left")
         .with_columns(
             pl.col("in_held").fill_null(False),
+            pl.col("held_as_purl").fill_null(False),
             pl.col("same").fill_null(False),
             pl.col("n").count().over("key").alias("key_count"),
         )
@@ -346,7 +403,7 @@ def _verdicts(
             .then(pl.lit(_NEW))
             .when(~pl.col("in_held") & (pl.col("key_count") == 1))
             .then(pl.lit(_NEW))
-            .when(pl.col("in_held") & pl.col("ref").is_null())
+            .when(pl.col("held_as_purl") & pl.col("ref").is_null())
             .then(pl.lit(_REPEAT))
             .when(pl.col("in_held") & pl.col("same"))
             .then(pl.lit(_REPEAT))
@@ -359,19 +416,19 @@ def _verdicts(
     shared: dict[int, list[str]] = {}
     if any(verdict is None for verdict in verdicts):
         keys: set[str] = set()
-        held_by_ref: dict[str, list[Component]] = {}
-        _record(held_all, keys, held_by_ref)
+        held_by_key: dict[str, list[Component]] = {}
+        _record(held_all, keys, held_by_key)
         for n, verdict in enumerate(verdicts):
             if verdict is not None:
                 continue
             component = incoming_all[n]
-            verdicts[n] = verdict = _verdict(component, keys, held_by_ref)
+            verdicts[n] = verdict = _verdict(component, keys, held_by_key)
             if verdict == _SHARED_REF and component.bom_ref is not None:
                 shared[n] = sorted(
-                    _describe(h) for h in held_by_ref[component.bom_ref.root]
+                    _describe(h) for h in held_by_key[component.bom_ref.root]
                 )
             if verdict != _REPEAT:
-                _note(component, keys, held_by_ref)
+                _note(component, keys, held_by_key)
     return [verdict for verdict in verdicts if verdict is not None], shared
 
 
@@ -488,6 +545,67 @@ def _warn_re_referenced(refs: list[str]) -> None:
     )
 
 
+def _warn_not_carried(held: CycloneDXReport, incoming: CycloneDXReport) -> None:
+    """One warning naming each list of the second SBOM the merge leaves out.
+
+    Field names and counts only, never a value. The first SBOM's header is kept,
+    so ``metadata`` is named only when the first SBOM has none and the second does.
+    """
+    parts: list[str] = []
+    for name in _NOT_CARRIED:
+        value = getattr(incoming, name)
+        if isinstance(value, list):
+            if value:
+                parts.append(
+                    f"{name} ({len(value)} {'entry' if len(value) == 1 else 'entries'})"
+                )
+        elif value is not None:
+            parts.append(name)
+    if held.metadata is None and incoming.metadata is not None:
+        parts.append("metadata")
+    if parts:
+        ASH_LOGGER.warning(
+            "SBOM merge: not carried from the second SBOM: "
+            + ", ".join(parts)
+            + "; the merged SBOM keeps the first SBOM's "
+            "(only components and dependencies are combined)."
+        )
+
+
+def _warn_dangling(
+    dropped: list[str],
+    components: Iterable[Component] | None,
+    dependencies: list[Dependency] | None,
+) -> None:
+    """One warning for dependency entries that name a bom-ref no component carries.
+
+    A repeat whose first copy has no ``bom-ref`` is kept whole, so the second
+    SBOM's entries for the dropped ``bom-ref`` name no component of the result.
+    """
+    carried = {c.bom_ref.root for c in _walk(components) if c.bom_ref is not None}
+    named = {d.ref.root.root for d in dependencies or []} | {
+        r.root.root
+        for d in dependencies or []
+        for field in _REF_LISTS
+        for r in getattr(d, field) or []
+    }
+    lost = [
+        ref for ref in dict.fromkeys(dropped) if ref not in carried and ref in named
+    ]
+    if not lost:
+        return
+    shown = lost[:_REFS_NAMED]
+    more = len(lost) - len(shown)
+    listed = ", ".join(repr(ref) for ref in shown) + (
+        f" and {more} more" if more > 0 else ""
+    )
+    ASH_LOGGER.warning(
+        f"SBOM merge: {len(lost)} package(s) of the second SBOM are listed by the "
+        f"first without the bom-ref the second gives them (bom-ref {listed}); "
+        "the second SBOM's dependency entries that use it name no component."
+    )
+
+
 class _Walk:
     """What one merge knows while it goes through the second report's components."""
 
@@ -514,6 +632,8 @@ class _Walk:
         self.kept_as_is: set[str] = set()
         #: The old ``bom-ref`` of each component given a new one, in order.
         self.re_referenced: list[str] = []
+        #: The ``bom-ref`` of each second-SBOM component dropped as a repeat.
+        self.dropped_refs: list[str] = []
 
     def _fold(self, component: Component) -> bool:
         """Whether *component* is dropped onto the listed one that has its ``purl``.
@@ -556,6 +676,8 @@ class _Walk:
                 self.take(component.components, kept)
                 continue
             if verdict == _REPEAT:
+                if component.bom_ref is not None:
+                    self.dropped_refs.append(component.bom_ref.root)
                 self.take(component.components, kept)
                 continue
             copy = component.model_copy(deep=True)
@@ -617,6 +739,7 @@ def merge_cyclonedx_reports(
     added: list[Component] = []
     walk.take(incoming.components, added)
     _warn_re_referenced(walk.re_referenced)
+    _warn_not_carried(held, incoming)
     result = held.model_copy(deep=True)
     if held.components is not None or incoming.components is not None:
         result.components = [*(result.components or []), *added]
@@ -625,6 +748,7 @@ def merge_cyclonedx_reports(
     )
     if dependencies is not None:
         result.dependencies = dependencies
+    _warn_dangling(walk.dropped_refs, result.components, dependencies)
     if added or _dumped(held.dependencies) != _dumped(dependencies):
         result.serialNumber = f"urn:uuid:{uuid.uuid4()}"
     return result

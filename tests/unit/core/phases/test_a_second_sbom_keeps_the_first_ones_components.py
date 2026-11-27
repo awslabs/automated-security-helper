@@ -45,6 +45,7 @@ from automated_security_helper.models.scan_results_container import (
 from automated_security_helper.schemas.cyclonedx_bom_1_6_schema import (
     CycloneDXReport,
 )
+from tests.unit.data_loss.dl_kit.dl_oracle import assert_ash_warning_naming
 
 pytestmark = pytest.mark.unit
 
@@ -309,7 +310,7 @@ def test_provides_are_united_by_ref(tmp_path, order):
     assert entry.dependsOn is None
 
 
-def test_the_other_top_level_lists_come_from_the_first_sbom(tmp_path):
+def test_the_other_top_level_lists_come_from_the_first_sbom(tmp_path, capture):
     source = _sbom(_component(REQUESTS, bom_ref=True))
     converted = _sbom(
         _component(DJANGO, bom_ref=True),
@@ -319,6 +320,10 @@ def test_the_other_top_level_lists_come_from_the_first_sbom(tmp_path):
     aggregated = _aggregate(tmp_path, ("source", source), ("converted", converted))
 
     assert aggregated.cyclonedx.properties is None
+    # What the rule leaves out is named, not dropped without a line.
+    assert_ash_warning_naming(
+        capture, "not carried from the second SBOM", "properties (1 entry)"
+    )
 
 
 @pytest.mark.parametrize("order", ARRIVALS, ids=ARRIVAL_IDS)
