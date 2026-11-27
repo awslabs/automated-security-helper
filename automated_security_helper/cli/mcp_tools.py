@@ -7317,12 +7317,14 @@ def mcp_set_source_git(
         session_id: MCP session identifier scoping the workspace.
 
     Returns:
-        ``{"success": True, "source_dir": str}`` on success, with one more key,
-        ``"collided_paths": [str, ...]``, when the server's volume could not write
-        every path of the tree: the repository paths of each group that differ
-        only in case or Unicode normalization, the one written and the others the
-        delivered tree lacks. The delivery is not refused for them, and the key is
-        absent when there are none. Otherwise
+        ``{"success": True, "source_dir": str}`` on success, with two more keys
+        when the server's volume could not write every path of the tree:
+        ``"collided_paths": [str, ...]``, the repository paths of each group that
+        differ only in case or Unicode normalization (the one written and the
+        others the delivered tree lacks), the first twenty at most, each control
+        character written as its escape; and ``"collided_paths_total": int``, how
+        many there are in all. The delivery is not refused for them, and both keys
+        are absent when there are none. Otherwise
         ``{"success": False, "error": str, "error_type": str}``, where
         ``error_type`` is one of:
 
@@ -7371,6 +7373,7 @@ def mcp_set_source_git(
         handle inside a tree (a virus scanner, a file indexer), and it passes.
     """
     from automated_security_helper.cli.mcp.source_delivery import (
+        _MERGED_PATHS_NAMED,
         ASH_MCP_GIT_ALLOWED_HOSTS_ENV,
         CloneRefusedError,
         GitCommandError,
@@ -7522,10 +7525,14 @@ def mcp_set_source_git(
 
     answer: Dict[str, Any] = {"success": True, "source_dir": str(source_dir)}
     if collided:
-        # The delivery went through, and the client is told which of its paths the
-        # tree lacks: git's report goes to the server's log, which a client never
-        # reads.
-        answer["collided_paths"] = collided
+        # The delivery went through, and the client is told which paths its tree
+        # lacks, at most the first twenty, each control character written as an
+        # escape as client-visible errors are, and how many there are in all.
+        # git's report goes to the server's log, which a client never reads.
+        answer["collided_paths"] = [
+            raw_controls_on_one_line(path) for path in collided[:_MERGED_PATHS_NAMED]
+        ]
+        answer["collided_paths_total"] = len(collided)
     return answer
 
 

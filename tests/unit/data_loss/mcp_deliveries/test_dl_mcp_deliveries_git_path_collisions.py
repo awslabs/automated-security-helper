@@ -46,6 +46,12 @@ COLLIDING = ["docs/Notes.md", "docs/notes.md"]
 # What git lists for the checkout of a ref of that repository: every path it holds.
 LISTED = ["README.md", "src/app.py", *COLLIDING]
 
+# Twenty-five groups of two spellings, fifty paths: more than a warning or an answer
+# names. The volume wrote the lowercase spelling of each group.
+MANY_PAIRS = [(f"docs/Name{n:02d}.md", f"docs/name{n:02d}.md") for n in range(25)]
+MANY_LISTED = [name for pair in MANY_PAIRS for name in pair]
+MANY_WRITTEN = {lower: b"x\n" for _, lower in MANY_PAIRS}
+
 # A listing that fails: how the stand-in makes it fail, and the text of git's that
 # the warning is to carry.
 LISTING_FAILURES = [
@@ -181,6 +187,7 @@ def test_the_answer_of_the_tool_names_the_paths_git_reports(tool_workspace):
         "success": True,
         "source_dir": str(sd.get_session_source_dir(SESSION)),
         "collided_paths": COLLIDING,
+        "collided_paths_total": 2,
     }
 
 
@@ -218,7 +225,51 @@ def test_the_answer_of_a_ref_delivery_names_what_its_checkout_merged(tool_worksp
         "success": True,
         "source_dir": str(sd.get_session_source_dir(SESSION)),
         "collided_paths": COLLIDING,
+        "collided_paths_total": 2,
     }
+
+
+@pytest.mark.parametrize("ref", [None, "main"])
+def test_the_answer_names_the_first_twenty_lost_paths_and_counts_them_all(
+    tool_workspace, ref
+):
+    # Without a ref the fifty names come in git's report of the clone; with one,
+    # in the listing that follows the checkout.
+    if ref is None:
+        runner = fake_git(MANY_WRITTEN, clone_stderr=git_collision_stderr(MANY_LISTED))
+    else:
+        runner = fake_git(MANY_WRITTEN, listed=MANY_LISTED)
+    answer = deliver_through_the_tool(runner, ref=ref)
+    assert answer["success"] is True
+    assert answer["collided_paths"] == MANY_LISTED[:20]
+    assert answer["collided_paths_total"] == 50
+
+
+def test_the_answer_writes_a_control_character_in_a_lost_path_as_its_escape(
+    tool_workspace,
+):
+    # Neither group has a member in the tree, so both read as merged.
+    listed = [
+        "README.md",
+        "docs/a\x1b.md",
+        "docs/A\x1b.md",
+        "docs/b\nc.md",
+        "docs/B\nc.md",
+    ]
+    runner = fake_git({"README.md": b"# demo\n"}, listed=listed)
+    answer = deliver_through_the_tool(runner, ref="main")
+    assert answer["success"] is True
+    # Each control character is its escape: a backslash, an x and two hex digits.
+    assert answer["collided_paths"] == [
+        "docs/a\\x1b.md",
+        "docs/A\\x1b.md",
+        "docs/b\\x0ac.md",
+        "docs/B\\x0ac.md",
+    ]
+    for name in answer["collided_paths"]:
+        assert "\x1b" not in name
+        assert "\n" not in name
+    assert answer["collided_paths_total"] == 4
 
 
 def test_a_ref_checkout_that_lost_nothing_is_delivered_whole_without_a_warning(
@@ -264,17 +315,30 @@ def test_two_spellings_the_volume_writes_apart_are_not_named(
 def test_a_warning_about_many_merged_paths_names_twenty_and_counts_the_rest(
     tmp_path, capture
 ):
-    pairs = [(f"docs/Name{n:02d}.md", f"docs/name{n:02d}.md") for n in range(25)]
-    listed = [name for pair in pairs for name in pair]
-    runner = fake_git({lower: b"x\n" for _, lower in pairs}, listed=listed)
+    runner = fake_git(MANY_WRITTEN, listed=MANY_LISTED)
     collided = []
     deliver(tmp_path, runner, ref="main", collided=collided)
     # The caller is told every path; the warning names the first twenty.
-    assert collided == listed
+    assert collided == MANY_LISTED
     record = assert_ash_warning_naming(
         capture, "'docs/Name00.md'", "'docs/name09.md'", "and 30 more"
     )
     assert "'docs/Name10.md'" not in record.getMessage()
+
+
+def test_a_clone_report_of_many_paths_names_twenty_in_the_warning_and_counts_the_rest(
+    tmp_path, capture
+):
+    runner = fake_git(MANY_WRITTEN, clone_stderr=git_collision_stderr(MANY_LISTED))
+    collided = []
+    deliver(tmp_path, runner, collided=collided)
+    # The caller is told every path; the warning names the first twenty.
+    assert collided == MANY_LISTED
+    record = assert_ash_warning_naming(
+        capture, "'docs/Name00.md'", "'docs/name09.md'", "and 30 more"
+    )
+    assert "'docs/Name10.md'" not in record.getMessage()
+    assert len(ash_warnings(capture)) == 1
 
 
 def test_two_names_that_are_one_file_are_merged(tmp_path, case_sensitive_volume):

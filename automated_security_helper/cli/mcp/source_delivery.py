@@ -2221,8 +2221,23 @@ def _with_the_disk_advice(
 _COLLIDED_PATHS_MARKER = "the following paths have collided"
 
 
-#: Most paths one warning about merged paths names; the rest are counted.
+#: Most paths a warning about lost paths, or set_source_git's answer, names; the
+#: rest are counted.
 _MERGED_PATHS_NAMED = 20
+
+
+def _named_lost_paths(paths: List[str]) -> str:
+    """How a warning names the repository paths a volume could not write.
+
+    The first ``_MERGED_PATHS_NAMED`` of ``paths``, each as Python's ``repr``
+    writes it, so a control character in a name the repository chose is written
+    as its escape; then how many more there are, when there are more.
+    """
+
+    shown = ", ".join(repr(path) for path in paths[:_MERGED_PATHS_NAMED])
+    if len(paths) > _MERGED_PATHS_NAMED:
+        shown += f", and {len(paths) - _MERGED_PATHS_NAMED} more"
+    return shown
 
 
 def _unquoted(name: str) -> str:
@@ -2244,13 +2259,15 @@ def _report_collided_paths(stderr: str) -> List[str]:
         The paths git named, in the order it listed them, as plain names (the
         quotes git puts around each are taken off), so the client that asked for
         the delivery can be told which paths its tree lacks. Empty when git
-        reported no collision. The warning names them as git quoted them.
+        reported no collision. The warning names the first twenty
+        (``_MERGED_PATHS_NAMED``), as Python's ``repr`` writes them, and counts
+        the rest.
     """
     _, marker, tail = stderr.partition(_COLLIDED_PATHS_MARKER)
     if not marker:
         return []
     named = [
-        line.strip()
+        _unquoted(line.strip())
         for line in tail.splitlines()
         if line.startswith("  ") and line.strip()
     ]
@@ -2258,9 +2275,9 @@ def _report_collided_paths(stderr: str) -> List[str]:
         "git delivered one file of each group of repository paths that differ "
         "only in case or Unicode normalization on this volume; the delivered "
         "tree lacks the others of: %s",
-        ", ".join(named) or "(git named none)",
+        _named_lost_paths(named) or "(git named none)",
     )
-    return [_unquoted(name) for name in named]
+    return named
 
 
 def _lstat_inside(target: Path, relative: str) -> Optional[os.stat_result]:
@@ -2395,14 +2412,11 @@ def _report_merged_paths(
         return []
     merged = _merged_paths(target, listing.stdout)
     if merged:
-        shown = ", ".join(repr(path) for path in merged[:_MERGED_PATHS_NAMED])
-        if len(merged) > _MERGED_PATHS_NAMED:
-            shown += f", and {len(merged) - _MERGED_PATHS_NAMED} more"
         _logger.warning(
             "git delivered one file of each group of repository paths that differ "
             "only in case or Unicode normalization on this volume; the delivered "
             "tree lacks the others of: %s",
-            shown,
+            _named_lost_paths(merged),
         )
     return merged
 
