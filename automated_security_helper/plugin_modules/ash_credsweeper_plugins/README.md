@@ -39,7 +39,7 @@ CredSweeper's own config, rules, ML threshold and ignore handling are not expose
 
 ## Links leaving the tree
 
-CredSweeper skips every link while it walks, to a file or to a directory, so ASH gives it no exclusion for one and does not refuse a directory that holds one. ASH passes a directory as `--path`, never a file, because a file named there is read even when it is a link.
+CredSweeper skips every link while it walks, to a file or to a directory, so ASH gives it no exclusion for one and does not refuse a directory that holds one, except on Windows (below). ASH passes a directory as `--path`, never a file, because a file named there is read even when it is a link. On Windows a junction, which is a link to a directory, is not a link to the check CredSweeper makes, and the `os.walk` of Python 3.10 and 3.11 enters it. ASH does not run CredSweeper there on a directory that holds a link to a directory leaving it, and the error names the link. A link to a file is still skipped.
 
 ## Severity
 

@@ -37,7 +37,10 @@ a new one cannot be added without deciding which:
 - credsweeper skips every link while it walks, a link to a file and a link to a
   directory alike (read from its 1.19.7 source, which its scanner module cites). It
   is given no exclusion and refuses nothing, and its behavior test pins that
-  ``--path`` names a directory, since a file named there is read through a link.
+  ``--path`` names a directory, since a file named there is read through a link. On
+  Windows a junction is no link to that check and the ``os.walk`` of Python 3.10 and
+  3.11 enters it, so there it refuses a target holding a link to a directory that
+  leaves it (its behavior test makes a Linux host act as Windows).
 - kingfisher follows no link while it walks, but its repository audit opens what a
   ``.git`` link leads to (read from its v2.19.1 source, which its scanner module
   cites). So it refuses a target holding a ``.git`` link that leaves it, at any depth,
@@ -83,7 +86,9 @@ a new one cannot be added without deciding which:
   leaves the target is passed in it as ``//<resolved path>``, and nothing is passed
   for a link to a directory. It refuses a target only when a pattern would hold a
   ``*``, or would also leave out a sibling named like the link plus a newline; its
-  behavior test pins both.
+  behavior test pins both. On Windows a junction is entered and the pattern cannot
+  match a Windows path, so there it refuses a target holding any link that leaves it
+  (its behavior test makes a Linux host act as Windows).
 """
 
 from __future__ import annotations

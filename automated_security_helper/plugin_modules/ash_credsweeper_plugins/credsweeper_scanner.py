@@ -48,11 +48,12 @@ built-in rules, model and ML threshold (medium).
 
 Links leaving the tree
 ----------------------
-CredSweeper skips every link while it walks, so ASH gives it no exclusion for one and
-does not refuse a target that holds one. Read from CredSweeper 1.19.7 (tag
-``v1.19.7``, which ASH's ``>=1.19.6,<2.0.0`` range resolves to; the walk's file is
-the same in 1.19.6): ``credsweeper/file_handler/file_path_extractor.py`` L41-47 walks
-the ``--path`` directory with ``os.walk`` and no ``followlinks``, and skips each
+Off Windows, CredSweeper skips every link while it walks, so ASH gives it no exclusion
+for one and does not refuse a target that holds one. On Windows ASH refuses a target
+that holds a link to a directory leaving it (see below). Read from CredSweeper 1.19.7
+(tag ``v1.19.7``, which ASH's ``>=1.19.6,<2.0.0`` range resolves to; the walk's file
+is the same in 1.19.6): ``credsweeper/file_handler/file_path_extractor.py`` L41-47
+walks the ``--path`` directory with ``os.walk`` and no ``followlinks``, and skips each
 entry for which ``os.path.islink`` is true before it is stat-ed or opened. A link to
 a file is never read, and a link to a directory is not entered. No option turns this
 off (the parser, ``credsweeper/cli.py`` L101-295, has none), and the tool's own test
@@ -64,6 +65,20 @@ One route reads through a link: a file named directly as ``--path`` (L35-39, whe
 directory only, ``.`` for the source directory and its absolute path for any other
 target (``_scan_path``), and a unit test pins that. This is a reading of the source
 at that version and of the tool's own test, not a run of the tool.
+
+On Windows a junction is a link to a directory that ``os.path.islink`` does not call
+a link, so the skip above does not apply to it, and the ``os.walk`` of Python 3.10
+and 3.11 enters it (3.12 stopped following junctions, and ASH's own walk takes them
+out of its scan set for that reason: ``utils/get_scan_set.py``,
+``_walk_without_link_directories``). The interpreter request ASH gives uv for
+credsweeper, ``>=3.11,<3.14``, admits 3.11, so a junction that leaves the tree is
+read. ASH's walk records a junction like a symlink to a directory, so on Windows ASH
+refuses a target that holds any link to a directory leaving it, naming the first
+(``_refuse_directory_links_on_windows``). A link to a file leaves it running: a
+symlink is a link to ``os.path.islink`` there, and the tool skips it. This too is a
+reading of the source and of CPython, and was not run on Windows. The platform is
+read in one place, ``link_exclusions.windows_host``, which a test replaces to make
+another host act as Windows.
 
 Exit status and output
 ----------------------
@@ -144,11 +159,26 @@ from automated_security_helper.schemas.sarif_schema_model import (
     Level,
     SarifReport,
 )
+from automated_security_helper.utils import link_exclusions
+from automated_security_helper.utils.link_exclusions import (
+    link_refusal_text,
+    links_leaving_target,
+)
 from automated_security_helper.utils.sandbox.policy import SandboxRequirements
 from automated_security_helper.utils.scan_output_dirs import committed_output_files
 from automated_security_helper.utils.uv_tool_runner import get_uv_tool_command
 
 _COMMAND = "credsweeper"
+
+#: Why a link to a directory that leaves the tree stops credsweeper on Windows,
+#: finishing the sentence after ``and`` in the refusal. See "Links leaving the tree" in
+#: the module docstring.
+_WINDOWS_BECAUSE = (
+    "on Windows credsweeper's walk skips only what os.path.islink calls a link, which "
+    "a junction is not, and the os.walk of Python 3.10 and 3.11 enters a junction, so "
+    "the files behind this link would be read. Rename or remove the link, or use "
+    "--exclude-scanners credsweeper."
+)
 
 #: The CredSweeper range this converter was written against. The JSON is the tool's
 #: own report format, not a versioned schema, so a major release is not assumed to keep
@@ -643,8 +673,9 @@ class CredSweeperScanner(ScannerPluginBase[CredSweeperScannerConfig]):
         """``.`` for the source directory, the absolute path otherwise.
 
         The value names a directory (``scan()`` takes a directory target), which the
-        tool walks, skipping each link in it. A file named as ``--path`` would be
-        read through a link (see "Links leaving the tree" above).
+        tool walks, skipping each link in it (a junction on Windows is refused before
+        the tool starts). A file named as ``--path`` would be read through a link (see
+        "Links leaving the tree" above).
         """
         if Path(target).absolute() == self._source_dir().absolute():
             return "."
@@ -667,6 +698,31 @@ class CredSweeperScanner(ScannerPluginBase[CredSweeperScannerConfig]):
     # The scan
     # ------------------------------------------------------------------
 
+    def _refuse_directory_links_on_windows(self, target: Path) -> None:
+        """On Windows, refuse a target that holds a link to a directory that leaves it.
+
+        The tool skips what ``os.path.islink`` calls a link. A Windows junction is a
+        link to a directory that ``os.path.islink`` does not call a link, and the
+        ``os.walk`` of Python 3.10 and 3.11 enters it (see "Links leaving the tree" in
+        the module docstring), so a junction that leaves the target would be read.
+        ASH's walk records a junction like a symlink to a directory, so any such link
+        counts; a link to a file is skipped on Windows too and does not. The platform
+        is read as ``link_exclusions.windows_host()``.
+
+        Raises:
+            ScannerError: Naming the first such link, in path order. credsweeper is
+                then not run on ``target``.
+        """
+        if not link_exclusions.windows_host():
+            return
+        for link in links_leaving_target(target):
+            if link.is_directory:
+                raise ScannerError(
+                    link_refusal_text(
+                        target, "credsweeper", link.path, _WINDOWS_BECAUSE
+                    )
+                )
+
     def _execute_scan(
         self,
         target: Path,
@@ -679,10 +735,13 @@ class CredSweeperScanner(ScannerPluginBase[CredSweeperScannerConfig]):
         scanner's SARIF.
 
         A link leaving the target is neither refused nor named in the argv: the tool
-        skips every link it meets (see "Links leaving the tree" above).
+        skips every link it meets (see "Links leaving the tree" above). On Windows a
+        link to a directory that leaves the target is refused, since a junction is not
+        skipped there (``_refuse_directory_links_on_windows``).
         """
         if self.results_dir is None:
             raise ScannerError("CredSweeperScanner has no results directory")
+        self._refuse_directory_links_on_windows(target)
         # One instance scans source and then converted; the base keeps the worst
         # exit code across runs, so a failed source run must not fail a clean one.
         self.exit_code = 0

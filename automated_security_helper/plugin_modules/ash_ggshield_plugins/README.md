@@ -62,7 +62,7 @@ ggshield loads a `.env` file and a `.gitguardian.yaml` from where it runs, and e
 
 ## Links leaving the tree
 
-ggshield reads a link to a file and sends what it leads to, under the link's own name, and enters no link to a directory. ASH passes `--exclude=//<path>` for each link to a file whose target is outside the scanned directory, so the file it leads to is not sent, and passes nothing for a link to a directory or for a link that stays inside. It does not run ggshield, and the error names the link, when a link's path holds a `*`, which no pattern can name exactly, or when a sibling is named like the link plus a line break, which the same pattern would leave out too.
+ggshield reads a link to a file and sends what it leads to, under the link's own name, and enters no symlink to a directory. ASH passes `--exclude=//<path>` for each link to a file whose target is outside the scanned directory, so the file it leads to is not sent, and passes nothing for a link to a directory or for a link that stays inside. It does not run ggshield, and the error names the link, when a link's path holds a `*`, which no pattern can name exactly, or when a sibling is named like the link plus a line break, which the same pattern would leave out too. On Windows none of this holds: ggshield's walk can enter a junction, which is a link to a directory, and its exclusion pattern cannot match a Windows path. ASH does not run ggshield on a directory that holds any link leaving it there, to a file or to a directory, and the error names the link.
 
 ## Documentation
 

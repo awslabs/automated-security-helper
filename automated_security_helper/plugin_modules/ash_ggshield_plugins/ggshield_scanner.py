@@ -114,11 +114,13 @@ So ASH takes the address and the key from the operator's environment alone:
 
 Links leaving the tree
 ----------------------
-ggshield reads a link to a file and sends what it leads to, and enters no link to a
-directory. ``--exclude`` names a link exactly, so ASH passes one for each link to a
-file, and refuses a target only when a pattern cannot be written. This is a reading
-of ggshield 1.56.1 (commit 4cccd600fd3890a7aba07fd0a45e483f3099fe70) and of CPython,
-not a run of the tool. Paths are in ggshield unless named.
+Off Windows, ggshield reads a link to a file and sends what it leads to, and enters no
+link to a directory. ``--exclude`` names a link exactly, so ASH passes one for each
+link to a file, and refuses a target only when a pattern cannot be written. On Windows
+neither holds, and ASH refuses a target that holds any link leaving it (see below).
+This is a reading of ggshield 1.56.1 (commit 4cccd600fd3890a7aba07fd0a45e483f3099fe70)
+and of CPython, not a run of the tool, and nothing here was run on Windows. Paths are
+in ggshield unless named.
 
 * The walk for a directory is ``list_files`` in mode ALL, which is what ASH gets by
   not passing ``--use-gitignore`` (``cmd/secret/scan/path.py`` L83-88). It takes
@@ -127,10 +129,11 @@ not a run of the tool. Paths are in ggshield unless named.
   (L124-127). A link to a file is kept, opened by its path at scan time, which
   follows it (``core/scan/file.py`` L34), and what it leads to is sent under the
   link's own path (``verticals/secret/secret_scanner.py`` L110-111,
-  ``core/scan/file.py`` L23). A link to a directory is not entered: ``**`` does not
-  recurse through one in CPython 3.9 to 3.14 and ggshield passes no
+  ``core/scan/file.py`` L23). A symlink to a directory is not entered: ``**`` does
+  not recurse through one in CPython 3.9 to 3.14 and ggshield passes no
   ``recurse_symlinks`` (``pathlib`` of each version), and the link's own entry is
-  dropped by ``is_dir()``. ggshield has no option about links.
+  dropped by ``is_dir()``. A Windows junction is another matter (see below).
+  ggshield has no option about links.
 * ``--exclude`` takes ggshield's own glob dialect, turned into a regular expression
   (``core/filter.py`` L63-86) and searched in the absolute path of each walked entry,
   as the walk yields it, so the link's own path and not its target's
@@ -158,6 +161,23 @@ skips (``.venv``, ``vendor``, ``node_modules`` and others,
 another release, so a link under one is named too. ggshield tests every pattern
 against every file it walks, so a tree with a great many such links makes a slow
 scan.
+
+On Windows ASH passes no ``--exclude`` and refuses the target for any link that leaves
+it, to a file or to a directory, naming the first (``_link_exclusions``). Two things
+rule the exclusions out there, read from the source and not run. The ``**`` of
+``rglob`` recurses through a directory whose ``entry.is_symlink()`` is false, which a
+junction's is, in CPython 3.9 to 3.11 (``pathlib`` of each version), and ASH gives
+ggshield no ``--python``, so uv may pick one of those; ASH's own walk takes junctions
+out of its scan set for the same reason (``utils/get_scan_set.py``,
+``_walk_without_link_directories``). And ``--exclude`` is matched against
+``str(PurePosixPath(path))`` of each walked entry, which for a Windows path on those
+versions reads ``C:\\/...``, so the ``//<absolute path>`` pattern written from
+``Path.as_posix()`` matches nothing (the file and line of that match were not
+recorded). A junction can then be entered and a link to a file cannot be left out,
+and ggshield sends every file it reads. A link that stays inside the tree is no more
+refused on Windows than elsewhere. The platform is read in one place,
+``link_exclusions.windows_host``, which a test replaces to make another host act as
+Windows.
 
 Exit status
 -----------
@@ -248,6 +268,7 @@ from automated_security_helper.schemas.sarif_schema_model import (
     PropertyBag,
     SarifReport,
 )
+from automated_security_helper.utils import link_exclusions
 from automated_security_helper.utils.link_exclusions import (
     link_refusal_text,
     links_leaving_target,
@@ -300,6 +321,16 @@ EMPTY_CONFIG_NAME = "ggshield-empty.yaml"
 
 #: The name of the new empty directory ggshield runs in.
 WORKING_DIR_NAME = "ash-ggshield-cwd"
+
+#: Why a link that leaves the tree stops ggshield on Windows, finishing the sentence
+#: after ``and`` in the refusal. See "Links leaving the tree" in the module docstring.
+_WINDOWS_BECAUSE = (
+    "on Windows ggshield's walk can enter a link to a directory, a junction included, "
+    "and the pattern ASH would pass to leave out a link to a file does not match a "
+    "Windows path. ggshield sends every file it reads to GitGuardian, so the file or "
+    "directory the link leads to could be uploaded. Rename or remove the link, or "
+    "use --exclude-scanners ggshield."
+)
 
 
 def ggshield_environment(parent: Mapping[str, str]) -> Dict[str, str]:
@@ -804,15 +835,26 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
         which reads no ignore file and finds a link to a file or to a directory at
         any depth. Each pattern is spelled from the scan root as ggshield resolves it.
 
+        On Windows no pattern is passed: ggshield's walk can enter a junction, and the
+        pattern cannot match a Windows path (see "Links leaving the tree" in the module
+        docstring), so any link that leaves ``target`` refuses it. The platform is read
+        as ``link_exclusions.windows_host()``.
+
         Raises:
             ScannerError: Naming the first link no pattern can name exactly, because
                 its path holds a ``*``, or whose pattern would also leave out a file
-                named like the link plus a newline. ggshield is then not run on
+                named like the link plus a newline, or, on Windows, the first link
+                that leaves ``target`` at all. ggshield is then not run on
                 ``target``.
         """
         root = Path(target).resolve()
+        windows = link_exclusions.windows_host()
         arguments: List[str] = []
         for link in links_leaving_target(target):
+            if windows:
+                raise ScannerError(
+                    link_refusal_text(target, "ggshield", link.path, _WINDOWS_BECAUSE)
+                )
             if link.is_directory:
                 continue
             pattern = link_exclusion_pattern(root, link.path)

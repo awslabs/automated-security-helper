@@ -39,6 +39,14 @@ allows (``get_scan_set.file_links_leaving_tree`` is the walk they share):
   ends on a link loop and is bounded by ``MAX_LINK_DEPTH`` and
   ``MAX_REACHING_PATHS``: a tree over either bound is refused for that tool, with the
   bound named.
+  On Windows two of the tools that follow no link elsewhere can enter one: a junction
+  is a link to a directory that ``os.path.islink`` does not call a link, and the walks
+  of credsweeper (``os.walk``, Python 3.10 and 3.11) and ggshield (pathlib's
+  ``rglob``, 3.9 to 3.11) enter it. ggshield's exclusion of a link to a file also
+  cannot match a Windows path. So there ggshield refuses a target holding any link
+  that leaves it, and credsweeper one holding a link to a directory that leaves it.
+  The platform is read in one place, ``windows_host``, which a test replaces to make
+  another host act as Windows.
 
 The same goes for the operator's ``global_settings.ignore_paths``
 (``ignored_entries``): ASH drops the findings in those paths after the scan, but a
@@ -49,6 +57,7 @@ them out.
 from __future__ import annotations
 
 import os
+import sys
 from bisect import bisect_left
 from pathlib import Path
 from typing import (
@@ -298,6 +307,25 @@ def link_refusal_text(
         f"Not running {tool} on {Path(target).as_posix()}: "
         f"{path!r}: {REASON_LINK_LEAVES_TREE}{reached}, and {because}"
     )
+
+
+def windows_host() -> bool:
+    """Whether ASH runs on Windows, where ggshield and credsweeper need a rule.
+
+    A Windows junction is a link to a directory that ``os.path.islink`` does not call a
+    link, and the walks of credsweeper (``os.walk`` of Python 3.10 and 3.11) and
+    ggshield (pathlib's ``rglob`` of 3.9 to 3.11) enter it, where they enter no
+    symlink. ggshield's ``--exclude`` pattern for a link to a file cannot match a
+    Windows path either. So on Windows ggshield refuses a target that holds any link
+    leaving it, and credsweeper one that holds a link to a directory leaving it (see
+    each scanner module).
+
+    This is the one place those rules read the platform. A test makes a host that is
+    not Windows act as one by replacing this function, and both scanners call it as
+    ``link_exclusions.windows_host()``, not by a name they imported, so one
+    replacement reaches each.
+    """
+    return sys.platform == "win32"
 
 
 class ReachingPathsLimit(Exception):
