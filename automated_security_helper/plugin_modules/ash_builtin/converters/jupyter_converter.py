@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess  # nosec B404 — DEVNULL and the errors of nbconvert's runs; spawns go through the runners below
 import tempfile
+from collections import Counter
 from contextlib import nullcontext
 from pathlib import Path
 from typing import (
@@ -24,6 +25,7 @@ from typing import (
     Literal,
     NamedTuple,
     Optional,
+    Sequence,
     Tuple,
 )
 
@@ -237,9 +239,20 @@ def _invalid_report(stderr: object) -> Optional[_InvalidReport]:
     return _InvalidReport(tuple(cells), elsewhere)
 
 
-#: The cell types nbconvert renders: format 4's three, and format 3's ``heading``.
-_CELL_TYPES = ("code", "markdown", "raw")
-_CELL_TYPES_FORMAT_3 = (*_CELL_TYPES, "heading")
+#: The cell types the notebook format defines for text and not for code: markdown
+#: and raw cells, and the heading cell format 3 adds. nbconvert writes such a cell as
+#: comments or leaves it out, whichever the exporter does, so a converted file that
+#: lacks one has lost no code.
+_TEXT_CELL_TYPES = ("markdown", "raw")
+_TEXT_CELL_TYPES_FORMAT_3 = (*_TEXT_CELL_TYPES, "heading")
+#: The start of a line the python exporter rewrites and does not copy: an IPython
+#: magic (``%``) or shell escape (``!``) becomes a ``get_ipython()`` call, so the line
+#: is not looked for as it is written. A cell whose first line starts ``%%`` is a cell
+#: magic, which the exporter writes as one call, so the cell is not checked.
+_REWRITTEN_LINE_START = ("%", "!")
+_CELL_MAGIC_START = "%%"
+#: The most cells a reason or a warning names; a longer list says how many more.
+_MAX_LISTED_CELLS = 10
 #: The sentence a reason or a warning adds when nbformat numbered the cells after
 #: an upgrade, so the number is not the cell's place in the file.
 _UPGRADED_COUNT = (
@@ -269,24 +282,83 @@ def _cells_as_nbformat_counts(notebook: Dict[str, Any]) -> Tuple[List[Any], bool
     return gathered, True
 
 
-def _readable_as_a_cell(cell: Any, upgraded: bool) -> bool:
-    """Whether ``cell`` reads as a cell nbconvert renders: an object with a cell
-    type it renders and its text as a string or a list of strings.
+def _cell_may_hold_code(cell: Any, upgraded: bool) -> bool:
+    """Whether a converted file that lacks ``cell`` could have lost code: every cell
+    but one of a type the notebook format defines for text.
 
-    A cell that does not is one nbconvert leaves out when nbformat reports it
-    invalid, and its code reaches no scanner. ``upgraded`` is a cell of a format 3
-    notebook, whose code cells keep their text under ``input``.
+    A cell with a type the format does not define, or none, counts: nbconvert leaves
+    such a cell out whatever its source holds, and the source may be code.
+    ``upgraded`` is a cell of a format 3 notebook, which also defines heading cells.
     """
     if not isinstance(cell, dict):
-        return False
+        return True
     kind = cell.get("cell_type")
-    types = _CELL_TYPES_FORMAT_3 if upgraded else _CELL_TYPES
-    if not isinstance(kind, str) or kind not in types:
-        return False
-    text = cell.get("input" if upgraded and kind == "code" else "source")
-    return isinstance(text, str) or (
-        isinstance(text, list) and all(isinstance(part, str) for part in text)
-    )
+    types = _TEXT_CELL_TYPES_FORMAT_3 if upgraded else _TEXT_CELL_TYPES
+    return not (isinstance(kind, str) and kind in types)
+
+
+def _source_lines(cell: Any, upgraded: bool) -> Optional[List[str]]:
+    """The non-blank lines of a cell's source, each stripped, or None when the cell
+    has no source that is text: it is not an object, or its source is neither a
+    string nor a list of strings. ``upgraded`` is a cell of a format 3 notebook,
+    whose code cells keep their text under ``input``.
+    """
+    if not isinstance(cell, dict):
+        return None
+    code = cell.get("cell_type") == "code"
+    text = cell.get("input" if upgraded and code else "source")
+    if isinstance(text, list) and all(isinstance(part, str) for part in text):
+        text = "".join(text)
+    if not isinstance(text, str):
+        return None
+    return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+def _cells_missing_from(converted: str, cells: List[Any], upgraded: bool) -> List[int]:
+    """The numbers of the cells that may hold code and whose source is not in
+    ``converted``, the text of the converted file.
+
+    A cell's source is in the file when each non-blank line of it, stripped, is a
+    line of the file, as many times as the cells write it: two cells that write one
+    line need it twice, so a cell nbconvert left out is not covered by another
+    cell's copy of its lines. A cell that has no source that is text is never in the
+    file. Every cell is checked, whether or not nbformat's report names it, because
+    the report names only the first error it finds. The lines of the file are
+    counted once and each cell takes its own, so the work is linear in the notebook
+    and the converted file together.
+
+    A line that starts with ``%`` or ``!`` is not looked for, and a cell that starts
+    with ``%%`` is not checked: the python exporter rewrites them
+    (``_REWRITTEN_LINE_START``).
+    """
+    lines_of_file = (line.strip() for line in converted.splitlines())
+    available = Counter(line for line in lines_of_file if line)
+    missing: List[int] = []
+    for index, cell in enumerate(cells):
+        if not _cell_may_hold_code(cell, upgraded):
+            continue
+        lines = _source_lines(cell, upgraded)
+        if lines is None:
+            missing.append(index)
+            continue
+        if lines and lines[0].startswith(_CELL_MAGIC_START):
+            continue
+        needed = Counter(
+            line for line in lines if not line.startswith(_REWRITTEN_LINE_START)
+        )
+        if all(available[line] >= count for line, count in needed.items()):
+            available.subtract(needed)
+        else:
+            missing.append(index)
+    return missing
+
+
+def _cell_places(indexes: Sequence[int]) -> str:
+    """``/cells/N`` for each of the first ``_MAX_LISTED_CELLS`` numbers, then how many
+    more there are."""
+    listed = ", ".join(f"/cells/{index}" for index in indexes[:_MAX_LISTED_CELLS])
+    more = len(indexes) - _MAX_LISTED_CELLS
+    return f"{listed} and {more} more" if more > 0 else listed
 
 
 #: The most bytes of UTF-8 the folded part of a converted file's name may take.
@@ -891,21 +963,25 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
         ipynb_file: str,
         notebook: Optional[Dict[str, Any]],
         report: _InvalidReport,
+        converted_text: str,
     ) -> None:
         """Say so when nbconvert exited 0 and wrote a converted file for a notebook
         nbformat reports invalid.
 
-        nbconvert keeps what it can read of such a notebook, so the run reads as a
-        success while a cell may be missing from the converted file. Of the cells
-        the report names, one that ASH cannot read as a cell (no cell type nbconvert
-        renders, or text that is not a string or a list of strings) is one nbconvert
-        leaves out: its code reached no scanner. The notebook is then recorded as a
-        failed input of kind input, as an archive extracted only in part is, so the
-        completeness gate counts it once and a reviewed suppression can accept it;
-        the converted file stays and is scanned. Any other report is a warning
-        that claims no missing code: nbformat checks more than nbconvert needs, an
-        extra key or a count out of range say, and it renders a cell ASH reads as a
-        cell whole.
+        nbconvert keeps what it can read of such a notebook and leaves out the rest,
+        so the run reads as a success while a cell's code may be missing from the
+        converted file. The converted file says which: every cell that may hold code
+        is looked for in ``converted_text``, whether or not the report names it,
+        because nbformat reports only the first error it finds
+        (``_cells_missing_from``). A cell whose source is not in the file is code
+        that reached no scanner, whatever nbformat said about it. The notebook is
+        then recorded as a failed input of kind input, as an archive extracted only
+        in part is, so the completeness gate counts it once and a reviewed
+        suppression can accept it; the converted file stays and is scanned. A place
+        the report names that is no cell of the notebook is recorded the same way.
+        When every such cell is in the file, the report is a warning: nbformat checks
+        more than nbconvert needs, an extra key or a count out of range say, and
+        nbconvert renders such a cell whole.
 
         Only the places are read from the report, and only they are said: it
         quotes the offending value. nbformat reports the first error it finds, so
@@ -913,41 +989,38 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
         """
         shown = relative_display(ipynb_file, self.context.source_dir)
         cells, upgraded = _cells_as_nbformat_counts(notebook or {})
-        counted = _UPGRADED_COUNT if upgraded and report.cells else ""
-        left_out = [
-            index
-            for index in report.cells
-            if index >= len(cells) or not _readable_as_a_cell(cells[index], upgraded)
-        ]
+        counted = _UPGRADED_COUNT if upgraded else ""
+        left_out = sorted(
+            {
+                *_cells_missing_from(converted_text, cells, upgraded),
+                *(index for index in report.cells if index >= len(cells)),
+            }
+        )
         if left_out:
-            one = len(left_out) == 1
-            places = ", ".join(f"/cells/{index}" for index in left_out)
             self.record_failed_input(
                 ipynb_file,
-                f"it was converted only in part: nbformat reports {places} invalid "
-                f"and ASH cannot read {'it' if one else 'them'} as "
-                f"{'a cell' if one else 'cells'}, so {'its' if one else 'their'} "
-                f"code may be missing from the converted file{counted}",
+                "it was converted only in part: nbformat reports it invalid and the "
+                f"converted file does not hold the source of {_cell_places(left_out)}"
+                f", so {'its' if len(left_out) == 1 else 'their'} code may be "
+                f"missing from it{counted}",
                 kind=FailureKind.INPUT,
             )
             return
+        every = "every cell that may hold code is in the converted file"
         if report.cells:
-            places = ", ".join(f"/cells/{index}" for index in report.cells)
-            kind = "a cell" if len(report.cells) == 1 else "cells"
             text = (
                 f"nbconvert converted '{shown}', although nbformat reports it "
-                f"invalid, first at {places}, which ASH reads as {kind}{counted}"
+                f"invalid, first at {_cell_places(report.cells)}; {every}{counted}"
             )
         elif report.elsewhere:
             text = (
                 f"nbconvert converted '{shown}', although nbformat reports it "
-                "invalid at a place outside its cells, so no cell is named"
+                f"invalid at a place outside its cells, so no cell is named; {every}"
             )
         else:
             text = (
                 f"nbconvert converted '{shown}' although nbformat reports it invalid "
-                "at a place it did not name; the converted file may lack what "
-                "nbconvert could not read"
+                f"at a place it did not name; {every}"
             )
         ASH_LOGGER.warning(shown_on_one_line(text), extra=NO_MARKUP)
 
@@ -1802,9 +1875,16 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
                     ipynb_file, self.context.source_dir
                 )
                 # Said only for a notebook that was converted: a run that wrote
-                # nothing is recorded above, and nothing of it was converted.
+                # nothing is recorded above, and nothing of it was converted. The
+                # converted file is read back, since it says which cells nbconvert
+                # left out.
                 if isinstance(report, _InvalidReport):
-                    self._report_invalid_notebook(ipynb_file, parsed, report)
+                    self._report_invalid_notebook(
+                        ipynb_file,
+                        parsed,
+                        report,
+                        converted.read_text(encoding="utf-8", errors="replace"),
+                    )
                 ASH_LOGGER.debug(
                     f"Successfully converted {ipynb_file} to {converted}",
                     extra=NO_MARKUP,

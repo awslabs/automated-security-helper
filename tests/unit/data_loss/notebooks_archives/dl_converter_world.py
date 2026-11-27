@@ -157,6 +157,7 @@ def nbconvert_double(
     exit_code: int = 0,
     reported: Sequence[int] = (),
     dropped: Sequence[int] = (),
+    kept: Sequence[int] = (),
     bare_report: bool = False,
     outside: bool = False,
     printed: str = CANARY,
@@ -166,9 +167,11 @@ def nbconvert_double(
     """A nbconvert that converts the staged copy, leaves out the code cells at
     the indexes in *dropped*, and says on stderr that the cells in *reported*
     do not validate (*bare_report*: that the notebook does not, naming no place;
-    *outside*: naming a place in the notebook's metadata). The text it prints
+    *outside*: naming a place in the notebook's metadata). It writes the code of
+    a cell whose type is not code only for the cells at the indexes in *kept*,
+    which it writes whatever their type. The text it prints
     holds *printed*, the CANARY unless a case sets another, where nbformat quotes
-    the offending value. The exit code, the report, the dropped cells and
+    the offending value. The exit code, the report, the dropped and kept cells and
     *writes_nothing* (exit 0 with no output file) apply to the notebook whose
     first cell id starts with *only*; every other notebook is converted cleanly.
 
@@ -206,7 +209,9 @@ def nbconvert_double(
         }
         text = ""
         for index, cell in enumerate(cells):
-            if (is_target and index in dropped) or cell.get("cell_type") != "code":
+            if is_target and index in dropped:
+                continue
+            if cell.get("cell_type") != "code" and not (is_target and index in kept):
                 continue
             source = cell.get("source", "")
             text += source if isinstance(source, str) else "".join(source)

@@ -6,14 +6,17 @@ of nbconvert: whether it exits 0, whether its stderr holds nbformat's report, an
 whether the report carries a location line for the cell. This module runs the
 real nbconvert, with no double, and records for each case what it did, as junit
 properties: the exit code of each launch, whether its stderr held the report
-"Notebook JSON is invalid", and whether it held a location line for the second
-cell of the middle notebook. The properties are the measurement; nothing here
-asserts which way nbconvert answers.
+"Notebook JSON is invalid", whether it held a location line for the second cell
+of the middle notebook, and whether that cell's code is in the converted file. The
+properties are the measurement; nothing here asserts which way nbconvert answers.
 
 What is asserted holds whichever way it answers. The notebooks beside the bad one
-convert with their code, and the bad notebook is accounted for: it is a failed
-input that names it, or it is converted and a warning names the cell. For a cell
-nbconvert drops, a notebook that is converted and says nothing fails here.
+convert with their code, and the second cell of the bad one is accounted for by the
+converted file. When its code is in the file nothing was lost: there is no failed
+input, and a warning names the cell when nbformat's report did. When its code is not
+in the file, the notebook is a failed input (of kind input when nbconvert exited 0
+and wrote the file). A notebook converted without the cell that says nothing about
+it fails here.
 
 Each launch is read through a wrapper that calls the real launch function and
 returns what it returned, on the route the converter takes (the direct launch of
@@ -91,17 +94,16 @@ def _notebook(prefix: str, codes: list[str], bad=None) -> str:
     )
 
 
-# (id, how the second cell of the middle notebook is made wrong, whether its code is
-# expected to be left out of the converted file). An extra key is the control: the
-# cell is rendered whole.
+# (id, how the second cell of the middle notebook is made wrong). Whether its code
+# ends up in the converted file is what the case measures, not what it assumes; an
+# extra key is the control, the likeliest cell to be rendered whole.
 CASES = {
-    "wrong-type": (lambda cell: {**cell, "source": 5}, True),
-    "missing-field": (
-        lambda cell: {key: value for key, value in cell.items() if key != "cell_type"},
-        True,
-    ),
-    "bad-enum": (lambda cell: {**cell, "cell_type": "not-a-cell-type"}, True),
-    "unknown-field": (lambda cell: {**cell, "dl_extra": True}, False),
+    "wrong-type": lambda cell: {**cell, "source": 5},
+    "missing-field": lambda cell: {
+        key: value for key, value in cell.items() if key != "cell_type"
+    },
+    "bad-enum": lambda cell: {**cell, "cell_type": "not-a-cell-type"},
+    "unknown-field": lambda cell: {**cell, "dl_extra": True},
 }
 
 
@@ -199,7 +201,7 @@ def test_a_cell_nbformat_reports_invalid_is_accounted_for(
     ash_warnings,
     record_property,
 ):
-    bad, code_is_left_out = CASES[case]
+    bad = CASES[case]
     source = Path(test_plugin_context.source_dir)
     paths = {}
     for name, text in {
@@ -222,10 +224,14 @@ def test_a_cell_nbformat_reports_invalid_is_accounted_for(
     failed = [item for item in converter.failed_inputs if item.path == MIDDLE]
     named = any(MIDDLE in message and "/cells/1" in message for message in ash_warnings)
     reported = any(INVALID in stderr for _, _, stderr in launches)
+    located = any(CELL_1_LOCATION.search(stderr) for _, _, stderr in launches)
+    in_the_file = MIDDLE in converted and MIDDLE_CODE[1].strip() in converted[MIDDLE]
     if failed:
         outcome = f"failed input of kind {failed[0].kind}"
     elif MIDDLE not in converted:
         outcome = "not converted and not recorded"
+    elif not in_the_file:
+        outcome = "converted without the cell and not recorded"
     elif named:
         outcome = "converted with a warning naming the cell"
     else:
@@ -244,6 +250,7 @@ def test_a_cell_nbformat_reports_invalid_is_accounted_for(
             str(bool(CELL_1_LOCATION.search(stderr))) for _, _, stderr in launches
         ),
     )
+    record_property("cell_1_is_in_the_converted_file", str(in_the_file))
     record_property("outcome", outcome)
 
     # The notebooks beside the bad one convert with their code.
@@ -252,15 +259,19 @@ def test_a_cell_nbformat_reports_invalid_is_accounted_for(
         for code in codes:
             assert code.strip() in converted[name], (name, code)
 
-    # The bad notebook is accounted for, whichever way nbconvert answered.
-    if failed:
-        assert len(failed) == 1, failed
-    elif code_is_left_out:
-        assert MIDDLE in converted, outcome
-        assert named, outcome
-    else:
-        assert MIDDLE in converted, outcome
-        for code in MIDDLE_CODE:
-            assert code.strip() in converted[MIDDLE], (code, outcome)
-        if reported:
+    # The bad notebook is accounted for by the converted file, whichever way
+    # nbconvert answered.
+    if in_the_file:
+        # The code of the cell is there: nothing was lost, so the report is a warning
+        # and no failed input is recorded, whatever the cell's shape.
+        assert not failed, outcome
+        if located:
             assert named, outcome
+        elif reported:
+            assert any(MIDDLE in message for message in ash_warnings), outcome
+    else:
+        # The cell's code is not there: the notebook is recorded, once. One that
+        # nbconvert converted is recorded as converted only in part.
+        assert len(failed) == 1, outcome
+        if MIDDLE in converted:
+            assert failed[0].kind == "input", outcome
