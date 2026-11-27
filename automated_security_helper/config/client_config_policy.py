@@ -502,26 +502,24 @@ SHIPPED_DEFAULT_DENIED_PATHS = (
     SHIPPED_DEFAULT_DENIED_PATHS[-1]
     | {"/global_settings/history", "/global_settings/history/**"},
 )
-#: The default after the whole sections of dependency-check, ggshield and kingfisher
-#: joined it: each sends something about the scanned repository off the host (package
-#: lookups, the content of every file, a credential it validates), so a client's
-#: runtime override may neither configure, enable nor disable one.
+#: The default after the whole sections of dependency-check, ggshield, kics and
+#: kingfisher joined it: dependency-check looks packages up off the host, ggshield
+#: sends the content of every file, kingfisher sends a credential it validates, and
+#: kics has three sends of its own (error reports, a full-descriptions request and a
+#: version check) that ASH turns off. A client's runtime override may therefore
+#: neither configure, enable nor disable one. For kics the denial is a second layer:
+#: the switches follow KICS's source and the binary's traffic was not captured. No
+#: release has shipped this list, so it is one entry; the next change after a
+#: release that ships it appends its own.
 SHIPPED_DEFAULT_DENIED_PATHS = (
     *SHIPPED_DEFAULT_DENIED_PATHS,
     SHIPPED_DEFAULT_DENIED_PATHS[-1]
     | {
         "/scanners/dependency-check/**",
         "/scanners/ggshield/**",
+        "/scanners/kics/**",
         "/scanners/kingfisher/**",
     },
-)
-#: The default after the whole section of kics joined it: its crash reporter can
-#: reach sentry.io, and the scanner sandbox that grants no network is off by
-#: default, so a client's runtime override may neither configure, enable nor
-#: disable it.
-SHIPPED_DEFAULT_DENIED_PATHS = (
-    *SHIPPED_DEFAULT_DENIED_PATHS,
-    SHIPPED_DEFAULT_DENIED_PATHS[-1] | {"/scanners/kics/**"},
 )
 
 

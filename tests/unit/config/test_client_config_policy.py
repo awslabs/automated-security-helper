@@ -154,6 +154,22 @@ def test_the_current_default_is_a_shipped_default() -> None:
     assert current in ccp.SHIPPED_DEFAULT_DENIED_PATHS
 
 
+def test_the_newest_shipped_list_adds_the_four_whole_sections_in_one_entry() -> None:
+    """No release has shipped either list this entry replaced, so there is one.
+
+    It is the list before it plus the whole sections of the four scanners that send
+    something off the host or hold sends ASH turns off, and nothing else.
+    """
+    older, newest = ccp.SHIPPED_DEFAULT_DENIED_PATHS[-2:]
+    assert newest - older == {
+        "/scanners/dependency-check/**",
+        "/scanners/ggshield/**",
+        "/scanners/kics/**",
+        "/scanners/kingfisher/**",
+    }
+    assert older < newest
+
+
 @pytest.mark.parametrize("shipped", range(len(ccp.SHIPPED_DEFAULT_DENIED_PATHS)))
 def test_a_written_out_shipped_default_still_counts_as_default(shipped: int) -> None:
     listed = sorted(ccp.SHIPPED_DEFAULT_DENIED_PATHS[shipped], reverse=True)
