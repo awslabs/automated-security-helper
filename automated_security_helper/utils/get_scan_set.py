@@ -760,6 +760,28 @@ def _count_files_in_own_output(directory: str, committed: Collection[str] = ()) 
     return len(_files_in_own_output(directory, committed))
 
 
+def _record_files_left_out_of_own_output(
+    directory: str,
+    committed: Collection[str],
+    own_output_counts: Optional[Dict[str, int]],
+    own_output_files: Optional[Dict[str, List[str]]],
+) -> None:
+    """Walk ASH's output directory *directory* once and record what it left out.
+
+    The list goes into *own_output_files* and its length into *own_output_counts*,
+    each when given, so the number a warning states and the names it lists come
+    from one listing: a file written to the directory between two walks could
+    otherwise be in one and not the other.
+    """
+    if own_output_counts is None and own_output_files is None:
+        return
+    left_out = _files_in_own_output(directory, committed)
+    if own_output_counts is not None:
+        own_output_counts[directory] = len(left_out)
+    if own_output_files is not None:
+        own_output_files[directory] = left_out
+
+
 #: The ``ASH_INCLUSIONS`` entries :func:`_excluded_by_ash_itself` restates. A change
 #: to ``ASH_INCLUSIONS`` has to change that function too; a test compares them.
 _RESTATED_ASH_INCLUSIONS = (".git", "**/cdk.out/asset.*", "!**/*.template.json")
@@ -870,6 +892,7 @@ def _count_files_ash_would_scan(
     own_output: Optional[_OwnOutput] = None,
     own_output_counts: Optional[Dict[str, int]] = None,
     named_output_dirs: Optional[AbstractSet[Path]] = None,
+    own_output_files: Optional[Dict[str, List[str]]] = None,
 ) -> int:
     """How many files under *directory* stay in the scan set when no ignore file applies.
 
@@ -878,9 +901,10 @@ def _count_files_ash_would_scan(
     matching each file against a parser. A file ASH leaves out on its own (``.git``,
     CDK assets, the bundled aws-cdk tree, its own output directory *own_output*)
     was not removed by the ignore file that pruned *directory*, so it is not
-    counted. The output directory's files go into *own_output_counts* instead, as
-    they do when the scan-set walk reaches it directly: a pruned parent does not
-    change what they are. So do the other output directories the walk names
+    counted. The output directory's files go into *own_output_counts* instead (their
+    names into *own_output_files* too, when given, from the same listing), as they
+    do when the scan-set walk reaches it directly: a pruned parent does not change
+    what they are. So do the other output directories the walk names
     (*named_output_dirs*, as absolute paths: an earlier run's ``.ash/ash_output``,
     the workspace's output directory), which it leaves out whatever the ignore files
     say.
@@ -911,8 +935,9 @@ def _count_files_ash_would_scan(
                 named_output_dirs is not None
                 and Path(os.path.abspath(candidate)) in named_output_dirs
             ):
-                if own_output_counts is not None:
-                    own_output_counts[candidate] = _count_files_in_own_output(candidate)
+                _record_files_left_out_of_own_output(
+                    candidate, (), own_output_counts, own_output_files
+                )
                 continue
             if _is_bundled_cdk_below(candidate, root_absolute):
                 continue
@@ -1142,6 +1167,7 @@ def _collect_ignorefiles_and_all_files(
     links_not_scanned: Optional[List[str]] = None,
     pruned_directories: Optional[Dict[str, int]] = None,
     directory_links_leaving: Optional[List[str]] = None,
+    own_output_files: Optional[Dict[str, List[str]]] = None,
 ) -> tuple[List[str], List[str]]:
     """Walk the directory tree once to collect ignore files and all file paths.
 
@@ -1221,6 +1247,10 @@ def _collect_ignorefiles_and_all_files(
             warns once the ignore files have been applied, and only for a link they
             do not exclude (:func:`_warn_about_directory_links_not_followed`).
             Left out, each such link is warned about as the walk reaches it.
+        own_output_files: Filled, when given, with each output directory counted in
+            *own_output_counts* (as walked) mapped to the files left out of it: the
+            list that count is the length of, so the caller names exactly the files
+            it counted and does not walk the directory a second time.
 
     Returns a tuple of (ignore_file_paths, all_file_paths).
     """
@@ -1337,10 +1367,9 @@ def _collect_ignorefiles_and_all_files(
             # The committed files are listed below, so they are not among the files
             # left out: counted as both they were warned about as left out and
             # reported in output_dir_file_count while sitting in the scan set.
-            if own_output_counts is not None:
-                own_output_counts[walked] = _count_files_in_own_output(
-                    walked, frozenset(committed)
-                )
+            _record_files_left_out_of_own_output(
+                walked, frozenset(committed), own_output_counts, own_output_files
+            )
             if committed:
                 all_files.extend(committed)
                 warn_about_committed_files(
@@ -1383,7 +1412,12 @@ def _collect_ignorefiles_and_all_files(
             if pruned_counts is not None or pruned_directories is not None:
                 for d in asset_dirs:
                     removed = _count_files_ash_would_scan(
-                        Path(root) / d, path, own, own_output_counts, own_output_dirs
+                        Path(root) / d,
+                        path,
+                        own,
+                        own_output_counts,
+                        own_output_dirs,
+                        own_output_files=own_output_files,
                     )
                     if pruned_counts is not None:
                         pruned_counts[pruned_key] = (
@@ -1479,7 +1513,12 @@ def _collect_ignorefiles_and_all_files(
                 if pruned_counts is None and pruned_directories is None:
                     continue
                 removed = _count_files_ash_would_scan(
-                    Path(root) / d, path, own, own_output_counts, own_output_dirs
+                    Path(root) / d,
+                    path,
+                    own,
+                    own_output_counts,
+                    own_output_dirs,
+                    own_output_files=own_output_files,
                 )
                 if pruned_counts is not None:
                     pruned_counts[pruned_key] = (
@@ -4302,6 +4341,7 @@ def scan_set(
     pruned_counts: Dict[str, int] = {}
     pruned_directories: Dict[str, int] = {}
     own_output_counts: Dict[str, int] = {}
+    own_output_files: Dict[str, List[str]] = {}
     if not imported:
         # Single os.walk pass collects both ignore files and the full file list
         earlier_output_dirs: List[Tuple[str, Path]] = []
@@ -4321,12 +4361,15 @@ def scan_set(
             links_not_scanned=walked_links,
             pruned_directories=pruned_directories,
             directory_links_leaving=directory_links,
+            own_output_files=own_output_files,
         )
         for directory, found in own_output_counts.items():
             if found:
+                # The names come from the listing the count was taken from, so the
+                # sentence lists as many files as it says.
                 left_out_names = [
                     relative_display(left, directory)
-                    for left in _files_in_own_output(directory, frozenset(all_files))
+                    for left in own_output_files[directory]
                 ]
                 ASH_LOGGER.warning(
                     shown_on_one_line(
