@@ -272,3 +272,7 @@ def test_every_entry_unresolvable_denies_and_each_is_named(
     assert str(first) not in text and str(second) not in text
     assert_ash_warning_naming(capture, "grant entry 1 of 2")
     assert_ash_warning_naming(capture, "grant entry 2 of 2")
+    # The loops sit under a CANARY directory: neither the warnings nor the
+    # refusal may repeat any part of the entries.
+    assert_not_echoed(ash_messages(capture))
+    assert_not_echoed([text])
