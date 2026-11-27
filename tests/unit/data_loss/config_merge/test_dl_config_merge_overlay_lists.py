@@ -161,6 +161,26 @@ def test_unknown_field_a_key_the_overlay_read_from_the_environment_is_not_printe
     assert_not_echoed(ash_messages(capture), PLANTED_KEY)
 
 
+def test_unknown_field_a_slashed_key_read_from_the_environment_is_not_printed_in_a_pointer(
+    tmp_path, capture, monkeypatch
+):
+    # A pointer writes "/" in a key as "~1": a value held there is a value the
+    # message must not print in either spelling.
+    slashed = "dl-planted/slashed~value"
+    monkeypatch.setenv("ASH_DL_OVERLAY_LABEL", slashed)
+
+    _resolve(
+        tmp_path,
+        f'scanners:\n  not-loaded:\n    options:\n      "{slashed}": [a, b, c]\n',
+        "scanners:\n  not-loaded:\n    options:\n      ${ASH_DL_OVERLAY_LABEL}: [d]\n",
+    )
+
+    record = assert_ash_warning_naming(capture, "3 of the 3 entries")
+    for spelling in (slashed, "dl-planted~1slashed~0value"):
+        assert spelling not in record.getMessage()
+        assert_not_echoed(ash_messages(capture), spelling)
+
+
 def test_control_an_overlay_alone_has_nothing_to_replace(tmp_path, capture):
     operator = _put(tmp_path / "operator" / "ash.yaml", OPERATOR)
     (tmp_path / "empty").mkdir()

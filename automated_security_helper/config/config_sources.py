@@ -3960,6 +3960,22 @@ def _list_count_text(drop: _Dropped) -> str:
     )
 
 
+def _redacted_report(text: str, values: Sequence[str]) -> str:
+    """``text`` with each environment value hidden, in the spelling a pointer gives it.
+
+    ``_pointer_of`` writes a key with ``~`` as ``~0`` and ``/`` as ``~1``, a
+    spelling ``redact_values`` does not match, so a value read from the
+    environment that holds either would reach the log in a pointer."""
+    from automated_security_helper.config.config_validator import redact_values
+
+    hidden = list(values)
+    for value in values:
+        spelled = _escape(value)
+        if spelled != value and spelled not in hidden:
+            hidden.append(spelled)
+    return redact_values(text, hidden)
+
+
 def _log_merge_report(text: str) -> None:
     reported = _MERGE_REPORTED.get()
     if reported is not None:
@@ -3978,8 +3994,6 @@ def _report_merge_drops(
     A key the model does not read as a field is named as written (a level with
     no model reads none), so a key the environment chose is hidden by value, as
     the chain's report hides it (``_report_chain_drops``)."""
-    from automated_security_helper.config.config_validator import redact_values
-
     for drop in found:
         if drop.spelling:
             text = _spelling_drop_text(drop, "The overlay config", name_every_key=False)
@@ -3989,7 +4003,7 @@ def _report_merge_drops(
                 f"The overlay config replaces the list at {pointer} of the config "
                 f"it is layered over: {_list_count_text(drop)}."
             )
-        _log_merge_report(redact_values(text, environment_values))
+        _log_merge_report(_redacted_report(text, environment_values))
 
 
 def _report_chain_drops(
@@ -4004,8 +4018,6 @@ def _report_chain_drops(
     """
     if not found or state.reader is read_config_file_literally:
         return
-    from automated_security_helper.config.config_validator import redact_values
-
     shown_file = state.shown(file)
     if base is None:
         subject = f"Config {shown_file}"
@@ -4027,7 +4039,7 @@ def _report_chain_drops(
                 f"{_list_count_text(drop)}. To add to that list instead, use a "
                 f"patch add at {pointer}/-."
             )
-        _log_merge_report(redact_values(text, values))
+        _log_merge_report(_redacted_report(text, values))
 
 
 def _unescape(segment: str) -> str:
