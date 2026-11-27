@@ -25,7 +25,12 @@ def test_a_one_megabyte_description_is_written_whole_beside_its_siblings(capture
 
     written = json.loads(serialize_bom(report(document)))
 
+    # The names as a list, not as a dict's keys, so a component written twice shows.
+    assert sorted(c["name"] for c in written["components"]) == [
+        "idna",
+        "jinja2",
+        "markupsafe",
+    ]
     by_name = {c["name"]: c for c in written["components"]}
-    assert sorted(by_name) == ["idna", "jinja2", "markupsafe"]
     assert by_name["jinja2"]["description"] == text
     assert_no_ash_warning(capture)

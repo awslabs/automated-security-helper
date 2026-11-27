@@ -194,7 +194,10 @@ def test_the_model_gives_the_outcome_pinned_for_one_out_of_spec_text(
 ):
     """One text out of spec in the second component, one outcome per case: the
     model refuses a lone surrogate escape and undecodable bytes, and keeps the
-    last of two equal keys. Any other outcome is named in the failure."""
+    last of two equal keys. For the repeated key that means the first value is
+    lost with no warning and no error; refusing a repeated key is the job of the
+    parse that reads the SBOM before it reaches the model, not of the model. Any
+    other outcome is named in the failure."""
     model, observed = _what_the_model_did(build(), read)
 
     assert observed == expected, f"the model gave {observed}, expected {expected}"
