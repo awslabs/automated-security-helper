@@ -113,6 +113,8 @@ def _write(context: PluginContext, name: str, text: str) -> Path:
         ("tests.gitignore", "app.js\n"),
         (".snyk", "exclude: {global: [app.js\n"),
         (".snyk", "exclude: " + "[" * 3000 + "\n"),
+        (".snyk", "exclude:\n  code:\n    - app.js\nexclude: {}\n"),
+        (".snyk", "exclude:\n  code:\n    - app.js\n  code: []\n"),
     ],
     ids=[
         "global",
@@ -124,6 +126,8 @@ def _write(context: PluginContext, name: str, text: str) -> Path:
         "suffixed-gitignore",
         "unparseable",
         "nested-too-deep-to-parse",
+        "repeated-key",
+        "repeated-code-key",
     ],
 )
 def test_a_tree_exclusion_file_refuses_the_scan(
@@ -164,6 +168,14 @@ def test_a_tree_exclusion_file_refuses_the_scan(
         (".snyk", ""),
         (".dcignore", "# only a comment\n\n"),
         (".gitignore", "app.js\n"),
+        (
+            ".snyk",
+            (
+                "version: v1.25.0\nignore:\n"
+                "  SNYK-JS-LODASH-567746:\n    - '*':\n        reason: none\n"
+                "  SNYK-JS-LODASH-567746:\n    - '*':\n        reason: none\n"
+            ),
+        ),
     ],
     ids=[
         "open-source-ignores",
@@ -172,12 +184,17 @@ def test_a_tree_exclusion_file_refuses_the_scan(
         "empty-file",
         "comment-only-dcignore",
         "gitignore",
+        "repeated-ignore-id",
     ],
 )
 def test_a_file_that_excludes_nothing_from_code_test_does_not(
     context: PluginContext, runs: List[List[str]], name: str, text: str
 ) -> None:
     """A .snyk with only open source ignores is common and leaves code test alone.
+
+    So does one that writes an ignore id twice, as a hand-merged file can: a key
+    written twice outside the exclude section cannot change what that section
+    holds, and the scan runs.
 
     ``.gitignore`` is not refused: ASH's own scan set honors it as well
     (utils/get_scan_set.py).

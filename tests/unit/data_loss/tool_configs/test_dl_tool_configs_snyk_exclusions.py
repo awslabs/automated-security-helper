@@ -6,10 +6,12 @@ from automated_security_helper.plugin_modules.ash_snyk_plugins import snyk_code_
 from automated_security_helper.plugin_modules.ash_snyk_plugins.snyk_code_scanner import (
     tree_exclusion_files,
 )
-from tests.unit.data_loss.dl_kit.dl_mutations import UNDECODABLE_UTF8
+from tests.unit.data_loss.dl_kit.dl_mutations import CANARY, UNDECODABLE_UTF8
 from tests.unit.data_loss.dl_kit.dl_oracle import (
+    ash_messages,
     assert_ash_warning_naming,
     assert_no_ash_warning,
+    assert_not_echoed,
 )
 
 pytestmark = [pytest.mark.unit]
@@ -68,8 +70,150 @@ def test_a_file_over_the_size_cap_is_listed(tmp_path):
     assert tree_exclusion_files(source) == [source / "sub" / ".snyk"]
 
 
-def test_a_repeated_exclude_key_is_named_and_judged_by_the_last(tmp_path, capture):
-    body = b"exclude:\n  code:\n    - legacy.js\nexclude: {}\n"
-    source = _tree(tmp_path, body)
-    assert tree_exclusion_files(source) == []
+@pytest.mark.parametrize(
+    ("body", "key"),
+    [
+        pytest.param(
+            f"exclude:\n  code:\n    - {CANARY}\nexclude: {{}}\n",
+            "'exclude'",
+            id="last-writing-empty",
+        ),
+        pytest.param(
+            f"exclude:\n  code:\n    - {CANARY}\n  code: []\n",
+            "'code'",
+            id="code-last-writing-empty",
+        ),
+        pytest.param(
+            f"exclude:\n  global:\n    - {CANARY}\n  global: []\n",
+            "'global'",
+            id="global-last-writing-empty",
+        ),
+    ],
+)
+def test_a_repeated_key_is_named_and_the_file_counts_as_excluding(
+    tmp_path, capture, body, key
+):
+    source = _tree(tmp_path, body.encode("utf-8"))
+    assert tree_exclusion_files(source) == [source / "sub" / ".snyk"]
+    assert_ash_warning_naming(
+        capture, "sub/.snyk", key, "more than once", "counts as excluding"
+    )
+    assert_not_echoed(ash_messages(capture))
+
+
+def test_a_repeated_exclude_key_whose_last_writing_excludes_is_listed_and_named(
+    tmp_path, capture
+):
+    body = f"exclude: {{}}\nexclude:\n  code:\n    - {CANARY}\n"
+    source = _tree(tmp_path, body.encode("utf-8"))
+    assert tree_exclusion_files(source) == [source / "sub" / ".snyk"]
     assert_ash_warning_naming(capture, "sub/.snyk", "'exclude'", "more than once")
+    assert_not_echoed(ash_messages(capture))
+
+
+@pytest.mark.parametrize(
+    ("body", "key"),
+    [
+        pytest.param(
+            f"ignore:\n  one: {CANARY}\n  one: {CANARY}\n",
+            "'one'",
+            id="key-outside-exclude",
+        ),
+        pytest.param(
+            f"version: v1.25.0\nversion: {CANARY}\n",
+            "'version'",
+            id="top-level-key-other-than-exclude",
+        ),
+        pytest.param(
+            f"exclude:\n  iac-drift:\n    - {CANARY}\n  iac-drift:\n    - {CANARY}\n",
+            "'iac-drift'",
+            id="other-section-of-exclude",
+        ),
+        pytest.param(
+            f"ignore:\n  code: {CANARY}\n  code: {CANARY}\n",
+            "'code'",
+            id="code-outside-exclude",
+        ),
+    ],
+)
+def test_a_repeat_outside_the_excluding_keys_is_named_and_does_not_list_the_file(
+    tmp_path, capture, body, key
+):
+    source = _tree(tmp_path, body.encode("utf-8"))
+    assert tree_exclusion_files(source) == []
+    assert_ash_warning_naming(
+        capture,
+        "sub/.snyk",
+        key,
+        "more than once",
+        "judges the file by its exclude sections",
+    )
+    assert_not_echoed(ash_messages(capture))
+
+
+def test_an_uncounted_repeat_leaves_the_exclude_sections_to_decide(tmp_path, capture):
+    """A file that repeats a key outside the excluding keys and also lists a file
+    in ``exclude.code`` is still listed: only the repeat is no reason to list it."""
+    body = (
+        f"ignore:\n  one: {CANARY}\n  one: {CANARY}\n"
+        f"exclude:\n  code:\n    - {CANARY}\n"
+    )
+    source = _tree(tmp_path, body.encode("utf-8"))
+    assert tree_exclusion_files(source) == [source / "sub" / ".snyk"]
+    assert_ash_warning_naming(
+        capture, "sub/.snyk", "'one'", "judges the file by its exclude sections"
+    )
+    assert_not_echoed(ash_messages(capture))
+
+
+#: ``ignore`` repeats a key and is written first, so it holds the first repeat a
+#: walk of the document meets; ``exclude`` repeats ``code``, whose last writing is
+#: empty, and that repeat is the one that counts.
+_COUNTED_AFTER_UNCOUNTED = (
+    f"ignore:\n  one: {CANARY}\n  one: {CANARY}\n"
+    f"exclude:\n  code:\n    - {CANARY}\n  code: []\n"
+)
+
+
+def test_a_counted_repeat_written_after_an_uncounted_one_lists_the_file(
+    tmp_path, capture
+):
+    source = _tree(tmp_path, _COUNTED_AFTER_UNCOUNTED.encode("utf-8"))
+    assert tree_exclusion_files(source) == [source / "sub" / ".snyk"]
+    assert_ash_warning_naming(capture, "sub/.snyk", "counts as excluding")
+    assert_not_echoed(ash_messages(capture))
+
+
+#: The bound the warnings keep on the key, and on the whole message.
+_MESSAGE_BOUND = 2000
+
+
+def test_a_key_of_half_a_megabyte_is_named_by_its_start_and_cut(tmp_path, capture):
+    key = "k" * 400_000 + CANARY
+    # Written as explicit keys: YAML does not allow an implicit key past 1024
+    # characters, and the file must still parse.
+    body = f"ignore:\n  ? {key}\n  : 1\n  ? {key}\n  : 2\n"
+    source = _tree(tmp_path, body.encode("utf-8"))
+    assert tree_exclusion_files(source) == []
+    record = assert_ash_warning_naming(capture, "sub/.snyk", "k" * 40, "cut")
+    assert len(record.getMessage()) < _MESSAGE_BOUND, len(record.getMessage())
+    assert_not_echoed(ash_messages(capture))
+
+
+def test_a_line_list_longer_than_the_bound_is_cut(tmp_path, capture):
+    body = "exclude: {}\n" * 2000
+    source = _tree(tmp_path, body.encode("utf-8"))
+    assert tree_exclusion_files(source) == [source / "sub" / ".snyk"]
+    record = assert_ash_warning_naming(capture, "sub/.snyk", "'exclude'", "cut")
+    assert len(record.getMessage()) < _MESSAGE_BOUND, len(record.getMessage())
+
+
+def test_the_warning_names_the_repeat_that_counts_not_the_one_met_first(
+    tmp_path, capture
+):
+    source = _tree(tmp_path, _COUNTED_AFTER_UNCOUNTED.encode("utf-8"))
+    assert tree_exclusion_files(source) == [source / "sub" / ".snyk"]
+    assert_ash_warning_naming(
+        capture, "sub/.snyk", "'code'", "/exclude", "counts as excluding"
+    )
+    assert_not_echoed(ash_messages(capture))

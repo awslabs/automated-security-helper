@@ -1,4 +1,6 @@
-"""One bad element of an npm lockfile must not drop every entry's identity."""
+"""One bad element of an npm lockfile must not drop every entry's identity,
+unless the element makes the identity ambiguous: a lockfile that writes a key
+twice gives no identity, and says so."""
 
 import copy
 import json
@@ -99,14 +101,19 @@ def test_control_the_fixture_gives_three_entries_with_lines(tmp_path, capture):
     assert_no_ash_warning(capture)
 
 
-def test_an_entry_that_is_not_an_object_is_named_and_the_rest_stay(tmp_path, capture):
+def test_an_entry_that_is_not_an_object_gives_no_identity_and_is_named(
+    tmp_path, capture
+):
+    # An entry left out would let the name and version lookup see one copy of
+    # a package where the file holds two, so the lockfile gives no entries.
     doc = with_value_at(_DOC, "/packages/node_modules~1beta", ["2.0.0", CANARY])
-    text = json_text(doc)
-    entries = _load(tmp_path, text)
-    assert entries is not None
-    assert_siblings_survive(_expected(text), entries, bad_index=1, key=lambda e: e.key)
+    assert _load(tmp_path, json_text(doc)) is None
     assert_ash_warning_naming(
-        capture, "package-lock.json", "'node_modules/beta'", "not an object"
+        capture,
+        "package-lock.json",
+        "'node_modules/beta'",
+        "not an object",
+        "no package identity",
     )
     assert_not_echoed(ash_messages(capture))
 
@@ -146,6 +153,22 @@ def test_an_oversized_description_is_kept(tmp_path):
     assert_siblings_survive(
         _expected(text), entries, bad_index=None, key=lambda e: e.key
     )
+
+
+def test_a_key_a_megabyte_long_is_named_by_its_start_and_cut(tmp_path, capture):
+    # The key is all the warning shows of a left-out entry, so it is cut, and
+    # the warning stays short whatever the key's length. The tail of the key
+    # holds the canary: only the start is named.
+    key = "node_modules/" + "k" * (1024 * 1024) + CANARY
+    doc = copy.deepcopy(_DOC)
+    doc["packages"][key] = ["2.0.0"]
+    assert _load(tmp_path, json_text(doc)) is None
+    record = assert_ash_warning_naming(
+        capture, "package-lock.json", "not an object", key[:40], "cut"
+    )
+    length = len(record.getMessage())
+    assert length < 1024, f"the warning is {length} characters long"
+    assert_not_echoed(ash_messages(capture))
 
 
 def test_an_unknown_field_is_ignored_without_a_warning(tmp_path, capture):
@@ -250,18 +273,23 @@ def test_a_packages_key_whose_last_writing_is_not_an_object_gives_no_entries(
     )
 
 
-def test_a_repeated_entry_key_is_skipped_and_named(tmp_path, capture):
+def test_a_repeated_entry_key_gives_no_identity_and_is_named(tmp_path, capture):
+    # An entry left out would let the name and version lookup see one copy of a
+    # package where the file holds two (see the suppression tests beside this
+    # file), so the lockfile gives no entries at all.
     text = json_text_with_repeated_member(
         _DOC,
         "/packages/node_modules~1beta",
         {"version": "2.1.0", "description": CANARY},
     )
-    entries = _load(tmp_path, text)
-    assert entries is not None
-    survivors = [e for e in _expected(text) if e.key != "node_modules/beta"]
-    assert_siblings_survive(survivors, entries, bad_index=None, key=lambda e: e.key)
+    given = _load(tmp_path, text)
+    assert given is None, f"{len(given or [])} entries given"
     assert_ash_warning_naming(
-        capture, "package-lock.json", "'node_modules/beta'", "more than once"
+        capture,
+        "package-lock.json",
+        "'node_modules/beta'",
+        "more than once",
+        "no package identity",
     )
     assert_not_echoed(ash_messages(capture))
 
@@ -305,12 +333,11 @@ def test_a_lockfile_nested_past_the_reader_answers_none_and_is_named(
     bad=st.integers(min_value=0, max_value=5),
     value=st.sampled_from([["2.0.0"], 7, "text", None]),
 )
-def test_the_bad_entry_decides_nothing_about_the_others(
+def test_an_entry_that_is_not_an_object_gives_no_identity_wherever_it_sits(
     tmp_path, capture, names, bad, value
 ):
-    # An entry that is not an object is left out, and the others keep their
-    # version and line. The entry is also named in a warning, so its absence is
-    # reported and not silent.
+    # Whatever the position of the entry that is not an object, the lockfile
+    # gives no identity and the entry is named in a warning.
     index = bad % len(names)
     packages = {"": {"name": "demo"}}
     for position, name in enumerate(names):
@@ -318,15 +345,11 @@ def test_the_bad_entry_decides_nothing_about_the_others(
     packages[f"node_modules/{names[index]}"] = value
     text = json_text({"name": "demo", "lockfileVersion": 3, "packages": packages})
     capture.clear()
-    entries = _load(example_dir(tmp_path), text)
-    assert entries is not None
-    by_key = _by_key(entries)
-    for position, name in enumerate(names):
-        key = f"node_modules/{name}"
-        if position == index:
-            continue
-        assert by_key[key].version == f"{position + 1}.0.0"
-        assert by_key[key].line == line_of(text, f'"{key}"')
+    assert _load(example_dir(tmp_path), text) is None
     assert_ash_warning_naming(
-        capture, "package-lock.json", f"'node_modules/{names[index]}'", "not an object"
+        capture,
+        "package-lock.json",
+        f"'node_modules/{names[index]}'",
+        "not an object",
+        "no package identity",
     )

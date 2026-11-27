@@ -111,12 +111,23 @@ def _name_from_key(key: str, entry: Dict[str, Any]) -> str:
 
 
 _NAMED_KEY_LIMIT = 10
+_SHOWN_KEY_LIMIT = 200
+
+
+def _shown_key(key: str) -> str:
+    """``key`` as its repr, cut to ``_SHOWN_KEY_LIMIT`` characters, with a mark
+    that says it was cut and how long the key is, so a key of any length takes
+    a bounded place in a warning."""
+    shown = repr(key)
+    if len(shown) <= _SHOWN_KEY_LIMIT:
+        return shown
+    return f"{shown[:_SHOWN_KEY_LIMIT]}... (cut; {len(key)} characters in all)"
 
 
 def _shown_keys(keys: List[str]) -> Tuple[str, bool]:
-    """At most ten keys as their reprs and a count of the rest, and whether
-    there is more than one."""
-    shown = ", ".join(repr(key) for key in keys[:_NAMED_KEY_LIMIT])
+    """At most ten keys as their reprs, each cut to 200 characters, and a count
+    of the rest, and whether there is more than one."""
+    shown = ", ".join(_shown_key(key) for key in keys[:_NAMED_KEY_LIMIT])
     if len(keys) > _NAMED_KEY_LIMIT:
         shown += f" and {len(keys) - _NAMED_KEY_LIMIT} more"
     return shown, len(keys) > 1
@@ -136,8 +147,10 @@ def load_npm_lock_entries(
 ) -> Optional[List[NpmLockEntry]]:
     """Parse an npm v2+ lockfile into its ``packages`` entries.
 
-    Returns None when the file is not an npm lockfile, cannot be read, or has
-    no ``packages`` map (lockfile v1). The root entry (key ``""``) is skipped.
+    Returns None when the file is not an npm lockfile, cannot be read, has no
+    ``packages`` map (lockfile v1), or writes ``packages`` or one of its keys
+    more than once, or holds an entry that is not an object. The root entry
+    (key ``""``) is skipped.
 
     With ``scan_root``, the lockfile is read under the scanned-tree rule
     (``utils/scanned_tree.py``), because the names and versions it holds are copied
@@ -205,13 +218,26 @@ def load_npm_lock_entries(
             "once, so it gives no package identity."
         )
         return None
-    repeated = {
+    repeated = sorted(
         key
         for key, count in Counter(
             key for key, _ in getattr(packages, "pairs", ())
         ).items()
         if count > 1
-    }
+    )
+    if repeated:
+        # Leaving the repeated entry out would let the name and version lookup
+        # see one copy where the file holds two, and give a finding of one copy
+        # the path of the other (``NpmLockIndex.unique_by_name_version`` counts
+        # only what is returned here). Which writing a scanner's line or version
+        # belongs to is not known either, so the lockfile gives no identity.
+        shown, many = _shown_keys(repeated)
+        ASH_LOGGER.warning(
+            f"Lockfile '{lockfile}': the packages key{'s' if many else ''} "
+            f"{shown} {'are' if many else 'is'} written more than once, so the "
+            "lockfile gives no package identity."
+        )
+        return None
 
     # Line numbers: trivy reports each package by the line range of its entry,
     # and the entry starts on the line holding its key. A key is a JSON string
@@ -246,7 +272,7 @@ def load_npm_lock_entries(
     not_objects: List[str] = []
     odd_versions: List[str] = []
     for key, entry in packages.items():
-        if not key or key in repeated:
+        if not key:
             continue
         if not isinstance(entry, dict):
             not_objects.append(key)
@@ -262,21 +288,18 @@ def load_npm_lock_entries(
                 line=key_lines.get(key),
             )
         )
-    if repeated:
-        shown, many = _shown_keys(sorted(repeated))
-        ASH_LOGGER.warning(
-            f"Lockfile '{lockfile}': the packages key{'s' if many else ''} "
-            f"{shown} {'are' if many else 'is'} written more than once, so "
-            f"{'they give' if many else 'it gives'} no package identity."
-        )
     if not_objects:
+        # Leaving the entry out would let the name and version lookup see one
+        # copy of a package where the file holds two, as a repeated key would, so
+        # the lockfile gives no identity.
         shown, many = _shown_keys(not_objects)
         ASH_LOGGER.warning(
             f"Lockfile '{lockfile}': the packages "
             f"{'entries' if many else 'entry'} {shown} "
-            f"{'are not objects' if many else 'is not an object'}, so "
-            f"{'they give' if many else 'it gives'} no package identity."
+            f"{'are not objects' if many else 'is not an object'}, so the "
+            "lockfile gives no package identity."
         )
+        return None
     if odd_versions:
         shown, many = _shown_keys(odd_versions)
         ASH_LOGGER.warning(
