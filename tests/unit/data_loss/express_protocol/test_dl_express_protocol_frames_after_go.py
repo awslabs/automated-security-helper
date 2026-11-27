@@ -37,7 +37,10 @@ pytestmark = [
 ]
 
 PID = 4242
-INT, TERM, HUP = int(signal.SIGINT), int(signal.SIGTERM), int(signal.SIGHUP)
+# Windows has no SIGHUP; the daemon spells it the same way, and every item here
+# is skipped there, so the module only has to be importable.
+INT, TERM = int(signal.SIGINT), int(signal.SIGTERM)
+HUP = int(getattr(signal, "SIGHUP", signal.SIGTERM))
 
 FRAMES = [
     {"op": "signal", "signum": INT},

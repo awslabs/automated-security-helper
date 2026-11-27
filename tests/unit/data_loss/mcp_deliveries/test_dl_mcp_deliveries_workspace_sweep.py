@@ -3,7 +3,6 @@ be removed does not stop the others, entries ASH did not create are never
 touched, and a failed removal is named.
 """
 
-import logging
 import os
 import sys
 import time
@@ -13,7 +12,11 @@ import pytest
 
 from automated_security_helper.cli.mcp import sessions
 from automated_security_helper.cli.mcp.session_paths import mark_session_workspace
-from tests.unit.data_loss.dl_kit.dl_oracle import assert_bytes_unchanged
+from tests.unit.data_loss.dl_kit.dl_oracle import (
+    ash_warnings,
+    assert_ash_warning_naming,
+    assert_bytes_unchanged,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -36,8 +39,11 @@ def root(tmp_path, monkeypatch) -> Path:
 
 def age(path: Path) -> None:
     stamp = time.time() - OLD
+    # Windows cannot set a link's own times (os.utime has no follow_symlinks
+    # there); the symlink fixture is skipped there, so following is the same call.
+    follow = os.utime not in os.supports_follow_symlinks
     for item in [*path.rglob("*"), path]:
-        os.utime(item, (stamp, stamp), follow_symlinks=False)
+        os.utime(item, (stamp, stamp), follow_symlinks=follow)
 
 
 def make_sessions(root: Path) -> None:
@@ -97,7 +103,7 @@ def test_the_three_aged_workspaces_go_and_everything_else_stays(root, untouchabl
     sys.platform == "win32", reason="symbolic links need privileges on Windows"
 )
 def test_a_removal_that_fails_leaves_that_workspace_and_names_it_once(
-    root, untouchables, monkeypatch, caplog
+    root, untouchables, monkeypatch, capture
 ):
     make_sessions(root)
     real = sessions._set_session_state_aside
@@ -108,18 +114,19 @@ def test_a_removal_that_fails_leaves_that_workspace_and_names_it_once(
         return real(session_id, sandbox_path)
 
     monkeypatch.setattr(sessions, "_set_session_state_aside", failing_for_b)
-    with caplog.at_level(logging.WARNING):
-        removed = sessions.sweep_stale_workspaces(TTL)
-        sessions.sweep_stale_workspaces(TTL)
+    removed = sessions.sweep_stale_workspaces(TTL)
+    sessions.sweep_stale_workspaces(TTL)
     assert sorted(removed) == ["sess-a", "sess-c"]
     assert (root / "sess-b" / "results.json").read_bytes() == b"{sess-b}"
+    assert_ash_warning_naming(
+        capture, "The TTL sweep could not remove session 'sess-b'"
+    )
     named = [
-        record.getMessage()
-        for record in caplog.records
-        if record.levelno == logging.WARNING
-        and "The TTL sweep could not remove session 'sess-b'" in record.getMessage()
+        record
+        for record in ash_warnings(capture)
+        if "could not remove session 'sess-b'" in record.getMessage()
     ]
-    assert len(named) == 1, caplog.text
+    assert len(named) == 1, [record.getMessage() for record in named]
     assert_untouched(untouchables)
 
 

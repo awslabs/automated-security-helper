@@ -26,6 +26,12 @@ from tests.unit.data_loss.express_protocol.dl_express_doubles import (
 
 pytestmark = pytest.mark.unit
 
+#: The client hands its descriptors over with socket.send_fds, which exists only
+#: where sockets can send ancillary data.
+posix_only = pytest.mark.skipif(
+    not runtime.express_supported(), reason="express mode runs on POSIX only"
+)
+
 BAD_CODE_NOTE = (
     "ash express: the daemon reported an exit code that is not a whole "
     "number from 0 to 255"
@@ -46,6 +52,7 @@ def exit_frame_of(code) -> bytes:
     return frame_bytes(json_text({"exit": code}))
 
 
+@posix_only
 @pytest.mark.parametrize("code", [0, 3, 255])
 def test_a_whole_exit_status_is_returned_exactly(monkeypatch, capsys, code):
     result, err = run_client(monkeypatch, capsys, exit_frame_of(code))
@@ -53,6 +60,7 @@ def test_a_whole_exit_status_is_returned_exactly(monkeypatch, capsys, code):
     assert err == ""
 
 
+@posix_only
 @pytest.mark.parametrize(
     "code",
     [
@@ -77,22 +85,27 @@ def test_an_exit_code_that_is_not_a_status_is_named_and_read_as_one(
 ):
     result, err = run_client(monkeypatch, capsys, exit_frame_of(code))
     assert result == ("exit", 1)
+    # True equals 1: only the type tells the base's answer from the fix's.
+    assert type(result[1]) is int
     assert BAD_CODE_NOTE in err
     assert_not_echoed([err])
 
 
+@posix_only
 def test_an_exit_code_of_nan_is_named_and_read_as_one(monkeypatch, capsys):
     result, err = run_client(monkeypatch, capsys, frame_bytes('{"exit": NaN}'))
     assert result == ("exit", 1)
     assert BAD_CODE_NOTE in err
 
 
+@posix_only
 def test_a_lone_surrogate_exit_code_is_named_and_read_as_one(monkeypatch, capsys):
     result, err = run_client(monkeypatch, capsys, exit_frame_of("3" + LONE_SURROGATE))
     assert result == ("exit", 1)
     assert BAD_CODE_NOTE in err
 
 
+@posix_only
 def test_a_frame_without_an_exit_member_is_passed_over(monkeypatch, capsys):
     result, err = run_client(
         monkeypatch, capsys, frame_bytes(json_text({"done": True}))
@@ -103,6 +116,7 @@ def test_a_frame_without_an_exit_member_is_passed_over(monkeypatch, capsys):
     )
 
 
+@posix_only
 def test_an_oversized_exit_frame_is_named_and_read_as_one(monkeypatch, capsys):
     frame = b'{"exit":3,"pad":"' + b"a" * runtime.MAX_FRAME_BYTES + b'"}' + b"\n"
     result, err = run_client(monkeypatch, capsys, frame)
@@ -110,6 +124,7 @@ def test_an_oversized_exit_frame_is_named_and_read_as_one(monkeypatch, capsys):
     assert "lost the daemon mid-scan (frame exceeds the size cap" in err
 
 
+@posix_only
 def test_undecodable_bytes_in_the_exit_frame_are_named(monkeypatch, capsys):
     frame = b'{"exit":3,"note":"' + UNDECODABLE_UTF8 + b'"}' + b"\n"
     result, err = run_client(monkeypatch, capsys, frame)
@@ -117,6 +132,7 @@ def test_undecodable_bytes_in_the_exit_frame_are_named(monkeypatch, capsys):
     assert "lost the daemon mid-scan (frame is not JSON" in err
 
 
+@posix_only
 def test_a_repeated_exit_member_is_named_and_not_read_as_success(monkeypatch, capsys):
     text = json_text_with_repeated_member({"exit": 3}, "/exit", 0)
     result, err = run_client(monkeypatch, capsys, frame_bytes(text))
@@ -127,12 +143,14 @@ def test_a_repeated_exit_member_is_named_and_not_read_as_success(monkeypatch, ca
     ) in err
 
 
+@posix_only
 def test_an_exit_frame_cut_short_is_named(monkeypatch, capsys):
     result, err = run_client(monkeypatch, capsys, b'{"exit":')
     assert result == ("exit", 1)
     assert "connection ended mid-frame" in err
 
 
+@posix_only
 def test_an_unknown_member_beside_the_exit_code_is_ignored(monkeypatch, capsys):
     frame = frame_bytes(json_text({"exit": 3, "colour": "blue"}))
     result, err = run_client(monkeypatch, capsys, frame)
