@@ -21,6 +21,8 @@ from tests.unit.data_loss.dl_kit.dl_oracle import (
 
 pytestmark = pytest.mark.unit
 
+SCHEMA_LINE = "# yaml-language-server: $schema=https://example.invalid/AshConfig.json"
+
 
 @pytest.fixture
 def cfg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -61,8 +63,7 @@ def test_every_suppression_survives_the_fix_and_the_missing_line_end_is_added(cf
 
 
 def test_a_schema_only_comment_is_kept_and_not_reported(cfg, capture):
-    text = "# yaml-language-server: $schema=https://example.invalid/AshConfig.json\n"
-    text += LINT_FIXTURE.split("\n", 1)[1]
+    text = SCHEMA_LINE + "\n" + LINT_FIXTURE.split("\n", 1)[1]
     for comment in (
         "  # agreed in review",
         "    # Reviewed entries.\n",
@@ -72,10 +73,14 @@ def test_a_schema_only_comment_is_kept_and_not_reported(cfg, capture):
         "    #   reason: reviewed four\n",
     ):
         text = text.replace(comment, "", 1)
+    # The edits took: the schema line is the only comment left in the input.
+    assert text.count("#") == 1, text
     write_text(cfg, text)
     result = _lint_fix(cfg)
     assert "Fixed 1 issue" in result.output, result.output
-    assert "rewrite removed" not in " ".join(ash_messages(capture))
+    # The file's own schema line is still its first line, and nothing was said.
+    assert cfg.read_text(encoding="utf-8").startswith(SCHEMA_LINE + "\n")
+    assert_no_ash_warning(capture)
 
 
 def test_a_fix_that_applies_nothing_writes_nothing_and_reports_nothing(cfg, capture):
@@ -84,7 +89,7 @@ def test_a_fix_that_applies_nothing_writes_nothing_and_reports_nothing(cfg, capt
     before = cfg.read_bytes()
     _lint_fix(cfg)
     assert_bytes_unchanged(cfg, before)
-    assert "rewrite removed" not in " ".join(ash_messages(capture))
+    assert_no_ash_warning(capture)
 
 
 def _assert_refused(result, cfg: Path, before: bytes, *words: str) -> None:
@@ -109,7 +114,16 @@ def test_an_environment_reference_in_the_file_is_refused_and_untouched(
     )
     before = cfg.read_bytes()
     result = _lint_fix(cfg)
-    _assert_refused(result, cfg, before, "environment")
+    # The refusal's own words. "environment" alone is part of this test's
+    # temporary directory name, which the header line prints before any refusal,
+    # so a refusal for another reason would have met it.
+    _assert_refused(
+        result,
+        cfg,
+        before,
+        "would replace each of the environment references",
+        "make these fixes by hand",
+    )
     assert_not_echoed([result.output])
 
 

@@ -27,17 +27,32 @@ def base_config() -> AshConfig:
     )
 
 
-def install_profile(name: str, tmp_path: Path, config: AshConfig) -> None:
-    """Write ``config`` under tmp_path, register it as profile ``name`` and install
-    the registry, as the select_profile tests of the MCP tools do."""
+def install_profiles(tmp_path: Path, configs: Dict[str, AshConfig]) -> None:
+    """Write each config under tmp_path, register them as the profiles their keys
+    name and install the registry.
+
+    The registry is replaced by the call, so profiles a test needs together are
+    installed by one call.
+    """
     from automated_security_helper.cli.mcp.profile_registry import (
         register_profiles,
         set_profile_registry,
     )
 
-    file = tmp_path / f"{name}.yaml"
-    file.write_text(yaml.safe_dump(config.model_dump(by_alias=True)), encoding="utf-8")
-    set_profile_registry(register_profiles([f"{name}={file}"]))
+    specs = []
+    for name, config in configs.items():
+        file = tmp_path / f"{name}.yaml"
+        file.write_text(
+            yaml.safe_dump(config.model_dump(by_alias=True)), encoding="utf-8"
+        )
+        specs.append(f"{name}={file}")
+    set_profile_registry(register_profiles(specs))
+
+
+def install_profile(name: str, tmp_path: Path, config: AshConfig) -> None:
+    """Write ``config`` under tmp_path, register it as profile ``name`` and install
+    the registry, as the select_profile tests of the MCP tools do."""
+    install_profiles(tmp_path, {name: config})
 
 
 def profile_with_open_overrides(project_name: str = "demo") -> AshConfig:

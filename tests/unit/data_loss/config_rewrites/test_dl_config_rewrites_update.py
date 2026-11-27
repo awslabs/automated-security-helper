@@ -41,6 +41,22 @@ PLUGIN_SECTIONS = textwrap.dedent(
     """
 )
 
+# A suppression whose reason is a block scalar: a comment on its header line
+# (line 6), and a '#' line among the scalar's own lines (line 8).
+BLOCK_SCALAR_CONFIG = textwrap.dedent(
+    f"""\
+    project_name: demo
+    global_settings:
+      suppressions:
+        - rule_id: B101
+          path: src/one.py
+          reason: |  # note {CANARY}
+            reviewed one
+            # not a comment
+            in two lines
+    """
+)
+
 
 @pytest.fixture
 def cfg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -87,21 +103,20 @@ def test_an_append_onto_a_mapping_is_refused_and_the_file_is_untouched(cfg):
     write_text(cfg, COMMENTED_CONFIG)
     before = cfg.read_bytes()
     result = _update(cfg, 'global_settings+={"severity_threshold": "' + CANARY + '"}')
+    # The refusal itself, not a crash: a command that raised anything else, or
+    # that exited for another reason, would leave the file as it was too.
+    assert isinstance(result.exception, SystemExit), result.output
     assert result.exit_code == INVALID_CONFIG_EXIT, result.output
     assert "global_settings" in result.output
     assert "holds a mapping, not a list" in result.output
     assert "Appended to global_settings" not in result.output
     assert_not_echoed([result.output])
     assert_bytes_unchanged(cfg, before)
-
-
-def test_an_append_onto_a_mapping_keeps_the_other_global_settings(cfg):
-    write_text(cfg, COMMENTED_CONFIG)
-    _update(cfg, 'global_settings+={"severity_threshold": "LOW"}')
+    # What the append would have replaced is still in the file: the other
+    # global setting and every suppression.
     data = yaml.safe_load(cfg.read_text(encoding="utf-8"))
-    assert [e["rule_id"] for e in data["global_settings"]["suppressions"]] == list(
-        SUPPRESSION_IDS
-    )
+    assert data["global_settings"]["severity_threshold"] == "MEDIUM"
+    assert rule_fields(suppressions_of(cfg)) == _expected_suppressions()
 
 
 def test_an_append_onto_the_suppressions_list_still_applies(cfg):
@@ -118,7 +133,14 @@ def test_an_append_onto_the_suppressions_list_still_applies(cfg):
 def test_an_append_onto_a_key_the_file_lacks_is_not_refused_as_a_mapping(cfg):
     write_text(cfg, "project_name: demo\n")
     result = _update(cfg, 'external_reports_to_include+=["/work/one.sarif"]')
+    # Applied, not refused for any reason: a crash or another refusal would not
+    # print the mapping phrase either.
+    assert result.exception is None, result.output
+    assert result.exit_code == 0, result.output
     assert "holds a mapping" not in result.output
+    data = yaml.safe_load(cfg.read_text(encoding="utf-8"))
+    assert data["external_reports_to_include"] == ["/work/one.sarif"]
+    assert data["project_name"] == "demo"
 
 
 def test_a_section_no_plugin_declares_is_written_with_a_warning(cfg, capture):
@@ -165,13 +187,53 @@ def test_a_custom_schema_line_is_not_reported_when_kept(cfg, capture):
     assert "1 comment" not in removed
 
 
-def test_a_dry_run_writes_nothing_and_reports_nothing(cfg, capture):
+def test_a_comment_on_a_block_scalar_header_is_reported(cfg, capture):
+    write_text(cfg, BLOCK_SCALAR_CONFIG)
+    result = _update(cfg, "project_name=renamed")
+    assert result.exit_code == 0, result.output
+    # The header's comment only: the '#' line below it is the entry's own text.
+    assert_ash_warning_naming(capture, ".ash.yaml", "1 comment line (line 6)")
+    assert_not_echoed(ash_messages(capture))
+    assert_not_echoed([result.output])
+    entry = suppressions_of(cfg)[0]
+    assert entry["rule_id"] == "B101"
+    assert entry["reason"].splitlines() == [
+        "reviewed one",
+        "# not a comment",
+        "in two lines",
+    ]
+
+
+def test_a_dry_run_says_what_the_rewrite_would_remove_and_writes_nothing(cfg, capture):
     write_text(cfg, COMMENTED_CONFIG)
     before = cfg.read_bytes()
     result = _update(cfg, "project_name=renamed", extra=["--dry-run"])
     assert result.exit_code == 0, result.output
+    # The removals the real run reports (the first test of this module), in the
+    # conditional: this command rewrites nothing.
+    record = assert_ash_warning_naming(
+        capture,
+        ".ash.yaml",
+        "3 comment lines",
+        "lines 1, 4 and 6",
+        "'build' section (line 16)",
+    )
+    message = record.getMessage()
+    assert "would be rewritten" in message, message
+    assert "would remove" in message, message
+    assert "was rewritten" not in message, message
+    assert_not_echoed(ash_messages(capture))
+    assert_not_echoed([result.output])
     assert_bytes_unchanged(cfg, before)
-    assert "rewrite removed" not in " ".join(ash_messages(capture))
+
+
+def test_a_dry_run_that_would_remove_nothing_says_nothing(cfg, capture):
+    write_text(cfg, "project_name: demo\n")
+    before = cfg.read_bytes()
+    result = _update(cfg, "project_name=renamed", extra=["--dry-run"])
+    assert result.exit_code == 0, result.output
+    assert_no_ash_warning(capture)
+    assert_bytes_unchanged(cfg, before)
 
 
 def test_a_json_config_reports_its_build_section_without_a_line(
@@ -187,7 +249,13 @@ def test_a_json_config_reports_its_build_section_without_a_line(
         ["update", "--config", str(path), "--set", "project_name=renamed"]
     )
     assert result.exit_code == 0, result.output
-    assert_ash_warning_naming(capture, ".ash.json", "the 'build' section")
+    record = assert_ash_warning_naming(capture, ".ash.json", "the 'build' section")
+    # JSON has no lines to name, so the report gives none.
+    assert "(line" not in record.getMessage()
+    # The section it names is gone from the file, and the rest was written.
+    written = json.loads(path.read_text(encoding="utf-8"))
+    assert "build" not in written
+    assert written["project_name"] == "renamed"
 
 
 def test_a_value_the_model_refuses_is_refused_and_the_file_is_untouched(cfg):
@@ -247,7 +315,9 @@ def test_an_environment_reference_in_the_file_is_refused_and_untouched(
     result = _update(cfg, "fail_on_findings=false")
     assert isinstance(result.exception, SystemExit), result.output
     assert result.exit_code == 1, result.output
-    assert "environment" in result.output
+    # The refusal's own sentence: "environment" alone is part of this test's
+    # temporary directory name, which the refusal prints with the config path.
+    assert "would replace each reference with the value it has now" in result.output
     assert_not_echoed([result.output])
     assert_bytes_unchanged(cfg, before)
 
@@ -276,7 +346,10 @@ def test_a_file_changed_while_the_command_runs_is_refused(cfg, monkeypatch):
     before = cfg.read_bytes()
     result = _update(cfg, "project_name=renamed")
     assert result.exit_code == INVALID_CONFIG_EXIT, result.output
-    assert "changed" in result.output
+    # The refusal's own sentence: "changed" alone also matches "unchanged", the
+    # "# changed" line the second read adds if it were echoed, and this test's
+    # temporary directory name.
+    assert "the file changed while this command was reading it" in result.output
     assert_bytes_unchanged(cfg, before)
 
 
@@ -289,7 +362,9 @@ def test_an_oversized_file_is_refused_and_untouched(cfg):
     result = _update(cfg, "project_name=renamed")
     assert isinstance(result.exception, SystemExit), result.output
     assert result.exit_code != 0, result.output
-    assert ".ash.yaml" in result.output, result.output
+    # The bound's own words: the config path is in every message this command
+    # prints, so ".ash.yaml" says nothing about why it refused.
+    assert "is larger than" in result.output, result.output
     assert_bytes_unchanged(cfg, before)
 
 
@@ -301,7 +376,8 @@ def test_a_file_that_does_not_decode_is_refused_and_untouched(cfg):
     result = _update(cfg, "project_name=renamed")
     assert isinstance(result.exception, SystemExit), result.output
     assert result.exit_code != 0, result.output
-    assert ".ash.yaml" in result.output, result.output
+    # The parse refusal's own words, which give the byte's offset and not its value.
+    assert "not UTF-8 at byte offset" in result.output, result.output
     assert_bytes_unchanged(cfg, before)
 
 

@@ -123,7 +123,9 @@ def test_an_environment_reference_in_the_file_is_refused_and_untouched(
     result = _wizard(cfg)
     assert isinstance(result.exception, SystemExit), result.output
     assert result.exit_code == 1, result.output
-    assert "environment" in result.output
+    # The refusal's own sentence: "environment" alone is part of this test's
+    # temporary directory name, which the refusal prints with the config path.
+    assert "would replace each reference with the value it has now" in result.output
     assert_not_echoed([result.output])
     assert_bytes_unchanged(cfg, before)
 
@@ -138,7 +140,10 @@ def test_an_unknown_top_level_key_is_kept_and_no_removal_names_it(cfg, capture):
 
 
 def test_a_suppression_without_a_reason_is_refused_and_untouched(cfg):
-    write_text(cfg, COMMENTED_CONFIG.replace("      reason: reviewed three\n", ""))
+    mutated = COMMENTED_CONFIG.replace("      reason: reviewed three\n", "")
+    # The edit took: without it the file would load and the wizard would run.
+    assert mutated != COMMENTED_CONFIG
+    write_text(cfg, mutated)
     before = cfg.read_bytes()
     result = _wizard(cfg)
     # The entry model requires a reason, so the file does not load and the
@@ -151,22 +156,20 @@ def test_a_suppression_without_a_reason_is_refused_and_untouched(cfg):
 
 
 def test_a_suppression_path_outside_the_tree_is_kept_as_written(cfg):
-    write_text(cfg, COMMENTED_CONFIG.replace("src/three.py", "../outside/three.py"))
-    before = cfg.read_bytes()
+    mutated = COMMENTED_CONFIG.replace("src/three.py", "../outside/three.py")
+    # The edit took: the input holds the outside path the case is about.
+    assert mutated != COMMENTED_CONFIG
+    write_text(cfg, mutated)
     result = _wizard(cfg)
-    if isinstance(result.exception, SystemExit) and result.exit_code != 0:
-        assert result.exit_code == INVALID_CONFIG_EXIT, result.output
-        # Not "path" alone: the config's own temporary path always holds it.
-        assert "suppressions" in result.output, result.output
-        assert "outside" in result.output or "three.py" in result.output, result.output
-        assert_bytes_unchanged(cfg, before)
-    else:
-        assert result.exit_code == 0, result.output
-        assert [e["path"] for e in suppressions_of(cfg)] == [
-            "src/one.py",
-            "src/two.py",
-            "../outside/three.py",
-        ]
+    # Neither the entry model nor the wizard's load judges where a suppression's
+    # path points (it is a pattern), so the file loads and every entry is written
+    # back as it was: the path as typed and the reason the entry already had.
+    assert result.exit_code == 0, result.output
+    assert rule_fields(suppressions_of(cfg)) == [
+        ("B101", "src/one.py", "reviewed one"),
+        ("B102", "src/two.py", "reviewed two"),
+        ("B103", "../outside/three.py", "reviewed three"),
+    ]
 
 
 def test_an_oversized_file_is_refused_and_untouched(cfg):
@@ -179,7 +182,9 @@ def test_an_oversized_file_is_refused_and_untouched(cfg):
     result = _wizard(cfg)
     assert isinstance(result.exception, SystemExit), result.output
     assert result.exit_code != 0, result.output
-    assert ".ash.yaml" in result.output, result.output
+    # The bound's own words: the config path is in every message this command
+    # prints, so ".ash.yaml" says nothing about why it refused.
+    assert "is larger than" in result.output, result.output
     assert_bytes_unchanged(cfg, before)
 
 
@@ -193,11 +198,26 @@ def test_a_file_that_does_not_decode_is_refused_and_untouched(cfg):
     result = _wizard(cfg)
     assert isinstance(result.exception, SystemExit), result.output
     assert result.exit_code != 0, result.output
-    assert ".ash.yaml" in result.output, result.output
+    # The parse refusal's own words, which give the byte's offset and not its value.
+    assert "not UTF-8 at byte offset" in result.output, result.output
     assert_bytes_unchanged(cfg, before)
 
 
 def test_a_refused_wizard_run_logs_no_rewrite_warning(cfg, capture):
-    write_text(cfg, "project_name: demo\nfail_on_incomplete_scanners: sometimes\n")
-    _wizard(cfg)
+    # COMMENTED_CONFIG holds three comment lines and a build section, which a
+    # removal report run before or after the refusal would name.
+    mutated = COMMENTED_CONFIG.replace(
+        "project_name: demo\n",
+        "project_name: demo\nfail_on_incomplete_scanners: sometimes\n",
+        1,
+    )
+    # The edit took: the input holds the value the model refuses.
+    assert mutated != COMMENTED_CONFIG
+    write_text(cfg, mutated)
+    before = cfg.read_bytes()
+    result = _wizard(cfg)
+    assert isinstance(result.exception, SystemExit), result.output
+    assert result.exit_code == INVALID_CONFIG_EXIT, result.output
+    assert "fail_on_incomplete_scanners" in result.output, result.output
+    assert_bytes_unchanged(cfg, before)
     assert_no_ash_warning(capture)
