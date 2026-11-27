@@ -537,13 +537,15 @@ class TestInvocation:
 
 
 class TestLinkRule:
-    """Which link leaving the tree KICS reads.
+    """Which link leaving the tree KICS reads: every one.
 
-    KICS opens a link to a file when its name's extension is one a parser lists, and
-    reads a name with no extension whole to tell whether it holds a Dockerfile. It
-    ignores a link to a directory, unless the link is below a Helm chart, whose loader
-    follows every link. The extensions are written out here from the parsers'
-    ``SupportedExtensions`` (v2.1.20), not taken from the code under test.
+    A JSON or YAML value that names a path is joined to the directory of the file
+    that holds it and opened, through a link of any name, to a file or to a directory,
+    and a Helm chart's loader follows every link below it. KICS' own walk opens a link
+    to a file when its name's extension is one a parser lists, and reads a name with
+    no extension whole to tell whether it holds a Dockerfile. The extensions are
+    written out here from the parsers' ``SupportedExtensions`` (v2.1.20), not taken
+    from the code under test.
     """
 
     @pytest.mark.parametrize(
@@ -605,17 +607,19 @@ class TestLinkRule:
             "Dockerfile.dev",
         ],
     )
-    def test_a_link_to_a_file_with_any_other_extension_is_not_read(
+    def test_a_link_to_a_file_with_any_other_extension_is_read_too(
         self, tmp_path, path
     ):
-        assert not kics_reads_link(LinkLeavingTree(path, False), tmp_path)
+        """A value in a JSON or YAML file can name a file of any name."""
+        assert kics_reads_link(LinkLeavingTree(path, False), tmp_path)
 
     @pytest.mark.parametrize(
         "path",
         ["creds", "a/b/c", "creds.json", "x.yaml", "Dockerfile", ".venv/lib64"],
     )
-    def test_a_link_to_a_directory_outside_a_chart_is_not_read(self, tmp_path, path):
-        assert not kics_reads_link(LinkLeavingTree(path, True), tmp_path)
+    def test_a_link_to_a_directory_outside_a_chart_is_read_too(self, tmp_path, path):
+        """A value that joins a path below the link opens a file through it."""
+        assert kics_reads_link(LinkLeavingTree(path, True), tmp_path)
 
     @pytest.mark.parametrize(
         "path, is_directory",
@@ -639,12 +643,12 @@ class TestLinkRule:
         assert kics_reads_link(LinkLeavingTree("data.txt", False), tmp_path)
         assert kics_reads_link(LinkLeavingTree("a/b", True), tmp_path)
 
-    def test_a_link_beside_a_chart_is_judged_by_its_own_name(self, tmp_path):
+    def test_a_link_beside_a_chart_is_read_too(self, tmp_path):
         (tmp_path / "deploy" / "chart").mkdir(parents=True)
         (tmp_path / "deploy" / "chart" / "Chart.yaml").write_text("name: demo\n")
 
-        assert not kics_reads_link(LinkLeavingTree("deploy/data.txt", False), tmp_path)
-        assert not kics_reads_link(LinkLeavingTree("deploy/other", True), tmp_path)
+        assert kics_reads_link(LinkLeavingTree("deploy/data.txt", False), tmp_path)
+        assert kics_reads_link(LinkLeavingTree("deploy/other", True), tmp_path)
         assert kics_reads_link(LinkLeavingTree("deploy/data.json", False), tmp_path)
 
 
@@ -652,7 +656,7 @@ class TestLinkRule:
     sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
 )
 class TestLinks:
-    """A link leaving the tree stops the scan only when KICS reads it."""
+    """A link leaving the tree stops the scan, whatever it is: KICS can read any."""
 
     @pytest.fixture
     def outside(self, tmp_path) -> Path:
@@ -706,7 +710,8 @@ class TestLinks:
 
         text = str(refused.value)
         assert f"'{rel}': link leaves the scanned tree" in text, text
-        assert "kics opens a link whose name ends in a file type it scans" in text
+        assert "kics opens any path a JSON or YAML value in the tree names" in text
+        assert "follows every link inside a Helm chart" in text
         assert "--exclude-scanners kics" in text
         assert fake.calls == []
 
@@ -756,18 +761,68 @@ class TestLinks:
             "virtual environment directory",
         ],
     )
-    def test_any_other_link_is_run_on_and_never_named(
+    def test_any_other_link_is_refused_too(
         self, tree, tmp_path, outside, kics_install, monkeypatch, rel, leads_to
     ):
         self._link(tree, rel, outside / leads_to)
         fake = FakeKics()
 
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        text = str(refused.value)
+        assert f"'{rel}': link leaves the scanned tree" in text, text
+        assert "--exclude-scanners kics" in text
+        assert fake.calls == []
+
+    def test_a_directory_a_value_in_a_file_joins_a_path_to_is_refused(
+        self, tree, tmp_path, outside, kics_install, monkeypatch
+    ):
+        """``t.yaml`` holds ``creds/config.json``, and ``creds`` leaves the tree."""
+        (tree / "t.yaml").write_text("path: creds/config.json\n", encoding="utf-8")
+        (outside / "dir" / "config.json").write_text("{}\n", encoding="utf-8")
+        self._link(tree, "creds", outside / "dir")
+        fake = FakeKics()
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        text = str(refused.value)
+        assert "'creds': link leaves the scanned tree" in text, text
+        assert fake.calls == []
+
+    def test_a_link_in_a_directory_a_chart_links_to_is_refused(
+        self, tree, tmp_path, outside, kics_install, monkeypatch
+    ):
+        """``chart/files`` leads to ``shared``, whose ``key.pem`` leaves the tree."""
+        (tree / "chart").mkdir()
+        (tree / "chart" / "Chart.yaml").write_text("name: demo\nversion: 0.1.0\n")
+        (tree / "shared").mkdir()
+        (tree / "shared" / "key.pem").symlink_to(outside / "notes.txt")
+        (tree / "chart" / "files").symlink_to("../shared", target_is_directory=True)
+        fake = FakeKics()
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        text = str(refused.value)
+        assert "'shared/key.pem': link leaves the scanned tree" in text, text
+        assert fake.calls == []
+
+    def test_a_tree_with_no_link_leaving_it_still_runs(
+        self, tree, tmp_path, kics_install, monkeypatch
+    ):
+        """The same names, with ``creds`` a directory of the tree's own."""
+        (tree / "t.yaml").write_text("path: creds/config.json\n", encoding="utf-8")
+        (tree / "creds").mkdir()
+        (tree / "creds" / "config.json").write_text("{}\n", encoding="utf-8")
+        fake = FakeKics()
+
         report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
 
-        assert [link.path for link in links_leaving_target(tree)] == [rel]
+        assert links_leaving_target(tree) == []
         assert _findings(report) == POSITIVE_EXPECTED
         assert len(fake.calls) == 1
-        assert not [arg for arg in fake.argv if arg.endswith(rel)]
 
     def test_a_link_that_stays_inside_the_tree_is_run_on(
         self, tree, tmp_path, kics_install, monkeypatch
@@ -782,20 +837,20 @@ class TestLinks:
         assert _findings(report) == POSITIVE_EXPECTED
         assert len(fake.calls) == 1
 
-    def test_the_first_link_kics_reads_is_the_one_named(
+    def test_the_first_link_in_path_order_is_the_one_named(
         self, tree, tmp_path, outside, kics_install, monkeypatch
     ):
-        self._link(tree, "a/skipped.txt", outside / "notes.txt")
-        self._link(tree, "b/read.tf", outside / "main.tf")
         self._link(tree, "c/also.tf", outside / "main.tf")
+        self._link(tree, "a/first.txt", outside / "notes.txt")
+        self._link(tree, "b/read.tf", outside / "main.tf")
         fake = FakeKics()
 
         with pytest.raises(ScannerError) as refused:
             _run(_scanner(tree, tmp_path), fake, monkeypatch)
 
         text = str(refused.value)
-        assert "'b/read.tf'" in text
-        assert "a/skipped.txt" not in text
+        assert "'a/first.txt'" in text
+        assert "b/read.tf" not in text
         assert "c/also.tf" not in text
 
     def test_the_converted_target_is_refused_the_same_way(
