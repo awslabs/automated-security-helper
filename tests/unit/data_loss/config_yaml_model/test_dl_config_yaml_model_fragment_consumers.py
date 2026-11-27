@@ -203,6 +203,31 @@ def test_a_workspace_policy_that_writes_a_list_twice_is_refused(tmp_path):
     assert_not_echoed([message])
 
 
+def test_a_workspace_policy_that_repeats_a_key_inside_a_merge_value_names_the_line(
+    tmp_path,
+):
+    # The parent mapping writes the key too, so once the merge value is folded in
+    # the parent holds three writings of it where the merge value wrote two.
+    text = (
+        "workspace:\n"
+        "  <<:\n"
+        "    suppressions: []\n"
+        f"    suppressions: [{{path: dlcanary/**, reason: {CANARY}}}]\n"
+        "  suppressions: []\n"
+    )
+    path = write_text(tmp_path / "ash-workspace.yaml", text)
+    again = line_of(text, "suppressions:", 2)
+
+    with pytest.raises(WorkspaceDefinitionError) as excinfo:
+        load_workspace_policy(path)
+
+    message = str(excinfo.value)
+    assert "ash-workspace.yaml" in message
+    assert "ConstructorError at line" in message
+    assert f"line {again}" in message
+    assert_not_echoed([message])
+
+
 def test_a_workspace_policy_with_no_repeat_keeps_every_entry_in_order(tmp_path):
     policy = {
         "workspace": {

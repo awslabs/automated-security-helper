@@ -559,7 +559,11 @@ class _KeysReadAsOneWarning:
 class _FragmentLoader(_KeysReadAsOneWarning, _NoAliasSafeLoader):
     """The loader for a config fragment: no aliases, and a word when two keys read
     as one. A key written twice is refused by ``_load_refusing_repeats``, which
-    reads the whole composed document."""
+    reads the whole composed document as written and builds the refusal from it
+    (``_repeat_of_a_fragment``) before construction folds any merge key in. So the
+    refusal names the key, the line of its first writing and the place of the
+    second for a repeat inside a merge value, and for two ``<<`` keys, as it does
+    for a plain mapping."""
 
 
 def _repeat_of_a_scan(root: yaml.Node, repeat: RepeatedKey) -> Exception:
@@ -575,6 +579,11 @@ def _repeat_of_a_fragment(root: yaml.Node, repeat: RepeatedKey) -> Exception:
     repeated key says: the key and the line of its first writing, with the place
     of the second writing in the error's marks. The marks carry the place and
     never the line's text, which can hold a value.
+
+    *root* is the tree as the composer wrote it, which is what the walk needs:
+    constructing folds every merge key out of its mapping in place, so a walk
+    after it finds neither two ``<<`` keys nor a repeat inside a merge value whose
+    parent mapping writes the key again.
     """
     seen: set = set()
     stack: list = [root]
@@ -603,8 +612,10 @@ def _repeat_of_a_fragment(root: yaml.Node, repeat: RepeatedKey) -> Exception:
             stack.extend(reversed([value for _, value in current.value]))
         elif isinstance(current, yaml.SequenceNode):
             stack.extend(reversed(current.value))
-    # The repeat was found in this document, so the loop returns; this is the
-    # text alone, which still names the key and its lines.
+    # The walk reads the tree as written, in the order repeated_yaml_key read it,
+    # so it finds the mapping that function named and returns above. This is the
+    # fallback for a tree it cannot match: the text alone, which still names the
+    # key and its lines.
     return yaml.constructor.ConstructorError(None, None, repeat.describe(), None)
 
 
@@ -624,7 +635,11 @@ def _load_refusing_repeats(
     mapping a ``<<`` merge key names included: a repeat inside a merge value is a
     repeat, and two ``<<`` merge keys in one mapping are a repeat.
 
-    ``refusal`` builds the error raised for the repeat found.
+    ``refusal`` builds the error raised for the repeat found. It is called on the
+    tree as written, before construction, because construction folds every merge
+    key out of its mapping in place: built afterwards, the error could not find
+    two ``<<`` keys, nor a repeat inside a merge value whose parent mapping
+    writes the key again, and would carry no place for them.
     """
     loader = loader_class(stream)
     try:
@@ -632,9 +647,12 @@ def _load_refusing_repeats(
         if node is None:
             return None
         repeat = repeated_yaml_key(node)
+        # Built here, from the tree as written, and raised once construction has
+        # run, so a refusal the construction makes still comes first.
+        refused = refusal(node, repeat) if repeat is not None else None
         data = loader.construct_document(node)
-        if repeat is not None:
-            raise refusal(node, repeat)
+        if refused is not None:
+            raise refused
         return data
     finally:
         loader.dispose()
@@ -646,9 +664,10 @@ def load_config_yaml(stream: Any) -> Any:
     A mapping that writes one key twice is refused, not read with the last
     writing winning: a ``ConstructorError`` (a ``yaml.YAMLError``) that names the
     key, the line of its first writing and the place of the second. The whole
-    document is read for it, so a repeat inside the mapping a ``<<`` merge key
-    names is refused, and so are two ``<<`` keys in one mapping. ``load_yaml_config``
-    refuses the same documents, with a ``RepeatedConfigKeyError``.
+    document is read for it, as written, so the same holds for a repeat inside
+    the mapping a ``<<`` merge key names, whatever its parent mapping writes
+    too, and for two ``<<`` keys in one mapping. ``load_yaml_config`` refuses the
+    same documents, with a ``RepeatedConfigKeyError``.
 
     Every reader of an ASH config file, workspace policy, MCP profile or
     client-supplied config fragment parses with this, or with

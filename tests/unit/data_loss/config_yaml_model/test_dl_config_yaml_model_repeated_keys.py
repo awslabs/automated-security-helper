@@ -557,6 +557,20 @@ def test_documents_the_old_reader_loaded_are_refused_now(text):
             2,
             id="a-repeat-inside-one-of-a-list-of-merge-values",
         ),
+        pytest.param(
+            f"a:\n  <<:\n    x: 1\n    x: {CANARY}\n  x: 0\n",
+            "x",
+            3,
+            4,
+            id="a-merge-value-repeat-beside-the-parents-own-key",
+        ),
+        pytest.param(
+            f"a:\n  <<:\n    - x: 1\n      x: {CANARY}\n    - x: 2\n",
+            "x",
+            3,
+            4,
+            id="a-merge-value-repeat-beside-a-sibling-merge-value",
+        ),
     ],
 )
 def test_the_fragment_loader_names_the_key_and_both_lines_of_a_merge_repeat(
@@ -564,7 +578,10 @@ def test_the_fragment_loader_names_the_key_and_both_lines_of_a_merge_repeat(
 ):
     """Two ``<<`` keys in one mapping, and a repeat inside a merge value, are
     refused as a ConstructorError that names the key, the line of its first
-    writing and the place of the second, and holds no value."""
+    writing and the place of the second, and holds no value. That holds when
+    the parent mapping, or another merge value, writes the same key too: the
+    refusal is built from the document as written, before construction folds the
+    merge values into their parent."""
     with pytest.raises(yaml.YAMLError) as excinfo:
         load_config_yaml(text)
 
