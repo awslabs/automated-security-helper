@@ -19,6 +19,7 @@ from automated_security_helper.utils.sarif_utils import (
     suppressions_in_effect,
 )
 from tests.unit.data_loss.dl_kit.dl_mutations import CANARY
+from tests.unit.data_loss.dl_kit.dl_oracle import assert_no_ash_warning
 
 pytestmark = pytest.mark.unit
 
@@ -53,18 +54,31 @@ def _three(middle):
     ]
 
 
-def test_control_every_result_is_suppressed():
-    results = _three([ACCEPTED])
-    assert [is_result_suppressed(r) for r in results] == [True, True, True]
-    assert all(not _counts_toward_exit_2(r, "LOW") for r in results)
-
-
-def test_the_filter_reads_the_control_without_error():
-    sarif = {"runs": [{"results": _three([ACCEPTED])}]}
+def _kept_by_the_filter(results):
+    """The uris of the results the actionable view keeps, in order."""
+    sarif = {"runs": [{"results": results}]}
     filtered = filter_actionable_only(
         {"raw_results": {"sarif": sarif, "severity_thresholds": {"": "LOW"}}}
     )
-    assert isinstance(filtered, dict)
+    kept = filtered["raw_results"]["sarif"]["runs"][0]["results"]
+    return [
+        r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] for r in kept
+    ]
+
+
+def test_control_every_result_is_suppressed(capture):
+    results = _three([ACCEPTED])
+    assert [is_result_suppressed(r) for r in results] == [True, True, True]
+    assert all(not _counts_toward_exit_2(r, "LOW") for r in results)
+    assert _kept_by_the_filter(results) == []
+    assert_no_ash_warning(capture)
+
+
+def test_the_filter_keeps_a_result_whose_suppression_is_not_in_effect():
+    """A rejected suppression hides nothing, so the actionable view keeps that
+    result and drops its two suppressed neighbors."""
+    results = _three([{"kind": "inSource", "state": "rejected"}])
+    assert _kept_by_the_filter(results) == ["src/b.py"]
 
 
 @pytest.mark.parametrize(
