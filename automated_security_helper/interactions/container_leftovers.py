@@ -575,6 +575,20 @@ def discard_record(path: Optional[Path]) -> None:
 _REPEATED_KEY_SHOWN_CHARACTERS = 80
 
 
+def cut_and_counted(text: str) -> str:
+    """*text* as a message shows it: whole, or its first characters and its length.
+
+    Text a record chose has no bound on its length, so a message that quotes it
+    shows the first characters up to the bound and says how long the whole was.
+    The cut is made on the text as written: the caller shows the whole message once,
+    on one line, afterwards. One cut for a repeated key and for the revision the
+    image build names.
+    """
+    if len(text) > _REPEATED_KEY_SHOWN_CHARACTERS:
+        return f"{text[:_REPEATED_KEY_SHOWN_CHARACTERS]}... ({len(text)} characters)"
+    return text
+
+
 def repeated_key_text(error: RepeatedKeyError) -> str:
     """What ``error`` says, with a key longer than the bound cut and counted.
 
@@ -583,10 +597,7 @@ def repeated_key_text(error: RepeatedKeyError) -> str:
     message from and then show once, on one line, as a whole.
     """
     repeat = error.repeat
-    key = repeat.key
-    if len(key) > _REPEATED_KEY_SHOWN_CHARACTERS:
-        key = f"{key[:_REPEATED_KEY_SHOWN_CHARACTERS]}... ({len(key)} characters)"
-    return replace(repeat, key=key).describe()
+    return replace(repeat, key=cut_and_counted(repeat.key)).describe()
 
 
 def _parse_record_file(fd: int, file_name: str) -> Tuple[Optional[Any], Optional[str]]:

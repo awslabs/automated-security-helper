@@ -67,6 +67,7 @@ from automated_security_helper.core.cancellation import (
     record_tool_pid,
 )
 from automated_security_helper.interactions.container_leftovers import (
+    cut_and_counted,
     discard_record,
     leftover_records,
     new_container_name,
@@ -388,8 +389,14 @@ def get_ash_revision(quiet: bool = False) -> str | None:
                             "the vcs_info revision in direct_url.json is not a string"
                         )
                     return_val = revision
+                    # The revision is text the record chose, so the line quoting it
+                    # is cut at a fixed length and shown once, on one line, as a
+                    # whole: a newline in it would start a line of its own.
                     info(
-                        f"Resolved source revision for ASH to use during container image build: {return_val}"
+                        shown_on_one_line(
+                            "Resolved source revision for ASH to use during "
+                            f"container image build: {cut_and_counted(return_val)}"
+                        )
                     )
                 else:
                     warning(
