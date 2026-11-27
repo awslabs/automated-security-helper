@@ -109,12 +109,17 @@ OFF_HOST: Dict[Plugin, str] = {
         "otherwise (kingfisher_scanner.py:32-35, :79-80, :521-522)"
     ),
     ("scanners", "dependency-check"): (
-        "package lookups at Maven Central and RetireJS, made by the analyzers "
-        "ASH leaves on, besides the NVD database download; only OSS Index, which "
-        "sends package coordinates, is turned off by `--disableOssIndex`. The "
-        "module does not say what a lookup carries; its register declares "
-        "package metadata fetched, as npm-audit's does "
-        "(dependency_check_scanner.py:41-42, :91-92, :436-437, :585)"
+        "sends of the tool's own analyzers that ASH leaves on: the vulnerability "
+        "data download, lookups at Maven Central and RetireJS, a payload built "
+        "from package-lock.json and package.json sent to the npm audit service, "
+        "and `yarn audit` and `pnpm audit` runs. ASH turns off the telemetry call "
+        "(`SCARF_NO_ANALYTICS` and `DO_NOT_TRACK` set to `true`), OSS Index, which "
+        "sends package coordinates (`--disableOssIndex`), and the MSBuild search "
+        "above the scan root (`--disableMSBuild`), a read and not a send. "
+        "The module does not say what a Maven Central or RetireJS lookup carries; "
+        "its register declares package metadata fetched, as npm-audit's does "
+        "(dependency_check_scanner.py: `dependency_check_environment`, "
+        "`_build_arguments`, `operational_facets`; the module docstring, Sends)"
     ),
     ("scanners", "kics"): (
         "three sends of KICS' own, each turned off by ASH: error reports, to a "

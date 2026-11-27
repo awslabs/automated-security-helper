@@ -22985,9 +22985,9 @@ def test_the_dependency_check_page_names_the_release_the_cvss_bands_and_the_exit
         severity_for_score,
     )
 
-    # dependency_check_scanner.py:145, the pinned release.
+    # dependency_check_scanner.py:198, DEPENDENCY_CHECK_VERSION, the pinned release.
     assert DEPENDENCY_CHECK_VERSION == "13.0.0"
-    # :234-244, the band each edge of the table falls in.
+    # :298-308, severity_for_score, the band each edge of the table falls in.
     bands = {
         10.0: ("CRITICAL", "error"),
         9.0: ("CRITICAL", "error"),
@@ -23000,12 +23000,87 @@ def test_the_dependency_check_page_names_the_release_the_cvss_bands_and_the_exit
         0.0: ("INFO", "note"),
     }
     assert {score: severity_for_score(score) for score in bands} == bands
-    # :258-269, a rule with a v3 or v4 score, with a v2 word only, and with neither.
+    # :322-333, rate_rule, a rule with a v3 or v4 score, with a v2 word only, and with
+    # neither.
     assert rate_rule({"security-severity": "7.5"}) == ("HIGH", "error")
     assert rate_rule({"cvssv2_severity": "LOW"}) == ("LOW", "note")
     assert rate_rule({}) == ("MEDIUM", "warning")
-    # :310, only 0 is a finished run.
+    # :392, success_exit_codes, only 0 is a finished run.
     assert DependencyCheckScanner.success_exit_codes == {0}
+
+
+@pytest.mark.unit
+def test_the_dependency_check_page_names_the_opt_outs_the_msbuild_flag_and_the_sends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """dependency_check-plugin.md (What is scanned, What it sends).
+
+    The two variables that turn the tool's telemetry call off are the module's own,
+    and ASH sets both to ``true`` in the tool's environment. The MSBuild analyzer is
+    off, and the page says why and what that leaves unanalyzed. The sends that stay on
+    are the ones the module's text names, and the two endpoints the page gives are the
+    ones the module's text gives.
+    """
+    monkeypatch.delenv("NVD_API_KEY", raising=False)
+    from automated_security_helper.plugin_modules.ash_dependency_check_plugins import (
+        dependency_check_scanner as module,
+    )
+
+    scanner, source, report = _alpha_scanner(module.DependencyCheckScanner, tmp_path)
+    # dependency_check_scanner.py:219-224, the two names, and :336-351,
+    # dependency_check_environment, which sets both to true.
+    first, second = module.TELEMETRY_ENV_NAMES
+    env = module.dependency_check_environment({first: "false", second: "0"})
+    assert (env[first], env[second]) == ("true", "true")
+    assert_on_page(
+        DEPENDENCY_CHECK_PLUGIN,
+        f"Unless `{first}` or `{second}` is `true` in its environment, the tool makes "
+        "a call to `https://dependency-check.gateway.scarf.sh/scan/`. ASH sets both to "
+        "`true` in the tool's environment, whatever your environment holds, and "
+        "passes both through the scanner sandbox by name.",
+    )
+    # :610-614, sandbox_requirements, which names both so the sandbox passes them on.
+    assert {first, second} <= set(
+        module.DependencyCheckScanner.sandbox_requirements.env_names
+    )
+    # :675-688, _build_arguments, the flag in the argument list of one run.
+    assert "--disableMSBuild" in scanner._build_arguments(source, report)
+    assert_on_page(
+        DEPENDENCY_CHECK_PLUGIN,
+        "That search reads above the scan root and ASH cannot bound it, so the "
+        "analyzer is off, and .NET project files (`.csproj` and `.vbproj`) are not "
+        "analyzed.",
+    )
+    # The sends that stay on, each as the page words it.
+    for sentence in (
+        (
+            "The tool updates its database, mostly from the NVD, before any analyzer "
+            "runs, and ASH does not stop it"
+        ),
+        (
+            "The analyzers ASH leaves on look up the libraries they find at Maven "
+            "Central and RetireJS. What those lookups carry was not read."
+        ),
+        (
+            "For a `package-lock.json`, the tool sends a payload built from it and the "
+            "`package.json` beside it to "
+            "`https://registry.npmjs.org/-/npm/v1/security/audits`."
+        ),
+        (
+            "For a `yarn.lock` or a pnpm lock file, the tool runs the package "
+            "manager's audit in the lock file's directory when that package manager "
+            "is installed, and the audit asks the package registry."
+        ),
+    ):
+        assert_on_page(DEPENDENCY_CHECK_PLUGIN, sentence)
+    # The page and the module's text name the same two endpoints.
+    text = " ".join((module.__doc__ or "").split())
+    for endpoint in (
+        "https://dependency-check.gateway.scarf.sh/scan/",
+        "https://registry.npmjs.org/-/npm/v1/security/audits",
+    ):
+        assert endpoint in text, endpoint
+        assert_on_page(DEPENDENCY_CHECK_PLUGIN, endpoint)
 
 
 @pytest.mark.unit

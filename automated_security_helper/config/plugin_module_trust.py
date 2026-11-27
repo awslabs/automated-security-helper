@@ -30,9 +30,10 @@ send data to a remote service, or hold sends that ASH turns off:
 scanner sandbox; ``ash_snyk_plugins``' scanner sends the scanned source to Snyk with
 the operator's Snyk token; ``ash_ggshield_plugins``' scanner sends the content of
 every file it reads to GitGuardian with the operator's API key;
-``ash_dependency_check_plugins``' scanner downloads vulnerability data and looks
-packages up off the host; ``ash_kingfisher_plugins``' scanner sends each credential
-it finds to the provider that issued it, once the operator turns validation on; and
+``ash_dependency_check_plugins``' scanner downloads vulnerability data, looks packages
+up on Maven Central, sends an npm audit payload and runs yarn audit and pnpm audit;
+``ash_kingfisher_plugins``' scanner sends each credential it finds to the provider
+that issued it, once the operator turns validation on; and
 ``ash_kics_plugins``' scanner has three sends of its own, which ASH turns off (the
 module text of ``kics_scanner.py``, "What KICS sends"). The aws and snyk plugins are
 enabled by default, so naming their package is enough to send the data. For the
@@ -164,7 +165,9 @@ OFF_HOST_PLUGIN_SENDS: Dict[str, str] = {
         "its reporters send findings off the host"
     ),
     "automated_security_helper.plugin_modules.ash_dependency_check_plugins": (
-        "its scanner downloads vulnerability data and looks packages up off the host"
+        "its scanner downloads vulnerability data; looks packages up on Maven "
+        "Central; sends a payload built from package-lock.json and package.json "
+        "to the npm audit service; and runs yarn audit and pnpm audit"
     ),
     "automated_security_helper.plugin_modules.ash_ggshield_plugins": (
         "its scanner sends the content of the scanned files to GitGuardian"

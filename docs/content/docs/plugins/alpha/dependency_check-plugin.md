@@ -18,7 +18,7 @@ ash_plugin_modules:
 ash scan --ash-plugin-modules automated_security_helper.plugin_modules.ash_dependency_check_plugins
 ```
 
-Only the operator can load this module. A config file inside the scanned tree or any git checkout, such as the repository's own `.ash/.ash.yaml`, or one an MCP client delivers, cannot: an `ash_plugin_modules` entry there that names the package, or a module inside it, is ignored with a warning naming the entry. Dependency-Check downloads vulnerability data and looks packages up off the host, with your NVD API key when one is set. Name the module with `--ash-plugin-modules`, `ASH_PLUGIN_MODULES`, `--config-overrides`, or a config file outside every git checkout and the scanned directory.
+Only the operator can load this module. A config file inside the scanned tree or any git checkout, such as the repository's own `.ash/.ash.yaml`, or one an MCP client delivers, cannot: an `ash_plugin_modules` entry there that names the package, or a module inside it, is ignored with a warning naming the entry. Dependency-Check downloads vulnerability data and looks packages up off the host, with your NVD API key when one is set, and [What it sends](#what-it-sends) lists each send. Name the module with `--ash-plugin-modules`, `ASH_PLUGIN_MODULES`, `--config-overrides`, or a config file outside every git checkout and the scanned directory.
 
 With the module listed, `dependency-check` runs by default, like every other scanner. `scanners.dependency-check.enabled: false` turns it off again, and `--scanners` and `--exclude-scanners` select it as they select any scanner. `--scanners dependency-check` without the module listed is refused, with a message naming the module to add. If the tool or Java is not installed, the scanner is reported `MISSING` and the scan exits 1 (the incomplete-scan gate).
 
@@ -48,10 +48,29 @@ Flags ASH passes, each as one `--flag=value` token:
 - `--format=SARIF` and `--out=<directory>`: the report, `dependency-check-report.sarif`.
 - `--scan=.`: the target. `--scan` takes its value and has no `--` form.
 - `--disableOssIndex`: OSS Index sends package coordinates to a third party and needs an account, so it is off.
+- `dependency-check --disableMSBuild`: the MSBuild project analyzer, on by default, looks for `Directory.Build.props` and `Directory.Packages.props` in the directory of each `.csproj` and `.vbproj` file and in every parent directory up to the filesystem root, and follows the relative `<Import>` paths in them. That search reads above the scan root and ASH cannot bound it, so the analyzer is off, and .NET project files (`.csproj` and `.vbproj`) are not analyzed.
 - `--exclude=**/<directory>/**`: ASH's own output directory when it is inside the source tree, so the copies of files ASH converted are not analyzed.
 - `--propertyfile=<file>`: only when `NVD_API_KEY` is set.
 
 ASH never passes `--failOnCVSS` (ASH rates the findings), `--noupdate`, `--purge`, `--updateonly`, `--suppression`, `--hints`, or any flag that names a credential, a database connection or an artifact repository. The other analyzers keep the tool's defaults, so the Maven Central and RetireJS lookups run, and the tool's own `--enableExperimental` analyzers do not.
+
+## What it sends
+
+This list is read from the tool's v13.0.0 source. It was not measured: no run was captured on a host with Java.
+
+ASH turns off two of the tool's sends:
+
+- Telemetry. Unless `SCARF_NO_ANALYTICS` or `DO_NOT_TRACK` is `true` in its environment, the tool makes a call to `https://dependency-check.gateway.scarf.sh/scan/`. ASH sets both to `true` in the tool's environment, whatever your environment holds, and passes both through the scanner sandbox by name.
+- OSS Index. It is off, as the flags above say.
+
+The MSBuild search above the scan root is a read, not a send. It is off too, as the flags above say.
+
+The other sends stay on. They run whenever the module is loaded, and only the operator can load it:
+
+- Vulnerability data. The tool updates its database, mostly from the NVD, before any analyzer runs, and ASH does not stop it; see [Offline and air-gapped use](#offline-and-air-gapped-use).
+- Maven Central and RetireJS. The analyzers ASH leaves on look up the libraries they find at Maven Central and RetireJS. What those lookups carry was not read.
+- The npm audit request. For a `package-lock.json`, the tool sends a payload built from it and the `package.json` beside it to `https://registry.npmjs.org/-/npm/v1/security/audits`.
+- `yarn audit` and `pnpm audit`. For a `yarn.lock` or a pnpm lock file, the tool runs the package manager's audit in the lock file's directory when that package manager is installed, and the audit asks the package registry.
 
 ## Configuration
 
@@ -71,7 +90,7 @@ scanners:
       severity_threshold: null
 ```
 
-Nothing in the options can point the tool at a file or hide a finding, so none is operator-only. An MCP client cannot configure Dependency-Check at all: its whole section, `/scanners/dependency-check/**`, is denied to every client, as for each scanner that can send data off the host. The analyzers ASH leaves on look up the libraries they find at Maven Central and RetireJS, and ASH has no record of what those lookups carry.
+Nothing in the options can point the tool at a file or hide a finding, so none is operator-only. An MCP client cannot configure Dependency-Check at all: its whole section, `/scanners/dependency-check/**`, is denied to every client, as for each scanner that can send data off the host. What the tool sends is listed under [What it sends](#what-it-sends).
 
 ## Severity
 
@@ -112,7 +131,7 @@ The tool needs its vulnerability database. ASH passes neither `--noupdate` nor `
 
 ## Limits of this page
 
-The flags and the report shape come from the tool's documentation and source at v13.0.0. They were not measured against a run, because no host with Java was available when the plugin was written.
+The flags, the report shape and the list of sends come from the tool's documentation and source at v13.0.0. They were not measured against a run, because no host with Java was available when the plugin was written.
 
 ## License
 

@@ -9,13 +9,14 @@ send data to a remote service with the operator's credentials, or hold sends tha
 ASH turns off: ``ash_aws_plugins``, whose reporters send findings to AWS;
 ``ash_snyk_plugins``, whose scanner sends the scanned source to Snyk with the
 operator's Snyk token; ``ash_ggshield_plugins``, which sends the scanned files to
-GitGuardian; ``ash_dependency_check_plugins``, which downloads vulnerability data and
-looks packages up; ``ash_kingfisher_plugins``, which sends candidate credentials to
-their providers once the operator turns validation on; and ``ash_kics_plugins``,
-whose scanner makes three requests of its own that ASH turns off. The aws and snyk
-plugins are enabled by default, so naming the package was enough to send the data off
-the host. The other four are a second layer behind each scanner's own settings. Only
-the operator can add them now. See config/plugin_module_trust.py.
+GitGuardian; ``ash_dependency_check_plugins``, which downloads vulnerability data,
+looks packages up and sends an npm audit payload; ``ash_kingfisher_plugins``, which
+sends candidate credentials to their providers once the operator turns validation
+on; and ``ash_kics_plugins``, whose scanner makes three requests of its own that ASH
+turns off. The aws and snyk plugins are enabled by default, so naming the package was
+enough to send the data off the host. The other four are a second layer behind each
+scanner's own settings. Only the operator can add them now. See
+config/plugin_module_trust.py.
 """
 
 import ast
@@ -57,6 +58,16 @@ SEND_NAMED = {
     KINGFISHER: "credentials",
     SNYK: "source",
 }
+#: The sends dependency-check keeps on, each as a phrase its text must hold: the
+#: vulnerability data downloads, the Maven Central lookups, the npm audit request, and
+#: the yarn audit and pnpm audit runs (the scanner module's "Sends" section).
+DEPENDENCY_CHECK_SENDS = (
+    "vulnerability data",
+    "Maven Central",
+    "npm audit",
+    "yarn audit",
+    "pnpm audit",
+)
 #: The alpha packages an in-tree config can still add.
 ALPHA = [
     "automated_security_helper.plugin_modules.ash_trivy_plugins",
@@ -154,6 +165,16 @@ def test_each_text_names_its_send():
     for package, text in OFF_HOST_PLUGIN_SENDS.items():
         assert SEND_NAMED[package] in text, (package, text)
         assert not {"(", ")", ","} & set(text), (package, text)
+
+
+@pytest.mark.unit
+def test_the_dependency_check_text_names_each_send_that_stays_on():
+    """The text names each send the scanner keeps on, so the warning a refused entry
+    gets says what loading the module lets the tool do. ASH turns off the telemetry
+    call and OSS Index, which the text does not need to name."""
+    text = OFF_HOST_PLUGIN_SENDS[DEPENDENCY_CHECK]
+    for send in DEPENDENCY_CHECK_SENDS:
+        assert send in text, (send, text)
 
 
 @pytest.mark.unit

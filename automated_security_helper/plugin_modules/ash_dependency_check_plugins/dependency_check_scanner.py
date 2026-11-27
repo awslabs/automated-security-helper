@@ -40,6 +40,15 @@ directory and the source target is ``.``.
 * ``--format=SARIF`` and ``--out=<dir>``: the report.
 * ``--disableOssIndex``: OSS Index sends package coordinates to a third party and
   needs an account; the NVD data is what ASH relies on.
+* ``--disableMSBuild``: the MSBuild project analyzer is on by default. For each
+  ``.csproj`` and ``.vbproj`` file it looks for ``Directory.Build.props`` and
+  ``Directory.Packages.props`` in the file's directory and in every parent directory up
+  to the filesystem root, and follows the relative ``<Import>`` paths it finds in them
+  (Dependency-Check v13.0.0,
+  core/src/main/java/org/owasp/dependencycheck/analyzer/MSBuildProjectAnalyzer.java:253-258,
+  :302-307, :320). That search reads above the scan root and ASH cannot bound it, so
+  the analyzer is off, and .NET project files (``.csproj`` and ``.vbproj``) are not
+  analyzed. The other analyzers keep the tool's defaults.
 * ``--exclude=**/<dir>/**``: ASH's own output directory when it is inside the
   target, so the converted copies ASH writes there are not analyzed.
 * ``--propertyfile=<file>``: only when ``NVD_API_KEY`` is set. The key goes in a
@@ -79,6 +88,46 @@ codes are failures (App.java): 1 and 2 are argument errors, 4 a bad properties f
 analysis error (the report is written, but an analyzer did not finish). Only 0
 succeeds, so a report beside a 14 is not read as a complete scan.
 
+Sends
+-----
+What follows is read from the tool's v13.0.0 source. It was not measured: no run was
+captured on a host with Java, and the tool's traffic was not observed.
+
+ASH turns off two of the tool's sends:
+
+* Telemetry. Unless ``SCARF_NO_ANALYTICS`` or ``DO_NOT_TRACK`` is ``true`` in its
+  environment, the tool makes a call to ``https://dependency-check.gateway.scarf.sh/scan/``
+  (Dependency-Check v13.0.0,
+  utils/src/main/java/org/owasp/dependencycheck/utils/scarf/TelemetryCollector.java:37,
+  :54-61, called at cli/src/main/java/org/owasp/dependencycheck/App.java:197).
+  ``dependency_check_environment`` sets both to ``true`` whatever the operator's
+  environment holds, and ``sandbox_requirements.env_names`` names them so the sandbox
+  passes them on.
+* OSS Index, by ``--disableOssIndex`` (see Invocation).
+
+The MSBuild search above the scan root is a read, not a send, and is off too, by
+``--disableMSBuild`` (see Invocation).
+
+The other sends stay on. They run whenever the module is loaded, which only the operator
+can do: a config file in the scanned tree or any git checkout, or one a client
+delivers, cannot add it (config/plugin_module_trust.py), and a client's runtime
+override cannot touch ``/scanners/dependency-check/**``.
+
+* The vulnerability data. The tool updates its database before any analyzer runs, and
+  ASH passes neither ``--noupdate`` nor ``--data`` (see Offline).
+* The Maven Central lookups. The central analyzer is on by default
+  (``analyzer.central.enabled=true`` in the tool's ``dependencycheck.properties``), and
+  so are the RetireJS lookups. What a lookup carries was not read.
+* The npm audit request. For a ``package-lock.json``, the NodeAudit analyzer sends a
+  payload built from it and the ``package.json`` beside it to
+  ``https://registry.npmjs.org/-/npm/v1/security/audits``
+  (core/src/main/java/org/owasp/dependencycheck/analyzer/NodeAuditAnalyzer.java:187-191).
+* The ``yarn audit`` and ``pnpm audit`` runs. For a ``yarn.lock`` or a pnpm lock file,
+  the tool runs the package manager's own audit in the lock file's directory, when that
+  package manager is installed, and the audit asks the package registry
+  (YarnAuditAnalyzer.java:260-271 and PnpmAuditAnalyzer.java:215-216, in the same
+  directory as NodeAuditAnalyzer.java).
+
 Offline
 -------
 The tool needs its vulnerability database, which the first online run downloads from
@@ -88,9 +137,11 @@ under ``--offline`` the scanner is skipped (``SKIP_OFFLINE``), as snyk-code is.
 
 Sandbox
 -------
-The scan needs the network (NVD, and the Maven Central and RetireJS lookups the
-default analyzers make). ``JAVA_*`` variables and ``NVD_API_KEY`` are passed through.
-Where the sandbox keeps the database between runs was not measured.
+The scan needs the network (the NVD data and the lookups listed under Sends).
+``JAVA_*`` variables, ``NVD_API_KEY`` and the two telemetry opt-outs
+(``SCARF_NO_ANALYTICS`` and ``DO_NOT_TRACK``) are passed through; the sandbox passes
+only the variables it lists, so ``sandbox_requirements.env_names`` names the last
+three. Where the sandbox keeps the database between runs was not measured.
 """
 
 from __future__ import annotations
@@ -105,6 +156,7 @@ from typing import (
     Dict,
     List,
     Literal,
+    Mapping,
     Optional,
     Set,
     Tuple,
@@ -159,6 +211,17 @@ REPORT_NAME = "dependency-check-report.sarif"
 
 #: The environment variable that carries the optional NVD API key.
 NVD_API_KEY_ENV = "NVD_API_KEY"
+
+#: The two variables that turn the tool's telemetry call off when either is ``true``.
+#: Without one the tool makes a call to a Scarf gateway (Dependency-Check v13.0.0,
+#: utils/src/main/java/org/owasp/dependencycheck/utils/scarf/TelemetryCollector.java:37,
+#: :54-61, called at cli/src/main/java/org/owasp/dependencycheck/App.java:197).
+SCARF_NO_ANALYTICS_ENV = "SCARF_NO_ANALYTICS"
+DO_NOT_TRACK_ENV = "DO_NOT_TRACK"
+
+#: The variables ``dependency_check_environment`` sets. The scanner sandbox passes only
+#: the variables it lists, so ``DependencyCheckScanner.sandbox_requirements`` names these.
+TELEMETRY_ENV_NAMES = (SCARF_NO_ANALYTICS_ENV, DO_NOT_TRACK_ENV)
 
 _ERROR = "error"
 _WARNING = "warning"
@@ -268,6 +331,24 @@ def rate_rule(properties: Any) -> Tuple[str, str]:
         if isinstance(v2, str) and v2.strip().upper() in _V2_SEVERITY:
             return _V2_SEVERITY[v2.strip().upper()]
     return _UNRATED
+
+
+def dependency_check_environment(parent: Mapping[str, str]) -> Dict[str, str]:
+    """The environment Dependency-Check runs with: ``parent``'s, with telemetry off.
+
+    ``SCARF_NO_ANALYTICS`` and ``DO_NOT_TRACK`` are set to ``true`` whatever ``parent``
+    holds for them (``false``, ``0``, empty), because the tool makes its telemetry call
+    unless one of them is ``true``. A name that differs from one of them only in case
+    is dropped first, because Windows folds the case of a variable's name. ``parent``
+    is not changed.
+    """
+    env = {
+        name: value
+        for name, value in parent.items()
+        if name.upper() not in TELEMETRY_ENV_NAMES
+    }
+    env.update(dict.fromkeys(TELEMETRY_ENV_NAMES, "true"))
+    return env
 
 
 class DependencyCheckScannerConfigOptions(ScannerOptionsBase):
@@ -445,7 +526,20 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
                 offline_strategy=OfflineStrategy.SKIP_OFFLINE,
                 sandbox_network=opsf.SandboxNetwork.ONLINE,
                 source="dependency_check_scanner.py offline_strategy, "
-                "sandbox_requirements; module header (Offline, Sandbox)",
+                "sandbox_requirements, dependency_check_environment and "
+                "_build_arguments; module header (Sends, Offline, Sandbox). Left as "
+                "it ships the tool would make a telemetry call to a Scarf gateway "
+                "and send package coordinates to OSS Index; ASH turns both off "
+                "(SCARF_NO_ANALYTICS and DO_NOT_TRACK set to true, "
+                "--disableOssIndex). The vulnerability data downloads, the Maven "
+                "Central and RetireJS lookups, the npm audit request and the yarn "
+                "audit and pnpm audit runs stay on, and only the operator can load "
+                "the module",
+                unconfirmed="the telemetry opt-out and the sends that stay follow "
+                "the v13.0.0 source, read as text; no run was captured and the "
+                "tool's traffic was not observed, so what the Maven Central and "
+                "RetireJS lookups carry, and whether the call goes out with neither "
+                "variable set, are open",
             ),
             output=opsf.OutputFacet(
                 native_formats=(opsf.OutputFormat.SARIF,),
@@ -516,7 +610,7 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
     sandbox_requirements: ClassVar[SandboxRequirements] = SandboxRequirements(
         network=True,
         env_prefixes=("JAVA_",),
-        env_names=(NVD_API_KEY_ENV,),
+        env_names=(NVD_API_KEY_ENV, *TELEMETRY_ENV_NAMES),
     )
 
     def model_post_init(self, context: Any) -> None:
@@ -584,6 +678,7 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
             "--format=SARIF",
             f"--out={results_file.parent.as_posix()}",
             "--disableOssIndex",
+            "--disableMSBuild",
             f"--scan={self._scan_path(target)}",
         ]
         args.extend(f"--exclude={p}" for p in self._excluded_output_dirs(target))
@@ -621,7 +716,11 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
             target_type=target_type,
             level=logging.DEBUG,
         )
-        return final_args, results_file, None
+        # The operator's environment with the tool's telemetry call turned off. The
+        # base scan() passes it as the whole environment of the child, which the
+        # sandbox then filters to the names sandbox_requirements lists.
+        env = dependency_check_environment(snapshot_environ())
+        return final_args, results_file, env
 
     def _read_results_file(self, results_file: Path) -> Optional[Dict[str, Any]]:
         """Refuse an unfinished run, then rate and relocate the report's results.
@@ -760,10 +859,14 @@ __all__ = [
     "DEPENDENCY_CHECK_SHA256",
     "DEPENDENCY_CHECK_URL",
     "DEPENDENCY_CHECK_VERSION",
+    "DO_NOT_TRACK_ENV",
     "DependencyCheckScanner",
     "DependencyCheckScannerConfig",
     "DependencyCheckScannerConfigOptions",
     "REPORT_NAME",
+    "SCARF_NO_ANALYTICS_ENV",
+    "TELEMETRY_ENV_NAMES",
+    "dependency_check_environment",
     "rate_rule",
     "severity_for_score",
 ]

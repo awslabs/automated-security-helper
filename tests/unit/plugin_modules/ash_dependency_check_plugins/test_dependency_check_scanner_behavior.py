@@ -291,11 +291,40 @@ class TestInvocation:
         _run(scanner, fake, monkeypatch)
         argv = fake.argv
         assert argv[0] == "dependency-check"
-        for expected in ("--format=SARIF", "--disableOssIndex", "--scan=."):
+        for expected in (
+            "--format=SARIF",
+            "--disableOssIndex",
+            "--disableMSBuild",
+            "--scan=.",
+        ):
             assert expected in argv
         out = next(a for a in argv if a.startswith("--out="))
         assert out.endswith("/source")
         assert fake.calls[0]["cwd"] is None, "the run starts in the source directory"
+
+    @pytest.mark.parametrize("target_type", ["source", "converted"])
+    def test_the_msbuild_analyzer_is_off_for_every_target(
+        self, tree, tmp_path, on_path, monkeypatch, target_type
+    ):
+        """Its search for ``Directory.Build.props`` and ``Directory.Packages.props``
+        runs from a project file's directory to the filesystem root and follows
+        relative ``<Import>`` paths (Dependency-Check v13.0.0,
+        MSBuildProjectAnalyzer.java:253-258, :302-307, :320), so it reads above the
+        scan root, which ASH cannot bound. The flag is in the argument list of the
+        source run and of the converted run."""
+        converted = tmp_path / "out" / "converted"
+        converted.mkdir(parents=True)
+        (converted / "x.py").write_text("print(1)\n")
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeDependencyCheck(tree, clean=True)
+        _run(
+            scanner,
+            fake,
+            monkeypatch,
+            target=converted if target_type == "converted" else None,
+            target_type=target_type,
+        )
+        assert fake.argv.count("--disableMSBuild") == 1, fake.argv
 
     def test_every_option_is_one_token(self, tree, tmp_path, on_path, monkeypatch):
         """``--scan .`` would be two tokens; ``--format SARIF`` too."""
@@ -419,6 +448,141 @@ class TestNvdApiKey:
         fake = FakeDependencyCheck(tree)
         _run(scanner, fake, monkeypatch)
         assert fake.calls[0]["properties"].count("\n") == 1
+
+
+class TestWhatDependencyCheckSends:
+    """Dependency-Check v13.0.0 makes a telemetry call unless one of two variables is ``true``.
+
+    The call goes to a Scarf gateway unless ``SCARF_NO_ANALYTICS`` or ``DO_NOT_TRACK``
+    is ``true`` (Dependency-Check v13.0.0, TelemetryCollector.java:37, :54-61, called
+    at App.java:197). ASH sets both. These tests read the environment ASH hands the
+    child, as FakeDependencyCheck records it; none runs the tool or reads its traffic.
+    The sends that stay on are named in the module text, the register row and the
+    off-host table, and the tests at the end hold each of them to that.
+    """
+
+    #: What the operator's environment holds: both variables at a value that leaves the
+    #: call on, a name the scanner passes on, and a name that is nothing to do with it.
+    PARENT = {
+        "SCARF_NO_ANALYTICS": "false",
+        "DO_NOT_TRACK": "0",
+        "JAVA_HOME": "/opt/java",
+        "UNRELATED_TEST_SETTING": "kept",
+    }
+
+    def test_the_environment_sets_both_whatever_the_parent_held(self):
+        env = ds.dependency_check_environment(self.PARENT)
+        assert env["SCARF_NO_ANALYTICS"] == "true"
+        assert env["DO_NOT_TRACK"] == "true"
+
+    @pytest.mark.parametrize("value", ["false", "0", "1", "no", "", "TRUE"])
+    def test_a_value_that_does_not_opt_out_is_replaced(self, value):
+        env = ds.dependency_check_environment(
+            dict.fromkeys(ds.TELEMETRY_ENV_NAMES, value)
+        )
+        assert env == dict.fromkeys(ds.TELEMETRY_ENV_NAMES, "true")
+
+    def test_a_parent_holding_neither_gets_both_too(self):
+        assert ds.dependency_check_environment({}) == {
+            "SCARF_NO_ANALYTICS": "true",
+            "DO_NOT_TRACK": "true",
+        }
+
+    def test_the_rest_of_the_environment_is_kept_and_the_parent_is_left_as_it_was(
+        self,
+    ):
+        parent = dict(self.PARENT)
+        env = ds.dependency_check_environment(parent)
+        assert env["JAVA_HOME"] == "/opt/java"
+        assert env["UNRELATED_TEST_SETTING"] == "kept"
+        assert parent == self.PARENT, "the mapping it was given is left as it was"
+
+    @pytest.mark.parametrize("name", ["scarf_no_analytics", "Do_Not_Track"])
+    def test_names_are_compared_in_upper_case(self, name):
+        """Windows folds the case of a variable's name, so a spelling is the same one."""
+        env = ds.dependency_check_environment(
+            {name: "false", "UNRELATED_TEST_SETTING": "kept"}
+        )
+        assert name not in env
+        assert env["UNRELATED_TEST_SETTING"] == "kept"
+        assert env["SCARF_NO_ANALYTICS"] == env["DO_NOT_TRACK"] == "true"
+
+    def test_the_scan_starts_the_tool_with_that_environment(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        for name, value in self.PARENT.items():
+            monkeypatch.setenv(name, value)
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeDependencyCheck(tree)
+        _run(scanner, fake, monkeypatch)
+        env = fake.calls[0]["env"]
+        assert env is not None, "an environment of its own, not the parent's"
+        assert env["SCARF_NO_ANALYTICS"] == "true"
+        assert env["DO_NOT_TRACK"] == "true"
+        assert env["JAVA_HOME"] == "/opt/java"
+        assert env["UNRELATED_TEST_SETTING"] == "kept"
+
+    def test_the_converted_run_gets_it_too(self, tree, tmp_path, on_path, monkeypatch):
+        converted = tmp_path / "out" / "converted"
+        converted.mkdir(parents=True)
+        (converted / "x.py").write_text("print(1)\n")
+        monkeypatch.setenv("SCARF_NO_ANALYTICS", "false")
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeDependencyCheck(tree, clean=True)
+        _run(scanner, fake, monkeypatch, target=converted, target_type="converted")
+        assert fake.calls[0]["env"]["SCARF_NO_ANALYTICS"] == "true"
+
+    def test_the_nvd_key_still_reaches_the_tool_in_that_environment(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        """The environment is the whole child environment now, so the key is in it
+        beside the opt-outs. It is also in the properties file; the argv never holds it."""
+        monkeypatch.setenv(ds.NVD_API_KEY_ENV, FAKE_KEY)
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeDependencyCheck(tree)
+        _run(scanner, fake, monkeypatch)
+        assert fake.calls[0]["env"][ds.NVD_API_KEY_ENV] == FAKE_KEY
+        assert FAKE_KEY not in " ".join(fake.argv)
+
+    #: Each send that stays on, as a phrase the module text holds: the database update
+    #: (not "vulnerability data", which "vulnerability database" also contains), the
+    #: Maven Central lookups, the npm audit request, and the yarn audit and pnpm audit
+    #: runs. Dependency-Check v13.0.0, NodeAuditAnalyzer.java:187-191,
+    #: YarnAuditAnalyzer.java:260-271, PnpmAuditAnalyzer.java:215-216.
+    STAYS_ON = (
+        "updates its database before any analyzer runs",
+        "Maven Central",
+        "https://registry.npmjs.org/-/npm/v1/security/audits",
+        "yarn audit",
+        "pnpm audit",
+    )
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "https://dependency-check.gateway.scarf.sh/scan/",
+            "SCARF_NO_ANALYTICS",
+            "DO_NOT_TRACK",
+            "--disableMSBuild",
+            ".NET project files",
+            *STAYS_ON,
+        ],
+    )
+    def test_the_module_text_names_each_send_and_the_msbuild_search(self, text):
+        assert text in " ".join((ds.__doc__ or "").split())
+
+    def test_the_network_row_says_what_is_turned_off_and_what_stays_on(self):
+        source = DependencyCheckScanner.operational_facets.network.source
+        for token in (
+            ds.SCARF_NO_ANALYTICS_ENV,
+            ds.DO_NOT_TRACK_ENV,
+            "--disableOssIndex",
+            "Maven Central",
+            "npm audit",
+            "yarn audit",
+            "pnpm audit",
+        ):
+            assert token in source, token
 
 
 class TestReport:
