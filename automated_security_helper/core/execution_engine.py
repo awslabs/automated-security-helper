@@ -1,5 +1,6 @@
 """Execution engine for security scanners."""
 
+import functools
 import logging
 import os
 from datetime import datetime, timedelta, timezone
@@ -12,6 +13,7 @@ import time
 from typing import (
     TYPE_CHECKING,
     Any,
+    Callable,
     Collection,
     List,
     Literal,
@@ -93,6 +95,18 @@ if TYPE_CHECKING:
 #: Passed for a scanner's configured section when the caller has not read it,
 #: so the helpers below read it once; None is a real answer (no section).
 _UNREAD: Any = object()
+
+
+def _in_a_warning_scope(function: Callable[..., Any]) -> Callable[..., Any]:
+    """Run *function* in one warning scope: a plugin option checked when its
+    plugin is built is warned about once for the run, not once per process."""
+
+    @functools.wraps(function)
+    def scoped(*args: Any, **kwargs: Any) -> Any:
+        with warning_scope():
+            return function(*args, **kwargs)
+
+    return scoped
 
 
 class ScanExecutionEngine:
@@ -1049,6 +1063,7 @@ class ScanExecutionEngine:
             self._run_stamped_timing = True
         return scan_duration
 
+    @_in_a_warning_scope
     def execute_phases(
         self,
         phases: List[ExecutionPhase] | None = None,
@@ -1060,15 +1075,6 @@ class ScanExecutionEngine:
         plain mapping through config resolution) is warned once for this scan,
         not once for the life of the process, so the next scan in a long-running
         server is told about its own bad value too.
-        """
-        with warning_scope():
-            return self._execute_phases(phases)
-
-    def _execute_phases(
-        self,
-        phases: List[ExecutionPhase] | None = None,
-    ) -> AshAggregatedResults:
-        """Execute the specified phases in the correct order.
 
         Args:
             phases (List[ExecutionPhase], optional): The phases to execute.
