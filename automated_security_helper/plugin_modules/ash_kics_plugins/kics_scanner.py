@@ -138,6 +138,7 @@ from automated_security_helper.schemas.sarif_schema_model import (
 from automated_security_helper.utils.download_utils import (
     pinned_tool_install_commands,
 )
+from automated_security_helper.utils.link_exclusions import unmeasured_link_refusal
 from automated_security_helper.utils.log import ASH_LOGGER
 from automated_security_helper.utils.sandbox.fs_guard import (
     open_for_write,
@@ -573,6 +574,13 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
         ``global_ignore_paths`` is not translated into KICS options: it is applied to
         every scanner's SARIF by ``apply_suppressions_to_sarif``.
         """
+        # A target holding a link whose target leaves it is refused first, before
+        # the binary and its assets are looked for, with no exit code: how kics
+        # treats such a link has not been measured. --exclude-paths for ASH's
+        # output directory is passed as before.
+        refusal = unmeasured_link_refusal(target, "kics")
+        if refusal is not None:
+            raise ScannerError(refusal)
         if self.results_dir is None:
             raise ScannerError("KicsScanner has no results directory")
         # The base keeps the worst exit code across the source and converted runs.

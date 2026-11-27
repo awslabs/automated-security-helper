@@ -125,6 +125,7 @@ from automated_security_helper.schemas.sarif_schema_model import (
     Level,
     SarifReport,
 )
+from automated_security_helper.utils.link_exclusions import unmeasured_link_refusal
 from automated_security_helper.utils.sandbox.policy import SandboxRequirements
 from automated_security_helper.utils.scan_output_dirs import committed_output_files
 from automated_security_helper.utils.uv_tool_runner import get_uv_tool_command
@@ -653,7 +654,14 @@ class CredSweeperScanner(ScannerPluginBase[CredSweeperScannerConfig]):
 
         ``global_ignore_paths`` is not passed to the tool: ASH applies it to every
         scanner's SARIF.
+
+        A target holding a link whose target leaves it is refused before anything
+        else, with no exit code: how credsweeper treats such a link has not been
+        measured, so it is not started on one.
         """
+        refusal = unmeasured_link_refusal(target, "credsweeper")
+        if refusal is not None:
+            raise ScannerError(refusal)
         if self.results_dir is None:
             raise ScannerError("CredSweeperScanner has no results directory")
         # One instance scans source and then converted; the base keeps the worst

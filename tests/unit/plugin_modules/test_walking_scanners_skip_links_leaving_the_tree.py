@@ -33,6 +33,13 @@ the kinds below, so a new one cannot be added without deciding which:
   copy: nothing a link leads to reaches what snyk reads. The refusal is checked
   here for every kind of link, and the copy alone in the cells at the end, with the
   refusal set aside.
+- credsweeper, dependency-check, ggshield, gosec, kics, kingfisher, polaris and
+  secretlint refuse such a target too, and the tool is not started. No module,
+  README or capture of them records how the tool treats a link, so no "follows no
+  link" claim can be made for them (polaris reads through one, and ASH only drops its
+  results afterwards). They share snyk-code's refusal text
+  (``utils/link_exclusions.links_leaving_refusal``); a scanner whose tool is later
+  measured not to follow such links can move to ``FOLLOWS_NO_LINK``.
 """
 
 from __future__ import annotations
@@ -106,6 +113,20 @@ LINK_HANDLING = {
     # Likewise `betterleaks dir`, whose --follow-symlinks defaults to false.
     "betterleaks": FOLLOWS_NO_LINK,
     "snyk-code": REFUSES_THE_TARGET,
+    # No module, README or capture of these records how the tool treats a link
+    # leaving its target, so no "follows no link" claim can be made: each refuses
+    # the target, through utils/link_exclusions.py (unmeasured_link_refusal).
+    "credsweeper": REFUSES_THE_TARGET,
+    "dependency-check": REFUSES_THE_TARGET,
+    "ggshield": REFUSES_THE_TARGET,
+    "gosec": REFUSES_THE_TARGET,
+    "kics": REFUSES_THE_TARGET,
+    "kingfisher": REFUSES_THE_TARGET,
+    "secretlint": REFUSES_THE_TARGET,
+    # Polaris reads through such a link (polaris_scanner.py, module docstring) and
+    # ASH only drops the results afterwards (_index_target), which none of the other
+    # three kinds is: the tool still reads the file. So it refuses the target too.
+    "polaris": REFUSES_THE_TARGET,
 }
 
 _SCANNERS = "automated_security_helper.plugin_modules"
@@ -197,6 +218,38 @@ SCANNER_CLASSES = {
         "ash_betterleaks_plugins.betterleaks_scanner",
         "BetterleaksScanner",
         "Betterleaks",
+    ),
+    "credsweeper": (
+        "ash_credsweeper_plugins.credsweeper_scanner",
+        "CredSweeperScanner",
+        "CredSweeper",
+    ),
+    "dependency-check": (
+        "ash_dependency_check_plugins.dependency_check_scanner",
+        "DependencyCheckScanner",
+        "DependencyCheck",
+    ),
+    "ggshield": (
+        "ash_ggshield_plugins.ggshield_scanner",
+        "GgshieldScanner",
+        "Ggshield",
+    ),
+    "gosec": ("ash_gosec_plugins.gosec_scanner", "GosecScanner", "Gosec"),
+    "kics": ("ash_kics_plugins.kics_scanner", "KicsScanner", "Kics"),
+    "kingfisher": (
+        "ash_kingfisher_plugins.kingfisher_scanner",
+        "KingfisherScanner",
+        "Kingfisher",
+    ),
+    "polaris": (
+        "ash_polaris_plugins.polaris_scanner",
+        "PolarisScanner",
+        "Polaris",
+    ),
+    "secretlint": (
+        "ash_secretlint_plugins.secretlint_scanner",
+        "SecretlintScanner",
+        "Secretlint",
     ),
 }
 #: Where the scanners that take their inputs from utils/cfn_template_discovery.py
@@ -312,8 +365,12 @@ def _what_snyk_reads(scanner, target: Path) -> dict:
     return seen
 
 
-def _snyk_refusal(scanner, target: Path) -> str:
-    """What snyk-code says when it refuses ``target``; snyk is not started."""
+def _refusal(scanner, target: Path) -> str:
+    """What a scanner that refuses ``target`` says; its tool is not started.
+
+    Any scanner's ``scan()``: snyk-code raises from its own, the template scanners
+    from ``_execute_scan``, which the template wraps in its failure text.
+    """
     scanner.dependencies_satisfied = True
     with (
         patch.object(scanner, "_pre_scan", return_value=True),
@@ -443,7 +500,7 @@ def test_each_scanners_link_handling_holds(tmp_path, monkeypatch, name):
         return
 
     if handling == REFUSES_THE_TARGET:
-        refusal = _snyk_refusal(scanner, source)
+        refusal = _refusal(scanner, source)
         assert "'link_out.py'" in refusal, refusal
         assert "link leaves the scanned tree" in refusal, refusal
         return
@@ -899,7 +956,7 @@ def test_snyk_code_refuses_a_target_holding_a_link_leaving_it(
     source = _tree(tmp_path, {"app.py": "x = 1\n"}, links)
     scanner = _snyk(source, tmp_path, monkeypatch)
 
-    refusal = _snyk_refusal(scanner, source)
+    refusal = _refusal(scanner, source)
 
     assert f"'{named}': link leaves the scanned tree" in refusal, refusal
 

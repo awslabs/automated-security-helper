@@ -42,6 +42,8 @@ ggshield is a Python package and ASH runs it through `uv`.
 
 ## What is scanned
 
+**Links leaving the tree**: how ggshield treats a link has not been measured, and it sends every file it reads to GitGuardian, so ASH does not run it on a directory holding a link, to a file or to a directory, whose target is outside that directory. ggshield is then `ERROR`, the error names the link, and ggshield is not started. Remove the link, or exclude ggshield for that scan. The check reads no ignore file, so a link in a directory a `.gitignore` excludes, such as the interpreter link in a virtual environment, counts.
+
 ggshield is handed the whole target as an absolute path and walks it itself, skipping what its built-in defaults exclude (its `.git` and `node_modules` style wildcards). ASH passes `--all-secrets` so that findings ggshield would discard by its own ignore reasons still reach ASH, where suppressions are reported and counted. It does not pass `--ignore-known-secrets`, `--exclude`, `--use-gitignore` or `--exit-zero`.
 
 ggshield reads a `.gitguardian.yaml` from the project root of its working directory, and that file can hide findings. ASH runs it from a new empty directory outside the scanned tree, so a `.gitguardian.yaml` in the scanned repository is not read. Locations in the report are mapped back to source-relative paths.

@@ -29,6 +29,10 @@ A download that does not hash to its pin is refused. If `polaris` is already on 
 
 The plugin has no options of its own, only the shared ones (`severity_threshold`, `scan_timeout`, `offline`). It passes no Polaris config file, and it turns Polaris exemptions off (`--disallow-exemptions`), so the scanned tree cannot hide findings with `polaris.fairwinds.com/<check>-exempt` annotations. Use ASH suppressions instead.
 
+## Links leaving the tree
+
+Polaris reads a file through a link, so ASH does not run it on a directory holding a link, to a file or to a directory, whose target is outside that directory. polaris is then `ERROR`, the error names the link, and Polaris is not started. Remove the link, or exclude polaris for that scan. The check reads no ignore file, so a link in a directory a `.gitignore` excludes, such as the interpreter link in a virtual environment, counts.
+
 ## Severity
 
 Polaris `danger` is HIGH (SARIF level `error`); `warning` is MEDIUM (level `warning`).

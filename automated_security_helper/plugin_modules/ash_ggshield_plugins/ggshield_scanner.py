@@ -141,6 +141,7 @@ from automated_security_helper.schemas.sarif_schema_model import (
     PropertyBag,
     SarifReport,
 )
+from automated_security_helper.utils.link_exclusions import links_leaving_refusal
 from automated_security_helper.utils.process_env import snapshot_environ
 from automated_security_helper.utils.sandbox.policy import SandboxRequirements
 from automated_security_helper.utils.uv_tool_runner import get_uv_tool_command
@@ -622,6 +623,17 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
         target_type: Literal["source", "converted"],
         global_ignore_paths: List[IgnorePathWithReason],
     ) -> Tuple[List[str], Path, Optional[Dict[str, str]]]:
+        # A target holding a link whose target leaves it is refused first, with no
+        # exit code: how ggshield treats such a link has not been measured, and it
+        # sends every file it reads to GitGuardian.
+        refusal = links_leaving_refusal(
+            target,
+            "ggshield",
+            "how ggshield treats a link has not been measured, and it sends every "
+            "file it reads to GitGuardian, so it might upload the file it points at.",
+        )
+        if refusal is not None:
+            raise ScannerError(refusal)
         if self.results_dir is None:
             raise ScannerError("GgshieldScanner has no results directory")
         # One instance scans source and then converted; the base keeps the worst code.

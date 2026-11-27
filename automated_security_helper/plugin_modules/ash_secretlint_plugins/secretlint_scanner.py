@@ -112,6 +112,7 @@ from automated_security_helper.schemas.sarif_schema_model import (
     PropertyBag,
     SarifReport,
 )
+from automated_security_helper.utils.link_exclusions import unmeasured_link_refusal
 from automated_security_helper.utils.log import ASH_LOGGER
 from automated_security_helper.utils.sandbox.policy import SandboxRequirements
 from automated_security_helper.utils.scan_output_dirs import committed_output_files
@@ -431,7 +432,15 @@ class SecretlintScanner(ScannerPluginBase[SecretlintScannerConfig]):
         target_type: Literal["source", "converted"],
         global_ignore_paths: List[IgnorePathWithReason],
     ) -> Tuple[List[str], Path, Optional[Dict[str, str]]]:
-        """Resolve the argv and results path for one Secretlint run."""
+        """Resolve the argv and results path for one Secretlint run.
+
+        A target holding a link whose target leaves it is refused before anything
+        else, with no exit code: how Secretlint treats such a link has not been
+        measured, so it is not started on one.
+        """
+        refusal = unmeasured_link_refusal(target, "secretlint")
+        if refusal is not None:
+            raise ScannerError(refusal)
         if self.results_dir is None:
             raise ScannerError("SecretlintScanner has no results directory")
         # The base keeps the worst exit code across the source and converted runs.

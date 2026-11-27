@@ -135,6 +135,7 @@ from automated_security_helper.utils.download_utils import (
     current_bin_path,
     refusing_install_command,
 )
+from automated_security_helper.utils.link_exclusions import unmeasured_link_refusal
 from automated_security_helper.utils.log import ASH_LOGGER
 from automated_security_helper.utils.process_env import snapshot_environ
 from automated_security_helper.utils.sandbox.fs_guard import open_for_write
@@ -597,6 +598,12 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
         target_type: Literal["source", "converted"],
         global_ignore_paths: List[IgnorePathWithReason],
     ) -> Tuple[List[str], Path, Optional[Dict[str, str]]]:
+        # A target holding a link whose target leaves it is refused first, with no
+        # exit code: how dependency-check treats such a link has not been measured.
+        # The --exclude for ASH's output directory below is passed as before.
+        refusal = unmeasured_link_refusal(target, "dependency-check")
+        if refusal is not None:
+            raise ScannerError(refusal)
         if self.results_dir is None:
             raise ScannerError("DependencyCheckScanner has no results directory")
         # The base keeps the worst exit code across the source and converted runs.

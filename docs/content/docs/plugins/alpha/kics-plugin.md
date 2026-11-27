@@ -35,6 +35,8 @@ v2.1.20 is the newest KICS release that publishes binary archives; releases v2.1
 
 ## What is scanned
 
+**Links leaving the tree**: how KICS treats a link has not been measured, so ASH does not run it on a directory holding a link, to a file or to a directory, whose target is outside that directory. kics is then `ERROR`, the error names the link, and KICS is not started. Remove the link, or exclude kics for that scan. The check reads no ignore file, so a link in a directory a `.gitignore` excludes, such as the interpreter link in a virtual environment, counts.
+
 KICS is handed the whole target and picks the files it understands. Findings are reported at the file and line. The source target is scanned from the source directory, so paths in the report are relative to it.
 
 ASH's own output directory sits inside the source tree by default; ASH tells KICS to skip it.

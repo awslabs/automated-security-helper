@@ -37,6 +37,8 @@ Two things must be true for it to run, and ASH checks both before starting the t
 
 ## What is scanned
 
+**Links leaving the tree**: how dependency-check treats a link has not been measured, so ASH does not run it on a directory holding a link, to a file or to a directory, whose target is outside that directory. dependency-check is then `ERROR`, the error names the link, and dependency-check is not started. Remove the link, or exclude dependency-check for that scan. The check reads no ignore file, so a link in a directory a `.gitignore` excludes, such as the interpreter link in a virtual environment, counts.
+
 ASH runs `dependency-check` from the source directory with the source target as `.`, so the report names files relative to the source. The tool writes absolute `file://` URIs; ASH rewrites those under the source directory to relative paths and leaves any other as it is.
 
 Flags ASH passes, each as one `--flag=value` token:

@@ -28,6 +28,8 @@ ASH pins Kingfisher v2.19.1 in `utils/tool_downloads.py`, so `ash dependencies i
 
 ## What is scanned
 
+**Links leaving the tree**: how Kingfisher treats a link has not been measured, so ASH does not run it on a directory holding a link, to a file or to a directory, whose target is outside that directory. kingfisher is then `ERROR`, the error names the link, and Kingfisher is not started. Remove the link, or exclude kingfisher for that scan. The check reads no ignore file, so a link in a directory a `.gitignore` excludes, such as the interpreter link in a virtual environment, counts.
+
 Kingfisher is handed the whole target and walks it itself. Its rules are compiled into the binary. A finding is reported at the file and line. ASH passes `kingfisher scan --redact`, which makes Kingfisher write the matched text as `[REDACTED:<hash>]`, and rewrites any snippet that is not in that form to `REDACTED`.
 
 ASH's own output directory sits inside the source tree by default, so Kingfisher reads it; ASH drops every result under it, except for a file the repository committed there.

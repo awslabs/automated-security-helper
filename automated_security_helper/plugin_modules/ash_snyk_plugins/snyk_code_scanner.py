@@ -41,23 +41,22 @@ from automated_security_helper.schemas.sarif_schema_model import (
 )
 from automated_security_helper.utils.display_text import escape_controls
 from automated_security_helper.utils.log import VERBOSE_LEVEL
-from automated_security_helper.utils.get_scan_set import (
-    file_links_leaving_tree,
-    honors_ignore_files,
-)
+from automated_security_helper.utils.get_scan_set import honors_ignore_files
 from automated_security_helper.base.uv_tool_mixin import (
     guarded_values_read,
     tool_name,
 )
 from automated_security_helper.utils.error_text import text_without_values
 from automated_security_helper.utils.get_shortest_name import get_shortest_name
-from automated_security_helper.utils.link_exclusions import walked_files
+from automated_security_helper.utils.link_exclusions import (
+    links_leaving_refusal,
+    walked_files,
+)
 from automated_security_helper.utils.sarif_utils import (
     attach_scanner_details,
     ignore_paths_for_locations,
 )
 from automated_security_helper.utils.scanned_tree import (
-    REASON_LINK_LEAVES_TREE,
     TreeInputRefused,
     open_in_scanned_tree,
     relative_display,
@@ -848,17 +847,14 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
             ScannerError: Naming the first such link. snyk is then not run on
                 ``target``.
         """
-        directory_links: List[str] = []
-        links = sorted(
-            file_links_leaving_tree(target, directory_links=directory_links)
-            + directory_links
+        refusal = links_leaving_refusal(
+            target,
+            "snyk code test",
+            "snyk has no option that leaves out one path, so it might upload the "
+            "file it points at.",
         )
-        if links:
-            raise ScannerError(
-                f"Not running snyk code test on {Path(target).as_posix()}: "
-                f"{links[0]!r}: {REASON_LINK_LEAVES_TREE}, and snyk has no option "
-                "that leaves out one path, so it might upload the file it points at."
-            )
+        if refusal is not None:
+            raise ScannerError(refusal)
 
     def _execute_scan(self, target, target_type, global_ignore_paths):  # type: ignore[override]
         """Abstract stub — SnykCodeScanner overrides scan() directly; this is unreachable."""

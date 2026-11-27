@@ -432,8 +432,17 @@ class TestReport:
         outside.write_text(DEPLOY_YAML)
         (tree / "k8s" / "deploy.yaml").unlink()
         (tree / "k8s" / "link.yaml").symlink_to(outside)
-        report = _run(_scanner(tree, tmp_path), FakePolaris(), monkeypatch)
-        assert _findings(report) == []
+        # The index reads regular files only, so the link locates nothing.
+        assert _scanner(tree, tmp_path)._index_target(tree) == {}
+
+    def test_a_target_holding_a_link_leaving_it_is_refused(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        outside = tmp_path / "outside.yaml"
+        outside.write_text(DEPLOY_YAML)
+        (tree / "k8s" / "link.yaml").symlink_to(outside)
+        with pytest.raises(ScannerError, match="link leaves the scanned tree"):
+            _run(_scanner(tree, tmp_path), FakePolaris(), monkeypatch)
 
     def test_a_file_under_ashs_output_directory_is_not_a_location(
         self, tree, tmp_path, on_path, monkeypatch

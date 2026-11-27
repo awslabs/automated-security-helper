@@ -145,6 +145,7 @@ from automated_security_helper.schemas.sarif_schema_model import (
 from automated_security_helper.utils.download_utils import (
     pinned_tool_install_commands,
 )
+from automated_security_helper.utils.link_exclusions import unmeasured_link_refusal
 from automated_security_helper.utils.log import ASH_LOGGER
 from automated_security_helper.utils.sandbox.policy import SandboxRequirements
 from automated_security_helper.utils.scan_output_dirs import committed_output_files
@@ -537,7 +538,14 @@ class KingfisherScanner(ScannerPluginBase[KingfisherScannerConfig]):
 
         ``global_ignore_paths`` is not translated into Kingfisher flags: it is applied
         to every scanner's SARIF by ``apply_suppressions_to_sarif``.
+
+        A target holding a link whose target leaves it is refused before anything
+        else, with no exit code: how Kingfisher treats such a link has not been
+        measured, so it is not started on one.
         """
+        refusal = unmeasured_link_refusal(target, "kingfisher")
+        if refusal is not None:
+            raise ScannerError(refusal)
         if self.results_dir is None:
             raise ScannerError("KingfisherScanner has no results directory")
         # The executor runs this instance over the source and then the converted

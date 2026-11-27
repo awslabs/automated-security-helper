@@ -32,7 +32,10 @@ from typing import Callable, Collection, Dict, Iterable, List, Mapping, Sequence
 
 from automated_security_helper.utils.get_scan_set import file_links_leaving_tree
 from automated_security_helper.utils.log import ASH_LOGGER
-from automated_security_helper.utils.scanned_tree import resolves_inside
+from automated_security_helper.utils.scanned_tree import (
+    REASON_LINK_LEAVES_TREE,
+    resolves_inside,
+)
 from automated_security_helper.utils.suppression_matcher import ignore_path_matches
 
 #: The characters doublestar (the glob library syft, grype and trivy match with)
@@ -155,6 +158,49 @@ def trivy_skip_files(
             ", ".join(repr(relative) for relative in left_out),
         )
     return values
+
+
+def links_leaving_refusal(target: str | Path, tool: str, because: str) -> str | None:
+    """The text that refuses ``target`` for holding a link whose target leaves it.
+
+    For a scanner that does not run on such a target (snyk-code, and the scanners
+    whose handling of a link has not been measured: ``unmeasured_link_refusal``).
+    Every link counts, to a file or to a directory, and no ignore file is read
+    (``file_links_leaving_tree``). The first link, sorted, is named. None when the
+    target holds none. The caller raises the scanner's error with the text, so this
+    module imports nothing from ``core``.
+
+    Args:
+        target: The directory the tool would be given.
+        tool: What is not run, as the message words it (``snyk code test``).
+        because: Why a link stops it, finishing the sentence after ``and``.
+    """
+    directory_links: List[str] = []
+    links = sorted(
+        file_links_leaving_tree(target, directory_links=directory_links)
+        + directory_links
+    )
+    if not links:
+        return None
+    return (
+        f"Not running {tool} on {Path(target).as_posix()}: "
+        f"{links[0]!r}: {REASON_LINK_LEAVES_TREE}, and {because}"
+    )
+
+
+def unmeasured_link_refusal(target: str | Path, tool: str) -> str | None:
+    """``links_leaving_refusal`` for a tool whose treatment of a link is unmeasured.
+
+    No module, README or capture of these scanners records whether the tool follows
+    a link, so ASH cannot say it reads none: the target is refused and the tool is
+    not started. A later measurement can relax one scanner.
+    """
+    return links_leaving_refusal(
+        target,
+        tool,
+        f"how {tool} treats a link has not been measured, so it might read the "
+        "file it points at.",
+    )
 
 
 def walked_files(target: str | Path) -> tuple[List[str], List[str]]:

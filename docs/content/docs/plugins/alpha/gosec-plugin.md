@@ -35,6 +35,8 @@ gosec needs the `gosec` binary and the Go toolchain (`go`) on `PATH`. gosec load
 
 ## What is scanned
 
+**Links leaving the tree**: how gosec treats a link has not been measured, so ASH does not run it on a directory holding a link, to a file or to a directory, whose target is outside that directory. gosec is then `ERROR`, the error names the link, and gosec is not started. Remove the link, or exclude gosec for that scan. The check reads no ignore file, so a link in a directory a `.gitignore` excludes, such as the interpreter link in a virtual environment, counts.
+
 gosec is run from the source directory over `./...`, so it scans the Go packages of the module there. The project needs a `go.mod`, and its module dependencies must already be in the local module cache or a `vendor/` directory: ASH does not run `go mod download`, and gosec makes no network call of its own. If packages fail to load, gosec exits 1 with no findings, and ASH fails the scan with a message saying so; it is never reported as a clean scan.
 
 Test files (`_test.go`) are skipped unless `include_tests` is on. ASH's ignore files and `global_settings.ignore_paths` apply to the findings after the scan, and results under ASH's own output directory are dropped.

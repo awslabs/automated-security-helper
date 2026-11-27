@@ -46,9 +46,10 @@ controller), in ``PodResult.Results`` (the pod template) and in
 document to SARIF, and finds the file by reading the YAML under the scanned directory
 for the object's ``kind``, ``metadata.name`` and ``metadata.namespace``. The reported
 line is the line of ``metadata.name`` in that document. An object found in two files is
-reported against both. An object that no regular file in the tree defines (for example
-one Polaris read through a symbolic link to a file outside the tree) is dropped and
-counted in a warning.
+reported against both. An object that no regular file in the tree defines is dropped
+and counted in a warning.
+A target that holds a link leaving the tree is refused before Polaris starts, since
+Polaris reads through such a link (``_execute_scan``).
 
 Severity
 --------
@@ -101,6 +102,7 @@ from automated_security_helper.schemas.sarif_schema_model import SarifReport
 from automated_security_helper.plugin_modules.ash_polaris_plugins.polaris_install import (
     polaris_install_commands,
 )
+from automated_security_helper.utils.link_exclusions import links_leaving_refusal
 from automated_security_helper.utils.log import ASH_LOGGER
 from automated_security_helper.utils.sandbox.fs_guard import read_bytes_at_most
 from automated_security_helper.utils.sandbox.policy import SandboxRequirements
@@ -457,7 +459,19 @@ class PolarisScanner(ScannerPluginBase[PolarisScannerConfig]):
 
         ``global_ignore_paths`` is not translated: it is applied to every scanner's
         SARIF by ``apply_suppressions_to_sarif``.
+
+        A target holding a link whose target leaves it is refused before anything
+        else, with no exit code: Polaris reads through such a link, and dropping the
+        results afterwards (``_index_target``) would leave the file read.
         """
+        refusal = links_leaving_refusal(
+            target,
+            "polaris",
+            "polaris reads a file through a link, so it would read the file it "
+            "points at.",
+        )
+        if refusal is not None:
+            raise ScannerError(refusal)
         if self.results_dir is None:
             raise ScannerError("PolarisScanner has no results directory")
         # One instance scans source then converted; do not carry the last exit code.
