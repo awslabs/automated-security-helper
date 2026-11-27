@@ -571,6 +571,62 @@ class TestLinks:
         assert fake.calls == []
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
+)
+class TestLinksReachedThroughLinksInTheTree:
+    """The go command reads a link leaving the tree by every path an import takes to it.
+
+    A link to a directory inside the tree is crossed like any directory, so a link
+    leaving the tree in the directory it leads to is read under the link's own name,
+    which may be an import path where the directory's own name cannot be.
+    """
+
+    @pytest.fixture
+    def outside(self, tmp_path) -> Path:
+        outside = tmp_path / "outside"
+        (outside / "dir").mkdir(parents=True)
+        return outside
+
+    @staticmethod
+    def _links(tree: Path, outside: Path, *, alias: bool) -> None:
+        """``my files/x`` leaves the tree; ``pkg/alias`` (when ``alias``) leads to ``my files``."""
+        (tree / "my files").mkdir()
+        (tree / "my files" / "x").symlink_to(outside / "dir", target_is_directory=True)
+        if alias:
+            (tree / "pkg" / "alias").symlink_to(
+                tree / "my files", target_is_directory=True
+            )
+
+    def test_a_link_in_a_directory_an_import_crosses_a_link_to_is_refused(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        """``<module>/pkg/alias/x`` is an import path, though ``my files`` is not."""
+        self._links(tree, outside, alias=True)
+        fake = FakeGosec()
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        text = str(refused.value)
+        assert "'my files/x': link leaves the scanned tree" in text, text
+        assert "reached as 'pkg/alias/x' through links inside the tree" in text
+        assert "--exclude-scanners gosec" in text
+        assert fake.calls == []
+
+    def test_the_same_link_with_no_link_to_its_directory_is_run_on(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        self._links(tree, outside, alias=False)
+        fake = FakeGosec()
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert [link.path for link in links_leaving_target(tree)] == ["my files/x"]
+        assert _findings(report) == POSITIVE_EXPECTED
+        assert len(fake.calls) == 1
+
+
 class TestReport:
     def test_positive_report_is_rated_and_located(
         self, tree, tmp_path, on_path, monkeypatch

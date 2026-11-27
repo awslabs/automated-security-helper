@@ -815,6 +815,70 @@ class TestLinks:
         assert fake.calls == []
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
+)
+class TestLinksReachedThroughLinksInTheTree:
+    """A link leaving the tree is read by every path KICS can reach it by.
+
+    Helm's loader follows links to directories, so a chart that holds a link to a
+    directory inside the tree reads what that directory holds, a link leaving the
+    tree among it, under the chart's own names.
+    """
+
+    @pytest.fixture
+    def outside(self, tmp_path) -> Path:
+        outside = tmp_path / "outside"
+        (outside / "dir").mkdir(parents=True)
+        (outside / "notes.txt").write_text("outside\n", encoding="utf-8")
+        return outside
+
+    @pytest.mark.parametrize(
+        "name, leads_to",
+        [("key.pem", "notes.txt"), ("data", "dir")],
+        ids=["a file", "a directory"],
+    )
+    def test_a_link_in_a_directory_a_chart_links_to_is_refused(
+        self, tree, tmp_path, outside, kics_install, monkeypatch, name, leads_to
+    ):
+        (tree / "chart").mkdir()
+        (tree / "chart" / "Chart.yaml").write_text("name: demo\nversion: 0.1.0\n")
+        (tree / "shared").mkdir()
+        target = outside / leads_to
+        (tree / "shared" / name).symlink_to(target, target_is_directory=target.is_dir())
+        (tree / "chart" / "files").symlink_to(tree / "shared", target_is_directory=True)
+        fake = FakeKics()
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        text = str(refused.value)
+        assert f"'shared/{name}': link leaves the scanned tree" in text, text
+        assert f"reached as 'chart/files/{name}' through links inside the tree" in text
+        assert fake.calls == []
+
+    def test_a_link_two_links_away_from_a_chart_is_refused(
+        self, tree, tmp_path, outside, kics_install, monkeypatch
+    ):
+        (tree / "chart").mkdir()
+        (tree / "chart" / "Chart.yaml").write_text("name: demo\nversion: 0.1.0\n")
+        (tree / "shared" / "deep").mkdir(parents=True)
+        (tree / "shared" / "deep" / "key.pem").symlink_to(outside / "notes.txt")
+        (tree / "mid").mkdir()
+        (tree / "mid" / "deep").symlink_to(
+            tree / "shared" / "deep", target_is_directory=True
+        )
+        (tree / "chart" / "files").symlink_to(tree / "mid", target_is_directory=True)
+        fake = FakeKics()
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        text = str(refused.value)
+        assert "'shared/deep/key.pem': link leaves the scanned tree" in text, text
+        assert fake.calls == []
+
+
 def _is_loopback_endpoint(endpoint: str) -> bool:
     """Whether ``endpoint`` names a loopback address written as an IP literal.
 

@@ -19,6 +19,7 @@ from typing import List, Tuple
 
 import pytest
 
+from automated_security_helper.utils import link_exclusions
 from automated_security_helper.utils.link_exclusions import (
     LinkLeavingTree,
     link_refusal_text,
@@ -298,3 +299,285 @@ def test_snyk_codes_refusal_is_none_without_a_link_leaving_the_target(tmp_path):
     (source / "b.txt").symlink_to(source / "a.txt")
 
     assert links_leaving_refusal(source, "snyk code test", "it uploads.") is None
+
+
+# ---------------------------------------------------------------------------
+# A tool that follows the links inside the tree
+# ---------------------------------------------------------------------------
+
+
+def _outside(tmp_path: Path) -> Path:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "file.txt").write_text("outside\n", encoding="utf-8")
+    return outside
+
+
+def _source_with_a_link_into_the_tree(tmp_path: Path) -> Path:
+    """``real/leak`` leaves the tree, and ``alias`` is a link inside it to ``real``."""
+    outside = _outside(tmp_path)
+    source = tmp_path / "source"
+    (source / "real").mkdir(parents=True)
+    (source / "real" / "leak").symlink_to(outside / "file.txt")
+    (source / "alias").symlink_to(source / "real", target_is_directory=True)
+    return source
+
+
+def _source_with_two_links_in_a_row(tmp_path: Path) -> Path:
+    """``lib/leak`` leaves the tree; ``pkg/lib`` leads to ``lib`` and ``app`` to ``pkg``."""
+    outside = _outside(tmp_path)
+    source = tmp_path / "source"
+    (source / "lib").mkdir(parents=True)
+    (source / "pkg").mkdir()
+    (source / "lib" / "leak").symlink_to(outside / "file.txt")
+    (source / "pkg" / "lib").symlink_to(source / "lib", target_is_directory=True)
+    (source / "app").symlink_to(source / "pkg", target_is_directory=True)
+    return source
+
+
+def _source_with_links_to_one_directory(
+    tmp_path: Path, links: int, leaks: int = 1
+) -> Path:
+    """``real`` holds ``leaks`` links leaving the tree, and ``a1``.. lead to ``real``."""
+    outside = _outside(tmp_path)
+    source = tmp_path / "source"
+    (source / "real").mkdir(parents=True)
+    for number in range(1, leaks + 1):
+        name = "leak" if leaks == 1 else f"leak{number}"
+        (source / "real" / name).symlink_to(outside / "file.txt")
+    for number in range(1, links + 1):
+        (source / f"a{number}").symlink_to(source / "real", target_is_directory=True)
+    return source
+
+
+def _asked(source: Path, **options) -> List[str]:
+    """The paths a tool that reads nothing is asked about, in the order it is asked."""
+    asked: List[str] = []
+
+    def record(link: LinkLeavingTree, root: Path) -> bool:
+        asked.append(link.path)
+        return False
+
+    assert reachable_link_refusal(source, "demo", "why", record, **options) is None
+    return asked
+
+
+def _refusal_of_a_tool_that_reads_nothing(source: Path) -> str | None:
+    return reachable_link_refusal(
+        source,
+        "demo",
+        "why",
+        lambda link, root: False,
+        through_directory_links=True,
+    )
+
+
+def test_a_tool_that_follows_links_is_asked_about_every_path_a_link_is_reached_by(
+    tmp_path,
+):
+    """``alias`` leads to ``real``, so the tool reads ``real/leak`` as ``alias/leak`` too."""
+    source = _source_with_a_link_into_the_tree(tmp_path)
+
+    assert _asked(source, through_directory_links=True) == ["real/leak", "alias/leak"]
+
+
+def test_a_tool_is_asked_only_where_the_walk_found_the_link_unless_it_follows_links(
+    tmp_path,
+):
+    source = _source_with_a_link_into_the_tree(tmp_path)
+
+    assert _asked(source) == ["real/leak"]
+    assert _asked(source, through_directory_links=False) == ["real/leak"]
+
+
+def test_a_link_only_another_path_reaches_is_named_with_that_path(tmp_path):
+    source = _source_with_a_link_into_the_tree(tmp_path)
+
+    refusal = reachable_link_refusal(
+        source,
+        "demo",
+        "demo opens it.",
+        lambda link, root: link.path.startswith("alias/"),
+        through_directory_links=True,
+    )
+
+    assert refusal == (
+        f"Not running demo on {source.as_posix()}: 'real/leak': "
+        "link leaves the scanned tree (reached as 'alias/leak' through links inside "
+        "the tree), and demo opens it."
+    )
+
+
+def test_a_link_read_where_the_walk_found_it_is_named_without_another_path(tmp_path):
+    source = _source_with_a_link_into_the_tree(tmp_path)
+
+    refusal = reachable_link_refusal(
+        source,
+        "demo",
+        "demo opens it.",
+        lambda link, root: link.path == "real/leak",
+        through_directory_links=True,
+    )
+
+    assert refusal == (
+        f"Not running demo on {source.as_posix()}: 'real/leak': "
+        "link leaves the scanned tree, and demo opens it."
+    )
+
+
+def test_a_link_to_a_directory_holding_another_link_is_followed_the_whole_way(
+    tmp_path,
+):
+    source = _source_with_two_links_in_a_row(tmp_path)
+
+    assert _asked(source, through_directory_links=True) == [
+        "lib/leak",
+        "pkg/lib/leak",
+        "app/lib/leak",
+    ]
+
+
+def test_a_path_under_a_skipped_directory_is_not_asked_about(tmp_path):
+    """The tool never opens what is in that directory, so no path through it is built."""
+    source = _source_with_a_link_into_the_tree(tmp_path)
+    (source / "skipped").mkdir()
+    (source / "skipped" / "alias2").symlink_to(
+        source / "real", target_is_directory=True
+    )
+
+    asked = _asked(source, through_directory_links=True, skip_directories=["skipped"])
+
+    assert asked == ["real/leak", "alias/leak"]
+
+
+def test_a_target_with_no_link_leaving_it_has_no_other_path_to_ask_about(tmp_path):
+    source = tmp_path / "source"
+    (source / "real").mkdir(parents=True)
+    (source / "alias").symlink_to(source / "real", target_is_directory=True)
+
+    assert _asked(source, through_directory_links=True) == []
+
+
+# A link loop ends the search.
+
+
+def test_a_link_that_leads_back_to_its_own_directory_ends_the_search(tmp_path):
+    outside = _outside(tmp_path)
+    source = tmp_path / "source"
+    (source / "loop").mkdir(parents=True)
+    (source / "loop" / "leak").symlink_to(outside / "file.txt")
+    (source / "loop" / "self").symlink_to(source / "loop", target_is_directory=True)
+
+    assert _asked(source, through_directory_links=True) == [
+        "loop/leak",
+        "loop/self/leak",
+    ]
+
+
+def test_two_directories_that_link_to_each_other_end_the_search(tmp_path):
+    outside = _outside(tmp_path)
+    source = tmp_path / "source"
+    (source / "d1").mkdir(parents=True)
+    (source / "d2").mkdir()
+    (source / "d1" / "leak").symlink_to(outside / "file.txt")
+    (source / "d1" / "to2").symlink_to(source / "d2", target_is_directory=True)
+    (source / "d2" / "to1").symlink_to(source / "d1", target_is_directory=True)
+
+    assert _asked(source, through_directory_links=True) == [
+        "d1/leak",
+        "d2/to1/leak",
+        "d1/to2/to1/leak",
+    ]
+
+
+def test_a_loop_does_not_hide_a_link_the_tool_reads_through_it(tmp_path):
+    outside = _outside(tmp_path)
+    source = tmp_path / "source"
+    (source / "loop").mkdir(parents=True)
+    (source / "loop" / "leak").symlink_to(outside / "file.txt")
+    (source / "loop" / "self").symlink_to(source / "loop", target_is_directory=True)
+
+    refusal = reachable_link_refusal(
+        source,
+        "demo",
+        "demo opens it.",
+        lambda link, root: link.path == "loop/self/leak",
+        through_directory_links=True,
+    )
+
+    assert refusal is not None and "reached as 'loop/self/leak'" in refusal
+
+
+# The bounds on the search.
+
+
+def test_a_chain_of_links_longer_than_the_bound_is_refused_for_that_reason(
+    tmp_path, monkeypatch
+):
+    source = _source_with_two_links_in_a_row(tmp_path)
+    monkeypatch.setattr(link_exclusions, "MAX_LINK_DEPTH", 1)
+
+    refusal = _refusal_of_a_tool_that_reads_nothing(source)
+
+    assert refusal == (
+        f"Not running demo on {source.as_posix()}: 'lib/leak': "
+        "link leaves the scanned tree, and links inside the tree lead to it by a "
+        "chain of more links than ASH follows (over 1), so ASH cannot tell whether "
+        "demo reads it. Remove or rename the links inside the tree, or use "
+        "--exclude-scanners demo."
+    )
+
+
+def test_a_chain_as_long_as_the_bound_is_followed(tmp_path, monkeypatch):
+    source = _source_with_two_links_in_a_row(tmp_path)
+    monkeypatch.setattr(link_exclusions, "MAX_LINK_DEPTH", 2)
+
+    assert _asked(source, through_directory_links=True) == [
+        "lib/leak",
+        "pkg/lib/leak",
+        "app/lib/leak",
+    ]
+
+
+def test_more_paths_than_the_bound_is_refused_for_that_reason(tmp_path, monkeypatch):
+    source = _source_with_links_to_one_directory(tmp_path, links=3)
+    monkeypatch.setattr(link_exclusions, "MAX_REACHING_PATHS", 2)
+
+    refusal = _refusal_of_a_tool_that_reads_nothing(source)
+
+    assert refusal == (
+        f"Not running demo on {source.as_posix()}: 'real/leak': "
+        "link leaves the scanned tree, and links inside the tree lead to it by more "
+        "paths than ASH follows (over 2), so ASH cannot tell whether demo reads it. "
+        "Remove or rename the links inside the tree, or use --exclude-scanners demo."
+    )
+
+
+def test_as_many_paths_as_the_bound_are_followed(tmp_path, monkeypatch):
+    source = _source_with_links_to_one_directory(tmp_path, links=3)
+    monkeypatch.setattr(link_exclusions, "MAX_REACHING_PATHS", 3)
+
+    assert _asked(source, through_directory_links=True) == [
+        "real/leak",
+        "a1/leak",
+        "a2/leak",
+        "a3/leak",
+    ]
+
+
+def test_the_bound_on_paths_counts_every_link_of_the_target(tmp_path, monkeypatch):
+    """Two leaving links with two paths each are four, and the bound is three."""
+    source = _source_with_links_to_one_directory(tmp_path, links=2, leaks=2)
+    monkeypatch.setattr(link_exclusions, "MAX_REACHING_PATHS", 3)
+
+    refusal = _refusal_of_a_tool_that_reads_nothing(source)
+
+    assert refusal is not None
+    assert "'real/leak2': link leaves the scanned tree" in refusal
+    assert "more paths than ASH follows (over 3)" in refusal
+
+
+def test_the_bounds_hold_a_tree_with_a_hundred_links_to_one_directory(tmp_path):
+    source = _source_with_links_to_one_directory(tmp_path, links=100)
+
+    assert len(_asked(source, through_directory_links=True)) == 101

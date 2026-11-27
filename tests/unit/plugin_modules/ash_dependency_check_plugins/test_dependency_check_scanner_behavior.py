@@ -946,6 +946,70 @@ class TestLockKeys:
         assert fake.calls == []
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
+)
+class TestLinksReachedThroughLinksInTheTree:
+    """A package a link leads to is read by every path the analyzers build to it.
+
+    The npm package analyzer reads ``node_modules/<name>`` below a directory that
+    holds a lock file, and ``node_modules`` may itself be a link to a directory inside
+    the tree, which holds a link leaving it under the name of a package.
+    """
+
+    @pytest.fixture
+    def outside(self, tmp_path) -> Path:
+        outside = tmp_path / "outside"
+        (outside / "dir").mkdir(parents=True)
+        return outside
+
+    @staticmethod
+    def _links(tree: Path, outside: Path, *, node_modules: bool) -> None:
+        """``vendor_nm/left-pad`` leaves the tree; ``web/node_modules`` (when
+        ``node_modules``) leads to ``vendor_nm``."""
+        (tree / "web" / "package-lock.json").write_text("{}\n", encoding="utf-8")
+        (tree / "vendor_nm").mkdir()
+        (tree / "vendor_nm" / "left-pad").symlink_to(
+            outside / "dir", target_is_directory=True
+        )
+        if node_modules:
+            (tree / "web" / "node_modules").symlink_to(
+                tree / "vendor_nm", target_is_directory=True
+            )
+
+    def test_a_package_in_a_directory_node_modules_links_to_is_refused(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        self._links(tree, outside, node_modules=True)
+        fake = FakeDependencyCheck(tree)
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        text = str(refused.value)
+        assert "'vendor_nm/left-pad': link leaves the scanned tree" in text, text
+        assert (
+            "reached as 'web/node_modules/left-pad' through links inside the tree"
+            in text
+        )
+        assert "--exclude-scanners dependency-check" in text
+        assert fake.calls == []
+
+    def test_the_same_link_with_no_link_to_its_directory_is_run_on(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        self._links(tree, outside, node_modules=False)
+        fake = FakeDependencyCheck(tree)
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert [link.path for link in links_leaving_target(tree)] == [
+            "vendor_nm/left-pad"
+        ]
+        assert _findings(report) == EXPECTED
+        assert len(fake.calls) == 1
+
+
 class TestNvdApiKey:
     def test_without_a_key_no_properties_file_is_passed(
         self, tree, tmp_path, on_path, monkeypatch
