@@ -127,7 +127,9 @@ def test_a_member_with_a_parent_component_is_refused_alone_and_named(
     converter = _convert(tmp_path, monkeypatch, "vendor/bundle.tar", data)
 
     _refused_alone(converter, module._MEMBER_PARENT, member="../b.py")
-    assert not (tmp_path / "b.py").exists()
+    # The member's name would climb out of its archive's directory under work/, so
+    # a file that escaped would not be at tmp_path/b.py: look for the name anywhere.
+    assert not any(path.name == "b.py" for path in tmp_path.rglob("*"))
     assert_ash_warning_naming(capture, "vendor/bundle.tar")
 
 
