@@ -3,10 +3,13 @@ last writing winning, and two keys that read as one are reported.
 
 Every test starts from a valid document, writes ONE key a second time, and
 checks that the load refuses it naming the file, the key and both lines, never
-a value.
+a value. The last group pins how a refusal shows the key it names: a key that
+holds control characters on one clean line, a reference to the environment by
+the reference and never by what it holds, and a slash as written.
 """
 
 import io
+import re
 from pathlib import Path
 
 import pytest
@@ -565,3 +568,154 @@ def test_a_repeated_key_does_not_echo_the_second_value(tmp_path, monkeypatch, ca
         resolve_config(path, source_dir=tmp_path, fallback_to_default=False)
 
     assert_not_echoed([str(excinfo.value)] + ash_messages(capture))
+
+
+# How a refusal shows the key it names. The pins below state properties of the
+# text, not one spelling of an escape, so they hold for any rendering that keeps
+# them.
+
+_BACKSLASH = chr(92)
+
+# The key is "head", a control character, an ANSI escape, "[31m", a newline, "mid",
+# a delete and "tail". The document writes each of the four as an escape inside a
+# double-quoted scalar, so the file holds only printable text and the loader
+# decodes the characters.
+_HOSTILE_KEY_PIECES = ("head", "[31m", "mid", "tail")
+_HOSTILE_KEY_TEXT = (
+    "head" + chr(1) + chr(27) + "[31m" + chr(10) + "mid" + chr(127) + "tail"
+)
+_HOSTILE_KEY_AS_WRITTEN = (
+    f'"head{_BACKSLASH}x01{_BACKSLASH}x1b[31m{_BACKSLASH}nmid{_BACKSLASH}x7ftail"'
+)
+
+
+def _secret_shaped_value():
+    """A token-shaped value that holds the canary, built here so that no
+    secret-shaped literal sits in the source."""
+    return f"ghp_{CANARY}{'x' * 28}"
+
+
+def _refusal(route, text, tmp_path, monkeypatch):
+    """The text of the refusal that ``route`` gives for the config ``text``.
+
+    ``scan-loader`` is ``load_yaml_config``, ``fragment-loader`` is
+    ``load_config_yaml``, and ``scan`` is ``resolve_config`` on a ``.ash.yaml``
+    that holds the text, where the file is named.
+    """
+    if route == "scan-loader":
+        with pytest.raises(_repeat_error()) as excinfo:
+            load_yaml_config(io.StringIO(text))
+    elif route == "fragment-loader":
+        with pytest.raises(yaml.YAMLError) as excinfo:
+            load_config_yaml(text)
+    else:
+        path = write_config(tmp_path, text)
+        monkeypatch.chdir(tmp_path)
+        with pytest.raises(ASHConfigSourceError) as excinfo:
+            resolve_config(path, source_dir=tmp_path, fallback_to_default=False)
+        assert ".ash.yaml" in str(excinfo.value)
+    return str(excinfo.value)
+
+
+def _assert_names_both_lines(route, refusal, first, again):
+    if route == "fragment-loader":
+        # The line of the first writing is in the problem text, and the place of the
+        # second is in the error's marks.
+        assert f"(first written at line {first})" in refusal
+        assert f"line {again}, column" in refusal
+    else:
+        assert f"(lines {first} and {again})" in refusal
+
+
+def _assert_the_hostile_key_is_shown_on_one_line(route, refusal):
+    """The refusal holds no control character and shows every character of the
+    key as something printable, in order, on one line.
+
+    No control character means nothing below 0x20 (which holds the newline and the
+    ESC that starts an ANSI sequence) and no 0x7f. The fragment loader's error is
+    laid out by the parser as several lines (the context, the problem and the
+    places): those breaks are the only ones it may hold, and the key sits on one of
+    its lines.
+    """
+    kept = refusal.replace("\n", "") if route == "fragment-loader" else refusal
+    controls = sorted({ord(c) for c in kept if ord(c) < 0x20 or ord(c) == 0x7F})
+    assert not controls, f"code points {controls} in {refusal!r}"
+    anchor = _HOSTILE_KEY_PIECES[1]
+    lines = [line for line in refusal.split("\n") if anchor in line]
+    assert len(lines) == 1, refusal
+    # Each hostile character leaves something printable between the pieces of the
+    # key, so none is dropped and the pieces stay in the order written.
+    pattern = ".+?".join(re.escape(piece) for piece in _HOSTILE_KEY_PIECES)
+    assert re.search(pattern, lines[0]), refusal
+
+
+@pytest.mark.parametrize("route", ["scan-loader", "fragment-loader", "scan"])
+def test_a_repeated_key_holding_control_characters_is_shown_on_one_line(
+    tmp_path, monkeypatch, route
+):
+    key = _HOSTILE_KEY_AS_WRITTEN
+    text = f"project_name: demo\n{key}: 1\n{key}: {CANARY}\n"
+    first = line_of(text, '"head', 1)
+    again = line_of(text, '"head', 2)
+    # The control: the key really holds the characters no refusal may show raw.
+    assert list(yaml.safe_load(f"{key}: 1\n")) == [_HOSTILE_KEY_TEXT]
+
+    refusal = _refusal(route, text, tmp_path, monkeypatch)
+
+    _assert_the_hostile_key_is_shown_on_one_line(route, refusal)
+    _assert_names_both_lines(route, refusal, first, again)
+    assert_not_echoed([refusal])
+
+
+@pytest.mark.parametrize("route", ["scan-loader", "fragment-loader", "scan"])
+def test_a_repeated_environment_reference_is_named_by_the_reference_alone(
+    tmp_path, monkeypatch, capture, route
+):
+    secret = _secret_shaped_value()
+    monkeypatch.setenv("ASH_VAR_K", secret)
+    text = "project_name: demo\n${ASH_VAR_K}: 1\n${ASH_VAR_K}: 2\n"
+    first = line_of(text, "${ASH_VAR_K}:", 1)
+    again = line_of(text, "${ASH_VAR_K}:", 2)
+
+    refusal = _refusal(route, text, tmp_path, monkeypatch)
+
+    assert "'${ASH_VAR_K}'" in refusal
+    _assert_names_both_lines(route, refusal, first, again)
+    texts = [refusal, *ash_messages(capture)]
+    assert_not_echoed(texts)
+    assert_not_echoed(texts, secret)
+
+
+@pytest.mark.parametrize("route", ["scan-loader", "fragment-loader"])
+def test_a_repeated_key_holding_a_slash_is_named_as_written(
+    tmp_path, monkeypatch, route
+):
+    text = "project_name: demo\na/b: 1\na/b: 2\n"
+    first = line_of(text, "a/b:", 1)
+    again = line_of(text, "a/b:", 2)
+
+    refusal = _refusal(route, text, tmp_path, monkeypatch)
+
+    assert "'a/b'" in refusal
+    # The escape of a slash belongs to a segment of a pointer, not to a key's name.
+    assert "a~1b" not in refusal
+    _assert_names_both_lines(route, refusal, first, again)
+
+
+@pytest.mark.parametrize("route", ["scan-loader", "fragment-loader"])
+def test_a_repeat_under_a_parent_key_holding_a_slash_never_reads_as_a_path_of_two(
+    tmp_path, monkeypatch, route
+):
+    text = "project_name: demo\na/b:\n  k: 1\n  k: 2\n"
+    first = line_of(text, "k:", 1)
+    again = line_of(text, "k:", 2)
+
+    refusal = _refusal(route, text, tmp_path, monkeypatch)
+
+    assert "'k'" in refusal
+    _assert_names_both_lines(route, refusal, first, again)
+    # A pointer's slash steps into a child, so the parent's own slash is written ~1
+    # (RFC 6901): "/a/b" would name the child b of a mapping a.
+    assert "/a/b" not in refusal
+    if route == "scan-loader":
+        assert "in the mapping at /a~1b" in refusal
