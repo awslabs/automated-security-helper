@@ -32,6 +32,7 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
 )
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     ash_messages,
+    ash_warnings,
     assert_ash_warning_naming,
     assert_no_ash_warning,
     assert_not_echoed,
@@ -158,6 +159,83 @@ def test_a_total_beside_the_buckets_is_no_bucket(tmp_path, monkeypatch, capture)
     assert result["severity_counts"]["unknown"] == 0
     assert client_texts(ctx, "warning") == []
     assert_no_ash_warning(capture)
+
+
+@pytest.mark.parametrize(
+    ("counts", "named"),
+    [
+        pytest.param({"total": 3}, ["'total'"], id="a-total"),
+        pytest.param(
+            {"TOTAL": 3, "actionable": 2},
+            ["'TOTAL'", "'actionable'"],
+            id="a-total-and-an-actionable-count",
+        ),
+        pytest.param({"total": CANARY}, ["'total'"], id="a-total-that-is-text"),
+    ],
+)
+def test_counts_that_are_only_totals_are_named_and_not_counted(
+    tmp_path, monkeypatch, capture, counts, named
+):
+    mutated = with_value_at(WALK_DOCUMENTS["semgrep"], "/severity_counts", counts)
+    result, ctx, files = walk(tmp_path, monkeypatch, semgrep_text(mutated))
+    # The file adds nothing to any bucket, the catch-all included, and the
+    # document itself is kept as written.
+    assert result["severity_counts"] == expected_counts(high=2, medium=1, low=1)
+    assert result["severity_counts"]["unknown"] == 0
+    assert result["scanners"]["semgrep"]["source"] == mutated
+    needles = (str(files["semgrep"]), "summary count(s)", "no severity count", *named)
+    assert_ash_warning_naming(capture, *needles)
+    assert len(ash_warnings(capture)) == 1
+    warnings = client_texts(ctx, "warning")
+    assert len(warnings) == 1
+    assert all(needle in warnings[0] for needle in needles)
+    assert_not_echoed(ash_messages(capture))
+    assert_not_echoed(warnings)
+
+
+@pytest.mark.parametrize(
+    ("counts", "expected"),
+    [
+        pytest.param(
+            {"total": 3, "high": 1},
+            expected_counts(medium=1, low=1),
+            id="a-total-beside-a-bucket",
+        ),
+        pytest.param(
+            {"total": 3, "high": 0},
+            expected_counts(high=2, medium=1, low=1),
+            id="a-total-beside-a-bucket-of-zero",
+        ),
+    ],
+)
+def test_a_total_beside_a_bucket_is_silent(
+    tmp_path, monkeypatch, capture, counts, expected
+):
+    mutated = with_value_at(WALK_DOCUMENTS["semgrep"], "/severity_counts", counts)
+    result, ctx, _files = walk(tmp_path, monkeypatch, semgrep_text(mutated))
+    assert result["severity_counts"] == expected
+    assert client_texts(ctx, "warning") == []
+    assert_no_ash_warning(capture)
+
+
+def test_a_total_beside_an_unreadable_bucket_names_only_the_bucket(
+    tmp_path, monkeypatch, capture
+):
+    mutated = with_value_at(
+        WALK_DOCUMENTS["semgrep"], "/severity_counts", {"total": 3, "high": CANARY}
+    )
+    result, ctx, files = walk(tmp_path, monkeypatch, semgrep_text(mutated))
+    assert result["severity_counts"] == expected_counts(high=2, medium=1, low=1)
+    assert_ash_warning_naming(capture, str(files["semgrep"]), "'high'", "not counted")
+    warnings = client_texts(ctx, "warning")
+    assert len(warnings) == 1
+    assert "'high'" in warnings[0]
+    for text in (*ash_messages(capture), *warnings):
+        assert "'total'" not in text
+        assert "summary count" not in text
+    assert len(ash_warnings(capture)) == 1
+    assert_not_echoed(ash_messages(capture))
+    assert_not_echoed(warnings)
 
 
 def test_a_count_object_that_is_empty_text_is_named(tmp_path, monkeypatch, capture):

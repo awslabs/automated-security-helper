@@ -1738,10 +1738,15 @@ async def get_scan_progress(ctx: Context, scan_id: str) -> Dict[str, Any]:
 
                             if isinstance(file_counts, dict):
                                 unreadable = []
+                                summary_keys = []
+                                counted = False
                                 for severity, count in file_counts.items():
                                     # A total beside the buckets is no bucket;
                                     # the progress views leave it out the same way.
+                                    # Its name is kept for a file that records
+                                    # nothing else, which is named below.
                                     if str(severity).lower() in _SEVERITY_SUMMARY_KEYS:
+                                        summary_keys.append(repr(str(severity)))
                                         continue
                                     # A count is a whole number of zero or more;
                                     # anything else is named and left out, so it
@@ -1763,12 +1768,24 @@ async def get_scan_progress(ctx: Context, scan_id: str) -> Dict[str, Any]:
                                         else UNKNOWN_SEVERITY
                                     )
                                     severity_counts[bucket] += count
+                                    counted = True
                                 if unreadable:
                                     problem = (
                                         f"Severity count(s) {', '.join(unreadable)} "
                                         f"in result file {result_file} are not "
                                         "non-negative whole numbers and are not "
                                         "counted"
+                                    )
+                                elif summary_keys and not counted:
+                                    # Every key is a summary key, so the file
+                                    # holds counts but no severity count:
+                                    # nothing is added from it, and it is
+                                    # named, since its counts are left out.
+                                    problem = (
+                                        f"Result file {result_file} records only "
+                                        f"summary count(s) {', '.join(summary_keys)} "
+                                        "and no severity count, so nothing is "
+                                        "counted from it"
                                     )
 
                             if problem is not None:
