@@ -169,8 +169,40 @@ def test_a_case_variant_of_the_word_is_applied_quietly(tree, capture):
 def test_a_second_directive_on_a_line_is_named(tree, capture, line):
     _rewrite(tree, f"{line}\nassert value\n")
     found = _find(tree)
-    assert [s.rule_id for s in found][:1] in (["B105"], ["B101"])
+    assert _summary(found) == [(1, "B105")]
     assert_ash_warning_naming(capture, "src/b.py", "line 1", "second directive")
+    # Fail closed: the second directive is not applied, so the finding on the
+    # line it covers stays visible.
+    assert _pass(tree)["src/b.py"] is False
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "    assert value  # ash-ignore : B101 test-only check",
+        "    assert value  # ash-ignore\t: B101 test-only check",
+        "    assert value  // ash-ignore : B101 test-only check",
+        "    assert value  # ash-ignore-next-line : B101 test-only check",
+    ],
+    ids=["blank", "tab", "slash", "next-line"],
+)
+def test_a_blank_before_the_colon_is_named_and_stays_inert(tree, capture, line):
+    _rewrite(tree, f"def check(value):\n{line}\n")
+    assert _find(tree) == []
+    assert_ash_warning_naming(capture, "src/b.py", "line 2", "blank before the colon")
+    assert _pass(tree)["src/b.py"] is False
+
+
+if os.name == "posix" and hasattr(os, "geteuid") and os.geteuid() != 0:
+
+    def test_an_existing_file_that_cannot_be_read_is_named(tree, capture):
+        path = tree / "src/b.py"
+        os.chmod(path, 0)
+        try:
+            assert _find(tree) == []
+        finally:
+            os.chmod(path, 0o644)
+        assert_ash_warning_naming(capture, "src/b.py", "not applied")
 
 
 def test_a_directive_in_a_string_literal_draws_nothing(tree, capture):
@@ -227,7 +259,9 @@ def test_a_file_name_with_a_lone_surrogate_is_named_escaped(tree, capture):
     bad = tree / ("src/b" + LONE_SURROGATE + ".py")
     assert find_inline_suppressions(bad, scan_root=tree) == []
     record = assert_ash_warning_naming(capture, "Could not read", "not applied")
-    record.getMessage().encode("utf-8")
+    message = record.getMessage()
+    message.encode("utf-8")
+    assert chr(92) + "ud800" in message
 
 
 def test_a_directory_in_place_of_the_file_is_still_named(tree, capture):

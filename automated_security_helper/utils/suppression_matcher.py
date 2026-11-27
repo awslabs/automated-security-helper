@@ -1094,8 +1094,16 @@ def _warn_unread_directives(
             reasons.append(
                 "the directive word is not ash-ignore or ash-ignore-next-line"
             )
-        elif not re.match(r"[ \t]*\S", line[m.end() :]):
-            reasons.append("it names no rule id")
+        elif not any(
+            p.match(line, m.start()) for p in (*_INLINE_PATTERNS, *_NEXT_LINE_PATTERNS)
+        ):
+            if m.group(0).endswith((" :", "\t:")):
+                reasons.append(
+                    "it has a blank before the colon, so it is not read; write "
+                    "the colon right after the directive word"
+                )
+            else:
+                reasons.append("it names no rule id")
     if applied_rule is not None:
         if any(c in applied_rule for c in ",*?"):
             reasons.append(

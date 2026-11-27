@@ -392,7 +392,7 @@ def test_a_failing_scanner_whose_error_names_a_bracketed_path_is_reported(
 def test_an_unreadable_file_under_a_bracketed_directory_is_skipped_and_logged(
     console_logger, capsys, monkeypatch, tmp_path, text
 ):
-    """Reading inline suppressions logs the file it could not read, at WARNING.
+    """Reading inline suppressions logs the file it could not read, at DEBUG.
 
     A scan of a directory named "[/x]" raised MarkupError out of that log call,
     and the scan died with it.
