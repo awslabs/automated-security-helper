@@ -13,6 +13,7 @@ import sys
 import pytest
 
 from automated_security_helper.interactions import container_leftovers
+from tests.unit.data_loss.container_records.dl_ascii_failure import ascii_failure
 from tests.unit.data_loss.container_records.dl_leftover_state import (
     GONE_START,
     container_name,
@@ -163,7 +164,9 @@ def test_a_bad_container_record_is_named_and_the_others_are_listed(
 
     assert results == _listed(written, "a", "c")
     assert b_file.exists()
-    assert_ash_warning_naming(capture, b_file.name, *needles)
+    # Through ascii_failure: the lone-surrogate row feeds a value no failure text
+    # may carry as written.
+    ascii_failure(assert_ash_warning_naming, capture, b_file.name, *needles)
     assert_not_echoed(ash_messages(capture))
 
 
@@ -416,7 +419,7 @@ def test_an_unreadable_env_dir_record_is_named(kind, tmp_path, monkeypatch, capt
 
     _assert_env_dirs_all_kept(written)
 
-    assert_ash_warning_naming(capture, b_file.name, *needles)
+    ascii_failure(assert_ash_warning_naming, capture, b_file.name, *needles)
     assert_not_echoed(ash_messages(capture))
 
 

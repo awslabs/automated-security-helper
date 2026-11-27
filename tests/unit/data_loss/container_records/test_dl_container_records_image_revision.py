@@ -247,7 +247,9 @@ def test_a_lone_surrogate_revision_is_returned_and_then_refused_by_the_gate(ash)
     revision = rac.get_ash_revision()
 
     assert revision is not None
-    assert rac._validate_ash_revision(revision) is False
+    # The verdict is bound first, so no failure text can hold the revision.
+    accepted = rac._validate_ash_revision(revision)
+    assert accepted is False
 
 
 def test_another_hosts_share_is_not_a_local_source(ash, monkeypatch):

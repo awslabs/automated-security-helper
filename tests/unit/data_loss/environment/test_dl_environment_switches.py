@@ -13,6 +13,7 @@ import pytest
 
 from automated_security_helper.utils import log
 from automated_security_helper.utils.log import ASH_LOGGER, get_logger
+from tests.unit.data_loss.container_records.dl_ascii_failure import ascii_failure
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     CANARY,
     LONE_SURROGATE,
@@ -64,7 +65,9 @@ def test_an_unknown_word_reads_as_off_and_is_named(reader, word, monkeypatch, ca
     decision = probe(monkeypatch, _UNKNOWN_WORDS[word])
 
     assert decision is False
-    assert_ash_warning_naming(capture, variable)
+    # Through ascii_failure: the undecodable word is decoded into lone surrogates,
+    # which no failure text may carry as written.
+    ascii_failure(assert_ash_warning_naming, capture, variable)
     assert_not_echoed(ash_messages(capture))
 
 
@@ -74,7 +77,7 @@ def test_a_lone_surrogate_in_a_mapping_is_named(monkeypatch, capture):
     decision = probe(monkeypatch, "Y" + LONE_SURROGATE)
 
     assert decision is False
-    assert_ash_warning_naming(capture, BUILT_OFFLINE)
+    ascii_failure(assert_ash_warning_naming, capture, BUILT_OFFLINE)
 
 
 @pytest.mark.parametrize("reader", sorted(READERS))

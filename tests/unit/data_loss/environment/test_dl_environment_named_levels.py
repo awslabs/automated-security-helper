@@ -12,6 +12,7 @@ import pytest
 from automated_security_helper.config import mcp_sandbox
 from automated_security_helper.utils import log
 from automated_security_helper.utils.log import ASH_LOGGER
+from tests.unit.data_loss.container_records.dl_ascii_failure import ascii_failure
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     CANARY,
     UNDECODABLE_UTF8,
@@ -67,7 +68,9 @@ def test_an_unknown_level_gates_at_warning_and_is_named(
     level = gate.level
 
     assert level == logging.WARNING
-    assert_ash_warning_naming(capture, "ASH_LOG_LEVEL")
+    # Through ascii_failure: the undecodable name is decoded into lone surrogates,
+    # which no failure text may carry as written.
+    ascii_failure(assert_ash_warning_naming, capture, "ASH_LOG_LEVEL")
     assert_not_echoed(ash_messages(capture))
 
 

@@ -18,6 +18,7 @@ from automated_security_helper.utils.oci_layout_archive import (
     layout_to_docker_archive,
 )
 from tests.unit.data_loss.container_records import dl_oci_layout as oci
+from tests.unit.data_loss.container_records.dl_ascii_failure import ascii_text
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     UNDECODABLE_UTF8,
     cut_inside,
@@ -70,7 +71,9 @@ def _refused(root, destination, *needles):
     left_beside = list(destination.parent.iterdir())
     assert left_beside == []
     for needle in needles:
-        assert needle in message, message
+        # Written in ASCII: a refusal that repeats a lone surrogate would carry it
+        # into the report.
+        assert needle in message, ascii_text(message)
 
 
 def test_a_valid_layout_converts_every_layer_in_order(layout, destination, capture):

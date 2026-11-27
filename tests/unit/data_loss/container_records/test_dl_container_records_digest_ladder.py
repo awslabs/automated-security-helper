@@ -104,7 +104,9 @@ def test_a_lone_surrogate_entry_is_skipped_and_the_id_is_used(monkeypatch, tmp_p
 
     answer = ask()
 
-    assert answer == (D2, "")
+    # As an ASCII render: an answer that kept the entry would hold the lone
+    # surrogate, which a failure report cannot carry.
+    assert ascii(answer) == ascii((D2, ""))
 
 
 @pytest.mark.parametrize(

@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from automated_security_helper.utils import pre_installed_tool
+from tests.unit.data_loss.container_records.dl_ascii_failure import ascii_failure
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     CANARY,
     UNDECODABLE_UTF8,
@@ -72,7 +73,9 @@ def test_a_value_that_is_not_absolute_is_not_used_and_is_named(
     assert store is None
     assert descriptor is None
     assert left_behind == []
-    assert_ash_warning_naming(capture, VARIABLE)
+    # Through ascii_failure: the undecodable value is decoded into lone surrogates,
+    # which no failure text may carry as written.
+    ascii_failure(assert_ash_warning_naming, capture, VARIABLE)
     assert_not_echoed(ash_messages(capture))
 
 
@@ -138,5 +141,7 @@ def test_an_absolute_name_with_undecodable_bytes_is_used_as_written(
 
     store = pre_installed_tool._verdict_store_dir()
 
-    assert str(store) == written
+    # As ASCII renders: the name holds lone surrogates, which a failed comparison
+    # of the two strings would write into the report as they are.
+    assert ascii(str(store)) == ascii(written)
     assert_no_ash_warning(capture)

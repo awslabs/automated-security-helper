@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from automated_security_helper.utils import ash_install
+from tests.unit.data_loss.container_records.dl_ascii_failure import ascii_failure
 from tests.unit.data_loss.container_records.dl_repeated_key_rows import (
     KEY_ROW_IDS,
     KEY_ROWS,
@@ -324,8 +325,17 @@ def test_a_lone_surrogate_commit_is_refused_and_named(dist_info, capture):
 
     hint = ash_install.ash_install_arguments()
 
-    assert hint == RELEASE
-    assert_ash_warning_naming(capture, "direct_url.json", "commit_id", "commit hash")
+    # A tree that keeps the commit builds a hint that holds the lone surrogate, so
+    # the hint is compared as an ASCII render and the check is run through
+    # ascii_failure: neither failure can put the raw character into the report.
+    assert ascii(hint) == ascii(RELEASE)
+    ascii_failure(
+        assert_ash_warning_naming,
+        capture,
+        "direct_url.json",
+        "commit_id",
+        "commit hash",
+    )
 
 
 # PIN rows: nothing is lost at the base.
