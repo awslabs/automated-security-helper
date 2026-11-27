@@ -5,14 +5,19 @@ top-level key the model does not read, a key written twice, and results whose
 rows record findings but hold no SARIF report must each be said, not dropped.
 """
 
+import hashlib
 from pathlib import Path
 
 import pytest
+import yaml
 
 from automated_security_helper.core.enums import ExportFormat
 from automated_security_helper.core.orchestrator import ASHScanOrchestrator
+from automated_security_helper.models.vocab import FailureKind
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     CANARY,
+    cut_inside,
+    json_text,
     json_text_with_repeated_member,
     with_member,
     without_member,
@@ -59,13 +64,24 @@ def _results(tmp_path: Path, content) -> Path:
     return write_results(tmp_path / "out" / RESULTS_NAME, content)
 
 
-def _assert_every_sibling_reported(yaml_text: str) -> None:
-    for rule in RULES:
-        assert rule in yaml_text, rule
-    for row in ROWS:
-        assert row in yaml_text, row
-    for path in REFUSED:
-        assert path in yaml_text, path
+def _assert_every_sibling_reported(yaml_text: str) -> dict:
+    """Read the report as YAML and compare each family of siblings by identity.
+
+    A name that appears anywhere in the text is not a sibling that survived: the
+    scanner names are also in the recorded metadata and in every result, so a
+    report that wrote no scanner rows would still hold them. The scanner rows are
+    compared by the keys of ``scanner_results``, the rules by the results' own
+    ``ruleId`` and the refused inputs by their ``path``."""
+    document = yaml.safe_load(yaml_text)
+    assert list(document["scanner_results"]) == ROWS
+    assert [
+        result["ruleId"] for result in document["sarif"]["runs"][0]["results"]
+    ] == RULES
+    assert [
+        record["path"]
+        for record in document["converter_results"]["archive"]["refused_inputs"]
+    ] == REFUSED
+    return document
 
 
 def _top_level_lines(capture) -> list:
@@ -115,6 +131,67 @@ def test_a_top_level_key_added_between_the_two_reads_is_named_by_the_second(
     orchestrator.execute_scan(phases=[ExecutionPhase.REPORT])
 
     assert_ash_warning_naming(capture, "top-level", "late_section", RESULTS_NAME)
+
+
+def test_the_first_read_keeps_the_digest_of_the_text_it_said_everything_about(
+    tmp_path,
+):
+    """The second read compares its text with this digest to know whether the
+    first already said everything: a digest never set, or made over other text,
+    would make it say the file's keys again, or stay silent about a new one."""
+    results = _results(tmp_path, valid_results_document())
+
+    orchestrator = _orchestrator(tmp_path, results)
+
+    assert (
+        orchestrator._existing_results_digest
+        == hashlib.sha256(results.read_bytes()).hexdigest()
+    )
+
+
+SECOND_READ_REFUSALS = {
+    "key-written-twice": (
+        lambda: json_text_with_repeated_member(
+            valid_results_document(),
+            "/scanner_results",
+            {"semgrep": {"status": "PASSED", "finding_count": 1}},
+        ),
+        "key 'scanner_results'",
+    ),
+    "cut": (
+        lambda: cut_inside(json_text(valid_results_document()), '"middle finding"'),
+        "Failed to load existing results",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "rewritten, said",
+    list(SECOND_READ_REFUSALS.values()),
+    ids=list(SECOND_READ_REFUSALS),
+)
+def test_a_file_that_becomes_unreadable_between_the_two_reads_refuses_loudly(
+    tmp_path, capture, rewritten, said
+):
+    """The file read cleanly at create. It is rewritten before the report phase
+    reads it again, and that read is the one the report is made from: it refuses
+    the run, says so at error level naming the cause, and writes no report."""
+    from automated_security_helper.core.enums import ExecutionPhase
+    from automated_security_helper.core.exceptions import ASHValidationError
+
+    results = _results(tmp_path, valid_results_document())
+    orchestrator = _orchestrator(tmp_path, results)
+    assert_no_ash_warning(capture)
+    write_results(results, rewritten())
+
+    with pytest.raises(ASHValidationError) as excinfo:
+        orchestrator.execute_scan(phases=[ExecutionPhase.REPORT])
+
+    assert "Failed to load existing results" in str(excinfo.value)
+    assert said in str(excinfo.value)
+    record = assert_ash_warning_naming(capture, "Failed to load existing results", said)
+    assert record.levelname == "ERROR"
+    assert not (results.parent / "reports" / "ash.yaml").exists()
 
 
 def test_a_key_in_a_refused_input_record_is_counted_once_over_the_run(
@@ -167,17 +244,14 @@ def test_a_repeated_key_refuses_the_file_and_writes_no_report(
 def test_a_cut_file_refuses_the_whole_run(tmp_path):
     from automated_security_helper.core.exceptions import ASHValidationError
 
-    text = (
-        write_results(tmp_path / "full.json", valid_results_document())
-        .read_text("utf-8")
-        .split('"middle finding"')[0]
-    )
+    text = cut_inside(json_text(valid_results_document()), '"middle finding"')
     results = _results(tmp_path, text)
 
     with pytest.raises(ASHValidationError) as excinfo:
         _report_from(tmp_path, results)
 
     assert "Failed to load existing results" in str(excinfo.value)
+    assert not (results.parent / "reports" / "ash.yaml").exists()
 
 
 def test_a_scanner_row_of_the_wrong_type_refuses_the_whole_run(tmp_path):
@@ -185,10 +259,12 @@ def test_a_scanner_row_of_the_wrong_type_refuses_the_whole_run(tmp_path):
 
     document = valid_results_document()
     document["scanner_results"] = []
+    results = _results(tmp_path, document)
     with pytest.raises(ASHValidationError) as excinfo:
-        _report_from(tmp_path, _results(tmp_path, document))
+        _report_from(tmp_path, results)
 
     assert "Failed to load existing results" in str(excinfo.value)
+    assert not (results.parent / "reports" / "ash.yaml").exists()
 
 
 def test_a_failed_input_of_an_unknown_kind_loads_as_a_tool_failure(tmp_path):
@@ -199,7 +275,12 @@ def test_a_failed_input_of_an_unknown_kind_loads_as_a_tool_failure(tmp_path):
 
     yaml_text = _report_from(tmp_path, _results(tmp_path, document))
 
-    _assert_every_sibling_reported(yaml_text)
+    report = _assert_every_sibling_reported(yaml_text)
+    # The input is kept and its kind is the tool failure, the side that is never
+    # accepted: a report that dropped the record, or kept the unknown word, fails.
+    failed = report["converter_results"]["archive"]["failed_inputs"]
+    assert [record["path"] for record in failed] == ["n.ipynb"]
+    assert failed[0]["kind"] == FailureKind.TOOL.value
     assert "weird" not in yaml_text
 
 
@@ -265,5 +346,6 @@ def test_results_with_no_findings_and_no_sarif_report_still_report(tmp_path):
 
     yaml_text = _report_from(tmp_path, _results(tmp_path, document))
 
-    for row in ROWS:
-        assert row in yaml_text
+    # The rows are the report's own: the keys of scanner_results, not names that
+    # the recorded metadata or a result would hold if every row were lost.
+    assert list(yaml.safe_load(yaml_text)["scanner_results"]) == ROWS

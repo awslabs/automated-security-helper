@@ -43,6 +43,7 @@ from tests.unit.data_loss.results_files.dl_results_files_fixtures import (
     ROWS,
     RULES,
     messages,
+    plugin_ids,
     refused_paths,
     row_names,
     rule_ids,
@@ -68,10 +69,25 @@ def _parse(content):
     return parse_full_scan_results(_bytes(content))
 
 
+def _unwrapped(text: str) -> str:
+    """Console text with every whitespace removed: the console folds a long line
+    at its width, so a needle is compared in the same form."""
+    return "".join(text.split())
+
+
 def _assert_siblings(model):
     assert rule_ids(model) == RULES
     assert row_names(model) == ROWS
     assert refused_paths(model) == REFUSED
+
+
+def _assert_every_finding(findings):
+    """Each finding by identity: the three rules of the SARIF run and the three
+    plugin entries, so a duplicated finding with another lost does not pass on
+    its count."""
+    assert len(findings) == 6
+    assert sorted(f.rule_id for f in findings if f.scanner != PLUGIN) == sorted(RULES)
+    assert sorted(plugin_ids(findings)) == sorted(PLUGIN_IDS)
 
 
 def test_the_valid_document_parses_with_every_sibling_and_no_warning(capture):
@@ -259,7 +275,7 @@ def _scope(baseline):
 def test_the_valid_baseline_reads_with_every_finding_and_no_warning(tmp_path, capture):
     baseline = _baseline(tmp_path, valid_results_document())
 
-    assert len(baseline.findings) == 6
+    _assert_every_finding(baseline.findings)
     assert_no_ash_warning(capture)
     assert _scope(baseline) == []
 
@@ -329,7 +345,7 @@ def test_a_baseline_top_level_key_and_record_key_are_named_with_the_file(
 
     baseline = _baseline(tmp_path, document)
 
-    assert len(baseline.findings) == 6
+    _assert_every_finding(baseline.findings)
     assert_ash_warning_naming(capture, "top-level", "future_section", "baseline.json")
     assert_ash_warning_naming(capture, "Dropped 1 key", "baseline.json")
 
@@ -371,7 +387,7 @@ def test_a_baseline_inside_the_scanned_tree_is_refused(tmp_path):
     source = tmp_path / "src"
     path = write_results(source / "baseline.json", valid_results_document())
 
-    with pytest.raises(BaselineRefused):
+    with pytest.raises(BaselineRefused, match="inside the scanned tree"):
         read_baseline(path, source_dir=source, output_dir=tmp_path / "out")
 
 
@@ -464,8 +480,11 @@ def test_a_repeated_key_on_one_side_refuses_the_comparison(tmp_path):
     result = _diff(tmp_path, before, _after_document())
 
     assert result.exit_code == 1, result.output
-    assert "Error comparing scan results in" in result.stderr
-    assert "key 'id'" in result.stderr
+    # The console wraps a long line, so the text is compared with its whitespace
+    # removed, as every console check of the group does.
+    printed = _unwrapped(result.stderr)
+    assert _unwrapped("Error comparing scan results in") in printed
+    assert _unwrapped("key 'id'") in printed
     assert result.stdout == ""
 
 

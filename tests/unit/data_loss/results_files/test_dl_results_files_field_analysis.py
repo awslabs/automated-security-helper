@@ -60,6 +60,12 @@ def _run(tmp_path):
     )
 
 
+def _unwrapped(text: str) -> str:
+    """Console text with every whitespace removed: the console folds a long line
+    at its width, so a needle is compared in the same form."""
+    return "".join(text.split())
+
+
 def _analyzed(tmp_path) -> set:
     """The reports (named by their stem) that contributed a field to the output."""
     fields = json.loads(
@@ -74,7 +80,7 @@ def test_the_valid_reports_are_all_analyzed(tmp_path):
     result = _run(tmp_path)
 
     assert result.exit_code == 0, result.output
-    assert "could not be read" not in result.output
+    assert _unwrapped("could not be read") not in _unwrapped(result.output)
     assert _analyzed(tmp_path) == {"ash", "first", "second"}
 
 
@@ -96,9 +102,10 @@ def test_a_report_that_cannot_be_read_is_named_counted_and_fails_the_run(
     result = _run(tmp_path)
 
     assert result.exit_code == 1, result.output
-    assert "Error processing" in result.output
-    assert "first.sarif" in result.output
-    assert "1 of 3 SARIF file(s) could not be read" in " ".join(result.output.split())
+    printed = _unwrapped(result.output)
+    assert _unwrapped("Error processing") in printed
+    assert _unwrapped("first.sarif") in printed
+    assert _unwrapped("1 of 3 SARIF file(s) could not be read") in printed
     # The two reports that can be read are still analyzed, and the one that
     # cannot is named and counted but contributes no field.
     assert _analyzed(tmp_path) == {"ash", "second"}
@@ -115,5 +122,5 @@ def test_a_report_that_is_a_link_is_not_followed_and_fails_the_run(tmp_path):
     result = _run(tmp_path)
 
     assert result.exit_code == 1, result.output
-    assert "first.sarif" in result.output
+    assert _unwrapped("first.sarif") in _unwrapped(result.output)
     assert _analyzed(tmp_path) == {"ash", "second"}
