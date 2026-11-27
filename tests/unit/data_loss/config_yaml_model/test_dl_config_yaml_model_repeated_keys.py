@@ -40,6 +40,7 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
     yaml_text_with_repeated_key,
 )
 from tests.unit.data_loss.dl_kit.dl_oracle import (
+    ash_warnings,
     assert_ash_warning_naming,
     assert_bytes_unchanged,
     assert_no_ash_warning,
@@ -99,6 +100,11 @@ def _warned_afresh():
 
 
 def _lines(text, needle):
+    if needle == "reason:":
+        # Every suppression writes a reason: the repeat is the one written
+        # with the canary, and the first writing is the line before it.
+        again = line_of(text, f"reason: {CANARY}")
+        return again - 1, again
     return line_of(text, needle, 1), line_of(text, needle, 2)
 
 
@@ -210,7 +216,123 @@ def test_the_config_commands_refuse_a_repeated_key(tmp_path, monkeypatch, comman
     assert result.exit_code == 3, result.output
     assert "appears more than once in the mapping at /global_settings" in result.output
     assert "global_settings" in result.output
+    assert "project_name: demo" not in result.output
     assert_bytes_unchanged(path, before)
+
+
+_SEVERITY_TWICE = (
+    "/global_settings/severity_threshold",
+    "HIGH",
+    "severity_threshold:",
+)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param(["update", "--set", "project_name=x"], id="update-set"),
+        pytest.param(["wizard"], id="wizard"),
+        pytest.param(["lint", "--fix", "--non-interactive"], id="lint-fix"),
+    ],
+)
+def test_the_commands_that_write_the_file_refuse_a_repeated_key(
+    tmp_path, monkeypatch, command
+):
+    text = yaml_text_with_repeated_key(DOCUMENT, _SEVERITY_TWICE[0], "HIGH")
+    path = write_config(tmp_path, text)
+    before = path.read_bytes()
+    first, again = _lines(text, _SEVERITY_TWICE[2])
+    monkeypatch.chdir(tmp_path)
+
+    result = runner.invoke(
+        config_app,
+        [command[0], "--config", str(path), *command[1:]],
+        input="\n" * 200,
+    )
+
+    assert result.exit_code == 3, result.output
+    assert "appears more than once in the mapping at /global_settings" in result.output
+    assert f"(lines {first} and {again})" in result.output
+    assert_bytes_unchanged(path, before)
+
+
+def test_a_repeat_written_inside_a_merge_value_is_refused_by_both_loaders():
+    text = "a:\n  <<: {x: 1, x: 2}\n"
+
+    with pytest.raises(RepeatedConfigKeyError):
+        load_yaml_config(io.StringIO(text))
+    with pytest.raises(yaml.YAMLError):
+        load_config_yaml(text)
+
+
+def test_a_repeat_inside_one_of_a_list_of_merge_values_is_refused():
+    text = "a:\n  <<: [{y: 1}, {x: 1, x: 2}]\n"
+
+    with pytest.raises(yaml.YAMLError):
+        load_config_yaml(text)
+
+
+def test_the_repeat_error_survives_a_copy_and_a_pickle():
+    import copy
+    import pickle
+
+    text = yaml_text_with_repeated_key(DOCUMENT, _NESTED[0], _NESTED[1])
+    with pytest.raises(RepeatedConfigKeyError) as excinfo:
+        load_yaml_config(io.StringIO(text))
+
+    for rebuilt in (
+        copy.copy(excinfo.value),
+        pickle.loads(pickle.dumps(excinfo.value)),
+    ):
+        assert str(rebuilt) == str(excinfo.value)
+        assert rebuilt.repeat == excinfo.value.repeat
+
+
+@pytest.mark.parametrize(
+    "plain, needle",
+    [
+        pytest.param({"fail_on_findings": CANARY}, "fail_on_findings", id="wrong-type"),
+        pytest.param(
+            {"mcp_resource_management": {"max_concurrent_scans": 101}},
+            "max_concurrent_scans",
+            id="out-of-range",
+        ),
+    ],
+)
+def test_a_value_out_of_spec_beside_a_clean_document_is_refused(
+    tmp_path, monkeypatch, plain, needle
+):
+    document = {**DOCUMENT, **plain}
+    path = write_config(tmp_path, yaml_text(document))
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(ASHConfigValidationError) as excinfo:
+        resolve_config(path, source_dir=tmp_path, fallback_to_default=False)
+
+    assert_refusal(excinfo, ASHConfigValidationError, needle)
+
+
+def test_a_plain_number_written_as_a_project_name_is_refused(tmp_path, monkeypatch):
+    text = yaml_text(DOCUMENT).replace("project_name: demo", "project_name: 0777")
+    path = write_config(tmp_path, text)
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(ASHConfigValidationError) as excinfo:
+        resolve_config(path, source_dir=tmp_path, fallback_to_default=False)
+
+    assert_refusal(excinfo, ASHConfigValidationError, "project_name")
+
+
+def test_bytes_that_are_not_utf8_are_refused_by_the_scan(tmp_path, monkeypatch):
+    text = yaml_text(DOCUMENT).encode("utf-8").replace(b"demo", b"de\xff\xfemo", 1)
+    path = tmp_path / ".ash.yaml"
+    path.write_bytes(text)
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(ASHConfigValidationError) as excinfo:
+        resolve_config(path, source_dir=tmp_path, fallback_to_default=False)
+
+    assert ".ash.yaml" in str(excinfo.value)
 
 
 def test_a_reference_that_resolves_onto_a_written_key_is_kept_and_reported(
@@ -231,10 +353,37 @@ def test_two_spellings_of_one_value_are_kept_and_reported_by_both_loaders(captur
     text = "labels:\n  yes: a\n  true: b\n"
 
     assert load_yaml_config(io.StringIO(text)) == {"labels": {True: "b"}}
-    assert_ash_warning_naming(capture, "'yes' (line 2)", "'true' (line 3)")
-    reset_refused_tool_version_warnings()
+    assert len(_matching(capture, "'yes' (line 2)", "'true' (line 3)")) == 1
     assert load_config_yaml(text) == {"labels": {True: "b"}}
-    assert_ash_warning_naming(capture, "'yes' (line 2)", "'true' (line 3)")
+    # The second reader says it too: one record for each of the two loads.
+    assert len(_matching(capture, "'yes' (line 2)", "'true' (line 3)")) == 2
+
+
+def test_a_collision_is_said_again_on_the_next_load(capture):
+    text = "labels:\n  yes: a\n  true: b\n"
+
+    load_config_yaml(text)
+    load_config_yaml(text)
+
+    assert len(_matching(capture, "'yes' (line 2)", "'true' (line 3)")) == 2
+
+
+def test_a_collision_message_is_one_line_and_names_no_value(capture):
+    text = f"labels:\n  yes: {CANARY}\n  true: {CANARY}\n"
+
+    load_config_yaml(text)
+
+    for record in ash_warnings(capture):
+        assert "\n" not in record.getMessage()
+    assert_not_echoed(ash_messages(capture))
+
+
+def _matching(capture, *needles):
+    return [
+        r
+        for r in ash_warnings(capture)
+        if all(needle in r.getMessage() for needle in needles)
+    ]
 
 
 def test_a_document_with_no_repeat_loads_as_it_always_did(
@@ -266,6 +415,20 @@ def test_a_number_and_a_text_with_the_same_spelling_are_a_repeat():
         load_yaml_config(io.StringIO(text))
     with pytest.raises(yaml.YAMLError):
         load_config_yaml(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("a:\n  <<: {x: 1}\n  <<: {y: 2}\n", id="two-merge-keys"),
+        pytest.param("s: !!set {a, b, a}\n", id="a-set-member-twice"),
+    ],
+)
+def test_documents_the_old_reader_loaded_are_refused_now(text):
+    """A recorded behavior change: these loaded before, with the second
+    writing merged or dropped. Both writings are now one repeated key."""
+    with pytest.raises(RepeatedConfigKeyError):
+        load_yaml_config(io.StringIO(text))
 
 
 def test_a_document_cut_inside_a_value_is_refused_by_the_scan(tmp_path, monkeypatch):

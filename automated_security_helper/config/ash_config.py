@@ -95,7 +95,6 @@ from automated_security_helper.models.core import (
 )
 from automated_security_helper.utils.config_trust import ConfigProvenance
 from automated_security_helper.utils.log import ASH_LOGGER
-from automated_security_helper.base.options import _warn_once
 from automated_security_helper.utils.repeated_keys import (
     KeyPairs as _KeyPairs,
     RepeatedKey,
@@ -427,6 +426,10 @@ class RepeatedConfigKeyError(ASHConfigSourceError):
         super().__init__(repeat.describe())
         self.repeat = repeat
 
+    def __reduce__(self):
+        # The default rebuild passes the message, which is not a RepeatedKey.
+        return (type(self), (self.repeat,))
+
 
 _ENV_TAG = "!ENV"
 _MERGE_TAG = "tag:yaml.org,2002:merge"
@@ -464,10 +467,8 @@ def _warn_of_keys_read_as_one(constructor: Any, key_nodes: list) -> None:
         second_line = second.start_mark.line + 1
         last_line = nodes[-1].start_mark.line + 1
         references = [n for n in nodes if n.tag == _ENV_TAG]
-        if references:
-            others = [n for n in nodes if n not in references] or [
-                n for n in nodes if n is not references[0]
-            ]
+        others = [n for n in nodes if n.tag != _ENV_TAG]
+        if references and others:
             shown = ", ".join(
                 f"{n.value!r} (line {n.start_mark.line + 1})" for n in references
             )
@@ -477,6 +478,15 @@ def _warn_of_keys_read_as_one(constructor: Any, key_nodes: list) -> None:
                 f"of that mapping (line {other_lines}); only the entry written "
                 f"last (line {last_line}) is used"
             )
+        elif references:
+            # Only references: name each by its reference, never its value.
+            shown = " and ".join(
+                f"{n.value!r} (line {n.start_mark.line + 1})" for n in references
+            )
+            message = (
+                f"{where}the keys {shown} of one mapping are read as the same "
+                f"key; only the entry written last (line {last_line}) is used"
+            )
         else:
             message = (
                 f"{where}the keys {first.value!r} (line {first_line}) and "
@@ -484,11 +494,13 @@ def _warn_of_keys_read_as_one(constructor: Any, key_nodes: list) -> None:
                 f"as the same key; only the entry written last (line "
                 f"{last_line}) is used"
             )
-        _warn_once(
-            "a mapping key read twice",
-            f"{mark.name}:{first_line}:{second_line}",
-            message,
-        )
+        # Said on every load: a collision in one document must not silence the
+        # same one in the next. The text holds file content, so it is shown on
+        # one line and without markup.
+        from automated_security_helper.utils.log import NO_MARKUP
+        from automated_security_helper.utils.terminal_text import shown_on_one_line
+
+        ASH_LOGGER.warning(str(shown_on_one_line(message)), extra=NO_MARKUP)
 
 
 class _KeysReadAsOneWarning:
@@ -506,6 +518,22 @@ class _KeysReadAsOneWarning:
 
 class _FragmentLoader(_KeysReadAsOneWarning, _NoAliasSafeLoader):
     """The loader for a config fragment: a key written twice is refused."""
+
+    def flatten_mapping(self, node):
+        # PyYAML folds a merge value's pairs into the parent without building
+        # the merge value as a mapping of its own, so a repeat written inside it
+        # would pass construct_mapping unseen.
+        for key_node, value_node in node.value:
+            if key_node.tag == _MERGE_TAG:
+                merged = (
+                    value_node.value
+                    if isinstance(value_node, yaml.SequenceNode)
+                    else [value_node]
+                )
+                for mapping in merged:
+                    if isinstance(mapping, yaml.MappingNode):
+                        refuse_repeated_mapping_keys(self, mapping, compare="text")
+        super().flatten_mapping(node)
 
     def construct_mapping(self, node, deep=False):
         if isinstance(node, yaml.MappingNode):
@@ -4894,7 +4922,58 @@ def add_suppression_to_config(config_path: Path, suppression: AshSuppression) ->
         # block while both parsed documents agree: checked at any depth.
         whole_rewrite=True,
     )
+    # A whole rewrite cannot keep comments. Said after the write, so a refused
+    # write logs nothing; the lines only, never what a comment says.
+    dropped = _comment_lines(text)
+    if dropped:
+        from automated_security_helper.config.config_sources import (
+            describe_config_path,
+        )
+        from automated_security_helper.utils.log import NO_MARKUP
+
+        ASH_LOGGER.warning(
+            f"{describe_config_path(config_path)}: the suppression was saved by "
+            "writing the whole file again, which removes its comments "
+            f"({_lines_phrase(dropped)}); every setting is kept",
+            extra=NO_MARKUP,
+        )
     return True
+
+
+def _lines_phrase(lines: list) -> str:
+    """``line 1``, or ``lines 1, 2 and 5``."""
+    if len(lines) == 1:
+        return f"line {lines[0]}"
+    return f"lines {', '.join(str(n) for n in lines[:-1])} and {lines[-1]}"
+
+
+def _comment_lines(text: str) -> list:
+    """The 1-based lines of *text* that hold a YAML comment: a ``#`` that starts
+    the line or follows a space, and lies outside every token (a ``#`` inside a
+    quoted or multi-line scalar is text)."""
+    try:
+        spans = [
+            (token.start_mark.index, token.end_mark.index)
+            for token in yaml.scan(text, Loader=_KeepsEnvReferences)
+        ]
+    except yaml.YAMLError:
+        return []
+    covered = bytearray(len(text) + 1)
+    for start, end in spans:
+        covered[start:end] = b"\x01" * (end - start)
+    found: list = []
+    offset = 0
+    for number, line in enumerate(text.splitlines(keepends=True), start=1):
+        for position, character in enumerate(line):
+            if (
+                character == "#"
+                and not covered[offset + position]
+                and (position == 0 or line[position - 1] in " \t")
+            ):
+                found.append(number)
+                break
+        offset += len(line)
+    return found
 
 
 class _ConfigDumper(NoCommandLineDumper, yaml.SafeDumper):

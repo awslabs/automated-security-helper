@@ -3,13 +3,14 @@
 A reference the loader will not read is kept as written with a warning, an
 unset one is refused naming the variable, and every refusal that protects the
 reader (an alias, a delivered file's reference, an unset variable) comes before
-the refusal of a repeated key. These cases pin what the base does.
+the refusal of a repeated key. These cases pin what the loader does today.
 """
 
 import io
 import sys
 
 import pytest
+import yaml
 
 from automated_security_helper.base.options import (
     reset_refused_tool_version_warnings,
@@ -83,7 +84,9 @@ def test_a_default_that_is_used_is_applied_with_a_warning(
 ):
     monkeypatch.delenv("ASH_VAR_UNSET_X", raising=False)
 
-    config = _resolve(tmp_path, monkeypatch, "project_name: ${ASH_VAR_UNSET_X:-demo}\n")
+    # The loader reads the text after the colon as the default, so the dash of
+    # ":-" is part of it (the loader says so in its own warning).
+    config = _resolve(tmp_path, monkeypatch, "project_name: ${ASH_VAR_UNSET_X:demo}\n")
 
     assert config.project_name == "demo"
     assert_ash_warning_naming(capture, "ASH_VAR_UNSET_X")
@@ -106,7 +109,7 @@ def test_a_delivered_file_that_reads_the_environment_is_refused_before_it_is_par
 def test_an_alias_is_refused_before_a_repeated_key_is(loader):
     text = "a: &x 1\nb: *x\na: 2\n"
 
-    with pytest.raises(Exception) as excinfo:
+    with pytest.raises(yaml.YAMLError) as excinfo:
         if loader == "scan":
             load_yaml_config(io.StringIO(text))
         else:

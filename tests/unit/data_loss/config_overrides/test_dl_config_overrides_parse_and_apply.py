@@ -243,14 +243,20 @@ def test_a_very_long_text_is_applied_as_written(loaded):
     assert updated.project_name == text
 
 
-def test_a_text_holding_an_undecodable_argument_byte_is_kept_as_written(loaded):
-    _, config, _ = loaded
+def test_a_text_holding_an_undecodable_argument_byte_is_refused_naming_the_key(
+    loaded,
+):
+    """The model refuses a name it cannot encode, so the override is refused
+    loudly naming its key, and the configuration is left as it was."""
+    _, config, before = loaded
     value = "demo" + chr(0xDCFF)
 
-    updated = apply_config_overrides(config, [f"project_name={value}"])
+    with pytest.raises(ASHConfigValidationError) as excinfo:
+        apply_config_overrides(config, [f"project_name={value}"])
 
-    assert updated.project_name == value
-    assert survivors(updated)["suppressions"] == survivors_of(DOCUMENT)["suppressions"]
+    assert_refusal(excinfo, ASHConfigValidationError, "project_name")
+    assert_not_echoed([str(excinfo.value)], value="demo")
+    assert config.model_dump(mode="json", by_alias=True) == before
 
 
 def test_an_unrelated_override_changes_nothing_it_was_not_asked_to(loaded, capture):

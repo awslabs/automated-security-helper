@@ -18,7 +18,11 @@ from automated_security_helper.cli.mcp.profile_registry import (
     set_profile_registry,
 )
 from automated_security_helper.cli.mcp_tools import mcp_select_profile
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.config.session_profiles import ProfileRegistryError
+from automated_security_helper.core.exceptions import (
+    ScannerError,
+    WorkspaceDefinitionError,
+)
 from automated_security_helper.plugin_modules.ash_builtin.scanners.actionlint_scanner import (
     IgnorePatternsUnlisted,
     config_ignore_patterns,
@@ -119,7 +123,7 @@ def test_a_profile_file_that_writes_a_section_twice_is_refused(tmp_path):
     first = line_of(text, "global_settings:", 1)
     again = line_of(text, "global_settings:", 2)
 
-    with pytest.raises(Exception) as excinfo:
+    with pytest.raises(ProfileRegistryError) as excinfo:
         register_profiles([f"default={path}"])
 
     message = str(excinfo.value)
@@ -146,7 +150,7 @@ def test_a_workspace_policy_that_writes_a_list_twice_is_refused(tmp_path):
     path = write_text(tmp_path / "ash-workspace.yaml", text)
     again = line_of(text, "suppressions:", 2)
 
-    with pytest.raises(Exception) as excinfo:
+    with pytest.raises(WorkspaceDefinitionError) as excinfo:
         load_workspace_policy(path)
 
     message = str(excinfo.value)
@@ -192,6 +196,7 @@ def test_a_cfn_lint_config_that_writes_a_key_twice_stops_the_scan_naming_the_fil
 
     assert ".cfnlintrc" in str(excinfo.value)
     assert "ConstructorError" in str(excinfo.value)
+    assert "found key 'ignore_checks' a second time" in str(excinfo.value.__cause__)
     assert_not_echoed([str(excinfo.value)])
 
 
@@ -207,7 +212,10 @@ def test_an_actionlint_config_that_writes_a_key_twice_is_listed_as_unreadable(
     with pytest.raises(IgnorePatternsUnlisted) as excinfo:
         config_ignore_patterns(path)
 
-    assert "second time" in str(excinfo.value) or "more than once" in str(excinfo.value)
+    # The listing refusal names the file's problem; the key is in its cause.
+    cause = str(excinfo.value.__cause__)
+    assert "found key 'paths' a second time" in cause
+    assert_not_echoed([str(excinfo.value), cause])
 
 
 def test_an_actionlint_config_with_no_repeat_lists_its_patterns(tmp_path):
