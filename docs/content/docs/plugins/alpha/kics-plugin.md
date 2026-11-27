@@ -64,7 +64,17 @@ KICS has no plugin options beyond these. ASH fixes what KICS reads so the scanne
 - KICS' own secret detection is off (`kics scan --disable-secrets`); use the secret scanners.
 - The queries are the ones installed with KICS, never a directory from the tree.
 
-An MCP client cannot configure KICS at all, because its crash reporter can reach a Sentry endpoint: its whole section, `/scanners/kics/**`, is denied to every client, as for each scanner that can send data off the host.
+## What KICS sends
+
+Left as it ships, `kics scan` makes three requests of its own, and ASH turns each one off:
+
+- **Error reports.** KICS sends a report to a Sentry endpoint set when the release is built for each error it handles, such as a file it cannot parse or a query that fails or times out. A report carries the value of every flag, the file and query names, the error text and the host name. KICS reads the environment variable `DISABLE_CRASH_REPORT` as "crash reporting enabled", so ASH sets it to `false`, which turns the reporter off. ASH also removes `SENTRY_DSN` from the environment it gives KICS, because KICS' Sentry client falls back to that variable.
+- **The full-descriptions request.** After every scan, even one with no findings, KICS asks its descriptions service for the full text of the queries that fired and sends it their ids and the KICS version. ASH passes `--disable-full-descriptions`.
+- **The version check.** At the start of every scan KICS sends the same service its version. KICS has no switch for this one, so ASH sets `KICS_DESCRIPTIONS_ENDPOINT` to `http://127.0.0.1:9`, the loopback address on port 9, which is closed on an ordinary host. The request is refused on the machine and goes no further.
+
+ASH removes every `KICS_*` variable it inherits before it sets that one. KICS reads its options from such variables, and a `KICS_QUERIES_PATH` or `KICS_LIBRARIES_PATH` holding a remote address makes it download from there.
+
+These switches follow KICS v2.1.20's source. ASH has not captured the binary's traffic, so two denials stay in place as a second layer. An MCP client cannot configure KICS at all: its whole section, `/scanners/kics/**`, is denied to every client, as for each scanner that can send data off the host. A config file in the scanned repository, and one an MCP client delivers, cannot add the KICS module to `ash_plugin_modules`: the module is loaded only when the operator's own configuration or `--ash-plugin-modules` names it.
 
 ## Severity
 
@@ -107,7 +117,7 @@ Package-scoped and symbol-scoped suppressions do not apply: no KICS finding name
 
 ## Offline and air-gapped use
 
-The queries are installed with the binary and `kics scan` reads only the files it is given, so it behaves the same offline. Install it before going offline. KICS' crash reporter can contact a Sentry endpoint. The scanner sandbox, when it is on, grants no network, so there the reporter cannot; the sandbox is off by default, and ASH passes KICS nothing that turns the reporter off.
+The queries are installed with the binary and `kics scan` reads only the files it is given, so it behaves the same offline. Install it before going offline. The three requests under "What KICS sends" are turned off whether ASH runs online or offline, so an air-gapped run makes none that leaves the machine. The scanner sandbox, when it is on, grants KICS no network as well; it is off by default.
 
 ## License
 

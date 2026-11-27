@@ -14,12 +14,15 @@ those documents, so they run on every platform without the binary.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 
 import pytest
 
+from automated_security_helper.base import scanner_operational_facets as opsf
 from automated_security_helper.base.plugin_context import PluginContext
 from automated_security_helper.config.default_config import get_default_config
 from automated_security_helper.core.enums import OfflineStrategy
@@ -325,8 +328,16 @@ class TestCommunityPlugin:
         assert KicsScanner.offline_strategy is OfflineStrategy.BUNDLED
         assert KicsScanner.offline_strategy is not OfflineStrategy.UNKNOWN
 
-    def test_the_sandbox_requirements_are_the_strict_default(self):
-        assert KicsScanner.sandbox_requirements == SandboxRequirements()
+    def test_the_sandbox_requirements_are_the_strict_default_plus_the_two_names(self):
+        """No network, no extra path; the one addition is the two variables ASH sets.
+
+        The sandbox passes only the variables it lists, so ``kics_environment``'s two
+        have to be named (test_kics_sandbox_requirements.py runs them through it).
+        """
+        assert KicsScanner.sandbox_requirements == SandboxRequirements(
+            env_names=("DISABLE_CRASH_REPORT", "KICS_DESCRIPTIONS_ENDPOINT")
+        )
+        assert KicsScanner.sandbox_requirements.env_names == ks.KICS_ENV_NAMES
 
 
 class TestInvocation:
@@ -496,6 +507,136 @@ class TestInvocation:
         fake = FakeKics()
         _run(scanner, fake, monkeypatch, target=tmp_path / "gone")
         assert fake.calls == []
+
+
+def _is_loopback_endpoint(endpoint: str) -> bool:
+    """Whether ``endpoint`` names a loopback address written as an IP literal.
+
+    A host name is not enough: it goes through the resolver, and the point of the
+    endpoint is a closed port on this machine.
+    """
+    host = urlsplit(endpoint).hostname
+    if host is None:
+        return False
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+class TestWhatKicsSends:
+    """KICS v2.1.20 makes three sends of its own, and ASH turns each one off.
+
+    They are the Sentry error reports (KICS v2.1.20, internal/console/kics.go:83,
+    :108-123), the full-descriptions request (KICS v2.1.20,
+    pkg/scan/post_scan.go:39-47) and the version check (KICS v2.1.20,
+    pkg/scan/client.go:74; pkg/descriptions/client.go:193-206). These tests read the
+    argument list and the environment ASH hands the child, as FakeKics records them;
+    none runs KICS or reads its traffic.
+    """
+
+    #: What the operator's environment holds: a DSN, three variables KICS reads its
+    #: options and its service address from, a crash-report setting that leaves the
+    #: reporter on (``true`` is on), and a name that is nothing to do with KICS.
+    PARENT = {
+        "SENTRY_DSN": "https://publickey@sentry.example.invalid/1",
+        "KICS_QUERIES_PATH": "git::https://example.invalid/queries.git",
+        "KICS_LIBRARIES_PATH": "https://example.invalid/libraries.zip",
+        "KICS_DESCRIPTIONS_ENDPOINT": "https://example.invalid/descriptions",
+        "DISABLE_CRASH_REPORT": "true",
+        "UNRELATED_TEST_SETTING": "kept",
+    }
+
+    def test_the_environment_drops_the_dsn_and_every_inherited_kics_name(self):
+        parent = dict(self.PARENT)
+        env = ks.kics_environment(parent)
+        assert "SENTRY_DSN" not in env
+        assert "KICS_QUERIES_PATH" not in env
+        assert "KICS_LIBRARIES_PATH" not in env
+        assert env["UNRELATED_TEST_SETTING"] == "kept"
+        assert parent == self.PARENT, "the mapping it was given is left as it was"
+
+    def test_the_environment_sets_the_two_switches_whatever_the_parent_held(self):
+        env = ks.kics_environment(self.PARENT)
+        # The parent's "true" would have left the reporter on.
+        assert env["DISABLE_CRASH_REPORT"] == "false"
+        assert env["KICS_DESCRIPTIONS_ENDPOINT"] == ks.CLOSED_DESCRIPTIONS_ENDPOINT
+        # Removing the prefix did not take the endpoint with it, and left no other.
+        assert [name for name in env if name.startswith("KICS_")] == [
+            "KICS_DESCRIPTIONS_ENDPOINT"
+        ]
+
+    def test_a_parent_holding_none_of_them_gets_the_two_switches_too(self):
+        assert ks.kics_environment({}) == {
+            "DISABLE_CRASH_REPORT": "false",
+            "KICS_DESCRIPTIONS_ENDPOINT": ks.CLOSED_DESCRIPTIONS_ENDPOINT,
+        }
+
+    @pytest.mark.parametrize(
+        "name", ["sentry_dsn", "Sentry_Dsn", "kics_queries_path", "Kics_Config"]
+    )
+    def test_names_are_compared_in_upper_case(self, name):
+        """Windows folds the case of a variable's name, so a spelling is the same one."""
+        env = ks.kics_environment({name: "x", "UNRELATED_TEST_SETTING": "kept"})
+        assert name not in env
+        assert env["UNRELATED_TEST_SETTING"] == "kept"
+
+    def test_the_scan_starts_kics_with_that_environment(
+        self, tree, tmp_path, kics_install, monkeypatch
+    ):
+        for name, value in self.PARENT.items():
+            monkeypatch.setenv(name, value)
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeKics()
+        _run(scanner, fake, monkeypatch)
+        env = fake.calls[0]["env"]
+        assert env is not None, "an environment of its own, not the parent's"
+        assert "SENTRY_DSN" not in env
+        assert "KICS_QUERIES_PATH" not in env
+        assert "KICS_LIBRARIES_PATH" not in env
+        assert env["UNRELATED_TEST_SETTING"] == "kept"
+        assert env["DISABLE_CRASH_REPORT"] == "false"
+        assert env["KICS_DESCRIPTIONS_ENDPOINT"] == ks.CLOSED_DESCRIPTIONS_ENDPOINT
+
+    def test_the_argument_list_turns_the_full_descriptions_request_off(
+        self, tree, tmp_path, kics_install, monkeypatch
+    ):
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeKics()
+        _run(scanner, fake, monkeypatch)
+        assert "--disable-full-descriptions" in fake.argv
+
+    @pytest.mark.parametrize(
+        "endpoint,loopback",
+        [
+            ("http://127.0.0.1:9", True),
+            ("http://[::1]:9", True),
+            ("http://192.0.2.1:9", False),
+            ("http://localhost:9", False),
+            ("https://example.invalid", False),
+        ],
+    )
+    def test_control_the_loopback_check_tells_the_cases_apart(self, endpoint, loopback):
+        """The predicate below can fail: a public address, a name and a bare host."""
+        assert _is_loopback_endpoint(endpoint) is loopback
+
+    def test_the_endpoint_ash_sets_is_a_loopback_address_on_the_discard_port(self):
+        endpoint = ks.kics_environment({})["KICS_DESCRIPTIONS_ENDPOINT"]
+        assert _is_loopback_endpoint(endpoint), endpoint
+        assert urlsplit(endpoint).port == 9, "the discard port, closed on a normal host"
+
+    def test_the_network_row_names_each_send_and_how_it_is_turned_off(self):
+        """The register row says what the code does: nothing is fetched, and why."""
+        network = vars(KicsScanner)["operational_facets"].network
+        assert network.fetch_kind is opsf.FetchKind.NONE
+        for token in (
+            ks.CRASH_REPORT_ENV,
+            ks.SENTRY_DSN_ENV,
+            "--disable-full-descriptions",
+            ks.DESCRIPTIONS_ENDPOINT_ENV,
+            urlsplit(ks.CLOSED_DESCRIPTIONS_ENDPOINT).netloc,
+        ):
+            assert token in network.source, token
 
 
 class TestReport:

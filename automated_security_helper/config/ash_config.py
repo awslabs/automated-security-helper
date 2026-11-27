@@ -1259,9 +1259,11 @@ ARCHIVE_LIMIT_RUNTIME_PATHS: Tuple[str, ...] = tuple(
 #: ggshield, which sends each file's content to the GitGuardian API), dependency
 #: lists (npm-audit) or package lookups (dependency-check), candidate secrets
 #: (detect-secrets, and kingfisher when its validation is on), usage metrics
-#: (semgrep, opengrep), usage data (trivy, trivy-repo) or crash reports (kics),
-#: or that call the GitHub API with the token in ASH's environment (zizmor's
-#: online audits).
+#: (semgrep, opengrep), usage data (trivy, trivy-repo) or the three sends KICS makes
+#: of its own (kics: Sentry error reports, a full-descriptions request and a version
+#: check, each turned off by ASH, so for kics this denial and the module refusal in
+#: config/plugin_module_trust.py are defense in depth), or that call the GitHub API
+#: with the token in ASH's environment (zizmor's online audits).
 #: tests/unit/config/test_off_host_plugins_are_operator_only.py lists what each one
 #: sends and classifies every plugin.
 #:
@@ -1551,8 +1553,10 @@ class RuntimeOverridesConfig(RedactedSection):
         # source (snyk-code, ggshield), dependency lists (npm-audit) or package
         # lookups (dependency-check), candidate secrets (detect-secrets, and
         # kingfisher when its validation is on), usage metrics (semgrep, opengrep),
-        # usage data (trivy, trivy-repo) or crash reports (kics), or the GitHub
-        # token (zizmor's online audits). Also in ALWAYS_DENIED_PATHS.
+        # usage data (trivy, trivy-repo) or the three sends KICS makes of its own
+        # (Sentry error reports, a full-descriptions request and a version check,
+        # each turned off by ASH, so for kics this is defense in depth), or the
+        # GitHub token (zizmor's online audits). Also in ALWAYS_DENIED_PATHS.
         "/scanners/dependency-check/**",
         "/scanners/detect-secrets/**",
         "/scanners/ggshield/**",

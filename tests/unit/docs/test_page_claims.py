@@ -23113,7 +23113,11 @@ def test_the_kics_page_names_the_flags_the_exit_rule_and_the_severity_table(
 
     KICS is run with its own secret detection off, with the tree's ``.gitignore`` not
     excluding anything, and with ``--ignore-on-exit=results`` so that only an engine
-    error is a non-zero exit, and any exit but 0 fails the scan. The severity table is
+    error is a non-zero exit, and any exit but 0 fails the scan. Its three sends of
+    its own are off: the Sentry reporter by ``DISABLE_CRASH_REPORT=false`` with
+    ``SENTRY_DSN`` removed, the full-descriptions request by
+    ``--disable-full-descriptions``, and the version check by pointing
+    ``KICS_DESCRIPTIONS_ENDPOINT`` at a closed loopback port. The severity table is
     the module's map, and the fallback when the JSON report cannot be read is its
     level-to-severity map, ``error`` rated CRITICAL. (The install section of this
     page is not pinned here.)
@@ -23146,13 +23150,37 @@ def test_the_kics_page_names_the_flags_the_exit_rule_and_the_severity_table(
         "That level cannot tell CRITICAL from HIGH, so `error` becomes CRITICAL, the "
         "more severe reading; `warning` becomes MEDIUM, `note` LOW and `none` INFO.",
     )
+    assert_on_page(
+        KICS_PLUGIN,
+        'KICS reads the environment variable `DISABLE_CRASH_REPORT` as "crash '
+        'reporting enabled", so ASH sets it to `false`, which turns the reporter off.',
+    )
+    assert_on_page(
+        KICS_PLUGIN,
+        "ASH also removes `SENTRY_DSN` from the environment it gives KICS, because "
+        "KICS' Sentry client falls back to that variable.",
+    )
+    assert_on_page(KICS_PLUGIN, "ASH passes `--disable-full-descriptions`.")
+    assert_on_page(
+        KICS_PLUGIN,
+        "KICS has no switch for this one, so ASH sets `KICS_DESCRIPTIONS_ENDPOINT` to "
+        "`http://127.0.0.1:9`, the loopback address on port 9, which is closed on an "
+        "ordinary host.",
+    )
+    assert_on_page(
+        KICS_PLUGIN,
+        "ASH removes every `KICS_*` variable it inherits before it sets that one.",
+    )
     from automated_security_helper.plugin_modules.ash_kics_plugins.kics_scanner import (
+        CLOSED_DESCRIPTIONS_ENDPOINT,
         KICS_SEVERITY_MAP,
         RULE_LEVEL_FALLBACK,
         KicsScanner,
+        kics_environment,
     )
 
-    # kics_scanner.py:520-547, the argv of one run, and :209, only 0 succeeds.
+    # KicsScanner._build_arguments, the argv of one run, and success_exit_codes:
+    # only 0 succeeds.
     scanner, source, _report = _alpha_scanner(KicsScanner, tmp_path)
     output = tmp_path / "output"
     argv = scanner._build_arguments(
@@ -23161,12 +23189,22 @@ def test_the_kics_page_names_the_flags_the_exit_rule_and_the_severity_table(
     assert argv[:2] == ["kics", "scan"], argv
     for flag in (
         "--disable-secrets",
+        "--disable-full-descriptions",
         "--exclude-gitignore",
         "--ignore-on-exit=results",
     ):
         assert flag in argv, (flag, argv)
     assert KicsScanner.success_exit_codes == {0}
-    # :154-161, the severity map, as the table on the page reads it.
+    # kics_environment, the page's three sends: the reporter off with the DSN gone,
+    # and the version check at the address the page names.
+    environment = kics_environment(
+        {"SENTRY_DSN": "https://publickey@sentry.example.invalid/1", "KICS_X": "x"}
+    )
+    assert environment["DISABLE_CRASH_REPORT"] == "false", environment
+    assert "SENTRY_DSN" not in environment and "KICS_X" not in environment
+    assert CLOSED_DESCRIPTIONS_ENDPOINT == "http://127.0.0.1:9"
+    assert environment["KICS_DESCRIPTIONS_ENDPOINT"] == "http://127.0.0.1:9"
+    # KICS_SEVERITY_MAP, the severity map, as the table on the page reads it.
     shown = {
         severity: (ash, getattr(level, "value", level), getattr(kind, "value", kind))
         for severity, (ash, level, kind) in KICS_SEVERITY_MAP.items()
@@ -23179,7 +23217,7 @@ def test_the_kics_page_names_the_flags_the_exit_rule_and_the_severity_table(
         "INFO": ("INFO", "none", "informational"),
         "TRACE": ("INFO", "none", "informational"),
     }
-    # :165-170, the fallback by the rule's level.
+    # RULE_LEVEL_FALLBACK, the fallback by the rule's level.
     assert RULE_LEVEL_FALLBACK == {
         "error": "CRITICAL",
         "warning": "MEDIUM",

@@ -57,4 +57,4 @@ This module touches nothing outside its directory and its tests. Until an integr
 
 ## Documentation
 
-Severity, what the scanned tree can and cannot hide, suppressions, offline use and the license: [the KICS plugin page](https://awslabs.github.io/automated-security-helper/docs/plugins/community/kics-plugin/).
+What KICS sends and how ASH turns it off, severity, what the scanned tree can and cannot hide, suppressions, offline use and the license: [the KICS plugin page](https://awslabs.github.io/automated-security-helper/docs/plugins/community/kics-plugin/).

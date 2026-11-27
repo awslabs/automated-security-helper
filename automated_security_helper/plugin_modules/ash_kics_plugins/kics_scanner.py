@@ -19,10 +19,15 @@ that writes its report files, which the base ``scan()`` then reads.
 Invocation (measured on KICS v2.1.20, the pinned release)
 ---------------------------------------------------------
 ``kics scan --no-progress --no-color --silent --disable-secrets
---ignore-on-exit=results --exclude-gitignore --report-formats=json,sarif
---output-name=kics --output-path=<dir> --config=<empty stub>
---queries-path=<assets>/queries --libraries-path=<assets>/libraries
-[--exclude-paths=<ASH output dir>] --path=<target>``
+--disable-full-descriptions --ignore-on-exit=results --exclude-gitignore
+--report-formats=json,sarif --output-name=kics --output-path=<dir>
+--config=<empty stub> --queries-path=<assets>/queries
+--libraries-path=<assets>/libraries [--exclude-paths=<ASH output dir>]
+--path=<target>``
+
+It runs with the environment ``kics_environment`` builds (see "What KICS sends"):
+the operator's, without ``SENTRY_DSN`` and every ``KICS_*`` name, and with
+``DISABLE_CRASH_REPORT=false`` and ``KICS_DESCRIPTIONS_ENDPOINT=http://127.0.0.1:9``.
 
 Every option is one ``--flag=value`` token, so no path is read as a flag.
 
@@ -38,6 +43,8 @@ Every option is one ``--flag=value`` token, so no path is read as a flag.
   is ``{0}`` and any other code fails the scan, whatever report is on disk.
 * ``--disable-secrets``: KICS' own secret detection is a different scanner's job
   (ASH has gitleaks and detect-secrets) and would print matches into KICS' logs.
+* ``--disable-full-descriptions``: turns off the request KICS makes after every scan
+  for the full text of the queries that fired (see "What KICS sends").
 * ``--exclude-gitignore``: by default KICS skips every path a ``.gitignore`` in the
   scanned tree names. The tree would then decide what is scanned, so the flag is
   always passed. (Measured: a ``.gitignore`` naming ``main.tf`` gave 0 results
@@ -55,10 +62,70 @@ Every option is one ``--flag=value`` token, so no path is read as a flag.
 * ``--path`` is the target. The working directory is the source directory, so report
   URIs come out source-relative.
 
-KICS makes no network call that ASH depends on. Its crash reporter can reach
-sentry.io. The scanner sandbox, when it is on, grants no network, so there the
-reporter cannot; the sandbox is off by default (``sandbox.mode: off``), and ASH
-passes KICS nothing that turns the reporter off.
+What KICS sends
+---------------
+KICS makes no network call that ASH depends on. Run as it ships, v2.1.20 makes three
+of its own, and ASH turns each off. The citations are source lines of the v2.1.20 tag
+(Checkmarx/kics, commit e1f23cad9640f55b963f22a116b04906b8c16ac6).
+
+1. Error reports to Sentry. KICS starts Sentry for every command, ``scan`` included,
+   with a DSN set when the release is built. It reports the errors it handles: a
+   scanned file that fails to parse, a Terraform conversion error, a query error or
+   timeout, a CLI error. A report carries every flag's value, the file and query
+   names, the error text and the hostname (KICS v2.1.20,
+   internal/constants/constants.go:15-16; internal/sentry/sentry.go:13-24, :30-34;
+   pkg/engine/provider/filesystem.go:194-201;
+   pkg/parser/terraform/converter/default.go:35-40;
+   pkg/engine/inspector.go:310-315, :380-389, :440-446;
+   internal/console/kics.go:96-101). The only switch is the environment variable
+   ``DISABLE_CRASH_REPORT``, read as "crash reporting enabled": ``false`` or ``0``
+   turns the reporter off, and ``1`` or ``true`` leaves it on (KICS v2.1.20,
+   internal/console/kics.go:83, :108-115). Off, it only blanks KICS' own DSN, and the
+   Sentry SDK then reads ``SENTRY_DSN`` from the environment
+   (internal/console/kics.go:119-123; sentry-go client.go:281-283). ASH sets
+   ``DISABLE_CRASH_REPORT=false`` and removes ``SENTRY_DSN``.
+2. The full-descriptions request. After every scan, before the reports are written,
+   even when nothing was found, KICS sends its descriptions service a GET, then a
+   POST with the description ids of the queries that fired and the KICS version
+   (KICS v2.1.20, pkg/scan/post_scan.go:39-47, :99-121;
+   pkg/descriptions/client.go:130-186). ASH passes ``--disable-full-descriptions``
+   (internal/console/assets/scan-flags.json:15-20), which a ``KICS_*`` variable or a
+   ``kics.config`` cannot undo (internal/console/flags/flags_utils.go:49-56).
+3. The version check. On every ``kics scan``, before it reads a file, KICS sends the
+   same service a GET, then a POST with the KICS version (KICS v2.1.20,
+   pkg/scan/client.go:74; pkg/descriptions/version.go:10-27;
+   pkg/descriptions/client.go:82-127). ``--disable-full-descriptions`` does not stop
+   it, and it has no switch. Both requests go to the address in
+   ``KICS_DESCRIPTIONS_ENDPOINT`` when that is set, read on every request, and to a
+   URL fixed at build time otherwise (pkg/descriptions/client.go:193-206). ASH sets
+   it to ``CLOSED_DESCRIPTIONS_ENDPOINT``, ``http://127.0.0.1:9``: the loopback
+   address, port 9, which is closed on an ordinary host, so the request is refused on
+   this machine and reaches no other.
+
+KICS also fetches from a remote address (go-getter, certificate checks off) when
+``--path``, ``--queries-path`` or ``--libraries-path`` holds one, or a ``kics.config``
+in the scanned directory or a ``KICS_QUERIES_PATH`` or ``KICS_LIBRARIES_PATH``
+variable supplies one (KICS v2.1.20, pkg/engine/provider/extract.go:74-128;
+pkg/scan/utils.go:119-167; internal/console/pre_scan.go:57-85). ASH's explicit
+``--config`` stub and local ``--queries-path`` and ``--libraries-path`` close the
+routes through the files and the arguments, and ``kics_environment`` closes the one
+through the environment by removing every ``KICS_*`` name before it sets its own.
+KICS makes no other network use: Rego's ``http.send`` and ``opa.runtime`` are blocked
+(pkg/engine/inspector.go:109-112, :703-710), and it has no telemetry library among
+its direct dependencies and starts no process.
+
+Not measured: whether the published v2.1.20 binary carries a DSN and a descriptions
+URL at all (KICS prints ``KICS crash report disabled``, internal/console/kics.go:120,
+and a warning at pkg/scan/post_scan.go:44, when they are unset), and what a run does
+when its request to the closed port is refused. The tests read the argument list and
+the environment ASH passes, not KICS' traffic.
+
+The sandbox passes only the variables it lists, so the two ASH sets are named in
+``sandbox_requirements.env_names``. With the sandbox on, KICS also has no network;
+the sandbox is off by default, so the flag and the environment are what turn the
+three sends off in a default run. The denial of ``/scanners/kics/**`` to an MCP client
+and the refusal of this module in a delivered config's ``ash_plugin_modules``
+(config/plugin_module_trust.py) stay as defense in depth.
 
 Not controllable (limits)
 -------------------------
@@ -88,7 +155,10 @@ none), so the pin is that release.
 
 Sandbox
 -------
-The strict default: no network, baseline environment only.
+The strict default: no network, and the baseline environment, plus the two variables
+``kics_environment`` sets (``DISABLE_CRASH_REPORT`` and
+``KICS_DESCRIPTIONS_ENDPOINT``), which ``env_names`` names so the sandbox's allowlist
+passes them. No inherited ``KICS_*`` variable and no ``SENTRY_DSN`` is passed.
 """
 
 from __future__ import annotations
@@ -104,6 +174,7 @@ from typing import (
     Dict,
     List,
     Literal,
+    Mapping,
     Optional,
     Set,
     Tuple,
@@ -140,6 +211,7 @@ from automated_security_helper.utils.download_utils import (
 )
 from automated_security_helper.utils.link_exclusions import unmeasured_link_refusal
 from automated_security_helper.utils.log import ASH_LOGGER
+from automated_security_helper.utils.process_env import snapshot_environ
 from automated_security_helper.utils.sandbox.fs_guard import (
     open_for_write,
     read_bytes_at_most,
@@ -179,6 +251,57 @@ ASSET_DIR_CANDIDATES = (
     Path("..") / "share" / "kics" / "assets",
 )
 
+#: The variable that switches KICS' Sentry reporter. It is read as "crash reporting
+#: enabled": ``false`` or ``0`` turns the reporter off and ``1`` or ``true`` leaves it
+#: on (KICS v2.1.20, internal/console/kics.go:83, :108-115).
+CRASH_REPORT_ENV = "DISABLE_CRASH_REPORT"
+
+#: The variable the Sentry SDK reads its DSN from. KICS blanks its own DSN when the
+#: reporter is off, and the SDK then falls back to this one (KICS v2.1.20,
+#: internal/console/kics.go:119-123), so it is never passed to KICS.
+SENTRY_DSN_ENV = "SENTRY_DSN"
+
+#: KICS reads each flag from ``KICS_<FLAG>``, and a ``KICS_QUERIES_PATH`` or
+#: ``KICS_LIBRARIES_PATH`` holding a remote address makes it fetch from there (KICS
+#: v2.1.20, pkg/engine/provider/extract.go:74-128). No name with this prefix is passed
+#: on, except the one ``kics_environment`` sets.
+KICS_ENV_PREFIX = "KICS_"
+
+#: The variable that sets the base address of KICS' descriptions service, for its
+#: full-descriptions request and its version check, read on every request (KICS
+#: v2.1.20, pkg/descriptions/client.go:193-206).
+DESCRIPTIONS_ENDPOINT_ENV = "KICS_DESCRIPTIONS_ENDPOINT"
+
+#: Where ASH points the descriptions service: the loopback address on port 9, the
+#: discard service's, which is closed on an ordinary host. A request to it is refused
+#: on this machine and reaches no other. It stays an IP literal on a loopback address
+#: (a unit test reads it), and this is the one place that names it.
+CLOSED_DESCRIPTIONS_ENDPOINT = "http://127.0.0.1:9"
+
+#: The variables ``kics_environment`` sets. The scanner sandbox passes only the
+#: variables it lists, so ``KicsScanner.sandbox_requirements`` names these.
+KICS_ENV_NAMES = (CRASH_REPORT_ENV, DESCRIPTIONS_ENDPOINT_ENV)
+
+
+def kics_environment(parent: Mapping[str, str]) -> Dict[str, str]:
+    """The environment KICS runs with: ``parent``'s, with its three sends turned off.
+
+    ``SENTRY_DSN`` and every name starting ``KICS_`` are removed first, and then
+    ``DISABLE_CRASH_REPORT`` and ``KICS_DESCRIPTIONS_ENDPOINT`` are set, so the
+    endpoint is not removed with the rest of its prefix. Names are compared in upper
+    case, because Windows folds the case of a variable's name. ``parent`` is not
+    changed.
+    """
+    env = {
+        name: value
+        for name, value in parent.items()
+        if name.upper() != SENTRY_DSN_ENV
+        and not name.upper().startswith(KICS_ENV_PREFIX)
+    }
+    env[CRASH_REPORT_ENV] = "false"
+    env[DESCRIPTIONS_ENDPOINT_ENV] = CLOSED_DESCRIPTIONS_ENDPOINT
+    return env
+
 
 class KicsScannerConfigOptions(ScannerOptionsBase):
     """KICS has no options beyond the ones every scanner has.
@@ -205,7 +328,9 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
     python_only: ClassVar[bool | None] = False
 
     # The queries are installed with the binary and ``kics scan`` makes no network
-    # call that its results depend on.
+    # call that its results depend on. The three it makes of its own (Sentry error
+    # reports, a full-descriptions request and a version check) are turned off, so an
+    # offline run is the same run; see "What KICS sends" in the module docstring.
     offline_strategy: ClassVar[OfflineStrategy] = OfflineStrategy.BUNDLED
     # ``--ignore-on-exit=results`` makes "found something" exit 0. Anything else
     # (126 engine error, 70, 130) is a run that did not finish.
@@ -335,12 +460,21 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
                 offline_outcome=opsf.OfflineOutcome.UNCHANGED,
                 offline_strategy=OfflineStrategy.BUNDLED,
                 sandbox_network=opsf.SandboxNetwork.NONE,
-                source="kics_scanner.py offline_strategy, sandbox_requirements; "
-                "the queries are installed beside the binary",
-                unconfirmed="KICS' crash reporter can reach sentry.io; the "
-                "sandbox, when it is on, grants no network, so the reporter "
-                "cannot there; the sandbox is off by default, and a run outside "
-                "it was not observed with a packet capture",
+                source="kics_scanner.py offline_strategy, sandbox_requirements, "
+                "kics_environment and _build_arguments; the queries are "
+                "installed beside the binary. Left as it ships KICS would send "
+                "error reports to Sentry, ask its descriptions service for the "
+                "full text of the queries that fired, and send that service its "
+                "version (module docstring, What KICS sends). ASH turns each off: "
+                "DISABLE_CRASH_REPORT=false with SENTRY_DSN removed, "
+                "--disable-full-descriptions, and KICS_DESCRIPTIONS_ENDPOINT at "
+                "a closed loopback port (127.0.0.1:9), so nothing is fetched",
+                unconfirmed="the three switches follow KICS v2.1.20's source, "
+                "read as text; the binary was not run under a packet capture, so "
+                "whether the release carries a Sentry DSN and a descriptions URL "
+                "at all, and what a run does when its request to the closed port "
+                "is refused, are open. The sandbox, when it is on, grants no "
+                "network as well, and is off by default",
             ),
             output=opsf.OutputFacet(
                 native_formats=(opsf.OutputFormat.SARIF,),
@@ -442,8 +576,12 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
         )
     )
 
-    # The strict default; see "Sandbox" in the module docstring.
-    sandbox_requirements: ClassVar[SandboxRequirements] = SandboxRequirements()
+    # No network and no extra path. The sandbox passes only the variables it lists,
+    # and ASH sets two for KICS (``kics_environment``), so they are named here; see
+    # "Sandbox" in the module docstring.
+    sandbox_requirements: ClassVar[SandboxRequirements] = SandboxRequirements(
+        env_names=KICS_ENV_NAMES
+    )
 
     def model_post_init(self, context: Any) -> None:
         if self.config is None:
@@ -535,6 +673,9 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
             "--no-color",
             "--silent",
             "--disable-secrets",
+            # The second of KICS' three sends; the other two are turned off in the
+            # environment (``kics_environment``). See "What KICS sends".
+            "--disable-full-descriptions",
             "--ignore-on-exit=results",
             "--exclude-gitignore",
             "--report-formats=json,sarif",
@@ -569,7 +710,11 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
         target_type: Literal["source", "converted"],
         global_ignore_paths: List[IgnorePathWithReason],
     ) -> Tuple[List[str], Path, Optional[Dict[str, str]]]:
-        """Resolve the argv and the SARIF report path for one KICS run.
+        """Resolve the argv, the environment and the SARIF report path for one KICS run.
+
+        The environment is the operator's with KICS' own sends turned off
+        (``kics_environment``). The base ``scan()`` passes it as the whole environment
+        of the child, which the sandbox then filters to the names it lists.
 
         ``global_ignore_paths`` is not translated into KICS options: it is applied to
         every scanner's SARIF by ``apply_suppressions_to_sarif``.
@@ -600,7 +745,7 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
             target_type=target_type,
             level=logging.DEBUG,
         )
-        return final_args, results_file, None
+        return final_args, results_file, kics_environment(snapshot_environ())
 
     def _read_results_file(self, results_file: Path) -> Optional[Dict[str, Any]]:
         """Refuse the report of a run KICS did not finish (any exit but 0)."""
@@ -731,10 +876,16 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
 
 __all__ = [
     "ASSET_DIR_CANDIDATES",
+    "CLOSED_DESCRIPTIONS_ENDPOINT",
+    "CRASH_REPORT_ENV",
+    "DESCRIPTIONS_ENDPOINT_ENV",
+    "KICS_ENV_NAMES",
     "KICS_SEVERITY_MAP",
     "KicsScanner",
     "KicsScannerConfig",
     "KicsScannerConfigOptions",
     "REPORT_NAME",
     "RULE_LEVEL_FALLBACK",
+    "SENTRY_DSN_ENV",
+    "kics_environment",
 ]

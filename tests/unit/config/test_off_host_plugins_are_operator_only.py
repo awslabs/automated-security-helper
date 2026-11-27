@@ -117,13 +117,18 @@ OFF_HOST: Dict[Plugin, str] = {
         "(dependency_check_scanner.py:41-42, :91-92, :436-437, :585)"
     ),
     ("scanners", "kics"): (
-        "crash reports, to sentry.io, from KICS' crash reporter; the module says "
-        "the reporter can reach it, not what a report carries, and its register "
-        "leaves the send unconfirmed (kics_scanner.py:58-61, :339-342). The "
-        "sandbox grants KICS no network only when it is on: `sandbox.mode` "
-        "defaults to `off`, which makes no sandbox, and nothing in ASH turns "
-        "the reporter off (ash_config.py:1710, :1723-1724, :1735; "
-        "scope.py:499-501)"
+        "three sends of KICS' own, each turned off by ASH: error reports, to a "
+        "Sentry endpoint set when the release is built (`DISABLE_CRASH_REPORT` "
+        "set to `false`, `SENTRY_DSN` removed from its environment); the "
+        "full-descriptions request, to its descriptions service "
+        "(`--disable-full-descriptions`); and the version check, to the same "
+        "service (`KICS_DESCRIPTIONS_ENDPOINT` set to a closed loopback port, "
+        "`http://127.0.0.1:9`). They are in kics_scanner.py (`kics_environment`, "
+        "`_build_arguments`; the module docstring, What KICS sends, has KICS "
+        "v2.1.20's source lines). The switches follow that source and the "
+        "binary's traffic was not captured, so this denial and the module "
+        "refusal (plugin_module_trust.py, OFF_HOST_PLUGIN_SENDS) stay as "
+        "defense in depth"
     ),
     ("reporters", "s3"): "the results, to an S3 bucket (s3_reporter.py:230, :305)",
     ("reporters", "aws-security-hub"): (
