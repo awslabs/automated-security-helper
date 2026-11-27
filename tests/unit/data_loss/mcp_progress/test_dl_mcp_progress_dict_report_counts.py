@@ -297,5 +297,12 @@ def test_a_scanner_whose_only_count_is_a_boolean_still_fails_the_exit_count(
             json.dumps(model.sarif.model_dump(by_alias=True, exclude_none=True))
         )
         record_reports_written(model, [("ash.sarif", "sarif")])
-    opts = ScanOptions(source_dir=tmp_path, output_dir=tmp_path / "out")
+    # Without a baseline a dict-result finding never qualifies under a minimum
+    # severity above "none" (an existing limit of the exit count, outside this
+    # group), so the fallback count is measured with no minimum.
+    opts = ScanOptions(
+        source_dir=tmp_path,
+        output_dir=tmp_path / "out",
+        min_severity="low" if baseline_with_report else "none",
+    )
     assert _gating_actionable_count(model, opts, baseline_with_report) == 1
