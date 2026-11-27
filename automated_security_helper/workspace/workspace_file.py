@@ -40,18 +40,27 @@ What this module deliberately ignores, and why
   own.
 * Any other top-level key (``extensions``, ``launch``, ``tasks``, ...). Ignored
   rather than rejected, because a real workspace file will carry them and
-  rejecting an unknown key would make ASH refuse ordinary files.
+  rejecting an unknown key would make ASH refuse ordinary files. A key written
+  twice inside one of these sections, ``settings`` included, is ignored with
+  it: JSON keeps the last of the two, as the editor does.
 
 Every rejection here is exit code 4
 -----------------------------------
 The file is either usable or it is not; there is nothing to partially accept, so
 every problem below raises ``WorkspaceDefinitionError`` and nothing is scanned:
 the file is absent, is a directory, is unreadable, is not valid JSON, is not a
-JSON object, has no ``folders`` key, has a ``folders`` value that is not a list,
-has an empty ``folders`` list, or has an entry that is not an object with a
-non-blank string ``path``. A file whose canonical path, or its directory's, is
-not UTF-8 is refused before it is read (``WorkspacePathNotUtf8Error``): the plan
-holds both paths, and the plan is UTF-8 only.
+JSON object, has no ``folders`` key, writes ``folders`` twice, has a ``folders``
+value that is not a list, has an empty ``folders`` list, has an entry that
+writes a key twice, or has an entry that is not an object with a non-blank
+string ``path``. A file whose canonical path, or its directory's, is not UTF-8
+is refused before it is read (``WorkspacePathNotUtf8Error``): the plan holds
+both paths, and the plan is UTF-8 only.
+
+A repeated key is refused only where ASH reads the file. JSON keeps the last of
+two equal keys, so a second ``folders`` would drop every project the first one
+listed, and a second ``path`` in an entry would replace the first, with nothing
+to say so. A repeat anywhere else belongs to the tool that owns that section and
+is read as JSON reads it.
 
 An empty ``folders`` list is a refusal rather than a no-op scan for the reason
 that runs through all of workspace mode: a scan of zero projects exits 0, which
@@ -121,19 +130,17 @@ from __future__ import annotations
 import json
 import os
 import stat
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, List, Tuple, Union
+from typing import Any, List, Optional, Tuple, Union
 
 from automated_security_helper.config.config_sources import parse_error_kind
 from automated_security_helper.core.exceptions import (
     WorkspaceDefinitionError,
     WorkspacePathNotUtf8Error,
 )
-from automated_security_helper.utils.repeated_keys import (
-    RepeatedKeyError,
-    loads_refusing_repeated_keys,
-)
+from automated_security_helper.utils.repeated_keys import KeyPairs, RepeatedKey
 
 PathLike = Union[str, Path]
 
@@ -197,6 +204,39 @@ def _reject(message: str) -> WorkspaceDefinitionError:
     return WorkspaceDefinitionError(message)
 
 
+def _first_repeated_key(object_pairs: List[Tuple[str, Any]]) -> Optional[str]:
+    """The first key, in the order written, that one object writes twice."""
+    counts = Counter(key for key, _ in object_pairs)
+    return next((key for key, _ in object_pairs if counts[key] > 1), None)
+
+
+def _repeated_key_in_folders(document: Any) -> Optional[RepeatedKey]:
+    """A key written twice where ASH reads the file, or None.
+
+    ``folders`` itself, at the top level, and the keys of each of its entries.
+    JSON keeps only the last of two equal keys: a second ``folders`` drops every
+    project the first one listed, and a second ``path`` replaces the first. A
+    repeat in any other object is left to JSON's own rule (see the module
+    docstring), so *document* is searched in these two places only.
+
+    *document* is the file parsed with ``object_pairs_hook=KeyPairs``.
+    """
+    if not isinstance(document, KeyPairs):
+        return None
+    if [key for key, _ in document.pairs].count(_FOLDERS_KEY) > 1:
+        return RepeatedKey(_FOLDERS_KEY, "")
+    folders = document.get(_FOLDERS_KEY)
+    if not isinstance(folders, list):
+        return None
+    for index, entry in enumerate(folders):
+        if not isinstance(entry, KeyPairs):
+            continue
+        repeated = _first_repeated_key(entry.pairs)
+        if repeated is not None:
+            return RepeatedKey(repeated, f"/{_FOLDERS_KEY}/{index}")
+    return None
+
+
 def _read_json(workspace_file: Path) -> Any:
     """Read and parse the workspace file, or raise with an actionable message."""
     undecoded = ""
@@ -220,16 +260,11 @@ def _read_json(workspace_file: Path) -> Any:
         )
 
     try:
-        return loads_refusing_repeated_keys(raw)
-    except RepeatedKeyError as exc:
-        # Before the ValueError clause below: a repeat is one. JSON keeps only
-        # the last of a repeated key, so a second ``folders`` would silently
-        # drop every project the first one listed.
-        raise _reject(
-            f"workspace file '{workspace_file.as_posix()}' is not usable: {exc}. "
-            "JSON keeps only the last of a repeated key, so the earlier value "
-            "would be dropped; remove the repeat."
-        ) from exc
+        # KeyPairs keeps every pair an object wrote, a repeated key included,
+        # which a plain dict does not. The value handed back is read again as
+        # plain dicts: _parse_folders names a value's type in its refusals.
+        pairs = json.loads(raw, object_pairs_hook=KeyPairs)
+        document = json.loads(raw)
     except (ValueError, RecursionError) as exc:
         # json.JSONDecodeError is a ValueError; so is the integer-digit-limit
         # refusal of Python 3.11 and later. RecursionError is a document nested
@@ -243,6 +278,15 @@ def _read_json(workspace_file: Path) -> Any:
             f"workspace file '{workspace_file.as_posix()}' is not valid JSON "
             f"{reason}.{_STRICT_JSON_HINT}"
         ) from exc
+
+    repeat = _repeated_key_in_folders(pairs)
+    if repeat is not None:
+        raise _reject(
+            f"workspace file '{workspace_file.as_posix()}' is not usable: "
+            f"{repeat.describe()}. JSON keeps only the last of a repeated key, so "
+            "the earlier value would be dropped; remove the repeat."
+        )
+    return document
 
 
 def _parse_folders(document: Any, workspace_file: Path) -> Tuple[WorkspaceFolder, ...]:

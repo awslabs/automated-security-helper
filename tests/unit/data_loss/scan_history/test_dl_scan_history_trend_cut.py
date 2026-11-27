@@ -2,7 +2,13 @@
 
 The cut keeps its rule. Every case builds four records, makes one wrong, and
 asserts that the rule's result holds and that every run the cut leaves out is
-named with the findings it held.
+named with the findings it held. A record whose rows repeat an id never reaches
+the cut: the history read leaves it out and names it, and the trend is built
+from the others.
+
+The last cases are about a flag in a row written as something other than true or
+false: the run and field are named, the suppression flag reads as not
+suppressed, and the two identity flags read as they always have.
 """
 
 import json
@@ -18,6 +24,7 @@ from automated_security_helper.utils.finding_trend import (
     build_trend,
     longest_compatible_suffix,
     run_from_record,
+    runs_and_recorded_from_history,
 )
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     CANARY,
@@ -129,6 +136,11 @@ def test_an_older_run_that_repeats_a_report_id_is_cut_and_named(capture):
 
 
 def test_two_rows_of_one_record_sharing_an_id_refuse_the_whole_trend():
+    """Runs handed in directly, as results files are, keep the trend's refusal.
+
+    A recorded history never gets here with such a record: its reader leaves the
+    record out (the rows below).
+    """
     records = _records()
     records[2]["findings"][1]["id"] = records[2]["findings"][0]["id"]
     kept, cut = longest_compatible_suffix(_runs(records))
@@ -139,6 +151,111 @@ def test_two_rows_of_one_record_sharing_an_id_refuse_the_whole_trend():
 
     assert "duplicate finding IDs" in str(excinfo.value)
     assert record_id(3) in str(excinfo.value)
+
+
+def test_a_record_that_repeats_an_id_is_left_out_of_the_history_and_named(
+    tmp_path, capture
+):
+    records = _records()
+    for position in (0, 1):
+        records[2]["findings"][position]["id"] = CANARY
+    write_history(tmp_path, records)
+
+    runs, recorded = runs_and_recorded_from_history(tmp_path)
+
+    assert recorded == 4
+    assert [run.label for run in runs] == [record_id(1), record_id(2), record_id(4)]
+    assert_ash_warning_naming(
+        capture,
+        record_id(3) + ".json",
+        "its findings at /findings/0 and /findings/1 have the same id",
+        "all 3 of its findings",
+    )
+    assert_not_echoed(ash_messages(capture))
+    # What is left is one series: nothing is cut and the trend builds from it.
+    kept, cut = longest_compatible_suffix(runs)
+    assert cut == []
+    trend = build_trend(kept)
+    assert [(run["label"], run["findings"]) for run in trend.runs] == [
+        (record_id(1), 2),
+        (record_id(2), 1),
+        (record_id(4), 3),
+    ]
+
+
+def test_the_trend_command_builds_the_trend_from_the_records_it_could_read(
+    tmp_path, capture
+):
+    records = _records()
+    records[2]["findings"][1]["id"] = records[2]["findings"][0]["id"]
+    write_history(tmp_path, records)
+
+    response = CliRunner().invoke(
+        app, ["results", "trend", "--history", str(tmp_path), "--format", "json"]
+    )
+
+    assert response.exit_code == 0, response.output
+    payload = json.loads(response.stdout)
+    assert payload["unreadable_records"] == 1
+    assert payload["history_cut"] == []
+    assert [run["label"] for run in payload["runs"]] == [
+        record_id(1),
+        record_id(2),
+        record_id(4),
+    ]
+    assert [run["findings"] for run in payload["runs"]] == [2, 1, 3]
+    assert_ash_warning_naming(
+        capture, record_id(3), "its findings at /findings/0 and /findings/1"
+    )
+
+
+def _without_ids(record, *positions):
+    for position in positions:
+        record = without_member(record, f"/findings/{position}/id")
+    return record
+
+
+@pytest.mark.parametrize(
+    ("mutate", "needle"),
+    [
+        pytest.param(
+            lambda r: _without_ids(r, 0, 1),
+            "its findings at /findings/0 and /findings/1 both have no id",
+            id="two-rows-without-an-id",
+        ),
+        pytest.param(
+            lambda r: with_value_at(_without_ids(r, 0), "/findings/2/id", None),
+            "its findings at /findings/0 and /findings/2 both have no id",
+            id="a-row-without-an-id-and-a-row-with-a-null-id",
+        ),
+    ],
+)
+def test_a_missing_id_counts_as_one_value_as_the_trend_counts_it(
+    tmp_path, capture, mutate, needle
+):
+    records = _records()
+    records[2] = mutate(records[2])
+    write_history(tmp_path, records)
+
+    runs, recorded = runs_and_recorded_from_history(tmp_path)
+
+    assert recorded == 4
+    assert [run.label for run in runs] == [record_id(1), record_id(2), record_id(4)]
+    assert_ash_warning_naming(
+        capture, record_id(3) + ".json", needle, "all 3 of its findings"
+    )
+
+
+def test_one_row_with_no_id_is_read_as_before(tmp_path, capture):
+    records = _records()
+    records[2] = _without_ids(records[2], 1)
+    write_history(tmp_path, records)
+
+    runs, recorded = runs_and_recorded_from_history(tmp_path)
+
+    assert recorded == 4
+    assert [run.label for run in runs] == [record_id(n) for n in (1, 2, 3, 4)]
+    assert_no_ash_warning(capture)
 
 
 def test_the_newest_run_being_the_odd_one_leaves_one_run_and_the_command_refuses(
@@ -190,14 +307,17 @@ def test_the_cut_names_every_run_up_to_the_foreign_one(capture, counts, data):
 
     assert [run.label for run in kept] == labels[k + 1 :]
     assert cut == labels[: k + 1]
+    # The total in the warning's own words: a run's "(N finding(s))" entry, which
+    # the same warning lists, cannot meet it.
     assert_ash_warning_naming(
-        capture, *labels[: k + 1], f"{sum(counts[: k + 1])} finding(s)"
+        capture, *labels[: k + 1], f"holding {sum(counts[: k + 1])} finding(s) in all"
     )
 
 
 # ---------------------------------------------------------------------------
-# A flag written as something other than true or false is read as before, and
-# the run and field are named.
+# A flag written as something other than true or false is named, with its run and
+# field. The suppression flag then reads as not suppressed; the two identity flags
+# are read as before.
 
 
 def _records_with_flag(field, value):
@@ -224,16 +344,45 @@ def _records_with_flag(field, value):
     return records
 
 
-@pytest.mark.parametrize(
-    "field", ["is_suppressed", "has_identity", "has_fingerprint_identity"]
-)
-def test_a_flag_written_as_text_is_named_and_read_as_before(capture, field):
-    trend = build_trend(_runs(_records_with_flag(field, "false")))
+@pytest.mark.parametrize("value", ["false", "true", 1, CANARY])
+def test_a_suppression_flag_that_is_not_a_boolean_is_read_as_not_suppressed(
+    capture, value
+):
+    trend = build_trend(_runs(_records_with_flag("is_suppressed", value)))
 
     assert_ash_warning_naming(
-        capture, f"Run {record_id(3)}", f"'{field}'", "/findings/1"
+        capture,
+        f"Run {record_id(3)}",
+        "'is_suppressed'",
+        "/findings/1",
+        "it is read as not suppressed",
     )
     assert len(ash_warnings(capture)) == 1
+    assert_not_echoed(ash_messages(capture))
+    # Only a real true suppresses: a text or a number reads the same as a real
+    # false, and not as a real true. The second comparison is the control: on
+    # this fixture the flag decides the trend, so a reading of the value as
+    # suppressed would show here as an equal trend.
+    assert trend == build_trend(_runs(_records_with_flag("is_suppressed", False)))
+    assert trend != build_trend(_runs(_records_with_flag("is_suppressed", True)))
+
+
+@pytest.mark.parametrize("value", ["false", CANARY])
+@pytest.mark.parametrize("field", ["has_identity", "has_fingerprint_identity"])
+def test_an_identity_flag_written_as_text_is_named_and_read_as_before(
+    capture, field, value
+):
+    trend = build_trend(_runs(_records_with_flag(field, value)))
+
+    assert_ash_warning_naming(
+        capture,
+        f"Run {record_id(3)}",
+        f"'{field}'",
+        "/findings/1",
+        "any non-empty text counts as true",
+    )
+    assert len(ash_warnings(capture)) == 1
+    assert_not_echoed(ash_messages(capture))
     # Read as before: the text counts as true, so the run reads the same as
     # one that wrote the flag as a real true.
     assert trend == build_trend(_runs(_records_with_flag(field, True)))

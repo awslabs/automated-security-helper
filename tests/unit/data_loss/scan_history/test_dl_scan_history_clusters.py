@@ -72,7 +72,12 @@ def test_a_suppressed_copy_is_not_folded_under_a_live_row():
 
     kept = dict(pairs)
     assert 1 in kept
+    assert kept[1] == ()
     assert 1 not in [under for _, group in pairs for under in group]
+    # The two live copies fold together under one of them, and nothing else folds:
+    # the suppressed copy is not the representative of the live ones either.
+    groups = [sorted((position, *group)) for position, group in pairs if group]
+    assert groups == [[0, 2]]
     _every_position_is_accounted_for(pairs, 4)
 
 

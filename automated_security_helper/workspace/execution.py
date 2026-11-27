@@ -383,7 +383,10 @@ from automated_security_helper.utils.get_scan_set import (
     git_repository_root_problem,
     validate_base_ref,
 )
-from automated_security_helper.utils.atomic_write import write_text_atomically
+from automated_security_helper.utils.atomic_write import (
+    write_bytes_atomically,
+    write_text_atomically,
+)
 from automated_security_helper.utils.error_text import (
     config_environment_values,
     error_text,
@@ -2440,11 +2443,15 @@ def _refuse_uncountable_results(
 ) -> None:
     """Fail the project when a report's first run holds results it cannot count.
 
-    A non-zero value that cannot be iterated (``true``, a number): the project
-    failed on it before this check existed, and it still does, now with a
-    reason that names the field. It is never counted as zero or replaced by the
-    scan's own results, either of which could pass a project this report cannot
-    vouch for.
+    ``true`` or a non-zero number as ``runs[0].results``: the project failed on
+    it before this check existed, and it still does, now with a reason that
+    names the field. It is never counted as zero or replaced by the scan's own
+    results, either of which could pass a project this report cannot vouch for.
+
+    Every other value that is not a list (absent, null, ``false``, zero, text, a
+    mapping) is not refused here: :func:`_verdict_results` reads the report as
+    unusable for a count and counts the scan's own results instead, with a
+    warning.
     """
     if listed and not isinstance(listed, (list, dict, str)):
         message = (
@@ -2464,7 +2471,10 @@ def _last_wins_first_run_results(target: Path) -> Any:
     """
     try:
         document = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    # RecursionError is not a ValueError: ``json`` raises it for a report nested
+    # past the interpreter's limit, and it would end the project's whole scan
+    # here instead of reading as None, as the docstring says.
+    except (OSError, ValueError, RecursionError):
         return None
     runs = document.get("runs") if isinstance(document, dict) else None
     if not isinstance(runs, list) or not runs or not isinstance(runs[0], dict):
@@ -2496,10 +2506,11 @@ def _verdict_results(
     where the file would be read (``linked_report_path``: the project's own scan
     already refused a link where its reporter writes, so one found here appeared
     after it, and the model is the honest reading), or a file that cannot be
-    read or parsed. The recorded name is this run's by construction: the
-    project's orchestrator runs with ``existing_results_path=None``, and a model
-    loaded from a file has the record stripped, so the identity check a single
-    scan makes for ``--use-existing`` has nothing to guard here.
+    read or parsed (one nested deeper than the parser reads included). The
+    recorded name is this run's by construction: the project's orchestrator runs
+    with ``existing_results_path=None``, and a model loaded from a file has the
+    record stripped, so the identity check a single scan makes for
+    ``--use-existing`` has nothing to guard here.
 
     The report was written before :func:`_tag_policy_origin_findings` tagged the
     model, so the file's entries are tagged here the same way; otherwise the
@@ -2512,7 +2523,11 @@ def _verdict_results(
     into one list, as this once did, would have counted a second run's findings
     that the carried run's ``tool`` and ``rules`` say nothing about. A file with
     no run is unusable as a count and falls back to the model, as an unreadable
-    one does. The run carried into the unified file is the model's (its ``tool``,
+    one does, and so does a first run whose ``results`` is not a list (absent,
+    null, ``false``, zero, text, a mapping): read as no results, it would pass a
+    project the scan found findings in. ``true`` or a non-zero number there fails
+    the project (:func:`_refuse_uncountable_results`), and an empty list is a real
+    zero. The run carried into the unified file is the model's (its ``tool``,
     ``rules`` and ``invocations``) with these results in it: the SARIF reporter
     writes the model's rule table in the model's order and sets each result's
     ``ruleIndex`` to its position there (the rule-index pass in
@@ -2544,19 +2559,31 @@ def _verdict_results(
         # only the last of two equal keys, so a second ``runs`` would drop every
         # result of the first with no line.
         document = loads_refusing_repeated_keys(target.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
+    # RecursionError is not a ValueError: ``json`` raises it for a report nested
+    # past the interpreter's limit, with or without a repeated key (the helper's
+    # second read of the text reaches the deep part). It ended the project's
+    # whole scan, recorded FAILED with the exception's name, where every other
+    # report this cannot read is counted from the scan's own results.
+    except (OSError, ValueError, RecursionError) as error:
         if isinstance(error, RepeatedKeyError):
             # The refusal falls back to the scan's own results, but a report
             # that repeats a key and, read the way JSON reads it (the last value
-            # wins), holds a non-zero ``runs[0].results`` that cannot be counted
+            # wins), holds ``true`` or a non-zero number as ``runs[0].results``
             # failed the project before the repeated-key refusal existed. It
             # must not complete through the fallback.
             _refuse_uncountable_results(
                 _last_wins_first_run_results(target), project, target
             )
+        # The cause of a report nested too deep is said in this module's words,
+        # not the parser's, so the line names the report and why it was not read.
+        cause = (
+            "it is nested deeper than the parser reads"
+            if isinstance(error, RecursionError)
+            else error_text(error)
+        )
         ASH_LOGGER.warning(
             f"Project '{project.key}': could not read its SARIF report "
-            f"{target.name} to count its verdict ({error_text(error)}); counted "
+            f"{target.name} to count its verdict ({cause}); counted "
             f"from the scan's own results instead.",
             extra=NO_MARKUP,
         )
@@ -2585,14 +2612,19 @@ def _verdict_results(
             extra=NO_MARKUP,
         )
     listed = runs[0].get("results")
+    # ``true`` or a non-zero number fails the project here. Any other value that
+    # is not a list (absent, null, ``false``, zero, text, a mapping) leaves the
+    # report unusable as a count, as an unreadable one is, so the scan's own
+    # results are counted instead; an empty list is a real zero.
     _refuse_uncountable_results(listed, project, target)
     if not isinstance(listed, list):
         ASH_LOGGER.warning(
             f"Project '{project.key}': the first run of its SARIF report "
-            f"{target.name} has no results list, so no result is counted from it.",
+            f"{target.name} has no results list (runs[0].results) to count its "
+            "verdict from; counted from the scan's own results instead.",
             extra=NO_MARKUP,
         )
-        listed = []
+        return model_results
     entries: List[Dict[str, Any]] = [
         entry for entry in listed if isinstance(entry, dict)
     ]
@@ -2759,6 +2791,53 @@ def _mask_project_output(
             write_text_atomically(path, masked, encoding=encoding)
 
 
+def _text_as_read_with_replacement(data: bytes) -> str:
+    """*data* as ``Path.read_text(encoding="utf-8", errors="replace")`` reads it.
+
+    Each undecodable sequence is a U+FFFD, and "\\r\\n" and "\\r" are each read as
+    "\\n".
+    """
+    text = data.decode("utf-8", errors="replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _write_masked_text_keeping_bytes(
+    path: Path, data: bytes, values: Set[str], shapes: List[Any], masked: str
+) -> None:
+    """Write *masked*, the masking of *data* read as text, keeping the file's bytes.
+
+    *masked* has each undecodable byte replaced with a U+FFFD and each line ending
+    read as "\\n" (:func:`_text_as_read_with_replacement`), so writing it back
+    would make both permanent. The bytes are masked instead: each undecodable byte
+    is read as a surrogate escape and no line ending is translated, the same two
+    maskers run, and the result is encoded back, so every byte that masking leaves
+    alone is the file's own.
+
+    Those bytes are written only when they read back, the way *data* was read, as
+    exactly *masked*. That is what keeps masking from applying less: the two
+    readings can mask differently (the shapes masker weighs the distinct
+    characters of a token, and a sequence that reads as one U+FFFD can be several
+    surrogate escapes), and bytes that read back as anything but *masked* could
+    leave in clear what *masked* hides. Otherwise, or when the masked text cannot
+    be encoded back, *masked* is written, as it always was.
+    """
+    escaped = data.decode("utf-8", errors="surrogateescape")
+    escaped_masked = mask_secret_shapes_in_text(
+        mask_secret_values_in_text(escaped, values), shapes
+    )
+    kept: Optional[bytes]
+    try:
+        kept = escaped_masked.encode("utf-8", errors="surrogateescape")
+    except UnicodeEncodeError:
+        kept = None
+    # The comparison is what keeps masking from applying less than it does to
+    # *masked*: the bytes are written only when they hold exactly that text.
+    if kept is not None and _text_as_read_with_replacement(kept) == masked:
+        write_bytes_atomically(path, kept)
+    else:
+        write_text_atomically(path, masked)
+
+
 def _remask_results_file(path: Path, values: Set[str], shapes: List[Any]) -> None:
     from automated_security_helper.models.asharp_model import AshAggregatedResults
 
@@ -2770,13 +2849,17 @@ def _remask_results_file(path: Path, values: Set[str], shapes: List[Any]) -> Non
         # A file this run wrote moments ago that no longer parses: mask it as text
         # rather than leave it as it is.
         ASH_LOGGER.warning(f"Could not read {path} to mask it again: {error}")
-        text = path.read_text(encoding="utf-8", errors="replace")
-        write_text_atomically(
-            path,
-            mask_secret_shapes_in_text(
-                mask_secret_values_in_text(text, values), shapes
-            ),
+        data = path.read_bytes()
+        text = _text_as_read_with_replacement(data)
+        masked = mask_secret_shapes_in_text(
+            mask_secret_values_in_text(text, values), shapes
         )
+        # Written only when masking changed something: the text above has each
+        # undecodable byte replaced and each line ending read as a line feed, and a
+        # rewrite that masked nothing would make both permanent. When it did, the
+        # file's own bytes are kept wherever masking allows it.
+        if masked != text:
+            _write_masked_text_keeping_bytes(path, data, values, shapes, masked)
         return
     mask_secrets_in_results(model, values=values, shapes=shapes)
     write_text_atomically(path, model.model_dump_json(indent=2, by_alias=True))

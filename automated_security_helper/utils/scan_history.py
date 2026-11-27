@@ -49,8 +49,9 @@ records, by the timestamp in their name, go. A count rather than an age because
 age needs a clock and deletes without warning. Only files whose name is a run
 record's are ever counted or removed; anything else in ``history/`` (a note, a
 record a newer ASH wrote under another name) is left alone. A record that is
-corrupt, from a newer ``record_version``, or not a run record at all is skipped
-when the history is read, never an error.
+corrupt, from a newer ``record_version``, not a run record at all, or whose
+findings repeat an id (the trend refuses a run that does) is skipped when the
+history is read, never an error.
 
 Nothing here raises into a scan: recording is a convenience, and a failure to
 record is a warning.
@@ -100,6 +101,16 @@ _RECORD_NAME = re.compile(
 
 #: A record larger than this is not read: a history of fifty is meant to be small.
 _MAX_RECORD_BYTES = 64 * 1024 * 1024
+
+#: Why a record of another ``record_version`` is not read. Pruning tells it from a
+#: corrupt record by this text: a newer ASH may have written it, so it is never
+#: advised for removal (:func:`_advice_for_held_records`).
+_ANOTHER_VERSION = (
+    f"its record_version is not {RECORD_VERSION} (a newer ASH may have written it)"
+)
+
+#: Why a link that carries a run record's name is not read.
+_IS_A_LINK = "it is a link"
 
 
 class HistoryRefused(RuntimeError):
@@ -248,11 +259,14 @@ def _ensure_history_dir(output_dir: Path) -> Path:
     return directory
 
 
-def _record_names(directory: Path) -> list[str]:
-    """Names in *directory* that are run records' (regular files, never links)."""
+def _record_listing(directory: Path) -> tuple[list[str], list[str]]:
+    """The names in *directory* that are run records' regular files, and apart
+    from them the names a record's name is given to a link (never read, counted
+    or removed)."""
     from automated_security_helper.utils.scanned_tree import _is_link_stat
 
     names = []
+    linked = []
     with os.scandir(directory) as entries:
         for entry in entries:
             if not _RECORD_NAME.match(entry.name):
@@ -264,10 +278,16 @@ def _record_names(directory: Path) -> list[str]:
                 info = entry.stat(follow_symlinks=False)
             except OSError:
                 continue
-            if _is_link_stat(info) or not stat.S_ISREG(info.st_mode):
-                continue
-            names.append(entry.name)
-    return sorted(names, key=_order_key)
+            if _is_link_stat(info):
+                linked.append(entry.name)
+            elif stat.S_ISREG(info.st_mode):
+                names.append(entry.name)
+    return sorted(names, key=_order_key), sorted(linked, key=_order_key)
+
+
+def _record_names(directory: Path) -> list[str]:
+    """Names in *directory* that are run records' (regular files, never links)."""
+    return _record_listing(directory)[0]
 
 
 def _tracked_record_names(directory: Path) -> set[str] | None:
@@ -304,10 +324,14 @@ def prune_history(
     """Remove all but the newest *keep_runs* run records; the names removed.
 
     Only files named as run records are counted or removed. A record that is
-    corrupt still holds its place in the count: pruning reads names, not
-    content. Three guards keep a prune from deleting what is not a disposable
-    old record, because this is the one place ASH deletes files it did not
-    write in this run:
+    corrupt still holds its place in the count: what is counted, and what is
+    removed, goes by name and not by content. After a removal the kept records
+    are read (at most *keep_runs* of them, :func:`_places_held_by_no_readable_run`)
+    only to name those that hold a place without being a readable run, and the
+    warning never advises removing one that another ``record_version`` wrote.
+    Three guards keep a prune from deleting what is not a disposable old record,
+    because this is the one place ASH deletes files it did not write in this
+    run:
 
     * *keep_name*, when given, is never removed however it sorts: the record
       the caller just wrote stays even when records under future-dated names
@@ -367,9 +391,8 @@ def prune_history(
                 f"Pruning {directory} to keep_runs={keep_runs} removed "
                 f"{', '.join(removed)} while {len(held)} kept record(s) hold a "
                 f"place in the count: "
-                f"{'; '.join(f'{name} {why}' for name, why in held)}. Each one "
-                "keeps a readable run out of the history; remove it, or raise "
-                "keep_runs.",
+                f"{'; '.join(f'{name} {why}' for name, why, _ in held)}. "
+                f"{_advice_for_held_records(held)}",
                 extra=NO_MARKUP,
             )
         ASH_LOGGER.info(
@@ -381,16 +404,17 @@ def prune_history(
 
 def _places_held_by_no_readable_run(
     directory: Path, names: list[str], keep_runs: int, keep_name: str | None
-) -> list[tuple[str, str]]:
+) -> list[tuple[str, str, bool]]:
     """The kept names that hold one of *keep_runs*' places without being a
-    readable run of this series, each with why.
+    readable run of this series, each with why, and whether it is held for its
+    ``record_version``.
 
     A record that cannot be read, or one named with a start second after the
     record this call keeps, which sorts newest and is never pruned. Reads at
     most *keep_runs* records, each under the read cap.
     """
     kept_match = _RECORD_NAME.match(keep_name) if keep_name else None
-    held: list[tuple[str, str]] = []
+    held: list[tuple[str, str, bool]] = []
     for name in names[max(0, len(names) - keep_runs) :]:
         if name == keep_name:
             continue
@@ -402,8 +426,34 @@ def _places_held_by_no_readable_run(
                 "is dated after this run, so it sorts newest and is never pruned"
             )
         if why:
-            held.append((name, " and ".join(why)))
+            held.append((name, " and ".join(why), problem == _ANOTHER_VERSION))
     return held
+
+
+def _advice_for_held_records(held: list[tuple[str, str, bool]]) -> str:
+    """The closing sentences of the warning about records that hold a place.
+
+    A record another ``record_version`` wrote is never advised for removal: a
+    newer ASH may have written it, and in a CI that runs two ASH versions that
+    would delete the newer one's history. Raising keep_runs is the advice for it.
+    Every other held record keeps the advice for a corrupt one: remove it, or
+    raise keep_runs.
+    """
+    another_version = [name for name, _, version in held if version]
+    if not another_version:
+        return (
+            "Each one keeps a readable run out of the history; remove it, or "
+            "raise keep_runs."
+        )
+    advice = "Each one keeps a readable run out of the history."
+    removable = [name for name, _, version in held if not version]
+    if removable:
+        advice += f" Remove {', '.join(removable)}, or raise keep_runs."
+    them = "it" if len(another_version) == 1 else "them"
+    return (
+        f"{advice} A newer ASH may have written {', '.join(another_version)}, so "
+        f"raise keep_runs rather than removing {them}."
+    )
 
 
 def write_run_record(
@@ -528,6 +578,11 @@ def _row_problem(row: Any) -> str:
         json.loads(base)  # the trend parses it with no fallback
     except ValueError:
         return "has an identity_base that is not JSON"
+    # RecursionError is not a ValueError: a string nested past the interpreter's
+    # limit raised it out of this check, so out of the whole history read and out
+    # of the prune that follows a write, instead of leaving the one record out.
+    except RecursionError:
+        return "has an identity_base nested deeper than the parser reads"
     return ""
 
 
@@ -535,18 +590,18 @@ def _record_shape_problem(data: Any, expected_id: str) -> str:
     """Why *data* is not the shape the trend consumes without guards, or "".
 
     ``build_trend`` indexes the coverage keys and parses each row's
-    ``identity_base`` with no fallback, so any shape this admits beyond what
-    the consumer handles crashes ``ash trend`` instead of being skipped;
-    keep it as strict as the consumer. A bad row leaves its whole record out,
-    which the reason says, with the number of findings that goes with it.
+    ``identity_base`` with no fallback, and refuses a series holding a run whose
+    rows repeat an id, so any shape this admits beyond what the consumer
+    handles crashes or refuses ``ash trend`` instead of being skipped; keep it
+    as strict as the consumer. A bad row leaves its whole record out, which the
+    reason says, with the number of findings that goes with it; so do two rows
+    that share an id, where a missing id counts as one value, as the trend
+    counts it.
     """
     if not isinstance(data, dict):
         return "it is not a JSON object"
     if data.get("record_version") != RECORD_VERSION:
-        return (
-            f"its record_version is not {RECORD_VERSION} "
-            "(a newer ASH may have written it)"
-        )
+        return _ANOTHER_VERSION
     if not isinstance(data.get("report_id"), str):
         return "its report_id is not text"
     findings = data.get("findings")
@@ -560,6 +615,21 @@ def _record_shape_problem(data: Any, expected_id: str) -> str:
                 f"whole, so all {len(findings)} of its findings are left out "
                 "with it"
             )
+    # The trend's own test (finding_trend._rows): the set of the rows' ids is
+    # shorter than the rows. Every id is text or missing by now, so it hashes.
+    first_at: dict[str | None, int] = {}
+    for index, row in enumerate(findings):
+        row_id = row.get("id")
+        if row_id not in first_at:
+            first_at[row_id] = index
+            continue
+        # By position, never by the id: it is a value from the file.
+        same = "both have no id" if row_id is None else "have the same id"
+        return (
+            f"its findings at /findings/{first_at[row_id]} and /findings/{index} "
+            f"{same}; a record is read whole, so all {len(findings)} of its "
+            "findings are left out with it"
+        )
     problem = _coverage_problem(data.get("coverage"))
     if problem:
         return problem
@@ -578,7 +648,7 @@ def _record_and_problem(record_path: Path) -> tuple[dict[str, Any] | None, str]:
     if match is None:
         return None, "its name is not a run record's"
     if _is_link(record_path):
-        return None, "it is a link"
+        return None, _IS_A_LINK
     try:
         if record_path.stat().st_size > _MAX_RECORD_BYTES:
             return None, f"it is larger than {_MAX_RECORD_BYTES} bytes"
@@ -608,8 +678,9 @@ def read_run_record(path: str | os.PathLike[str]) -> dict[str, Any] | None:
     """The run record at *path*, or None for anything that is not one.
 
     None for a missing, unreadable, corrupt or oversized file, a link, a record
-    from another ``record_version``, a record that writes a key twice, and a
-    record whose ``report_id`` is not the name of the file it is in.
+    from another ``record_version``, a record that writes a key twice, a record
+    whose findings repeat an id, and a record whose ``report_id`` is not the name
+    of the file it is in.
     """
     return _record_and_problem(Path(path))[0]
 
@@ -635,7 +706,15 @@ def read_history_counted(
     if _is_link(directory) or not directory.is_dir():
         return [], 0
     records: list[dict[str, Any]] = []
-    names = _record_names(directory)
+    names, linked = _record_listing(directory)
+    for name in linked:
+        # Never read or counted (a link can lead anywhere), and not left out in
+        # silence either.
+        ASH_LOGGER.warning(
+            f"Run record {name} in {directory} is left out of the history: "
+            f"{_IS_A_LINK}.",
+            extra=NO_MARKUP,
+        )
     for name in names:
         record, problem = _record_and_problem(directory / name)
         if record is None:

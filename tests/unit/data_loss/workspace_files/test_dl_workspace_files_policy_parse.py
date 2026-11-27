@@ -2,7 +2,9 @@
 
 Every case starts from a policy holding a ceiling, three suppressions, three
 ignore paths and three added scanners, makes ONE element wrong, and asserts that
-the siblings survive or the whole file is refused naming the bad element.
+the siblings survive or the whole file is refused naming the bad element. One case
+is the exception: a YAML file cut at a line boundary loads as a shorter policy,
+because YAML has no end marker, so its assertion is a strict expected failure.
 """
 
 import os
@@ -44,6 +46,7 @@ from tests.unit.data_loss.dl_kit.dl_oracle import (
 )
 from tests.unit.data_loss.workspace_files.dl_workspace_fixtures import (
     POLICY,
+    PROJECTS,
     make_projects,
     recorder,
     write_definition,
@@ -310,6 +313,20 @@ def test_a_repeated_ceiling_never_plans_a_project(tmp_path, monkeypatch):
     assert calls == []
 
 
+def test_a_policy_with_no_repeat_is_planned_for_every_project(tmp_path, monkeypatch):
+    """The control of the test above: with no repeat to refuse, the recorder sees
+    one call for each project that a refusal keeps from happening."""
+    root = tmp_path / "ws"
+    make_projects(root)
+    path = write_definition(root)
+    write_policy(root)
+    calls = recorder(monkeypatch, resolver, "policy_for_project")
+
+    resolve_workspace(path)
+
+    assert [keywords["project_prefix"] for _args, keywords in calls] == list(PROJECTS)
+
+
 def _yaml_policy_text():
     text = yaml_text(POLICY)
     assert "reason: generated" in text
@@ -360,6 +377,30 @@ def test_a_yaml_policy_cut_inside_the_top_key_is_refused(tmp_path):
         excinfo,
         WorkspaceDefinitionError,
         "must contain a mapping at the top level, found str",
+    )
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason=(
+        "YAML has no end marker, so a policy cut at a line boundary is a valid, "
+        "shorter policy"
+    ),
+)
+def test_a_yaml_policy_cut_at_a_line_boundary_is_refused_or_named(tmp_path, capture):
+    text = cut_before(_yaml_policy_text(), "  additional_scanners:")
+    path = write_policy(tmp_path / "ws", name="ash-workspace.yaml", text=text)
+
+    refused = False
+    try:
+        load_workspace_policy(path)
+    except WorkspaceDefinitionError:
+        refused = True
+
+    named = any(path.name in message for message in ash_messages(capture))
+    assert refused or named, (
+        "the file loaded as a shorter policy and nothing said it was cut"
     )
 
 
@@ -426,7 +467,10 @@ def test_a_project_config_cannot_be_the_policy_file(tmp_path):
 def test_the_permit_gate_runs_before_any_read(tmp_path, capture):
     root = tmp_path / "ws"
     document = with_value_at(POLICY, "/workspace/suppressions/1/reason", CANARY)
-    path = write_policy(root, document)
+    # The file holds the canary and stops at a key, so it cannot be parsed: code
+    # that read it before the gate would refuse with a parse error instead.
+    text = cut_before(json_text(document), '"ignore_paths"')
+    path = write_policy(root, text=text)
 
     with pytest.raises(WorkspaceDefinitionError) as excinfo:
         resolve_workspace_policy(
@@ -454,6 +498,47 @@ def test_a_clients_file_has_its_values_withheld(tmp_path, capture):
         "The values are not shown because an MCP client supplied the file",
         "max_severity_threshold",
     )
+    assert_not_echoed(ash_messages(capture))
+
+
+@pytest.mark.parametrize(
+    "load",
+    [
+        pytest.param(
+            lambda root, path: load_workspace_policy(path, quote_values=False),
+            id="loaded-with-values-withheld",
+        ),
+        pytest.param(
+            lambda root, path: resolve_workspace_policy(
+                root, explicit=path, client_supplied=lambda candidate: True
+            ),
+            id="resolved-as-a-clients-file",
+        ),
+    ],
+)
+def test_a_repeated_key_in_a_clients_file_names_neither_the_key_nor_where(
+    tmp_path, capture, load
+):
+    root = tmp_path / "ws"
+    key = "key-" + CANARY
+    document = with_member(POLICY, "/workspace", key, "first")
+    text = json_text_with_repeated_member(document, "/workspace/" + key, "second")
+    path = write_policy(root, text=text)
+
+    with pytest.raises(WorkspaceDefinitionError) as excinfo:
+        load(root, path)
+
+    assert_refusal(
+        excinfo,
+        WorkspaceDefinitionError,
+        "ash-workspace.json",
+        "could not be parsed",
+        "an object in it writes a key twice",
+        "not shown because an MCP client supplied the file",
+    )
+    refusal = str(excinfo.value)
+    assert "appears more than once" not in refusal
+    assert "in the object at" not in refusal
     assert_not_echoed(ash_messages(capture))
 
 

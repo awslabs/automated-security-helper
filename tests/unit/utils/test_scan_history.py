@@ -596,13 +596,21 @@ def test_discard_never_removes_a_record_git_tracks(tmp_path):
 
 
 def _tying_record(**row_overrides):
-    """A record whose two rows tie on every sort key but the overridden one."""
+    """A record whose two rows differ only in their id and the overridden field.
+
+    The rows tie on every key the trend sorts on except the id and the overridden
+    one. One record never repeats a finding id: the history reader leaves a record
+    out when its rows share one, as the trend refuses it, so rows that shared an id
+    would make the record unreadable whatever the override is. The second row's id
+    is set before the overrides, so an override of ``id`` still replaces it.
+    """
     run = results(finding("B101"), rid=report_id(1))
     record = scan_history.run_record_body(run)
     record["report_id"] = report_id(1)
-    row = dict(record["findings"][0])
+    first = record["findings"][0]
+    row = dict(first, id=f"{first['id']}-second")
     row.update(row_overrides)
-    record["findings"] = [dict(record["findings"][0]), row]
+    record["findings"] = [dict(first), row]
     return record
 
 

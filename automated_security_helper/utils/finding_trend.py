@@ -190,7 +190,9 @@ class _Row:
         self.scanner = row.get("scanner")
         self.rule_id = row.get("rule_id")
         self.severity = row.get("severity")
-        self.is_suppressed = bool(row.get("is_suppressed"))
+        # A suppression takes a finding out of the live streaks, so only a real
+        # true suppresses; a text or a number reads as not suppressed.
+        self.is_suppressed = row.get("is_suppressed") is True
         self.file_path = row.get("file_path")
         self.line_start = row.get("line_start")
         self.line_end = row.get("line_end")
@@ -210,17 +212,30 @@ def _rows(run: TrendRun) -> list[_Row]:
     return rows
 
 
-_BOOLEAN_FLAGS = ("is_suppressed", "has_identity", "has_fingerprint_identity")
+#: How each flag reads a value that is not a real true or false, in the words of
+#: the warning that names it. A suppression takes a finding out of the live
+#: streaks, so only a real true suppresses; the identity flags read by truthiness.
+_READ_BY_TRUTHINESS = (
+    "it is read as true unless it is empty or zero, so any non-empty text "
+    "counts as true, as before."
+)
+_NON_BOOLEAN_READING = {
+    "is_suppressed": "it is read as not suppressed.",
+    "has_identity": _READ_BY_TRUTHINESS,
+    "has_fingerprint_identity": _READ_BY_TRUTHINESS,
+}
 
 
 def _report_non_boolean_flags(run: TrendRun) -> None:
     """Warn of a flag a record writes as something other than true or false.
 
-    The reader keeps its truthiness reading (a string such as "false" counts as
-    true); this only says which field of which run it applied to, once per
-    field, by the first row's position and the number of rows.
+    Once per field of a run, by the first row's position and the number of rows;
+    no value is quoted. The warning says how the value is read: ``is_suppressed``
+    is true only for a real true, so any other value leaves the finding
+    unsuppressed, and the two identity flags keep their truthiness reading, in
+    which any non-empty text counts as true.
     """
-    for flag in _BOOLEAN_FLAGS:
+    for flag, reading in _NON_BOOLEAN_READING.items():
         positions = [
             index
             for index, row in enumerate(run.record["findings"])
@@ -230,8 +245,7 @@ def _report_non_boolean_flags(run: TrendRun) -> None:
             ASH_LOGGER.warning(
                 f"Run {run.label}: {len(positions)} finding(s) hold a '{flag}' "
                 f"value that is not true or false (first at /findings/"
-                f"{positions[0]}); it is read as true or false by its content, "
-                "as before.",
+                f"{positions[0]}); {reading}",
                 extra=NO_MARKUP,
             )
 

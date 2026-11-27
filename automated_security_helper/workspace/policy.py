@@ -496,8 +496,12 @@ def _read_policy_document(path: Path, named: Path, quote_values: bool) -> object
     value and the parser's quotes the file (a snippet of the line, since this
     parse is of a str) or, for a constructor's ValueError (``!!int``), the
     value itself (config_sources.unparsed_config_reason). ``quote_values``
-    governs the schema problems only (_load_policy), where the operator's own
-    file shows the value it wrote.
+    governs the schema problems (_load_policy), where the operator's own file
+    shows the value it wrote, and the refusal of a repeated key. That refusal
+    names the key and the object holding it when ``quote_values`` is True (the
+    helper's text: a key and a pointer made of keys, never a value). A key is the
+    file's text too, so when it is False the refusal says only that an object in
+    the file writes a key twice, and that the key and its place are withheld.
 
     The format is the one ``named`` says, as the JSON project configs are read
     (``config_sources._read_config_file`` goes by the path it was given): a
@@ -530,11 +534,12 @@ def _read_policy_document(path: Path, named: Path, quote_values: bool) -> object
         return load_config_yaml(raw)
     except RepeatedKeyError as exc:
         # Before the ValueError clause below: a repeat is one. The helper's
-        # text names the key and the object holding it, never a value. JSON
-        # keeps only the last of a repeated key, so a second ceiling would
-        # replace the first, and a second list would drop every entry of the
-        # first.
-        repeated = str(exc)
+        # text names the key and the object holding it, never a value, but a
+        # key is the file's text: a client's file gets neither the key nor the
+        # pointer. JSON keeps only the last of a repeated key, so a second
+        # ceiling would replace the first, and a second list would drop every
+        # entry of the first.
+        repeated = str(exc) if quote_values else "an object in it writes a key twice"
     except (yaml.YAMLError, ValueError, RecursionError) as exc:
         # json.JSONDecodeError and a constructor's ValueError (!!int) are
         # ValueErrors. The type and place only: the parser's message quotes the
@@ -543,10 +548,16 @@ def _read_policy_document(path: Path, named: Path, quote_values: bool) -> object
         kind = parse_error_kind(exc)
     # Outside the handler, so the parser's error is not its context.
     if repeated:
+        withheld = ""
+        if not quote_values:
+            withheld = (
+                " The key and where it repeats are not shown because an MCP "
+                "client supplied the file."
+            )
         raise _refuse(
             f"{label} could not be parsed: {repeated}. JSON keeps only the last "
             "of a repeated key, so the earlier value would be dropped; remove "
-            "the repeat."
+            f"the repeat.{withheld}"
         )
     raise _refuse(f"{label} could not be parsed {kind}")
 

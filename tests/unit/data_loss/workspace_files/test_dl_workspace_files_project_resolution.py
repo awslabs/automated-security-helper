@@ -3,7 +3,8 @@
 Every case starts from a three-project workspace, makes ONE folder entry wrong,
 and pins that the workspace is refused naming it, with no project's config read,
 or that the project is left out and recorded where the missing-projects flag
-asks for that.
+asks for that. Every refusal goes through ``_refused``, which also asserts that
+no project's config was read.
 """
 
 import os
@@ -42,19 +43,27 @@ def _setup(tmp_path, document=DEFINITION, *, made=PROJECTS):
     return root, write_definition(root, document)
 
 
-def _refused(path, **kwargs):
+def _refused(path, monkeypatch, **kwargs):
+    """The refusal of resolving *path*, once it is shown that no project's config
+    was read: every check that refuses runs before the first project is resolved."""
+    calls = recorder(monkeypatch, resolver, "_resolve_project_config")
     with pytest.raises(WorkspaceDefinitionError) as excinfo:
         resolve_workspace(path, **kwargs)
+    assert calls == []
     return excinfo
 
 
-def test_the_unmutated_workspace_resolves_every_project(tmp_path, capture):
+def test_the_unmutated_workspace_resolves_every_project(tmp_path, capture, monkeypatch):
     _, path = _setup(tmp_path)
+    calls = recorder(monkeypatch, resolver, "_resolve_project_config")
 
     plan = resolve_workspace(path)
 
     assert [p.key for p in plan.projects] == list(PROJECTS)
     assert [p.key for p in plan.active_projects] == list(PROJECTS)
+    # The control of every refusal below: with nothing to refuse, the recorder sees
+    # one read of a project's config for each project, in order.
+    assert [args[0].key for args, _keywords in calls] == list(PROJECTS)
     assert_no_ash_warning(capture)
 
 
@@ -62,9 +71,8 @@ def test_a_missing_directory_refuses_the_workspace_before_any_config_is_read(
     tmp_path, monkeypatch
 ):
     _, path = _setup(tmp_path, with_value_at(DEFINITION, "/folders/1/path", "absent"))
-    calls = recorder(monkeypatch, resolver, "_resolve_project_config")
 
-    excinfo = _refused(path)
+    excinfo = _refused(path, monkeypatch)
 
     assert_refusal(
         excinfo,
@@ -72,7 +80,6 @@ def test_a_missing_directory_refuses_the_workspace_before_any_config_is_read(
         "names projects that cannot be scanned",
         "'absent' does not exist as a directory",
     )
-    assert calls == []
 
 
 def test_a_missing_directory_is_left_out_and_recorded_when_the_flag_asks(tmp_path):
@@ -82,6 +89,7 @@ def test_a_missing_directory_is_left_out_and_recorded_when_the_flag_asks(tmp_pat
 
     assert [p.key for p in plan.projects] == ["api", "absent", "docs"]
     assert [p.key for p in plan.active_projects] == ["api", "docs"]
+    assert len(plan.skipped_projects) == 1
     assert plan.skipped_projects[0].project == "absent"
     assert plan.skipped_projects[0].reason is SkippedProjectReason.ERROR
     assert "absent" in plan.skipped_projects[0].detail
@@ -95,9 +103,8 @@ def test_a_path_outside_the_root_is_refused_even_with_the_missing_projects_flag(
     _, path = _setup(
         tmp_path, with_value_at(DEFINITION, "/folders/1/path", "../shared")
     )
-    calls = recorder(monkeypatch, resolver, "_resolve_project_config")
 
-    excinfo = _refused(path, allow_missing_projects=allow_missing)
+    excinfo = _refused(path, monkeypatch, allow_missing_projects=allow_missing)
 
     assert_refusal(
         excinfo,
@@ -105,17 +112,16 @@ def test_a_path_outside_the_root_is_refused_even_with_the_missing_projects_flag(
         "contains a '..' component",
         "(parent-traversal)",
     )
-    assert calls == []
 
 
-def test_an_absolute_path_outside_the_root_is_refused(tmp_path):
+def test_an_absolute_path_outside_the_root_is_refused(tmp_path, monkeypatch):
     outside = tmp_path / "outside"
     outside.mkdir()
     _, path = _setup(
         tmp_path, with_value_at(DEFINITION, "/folders/1/path", str(outside))
     )
 
-    excinfo = _refused(path)
+    excinfo = _refused(path, monkeypatch)
 
     assert_refusal(
         excinfo, WorkspaceDefinitionError, "resolves outside", "(outside-root)"
@@ -123,27 +129,27 @@ def test_an_absolute_path_outside_the_root_is_refused(tmp_path):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="needs symlinks")
-def test_a_project_that_is_a_link_is_refused(tmp_path):
+def test_a_project_that_is_a_link_is_refused(tmp_path, monkeypatch):
     root, path = _setup(tmp_path, made=("api", "docs", "web-real"))
     (root / "web").symlink_to(root / "web-real", target_is_directory=True)
 
-    excinfo = _refused(path)
+    excinfo = _refused(path, monkeypatch)
 
     assert_refusal(excinfo, WorkspaceDefinitionError, "is a symlink", "(symlink)")
 
 
-def test_the_workspace_root_cannot_be_a_project(tmp_path):
+def test_the_workspace_root_cannot_be_a_project(tmp_path, monkeypatch):
     _, path = _setup(tmp_path, with_value_at(DEFINITION, "/folders/1/path", "."))
 
-    excinfo = _refused(path)
+    excinfo = _refused(path, monkeypatch)
 
     assert_refusal(excinfo, WorkspaceDefinitionError, "names the workspace root itself")
 
 
-def test_two_entries_for_one_directory_are_refused(tmp_path):
+def test_two_entries_for_one_directory_are_refused(tmp_path, monkeypatch):
     _, path = _setup(tmp_path, with_item(DEFINITION, "/folders", 2, {"path": "./web"}))
 
-    excinfo = _refused(path)
+    excinfo = _refused(path, monkeypatch)
 
     assert_refusal(
         excinfo,
@@ -155,24 +161,24 @@ def test_two_entries_for_one_directory_are_refused(tmp_path):
     )
 
 
-def test_a_project_nested_inside_another_is_refused(tmp_path):
+def test_a_project_nested_inside_another_is_refused(tmp_path, monkeypatch):
     root, path = _setup(
         tmp_path, with_item(DEFINITION, "/folders", 2, {"path": "web/sub"})
     )
     (root / "web" / "sub").mkdir()
 
-    excinfo = _refused(path)
+    excinfo = _refused(path, monkeypatch)
 
     assert_refusal(excinfo, WorkspaceDefinitionError, "is inside", "scanned twice")
 
 
-def test_two_projects_reducing_to_one_key_are_refused(tmp_path):
+def test_two_projects_reducing_to_one_key_are_refused(tmp_path, monkeypatch):
     document = {"folders": [{"path": "a/b"}, {"path": "a-b"}, {"path": "docs"}]}
     root = tmp_path / "ws"
     make_projects(root, ("a/b", "a-b", "docs"))
     path = write_definition(root, text=json_text(document))
 
-    excinfo = _refused(path)
+    excinfo = _refused(path, monkeypatch)
 
     assert_refusal(
         excinfo,
@@ -190,10 +196,12 @@ _NAME_LIMIT_DEPENDS_ON_HOST = pytest.mark.skipif(
 
 
 @_NAME_LIMIT_DEPENDS_ON_HOST
-def test_a_name_past_the_file_system_limit_is_refused_as_not_examinable(tmp_path):
+def test_a_name_past_the_file_system_limit_is_refused_as_not_examinable(
+    tmp_path, monkeypatch
+):
     _, path = _setup(tmp_path, with_value_at(DEFINITION, "/folders/1/path", "a" * 300))
 
-    excinfo = _refused(path)
+    excinfo = _refused(path, monkeypatch)
 
     assert_refusal(
         excinfo,
@@ -211,6 +219,10 @@ def test_a_name_past_the_file_system_limit_is_left_out_when_the_flag_asks(tmp_pa
 
     assert [p.key for p in plan.active_projects] == ["api", "docs"]
     assert len(plan.skipped_projects) == 1
+    skipped = plan.skipped_projects[0]
+    assert skipped.project == "a" * 300
+    assert skipped.reason is SkippedProjectReason.ERROR
+    assert "cannot be examined" in skipped.detail
 
 
 @pytest.mark.skipif(
@@ -226,9 +238,8 @@ def test_a_folder_whose_path_is_not_utf8_is_refused_before_any_config_is_read(
         '"web"', '"web' + json_escape_of(chr(0xDCFF)) + '"'
     )
     path = write_definition(root, text=text)
-    calls = recorder(monkeypatch, resolver, "_resolve_project_config")
 
-    excinfo = _refused(path)
+    excinfo = _refused(path, monkeypatch)
 
     assert_refusal(
         excinfo,
@@ -236,7 +247,6 @@ def test_a_folder_whose_path_is_not_utf8_is_refused_before_any_config_is_read(
         "lists folders whose path is not UTF-8",
         "Rename each of them",
     )
-    assert calls == []
 
 
 def test_a_project_whose_config_is_invalid_refuses_naming_the_project(tmp_path):
@@ -254,13 +264,10 @@ def test_a_project_whose_config_is_invalid_refuses_naming_the_project(tmp_path):
 
 def test_the_callers_gate_runs_before_any_project_config_is_read(tmp_path, monkeypatch):
     _, path = _setup(tmp_path)
-    calls = recorder(monkeypatch, resolver, "_resolve_project_config")
 
     def gate(*_args, **_kwargs):
         raise WorkspaceDefinitionError("refused by the caller")
 
-    with pytest.raises(WorkspaceDefinitionError) as excinfo:
-        resolve_workspace(path, project_gate=gate)
+    excinfo = _refused(path, monkeypatch, project_gate=gate)
 
     assert "refused by the caller" in str(excinfo.value)
-    assert calls == []

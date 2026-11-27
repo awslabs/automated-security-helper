@@ -256,22 +256,60 @@ def test_keys_ash_does_not_read_are_another_tools_and_change_nothing(
             id="repeated-key-entry-path",
         ),
         pytest.param(
-            "/settings/files.exclude",
-            {"dist": True},
-            ("'files.exclude' appears more than once", "in the object at /settings"),
-            id="repeated-key-in-settings",
+            "/folders/1/name",
+            "Web again",
+            ("'name' appears more than once", "in the object at /folders/1"),
+            id="repeated-key-entry-name",
         ),
     ],
 )
-def test_a_repeated_key_is_refused_naming_the_key_and_where(
+def test_a_repeated_key_in_folders_is_refused_naming_the_key_and_where(
     tmp_path, pointer, second, needles
 ):
-    text = json_text_with_repeated_member(DEFINITION, pointer, second)
+    document = with_member(DEFINITION, "/folders/1", "name", "Web")
+    text = json_text_with_repeated_member(document, pointer, second)
     path = write_definition(tmp_path / "ws", text=text)
 
     excinfo = _refused(path)
 
     assert_refusal(excinfo, WorkspaceDefinitionError, "dev.code-workspace", *needles)
+
+
+@pytest.mark.parametrize(
+    ("document", "pointer", "second"),
+    [
+        pytest.param(
+            DEFINITION,
+            "/settings/files.exclude",
+            {"dist": True},
+            id="repeated-key-in-settings",
+        ),
+        pytest.param(
+            with_member(
+                DEFINITION, "", "launch", {"version": "0.2.0", "configurations": []}
+            ),
+            "/launch/version",
+            "0.1.0",
+            id="repeated-key-in-launch",
+        ),
+        pytest.param(
+            with_member(DEFINITION, "", "tasks", {"version": "2.0.0", "tasks": []}),
+            "/tasks/version",
+            "2.1.0",
+            id="repeated-key-in-tasks",
+        ),
+    ],
+)
+def test_a_repeated_key_in_a_section_ash_never_reads_is_read_as_json_reads_it(
+    tmp_path, capture, document, pointer, second
+):
+    text = json_text_with_repeated_member(document, pointer, second)
+    path = write_definition(tmp_path / "ws", text=text)
+
+    definition = load_workspace_file(path)
+
+    assert_siblings_survive(list(PROJECTS), _folders(definition), bad_index=None)
+    assert_no_ash_warning(capture)
 
 
 def test_a_repeated_folders_key_never_reaches_the_resolver_checks(
@@ -294,6 +332,21 @@ def test_a_repeated_folders_key_never_reaches_the_resolver_checks(
         "at the top level",
     )
     assert calls == []
+
+
+def test_the_resolver_checks_run_when_nothing_refuses_the_file(tmp_path, monkeypatch):
+    """The control of the test above: with no repeat to refuse, the recorder sees
+    the one call that a refusal keeps from happening."""
+    root = tmp_path / "ws"
+    make_projects(root)
+    path = write_definition(root)
+    calls = recorder(monkeypatch, resolver, "_validate_containment")
+
+    resolve_workspace(path)
+
+    assert len(calls) == 1
+    (definition,), _keywords = calls[0]
+    assert _folders(definition) == list(PROJECTS)
 
 
 @given(
@@ -343,7 +396,9 @@ def test_a_definition_whose_name_is_not_utf8_is_refused_before_it_is_read(tmp_pa
     root = tmp_path / "ws"
     root.mkdir()
     name = os.fsdecode(b"ws-" + UNDECODABLE_UTF8 + b".code-workspace")
-    path = write_definition(root, name=name)
+    # The file holds no JSON, so code that read it before judging its name would
+    # refuse with a parse error instead of the name's refusal.
+    path = write_definition(root, name=name, text="{")
 
     with pytest.raises(WorkspacePathNotUtf8Error) as excinfo:
         load_workspace_file(path)

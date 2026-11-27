@@ -40,6 +40,7 @@ from tests.unit.data_loss.dl_kit.dl_oracle import (
 from tests.unit.data_loss.scan_history.dl_history_records import (
     finding_row,
     history_dir,
+    parse_overflows_on_deep_text,
     record_id,
     run_record,
     write_record,
@@ -108,6 +109,29 @@ def test_a_row_value_is_never_echoed(tmp_path, capture):
     assert_not_echoed(ash_messages(capture))
 
 
+def test_an_identity_base_nested_past_the_parser_leaves_its_record_out_and_names_it(
+    tmp_path, capture, monkeypatch
+):
+    deep = parse_overflows_on_deep_text(monkeypatch)
+    mutated = with_value_at(run_record(2), "/findings/1/identity_base", deep)
+    r1, r3, path = _three(tmp_path, mutated)
+
+    records, seen = _read(tmp_path)
+
+    assert scan_history.read_run_record(path) is None
+    assert_siblings_survive(
+        [r1, mutated, r3], records, bad_index=1, key=lambda r: r["report_id"]
+    )
+    assert seen == 3
+    assert_ash_warning_naming(
+        capture,
+        SECOND_NAME,
+        "/findings/1",
+        "identity_base nested deeper than the parser reads",
+        "all 3 of its findings",
+    )
+
+
 @given(
     rows=sibling_lists(st.integers(0, 40)),
     data=st.data(),
@@ -131,11 +155,12 @@ def test_the_named_row_tracks_the_position_of_the_bad_row(
 
     assert records == [r1, r3]
     assert seen == 3
+    # The pointer with the words that follow it in the reason, so a pointer to
+    # another row that starts with the same digits cannot meet it.
     assert_ash_warning_naming(
         capture,
         SECOND_NAME,
-        f"/findings/{bad}",
-        f"'{field}'",
+        f"its finding at /findings/{bad} has a value of the wrong type in '{field}'",
         f"all {len(rows)} of its findings",
     )
 
@@ -237,20 +262,27 @@ def test_an_integer_past_the_digit_limit_leaves_its_record_out_and_names_it(
 
 
 @pytest.mark.skipif(os.name == "nt", reason="needs symlinks")
-def test_a_link_and_a_misnamed_file_are_neither_counted_nor_read(tmp_path, capture):
+def test_a_link_is_named_and_left_out_and_a_misnamed_file_is_not_a_record(
+    tmp_path, capture
+):
     r1, r3, _ = _three(tmp_path)
     directory = history_dir(tmp_path)
-    outside = tmp_path / "outside"
-    write_record(outside, run_record(9))
+    # What the link leads to is a valid record under the link's own name, so the
+    # link check alone keeps it out.
+    target = write_record(tmp_path / "outside", run_record(4))
     link = directory / (record_id(4) + ".json")
-    link.symlink_to(outside / (record_id(9) + ".json"))
+    link.symlink_to(target)
     (directory / "ASH-1.json").write_text("{}", encoding="utf-8")
 
     records, seen = _read(tmp_path)
 
+    assert scan_history.read_run_record(target) == run_record(4)
+    assert scan_history.read_run_record(link) is None
     assert records == [r1, run_record(2), r3]
     assert seen == 3
-    assert scan_history.read_run_record(link) is None
+    warning = assert_ash_warning_naming(capture, link.name, "it is a link")
+    assert str(target) not in warning.getMessage()
+    assert not [text for text in ash_messages(capture) if "ASH-1.json" in text]
 
 
 def test_a_record_past_the_size_cap_is_left_out_and_named(

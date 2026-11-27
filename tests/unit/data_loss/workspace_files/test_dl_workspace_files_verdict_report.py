@@ -11,7 +11,10 @@ import os
 import pytest
 
 from automated_security_helper.models.workspace import ProjectRunStatus
-from automated_security_helper.workspace.execution import _verdict_results
+from automated_security_helper.workspace.execution import (
+    _last_wins_first_run_results,
+    _verdict_results,
+)
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     CANARY,
     LONE_SURROGATE,
@@ -31,8 +34,12 @@ from tests.unit.data_loss.dl_kit.dl_oracle import (
     assert_no_ash_warning,
     assert_not_echoed,
     ash_messages,
+    ash_warnings,
 )
 from tests.unit.data_loss.workspace_files.dl_workspace_fixtures import (
+    DEEP_TEXT,
+    deep_report_text,
+    parse_overflows_on_deep_text,
     sarif_report,
     sarif_result,
     verdict_inputs,
@@ -123,24 +130,41 @@ def test_a_report_with_an_empty_runs_list_falls_back_to_the_scans_results(
     assert_ash_warning_naming(capture, "carries no run")
 
 
+def _results_set_to(value):
+    """REPORT with its first run's ``results`` written as *value*."""
+    return with_value_at(REPORT, "/runs/0/results", value)
+
+
 @pytest.mark.parametrize(
     "report",
     [
-        pytest.param(
-            with_value_at(REPORT, "/runs/0/results", {"r": 1}), id="wrong-type"
-        ),
-        pytest.param(without_member(REPORT, "/runs/0/results"), id="missing-field"),
+        pytest.param(_results_set_to({"r": 1}), id="mapping"),
+        pytest.param(_results_set_to(CANARY), id="text"),
+        pytest.param(without_member(REPORT, "/runs/0/results"), id="missing"),
+        pytest.param(_results_set_to(None), id="null"),
+        pytest.param(_results_set_to(False), id="false"),
+        pytest.param(_results_set_to(0), id="zero"),
+        pytest.param(_results_set_to(""), id="empty-text"),
     ],
 )
-def test_a_first_run_with_no_results_list_counts_none_and_says_so(
+def test_a_first_run_with_no_results_list_counts_the_scans_results_and_says_so(
     tmp_path, capture, report
 ):
     entries = _read(tmp_path, text=json_text(report))
 
-    assert entries == []
+    # What the first run holds in place of a list cannot be counted, so the
+    # scan's own results are counted: none is lost to a zero, and the report is
+    # named once.
+    assert _ids(entries) == MODEL_IDS
+    assert len(ash_warnings(capture)) == 1
     assert_ash_warning_naming(
-        capture, "Project 'api'", "ash.sarif", "has no results list"
+        capture,
+        "Project 'api'",
+        "ash.sarif",
+        "runs[0].results",
+        "counted from the scan's own results",
     )
+    assert_not_echoed(ash_messages(capture))
 
 
 @pytest.mark.parametrize("value", [True, 7], ids=["true", "non-zero-number"])
@@ -154,20 +178,6 @@ def test_a_first_run_whose_results_cannot_be_iterated_fails_naming_the_field(
 
     assert "runs[0].results" in str(excinfo.value)
     assert_ash_warning_naming(capture, "Project 'api'", "runs[0].results")
-
-
-@pytest.mark.parametrize(
-    "value", [None, False, 0, ""], ids=["null", "false", "zero", "empty"]
-)
-def test_a_first_run_whose_results_read_as_zero_still_count_zero_and_say_so(
-    tmp_path, capture, value
-):
-    report = with_value_at(REPORT, "/runs/0/results", value)
-
-    entries = _read(tmp_path, text=json_text(report))
-
-    assert entries == []
-    assert_ash_warning_naming(capture, "Project 'api'", "has no results list")
 
 
 def test_a_project_whose_first_run_results_is_true_is_recorded_as_failed(
@@ -267,6 +277,66 @@ def test_a_truncated_report_falls_back_to_the_scans_results_and_says_so(
 
     assert _ids(entries) == MODEL_IDS
     assert_ash_warning_naming(capture, "could not read its SARIF report")
+
+
+def _says_the_report_is_nested_too_deep(capture):
+    """One line names the report, why it was not read and what is counted
+    instead, and nothing the report holds is repeated in any message."""
+    assert len(ash_warnings(capture)) == 1
+    assert_ash_warning_naming(
+        capture,
+        "Project 'api'",
+        "could not read its SARIF report ash.sarif",
+        "nested deeper than the parser reads",
+        "counted from the scan's own results",
+    )
+    assert_not_echoed(ash_messages(capture))
+
+
+def test_a_report_nested_past_the_parser_counts_the_scans_results_and_says_why(
+    tmp_path, capture, monkeypatch
+):
+    """Fails if the line says only what the parser raised, or if the overflow
+    ends the project's scan instead of falling back as an unreadable report does."""
+    parse_overflows_on_deep_text(monkeypatch)
+    report = with_value_at(REPORT, "/runs/0/results/1/message/text", CANARY)
+    text = deep_report_text(report)
+    assert DEEP_TEXT in text
+    assert CANARY in text
+
+    entries = _read(tmp_path, text=text)
+
+    assert _ids(entries) == MODEL_IDS
+    _says_the_report_is_nested_too_deep(capture)
+
+
+def test_a_repeated_key_before_a_part_nested_past_the_parser_is_read_the_same_way(
+    tmp_path, capture, monkeypatch
+):
+    """The repeat closes before the deep part, so the helper's first read stops
+    at it and its second read overflows: the same fallback and the same line."""
+    parse_overflows_on_deep_text(monkeypatch)
+    report = with_value_at(REPORT, "/runs/0/results/1/message/text", CANARY)
+    text = deep_report_text(report, repeated=("/runs/0/results/1/ruleId", "rule-x"))
+    assert DEEP_TEXT in text
+    assert CANARY in text
+
+    entries = _read(tmp_path, text=text)
+
+    assert _ids(entries) == MODEL_IDS
+    _says_the_report_is_nested_too_deep(capture)
+
+
+def test_the_last_value_reading_of_a_report_nested_past_the_parser_is_none(
+    tmp_path, monkeypatch
+):
+    """Fails if the overflow leaves ``_last_wins_first_run_results`` instead of
+    reading as ``None``, which counts as nothing to refuse."""
+    parse_overflows_on_deep_text(monkeypatch)
+    _, _, project_output, _ = verdict_inputs(tmp_path, text=deep_report_text(REPORT))
+    target = project_output / "reports" / "ash.sarif"
+
+    assert _last_wins_first_run_results(target) is None
 
 
 @pytest.mark.parametrize(
