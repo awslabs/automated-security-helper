@@ -44,6 +44,7 @@ from tests.unit.data_loss.dl_kit.dl_oracle import (
 )
 from tests.unit.data_loss.workspace_files.dl_workspace_fixtures import (
     POLICY,
+    PROJECTS,
     make_projects,
     recorder,
     write_definition,
@@ -308,6 +309,20 @@ def test_a_repeated_ceiling_never_plans_a_project(tmp_path, monkeypatch):
         "in the object at /workspace",
     )
     assert calls == []
+
+
+def test_a_policy_with_no_repeat_is_planned_for_every_project(tmp_path, monkeypatch):
+    """The control of the test above: with no repeat to refuse, the recorder sees
+    one call for each project that a refusal keeps from happening."""
+    root = tmp_path / "ws"
+    make_projects(root)
+    path = write_definition(root)
+    write_policy(root)
+    calls = recorder(monkeypatch, resolver, "policy_for_project")
+
+    resolve_workspace(path)
+
+    assert [keywords["project_prefix"] for _args, keywords in calls] == list(PROJECTS)
 
 
 def _yaml_policy_text():

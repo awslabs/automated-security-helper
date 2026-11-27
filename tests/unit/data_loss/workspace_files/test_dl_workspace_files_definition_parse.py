@@ -334,6 +334,21 @@ def test_a_repeated_folders_key_never_reaches_the_resolver_checks(
     assert calls == []
 
 
+def test_the_resolver_checks_run_when_nothing_refuses_the_file(tmp_path, monkeypatch):
+    """The control of the test above: with no repeat to refuse, the recorder sees
+    the one call that a refusal keeps from happening."""
+    root = tmp_path / "ws"
+    make_projects(root)
+    path = write_definition(root)
+    calls = recorder(monkeypatch, resolver, "_validate_containment")
+
+    resolve_workspace(path)
+
+    assert len(calls) == 1
+    (definition,), _keywords = calls[0]
+    assert _folders(definition) == list(PROJECTS)
+
+
 @given(
     names=sibling_lists(st.from_regex(r"[a-z]{3,8}", fullmatch=True)),
     data=st.data(),
