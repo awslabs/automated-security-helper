@@ -395,6 +395,7 @@ from automated_security_helper.utils.output_dir_links import (
 )
 from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
 from automated_security_helper.utils.process_env import snapshot_environ
+from automated_security_helper.utils.repeated_keys import loads_refusing_repeated_keys
 from automated_security_helper.utils.report_path_links import linked_report_path
 from automated_security_helper.utils.scan_source import recorded_scan_source
 from automated_security_helper.utils.secret_masking import (
@@ -2499,7 +2500,10 @@ def _verdict_results(
     if target is None or not target.is_file():
         return model_results
     try:
-        document = json.loads(target.read_text(encoding="utf-8"))
+        # A repeated key is refused like any other unreadable report: JSON keeps
+        # only the last of two equal keys, so a second ``runs`` would drop every
+        # result of the first with no line.
+        document = loads_refusing_repeated_keys(target.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         ASH_LOGGER.warning(
             f"Project '{project.key}': could not read its SARIF report "
@@ -2518,15 +2522,43 @@ def _verdict_results(
         )
         return model_results
     if len(runs) > 1:
+        later = "runs[1]" if len(runs) == 2 else f"runs[1] to runs[{len(runs) - 1}]"
+        left_out = sum(
+            len(each["results"])
+            for each in runs[1:]
+            if isinstance(each, dict) and isinstance(each.get("results"), list)
+        )
         ASH_LOGGER.warning(
             f"Project '{project.key}': its SARIF report {target.name} carries "
             f"{len(runs)} runs; workspace mode expects one per project and counts "
-            f"only the first.",
+            f"only the first, so {later} and the {left_out} result(s) in them are "
+            f"left out of its verdict and of the unified results.",
             extra=NO_MARKUP,
         )
+    listed = runs[0].get("results")
+    if not isinstance(listed, list):
+        ASH_LOGGER.warning(
+            f"Project '{project.key}': the first run of its SARIF report "
+            f"{target.name} has no results list, so no result is counted from it.",
+            extra=NO_MARKUP,
+        )
+        listed = []
     entries: List[Dict[str, Any]] = [
-        entry for entry in runs[0].get("results") or [] if isinstance(entry, dict)
+        entry for entry in listed if isinstance(entry, dict)
     ]
+    dropped = [
+        index for index, entry in enumerate(listed) if not isinstance(entry, dict)
+    ]
+    if dropped:
+        shown = ", ".join(str(index) for index in dropped[:10])
+        more = f" and {len(dropped) - 10} more" if len(dropped) > 10 else ""
+        ASH_LOGGER.warning(
+            f"Project '{project.key}': its SARIF report {target.name} holds "
+            f"{len(dropped)} result(s) that are not objects (runs[0].results "
+            f"{shown}{more}); they are not counted in its verdict or carried into "
+            f"the unified results.",
+            extra=NO_MARKUP,
+        )
     _tag_policy_origin_entries(entries, project)
     return entries
 
