@@ -706,17 +706,45 @@ def _flag_is_readable(value: Any) -> bool:
     return False
 
 
+#: What :func:`_read_scanner_result_document` answers for a document that will
+#: never be readable as it stands (bytes that are not UTF-8 before the end of the
+#: file, a repeated key, a document that is not an object). It is told apart from
+#: None, a file that is not readable yet, so the views show that target as failed
+#: and not as running on every poll.
+_REFUSED_DOCUMENT: Dict[str, Any] = {}
+
+
 def _read_scanner_result_document(result_file: Path) -> Optional[Dict[str, Any]]:
     """The JSON object a scanner wrote into its ``ASH.ScanResults.json``, or None.
 
     Read through :func:`_read_result_file_bytes` with the per-scanner bound, so
     the regular-file check, the bound and the read are one descriptor.
+
+    None is a file that is not readable yet (still being written) or is refused
+    by the regular-file check. ``_REFUSED_DOCUMENT`` is a document that will not
+    become readable by waiting: bytes that are not UTF-8 before the end of the
+    file, a repeated key, or a document that is not an object. It is named once
+    per version of the file.
     """
     raw = _read_result_file_bytes(result_file, _SCANNER_RESULT_FILE_MAX_BYTES)
     if raw is None:
         return None
     try:
-        data = loads_refusing_repeated_keys(raw.decode("utf-8"))
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as e:
+        # CPython says "unexpected end of data" only for a sequence cut off at
+        # the very end of the input: a file still being written, not said.
+        if e.reason == "unexpected end of data":
+            return None
+        _report_once(
+            result_file,
+            "not UTF-8",
+            f"{result_file} is not valid UTF-8 (at byte {e.start}); the progress "
+            "view leaves it out",
+        )
+        return _REFUSED_DOCUMENT
+    try:
+        data = loads_refusing_repeated_keys(text)
     except RepeatedKeyError as e:
         # A key written twice: the document is left out and named, because
         # json.loads would keep the last copy and drop the first silently.
@@ -725,7 +753,7 @@ def _read_scanner_result_document(result_file: Path) -> Optional[Dict[str, Any]]
             str(e),
             f"The progress view leaves out {result_file}: {e}",
         )
-        return None
+        return _REFUSED_DOCUMENT
     except (ValueError, RecursionError):
         # Text that does not parse is a file still being written: not said.
         return None
@@ -736,7 +764,7 @@ def _read_scanner_result_document(result_file: Path) -> Optional[Dict[str, Any]]
             f"{result_file} holds a {type(data).__name__}, not an object; "
             "the progress view leaves it out",
         )
-        return None
+        return _REFUSED_DOCUMENT
     for element, consequence in _unreadable_counts(data):
         _report_once(
             result_file,
@@ -1091,7 +1119,7 @@ def get_scanner_progress(
         for target_type, result_file in target_results.items():
             try:
                 document = _read_scanner_result_document(result_file)
-                if document is None:
+                if document is None or document is _REFUSED_DOCUMENT:
                     continue
                 findings, count, counts = _progress_counts_of_document(document)
                 scanner_progress[scanner_name]["targets_completed"].append(target_type)
@@ -1854,8 +1882,19 @@ def create_scan_progress_from_files(
                     # A file that is not yet a JSON object (empty, truncated,
                     # mid-write) is a scanner that has not finished writing,
                     # not one that PASSED with 0 findings. It is reported as
-                    # running until a later poll reads a document.
+                    # running until a later poll reads a document. A document
+                    # that will not become readable by waiting (bytes that are
+                    # not UTF-8 before the end, a repeated key, not an object)
+                    # is reported as failed, and named once per version of the
+                    # file by the reader.
                     document = _read_scanner_result_document(result_file)
+                    if document is _REFUSED_DOCUMENT:
+                        refused = ScannerProgress(
+                            scanner_name=scanner_name, target_type=target_type
+                        )
+                        refused.mark_failed()
+                        scan_progress.add_scanner_progress(refused)
+                        continue
                     if document is None:
                         unfinished = ScannerProgress(
                             scanner_name=scanner_name, target_type=target_type

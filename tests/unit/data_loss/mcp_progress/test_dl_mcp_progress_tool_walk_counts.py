@@ -150,6 +150,16 @@ def test_a_missing_count_object_is_kept_and_silent(tmp_path, monkeypatch, captur
     assert_no_ash_warning(capture)
 
 
+def test_a_total_beside_the_buckets_is_no_bucket(tmp_path, monkeypatch, capture):
+    mutated = with_member(WALK_DOCUMENTS["semgrep"], "/severity_counts", "TOTAL", 7)
+    mutated = with_member(mutated, "/severity_counts", "actionable", 7)
+    result, ctx, _files = walk(tmp_path, monkeypatch, semgrep_text(mutated))
+    assert result["severity_counts"] == expected_counts()
+    assert result["severity_counts"]["unknown"] == 0
+    assert client_texts(ctx, "warning") == []
+    assert_no_ash_warning(capture)
+
+
 def test_a_count_object_that_is_empty_text_is_named(tmp_path, monkeypatch, capture):
     mutated = with_value_at(WALK_DOCUMENTS["semgrep"], "/severity_counts", "")
     result, _ctx, files = walk(tmp_path, monkeypatch, semgrep_text(mutated))

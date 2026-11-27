@@ -20,6 +20,9 @@ from automated_security_helper.cli.mcp_tools import (
 from automated_security_helper.core.resource_management.scan_registry import (
     MCScanStatus,
 )
+from automated_security_helper.core.resource_management.scan_tracking import (
+    _SEVERITY_SUMMARY_KEYS,
+)
 from automated_security_helper.utils.log import ASH_LOGGER
 from automated_security_helper.utils.repeated_keys import loads_refusing_repeated_keys
 from automated_security_helper.utils.terminal_text import raw_controls_on_one_line
@@ -136,15 +139,21 @@ def _findings_in(final_results: dict) -> Tuple[int, dict, List[str]]:
     non-suppressed severities are summed, which is how the model derives it.
 
     The third item names what could not be read, so a count that is missing
-    from the summary is never announced as a clean scan. A reply that carries
-    no ``summary_stats``, ``severity_counts`` or ``total`` at all names nothing.
+    from the summary is never announced as a clean scan. A reply that records
+    no count at all (no ``summary_stats``, or one holding neither a
+    ``severity_counts`` nor a ``total``) names that among its problems: only a
+    recorded count that reads zero is a clean scan.
     """
     problems: List[str] = []
     stats = final_results.get("summary_stats")
     if stats is None:
+        problems.append("the reply records no summary_stats")
         return 0, {}, problems
     if not isinstance(stats, dict):
         problems.append(f"summary_stats is a {type(stats).__name__}, not an object")
+        return 0, {}, problems
+    if stats.get("severity_counts") is None and stats.get("total") is None:
+        problems.append("summary_stats records neither severity_counts nor total")
         return 0, {}, problems
     raw_counts = stats.get("severity_counts")
     severity_counts: Dict[str, int] = {}
@@ -387,8 +396,13 @@ def _readable_counts(severity_counts: dict) -> Tuple[Dict[str, int], List[str]]:
     """
     readable: Dict[str, int] = {}
     unreadable: List[str] = []
+    totals: List[str] = []
     for key, count in severity_counts.items():
-        if (
+        if str(key).lower() in _SEVERITY_SUMMARY_KEYS:
+            # A total beside the buckets is no bucket: counted, it would add
+            # findings that do not exist.
+            totals.append(repr(str(key)))
+        elif (
             isinstance(key, str)
             and isinstance(count, int)
             and not isinstance(count, bool)
@@ -397,6 +411,9 @@ def _readable_counts(severity_counts: dict) -> Tuple[Dict[str, int], List[str]]:
             readable[key] = count
         else:
             unreadable.append(repr(str(key)))
+    if totals and not readable:
+        # Counts that are only totals record no bucket: never a clean scan.
+        unreadable.extend(totals)
     return readable, unreadable
 
 

@@ -73,8 +73,8 @@ class TestAnEmptyAggregatedDocumentDoesNotRaise:
 class TestAnUnreadableScannerFileIsNotAPass:
     @pytest.mark.parametrize(
         "text",
-        ["", '{"scanner_name": "bandit", "finding_count": 3, "sta', '"a string"'],
-        ids=["empty", "truncated", "not-an-object"],
+        ["", '{"scanner_name": "bandit", "finding_count": 3, "sta'],
+        ids=["empty", "truncated"],
     )
     def test_the_scanner_reads_as_still_running(self, tmp_path, text):
         out = tmp_path / "ash_output"
@@ -88,6 +88,19 @@ class TestAnUnreadableScannerFileIsNotAPass:
         assert progress.completed_scanners == 0
         assert progress.finished_scanners == 0
         assert progress.scanner_status_counts["running"] == 1
+
+    def test_a_document_that_is_not_an_object_reads_as_failed(self, tmp_path):
+        """A document that is not an object will not become one by waiting, so
+        the scanner reads as failed (and is named once), not as running."""
+        out = tmp_path / "ash_output"
+        _write_result(out, "bandit", "source", '"a string"')
+
+        progress = create_scan_progress_from_files("scan-1", out)
+
+        scanner = progress.scanners["bandit"]["source"]
+        assert scanner.status is MCScannerStatus.FAILED
+        assert progress.scanner_status_counts["running"] == 0
+        assert progress.scanner_status_counts["failed"] == 1
 
     def test_a_readable_file_still_reads_as_finished(self, tmp_path):
         out = tmp_path / "ash_output"

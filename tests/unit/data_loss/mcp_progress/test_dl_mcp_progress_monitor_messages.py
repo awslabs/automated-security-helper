@@ -29,6 +29,7 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
 )
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     ash_messages,
+    ash_warnings,
     assert_ash_warning_naming,
     assert_no_ash_warning,
     assert_not_echoed,
@@ -279,6 +280,88 @@ def test_the_completion_control_says_every_count(monkeypatch, tmp_path, capture)
         "Scan completed with 6 findings: 1 critical, 2 high, 3 low"
     ]
     assert client_texts(ctx, "warning") == []
+    assert_no_ash_warning(capture)
+
+
+def test_a_total_beside_the_buckets_is_no_bucket(tmp_path, capture):
+    mutated = with_value_at(
+        MONITOR_DOCUMENTS["semgrep"], "/severity_counts", {"high": 2, "total": 2}
+    )
+    mutated["severity_counts"]["actionable"] = 2
+    ctx, _files = run_monitor(tmp_path, semgrep_only(mutated))
+    assert progress_messages(ctx)[1] == "semgrep completed source scan: 2 high"
+    assert_siblings_unchanged(progress_messages(ctx))
+    assert client_texts(ctx, "warning") == []
+    assert_no_ash_warning(capture)
+
+
+def test_counts_that_are_only_totals_never_read_as_clean(tmp_path, capture):
+    mutated = with_value_at(
+        MONITOR_DOCUMENTS["semgrep"], "/severity_counts", {"total": 3}
+    )
+    ctx, files = run_monitor(tmp_path, semgrep_only(mutated))
+    messages = progress_messages(ctx)
+    assert messages[1] == (
+        "semgrep completed source scan: severity count(s) 'total' could not be read"
+    )
+    assert "No issues found" not in messages[1]
+    assert_siblings_unchanged(messages)
+    assert_ash_warning_naming(capture, str(files["semgrep"]), "'total'")
+
+
+def test_a_total_beside_the_buckets_of_a_completion_reply_is_no_bucket(
+    monkeypatch, tmp_path, capture
+):
+    reply = {
+        "success": True,
+        "summary_stats": {"severity_counts": {"critical": 1, "total": 1}},
+    }
+    ctx = complete(monkeypatch, tmp_path, reply)
+    assert client_texts(ctx, "info") == ["Scan completed with 1 findings: 1 critical"]
+    assert client_texts(ctx, "warning") == []
+    assert_no_ash_warning(capture)
+
+
+def test_completion_counts_that_are_only_totals_never_read_as_clean(
+    monkeypatch, tmp_path, capture
+):
+    reply = {"success": True, "summary_stats": {"severity_counts": {"total": 3}}}
+    ctx = complete(monkeypatch, tmp_path, reply)
+    assert client_texts(ctx, "info") == []
+    assert any("'total'" in text for text in client_texts(ctx, "warning"))
+    assert_ash_warning_naming(capture, "'total'")
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        pytest.param({"success": True}, id="no-summary-stats"),
+        pytest.param({"success": True, "summary_stats": {}}, id="empty-summary-stats"),
+        pytest.param(
+            {"success": True, "summary_stats": {"actionable": 0}},
+            id="summary-stats-with-other-keys-only",
+        ),
+    ],
+)
+def test_a_reply_that_records_no_count_is_never_announced_as_clean(
+    monkeypatch, tmp_path, capture, reply
+):
+    ctx = complete(monkeypatch, tmp_path, reply)
+    assert client_texts(ctx, "info") == []
+    warnings = client_texts(ctx, "warning")
+    assert len(warnings) == 1
+    assert "Scan completed, but its finding counts could not be read" in warnings[0]
+    assert_ash_warning_naming(
+        capture, "Scan completed, but its finding counts could not be read"
+    )
+    assert len(ash_warnings(capture)) == 1
+
+
+def test_a_recorded_total_of_zero_is_still_a_clean_scan(monkeypatch, tmp_path, capture):
+    ctx = complete(
+        monkeypatch, tmp_path, {"success": True, "summary_stats": {"total": 0}}
+    )
+    assert client_texts(ctx, "info") == ["Scan completed with no findings."]
     assert_no_ash_warning(capture)
 
 

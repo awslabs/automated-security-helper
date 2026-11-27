@@ -96,6 +96,7 @@ from automated_security_helper.core.resource_management.scan_registry import (
     get_scan_registry,
 )
 from automated_security_helper.core.resource_management.scan_tracking import (
+    _SEVERITY_SUMMARY_KEYS,
     UNKNOWN_SEVERITY,
     empty_severity_counts,
     resolves_to_directory_inside,
@@ -145,9 +146,10 @@ from automated_security_helper.cli.mcp.workspace import (
 )
 from automated_security_helper.utils.error_text import error_text, log_unexpected_error
 
+from automated_security_helper.utils.repeated_keys import loads_refusing_repeated_keys
+
 # What a client reads and may display, an error or a message to its log, holds
 # no control character: each is written as its escape, on one line.
-from automated_security_helper.utils.repeated_keys import loads_refusing_repeated_keys
 from automated_security_helper.utils.terminal_text import raw_controls_on_one_line
 from automated_security_helper.utils.log import (
     ASH_LOGGER,
@@ -1737,6 +1739,10 @@ async def get_scan_progress(ctx: Context, scan_id: str) -> Dict[str, Any]:
                             if isinstance(file_counts, dict):
                                 unreadable = []
                                 for severity, count in file_counts.items():
+                                    # A total beside the buckets is no bucket;
+                                    # the progress views leave it out the same way.
+                                    if str(severity).lower() in _SEVERITY_SUMMARY_KEYS:
+                                        continue
                                     # A count is a whole number of zero or more;
                                     # anything else is named and left out, so it
                                     # cannot cancel another file's count or stop
