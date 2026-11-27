@@ -92,6 +92,26 @@ def test_a_key_read_from_the_environment_is_named_by_its_reference(
     assert_not_echoed(config._resolution_warnings)
 
 
+def test_a_key_read_from_the_environment_gets_no_hint_about_what_it_holds(
+    tmp_path, monkeypatch
+):
+    """A variable that holds another spelling of a declared field is named by
+    its reference alone. The plain key ``global-settings`` is told to write
+    ``global_settings`` (the control above); for a key read from the
+    environment that hint would tell the reader what the variable holds."""
+    monkeypatch.setenv("ASH_VAR_K", "global-settings")
+    config = _resolve(
+        tmp_path, monkeypatch, _renamed("global_settings", "${ASH_VAR_K}")
+    )
+
+    texts = _texts(config, "'${ASH_VAR_K}'")
+
+    assert texts == ["Unknown top-level field '${ASH_VAR_K}' - a scan ignores it"]
+    assert "write '" not in texts[0]
+    assert "global_settings" not in texts[0]
+    assert_not_echoed(config._resolution_warnings, "global-settings")
+
+
 @pytest.mark.parametrize(
     "extra",
     [

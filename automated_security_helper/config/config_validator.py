@@ -4987,16 +4987,32 @@ class ConfigValidator:
         ``shown`` is the key as a message may print it (a key read from the
         environment is shown as its reference, never its value). The same texts
         ``ash config validate`` prints, so a scan and the command say it alike.
+        A key shown as anything but its own text gets no "write '...'" hint,
+        because the hint is built from the key as it resolved: it would tell the
+        reader what the variable holds.
         """
         if (
             field_name in cls.INVALID_TOP_LEVEL_FIELDS
             or field_name in cls.VALID_TOP_LEVEL_FIELDS
         ):
             return None
-        declared = cls._declared_spelling_of(field_name)
+        declared = cls._declared_spelling_to_name(field_name, shown)
         if declared is None:
             return f"Unknown top-level field '{shown}' - a scan ignores it"
         return f"Unknown top-level field '{shown}' - a scan ignores it; write '{declared}'."
+
+    @classmethod
+    def _declared_spelling_to_name(cls, field_name: Any, shown: str) -> Optional[str]:
+        """``_declared_spelling_of`` for a message about the key as ``shown``.
+
+        None when ``shown`` is not the key's own text: a key read from the
+        environment is shown as its reference and one a redaction changed is
+        shown redacted, and a message that named the declared spelling beside
+        either would say what the variable holds.
+        """
+        if shown != field_name:
+            return None
+        return cls._declared_spelling_of(field_name)
 
     @classmethod
     def _declared_spelling_of(cls, field_name: Any) -> Optional[str]:
@@ -5238,11 +5254,23 @@ class ConfigValidator:
                     # joined holds the base's keys too and never equals this
                     # file's. The message keeps the unknown-field prefix
                     # `ash config lint` files it under.
-                    warnings.append(
-                        f"Unknown top-level field '{shown_field}' - a scan ignores "
-                        f"it on its own, but this chain folds it onto '{declared}' "
-                        f"and applies its value. Write '{declared}'."
-                    )
+                    if cls._declared_spelling_to_name(field_name, shown_field):
+                        warnings.append(
+                            f"Unknown top-level field '{shown_field}' - a scan "
+                            f"ignores it on its own, but this chain folds it onto "
+                            f"'{declared}' and applies its value. Write "
+                            f"'{declared}'."
+                        )
+                    else:
+                        # A key shown as something other than its own text (read
+                        # from the environment, or redacted): the field it
+                        # folds onto is not named, because naming it would say
+                        # what the variable holds.
+                        warnings.append(
+                            f"Unknown top-level field '{shown_field}' - a scan "
+                            "ignores it on its own, but this chain folds it onto "
+                            "a declared field and applies its value."
+                        )
                 else:
                     # A file alone, a base, or a file that also sets the
                     # declared spelling: the respelled key is ignored as any
