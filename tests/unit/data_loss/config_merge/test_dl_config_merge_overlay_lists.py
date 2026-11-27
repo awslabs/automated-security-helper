@@ -10,12 +10,18 @@ from automated_security_helper.core.exceptions import (
 )
 from tests.unit.data_loss.dl_kit.dl_mutations import write_text
 from tests.unit.data_loss.dl_kit.dl_oracle import (
+    ash_messages,
     ash_warnings,
     assert_ash_warning_naming,
     assert_no_ash_warning,
+    assert_not_echoed,
 )
 
 pytestmark = pytest.mark.unit
+
+#: A key the operator's overlay reads from the environment: its resolved value
+#: is what a message must not print.
+PLANTED_KEY = "dl-planted-key-value"
 
 PROJECT = """\
 global_settings:
@@ -133,6 +139,24 @@ def test_unknown_field_a_list_under_a_key_the_model_does_not_read_is_reported(
         capture, "/scanners/<key>/options/paths", "3 of the 3 entries"
     )
     assert "not-loaded" not in record.getMessage()
+
+
+def test_unknown_field_a_key_the_overlay_read_from_the_environment_is_not_printed(
+    tmp_path, capture, monkeypatch
+):
+    monkeypatch.setenv("ASH_DL_OVERLAY_KEY", PLANTED_KEY)
+
+    _resolve(
+        tmp_path,
+        f"scanners:\n  not-loaded:\n    options:\n      {PLANTED_KEY}: [a, b, c]\n",
+        "scanners:\n  not-loaded:\n    options:\n      ${ASH_DL_OVERLAY_KEY}: [d]\n",
+    )
+
+    record = assert_ash_warning_naming(
+        capture, "/scanners/<key>/options/<value>", "3 of the 3 entries"
+    )
+    assert PLANTED_KEY not in record.getMessage()
+    assert_not_echoed(ash_messages(capture), PLANTED_KEY)
 
 
 def test_control_an_overlay_alone_has_nothing_to_replace(tmp_path, capture):

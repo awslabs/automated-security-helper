@@ -3716,6 +3716,7 @@ def deep_merge(
     model: Optional[type[BaseModel]] = None,
     *,
     drops: Optional[List[_Dropped]] = None,
+    environment_values: Sequence[str] = (),
 ) -> Any:
     """Merge `overlay` over `base` under the rules in the module docstring.
 
@@ -3726,12 +3727,14 @@ def deep_merge(
 
     What the merge leaves out is collected into ``drops`` when the caller hands
     one in (the extends chain, which names the file that wrote it). With none, a
-    merge over a whole config document reports it as the overlay's.
+    merge over a whole config document reports it as the overlay's, with each
+    of ``environment_values`` (what the documents read from the environment)
+    hidden in the text.
     """
     found: List[_Dropped] = [] if drops is None else drops
     merged = _merged(base, overlay, model, (), found)
     if drops is None and model is AshConfig and found:
-        _report_merge_drops(found)
+        _report_merge_drops(found, environment_values)
     return merged
 
 
@@ -3897,8 +3900,16 @@ def _log_merge_report(text: str) -> None:
     ASH_LOGGER.warning(text, extra=NO_MARKUP)
 
 
-def _report_merge_drops(found: Sequence[_Dropped]) -> None:
-    """Name what an overlay's merge left out (``deep_merge`` with no collector)."""
+def _report_merge_drops(
+    found: Sequence[_Dropped], environment_values: Sequence[str] = ()
+) -> None:
+    """Name what an overlay's merge left out (``deep_merge`` with no collector).
+
+    A key the model does not read as a field is named as written (a level with
+    no model reads none), so a key the environment chose is hidden by value, as
+    the chain's report hides it (``_report_chain_drops``)."""
+    from automated_security_helper.config.config_validator import redact_values
+
     for drop in found:
         if drop.spelling:
             text = _spelling_drop_text(drop, "The overlay config", name_every_key=False)
@@ -3908,7 +3919,7 @@ def _report_merge_drops(found: Sequence[_Dropped]) -> None:
                 f"The overlay config replaces the list at {pointer} of the config "
                 f"it is layered over: {_list_count_text(drop)}."
             )
-        _log_merge_report(text)
+        _log_merge_report(redact_values(text, environment_values))
 
 
 def _report_chain_drops(

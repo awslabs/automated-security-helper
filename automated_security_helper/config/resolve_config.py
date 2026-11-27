@@ -1511,7 +1511,15 @@ def load_config_file(
     if overlay is not None and isinstance(data, dict):
         # A document that is not a mapping is left as it is, so its validation
         # error is still raised rather than replaced by the overlay's content.
-        data = deep_merge(data, overlay.data, AshConfig)
+        data = deep_merge(
+            data,
+            overlay.data,
+            AshConfig,
+            environment_values=[
+                *document.environment_values,
+                *overlay.environment_values,
+            ],
+        )
     try:
         return document, build_config(data, config_overrides)
     except ValidationError as e:
@@ -5394,7 +5402,13 @@ def _resolve_config(
                     # The same merge the load validated (deep_merge is pure),
                     # so the record holds the overlaid document.
                     data_for_record = deep_merge(
-                        data_for_record, overlay.data, AshConfig
+                        data_for_record,
+                        overlay.data,
+                        AshConfig,
+                        environment_values=[
+                            *document.environment_values,
+                            *overlay.environment_values,
+                        ],
                     )
                 merged.append(data_for_record)
             if documents_out is not None:
