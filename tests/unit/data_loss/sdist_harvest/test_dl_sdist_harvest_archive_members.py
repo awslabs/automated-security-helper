@@ -188,7 +188,7 @@ def test_the_unmutated_archive_harvests_the_root_without_a_report(tmp_path, capt
     ("bad_name", "why"),
     [
         ("../Cargo.lock", "its path climbs with .."),
-        ("/abs/Cargo.lock", "its path is absolute"),
+        ("/Cargo.lock", "its path is absolute"),
     ],
     ids=["bad-path", "bad-path-absolute"],
 )
@@ -205,6 +205,42 @@ def test_a_path_that_leaves_the_package_is_refused_and_named_not_stood_in_for(
     _assert_nothing_else_written(tmp_path)
     assert_ash_warning_naming(capture, f"member '{bad_name}' is not read: {why}")
     assert not [r for r in ash_warnings(capture) if "in place of" in r.getMessage()]
+
+
+def test_a_link_before_the_root_at_another_path_of_its_depth_is_stood_in_for(
+    tmp_path, capture
+):
+    other = "other-1.0.0/Cargo.lock"
+    members = _members(before=[symlink(other, "vendor/dep/Cargo.lock")])
+
+    written, out = _harvest(tmp_path, members)
+
+    assert written == WANTED
+    assert (out / "Cargo.lock").read_bytes() == ROOT
+    _assert_others(out)
+    assert_ash_warning_naming(capture, f"member '{other}' is not read: it is a link")
+    assert_ash_warning_naming(
+        capture,
+        f"member '{ROOT_NAME}' is harvested as Cargo.lock in place of '{other}', "
+        "which was left out",
+    )
+    assert len(_messages(capture)) == 2
+
+
+def test_a_link_after_the_root_at_another_path_of_its_depth_is_not_stood_in_for(
+    tmp_path, capture
+):
+    other = "other-1.0.0/Cargo.lock"
+    members = _members(after=[symlink(other, "vendor/dep/Cargo.lock")])
+
+    written, out = _harvest(tmp_path, members)
+
+    assert written == WANTED
+    assert (out / "Cargo.lock").read_bytes() == ROOT
+    _assert_others(out)
+    assert_ash_warning_naming(capture, f"member '{other}' is not read: it is a link")
+    assert not [text for text in _messages(capture) if "in place of" in text]
+    assert len(_messages(capture)) == 1
 
 
 def test_an_oversized_root_lockfile_is_named_and_the_deeper_copy_too(tmp_path, capture):
