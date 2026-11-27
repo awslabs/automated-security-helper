@@ -1730,7 +1730,22 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
         if _berry_deprecation_line(line):
             return None
         advisory_id = children.get("ID")
-        return {
+        # The two parts yarn 4 writes as lists are read as the v1 builder reads its
+        # lists (_listed_part): an object or a string is dropped and the advisory
+        # kept, a number or true marks the record unreadable. The dependents are
+        # read only when a version uses them.
+        repairs: List[str] = []
+        installed, readable = _listed_part(
+            children.get("Tree Versions"), "installed_versions_unreadable", repairs
+        )
+        unreadable = not readable
+        dependents: List[Any] = []
+        if installed:
+            dependents, readable = _listed_part(
+                children.get("Dependents"), "dependency_paths_unreadable", repairs
+            )
+            unreadable = unreadable or not readable
+        record: Dict[str, Any] = {
             "package": str(package),
             "id": advisory_id,
             "title": children.get("Issue"),
@@ -1740,12 +1755,14 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
             "cwe": [],
             "vulnerable_versions": children.get("Vulnerable Versions") or "*",
             "patched_versions": None,
-            "versions": {
-                str(v): [str(d) for d in children.get("Dependents") or []]
-                for v in children.get("Tree Versions") or []
-            },
+            "versions": {str(v): [str(d) for d in dependents] for v in installed},
             "paths_key": "dependents",
         }
+        if repairs:
+            record["repairs"] = repairs
+        if unreadable:
+            record["unreadable"] = True
+        return record
 
     @classmethod
     def _parse_yarn_audit(
