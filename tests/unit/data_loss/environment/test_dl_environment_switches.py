@@ -221,6 +221,63 @@ def test_an_unknown_word_is_named_once_across_logger_setups(
     assert len(named) == 1
 
 
+@pytest.fixture
+def said_by_the_setup(quiet_run, monkeypatch):
+    """The words the logger setup hands to say_once, as (variable, raw, message).
+
+    The last-resort gate is WARNING, as for a run that is not quiet. say_once is
+    replaced by a recorder, because pytest's own log handlers sit on the logger
+    during a test and take a record that would otherwise reach the last resort,
+    so the stream cannot show whether a word was said.
+    """
+    log.configure_last_resort_level("WARNING")
+    said = []
+
+    def record(variable, raw, message):
+        said.append((variable, raw, message))
+
+    monkeypatch.setattr(log, "say_once", record)
+    return said
+
+
+def _setup_that_cannot_make_its_output_directory(tmp_path):
+    """A logger setup whose output directory is a file, so it raises OSError."""
+    blocked = tmp_path / "out"
+    blocked.write_text("not a directory", encoding="utf-8")
+    with pytest.raises(OSError):
+        get_logger(
+            output_dir=blocked,
+            show_progress=True,
+            use_color=False,
+        )
+
+
+@pytest.mark.parametrize("variable", _LOGGER_SETUP_SWITCHES)
+def test_an_unknown_word_is_named_when_the_setup_raises(
+    variable, said_by_the_setup, tmp_path, monkeypatch
+):
+    monkeypatch.setenv(variable, CANARY + "-maybe")
+
+    _setup_that_cannot_make_its_output_directory(tmp_path)
+    named = [entry for entry in said_by_the_setup if entry[0] == variable]
+
+    assert len(named) == 1
+    assert named[0][1] == CANARY + "-maybe"
+    assert CANARY not in named[0][2]
+
+
+@pytest.mark.parametrize("variable", _LOGGER_SETUP_SWITCHES)
+def test_an_off_word_says_nothing_when_the_setup_raises(
+    variable, said_by_the_setup, tmp_path, monkeypatch
+):
+    monkeypatch.setenv(variable, "NO")
+
+    _setup_that_cannot_make_its_output_directory(tmp_path)
+    named = [entry for entry in said_by_the_setup if entry[0] == variable]
+
+    assert named == []
+
+
 @pytest.mark.parametrize("variable", _LOGGER_SETUP_SWITCHES)
 def test_an_off_word_says_nothing_in_the_log_file_of_a_quiet_run(
     variable, quiet_run, tmp_path, monkeypatch

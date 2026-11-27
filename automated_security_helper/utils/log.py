@@ -2034,8 +2034,9 @@ def get_logger(
     # The switches this setup reads say a word they do not know through the list
     # below, not at once: said now, between the handlers coming off and going on,
     # the record is homeless, and a quiet run's gate drops it after the word was
-    # marked as said. They are said once the handlers are attached. The list is
-    # this call's own, since hosted scans run this setup at the same time.
+    # marked as said. They are said once the handlers are attached, or as the setup
+    # raises. The list is this call's own, since hosted scans run this setup at the
+    # same time.
     said_later: list[tuple[str, str, str]] = []
 
     def say_later(variable: str, raw: str, message: str) -> None:
@@ -2091,104 +2092,111 @@ def get_logger(
     # caller that configures logging (run_ash_scan._setup_logger), and the
     # in-process scan inherits the same environment.
     stderr_switch = os.environ.get("ASH_LOG_TO_STDERR", "NO")
-    log_to_stderr = use_stderr or switch_is_on(
-        "ASH_LOG_TO_STDERR", stderr_switch, ("YES", "1", "TRUE"), report=say_later
-    )
-
-    custom_console_params: dict[str, Any] = {
-        "console": ash_console(stderr=log_to_stderr, **console_base_params)
-    }
-    show_locals = show_debug_locals(report=say_later)
-    if SHOW_DEBUG_INFO:
-        handler = ConsoleHandler(
-            show_level=not simple_format,
-            enable_link_path=not simple_format,
-            rich_tracebacks=not simple_format,
-            # The source line of each log call: not a value, so not CI-gated.
-            show_path=_show_locals_requested(report=say_later),
-            tracebacks_show_locals=show_locals,
-            # Text unless the record asks for markup; see MARKUP above.
-            markup=False,
-            **level_param,
-            **custom_console_params,
-        )
-    else:
-        handler = ConsoleHandler(
-            show_level=not simple_format,
-            enable_link_path=False,
-            show_path=False,
-            tracebacks_show_locals=show_locals,
-            show_time=False,
-            rich_tracebacks=not simple_format,
-            # Text unless the record asks for markup; see MARKUP above.
-            markup=False,
-            **level_param,
-            **custom_console_params,
+    # The setup from here to the last handler can raise (an output directory that
+    # cannot be made, a log file the guard refuses), so the words it held are said
+    # in the finally below, on every way out.
+    try:
+        log_to_stderr = use_stderr or switch_is_on(
+            "ASH_LOG_TO_STDERR", stderr_switch, ("YES", "1", "TRUE"), report=say_later
         )
 
-    handler.setFormatter(logging.Formatter("%(message)s"))
-
-    # Always add the handler unless show_progress is True
-    # (show_progress means we're using a different progress display mechanism)
-    if not show_progress:
-        logger.addHandler(run_handler(handler))
-
-    if output_dir:
-        """Add a file handler for this logger with the specified `name` (and
-        store the log file under `output_dir`)."""
-        # The log files are opened with the output directory guarded, as ASH's
-        # other writes there are: a link at the file name, or a file another name
-        # refers to, raises before anything is written (_log_file_handler). That
-        # holds whether or not a root is registered; run_ash_scan registers the
-        # output directory for the whole run, which guards every write below it.
-        Path(output_dir).mkdir(parents=True, exist_ok=True)
-        # Determine file log level (default to INFO to avoid huge log files)
-        final_file_log_level = (
-            file_log_level if file_log_level is not None else logging.INFO
-        )
-
-        # Create JSONLines/JSONL file handler for logging to a file
-        if log_format in ["JSONL", "BOTH"]:
-            jsonl_log_file = Path(output_dir).joinpath(f"{name}.log.jsonl")
-            jsonl_file_handler = _log_file_handler(jsonl_log_file, truncate_log)
-            jsonl_file_handler.setLevel(final_file_log_level)
-            jsonl_file_handler.setFormatter(
-                JsonFormatter(
-                    {
-                        "timestamp": "asctime",
-                        "level": "levelname",
-                        "filename": "filename",
-                        "lineno": "lineno",
-                        "message": "message",
-                        "loggerName": "name",
-                        "processName": "processName",
-                        "processID": "process",
-                        "threadName": "threadName",
-                        "threadID": "thread",
-                    }
-                )
+        custom_console_params: dict[str, Any] = {
+            "console": ash_console(stderr=log_to_stderr, **console_base_params)
+        }
+        show_locals = show_debug_locals(report=say_later)
+        if SHOW_DEBUG_INFO:
+            handler = ConsoleHandler(
+                show_level=not simple_format,
+                enable_link_path=not simple_format,
+                rich_tracebacks=not simple_format,
+                # The source line of each log call: not a value, so not CI-gated.
+                show_path=_show_locals_requested(report=say_later),
+                tracebacks_show_locals=show_locals,
+                # Text unless the record asks for markup; see MARKUP above.
+                markup=False,
+                **level_param,
+                **custom_console_params,
             )
-            logger.addHandler(run_handler(jsonl_file_handler))
-            # After the handler is attached, so the record reaches the file it
-            # announces instead of going homeless to the last resort.
-            logger.verbose("Logging to JSONL file: %s", jsonl_log_file.as_posix())
-        # Create tabular file handler for logging to a file
-        if log_format in ["TABULAR", "BOTH"]:
-            tab_log_file = Path(output_dir).joinpath(f"{name}.log")
-            tab_file_handler = _log_file_handler(tab_log_file, truncate_log)
-            tab_file_handler.setLevel(final_file_log_level)
-            tab_file_handler.setFormatter(
-                TextFileFormatter(
-                    fmt="%(asctime)s\t%(levelname)s\t%(filename)s:%(lineno)d\t%(message)s "
-                )
+        else:
+            handler = ConsoleHandler(
+                show_level=not simple_format,
+                enable_link_path=False,
+                show_path=False,
+                tracebacks_show_locals=show_locals,
+                show_time=False,
+                rich_tracebacks=not simple_format,
+                # Text unless the record asks for markup; see MARKUP above.
+                markup=False,
+                **level_param,
+                **custom_console_params,
             )
-            logger.addHandler(run_handler(tab_file_handler))
-            logger.verbose("Logging to tabular file: %s", tab_log_file.as_posix())
 
-    # The words held above (said_later), said now the handlers are attached. They
-    # go through say_once, so each is still said once per word for the process.
-    for variable, raw, message in said_later:
-        say_once(variable, raw, message)
+        handler.setFormatter(logging.Formatter("%(message)s"))
+
+        # Always add the handler unless show_progress is True
+        # (show_progress means we're using a different progress display mechanism)
+        if not show_progress:
+            logger.addHandler(run_handler(handler))
+
+        if output_dir:
+            """Add a file handler for this logger with the specified `name` (and
+            store the log file under `output_dir`)."""
+            # The log files are opened with the output directory guarded, as ASH's
+            # other writes there are: a link at the file name, or a file another name
+            # refers to, raises before anything is written (_log_file_handler). That
+            # holds whether or not a root is registered; run_ash_scan registers the
+            # output directory for the whole run, which guards every write below it.
+            Path(output_dir).mkdir(parents=True, exist_ok=True)
+            # Determine file log level (default to INFO to avoid huge log files)
+            final_file_log_level = (
+                file_log_level if file_log_level is not None else logging.INFO
+            )
+
+            # Create JSONLines/JSONL file handler for logging to a file
+            if log_format in ["JSONL", "BOTH"]:
+                jsonl_log_file = Path(output_dir).joinpath(f"{name}.log.jsonl")
+                jsonl_file_handler = _log_file_handler(jsonl_log_file, truncate_log)
+                jsonl_file_handler.setLevel(final_file_log_level)
+                jsonl_file_handler.setFormatter(
+                    JsonFormatter(
+                        {
+                            "timestamp": "asctime",
+                            "level": "levelname",
+                            "filename": "filename",
+                            "lineno": "lineno",
+                            "message": "message",
+                            "loggerName": "name",
+                            "processName": "processName",
+                            "processID": "process",
+                            "threadName": "threadName",
+                            "threadID": "thread",
+                        }
+                    )
+                )
+                logger.addHandler(run_handler(jsonl_file_handler))
+                # After the handler is attached, so the record reaches the file it
+                # announces instead of going homeless to the last resort.
+                logger.verbose("Logging to JSONL file: %s", jsonl_log_file.as_posix())
+            # Create tabular file handler for logging to a file
+            if log_format in ["TABULAR", "BOTH"]:
+                tab_log_file = Path(output_dir).joinpath(f"{name}.log")
+                tab_file_handler = _log_file_handler(tab_log_file, truncate_log)
+                tab_file_handler.setLevel(final_file_log_level)
+                tab_file_handler.setFormatter(
+                    TextFileFormatter(
+                        fmt="%(asctime)s\t%(levelname)s\t%(filename)s:%(lineno)d\t%(message)s "
+                    )
+                )
+                logger.addHandler(run_handler(tab_file_handler))
+                logger.verbose("Logging to tabular file: %s", tab_log_file.as_posix())
+    finally:
+        # The words held above (said_later). They are said once every handler this
+        # call attaches is on, and also when the setup raises before that: the
+        # caller turns the error into an exit, and a run that ends there would
+        # otherwise never name a word it read. They go through say_once, so each
+        # is still said once per word for the process.
+        for variable, raw, message in said_later:
+            say_once(variable, raw, message)
 
     # After the handlers, so these reach the console and the log files instead
     # of going homeless (see the note beside SHOW_DEBUG_INFO above). The level
