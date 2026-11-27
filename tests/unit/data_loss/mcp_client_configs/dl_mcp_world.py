@@ -17,6 +17,7 @@ from automated_security_helper.plugin_modules.ash_builtin.converters.mcp_config_
 from automated_security_helper.plugin_modules.ash_builtin.scanners.mcp_config_scanner import (
     McpConfigScanner,
     McpConfigScannerConfig,
+    McpConfigScannerConfigOptions,
 )
 from automated_security_helper.utils.mcp_config import (
     McpServerEntry,
@@ -109,8 +110,11 @@ def write_config(context, text: str, name: str = ".mcp.json") -> Path:
     return path
 
 
-def run_scanner(context, monkeypatch, paths):
-    scanner = McpConfigScanner(context=context, config=McpConfigScannerConfig())
+def run_scanner(context, monkeypatch, paths, **options):
+    """Scan *paths* with the scanner's default options, or with *options* changed
+    (``require_local=True``, ``remote_url_prefixes=[...]``)."""
+    config = McpConfigScannerConfig(options=McpConfigScannerConfigOptions(**options))
+    scanner = McpConfigScanner(context=context, config=config)
     use_scan_set(monkeypatch, SCANNER, paths)
     report = scanner.scan(target=Path(context.source_dir), target_type="source")
     return scanner, report
