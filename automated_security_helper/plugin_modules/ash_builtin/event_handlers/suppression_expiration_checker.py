@@ -222,7 +222,7 @@ def _warn_about_expired_entries(ignore_path_lists, suppressions, recorded=None) 
 def _expired_since(entry, recorded=None) -> str:
     """How ``entry`` has expired, or an empty string if it still applies. The
     date is shown as ``_shown`` shows it."""
-    if not entry.expires:
+    if entry.expires is None:
         return ""
     try:
         if expiration_has_passed(entry.expires):

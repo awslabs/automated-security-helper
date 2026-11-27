@@ -58,6 +58,10 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from automated_security_helper.core.exceptions import ASHConfigValidationError
 from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
+from automated_security_helper.utils.repeated_keys import (
+    RepeatedKeyError,
+    loads_refusing_repeated_keys,
+)
 
 #: The lock's place, relative to the scan root: a dotfile at the repository root,
 #: beside ``.ash.yaml``.
@@ -168,6 +172,9 @@ class AshLock:
     #: True when the entries were read from the legacy ``.ash/ash.lock``. The
     #: next ``save`` writes ``.ash.lock``; the legacy file is left as it is.
     from_legacy: bool = False
+    #: Where the file holds keys ``save`` does not write back (see
+    #: ``refuse_rewrite``); empty for a lock this version wrote.
+    unwritten: List[str] = field(default_factory=list)
 
     @property
     def path(self) -> Path:
@@ -218,11 +225,41 @@ class AshLock:
         except OSError as e:
             raise AshLockError(f"{shown} cannot be read: {e}") from None
         try:
-            document = json.loads(raw.decode("utf-8"))
+            document = loads_refusing_repeated_keys(raw.decode("utf-8"))
+        except RepeatedKeyError as e:
+            # A repeated key would keep only the last block, and the next save
+            # would write the lock without the first one.
+            raise AshLockError(
+                f"{shown}: {e}; a lock that repeats a key is not read: merge the "
+                "two entries for that file into one"
+            ) from None
         except (UnicodeDecodeError, ValueError):
             raise AshLockError(f"{shown} is not valid JSON") from None
         lock.entries = _entries_of(document, shown)
+        lock.unwritten = _unwritten_places(document)
+        _warn_about_scopes_without_a_rule(lock, shown)
         return lock
+
+    def refuse_rewrite(self) -> None:
+        """Refuse to save a lock that holds keys ``save`` would not write back.
+
+        ``save`` writes only the keys this version reads, so saving such a lock
+        would remove the others. A read (verify, a scan) is not affected.
+
+        Raises:
+            AshLockError: the lock holds keys that a save would remove.
+        """
+        if not self.unwritten:
+            return
+        shown_places = ", ".join(self.unwritten[:5])
+        more = len(self.unwritten) - 5
+        if more > 0:
+            shown_places += f" and {more} more"
+        raise AshLockError(
+            f"{LOCK_RELATIVE_PATH} holds keys this version of ASH does not write "
+            f"back ({shown_places}); saving it would remove them, so it is left "
+            "as it is. Remove them by hand, or use the ASH version that wrote them."
+        )
 
     def to_text(self) -> str:
         """The lock's bytes: sorted keys, two-space indent, one trailing newline."""
@@ -324,9 +361,18 @@ def _entries_of(document: Any, where: str = LOCK_RELATIVE_PATH) -> Dict[str, Loc
     if not isinstance(files, dict):
         raise AshLockError(f"{where} has no 'files' mapping")
     entries: Dict[str, LockEntry] = {}
-    for key, raw in files.items():
-        if lock_key(key) != key or not isinstance(raw, dict):
-            raise AshLockError(f"{where} has a malformed entry for a file")
+    for position, (key, raw) in enumerate(files.items(), start=1):
+        # The key is not shown (it can be anything); its place in the file is.
+        if lock_key(key) != key:
+            raise AshLockError(
+                f"{where} has a malformed entry for a file: key {position} of "
+                f"{len(files)} under files is not a relative path inside the scan root"
+            )
+        if not isinstance(raw, dict):
+            raise AshLockError(
+                f"{where} has a malformed entry for a file: key {position} of "
+                f"{len(files)} under files does not hold an object"
+            )
         digest = raw.get("sha256")
         created = raw.get("created")
         scopes = raw.get("scopes", [])
@@ -348,6 +394,56 @@ def _entries_of(document: Any, where: str = LOCK_RELATIVE_PATH) -> Dict[str, Loc
             parsed.append(LockScope(scope.get("rule_id", ""), scope["symbol"]))
         entries[key] = LockEntry(sha256=digest, created=created, scopes=sorted(parsed))
     return entries
+
+
+def _unwritten_places(document: Any) -> List[str]:
+    """Where a parsed lock holds keys that ``save`` would not write back.
+
+    Keys are shown with ``repr`` and their place; values are never shown. The
+    document has been checked by ``_entries_of``, so its shape is known.
+    """
+    places: List[str] = []
+    for name in document:
+        if name not in ("files", "version"):
+            places.append(f"{name!r} at the top level")
+    for key, raw in document["files"].items():
+        for name in raw:
+            if name not in ("created", "scopes", "sha256"):
+                places.append(f"{name!r} in the entry for {key!r}")
+        for number, scope in enumerate(raw.get("scopes", []), start=1):
+            for name in scope:
+                if name not in ("rule_id", "symbol"):
+                    places.append(f"{name!r} in scope {number} of {key!r}")
+    return places
+
+
+#: The (lock root, file, symbol) of a scope with no rule id already warned about.
+_RULELESS_WARNED: set[tuple[str, str, str]] = set()
+
+
+def _warn_about_scopes_without_a_rule(lock: "AshLock", shown: str) -> None:
+    """Warn, once per scope, about a scope recorded with no rule id.
+
+    A scope with no rule id approves a symbol suppression that names no rule,
+    which covers every rule in that symbol. `ash suppress add` never writes one,
+    so it came from a hand edit or another writer. The reading is unchanged.
+    """
+    root = str(Path(lock.source_dir).resolve())
+    for key, entry in lock.entries.items():
+        for scope in entry.scopes:
+            if scope.rule_id:
+                continue
+            marker = (root, key, scope.symbol)
+            if marker in _RULELESS_WARNED:
+                continue
+            _RULELESS_WARNED.add(marker)
+            ASH_LOGGER.warning(
+                f"{shown} records the scope '{scope.describe()}' for {key!r} with "
+                "no rule_id: it approves a symbol suppression that names no rule, "
+                "which covers every rule in that symbol; record each rule with "
+                "`ash suppress add`.",
+                extra=NO_MARKUP,
+            )
 
 
 def add_command_for(rule_id: Optional[str], symbol: str, path: str) -> str:

@@ -41,6 +41,7 @@ from automated_security_helper.utils import suppression_frame
 from automated_security_helper.utils.redacted_model import RedactedSection
 from automated_security_helper.utils.symbol_spans import is_valid_symbol
 from automated_security_helper.utils.unknown_keys import (
+    ENTRY_DOCUMENT,
     refuse_unknown_keys,
     tolerated_notes,
     warned_notes,
@@ -216,6 +217,56 @@ IGNORE_PATH_LISTS_LIFTED_BY_IGNORE_SUPPRESSIONS: FrozenSet[Tuple[str, ...]] = fr
 )
 
 
+#: The context key an index of the document's entries is kept under, with the
+#: document it was built from (rebuilt when the document object differs).
+_ENTRY_INDEX_KEY = "entry_index"
+
+#: The lists of the document whose entries a warning can name, with the prefix a
+#: location shows.
+_LOCATED_LISTS: Tuple[Tuple[str, ...], ...] = (
+    ("global_settings", "suppressions"),
+    ("global_settings", "exclusions"),
+    *(keys for keys, _ in IGNORE_PATH_LISTS),
+)
+
+
+def _entry_location(data: Any, info: Optional[ValidationInfo]) -> Optional[str]:
+    """Where ``data`` sits in the document a config load validates, or None.
+
+    None unless the context holds the document (``ENTRY_DOCUMENT``) and ``data``
+    is one of its entry mappings. A suppression's ``scope`` is located as
+    ``<entry>.scope``. An entry a validator copied before this point is not
+    found, and keeps the warning's text without a place.
+    """
+    if info is None or not info.context or not isinstance(data, dict):
+        return None
+    context = info.context
+    document = context.get(ENTRY_DOCUMENT)
+    if document is None:
+        return None
+    cached = context.get(_ENTRY_INDEX_KEY)
+    if cached is None or cached[0] is not document:
+        index: Dict[int, str] = {}
+        for keys in _LOCATED_LISTS:
+            entries = value_at(document, keys)
+            if not isinstance(entries, list):
+                continue
+            for position, entry in enumerate(entries):
+                if not isinstance(entry, dict):
+                    continue
+                place = f"{'.'.join(keys)}[{position}]"
+                index[id(entry)] = place
+                scope = entry.get("scope")
+                if isinstance(scope, dict):
+                    index[id(scope)] = f"{place}.scope"
+        cached = (document, index)
+        try:
+            context[_ENTRY_INDEX_KEY] = cached
+        except TypeError:
+            pass
+    return cached[1].get(id(data))
+
+
 def value_at(container: Any, keys: Tuple[str, ...]) -> Any:
     """The value at ``keys`` in a config mapping or a loaded config, or None."""
     value = container
@@ -321,7 +372,13 @@ class IgnorePathWithReason(RedactedSection):
         ``expiration`` made an entry permanent. See utils/unknown_keys.py for the
         message and for the results-file exception.
         """
-        return refuse_unknown_keys(cls, data, info, cls.ENTRY_KIND)
+        return refuse_unknown_keys(
+            cls,
+            data,
+            info,
+            cls.ENTRY_KIND,
+            locate=lambda: _entry_location(data, info),
+        )
 
     @model_validator(mode="before")
     @classmethod
@@ -354,7 +411,11 @@ class IgnorePathWithReason(RedactedSection):
             # rebuild-after-overrides dedup subtracts repeats by count there.
             warned = warned_notes(info)
             if warned is not None:
-                warned.append(f"In {cls.ENTRY_KIND}: {EXPIRATION_SPELLING_DEPRECATION}")
+                located = _entry_location(data, info)
+                place = f" at {located}" if located is not None else ""
+                warned.append(
+                    f"In {cls.ENTRY_KIND}{place}: {EXPIRATION_SPELLING_DEPRECATION}"
+                )
         if "expires" not in data:
             return data
         if data["expiration"] == data["expires"]:
@@ -946,7 +1007,13 @@ class SuppressionScope(RedactedSection):
     @classmethod
     def _refuse_unknown_keys(cls, data: Any, info: ValidationInfo) -> Any:
         """Refuse a key the scope does not declare; see IgnorePathWithReason."""
-        return refuse_unknown_keys(cls, data, info, cls.ENTRY_KIND)
+        return refuse_unknown_keys(
+            cls,
+            data,
+            info,
+            cls.ENTRY_KIND,
+            locate=lambda: _entry_location(data, info),
+        )
 
     @model_validator(mode="after")
     def _refuse_a_scope_that_selects_nothing(self, info: ValidationInfo):

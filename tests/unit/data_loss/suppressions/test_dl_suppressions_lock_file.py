@@ -1,0 +1,413 @@
+"""A damaged or hand-edited .ash.lock is refused or reported, never read as empty."""
+
+import json
+import os
+
+import pytest
+from typer.testing import CliRunner
+
+from automated_security_helper.cli.main import app
+from automated_security_helper.utils import ash_lock
+from automated_security_helper.utils.ash_lock import (
+    LOCK_RELATIVE_PATH,
+    AshLock,
+    AshLockError,
+    LockScope,
+    file_sha256,
+    scope_is_recorded,
+)
+from tests.unit.data_loss.dl_kit.dl_mutations import (
+    LONE_SURROGATE,
+    UNDECODABLE_UTF8,
+    cut_inside,
+    json_escape_of,
+    json_text,
+    json_text_with_repeated_member,
+    with_member,
+    with_value_at,
+    without_member,
+    write_bytes,
+    write_text,
+)
+from tests.unit.data_loss.dl_kit.dl_oracle import (
+    assert_ash_warning_naming,
+    assert_bytes_unchanged,
+    assert_no_ash_warning,
+    assert_refusal,
+)
+
+pytestmark = pytest.mark.unit
+
+SOURCES = {
+    "src/a.py": "class Handler:\n    def run(self):\n        return 1\n",
+    "src/b.py": "class Handler:\n    def check(self):\n        return 2\n",
+    "src/c.py": "class Worker:\n    def start(self):\n        return 3\n",
+}
+SCOPES = {
+    "src/a.py": ("B602", "Handler.run"),
+    "src/b.py": ("B101", "Handler.check"),
+    "src/c.py": ("B603", "Worker.start"),
+}
+CONFIG = "project_name: demo\nglobal_settings:\n  suppressions:\n" + "".join(
+    f"    - rule_id: {rule}\n      path: {path}\n      symbol: {symbol}\n"
+    "      reason: reviewed\n"
+    for path, (rule, symbol) in SCOPES.items()
+)
+
+
+@pytest.fixture
+def tree(tmp_path, monkeypatch):
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setattr(ash_lock, "_RULELESS_WARNED", set(), raising=False)
+    (tmp_path / "src").mkdir()
+    for path, text in SOURCES.items():
+        write_text(tmp_path / path, text)
+    write_text(tmp_path / ".ash.yaml", CONFIG)
+    return tmp_path
+
+
+def _document(root):
+    files = {}
+    for index, (path, (rule, symbol)) in enumerate(SCOPES.items()):
+        files[path] = {
+            "created": f"2026-11-2{index}T10:00:00Z",
+            "scopes": [{"rule_id": rule, "symbol": symbol}],
+            "sha256": file_sha256(root, path),
+        }
+    return {"files": files, "version": 1}
+
+
+def _write_lock(root, text):
+    return write_text(root / LOCK_RELATIVE_PATH, text)
+
+
+def _expected(document):
+    return {
+        key: (
+            raw["sha256"],
+            raw["created"],
+            [(s["rule_id"], s["symbol"]) for s in raw["scopes"]],
+        )
+        for key, raw in document["files"].items()
+    }
+
+
+def _loaded(lock):
+    return {
+        key: (e.sha256, e.created, [(s.rule_id, s.symbol) for s in e.scopes])
+        for key, e in lock.entries.items()
+    }
+
+
+def _run(*args, root):
+    return CliRunner().invoke(app, ["suppress", *args, "--source-dir", str(root)])
+
+
+def _output(result):
+    return result.stdout + result.stderr
+
+
+def test_control_reads_every_entry_and_writes_the_same_bytes(tree, capture):
+    document = _document(tree)
+    text = json.dumps(document, indent=2, sort_keys=True) + "\n"
+    _write_lock(tree, text)
+    lock = AshLock.load(tree)
+    assert _loaded(lock) == _expected(document)
+    assert all(lock.status(key) == "ok" for key in SCOPES)
+    assert lock.to_text() == (tree / LOCK_RELATIVE_PATH).read_text(encoding="utf-8")
+    assert_no_ash_warning(capture)
+
+
+def test_a_repeated_file_key_is_refused_not_merged(tree):
+    document = _document(tree)
+    other = dict(document["files"]["src/b.py"])
+    other["created"] = "2026-12-01T00:00:00Z"
+    text = json_text_with_repeated_member(document, "/files/src~1b.py", other)
+    _write_lock(tree, text)
+    with pytest.raises(AshLockError) as excinfo:
+        AshLock.load(tree)
+    assert_refusal(excinfo, AshLockError, ".ash.lock", "src/b.py", "more than once")
+
+
+def test_a_repeated_key_inside_a_scope_is_refused(tree):
+    document = _document(tree)
+    text = json_text_with_repeated_member(
+        document, "/files/src~1b.py/scopes/0/rule_id", "B105"
+    )
+    _write_lock(tree, text)
+    with pytest.raises(AshLockError) as excinfo:
+        AshLock.load(tree)
+    assert_refusal(excinfo, AshLockError, ".ash.lock", "rule_id", "more than once")
+
+
+def test_the_commands_leave_a_lock_with_a_repeated_key_untouched(tree):
+    document = _document(tree)
+    other = dict(document["files"]["src/b.py"])
+    other["created"] = "2026-12-01T00:00:00Z"
+    text = json_text_with_repeated_member(document, "/files/src~1b.py", other)
+    lock_path = _write_lock(tree, text)
+    lock_before = lock_path.read_bytes()
+    config_before = (tree / ".ash.yaml").read_bytes()
+    added = _run(
+        "add",
+        "B105",
+        "--symbol",
+        "Handler.check",
+        "--file",
+        "src/b.py",
+        "--reason",
+        "constant",
+        root=tree,
+    )
+    assert added.exit_code == 1
+    assert "more than once" in _output(added)
+    refreshed = _run("refresh", "src/b.py", root=tree)
+    assert refreshed.exit_code == 1
+    assert "more than once" in _output(refreshed)
+    verified = _run("verify", root=tree)
+    assert verified.exit_code != 0
+    assert_bytes_unchanged(lock_path, lock_before)
+    assert_bytes_unchanged(tree / ".ash.yaml", config_before)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        ("sha256", 12345),
+        ("created", None),
+    ],
+    ids=["wrong-type", "missing-field"],
+)
+def test_a_malformed_entry_is_refused_by_file(tree, change):
+    name, value = change
+    document = _document(tree)
+    if value is None:
+        document = without_member(document, f"/files/src~1b.py/{name}")
+    else:
+        document = with_value_at(document, f"/files/src~1b.py/{name}", value)
+    _write_lock(tree, json_text(document))
+    with pytest.raises(AshLockError) as excinfo:
+        AshLock.load(tree)
+    assert_refusal(excinfo, AshLockError, ".ash.lock", "src/b.py")
+
+
+def test_a_wrong_version_is_refused(tree):
+    document = with_value_at(_document(tree), "/version", 2)
+    _write_lock(tree, json_text(document))
+    with pytest.raises(AshLockError) as excinfo:
+        AshLock.load(tree)
+    assert_refusal(excinfo, AshLockError, "version 1 lock file")
+
+
+def test_a_short_digest_is_refused_and_a_non_hex_one_reads_stale(tree):
+    short = with_value_at(_document(tree), "/files/src~1b.py/sha256", "a" * 63)
+    _write_lock(tree, json_text(short))
+    with pytest.raises(AshLockError) as excinfo:
+        AshLock.load(tree)
+    assert_refusal(excinfo, AshLockError, "src/b.py")
+    nonhex = with_value_at(_document(tree), "/files/src~1b.py/sha256", "z" * 64)
+    _write_lock(tree, json_text(nonhex))
+    lock = AshLock.load(tree)
+    assert lock.status("src/b.py") == "stale"
+    assert lock.status("src/a.py") == "ok"
+    assert lock.status("src/c.py") == "ok"
+
+
+@pytest.mark.parametrize(
+    "bad_key", ["../b.py", "/abs/b.py"], ids=["dotdot", "absolute"]
+)
+def test_a_key_outside_the_tree_is_refused_and_located(tree, bad_key):
+    document = _document(tree)
+    files = {}
+    for key, raw in document["files"].items():
+        files[bad_key if key == "src/b.py" else key] = raw
+    document["files"] = files
+    _write_lock(tree, json_text(document))
+    with pytest.raises(AshLockError) as excinfo:
+        AshLock.load(tree)
+    assert_refusal(
+        excinfo,
+        AshLockError,
+        "malformed entry for a file",
+        "key 2 of 3 under files",
+    )
+
+
+def test_an_entry_that_is_not_an_object_is_located(tree):
+    document = with_value_at(_document(tree), "/files/src~1b.py", "text")
+    _write_lock(tree, json_text(document))
+    with pytest.raises(AshLockError) as excinfo:
+        AshLock.load(tree)
+    assert_refusal(excinfo, AshLockError, "key 2 of 3 under files")
+
+
+def test_an_oversized_locked_file_reads_missing(tree):
+    document = _document(tree)
+    _write_lock(tree, json_text(document))
+    os.truncate(tree / "src/b.py", ash_lock.MAX_LOCKED_FILE_BYTES + 1)
+    lock = AshLock.load(tree)
+    assert lock.status("src/b.py") == "missing"
+    assert lock.status("src/a.py") == "ok"
+    assert lock.status("src/c.py") == "ok"
+    with pytest.raises(AshLockError) as excinfo:
+        lock.bind("src/b.py", LockScope("B105", "Handler.check"))
+    assert_refusal(excinfo, AshLockError, "is not a readable file inside the scan root")
+
+
+def test_a_lone_surrogate_in_a_key_reads_missing_and_keeps_the_others(tree):
+    text = json_text(_document(tree)).replace(
+        '"src/b.py"', '"src/b' + json_escape_of(LONE_SURROGATE) + '.py"'
+    )
+    _write_lock(tree, text)
+    lock = AshLock.load(tree)
+    assert lock.status("src/a.py") == "ok"
+    assert lock.status("src/c.py") == "ok"
+    odd = [key for key in lock.entries if key not in SCOPES]
+    assert len(odd) == 1
+    assert lock.status(odd[0]) == "missing"
+
+
+def test_undecodable_bytes_and_a_truncated_lock_are_not_valid_json(tree):
+    text = json_text(_document(tree))
+    data = text.encode("utf-8").replace(
+        b'"Handler.check"', b'"Handler.' + UNDECODABLE_UTF8 + b'"'
+    )
+    write_bytes(tree / LOCK_RELATIVE_PATH, data)
+    with pytest.raises(AshLockError) as excinfo:
+        AshLock.load(tree)
+    assert_refusal(excinfo, AshLockError, "is not valid JSON")
+    _write_lock(tree, cut_inside(text, '"Handler.check"'))
+    with pytest.raises(AshLockError) as excinfo:
+        AshLock.load(tree)
+    assert_refusal(excinfo, AshLockError, "is not valid JSON")
+
+
+def test_a_scope_with_no_rule_id_is_reported_and_read_as_any_rule(tree, capture):
+    document = without_member(_document(tree), "/files/src~1b.py/scopes/0/rule_id")
+    _write_lock(tree, json_text(document))
+    lock = AshLock.load(tree)
+    entry = lock.entries["src/b.py"]
+    assert _loaded(lock)["src/a.py"] == _expected(_document(tree))["src/a.py"]
+    assert scope_is_recorded(entry, None, "Handler.check") is True
+    assert scope_is_recorded(entry, "B101", "Handler.check") is False
+    assert_ash_warning_naming(
+        capture, ".ash.lock", "src/b.py", "Handler.check", "no rule_id"
+    )
+
+
+def test_a_scope_with_an_empty_rule_id_is_reported_too(tree, capture):
+    document = with_value_at(_document(tree), "/files/src~1b.py/scopes/0/rule_id", "")
+    _write_lock(tree, json_text(document))
+    AshLock.load(tree)
+    assert_ash_warning_naming(capture, ".ash.lock", "src/b.py", "no rule_id")
+
+
+def test_a_lock_with_no_scopes_is_valid_and_quiet(tree, capture):
+    document = with_value_at(_document(tree), "/files/src~1b.py/scopes", [])
+    _write_lock(tree, json_text(document))
+    lock = AshLock.load(tree)
+    assert lock.entries["src/b.py"].scopes == []
+    assert_no_ash_warning(capture)
+
+
+UNKNOWN = {
+    "top-level": lambda d: with_member(d, "", "note", "reviewed"),
+    "entry": lambda d: with_member(d, "/files/src~1b.py", "reviewer", "someone"),
+    "scope": lambda d: with_value_at(
+        without_member(d, "/files/src~1b.py/scopes/0/rule_id"),
+        "/files/src~1b.py/scopes/0",
+        {"ruleId": "B101", "symbol": "Handler.check"},
+    ),
+}
+
+
+@pytest.mark.parametrize("where", sorted(UNKNOWN))
+def test_unknown_keys_are_read_but_the_commands_refuse_to_drop_them(tree, where):
+    document = UNKNOWN[where](_document(tree))
+    lock_path = _write_lock(tree, json_text(document))
+    lock = AshLock.load(tree)
+    assert set(lock.entries) == set(SCOPES)
+    lock_before = lock_path.read_bytes()
+    config_before = (tree / ".ash.yaml").read_bytes()
+    added = _run(
+        "add",
+        "B105",
+        "--symbol",
+        "Handler.check",
+        "--file",
+        "src/b.py",
+        "--reason",
+        "constant",
+        root=tree,
+    )
+    assert added.exit_code == 1
+    assert "holds keys" in _output(added)
+    assert_bytes_unchanged(lock_path, lock_before)
+    assert_bytes_unchanged(tree / ".ash.yaml", config_before)
+    write_text(tree / "src/b.py", SOURCES["src/b.py"] + "# reviewed\n")
+    refreshed = _run("refresh", "src/b.py", root=tree)
+    assert refreshed.exit_code == 1
+    assert "holds keys" in _output(refreshed)
+    assert_bytes_unchanged(lock_path, lock_before)
+
+
+def test_the_unknown_key_refusal_names_the_place_not_the_value(tree):
+    document = with_member(_document(tree), "/files/src~1b.py", "reviewer", "dlcanary")
+    _write_lock(tree, json_text(document))
+    lock = AshLock.load(tree)
+    with pytest.raises(AshLockError) as excinfo:
+        lock.refuse_rewrite()
+    assert_refusal(
+        excinfo, AshLockError, "holds keys", "'reviewer' in the entry for 'src/b.py'"
+    )
+
+
+def test_a_lock_this_version_wrote_still_adds_and_refreshes(tree):
+    _write_lock(tree, json_text(_document(tree)))
+    added = _run(
+        "add",
+        "B105",
+        "--symbol",
+        "Handler.check",
+        "--file",
+        "src/b.py",
+        "--reason",
+        "constant",
+        root=tree,
+    )
+    assert added.exit_code == 0, _output(added)
+    stored = json.loads((tree / LOCK_RELATIVE_PATH).read_text(encoding="utf-8"))
+    assert {"rule_id": "B105", "symbol": "Handler.check"} in stored["files"][
+        "src/b.py"
+    ]["scopes"]
+
+
+def test_a_changed_locked_file_is_not_re_locked_by_add(tree):
+    lock_path = _write_lock(tree, json_text(_document(tree)))
+    write_text(tree / "src/b.py", SOURCES["src/b.py"] + "# edited\n")
+    lock_before = lock_path.read_bytes()
+    config_before = (tree / ".ash.yaml").read_bytes()
+    added = _run(
+        "add",
+        "B105",
+        "--symbol",
+        "Handler.check",
+        "--file",
+        "src/b.py",
+        "--reason",
+        "constant",
+        root=tree,
+    )
+    assert added.exit_code == 1
+    assert "changed since it was locked" in _output(added)
+    assert_bytes_unchanged(lock_path, lock_before)
+    assert_bytes_unchanged(tree / ".ash.yaml", config_before)
+
+
+def test_refresh_without_names_or_all_is_refused(tree):
+    lock_path = _write_lock(tree, json_text(_document(tree)))
+    before = lock_path.read_bytes()
+    result = _run("refresh", root=tree)
+    assert result.exit_code == 1
+    assert_bytes_unchanged(lock_path, before)
