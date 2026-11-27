@@ -403,8 +403,10 @@ CASES = [
     Case(
         id="duplicate-top-level-key",
         text="project_name: demo\nfail_on_findings: true\nfail_on_findings: false\n",
-        scan_accepts=True,
-        validate_mentions=["fail_on_findings"],
+        # A key written twice in one mapping is refused when the file is read,
+        # naming the key and both lines; it used to load with the last writing.
+        scan_accepts=False,
+        validate_mentions=["fail_on_findings", "appears more than once"],
     ),
     Case(
         id="env-reference",

@@ -4979,6 +4979,26 @@ class ConfigValidator:
         return rest[:end] if end >= 0 else None
 
     @classmethod
+    def unknown_top_level_field_warning(
+        cls, field_name: Any, shown: str
+    ) -> Optional[str]:
+        """The text for a top-level key a scan ignores, or None for a key it reads.
+
+        ``shown`` is the key as a message may print it (a key read from the
+        environment is shown as its reference, never its value). The same texts
+        ``ash config validate`` prints, so a scan and the command say it alike.
+        """
+        if (
+            field_name in cls.INVALID_TOP_LEVEL_FIELDS
+            or field_name in cls.VALID_TOP_LEVEL_FIELDS
+        ):
+            return None
+        declared = cls._declared_spelling_of(field_name)
+        if declared is None:
+            return f"Unknown top-level field '{shown}' - a scan ignores it"
+        return f"Unknown top-level field '{shown}' - a scan ignores it; write '{declared}'."
+
+    @classmethod
     def _declared_spelling_of(cls, field_name: Any) -> Optional[str]:
         """The declared top-level field that ``field_name`` respells with '-'
         for '_' or the reverse, or None when it is no such respelling."""
@@ -5199,7 +5219,7 @@ class ConfigValidator:
                 declared = cls._declared_spelling_of(field_name)
                 if declared is None:
                     warnings.append(
-                        f"Unknown top-level field '{shown_field}' - a scan ignores it"
+                        cls.unknown_top_level_field_warning(field_name, shown_field)
                     )
                 elif (
                     declared not in config_data
@@ -5228,8 +5248,7 @@ class ConfigValidator:
                     # declared spelling: the respelled key is ignored as any
                     # unknown field, and the declared spelling is the fix.
                     warnings.append(
-                        f"Unknown top-level field '{shown_field}' - a scan ignores "
-                        f"it; write '{declared}'."
+                        cls.unknown_top_level_field_warning(field_name, shown_field)
                     )
         warnings.extend(cls._both_spellings_warnings(config_data))
 

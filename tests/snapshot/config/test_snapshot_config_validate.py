@@ -24,7 +24,8 @@ scanners:
 
 # One of each problem ConfigValidator reports, so the numbered list shows them all.
 INVALID_CONFIG = """\
-fail_on_findings: true
+mcp_resource_management:
+  max_concurrent_scans: 2
 build:
   build_mode: online
 legacy_option: 1
@@ -45,7 +46,8 @@ global_settings:
     # rule (issue #894), and gets no advice.
     - path: "**/vendor"
       reason: third party code
-fail_on_findings: false
+mcp-resource-management:
+  max_concurrent_scans: 4
 """
 
 
@@ -88,7 +90,7 @@ def test_config_validate_numbers_every_error(project_dir):
         "Top-level field 'project_name' is not set",
         "Top-level field 'build' is an internal field",
         "Unknown top-level field 'legacy_option'",
-        "Duplicate top-level field 'fail_on_findings'",
+        "Top-level field 'mcp-resource-management' is set twice",
         "Scanner 'bandit' contains internal-only field 'name'",
         "Reporter 'html' contains internal-only field 'extension'",
         "Converter 'archive' contains internal-only field 'install_timeout'",

@@ -68,6 +68,11 @@ def test_control_an_unknown_top_level_key_is_tolerated(loaded):
     _, config = loaded
     updated = apply_config_overrides(config, ["customsection.x=1"])
     assert (updated.reporters.model_extra or {})["aws-security-hub"]["enabled"] is True
+    # The leniency is kept and now said: the dropped key is named once.
+    assert any(
+        "'customsection'" in warning and "a scan ignores it" in warning
+        for warning in updated._resolution_warnings
+    )
 
 
 def test_control_the_twin_spelling_still_lands_on_the_field(loaded):

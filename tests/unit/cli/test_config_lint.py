@@ -1466,11 +1466,9 @@ class TestConfigLintCLI:
     def test_lint_fix_unused_says_when_the_list_cannot_be_edited(
         self, cli_runner, tmp_path
     ):
-        """A repeated suppressions key: lint lists the unused entries, and the
-        fixer, which cannot tell the two lists apart, says so and leaves the
-        file unchanged, instead of printing that there was nothing to comment
-        out (exit 1, since the operator asked for an edit that could not be
-        made)."""
+        """A repeated suppressions key: the load refuses the file, names the key
+        and both lines, and leaves the file unchanged, instead of printing that
+        there was nothing to comment out."""
         config_path = tmp_path / ".ash.yaml"
         config_text = (
             "project_name: demo\n"
@@ -1509,9 +1507,11 @@ class TestConfigLintCLI:
             ],
         )
 
-        assert result.exit_code == 1, result.output
-        assert "could not be commented out" in result.output
-        assert "written more than once" in result.output
+        assert result.exit_code == 3, result.output
+        assert (
+            "appears more than once in the mapping at /global_settings" in result.output
+        )
+        assert "(lines 3 and 7)" in result.output
         assert "No unused suppressions to comment out" not in result.output
         assert config_path.read_text(encoding="utf-8") == config_text
 

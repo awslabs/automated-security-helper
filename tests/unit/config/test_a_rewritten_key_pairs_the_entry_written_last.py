@@ -15,6 +15,11 @@ from what the record redacts. The written reading now holds each kept entry at
 its last writing.
 
 Red at the base: no reference with written ``${ASH_VAR_V}`` was recorded.
+
+A key the file writes twice, as the same text, is now refused by the loader, so
+that case is no longer a pairing at all. A reference that resolves onto a
+written key is still read, the entry written last is the one used, and the
+loader says so in a warning.
 """
 
 from __future__ import annotations
@@ -23,14 +28,29 @@ import io
 
 import pytest
 
+from automated_security_helper.base.options import (
+    reset_refused_tool_version_warnings,
+)
 from automated_security_helper.config.ash_config import load_yaml_config
 from automated_security_helper.config.environment_record import (
     environment_references,
 )
+from automated_security_helper.core.exceptions import ASHConfigSourceError
+from tests.unit.data_loss.dl_kit.dl_oracle import assert_ash_warning_naming
 
 pytestmark = pytest.mark.unit
 
 TEXT = "project_name: p\n${ASH_VAR_K}: z\nproject_name: ${ASH_VAR_V}\n"
+# The same document with the literal repeat taken out: the reference alone
+# resolves onto the written key.
+PAIRED_TEXT = "${ASH_VAR_K}: z\nproject_name: ${ASH_VAR_V}\n"
+
+
+@pytest.fixture(autouse=True)
+def _warned_afresh():
+    reset_refused_tool_version_warnings()
+    yield
+    reset_refused_tool_version_warnings()
 
 
 def _readings(text: str):
@@ -39,13 +59,28 @@ def _readings(text: str):
     return written, resolved
 
 
+@pytest.mark.parametrize("env", ["written", "resolve"])
+def test_a_key_written_twice_as_written_is_refused(
+    monkeypatch: pytest.MonkeyPatch, env: str
+) -> None:
+    monkeypatch.setenv("ASH_VAR_K", "project_name")
+    monkeypatch.setenv("ASH_VAR_V", "v")
+
+    with pytest.raises(ASHConfigSourceError) as refused:
+        load_yaml_config(io.StringIO(TEXT), env=env)
+
+    assert str(refused.value) == (
+        "key 'project_name' appears more than once at the top level (lines 1 and 3)"
+    )
+
+
 def test_the_last_written_entry_is_the_one_paired(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("ASH_VAR_K", "project_name")
     monkeypatch.setenv("ASH_VAR_V", "v")
 
-    written, resolved = _readings(TEXT)
+    written, resolved = _readings(PAIRED_TEXT)
     reads = environment_references(written, resolved)
 
     assert resolved == {"project_name": "v"}
@@ -57,11 +92,12 @@ def test_the_last_written_entry_is_the_one_paired(
 
 
 def test_a_reference_written_before_the_plain_key_is_not_paired(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, capture
 ) -> None:
     """The other order: the plain entry written last is the one the loader
     kept, so the reference in the earlier value is not a read of this file's
-    configuration and is not recorded as one."""
+    configuration and is not recorded as one. The loader says that two keys
+    were read as one."""
     monkeypatch.setenv("ASH_VAR_K", "project_name")
     monkeypatch.setenv("ASH_VAR_V", "v")
     text = "project_name: ${ASH_VAR_V}\n${ASH_VAR_K}: z\n"
@@ -72,6 +108,7 @@ def test_a_reference_written_before_the_plain_key_is_not_paired(
     assert resolved == {"project_name": "z"}
     assert [r.written for r in reads if not r.key] == []
     assert [r.written for r in reads if r.key] == ["${ASH_VAR_K}"]
+    assert_ash_warning_naming(capture, "${ASH_VAR_K}", "line 2", "line 1")
 
 
 def test_a_single_writing_keeps_its_place(monkeypatch: pytest.MonkeyPatch) -> None:

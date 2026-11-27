@@ -305,8 +305,8 @@ def test_a_second_entry_whose_dash_is_on_the_files_last_line_is_counted(
 
 
 def test_a_repeated_suppressions_key_is_refused_with_a_reason(tmp_path):
-    """The loader keeps the last list, a text walk would edit the first; the
-    file is left as it is and the refusal names the repeated key."""
+    """The loader refuses a file that writes the key twice, so nothing is
+    edited and the file is left as it is; the command words the refusal."""
     config_path = _setup(
         tmp_path,
         "project_name: demo\n"
@@ -323,8 +323,7 @@ def test_a_repeated_suppressions_key_is_refused_with_a_reason(tmp_path):
     )
     before = config_path.read_bytes()
 
-    with pytest.raises(UnusedSuppressionsNotEditable, match="more than once"):
-        ConfigLinter.fix_unused_suppressions(config_path)
+    assert ConfigLinter.fix_unused_suppressions(config_path) == (None, [], None)
 
     assert config_path.read_bytes() == before
 
@@ -542,8 +541,8 @@ def test_a_tagged_list_is_refused_for_its_tag(tmp_path):
 
 
 def test_a_repeated_global_settings_key_is_refused_with_a_reason(tmp_path):
-    """The loader keeps the last mapping, a text walk would edit the first; the
-    file is left as it is and the refusal names the repeated key."""
+    """The loader refuses a file that writes the key twice, so nothing is
+    edited and the file is left as it is."""
     config_path = _setup(
         tmp_path,
         "project_name: demo\n"
@@ -561,8 +560,7 @@ def test_a_repeated_global_settings_key_is_refused_with_a_reason(tmp_path):
     )
     before = config_path.read_bytes()
 
-    with pytest.raises(UnusedSuppressionsNotEditable, match="global_settings"):
-        ConfigLinter.fix_unused_suppressions(config_path)
+    assert ConfigLinter.fix_unused_suppressions(config_path) == (None, [], None)
 
     assert config_path.read_bytes() == before
 
