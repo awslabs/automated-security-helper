@@ -73,7 +73,6 @@ from typing import (
     Mapping,
     Optional,
     Sequence,
-    Set,
     Tuple,
 )
 
@@ -126,6 +125,13 @@ ECOSYSTEM_LOCKFILES: Dict[str, str] = {
 #: refuses a decompression bomb wearing a lockfile's name without reading it
 #: whole.
 MAX_LOCKFILE_MEMBER_BYTES = 50 * 1024 * 1024
+
+#: How many unreadable lock elements one lockfile, and how many members one
+#: archive, are named in full. A lockfile or an archive can hold tens of
+#: thousands of them; past this limit each is counted, and one line says how many
+#: were not logged one by one. The limit and the wording are those of the sandbox
+#: sweep's refusals (``_SWEEP_WARNING_LIMIT`` in ``utils/sandbox/fs_guard.py``).
+LOGGED_WARNING_LIMIT = 50
 
 
 def default_harvest_cache_root() -> Optional[Path]:
@@ -241,7 +247,45 @@ def is_platform_wheel_filename(filename: str) -> bool:
     return parts[-1] != "any"
 
 
-def _report_unread(lock_display: str, where: str, name: object, what: str) -> None:
+class _CappedWarnings:
+    """Warnings about one lockfile or one archive, capped at the limit above.
+
+    The first ``LOGGED_WARNING_LIMIT`` lines passed to ``log`` are logged one by
+    one; each later one is counted, and ``finish`` writes the one line that says
+    how many. ``log_always`` is for the few lines that say which of several
+    candidates was read: at most two per wanted lockfile name, so they stay few
+    however many members there are, and the count never holds them back.
+    """
+
+    def __init__(self, subject: str, noun: str) -> None:
+        self._subject = subject
+        self._noun = noun
+        self._logged = 0
+        self._counted = 0
+
+    def log(self, text: str) -> None:
+        if self._logged >= LOGGED_WARNING_LIMIT:
+            self._counted += 1
+            return
+        self._logged += 1
+        self.log_always(text)
+
+    def log_always(self, text: str) -> None:
+        ASH_LOGGER.warning(
+            shown_on_one_line(f"{self._subject}: {text}"), extra=NO_MARKUP
+        )
+
+    def finish(self) -> None:
+        if self._counted:
+            self.log_always(
+                f"{self._counted} more {self._noun} were counted but not logged "
+                "one by one"
+            )
+
+
+def _report_unread(
+    unread: _CappedWarnings, where: str, name: object, what: str
+) -> None:
     """Name a lock element the harvest cannot read: its place, never its value.
 
     The package name is shown only when it is a valid package identifier, so no
@@ -252,9 +296,7 @@ def _report_unread(lock_display: str, where: str, name: object, what: str) -> No
         if isinstance(name, str) and PACKAGE_IDENTIFIER_RE.fullmatch(name)
         else ""
     )
-    ASH_LOGGER.warning(
-        shown_on_one_line(f"{lock_display}: {where}{shown} {what}"), extra=NO_MARKUP
-    )
+    unread.log(f"{where}{shown} {what}")
 
 
 def flagged_packages_in_uv_lock(
@@ -290,10 +332,11 @@ def flagged_packages_in_uv_lock(
     if not isinstance(packages, list):
         raise ValueError(f"{lock_display} has no package list a uv.lock would have")
     flagged: List[FlaggedPackage] = []
+    unread = _CappedWarnings(lock_display, "lock elements the harvest cannot read")
     for position, entry in enumerate(packages, start=1):
         if not isinstance(entry, dict):
             _report_unread(
-                lock_display,
+                unread,
                 f"package entry {position}",
                 None,
                 "is left out of the sdist harvest: it is not a table",
@@ -312,7 +355,7 @@ def flagged_packages_in_uv_lock(
                 problem = "its version is missing or not a string"
             if problem is not None:
                 _report_unread(
-                    lock_display,
+                    unread,
                     f"package entry {position}",
                     name,
                     f"is left out of the sdist harvest: {problem}",
@@ -328,7 +371,7 @@ def flagged_packages_in_uv_lock(
         for wheel_position, wheel in enumerate(wheels, start=1):
             if not isinstance(wheel, dict):
                 _report_unread(
-                    lock_display,
+                    unread,
                     f"wheel {wheel_position} of package entry {position}",
                     name,
                     "is not read: it is not a table",
@@ -337,7 +380,7 @@ def flagged_packages_in_uv_lock(
             url = wheel.get("url")
             if "url" in wheel and not isinstance(url, str):
                 _report_unread(
-                    lock_display,
+                    unread,
                     f"wheel {wheel_position} of package entry {position}",
                     name,
                     "is not read: its url is not a string",
@@ -374,7 +417,7 @@ def flagged_packages_in_uv_lock(
                 sdist_size = size_value
             elif "size" in sdist:
                 _report_unread(
-                    lock_display,
+                    unread,
                     f"package entry {position}",
                     name,
                     "keeps no sdist size claim: its sdist size is not a "
@@ -399,6 +442,7 @@ def flagged_packages_in_uv_lock(
                 rejected_reason=rejected_reason,
             )
         )
+    unread.finish()
     return flagged
 
 
@@ -431,10 +475,106 @@ def _member_refusal(member: tarfile.TarInfo) -> Optional[str]:
     return None
 
 
-def _report_member(archive_path: Path, text: str) -> None:
-    ASH_LOGGER.warning(
-        shown_on_one_line(f"sdist {archive_path.name}: {text}"), extra=NO_MARKUP
-    )
+def _outside_the_package(path: PurePosixPath) -> bool:
+    """Whether a member's path leaves the package: it is absolute or has ``..``.
+
+    Decided by the path itself, not by why the member was refused: a link or a
+    non-regular member at such a path is refused for that reason first.
+    """
+    return path.is_absolute() or ".." in path.parts
+
+
+@dataclass
+class _PathCopies:
+    """The archive members at one path whose base name is a wanted lockfile.
+
+    An extraction (Python's tarfile, GNU tar, pip) leaves the last member at a
+    path, so the harvest reads the last copy it can use there. The path's rank
+    among the paths of its base name is that of its FIRST usable copy.
+    """
+
+    depth: int
+    #: Archive order of the first copy that can be read; set with ``usable``.
+    first_usable: int = 0
+    #: The last copy that can be read so far.
+    usable: Optional[tarfile.TarInfo] = None
+    #: Archive order and name of the first copy that cannot be read.
+    first_unread: Optional[Tuple[int, str]] = None
+    #: Why the latest copy at this path cannot be read; None when it can.
+    last_unread_why: Optional[str] = None
+
+
+def _note_member(
+    copies: _PathCopies, order: int, member: tarfile.TarInfo, report: _CappedWarnings
+) -> None:
+    """Record one archive member at its path, and name it when it is not read."""
+    refusal = _member_refusal(member)
+    if refusal is not None:
+        report.log(f"member '{member.name}' is not read: {refusal}")
+    elif member.size > MAX_LOCKFILE_MEMBER_BYTES:
+        refusal = f"it is larger than {MAX_LOCKFILE_MEMBER_BYTES} bytes"
+        report.log(
+            f"member '{member.name}' is larger than {MAX_LOCKFILE_MEMBER_BYTES} "
+            "bytes and is not harvested"
+        )
+    if refusal is not None:
+        if copies.first_unread is None:
+            copies.first_unread = (order, member.name)
+        copies.last_unread_why = refusal
+        return
+    if copies.usable is None:
+        copies.first_usable = order
+    else:
+        report.log(
+            f"member '{copies.usable.name}' appears more than once; an earlier copy "
+            "at that path is not read, because the harvest reads the last copy it "
+            "can use, as an extraction leaves the last copy"
+        )
+    copies.usable = member
+    copies.last_unread_why = None
+
+
+def _harvested_copy(
+    basename: str, paths: Dict[PurePosixPath, _PathCopies], report: _CappedWarnings
+) -> Optional[tarfile.TarInfo]:
+    """The member harvested for *basename*, or None when no copy of it can be read.
+
+    The shallowest path with a copy that can be read wins, ties going to the path
+    whose first readable copy comes first in the archive. At that path the LAST
+    readable copy is harvested. Two lines say what the choice left out: one when a
+    path that ranks before the winner was refused, so the winner stands in for it,
+    and one when a copy that cannot be read comes after the harvested one at the
+    winner's path, so the copy an extraction leaves is not the one harvested.
+    """
+    readable = [
+        (copies.depth, copies.first_usable, path, copies.usable)
+        for path, copies in paths.items()
+        if copies.usable is not None
+    ]
+    if not readable:
+        return None
+    depth, first_usable, path, member = min(readable, key=lambda item: item[:2])
+    stood_in_for = [
+        (copies.depth, copies.first_unread[0], copies.first_unread[1])
+        for other, copies in paths.items()
+        if other != path
+        and copies.first_unread is not None
+        and not _outside_the_package(other)
+    ]
+    if stood_in_for:
+        out = min(stood_in_for)
+        if out[:2] < (depth, first_usable):
+            report.log_always(
+                f"member '{member.name}' is harvested as {basename} in place of "
+                f"'{out[2]}', which was left out"
+            )
+    why = paths[path].last_unread_why
+    if why is not None:
+        report.log_always(
+            f"member '{member.name}' is harvested, but an extraction leaves a "
+            f"later copy at that path, which is not read: {why}"
+        )
+    return member
 
 
 def harvest_lockfiles_from_sdist(
@@ -448,81 +588,55 @@ def harvest_lockfiles_from_sdist(
     (``download_utils`` does it while the bytes are still in a temporary file);
     this function only reads it. For each wanted basename the SHALLOWEST
     matching member wins (the workspace lockfile at the archive root over a
-    vendored crate's own copy deeper in), ties going to the first member in
-    archive order. Content is written to ``destination/<basename>`` -- a path
-    built here, never one from the archive -- so no member path can place a
-    byte anywhere else. ``extractall`` is never called.
+    vendored crate's own copy deeper in), ties going to the path whose first
+    readable member comes first in archive order. Where several members share the
+    winning path, the LAST one that can be read is harvested: an extraction leaves
+    the last member at a path, so the SBOM covers the lockfile a build uses. Every
+    other member at that path is named, and so is a later copy that cannot be read.
+    Content is written to ``destination/<basename>`` -- a path built here, never
+    one from the archive -- so no member path can place a byte anywhere else.
+    ``extractall`` is never called.
 
     Returns:
         The basenames written, sorted. An sdist that ships none of the wanted
         files returns an empty list, which the caller reports as a skip.
     """
     wanted = set(wanted_basenames)
-    # basename -> (depth, archive order, member)
-    chosen: Dict[str, Tuple[int, int, tarfile.TarInfo]] = {}
-    # basename -> (depth, archive order, name) of the first-ranked member left
-    # out; a path outside the package stands in for nothing, so it is not kept.
-    left_out: Dict[str, Tuple[int, int, str]] = {}
-    read_paths: Set[PurePosixPath] = set()
+    # base name -> path -> the members at that path
+    found: Dict[str, Dict[PurePosixPath, _PathCopies]] = {}
+    report = _CappedWarnings(
+        f"sdist {archive_path.name}", "members the harvest does not read"
+    )
     written: List[str] = []
-    with tarfile.open(archive_path, mode="r:*") as archive:
-        for order, member in enumerate(archive):
-            posix = PurePosixPath(member.name)
-            if posix.name not in wanted:
-                continue
-            depth = len(posix.parts)
-            refusal = _member_refusal(member)
-            if refusal is not None:
-                _report_member(
-                    archive_path, f"member '{member.name}' is not read: {refusal}"
+    try:
+        with tarfile.open(archive_path, mode="r:*") as archive:
+            for order, member in enumerate(archive):
+                posix = PurePosixPath(member.name)
+                if posix.name not in wanted:
+                    continue
+                paths = found.setdefault(posix.name, {})
+                copies = paths.setdefault(posix, _PathCopies(len(posix.parts)))
+                _note_member(copies, order, member, report)
+            for basename in sorted(found):
+                harvested = _harvested_copy(basename, found[basename], report)
+                if harvested is None:
+                    continue
+                handle = archive.extractfile(harvested)
+                if handle is None:
+                    continue
+                with handle:
+                    content = handle.read(MAX_LOCKFILE_MEMBER_BYTES + 1)
+                if len(content) > MAX_LOCKFILE_MEMBER_BYTES:
+                    # A member whose header understated its size (a sparse
+                    # trick); the size check above already filtered honest ones.
+                    continue
+                destination.mkdir(parents=True, exist_ok=True)
+                write_bytes_atomically(
+                    destination.joinpath(basename), content, root=destination
                 )
-            elif member.size > MAX_LOCKFILE_MEMBER_BYTES:
-                refusal = "oversized"
-                _report_member(
-                    archive_path,
-                    f"member '{member.name}' is larger than "
-                    f"{MAX_LOCKFILE_MEMBER_BYTES} bytes and is not harvested",
-                )
-            if refusal is not None:
-                if refusal not in (_ABSOLUTE, _CLIMBS):
-                    held_out = left_out.get(posix.name)
-                    if held_out is None or (depth, order) < held_out[:2]:
-                        left_out[posix.name] = (depth, order, member.name)
-                continue
-            if posix in read_paths:
-                _report_member(
-                    archive_path,
-                    f"member '{member.name}' appears more than once; "
-                    "later copies are not read",
-                )
-                continue
-            read_paths.add(posix)
-            held = chosen.get(posix.name)
-            if held is None or depth < held[0]:
-                chosen[posix.name] = (depth, order, member)
-        for basename in sorted(chosen):
-            depth, order, member = chosen[basename]
-            out = left_out.get(basename)
-            if out is not None and out[:2] < (depth, order):
-                _report_member(
-                    archive_path,
-                    f"member '{member.name}' is harvested as {basename} in place "
-                    f"of '{out[2]}', which was left out",
-                )
-            handle = archive.extractfile(member)
-            if handle is None:
-                continue
-            with handle:
-                content = handle.read(MAX_LOCKFILE_MEMBER_BYTES + 1)
-            if len(content) > MAX_LOCKFILE_MEMBER_BYTES:
-                # A member whose header understated its size (a sparse trick);
-                # the size check above already filtered honest headers.
-                continue
-            destination.mkdir(parents=True, exist_ok=True)
-            write_bytes_atomically(
-                destination.joinpath(basename), content, root=destination
-            )
-            written.append(basename)
+                written.append(basename)
+    finally:
+        report.finish()
     return written
 
 

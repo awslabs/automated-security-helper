@@ -1,9 +1,15 @@
-"""Archive members the sdist harvest leaves out.
+"""Archive members the sdist harvest leaves out, and the copy it reads.
 
 A member that is refused (a link, a non-regular member, an absolute or climbing
-path) or is over the size cap is left out as before, but is now named, and when
-a deeper copy of the same lockfile is harvested in its place that is named too.
+path) or is over the size cap is left out as before, but is named, and when a
+deeper copy of the same lockfile is harvested in its place that is named too.
 The refusals themselves are unchanged.
+
+Where several members share one path, the last copy that can be read is
+harvested, as an extraction leaves the last copy, and every other copy at that
+path is named; a later copy that cannot be read is named as the one an
+extraction leaves. One archive names at most LOGGED_WARNING_LIMIT members one by
+one and counts the rest.
 """
 
 import tarfile
@@ -12,6 +18,7 @@ import pytest
 
 from automated_security_helper.utils import sdist_harvest
 from automated_security_helper.utils.sdist_harvest import (
+    LOGGED_WARNING_LIMIT,
     MAX_LOCKFILE_MEMBER_BYTES,
     harvest_lockfiles_from_sdist,
 )
@@ -41,6 +48,7 @@ pytestmark = pytest.mark.unit
 
 ROOT = b"# root lockfile\nversion = 3\n"
 VENDORED = b"# vendored lockfile\nversion = 3\n"
+EARLIER = b"# earlier copy\nversion = 3\n"
 GO_SUM = b"example.test/mod v1.0.0 h1:abc=\n"
 NPM_LOCK = b'{"lockfileVersion": 3}\n'
 WANTED = ["Cargo.lock", "go.sum", "package-lock.json"]
@@ -50,9 +58,18 @@ STAND_IN = (
     f"member '{VENDORED_NAME}' is harvested as Cargo.lock in place of "
     f"'{ROOT_NAME}', which was left out"
 )
+SUPERSEDED = (
+    f"member '{ROOT_NAME}' appears more than once; an earlier copy at that path is "
+    "not read, because the harvest reads the last copy it can use, as an "
+    "extraction leaves the last copy"
+)
+LEFT_BY_EXTRACTION = (
+    f"member '{ROOT_NAME}' is harvested, but an extraction leaves a later copy at "
+    "that path, which is not read: it is a link"
+)
 
 
-def _members(root=None, *, vendored=True, before=()):
+def _members(root=None, *, vendored=True, before=(), after=()):
     members = [regular("pkg-1.0.0/PKG-INFO", b"Metadata-Version: 2.1\nName: pkg\n")]
     members.extend(before)
     members.append(root if root is not None else regular(ROOT_NAME, ROOT))
@@ -60,6 +77,7 @@ def _members(root=None, *, vendored=True, before=()):
         members.append(regular(VENDORED_NAME, VENDORED))
     members.append(regular("pkg-1.0.0/go.sum", GO_SUM))
     members.append(regular("pkg-1.0.0/package-lock.json", NPM_LOCK))
+    members.extend(after)
     return members
 
 
@@ -80,6 +98,10 @@ def _assert_nothing_else_written(tmp_path):
         "out",
         "pkg-1.0.0.tar.gz",
     ]
+
+
+def _messages(capture):
+    return [record.getMessage() for record in ash_warnings(capture)]
 
 
 @pytest.mark.parametrize(
@@ -238,11 +260,40 @@ def test_a_link_with_a_name_that_is_not_utf8_is_named_with_the_byte_escaped(
     )
 
 
-def test_a_second_copy_at_the_same_path_is_named_and_the_first_is_kept(
+def test_a_second_copy_at_the_same_path_is_harvested_and_the_first_is_named(
     tmp_path, capture
 ):
+    second = b"# second copy\nversion = 3\n"
     members = _members()
-    members.insert(2, regular(ROOT_NAME, b"# second copy\nversion = 3\n"))
+    members.insert(2, regular(ROOT_NAME, second))
+
+    written, out = _harvest(tmp_path, members)
+
+    assert written == WANTED
+    assert (out / "Cargo.lock").read_bytes() == second
+    _assert_others(out)
+    assert_ash_warning_naming(capture, SUPERSEDED)
+    assert len(_messages(capture)) == 1
+
+
+def test_the_copy_that_comes_last_is_harvested_when_an_earlier_copy_differs(
+    tmp_path, capture
+):
+    members = _members(regular(ROOT_NAME, EARLIER), after=[regular(ROOT_NAME, ROOT)])
+
+    written, out = _harvest(tmp_path, members)
+
+    assert written == WANTED
+    assert (out / "Cargo.lock").read_bytes() == ROOT
+    _assert_others(out)
+    assert_ash_warning_naming(capture, SUPERSEDED)
+    assert len(_messages(capture)) == 1
+
+
+def test_a_link_before_the_regular_copy_at_one_path_is_named_not_stood_in_for(
+    tmp_path, capture
+):
+    members = _members(before=[symlink(ROOT_NAME, "vendor/dep/Cargo.lock")])
 
     written, out = _harvest(tmp_path, members)
 
@@ -250,9 +301,79 @@ def test_a_second_copy_at_the_same_path_is_named_and_the_first_is_kept(
     assert (out / "Cargo.lock").read_bytes() == ROOT
     _assert_others(out)
     assert_ash_warning_naming(
-        capture,
-        f"member '{ROOT_NAME}' appears more than once; later copies are not read",
+        capture, f"member '{ROOT_NAME}' is not read: it is a link"
     )
+    assert len(_messages(capture)) == 1
+
+
+def test_a_link_after_the_regular_copy_says_an_extraction_leaves_the_link(
+    tmp_path, capture
+):
+    members = _members(after=[symlink(ROOT_NAME, "vendor/dep/Cargo.lock")])
+
+    written, out = _harvest(tmp_path, members)
+
+    assert written == WANTED
+    assert (out / "Cargo.lock").read_bytes() == ROOT
+    _assert_others(out)
+    assert_ash_warning_naming(
+        capture, f"member '{ROOT_NAME}' is not read: it is a link"
+    )
+    assert_ash_warning_naming(capture, LEFT_BY_EXTRACTION)
+    assert len(_messages(capture)) == 2
+
+
+@pytest.mark.parametrize(
+    "bad_name",
+    ["../Cargo.lock", "/Cargo.lock"],
+    ids=["climbing-link", "absolute-link"],
+)
+def test_a_link_at_a_path_outside_the_package_is_named_and_stands_in_for_nothing(
+    tmp_path, capture, bad_name
+):
+    members = _members(before=[symlink(bad_name, "vendor/dep/Cargo.lock")])
+
+    written, out = _harvest(tmp_path, members)
+
+    assert written == WANTED
+    assert (out / "Cargo.lock").read_bytes() == ROOT
+    _assert_others(out)
+    assert_ash_warning_naming(capture, f"member '{bad_name}' is not read: it is a link")
+    assert len(_messages(capture)) == 1
+
+
+def test_members_past_the_limit_are_counted_and_the_stand_in_is_still_named(
+    tmp_path, capture
+):
+    extra = 5
+    refused = [
+        symlink(f"other-{index}/Cargo.lock", "vendor/dep/Cargo.lock")
+        for index in range(LOGGED_WARNING_LIMIT + extra)
+    ]
+
+    written, out = _harvest(tmp_path, _members(before=refused))
+
+    assert written == WANTED
+    assert (out / "Cargo.lock").read_bytes() == ROOT
+    _assert_others(out)
+    messages = _messages(capture)
+    named = [text for text in messages if "is not read: it is a link" in text]
+    assert len(named) == LOGGED_WARNING_LIMIT
+    assert "'other-0/Cargo.lock'" in named[0]
+    assert f"'other-{LOGGED_WARNING_LIMIT - 1}/Cargo.lock'" in named[-1]
+    assert not [t for t in messages if f"'other-{LOGGED_WARNING_LIMIT}/Cargo" in t]
+    assert_ash_warning_naming(
+        capture,
+        "sdist pkg-1.0.0.tar.gz",
+        f"{extra} more members the harvest does not read were counted but not "
+        "logged one by one",
+    )
+    assert_ash_warning_naming(
+        capture,
+        f"member '{ROOT_NAME}' is harvested as Cargo.lock in place of "
+        "'other-0/Cargo.lock', which was left out",
+    )
+    assert len(messages) == LOGGED_WARNING_LIMIT + 2
 
 
 def test_an_archive_cut_in_half_is_refused_whole(tmp_path):

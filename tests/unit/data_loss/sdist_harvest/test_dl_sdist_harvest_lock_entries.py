@@ -11,6 +11,7 @@ import pytest
 
 from automated_security_helper.config.default_config import get_default_config
 from automated_security_helper.utils.sdist_harvest import (
+    LOGGED_WARNING_LIMIT,
     FlaggedPackage,
     flagged_packages_in_uv_lock,
 )
@@ -22,6 +23,7 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
 )
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     ash_messages,
+    ash_warnings,
     assert_ash_warning_naming,
     assert_no_ash_warning,
     assert_not_echoed,
@@ -175,6 +177,34 @@ def test_the_position_of_the_wrong_entry_does_not_matter(capture, count, bad):
         "its version is missing or not a string",
     )
     assert_not_echoed(ash_messages(capture))
+
+
+def test_elements_past_the_limit_are_counted_and_the_siblings_are_flagged(capture):
+    extra = 7
+    entries = (
+        [lock_entry("alphapkg", "1.0.0")]
+        + [CANARY] * (LOGGED_WARNING_LIMIT + extra)
+        + [lock_entry("gammapkg", "1.0.0")]
+    )
+
+    actual = _run(entries)
+
+    assert actual == [_flagged("alphapkg"), _flagged("gammapkg")]
+    messages = [record.getMessage() for record in ash_warnings(capture)]
+    named = [text for text in messages if "is left out of the sdist harvest" in text]
+    assert len(named) == LOGGED_WARNING_LIMIT
+    assert "package entry 2 is left out" in named[0]
+    assert f"package entry {LOGGED_WARNING_LIMIT + 1} is left out" in named[-1]
+    first_counted = f"package entry {LOGGED_WARNING_LIMIT + 2} "
+    assert not [text for text in messages if first_counted in text]
+    assert_ash_warning_naming(
+        capture,
+        "uv.lock",
+        f"{extra} more lock elements the harvest cannot read were counted but not "
+        "logged one by one",
+    )
+    assert len(messages) == LOGGED_WARNING_LIMIT + 1
+    assert_not_echoed(messages)
 
 
 def test_an_entry_with_no_wheels_is_not_a_candidate_and_is_not_named(capture):
