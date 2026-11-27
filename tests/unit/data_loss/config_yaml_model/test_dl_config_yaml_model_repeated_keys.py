@@ -380,6 +380,27 @@ def test_a_collision_is_said_again_on_the_next_load(capture):
     assert len(_matching(capture, "'yes' (line 2)", "'true' (line 3)")) == 2
 
 
+def test_one_resolution_says_a_collision_of_two_spellings_once(
+    tmp_path, monkeypatch, capture
+):
+    text = yaml_text(DOCUMENT) + "labels:\n  yes: a\n  true: b\n"
+    path = write_config(tmp_path, text)
+    first, second = line_of(text, "yes:"), line_of(text, "true:")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    # The caches a resolution fills hold each file as the loader read it.
+    reads: dict = {}
+
+    config = resolve_config(
+        path, source_dir=tmp_path, fallback_to_default=False, reads=reads, texts={}
+    )
+
+    said = _matching(capture, f"'yes' (line {first})", f"'true' (line {second})")
+    assert len(said) == 1
+    assert reads[path.resolve()]["labels"] == {True: "b"}
+    assert survivors(config) == survivors_of(DOCUMENT)
+
+
 def test_a_collision_message_is_one_line_and_names_no_value(capture):
     text = f"labels:\n  yes: {CANARY}\n  true: {CANARY}\n"
 
