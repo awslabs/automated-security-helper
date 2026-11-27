@@ -22903,10 +22903,25 @@ def test_the_credsweeper_page_names_the_install_range_the_ratings_and_the_hashed
     none, is rated HIGH. A run is given ``--hashed``, so the report the tool writes
     holds no credential text, and ``--no-error``, so a completed scan exits 0.
     """
+    from automated_security_helper.plugin_modules.ash_credsweeper_plugins.credsweeper_scanner import (
+        CREDSWEEPER_DEFAULT_VERSION_CONSTRAINT,
+        CredSweeperScanner,
+        rate_confidence,
+    )
+
+    scanner, source, report = _alpha_scanner(CredSweeperScanner, tmp_path)
+    # credsweeper_scanner.py:138, the constraint, and :450-473, the Python request. The
+    # request is no constant of the module: it is the PIN row of the runtime-compat
+    # facet in the scanner's register row, which every installer reads through
+    # _get_tool_python_request. The page is held to what each of them gives here, so the
+    # range is written once, in the row, and this test carries no copy of it.
+    constraint = CREDSWEEPER_DEFAULT_VERSION_CONSTRAINT
+    python_request = scanner._get_tool_python_request()
+    assert python_request, "the credsweeper register row declares no Python request"
     assert_on_page(
         CREDSWEEPER_PLUGIN,
-        "The default version constraint is `>=1.19.6,<2.0.0`, installed into a "
-        "Python in `>=3.11,<3.14`.",
+        f"The default version constraint is `{constraint}`, installed into a "
+        f"Python in `{python_request}`.",
     )
     assert_on_page(
         CREDSWEEPER_PLUGIN,
@@ -22922,23 +22937,12 @@ def test_the_credsweeper_page_names_the_install_range_the_ratings_and_the_hashed
         "ASH passes `credsweeper --hashed`, so the report the tool writes holds no "
         "credential text,",
     )
-    from automated_security_helper.plugin_modules.ash_credsweeper_plugins.credsweeper_scanner import (
-        CREDSWEEPER_DEFAULT_VERSION_CONSTRAINT,
-        CREDSWEEPER_PYTHON_REQUEST,
-        CredSweeperScanner,
-        rate_confidence,
-    )
-
-    # credsweeper_scanner.py:137 and :142, the constraint and the Python request.
-    assert CREDSWEEPER_DEFAULT_VERSION_CONSTRAINT == ">=1.19.6,<2.0.0"
-    assert CREDSWEEPER_PYTHON_REQUEST == ">=3.11,<3.14"
-    # :148-164, the confidence map and the rating of one it does not name.
+    # :144-160, the confidence map and the rating of one it does not name.
     rated = [rate_confidence(name) for name in ("strong", "moderate", "weak")]
     assert rated == [("HIGH", "error"), ("MEDIUM", "warning"), ("LOW", "note")]
     assert rate_confidence(None) == ("HIGH", "error")
     assert rate_confidence("unheard-of") == ("HIGH", "error")
-    # :612-623, the argv of one run.
-    scanner, source, report = _alpha_scanner(CredSweeperScanner, tmp_path)
+    # :630-641, the argv of one run.
     argv = scanner._build_arguments(source, report)
     assert argv[:2] == ["credsweeper", "--path=."], argv
     assert "--hashed" in argv and "--no-error" in argv, argv
