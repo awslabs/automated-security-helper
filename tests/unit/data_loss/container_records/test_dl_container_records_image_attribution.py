@@ -53,7 +53,7 @@ def _marked(properties):
     [
         SimpleNamespace(imageID=5),
         None,
-        SimpleNamespace(imageID="sha256:" + "C" * 64),
+        SimpleNamespace(imageID="sha256:" + "E" * 64),
         SimpleNamespace(imageID="sha512:" + "d" * 128),
     ],
     ids=["id-number", "no-properties", "upper-case-hex", "other-algorithm"],
