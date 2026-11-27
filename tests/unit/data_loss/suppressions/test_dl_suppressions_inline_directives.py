@@ -161,23 +161,83 @@ def test_a_case_variant_of_the_word_is_applied_quietly(tree, capture):
     assert_no_ash_warning(capture)
 
 
-@pytest.mark.parametrize(
-    "line",
-    [
-        "value = check(x)  # ash-ignore: B105 fixed  # ash-ignore-next-line: B101 test-only",
-        "value = check(x)  # ash-ignore-next-line: B101 test-only  # ash-ignore: B105 fixed",
-        "value = check(x)  # ash-ignore: B105 fixed  # ash-ignore: B101 test-only",
-    ],
-    ids=["inline-then-next", "next-then-inline", "two-inline"],
+INLINE_NOT_NEXT_LINE = (
+    "only the ash-ignore directive on the line is read, not the "
+    "ash-ignore-next-line one"
 )
-def test_a_second_directive_on_a_line_is_named(tree, capture, line):
+ONE_DIRECTIVE_PER_LINE = "put each directive on its own line"
+
+
+@pytest.mark.parametrize(
+    "line,text",
+    [
+        pytest.param(
+            "value = check(x)  # ash-ignore: B105 fixed  # ash-ignore-next-line: B101 test-only",
+            INLINE_NOT_NEXT_LINE,
+            id="inline-then-next",
+        ),
+        pytest.param(
+            "value = check(x)  # ash-ignore-next-line: B101 test-only  # ash-ignore: B105 fixed",
+            INLINE_NOT_NEXT_LINE,
+            id="next-then-inline",
+        ),
+        pytest.param(
+            "value = check(x)  # ash-ignore: B105 fixed  # ash-ignore: B101 test-only",
+            "only the first ash-ignore directive on the line is read, not the other",
+            id="two-inline",
+        ),
+    ],
+)
+def test_a_second_directive_on_a_line_is_named(tree, capture, line, text):
     _rewrite(tree, f"{line}\nassert value\n")
     found = _find(tree)
     assert _summary(found) == [(1, "B105")]
-    assert_ash_warning_naming(capture, "src/b.py", "line 1", "second directive")
-    # Fail closed: the second directive is not applied, so the finding on the
-    # line it covers stays visible.
+    record = assert_ash_warning_naming(
+        capture, "src/b.py", "line 1", text, ONE_DIRECTIVE_PER_LINE
+    )
+    # Fixed words only: the line's rule ids and reasons are not repeated, and
+    # the directive that is not read is not called the second one, which in the
+    # next-then-inline shape is the one that is read.
+    said = record.getMessage().split("is not applied: ", 1)[1]
+    assert "second" not in said
+    for written in ("B101", "B105", "test-only", "fixed"):
+        assert written not in said
+    # Fail closed: the directive that is not read does not apply, so the finding
+    # on the line it covers stays visible.
     assert _pass(tree)["src/b.py"] is False
+
+
+@pytest.mark.parametrize(
+    "line,applied,text",
+    [
+        pytest.param(
+            "value = check(x)  // ash-ignore: B101 slash  # ash-ignore: B105 hash",
+            (1, "B105"),
+            "only one ash-ignore directive on the line is read (a # directive is "
+            "read before a // one), not the other",
+            id="slash-then-hash",
+        ),
+        pytest.param(
+            "value = check(x)  # ash-ignore-next-line: B101 one  # ash-ignore-next-line: B105 two",
+            (2, "B101"),
+            "only the first ash-ignore-next-line directive on the line is read, "
+            "not the other",
+            id="two-next-line",
+        ),
+        pytest.param(
+            "value = check(x)  # ash-ignore: B105 a  # ash-ignore: B101 b  # ash-ignore-next-line: B102 c",
+            (1, "B105"),
+            "only the first ash-ignore directive on the line is read, not the others",
+            id="three-directives",
+        ),
+    ],
+)
+def test_the_directive_that_is_read_is_named_in_every_shape(
+    tree, capture, line, applied, text
+):
+    _rewrite(tree, f"{line}\nassert value\n")
+    assert _summary(_find(tree)) == [applied]
+    assert_ash_warning_naming(capture, "src/b.py", "line 1", text)
 
 
 @pytest.mark.parametrize(

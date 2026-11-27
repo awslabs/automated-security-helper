@@ -1010,6 +1010,7 @@ def find_inline_suppressions(
         line_num = line_num_0 + 1  # 1-based
 
         applied_rule: Optional[str] = None
+        applied_at: Optional[int] = None
         matched = False
         for pattern in _INLINE_PATTERNS:
             match = _search_comment(pattern, line)
@@ -1024,6 +1025,7 @@ def find_inline_suppressions(
                     )
                 )
                 applied_rule = rule_id
+                applied_at = match.start()
                 matched = True
                 break
         if not matched:
@@ -1040,8 +1042,11 @@ def find_inline_suppressions(
                         )
                     )
                     applied_rule = rule_id
+                    applied_at = match.start()
                     break
-        left_out += _warn_unread_directives(shown_file, line_num, line, applied_rule)
+        left_out += _warn_unread_directives(
+            shown_file, line_num, line, applied_rule, applied_at
+        )
     _report_directive_problems_left_out(shown_file, left_out)
 
     return suppressions
@@ -1097,15 +1102,55 @@ def _shown_name(file_path: Any) -> str:
     return str(file_path).encode("utf-8", "backslashreplace").decode("utf-8")
 
 
+def _which_directive_is_read(
+    readable: List["re.Match[str]"], applied_at: Optional[int]
+) -> str:
+    """Say which directive of a line that holds several is read, and which are not.
+
+    ``readable`` are the directives on the line that name a rule id and lie outside
+    every string, in line order. ``find_inline_suppressions`` reads one of them,
+    the one that begins at ``applied_at``: a same-line directive before a
+    next-line one, a ``#`` one before a ``//`` one, then the first written. So the
+    directive that is not read is not always the second one written, and the text
+    names the two kinds, ``ash-ignore`` and ``ash-ignore-next-line``, and says
+    "first" only where that is true. The words are the two fixed ones, in lower
+    case: no rule id, reason or spelling from the line is in the text.
+    """
+    applied = next((m for m in readable if m.start() == applied_at), None)
+    if applied is None:
+        return "only one directive on the line is read, not the others"
+    word = applied.group(1).lower()
+    unread = [m for m in readable if m is not applied]
+    others = "the other" if len(unread) == 1 else "the others"
+    if all(m.group(1).lower() != word for m in unread):
+        other_word = next(w for w in _DIRECTIVE_WORDS if w != word)
+        return (
+            f"only the {word} directive on the line is read, not the {other_word} one"
+        )
+    first = min(m.start() for m in readable if m.group(1).lower() == word)
+    if applied.start() == first:
+        return f"only the first {word} directive on the line is read, not {others}"
+    return (
+        f"only one {word} directive on the line is read (a # directive is read "
+        f"before a // one), not {others}"
+    )
+
+
 def _warn_unread_directives(
-    shown_file: str, line_number: int, line: str, applied_rule: Optional[str]
+    shown_file: str,
+    line_number: int,
+    line: str,
+    applied_rule: Optional[str],
+    applied_at: Optional[int] = None,
 ) -> int:
     """Report a directive on ``line`` that is not applied, or not as written.
 
     The returned suppressions are not changed; this only says why a comment
     that looks like a directive does nothing (or less than it says). The rule id,
     the reason and the directive word are never put in a message. A marker
-    inside a quoted string is not a directive and draws nothing.
+    inside a quoted string is not a directive and draws nothing. ``applied_rule``
+    and ``applied_at`` are the rule id and the start of the directive that was
+    read on the line, if one was.
 
     A file is told about at most ``MAX_DIRECTIVE_WARNINGS_PER_FILE`` problems.
     The result is how many problems of this line the limit left out; the caller
@@ -1133,25 +1178,27 @@ def _warn_unread_directives(
         if within < 0 or m.start() >= ends[within]:
             outside.append(m)
     reasons: List[str] = []
-    known = [m for m in outside if m.group(1).lower() in _DIRECTIVE_WORDS]
-    if len(known) > 1:
-        reasons.append(
-            "a second directive on the line is not read; put each directive on "
-            "its own line"
-        )
+    readable: List["re.Match[str]"] = []
     for m in outside:
         if m.group(1).lower() not in _DIRECTIVE_WORDS:
             reasons.append(
                 "the directive word is not ash-ignore or ash-ignore-next-line"
             )
-        elif not _WELL_FORMED_DIRECTIVE.match(line, m.start()):
-            if m.group(0).endswith((" :", "\t:")):
-                reasons.append(
-                    "it has a blank before the colon, so it is not read; write "
-                    "the colon right after the directive word"
-                )
-            else:
-                reasons.append("it names no rule id")
+        elif _WELL_FORMED_DIRECTIVE.match(line, m.start()):
+            readable.append(m)
+        elif m.group(0).endswith((" :", "\t:")):
+            reasons.append(
+                "it has a blank before the colon, so it is not read; write "
+                "the colon right after the directive word"
+            )
+        else:
+            reasons.append("it names no rule id")
+    if len(readable) > 1:
+        reasons.insert(
+            0,
+            _which_directive_is_read(readable, applied_at)
+            + "; put each directive on its own line",
+        )
     if applied_rule is not None:
         if any(c in applied_rule for c in ",*?"):
             reasons.append(
