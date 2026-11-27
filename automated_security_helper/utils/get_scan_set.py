@@ -2,10 +2,12 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import argparse
 import codecs
 import hashlib
 import io
 import json
+import os
 import re
 import shutil
 import stat
@@ -13,6 +15,7 @@ import subprocess  # nosec B404
 import sys
 import threading
 import uuid
+from pathlib import Path, PurePosixPath
 from typing import (
     AbstractSet,
     Any,
@@ -27,16 +30,17 @@ from typing import (
     Set,
     Tuple,
 )
+
 from igittigitt import IgnoreParser
 from igittigitt import igittigitt as _igittigitt_module
-from pathlib import Path, PurePosixPath
-import argparse
-import os
 
 from automated_security_helper.utils.atomic_write import (
     write_bytes_atomically,
     write_text_atomically,
 )
+from automated_security_helper.utils.error_text import redact_then_split
+from automated_security_helper.utils.git_command import git_argv, resolved_git
+from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
 from automated_security_helper.utils.output_dir_links import OUTPUT_GITIGNORE
 from automated_security_helper.utils.scan_output_dirs import (
     SCAN_SET_RUN_FILE_NAME,
@@ -49,10 +53,8 @@ from automated_security_helper.utils.scan_output_dirs import (
     warn_about_look_alike,
     warn_about_scanned_output_dir,
 )
-from automated_security_helper.utils.error_text import redact_then_split
-from automated_security_helper.utils.git_command import git_argv, resolved_git
-from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
 from automated_security_helper.utils.scanned_tree import (
+    REASON_HARDLINK,
     REASON_LINK_LEAVES_TREE,
     TreeInputRefused,
     open_in_scanned_tree,
@@ -63,6 +65,7 @@ from automated_security_helper.utils.terminal_text import (
     shown_not_obeyed,
     shown_on_one_line,
 )
+from automated_security_helper.utils.undecodable_text import text_of_undecodable
 
 ASH_INCLUSIONS = [
     ".git",
@@ -381,7 +384,23 @@ def _warn_directory_not_listed(error: OSError) -> None:
     )
 
 
-def _walk_without_link_directories(top: str | Path, onerror=None):
+def _warn_directory_link_not_followed(full_path: str, root: str | Path) -> None:
+    """Say that a link to a directory outside the scanned tree is not descended.
+
+    Like the line for a file link that leaves the tree, it names the link and
+    never its target.
+    """
+    ASH_LOGGER.warning(
+        shown_on_one_line(
+            f"Not scanning the contents of {relative_display(full_path, root)!r}: "
+            "it is a link to a directory outside the scanned tree, so none of its "
+            "files are in the scan set."
+        ),
+        extra=NO_MARKUP,
+    )
+
+
+def _walk_without_link_directories(top: str | Path, onerror=None, on_link_leaving=None):
     """``os.walk(top)`` that never descends a link or junction to a directory.
 
     ``os.walk`` lists a symlink to a directory among the directories without
@@ -397,9 +416,19 @@ def _walk_without_link_directories(top: str | Path, onerror=None):
     that could not be listed. The walks that build the scan set pass
     :func:`_warn_directory_not_listed`; the ones that only count files do not, since
     the walk that builds the set has said so already.
+
+    *on_link_leaving* is called with the path of each such link whose target is
+    outside *top*: the link is still not descended, and the caller can say so.
     """
     for root, dirs, files in os.walk(top, onerror=onerror):
-        dirs[:] = [d for d in dirs if not _is_link_to_directory(os.path.join(root, d))]
+        kept = []
+        for d in dirs:
+            full_path = os.path.join(root, d)
+            if not _is_link_to_directory(full_path):
+                kept.append(d)
+            elif on_link_leaving is not None and not resolves_inside(full_path, top):
+                on_link_leaving(full_path)
+        dirs[:] = kept
         yield root, dirs, files
 
 
@@ -634,21 +663,79 @@ def _is_own_output(candidate: str, own: Optional[_OwnOutput]) -> bool:
     return os.path.normcase(os.path.abspath(candidate)) == own.path
 
 
+#: How many names a warning that lists files spells out before it counts the rest.
+#: The same number as core.committed_output.NAMED_IN_THE_MESSAGE, restated because a
+#: utils module does not import from core.
+_NAMED_IN_A_WARNING = 10
+
+
+def _named_with_count(names: Sequence[str], limit: int = _NAMED_IN_A_WARNING) -> str:
+    """*names* joined, the first *limit* of them, and how many more there were."""
+    shown = ", ".join(names[:limit])
+    if len(names) > limit:
+        shown += f" and {len(names) - limit} more"
+    return shown
+
+
+#: The start of a lone surrogate's record form, written with chr() so this file
+#: holds no escape of its own: a name without it and in ASCII cannot share a record
+#: form with another name.
+_ESCAPE_START = chr(92) + "ud"
+
+
+def _warn_about_record_form_twins(source: str | Path, files: Iterable[str]) -> None:
+    """Warn when two files of the scan set have one record form.
+
+    A name with a byte that is not UTF-8 is recorded with its lone surrogate
+    written as an escape's text (:func:`text_of_undecodable`); a name that spells
+    that escape is recorded the same way. Both files stay in the scan set, and every
+    record names them as one, so the run says which form is shared.
+    """
+    by_form: Dict[str, List[str]] = {}
+    for walked in files:
+        if walked.isascii() and _ESCAPE_START not in walked:
+            continue
+        relative = relative_display(walked, source)
+        by_form.setdefault(text_of_undecodable(relative), []).append(relative)
+    for form, names in by_form.items():
+        if len(names) < 2:
+            continue
+        ASH_LOGGER.warning(
+            shown_on_one_line(
+                f"{len(names)} files in the scan set have one record form, "
+                f"'{form}': in one name a byte that is not UTF-8 stands where "
+                "another spells that byte's escape. All are scanned, their "
+                "findings are reported under that one name, and an ignore path "
+                "or a suppression that names it applies to every one of them."
+            ),
+            extra=NO_MARKUP,
+        )
+
+
+def _files_in_own_output(directory: str, committed: Collection[str] = ()) -> List[str]:
+    """The files already in ASH's output directory, this run's own aside, sorted.
+
+    *committed* holds the paths (as the walk spells them) of the files git tracks
+    there. They are put into the scan set, so they are not among the files left out.
+    """
+    found: List[str] = []
+    for root, _dirs, files in _walk_unless_link(directory):
+        found.extend(
+            os.path.join(root, name)
+            for name in files
+            if not (root == directory and name in _THIS_RUNS_FILES)
+            and os.path.join(root, name) not in committed
+        )
+    return sorted(found)
+
+
 def _count_files_in_own_output(directory: str, committed: Collection[str] = ()) -> int:
     """How many files were already in ASH's output directory, this run's own aside.
 
     *committed* holds the paths (as the walk spells them) of the files git tracks
     there. They are put into the scan set, so they are not among the files left out.
     """
-    count = 0
-    for root, _dirs, files in _walk_unless_link(directory):
-        count += sum(
-            1
-            for name in files
-            if not (root == directory and name in _THIS_RUNS_FILES)
-            and os.path.join(root, name) not in committed
-        )
-    return count
+    return len(_files_in_own_output(directory, committed))
 
 
 #: The ``ASH_INCLUSIONS`` entries :func:`_excluded_by_ash_itself` restates. A change
@@ -922,6 +1009,59 @@ def _negations_that_unprune(
     return negations
 
 
+def _negation_rules_in(ignore_file: Path, scan_root: Path) -> List[str]:
+    """The negation rules of one ignore file found in the tree, for the pruning pre-pass.
+
+    A directory the root ``.gitignore`` excludes may be re-included by a negation in
+    an ignore file below the root, for a path under that file's own directory (git
+    gives such a file precedence there). The pre-pass reads these as it reaches each
+    directory, so it does not prune a directory the full spec keeps. Only negations:
+    the pre-pass can then only prune less, and the full spec still decides every
+    file. A file that is refused or cannot be read contributes nothing here; the
+    full spec reports or raises for it.
+    """
+    try:
+        with io.TextIOWrapper(
+            open_in_scanned_tree(ignore_file, scan_root),
+            errors=IGNORE_FILE_ERRORS,
+            newline=IGNORE_FILE_NEWLINE,
+        ) as handle:
+            lines = ignore_file_lines(handle)
+    except (TreeInputRefused, OSError):
+        return []
+    rules = (gitignore_rule_for_igittigitt(ignore_file_line(line)) for line in lines)
+    return [rule for rule in rules if rule.lstrip().startswith("!")]
+
+
+# Characters an ignore rule reads as wildcards (or as an escape) when they stand
+# in the directory a rule is compiled against: igittigitt joins that directory
+# into the glob unescaped.
+_WILDCARD_CHARACTERS = frozenset("*?[" + chr(92))
+
+
+def _holds_a_wildcard(relative_path: str) -> bool:
+    """Whether a path below the scan root holds a character a glob reads as syntax."""
+    return not _WILDCARD_CHARACTERS.isdisjoint(relative_path)
+
+
+def _warn_directory_kept_out_by_a_wildcard(full_path: str, root: str | Path) -> None:
+    """Say that a directory a nested ignore file re-includes stays out of the scan set.
+
+    Its own ignore files would be compiled against a directory name the rules read
+    as a pattern, so a rule in one of them could reach files beside it.
+    """
+    ASH_LOGGER.warning(
+        shown_on_one_line(
+            f"Not scanning the contents of {relative_display(full_path, root)!r}: "
+            "an ignore file below the scan root re-includes it, but its path holds a "
+            "character that ignore rules read as a wildcard, so the ignore files "
+            "inside it could not be applied to the right files. It stays out of the "
+            "scan set."
+        ),
+        extra=NO_MARKUP,
+    )
+
+
 def _warn_about_scanned_earlier_output_dirs(
     reached: List[Tuple[str, Path]], scan_set_files: List[str]
 ) -> None:
@@ -1044,6 +1184,10 @@ def _collect_ignorefiles_and_all_files(
     # Build an initial ignore spec from the root .gitignore (if it exists)
     # so we can skip walking into ignored directories.
     root_ignore_parser = IgnoreParser()
+    # The rules the parser above holds before the walk adds any nested negation, as
+    # (rule, base) pairs: the root rules alone, replayed into a parser of their own
+    # when a directory a nested negation re-includes has to be checked against them.
+    root_rules: List[Tuple[str, Path]] = []
     root_path = Path(path)
     root_gitignore = root_path / ".gitignore"
     # Read under the same scanned-tree rule get_ash_ignorespec_lines uses, and parsed
@@ -1055,17 +1199,18 @@ def _collect_ignorefiles_and_all_files(
     if honor_ignore_files and root_gitignore.is_file():
         try:
             candidate_parser = IgnoreParser()
+            candidate_rules: List[Tuple[str, Path]] = []
             with io.TextIOWrapper(
                 open_in_scanned_tree(root_gitignore, root_path),
                 errors=IGNORE_FILE_ERRORS,
                 newline=IGNORE_FILE_NEWLINE,
             ) as rule_lines:
                 for rule_line in ignore_file_lines(rule_lines):
-                    candidate_parser.add_rule(
-                        gitignore_rule_for_igittigitt(ignore_file_line(rule_line)),
-                        base_path=root_path,
-                    )
+                    rule = gitignore_rule_for_igittigitt(ignore_file_line(rule_line))
+                    candidate_parser.add_rule(rule, base_path=root_path)
+                    candidate_rules.append((rule, root_path))
             root_ignore_parser = candidate_parser
+            root_rules = candidate_rules
         except TreeInputRefused:
             pass
         except (OSError, *_IGNORE_RULE_ERRORS):
@@ -1088,10 +1233,15 @@ def _collect_ignorefiles_and_all_files(
     ):
         try:
             root_ignore_parser.add_rule(negation, base_path=base)
+            root_rules.append((negation, base))
         except _IGNORE_RULE_ERRORS:
             # The full spec reports the rule it cannot compile; here it merely
             # brings nothing back.
             pass
+    # Set once the walk has added a nested negation to the parser; built from
+    # root_rules the first time a directory has to be checked against them.
+    nested_negations_added = False
+    root_rules_parser: Optional[IgnoreParser] = None
 
     pruned_key = os.path.join(path, ".gitignore")
     # The output directory is followed if it is reached through a link above the
@@ -1103,7 +1253,9 @@ def _collect_ignorefiles_and_all_files(
     # interpreter (_walk_without_link_directories); the root itself is walked as
     # given, as before.
     for root, dirs, files in _walk_without_link_directories(
-        path, onerror=_warn_directory_not_listed
+        path,
+        onerror=_warn_directory_not_listed,
+        on_link_leaving=lambda link: _warn_directory_link_not_followed(link, path),
     ):
         root_path = Path(os.path.abspath(root))
         kept_dirs = []
@@ -1179,6 +1331,21 @@ def _collect_ignorefiles_and_all_files(
             # This prevents descending into .venv/, node_modules/, etc.
             # and picking up their internal .gitignore files.
             dirs_to_remove = []
+            if honor_ignore_files and root_path != root_absolute:
+                for ignore_name in sorted(IGNORE_FILE_NAMES.intersection(files)):
+                    for negation in _negation_rules_in(
+                        Path(root) / ignore_name, root_absolute
+                    ):
+                        # Checked first, as the full spec checks every rule: a rule
+                        # that cannot compile is added without a word and then
+                        # raises out of every later match, which would stop all
+                        # pruning below this point.
+                        try:
+                            _check_rule_compiles(negation, root_path)
+                            root_ignore_parser.add_rule(negation, base_path=root_path)
+                            nested_negations_added = True
+                        except _IGNORE_RULE_ERRORS:
+                            pass
             for d in dirs:
                 dir_path = Path(root) / d
                 # The directory itself, as git decides whether to descend: a
@@ -1191,7 +1358,32 @@ def _collect_ignorefiles_and_all_files(
                 # path it is asked about: under a root given as ".", a directory
                 # named "~" was asked about as "~", which is the home directory.
                 try:
-                    if root_ignore_parser.match(Path(os.path.abspath(dir_path))):
+                    excluded = root_ignore_parser.match(Path(os.path.abspath(dir_path)))
+                    kept_out_by_a_wildcard = False
+                    if (
+                        not excluded
+                        and nested_negations_added
+                        and (
+                            _holds_a_wildcard(relative_display(dir_path, path))
+                            or _is_cdk_cloud_assembly(dir_path)
+                        )
+                    ):
+                        # Re-included only by a nested negation, in a directory whose
+                        # name the ignore files inside it would read as a pattern
+                        # against its siblings: left out, as the root rules alone
+                        # leave it, and said so below. A cloud assembly is kept as
+                        # an assembly instead, as the root rules alone keep it:
+                        # walked for its templates, its ignore files not read.
+                        if root_rules_parser is None:
+                            root_rules_parser = IgnoreParser()
+                            for rule_text, rule_base in root_rules:
+                                root_rules_parser.add_rule(
+                                    rule_text, base_path=rule_base
+                                )
+                        if root_rules_parser.match(Path(os.path.abspath(dir_path))):
+                            excluded = True
+                            kept_out_by_a_wildcard = True
+                    if excluded:
                         if _is_cdk_cloud_assembly(dir_path):
                             kept_assemblies.append(Path(os.path.abspath(dir_path)))
                             debug_echo(
@@ -1201,6 +1393,10 @@ def _collect_ignorefiles_and_all_files(
                             )
                             continue
                         dirs_to_remove.append(d)
+                        if kept_out_by_a_wildcard:
+                            _warn_directory_kept_out_by_a_wildcard(
+                                os.fspath(dir_path), path
+                            )
                         debug_echo(
                             f"Skipping ignored directory: {dir_path}", debug=debug
                         )
@@ -1783,8 +1979,15 @@ def get_ash_ignorespec_with_attribution(
     lines: list[str],
     source_dir: str | Path,
     debug: bool = False,
+    *,
+    skipped_negations: Optional[List[Tuple[str, Path]]] = None,
 ) -> tuple[IgnoreParser, dict[str, list[int]]]:
     """:func:`get_ash_ignorespec`, plus a record of which ignore file each rule came from.
+
+    A negation rule that cannot be compiled is skipped, which leaves the files an
+    earlier rule excluded excluded. When *skipped_negations* is a list, the marker
+    and the base directory of each such rule are appended to it, for
+    :func:`report_ignore_file_exclusions`.
 
     The parser compiles every rule into one ordered list, because that ordering
     *is* git's precedence and splitting it per file would break it. That leaves no
@@ -1916,8 +2119,11 @@ def get_ash_ignorespec_with_attribution(
         except _IGNORE_RULE_ERRORS as error:
             # One pattern the parser refuses used to raise out of here and abort
             # the scan, while the pruning pre-pass tolerated the same pattern.
-            # Skipped and said: the rule applies to nothing, so the scan set is
-            # larger, never smaller. The rule is the repository's text, shown
+            # Skipped and said: the rule applies to nothing. A positive rule that
+            # is skipped leaves the scan set larger; a negation that is skipped
+            # leaves what an earlier rule excluded excluded, so the files it would
+            # have brought back are named afterwards
+            # (report_ignore_file_exclusions). The rule is the repository's text, shown
             # and not obeyed. The whole message is shown here, once, on one
             # line, with the rule quoted so its edges are visible: the sinks
             # keep tab, newline and carriage return of a plain message as they
@@ -1932,11 +2138,83 @@ def get_ash_ignorespec_with_attribution(
                 ),
                 extra=NO_MARKUP,
             )
+            if skipped_negations is not None and rule.lstrip().startswith("!"):
+                skipped_negations.append((current_marker, current_base_path))
             continue
         rule_ids_by_marker.setdefault(current_marker, []).extend(
             id(rule) for rule in parser.rules[added_from:]
         )
     return parser, rule_ids_by_marker
+
+
+def _hard_link_refusals(
+    lines: Sequence[str], root: Path
+) -> List[Tuple[str, str, Path]]:
+    """``("hardlink", marker, base)`` for each ignore file the report lists as
+    refused for a second hard link (a SKIPPED line, :func:`_skip_ignore_file`)."""
+    found: List[Tuple[str, str, Path]] = []
+    for line in lines:
+        if not line.startswith(SKIPPED_MARKER_PREFIX):
+            continue
+        body = line[len(SKIPPED_MARKER_PREFIX) :]
+        marker, separator, reason = body.removesuffix(MARKER_SUFFIX).rpartition(": ")
+        if not separator or REASON_HARDLINK not in reason:
+            continue
+        if marker.startswith(SOURCE_DIR_TOKEN):
+            relative = marker[len(SOURCE_DIR_TOKEN) :].lstrip("/")
+            parent = PurePosixPath(relative).parent
+            base = root if str(parent) == "." else root / parent
+        elif Path(marker).is_absolute():
+            base = Path(marker).parent
+        else:
+            base = root
+        found.append(("hardlink", marker, _confine_base_path(base, root, marker)))
+    return found
+
+
+def _warn_about_files_a_refused_source_may_have_kept(
+    path: str | Path,
+    paths_by_marker: Dict[str, List[str]],
+    sources: Sequence[Tuple[str, str, Path]],
+) -> None:
+    """One warning per refused source: the files below its directory that other
+    rules left out, which a negation in it may have brought back.
+
+    Over-approximate by design: every excluded file below the directory is named,
+    and the sentence says only what is true of each of them.
+    """
+    seen: set[Tuple[str, str]] = set()
+    for kind, marker, base in sources:
+        if (kind, marker) in seen:
+            continue
+        seen.add((kind, marker))
+        candidates = sorted(
+            {
+                relative_display(excluded, path)
+                for other, excluded_files in paths_by_marker.items()
+                if other not in (ASH_INCLUSIONS_MARKER, BUNDLED_CDK_MARKER)
+                for excluded in excluded_files
+                if Path(os.path.abspath(excluded)).is_relative_to(base)
+            }
+        )
+        if not candidates:
+            continue
+        noun = "file" if len(candidates) == 1 else "files"
+        if kind == "negation":
+            text = (
+                f"{marker} has a negation rule that could not be compiled (see "
+                f"the warning above), so it brings back none of the "
+                f"{len(candidates)} {noun} below its directory that other rules "
+                f"leave out of the scan set: {_named_with_count(candidates)}"
+            )
+        else:
+            text = (
+                f"{marker} was skipped (it has more than one hard link), so no "
+                f"negation in it brings back any of the {len(candidates)} {noun} "
+                "below its directory that other ignore files leave out of the "
+                f"scan set: {_named_with_count(candidates)}"
+            )
+        ASH_LOGGER.warning(shown_on_one_line(text), extra=NO_MARKUP)
 
 
 def report_ignore_file_exclusions(
@@ -1949,8 +2227,15 @@ def report_ignore_file_exclusions(
     pruned_counts: Optional[Dict[str, int]] = None,
     honored: bool = True,
     skipped_ignore_files: int = 0,
+    skipped_rule_sources: Sequence[Tuple[str, str, Path]] = (),
 ) -> dict[str, int]:
     """Log how many files each ignore file removed from the scan set.
+
+    *skipped_rule_sources* holds ``(kind, marker, base)`` for each negation that
+    could not be compiled (kind ``"negation"``) and each ignore file refused for a
+    second hard link (kind ``"hardlink"``): what git would have read there may have
+    brought files back, so the files below *base* that other rules left out are
+    named in one warning per source.
 
     Making nested ignore files work means ASH scans *less* than it used to: a
     vendored directory that ships its own ``.gitignore`` now takes its own source
@@ -2025,6 +2310,10 @@ def report_ignore_file_exclusions(
             continue
         counts[marker] = counts.get(marker, 0) + 1
         paths_by_marker.setdefault(marker, []).append(excluded_file)
+
+    _warn_about_files_a_refused_source_may_have_kept(
+        path, paths_by_marker, skipped_rule_sources
+    )
 
     for ignorefile, pruned in (pruned_counts or {}).items():
         marker = _source_dir_marker(path, ignorefile)
@@ -3906,16 +4195,23 @@ def scan_set(
         )
         for directory, found in own_output_counts.items():
             if found:
+                left_out_names = [
+                    relative_display(left, directory)
+                    for left in _files_in_own_output(directory, frozenset(all_files))
+                ]
                 ASH_LOGGER.warning(
-                    "%d %s already in ASH's output directory %s, and %s left out "
-                    "of the scan set: ASH does not scan its own output directory, "
-                    "whatever the ignore files say. Files from an earlier run are "
-                    "expected there. If these belong to the repository, write "
-                    "ASH's output outside the scanned tree with --output-dir.",
-                    found,
-                    "file was" if found == 1 else "files were",
-                    _source_dir_marker(source, directory),
-                    "it was" if found == 1 else "they were",
+                    shown_on_one_line(
+                        f"{found} {'file was' if found == 1 else 'files were'} "
+                        "already in ASH's output directory "
+                        f"{_source_dir_marker(source, directory)}, and "
+                        f"{'it was' if found == 1 else 'they were'} left out of "
+                        f"the scan set: {_named_with_count(left_out_names)}. ASH "
+                        "does not scan its own output directory, whatever the "
+                        "ignore files say. Files from an earlier run are expected "
+                        "there. If these belong to the repository, write ASH's "
+                        "output outside the scanned tree with --output-dir."
+                    ),
+                    extra=NO_MARKUP,
                 )
         ashignore_content = get_ash_ignorespec_lines(
             source,
@@ -3930,8 +4226,12 @@ def scan_set(
                 "honored for this scan (honor_ignore_files: false), so they remove "
                 "nothing from the scan set."
             )
+        refused_negations: List[Tuple[str, Path]] = []
         spec, rule_ids_by_marker = get_ash_ignorespec_with_attribution(
-            ashignore_content, source, debug=debug
+            ashignore_content,
+            source,
+            debug=debug,
+            skipped_negations=refused_negations,
         )
         ashscanset_list = get_files_not_matching_spec(
             source,
@@ -3965,6 +4265,10 @@ def scan_set(
                 for line in ashignore_content
                 if line.startswith(SKIPPED_MARKER_PREFIX)
             ),
+            skipped_rule_sources=[
+                ("negation", marker, base) for marker, base in refused_negations
+            ]
+            + _hard_link_refusals(ashignore_content, Path(os.path.abspath(source))),
         )
         if exclusions is not None:
             removed = _files_removed_by_ignore_files(
@@ -3995,14 +4299,30 @@ def scan_set(
         # recorded list is the restricted one and every read-back returns it.
         wanted = {str(entry) for entry in restrict_to}
         source_absolute = os.path.abspath(source)
-        kept_entries = [
-            entry
-            for entry in ashscanset_list
-            if os.path.relpath(os.path.abspath(entry), source_absolute).replace(
-                os.sep, "/"
+        kept_entries = []
+        matched_names: Set[str] = set()
+        for entry in ashscanset_list:
+            walked_name = os.path.relpath(os.path.abspath(entry), source_absolute)
+            walked_name = walked_name.replace(os.sep, "/")
+            if walked_name in wanted:
+                kept_entries.append(entry)
+                matched_names.add(walked_name)
+        unmatched = sorted(wanted - matched_names)
+        if unmatched:
+            ASH_LOGGER.warning(
+                shown_on_one_line(
+                    f"{len(unmatched)} staged "
+                    f"{'file is' if len(unmatched) == 1 else 'files are'} not in "
+                    f"the scan set, so {'it is' if len(unmatched) == 1 else 'they are'}"
+                    " not scanned this run (--staged): "
+                    f"{_named_with_count(unmatched)}. A staged file is scanned only "
+                    "when the walk finds it under the name git staged it with: an "
+                    "ignore file can leave it out, it can be missing from the "
+                    "working tree, or its name on disk can differ from the index "
+                    "in case or in Unicode normalization."
+                ),
+                extra=NO_MARKUP,
             )
-            in wanted
-        ]
         left_out = len(ashscanset_list) - len(kept_entries)
         if left_out:
             ASH_LOGGER.info(
@@ -4014,6 +4334,9 @@ def scan_set(
                 extra=NO_MARKUP,
             )
         ashscanset_list = kept_entries
+
+    if not imported:
+        _warn_about_record_form_twins(source, ashscanset_list)
 
     if output and not imported and (run_id is not None or write_lists):
         # One step: scanners that run in threads each reach this point with their
