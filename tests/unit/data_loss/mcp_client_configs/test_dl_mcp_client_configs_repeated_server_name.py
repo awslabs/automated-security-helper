@@ -47,6 +47,14 @@ pytestmark = pytest.mark.unit
 
 NOTES_SECOND = {"command": "notes-server-" + CANARY}
 
+# A server name that holds a control character and an ANSI escape sequence: the bell,
+# then the sequence that turns the text red. A report is read in viewers that act on
+# both, so neither may be written into it as it is.
+UNSAFE_NAME = "notes\x07\x1b[31m"
+# The same name as a report shows it: each control character as its escape, which is
+# text (a backslash, an x and two hex digits) and no control.
+SHOWN_NAME = "notes\\x07\\x1b[31m"
+
 # The fixture's servers with the planted value in each command, so a note that
 # quotes a value of the copy that is not read shows up.
 PLANTED_DOCUMENT = {
@@ -136,6 +144,30 @@ def test_the_scanner_names_the_shadowed_server_and_still_checks_the_rest(
         capture, ".mcp.json", "/mcpServers/notes", f"line {second}"
     )
     assert_not_echoed(ash_messages(capture) + [description(report)])
+
+
+def test_a_server_name_with_a_control_character_is_not_written_raw_into_the_report(
+    tmp_path, monkeypatch, capture
+):
+    others = {name: server for name, server in SERVERS.items() if name != "notes"}
+    document = {"mcpServers": {**others, UNSAFE_NAME: SERVERS["notes"]}}
+    text = json_text_with_repeated_member(
+        document, f"/mcpServers/{UNSAFE_NAME}", NOTES_SECOND
+    )
+    context = plugin_context(tmp_path, monkeypatch)
+    path = write_config(context, text)
+    started = refuse_process_starts(monkeypatch)
+    _, report = run_scanner(context, monkeypatch, [path])
+
+    assert started == []
+    written = description(report)
+    # The key holds the bell and the escape sequence, and neither reaches the report
+    # as it is.
+    assert "\x07" not in written
+    assert "\x1b" not in written
+    # The note that names the server is still there, with both shown as escapes.
+    assert f".mcp.json: /mcpServers/{SHOWN_NAME} is written more than once" in written
+    assert_not_echoed(ash_messages(capture) + [written])
 
 
 def test_the_converter_names_the_shadowed_server_and_still_writes_the_rest(

@@ -1064,6 +1064,13 @@ class McpConfigScanner(ScannerPluginBase[McpConfigScannerConfig]):
                 rules=[],
             )
         )
+        # A note names places built from the file's own keys, and report viewers act on
+        # control characters and escape sequences, so each element is shown as the log
+        # shows it: on one line, with controls written as escapes. The newline between
+        # elements is the report's own.
+        description = "\n".join(
+            shown_on_one_line(text) for text in [*self.errors[errors_before:], *notes]
+        )
         invocation = Invocation(
             commandLine=self.command,
             arguments=["--target", get_shortest_name(input=target)],
@@ -1071,7 +1078,7 @@ class McpConfigScanner(ScannerPluginBase[McpConfigScannerConfig]):
             endTimeUtc=self.end_time,
             executionSuccessful=True,
             exitCode=self.exit_code,
-            exitCodeDescription="\n".join([*self.errors[errors_before:], *notes]),
+            exitCodeDescription=description,
             workingDirectory=ArtifactLocation(uri=get_shortest_name(input=target)),
             properties=PropertyBag(tool=tool),
         )
