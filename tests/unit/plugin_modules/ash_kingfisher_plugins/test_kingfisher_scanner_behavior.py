@@ -435,12 +435,15 @@ class TestOfflineValidation:
 
 
 class TestLinkRule:
-    """Which link leaving the tree Kingfisher reads: a ``.git`` one, and no other.
+    """Which link leaving the tree Kingfisher reads: a ``.git`` one, or one in a
+    ``.git`` directory, and no other.
 
     v2.19.1 drops every link its walk meets (``src/input.rs`` L128-144). Its search
     for repositories joins ``.git`` to each directory and follows it
     (``src/scanner/roots.rs`` L131-133), and each repository found is opened with
-    gix for the audit record (``src/scanner/runner.rs`` L731-732).
+    gix for the audit record (``src/scanner/runner.rs`` L731-732), which reads its
+    HEAD and its shallow state (``src/scan_audit.rs`` L530 and L571-573) through
+    links, so a link inside the ``.git`` directory is read as well.
     """
 
     @pytest.mark.parametrize(
@@ -462,16 +465,37 @@ class TestLinkRule:
     @pytest.mark.parametrize(
         "path, is_directory",
         [
+            (".git/HEAD", False),
+            (".git/shallow", False),
+            (".git/refs/heads", True),
+            (".GIT/HEAD", False),
+            ("sub/.Git/modules/x/HEAD", False),
+            ("a/.git/objects/info/alternates", False),
+            (".git/anything/at/all", False),
+        ],
+    )
+    def test_a_link_below_a_git_directory_is_read_whatever_it_is_called(
+        self, tmp_path, path, is_directory
+    ):
+        """gix reads a repository's HEAD and shallow state through links."""
+        assert kingfisher_reads_link(LinkLeavingTree(path, is_directory), tmp_path)
+
+    @pytest.mark.parametrize(
+        "path, is_directory",
+        [
             ("link_out.txt", False),
             ("creds", True),
             (".venv/bin/python", False),
             (".gitignore", False),
             (".gitattributes", False),
             (".github", True),
+            (".github/workflows/ci.yml", False),
             (".git-credentials", False),
             ("x.git", True),
             ("git", True),
             ("repo.git/HEAD", False),
+            ("gitdata/HEAD", False),
+            ("a.git/b/HEAD", False),
         ],
     )
     def test_any_other_link_is_not_read(self, tmp_path, path, is_directory):
@@ -482,7 +506,8 @@ class TestLinkRule:
     sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
 )
 class TestLinks:
-    """A link leaving the tree stops the scan only when it is a ``.git`` link."""
+    """A link leaving the tree stops the scan only when it is a ``.git`` link or is
+    inside a ``.git`` directory."""
 
     @pytest.fixture
     def outside(self, tmp_path) -> Path:
@@ -510,6 +535,9 @@ class TestLinks:
             (".github", "dir"),
             ("x.git", "dir"),
             ("git", "dir"),
+            ("gitdata/HEAD", "secret.txt"),
+            (".github/hook", "secret.txt"),
+            ("repo.git/HEAD", "secret.txt"),
         ],
         ids=[
             "file",
@@ -520,6 +548,9 @@ class TestLinks:
             ".github",
             "x.git",
             "git",
+            "HEAD in a directory of another name",
+            "a file in .github",
+            "HEAD in a directory ending in .git",
         ],
     )
     def test_a_link_that_is_not_a_git_entry_is_run_on_and_never_named(
@@ -564,6 +595,40 @@ class TestLinks:
         text = str(refused.value)
         assert f"'{rel}': link leaves the scanned tree" in text, text
         assert "kingfisher's repository audit opens what a .git link leads to" in text
+        assert fake.calls == []
+
+    @pytest.mark.parametrize(
+        "rel, leads_to",
+        [
+            (".git/HEAD", "secret.txt"),
+            (".git/shallow", "secret.txt"),
+            (".GIT/HEAD", "secret.txt"),
+            ("sub/.git/modules/x/HEAD", "secret.txt"),
+            (".git/refs/heads", "dir"),
+        ],
+        ids=[
+            "HEAD in a git directory",
+            "shallow in a git directory",
+            "HEAD in a git directory of another case",
+            "HEAD of a submodule, nested",
+            "a directory in a git directory",
+        ],
+    )
+    def test_a_link_inside_a_git_directory_is_refused_before_the_tool_starts(
+        self, tree, tmp_path, outside, on_path, monkeypatch, rel, leads_to
+    ):
+        """A real ``.git`` directory whose ``HEAD`` leads outside the tree: gix reads
+        the repository's HEAD and shallow state through links."""
+        self._link(tree, rel, outside / leads_to)
+        fake = FakeKingfisher()
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        text = str(refused.value)
+        assert f"'{rel}': link leaves the scanned tree" in text, text
+        assert "a link inside a .git directory" in text
+        assert "--exclude-scanners kingfisher" in text
         assert fake.calls == []
 
     def test_the_first_git_link_in_path_order_is_the_one_named(
