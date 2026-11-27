@@ -1,6 +1,8 @@
 """A child config's list replaces the list its bases set: the rule holds and the
 entries it leaves out are named."""
 
+import re
+
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
@@ -145,13 +147,19 @@ def test_repeated_key_a_later_base_replaces_an_earlier_bases_list(tmp_path, capt
     config = resolve_config(source_dir=tmp_path)
 
     assert _rule_ids(config) == ["B404"]
-    assert_ash_warning_naming(
+    record = assert_ash_warning_naming(
         capture,
         "Base config ",
         "base2.yaml",
         "extended by",
         "an earlier base",
         "3 of the 3 entries",
+    )
+    # base2's own patch is applied inside base2, before it is merged over base.yaml,
+    # so the patch that keeps base.yaml's entries belongs in the extending file.
+    assert re.search(
+        r"patch add at /global_settings/suppressions/- in \S*\.ash\.yaml\.",
+        record.getMessage(),
     )
 
 

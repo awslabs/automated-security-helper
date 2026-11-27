@@ -4029,15 +4029,19 @@ def _report_chain_drops(
             text = _spelling_drop_text(drop, subject, name_every_key=True)
         else:
             pointer = _pointer_of(drop, name_every_key=True)
-            earlier = (
-                "that the configs it extends set"
-                if base is None
-                else "that an earlier base set"
-            )
+            if base is None:
+                earlier = "that the configs it extends set"
+                remedy = f"use a patch add at {pointer}/-"
+            else:
+                # A base's own patch is applied inside that base, before it is
+                # merged over the earlier base, so only the extending file's
+                # patch can keep the earlier base's entries.
+                earlier = "that an earlier base set"
+                remedy = f"use a patch add at {pointer}/- in {shown_file}"
             text = (
                 f"{subject} replaces the list at {pointer} {earlier}: "
-                f"{_list_count_text(drop)}. To add to that list instead, use a "
-                f"patch add at {pointer}/-."
+                f"{_list_count_text(drop)}. To add to that list instead, "
+                f"{remedy}."
             )
         _log_merge_report(_redacted_report(text, values))
 
