@@ -2711,18 +2711,22 @@ def _zip_extraction_key(name: str) -> str:
     """The path ``zipfile`` extracts member *name* to, as a ``/`` path.
 
     Built the way this platform's extraction builds it, so two members that land
-    on one file have one key. Everywhere, empty and ``.`` components are dropped.
-    On Windows the drive is stripped, each of ``:<>|"?*`` becomes ``_``, trailing
-    dots are cut from each component and components left empty are dropped, as
-    ``ZipFile`` does before it opens the file.
+    on one file have one key. Everywhere, empty, ``.`` and ``..`` components are
+    dropped, as ``ZipFile`` drops them when it builds the path. A ``..`` reaches
+    this function only when a NUL hides it from the member-name check, which
+    reads the name before the NUL cut that ``ZipFile`` applies. On Windows the
+    drive is stripped, each of ``:<>|"?*`` becomes ``_``, trailing dots and
+    spaces are cut from each component and components left empty are dropped.
+    ``ZipFile`` cuts dots only before Python 3.12, but Windows itself drops the
+    trailing spaces of a path component, so the cut is the same on every version.
     """
 
     if os.name == "nt":
         name = os.path.splitdrive(name.replace("/", "\\"))[1].replace("\\", "/")
-    parts = [part for part in name.split("/") if part not in ("", ".")]
+    parts = [part for part in name.split("/") if part not in ("", ".", "..")]
     if os.name == "nt":
         parts = [
-            part.translate(_WINDOWS_ILLEGAL_NAME_CHARS).rstrip(".") for part in parts
+            part.translate(_WINDOWS_ILLEGAL_NAME_CHARS).rstrip(" .") for part in parts
         ]
         parts = [part for part in parts if part]
     return "/".join(parts)

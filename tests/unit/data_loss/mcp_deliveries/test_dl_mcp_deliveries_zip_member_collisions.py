@@ -116,6 +116,22 @@ def test_a_name_cut_at_a_nul_collides_with_the_name_before_it(previous):
     assert_previous_kept(workspace, bound)
 
 
+def test_a_parent_part_hidden_by_a_nul_collides_with_the_name_it_reaches(previous):
+    # The member-name check reads the name as the archive spells it, where the
+    # last part is "..", a NUL and an "x", so it passes. Extraction reads the
+    # name cut at the NUL, drops the ".." and writes over src/app.py.
+    workspace, bound = previous
+    spelled = b"src/app.py/.." + bytes([0]) + b"x"
+    data = zip_bytes([README, APP_ONE, ("src/app.py/..Qx", b"print('two')\n"), GUIDE])
+    data = with_name_bytes_replaced(data, b"src/app.py/..Qx", spelled)
+    with pytest.raises(ValueError) as excinfo:
+        deliver_zip(data, session_id=SESSION, workspace_root=workspace)
+    assert_refusal(
+        excinfo, ValueError, "'src/app.py'", "'src/app.py/..'", "both extract to"
+    )
+    assert_previous_kept(workspace, bound)
+
+
 @pytest.mark.skipif(
     sys.platform in ("darwin", "win32"),
     reason="only case-folding volumes merge the two names",
@@ -193,6 +209,9 @@ def refusal_of(data: bytes, workspace) -> str:
     [
         pytest.param("docs/a?.md", "docs/a_.md", "docs/a_.md", id="illegal-character"),
         pytest.param("docs/notes.", "docs/notes", "docs/notes", id="trailing-dot"),
+        pytest.param("docs/notes ", "docs/notes", "docs/notes", id="trailing-space"),
+        pytest.param("docs /a.md", "docs/a.md", "docs/a.md", id="directory-space"),
+        pytest.param("C:foo", "foo", "foo", id="drive-letter"),
     ],
 )
 def test_names_windows_extraction_maps_to_one_file_refuse_the_archive(
@@ -206,12 +225,21 @@ def test_names_windows_extraction_maps_to_one_file_refuse_the_archive(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX keeps both names")
-def test_names_windows_would_map_to_one_file_are_both_kept_elsewhere(previous):
+@pytest.mark.parametrize(
+    "first,second",
+    [
+        pytest.param("docs/a?.md", "docs/a_.md", id="illegal-character"),
+        pytest.param("docs/notes ", "docs/notes", id="trailing-space"),
+    ],
+)
+def test_names_windows_would_map_to_one_file_are_both_kept_elsewhere(
+    previous, first, second
+):
     workspace, _ = previous
-    data = zip_bytes([README, ("docs/a?.md", b"first\n"), ("docs/a_.md", b"second\n")])
+    data = zip_bytes([README, (first, b"first\n"), (second, b"second\n")])
     tree = read_tree(deliver_zip(data, session_id=SESSION, workspace_root=workspace))
-    assert tree["docs/a?.md"] == b"first\n"
-    assert tree["docs/a_.md"] == b"second\n"
+    assert tree[first] == b"first\n"
+    assert tree[second] == b"second\n"
 
 
 def test_a_member_with_an_empty_name_refuses_the_archive(previous):
