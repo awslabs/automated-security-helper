@@ -23,11 +23,12 @@ directory holding `queries` and `libraries` and `<out>` the report directory:
 kics scan --no-progress --no-color --silent --disable-secrets \
   --disable-full-descriptions --ignore-on-exit=results --exclude-gitignore \
   --report-formats=json,sarif --output-name=kics --output-path=<out> \
-  --config=<out>/stub.json --queries-path=<assets>/queries \
+  --config=<out>/kics-no-config.json --queries-path=<assets>/queries \
   --libraries-path=<assets>/libraries --path=.
 ```
 
-`stub.json` holds `{}`.
+`kics-no-config.json` holds `{}`. The scanner writes it in the report directory and
+passes it with `--config`, so KICS reads no `kics.config` from the scanned directory.
 
 ## Environment
 
@@ -39,8 +40,10 @@ sends" lists them).
 
 ## What the captures ran with
 
-Both captures ran the argv above without `--disable-full-descriptions`, and both exited
-0. ASH added that flag and the environment after the captures, so no capture used either.
+Both captures ran the argv above without `--disable-full-descriptions`, with `--config`
+naming a file called `stub.json` (the argv in `../transcripts.json` shows it) instead of
+`kics-no-config.json`, and both exited 0. The file held `{}`, as the scanner's does. ASH
+added the flag and the environment after the captures, so no capture used either.
 
 ## Files
 

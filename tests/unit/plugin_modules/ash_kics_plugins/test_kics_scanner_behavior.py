@@ -1295,9 +1295,10 @@ class TestCapturedReports:
     """The reports a real ``kics scan`` (v2.1.20) wrote, committed as captured.
 
     ``captured/README.md`` records the argv and the environment the scanner builds, what
-    the captures ran with (the argv without ``--disable-full-descriptions``, and none
-    of the environment), the tool version and how to refresh them. Unlike the synthetic
-    documents above, these were not shaped by this test file.
+    the captures ran with (the argv without ``--disable-full-descriptions``, with the
+    empty config named ``stub.json``, and none of the environment), the tool version
+    and how to refresh them. Unlike the synthetic documents above, these were not
+    shaped by this test file.
     """
 
     def test_the_captures_exist_and_name_the_pinned_version(self):
