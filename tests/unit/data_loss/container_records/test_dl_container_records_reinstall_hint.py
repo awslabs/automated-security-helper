@@ -75,6 +75,11 @@ def _install(dist_info: Path, text: str) -> None:
     write_text(dist_info / "direct_url.json", text)
 
 
+def _install_commit(dist_info: Path, commit: str) -> None:
+    document = with_value_at(_record(), "/vcs_info/commit_id", commit)
+    _install(dist_info, json_text(document))
+
+
 # Rows the base reports nowhere: the release form with no line.
 
 
@@ -231,6 +236,63 @@ def test_a_reason_is_said_once_per_process(dist_info, capture):
     assert len(said) == 1
 
 
+@pytest.mark.parametrize(
+    "commit",
+    [
+        "c" * 39,
+        "c" * 41,
+        "c" * 63,
+        "c" * 65,
+        "g" * 40,
+        "v3.6.2",
+        " " + "c" * 40,
+        "c" * 40 + "\n",
+        chr(0x663) * 40,
+    ],
+    ids=[
+        "one-short-of-sha1",
+        "one-past-sha1",
+        "one-short-of-sha256",
+        "one-past-sha256",
+        "not-hex",
+        "a-tag-name",
+        "leading-space",
+        "trailing-newline",
+        "non-ascii-digits",
+    ],
+)
+def test_a_commit_that_is_not_a_full_hash_is_refused_and_named(
+    dist_info, capture, commit
+):
+    _install_commit(dist_info, commit)
+
+    hint = ash_install.ash_install_arguments()
+
+    assert hint == RELEASE
+    assert_ash_warning_naming(capture, "direct_url.json", "commit_id", "commit hash")
+
+
+def test_an_oversized_commit_is_refused_and_not_echoed(dist_info, capture):
+    _install_commit(dist_info, CANARY + "c" * (1 << 20))
+
+    hint = ash_install.ash_install_arguments()
+
+    assert hint == RELEASE
+    assert_ash_warning_naming(capture, "direct_url.json", "commit_id", "commit hash")
+    assert_not_echoed(ash_messages(capture))
+
+
+def test_a_lone_surrogate_commit_is_refused_and_named(dist_info, capture):
+    _install(
+        dist_info, json_text_with_lone_surrogate_at(_record(), "/vcs_info/commit_id")
+    )
+
+    hint = ash_install.ash_install_arguments()
+
+    assert hint == RELEASE
+    assert_ash_warning_naming(capture, "direct_url.json", "commit_id", "commit hash")
+
+
 # PIN rows: nothing is lost at the base.
 
 
@@ -259,26 +321,19 @@ def test_an_unknown_vcs_is_written_as_recorded(dist_info, capture):
     assert_no_ash_warning(capture)
 
 
-def test_an_oversized_commit_is_written_as_recorded(dist_info, capture):
-    commit = "c" * (1 << 20)
-    document = with_value_at(_record(), "/vcs_info/commit_id", commit)
-    _install(dist_info, json_text(document))
+@pytest.mark.parametrize(
+    "commit",
+    ["c" * 64, "ABCDEF0123" * 4, "aB3d" * 16],
+    ids=["sha256", "upper-case-sha1", "mixed-case-sha256"],
+)
+def test_a_full_commit_hash_in_either_case_is_written_as_recorded(
+    dist_info, capture, commit
+):
+    _install_commit(dist_info, commit)
 
     hint = ash_install.ash_install_arguments()
 
     assert hint == shlex.quote(f"git+{GIT_URL}@{commit}")
-    assert_no_ash_warning(capture)
-
-
-def test_a_lone_surrogate_commit_is_written_as_recorded(dist_info, capture):
-    _install(
-        dist_info, json_text_with_lone_surrogate_at(_record(), "/vcs_info/commit_id")
-    )
-
-    hint = ash_install.ash_install_arguments()
-
-    assert GIT_URL in hint
-    assert hint != RELEASE
     assert_no_ash_warning(capture)
 
 

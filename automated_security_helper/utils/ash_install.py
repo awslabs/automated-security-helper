@@ -617,7 +617,8 @@ def _recorded_source(record: Any) -> Optional[Tuple[str, str]]:
     ``kind`` is ``"url"`` for a git commit or an archive (a local archive as a
     ``file:`` URL), ``"path"`` for a local directory, and ``"editable"`` for an
     editable directory. A record without the field its kind needs (a git record
-    with no commit, a directory record whose URL is not a local path) is
+    with no commit or a commit that is no full commit hash, a directory record
+    whose URL is not a local path) is
     unusable rather than guessed at, and so is a local directory, archive or
     clone that no longer exists: the container image installs ASH from a wheel
     and then deletes it, and a ``git+file://`` install names a clone that can
@@ -628,6 +629,12 @@ def _recorded_source(record: Any) -> Optional[Tuple[str, str]]:
     the hint is built while something else is being reported.
     """
     return _recorded_source_or_reason(record)[0]
+
+
+#: A full commit hash, as git writes one: 40 hex characters, or 64 for a
+#: repository that hashes with SHA-256. The hint prints the commit into a command
+#: and into the results, so only that shape is taken from a record.
+_COMMIT_HASH = re.compile(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})")
 
 
 def _recorded_source_or_reason(
@@ -652,6 +659,14 @@ def _recorded_source_or_reason(
         commit = vcs_info.get("commit_id")
         if not (isinstance(vcs, str) and vcs and isinstance(commit, str) and commit):
             return None, "has a vcs_info with no vcs or no commit_id"
+        if not _COMMIT_HASH.fullmatch(commit):
+            return (
+                None,
+                (
+                    "has a vcs_info whose commit_id is not a full commit hash "
+                    "(40 or 64 hex characters)"
+                ),
+            )
         clone = _local_path_from_file_url(url)
         if clone is not None and not _is_dir(clone):
             # A clone on this host that is gone, as a local directory or archive
