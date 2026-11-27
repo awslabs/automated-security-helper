@@ -42,14 +42,27 @@ def _max_version_length() -> int:
     raise AssertionError("Version carries no max_length")
 
 
+_HEADER = ("bomFormat", "specVersion", "version", "serialNumber", "metadata")
+
+
+def _as_written(component: dict) -> tuple:
+    """What a component carries that a merge and the readers go by."""
+    return (component.get("type"), component.get("bom-ref"), *component_key(component))
+
+
 def test_the_sbom_as_written_validates_and_dumps_back_equal():
     model = CycloneDXReport.model_validate(INCOMING)
 
+    # Every field of the report, its metadata and a component that INCOMING does
+    # not set defaults to None, so the dump without Nones holds what it sets.
     dumped = model.model_dump(by_alias=True, exclude_none=True, mode="json")
 
-    assert [component_key(c) for c in dumped["components"]] == [
-        component_key(c) for c in INCOMING["components"]
+    assert [_as_written(c) for c in dumped["components"]] == [
+        _as_written(c) for c in INCOMING["components"]
     ]
+    assert {name: dumped.get(name) for name in _HEADER} == {
+        name: INCOMING[name] for name in _HEADER
+    }
     assert dependencies_of(model) == {
         "pkg:pypi/jinja2@3.1.4": ["pkg:pypi/markupsafe@2.1.5"]
     }
@@ -125,47 +138,70 @@ def test_a_document_cut_inside_a_component_is_refused():
 _PLANTED_BYTES = b"dl-" + UNDECODABLE_UTF8 + b"marker"
 
 
+def _text_with_undecodable_name() -> bytes:
+    text = json_text(with_value_at(INCOMING, "/components/1/name", "dl-marker"))
+    planted = text.encode("utf-8").replace(b"dl-marker", _PLANTED_BYTES)
+    assert _PLANTED_BYTES in planted
+    return planted
+
+
+def _second_name(model: CycloneDXReport) -> str:
+    return model.components[1].name
+
+
+def _second_version(model: CycloneDXReport) -> str | None:
+    version = model.components[1].version
+    return None if version is None else version.root
+
+
+def _what_the_model_did(text: str | bytes, read) -> tuple[CycloneDXReport | None, str]:
+    """The model, or None, and a text that names the outcome: "refused", or the
+    value read back from the second component through ascii()."""
+    try:
+        model = CycloneDXReport.model_validate_json(text)
+    except ValidationError:
+        return None, "refused"
+    return model, ascii(read(model))
+
+
 @pytest.mark.parametrize(
-    ("build", "unchanged"),
+    ("build", "read", "expected"),
     [
         pytest.param(
             lambda: json_text_with_lone_surrogate_at(INCOMING, "/components/1/name"),
-            {"jinja2"},
+            _second_name,
+            "refused",
             id="lone-surrogate",
         ),
         pytest.param(
-            lambda: (
-                json_text(with_value_at(INCOMING, "/components/1/name", "dl-marker"))
-                .encode("utf-8")
-                .replace(b"dl-marker", _PLANTED_BYTES)
-            ),
-            {"jinja2", "dl-marker"},
+            _text_with_undecodable_name,
+            _second_name,
+            "refused",
             id="undecodable-bytes",
+        ),
+        pytest.param(
+            lambda: json_text_with_repeated_member(
+                INCOMING, "/components/1/version", "9.9.9"
+            ),
+            _second_version,
+            ascii("9.9.9"),
+            id="repeated-key",
         ),
     ],
 )
-def test_invalid_unicode_is_refused_or_kept_never_silently_changed(build, unchanged):
-    """Either the model refuses it, or it keeps the text it was given; it never
-    turns it into the name before the plant or into the name with the plant dropped."""
-    text = build()
-    if isinstance(text, bytes):
-        assert _PLANTED_BYTES in text
-    try:
-        model = CycloneDXReport.model_validate_json(text)
-    except (ValidationError, ValueError):
-        return
-    names = [str(component.name) for component in model.components or []]
-    assert names[0] == "idna" and names[2] == "markupsafe"
-    assert names[1] not in unchanged
+def test_the_model_gives_the_outcome_pinned_for_one_out_of_spec_text(
+    build, read, expected
+):
+    """One text out of spec in the second component, one outcome per case: the
+    model refuses a lone surrogate escape and undecodable bytes, and keeps the
+    last of two equal keys. Any other outcome is named in the failure."""
+    model, observed = _what_the_model_did(build(), read)
 
-
-def test_a_repeated_version_in_one_component_is_refused_or_keeps_the_last():
-    """MEASURE: the first run records which. A model that kept the FIRST value
-    would fail here; one that keeps the last silently is recorded as passing."""
-    text = json_text_with_repeated_member(INCOMING, "/components/1/version", "9.9.9")
-    try:
-        model = CycloneDXReport.model_validate_json(text)
-    except (ValidationError, ValueError):
-        return
-    jinja = model.components[1]
-    assert jinja.version is not None and jinja.version.root == "9.9.9"
+    assert observed == expected, f"the model gave {observed}, expected {expected}"
+    if model is not None:
+        dumped = model.model_dump(by_alias=True, exclude_none=True, mode="json")
+        siblings = (dumped["components"][0], dumped["components"][2])
+        assert [component_key(c) for c in siblings] == [
+            component_key(INCOMING["components"][0]),
+            component_key(INCOMING["components"][2]),
+        ]
