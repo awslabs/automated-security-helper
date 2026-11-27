@@ -10,6 +10,7 @@ git is replaced by a stand-in that answers with data; nothing is cloned.
 import locale
 import os
 import sys
+import time
 from unittest.mock import patch
 
 import pytest
@@ -302,6 +303,23 @@ def test_a_listing_that_fails_does_not_fail_the_delivery(
     assert subcommands(runner) == ["clone", "fetch", "checkout", "ls-files"]
 
 
+def test_a_listing_that_runs_too_long_is_reported_as_a_timeout(tmp_path, capture):
+    timeout = sd.GitTimeoutError(
+        "git ls-files did not finish within 600 seconds and was stopped"
+    )
+    runner = fake_git(DELIVERED, listed=LISTED, listing_raises=timeout)
+    collided = []
+    deliver(tmp_path, runner, ref="main", collided=collided)
+    # The delivery goes on, and the one warning says it was a time limit, not that
+    # git could not be run.
+    assert collided == []
+    record = assert_ash_warning_naming(
+        capture, "git ls-files", "did not finish", "not named"
+    )
+    assert "could not be run" not in record.getMessage()
+    assert len(ash_warnings(capture)) == 1
+
+
 def test_two_spellings_the_volume_writes_apart_are_not_named(
     tmp_path, capture, case_sensitive_volume
 ):
@@ -412,3 +430,31 @@ def test_a_listing_keeps_every_byte_git_wrote_on_posix():
     text = sd._git_paths_text(raw, windows=False)
     assert "\r" in text
     assert os.fsencode(text) == raw
+
+
+class _ClosedPipes:
+    """A process whose pipes are closed: waiting for it answers nothing."""
+
+    def communicate(self, timeout=None):
+        return b"", b""
+
+
+@pytest.mark.parametrize(
+    "name, args",
+    [
+        ("ls-files", ["-C", "tree", "ls-files", "-z"]),
+        (
+            "rev-parse",
+            ["-C", "tree", "rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+        ),
+    ],
+    ids=["ls-files", "rev-parse"],
+)
+def test_a_command_that_times_out_is_named_in_its_message(monkeypatch, name, args):
+    stopped = []
+    monkeypatch.setattr(sd, "_stop_process_group", stopped.append)
+    process = _ClosedPipes()
+    with pytest.raises(sd.GitTimeoutError) as raised:
+        sd._await_git(["git", *args], process, time.monotonic() - 1, None)
+    assert str(raised.value).startswith(f"git {name} did not finish")
+    assert stopped == [process]

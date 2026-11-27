@@ -162,7 +162,7 @@ logger = ASH_LOGGER
 #: Runs ``set_source_git``. A scan or any other ``asyncio.to_thread`` caller shares
 #: the loop's default executor, so a clone that waits on a slow remote would take
 #: a worker a scan needs; clones get their own, bounded. A clone holds a worker for
-#: up to three git commands of 10 minutes each, so this pool is kept apart from
+#: up to four git commands of 10 minutes each, so this pool is kept apart from
 #: the one the quick deliveries use: sessions are cheap to open, and
 #: ``CLONE_MAX_WORKERS`` cloning sessions fill it without delaying a chunk, a
 #: clear or a finalize of any tenant.

@@ -1098,10 +1098,12 @@ _GIT_CONFIG = (
 #: The program a delivery runs as git. A tuple so a test can name a stand-in.
 _GIT_ARGV: Tuple[str, ...] = (GIT_PROGRAM,)
 
-#: Seconds each git command of a delivery (the clone, and for a ref the fetch
-#: and the checkout) may run. A command still running then is stopped together
-#: with every process it started, and the delivery fails with
-#: :class:`GitTimeoutError`.
+#: Seconds each git command of a delivery may run: the clone, the check that a
+#: clone without a ref holds a commit, and for a ref the fetch, the checkout and
+#: the listing of what the checkout wrote. A command still running then is
+#: stopped together with every process it started, and the delivery fails with
+#: :class:`GitTimeoutError`, except for the listing: its timeout is logged, and
+#: the paths the volume merged are not named.
 GIT_TIMEOUT_SECONDS = 600
 
 
@@ -1421,7 +1423,12 @@ def _await_git(
         with contextlib.suppress(subprocess.TimeoutExpired):
             process.communicate(timeout=10)
         subcommand = next(
-            (part for part in cmd if part in ("clone", "fetch", "checkout")), "command"
+            (
+                part
+                for part in cmd
+                if part in ("clone", "rev-parse", "fetch", "checkout", "ls-files")
+            ),
+            "command",
         )
         raise GitTimeoutError(
             f"git {subcommand} did not finish within {GIT_TIMEOUT_SECONDS} seconds and "
@@ -2478,7 +2485,15 @@ def _report_merged_paths(
             what="git ls-files",
             error_type=McpErrorType.GIT_CHECKOUT_FAILED.value,
         )
-    except (GitCommandError, GitTimeoutError) as e:
+    except GitTimeoutError as e:
+        _logger.warning(
+            "git ls-files ran past its time limit while looking for repository "
+            "paths this volume merged (%s); the paths it merged, if any, are "
+            "not named",
+            e,
+        )
+        return []
+    except GitCommandError as e:
         _logger.warning(
             "git ls-files could not be run to look for repository paths this "
             "volume merged (%s); the paths it merged, if any, are not named",
