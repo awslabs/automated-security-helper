@@ -68,12 +68,15 @@ a new one cannot be added without deciding which:
   v2.1.20 source, which its scanner module cites). Its ``--exclude-paths`` matches by
   file identity, so it cannot name a link. So it refuses a target holding such a link,
   and is run on every other tree. ``LINK_CASES`` holds the trees.
-- dependency-check walks with Ant, which follows no link, but its npm, yarn and pnpm
-  analyzers open the ``package.json`` beside a walked lock file and the packages under
+- dependency-check walks with Ant, which follows no link, but its npm analyzers open
+  the ``package.json`` beside a walked lock file and the packages under
   ``node_modules`` through any link, and read each ``packages`` key of an npm lock as
-  a path (read from its v13.0.0 source, which its scanner module cites). So it refuses
-  a target holding a link at such a path, and one whose lock names a path outside the
-  tree, and is run on every other tree. ``LINK_CASES`` holds the trees.
+  a path (read from its v13.0.0 source, which its scanner module cites). The module
+  also refuses a ``package.json`` link beside ``yarn.lock`` or ``pnpm-lock.yaml``,
+  whose analyzers ASH turns off, because the source was not read for what its other
+  analyzers open beside a file. So it refuses a target holding a link at such a path,
+  and one whose lock names a path outside the tree, and is run on every other tree.
+  ``LINK_CASES`` holds the trees.
 - ggshield reads a link to a file and sends what it leads to, under the link's own
   name, and enters no link to a directory (read from its 1.56.1 source, which its
   scanner module cites). Its ``--exclude`` names one path, so each link to a file that
@@ -189,11 +192,13 @@ LINK_HANDLING = {
     # cannot name a link (kics_scanner.py, "Links leaving the tree": the v2.1.20
     # source, read and not run). The trees are LINK_CASES's.
     "kics": REFUSES_A_REACHABLE_LINK,
-    # dependency-check's walk follows no link, but its npm, yarn and pnpm analyzers
-    # open the package.json beside a lock file and the packages under node_modules
-    # through one, and read each packages key of an npm lock as a path
+    # dependency-check's walk follows no link, but its npm analyzers open the
+    # package.json beside a lock file and the packages under node_modules through
+    # one, and read each packages key of an npm lock as a path
     # (dependency_check_scanner.py, "Links leaving the tree": the v13.0.0 source, read
-    # and not run). The trees are LINK_CASES's.
+    # and not run). A package.json link beside yarn.lock or pnpm-lock.yaml is refused
+    # too, though ASH turns off the analyzers that read them. The trees are
+    # LINK_CASES's.
     "dependency-check": REFUSES_A_REACHABLE_LINK,
     # ggshield reads a link to a file and uploads what it leads to, and enters no link
     # to a directory; its --exclude names one path as //<resolved path>

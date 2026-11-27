@@ -23312,6 +23312,48 @@ def test_the_dependency_check_page_lists_the_six_analyzers_that_start_a_program(
 
 
 @pytest.mark.unit
+def test_the_dependency_check_page_names_the_lock_files_a_package_json_link_is_refused_beside(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """dependency_check-plugin.md (What is scanned, Links leaving the tree).
+
+    The module's ``NODE_LOCK_FILES`` is the list of lock files beside which a
+    ``package.json`` link is refused, and the page names each of them. ASH turns off
+    the yarn audit and pnpm audit analyzers, which read two of the four, so the page
+    says they are off and why the two lock files stay in the list: the source read did
+    not survey the tool's other analyzers for what they open beside a file. A lock file
+    added to or dropped from the constant fails here until the page says so, and the
+    argv of one run is read for the two flags.
+    """
+    monkeypatch.delenv("NVD_API_KEY", raising=False)
+    from automated_security_helper.plugin_modules.ash_dependency_check_plugins import (
+        dependency_check_scanner as module,
+    )
+
+    # NODE_LOCK_FILES, the four lock files a package.json link is refused beside.
+    assert sorted(module.NODE_LOCK_FILES) == [
+        "npm-shrinkwrap.json",
+        "package-lock.json",
+        "pnpm-lock.yaml",
+        "yarn.lock",
+    ]
+    assert_on_page(
+        DEPENDENCY_CHECK_PLUGIN,
+        "the npm audit analyzer reads the `package.json` beside a `package-lock.json` "
+        "or `npm-shrinkwrap.json`, and the npm package analyzer reads `node_modules` "
+        "and the packages under it, below a directory that holds a `package.json` or "
+        "an npm lock file. The yarn audit and pnpm audit analyzers read the "
+        "`package.json` beside a `yarn.lock` or `pnpm-lock.yaml`. ASH turns both off, "
+        "and still refuses a link at that path, because the source read did not "
+        "survey the tool's other analyzers for what they open beside a file.",
+    )
+    # _build_arguments, the two flags that turn those analyzers off.
+    scanner, source, report = _alpha_scanner(module.DependencyCheckScanner, tmp_path)
+    argv = scanner._build_arguments(source, report)
+    assert "--disableYarnAudit" in argv and "--disablePnpmAudit" in argv, argv
+
+
+@pytest.mark.unit
 def test_the_coverage_page_lists_dependency_check_for_what_its_argv_reads(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -190,8 +190,8 @@ modules unless named.
   ``yarn.lock`` (``YarnAuditAnalyzer.java`` L321), and the pnpm audit analyzer runs
   ``pnpm audit`` in the directory of a walked ``pnpm-lock.yaml``
   (``PnpmAuditAnalyzer.java`` L215-216). The first three are on by default
-  (``dependencycheck.properties`` L106-108); the pnpm one's default was not read, and
-  it is treated as on.
+  (``dependencycheck.properties`` L106-108), and so is the pnpm one (L109). ASH turns
+  the yarn audit and pnpm audit analyzers off (see Invocation).
 * The npm package analyzer also joins each key of a lock file's ``packages`` object to
   the directory holding the lock (``NodePackageAnalyzer.java`` L369-372), so a key with
   a ``..`` segment reaches outside it with no link at all. The npm analyzers refuse a
@@ -203,20 +203,23 @@ regular ``package-lock.json``, ``npm-shrinkwrap.json``, ``yarn.lock`` or
 ``pnpm-lock.yaml``; or when it leads to a directory and is named ``node_modules``,
 ``node_modules/<name>`` or ``node_modules/@<scope>/<name>``, or is the ``package.json``
 inside one of those packages, below a directory that holds a regular ``package.json``
-or npm lock file. Every other link is left alone, since the walk never reaches it. A
-target is also refused when a regular npm lock file holds a ``packages`` key that,
-joined to the lock's directory and resolved, leaves the target; a key such as
-``../shared`` that stays inside it reads tree content and is left alone.
+or npm lock file. ``yarn.lock`` and ``pnpm-lock.yaml`` stay in the list although ASH
+turns off the analyzers that read them, because the source was not read for what the
+tool's other analyzers open beside a file (see Not covered). Every other link is left
+alone, since the walk never reaches it. A target is also refused when a regular npm
+lock file holds a ``packages`` key that, joined to the lock's directory and resolved,
+leaves the target; a key such as ``../shared`` that stays inside it reads tree content
+and is left alone.
 
 Not covered. The MSBuild analyzer looks for ``Directory.Build.props`` and
 ``Directory.Packages.props`` in the project directory and in every parent up to the
 filesystem root, and follows relative ``<Import>`` paths
-(``MSBuildProjectAnalyzer.java`` L253-258, L302-307 and L320); it is turned off by
-``--disableMSBuild``, which is not on this branch yet, so no rule is written for it.
-The other analyzers on by default (Jar, Assembly, bundle-audit, Nuspec, NuGet,
-Composer, Python, pip, Swift, Dart and others) were not read for sibling or parent
-reads, and the programs the analyzers start (yarn, pnpm, bundle-audit) make reads of
-their own.
+(``MSBuildProjectAnalyzer.java`` L253-258, L302-307 and L320); ``--disableMSBuild``
+turns it off (see Invocation), so no rule is written for it. The six analyzers that
+start a program are off too, so no rule is written for the reads of the programs they
+would start. The analyzers other than the npm package, npm audit, yarn audit, pnpm
+audit, MSBuild, RetireJS and archive analyzers were not read for sibling or parent
+reads, so no rule covers what they open.
 
 Offline
 -------
@@ -455,8 +458,11 @@ def dependency_check_environment(parent: Mapping[str, str]) -> Dict[str, str]:
 #: L369-372).
 NPM_LOCK_FILES = ("package-lock.json", "npm-shrinkwrap.json")
 
-#: The lock files beside which an audit analyzer reads ``package.json`` (``NodeAudit``,
-#: ``YarnAudit`` and ``PnpmAudit`` analyzers; see "Links leaving the tree").
+#: The lock files beside which a ``package.json`` link is refused. The NodeAudit
+#: analyzer reads ``package.json`` beside the npm lock files. ``yarn.lock`` and
+#: ``pnpm-lock.yaml`` stay although ASH turns off the YarnAudit and PnpmAudit analyzers
+#: that read them: the source was not read for what the tool's other analyzers open
+#: beside a file (see "Links leaving the tree").
 NODE_LOCK_FILES = (*NPM_LOCK_FILES, "yarn.lock", "pnpm-lock.yaml")
 
 #: The manifest the npm analyzers read for a package, and the directory they read it
@@ -970,9 +976,9 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
         refusal = reachable_link_refusal(
             target,
             "dependency-check",
-            "dependency-check does not follow a link while it walks, but its npm, "
-            "yarn and pnpm analyzers open the package.json beside a lock file and "
-            "the packages under node_modules through a link, and it has no option "
+            "dependency-check does not follow a link while it walks, but some of "
+            "its analyzers open the package.json beside a lock file and the "
+            "packages under node_modules through a link, and it has no option "
             "that leaves one out. Remove the link, or use --exclude-scanners "
             "dependency-check.",
             dependency_check_reads_link,

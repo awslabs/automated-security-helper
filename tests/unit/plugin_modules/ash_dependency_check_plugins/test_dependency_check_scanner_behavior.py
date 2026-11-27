@@ -489,6 +489,21 @@ class TestLinkRule:
 
         assert dependency_check_reads_link(link, tmp_path)
 
+    def test_the_module_text_says_why_the_yarn_and_pnpm_lock_files_stay_in_the_rule(
+        self,
+    ):
+        """ASH turns off the yarn audit and pnpm audit analyzers, yet ``yarn.lock``
+        and ``pnpm-lock.yaml`` stay in ``NODE_LOCK_FILES``: the source was not read for
+        what the tool's other analyzers open beside a file. The module text says so,
+        and the constant still names both."""
+        text = " ".join((ds.__doc__ or "").split())
+        assert (
+            "``yarn.lock`` and ``pnpm-lock.yaml`` stay in the list although ASH turns "
+            "off the analyzers that read them, because the source was not read for "
+            "what the tool's other analyzers open beside a file (see Not covered)."
+        ) in text
+        assert {"yarn.lock", "pnpm-lock.yaml"} <= set(ds.NODE_LOCK_FILES)
+
     def test_a_package_json_link_with_no_lock_file_beside_it_is_not_read(
         self, tmp_path
     ):
