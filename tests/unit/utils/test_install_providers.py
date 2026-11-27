@@ -43,6 +43,9 @@ DEFAULT = ip.RouteContext(platform_name="linux", arch="amd64", bin_dir=Path("/x/
 EXPLICIT = ip.RouteContext(
     platform_name="linux", arch="amd64", bin_dir=Path("/x/bin"), explicit=True
 )
+ROOT = ip.RouteContext(
+    platform_name="linux", arch="amd64", bin_dir=None, is_root=True, explicit=True
+)
 UV_TOOL = [
     "uv",
     "tool",
@@ -102,6 +105,21 @@ def test_recognizer_passes_apt_npm_gem_shell_and_pinned_commands_to_their_owners
 @pytest.mark.parametrize(
     "argv",
     [
+        ["apk", "add", "x"],
+        ["apk", "--no-cache", "--no-interactive", "add", "x"],
+        ["/sbin/apk", "add", "x"],
+    ],
+)
+def test_recognizer_passes_an_apk_command_to_the_apk_provider(argv):
+    request = ip.classify_install_command(argv)
+
+    assert request.kind == ip.CommandKind.NATIVE_PACKAGE
+    assert request.native_provider == "apk"
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
         UV_TOOL,
         ["apt-get", "install", "-y", "jq=1.7"],
         ["gem", "install", "cfn-nag"],
@@ -117,6 +135,25 @@ def test_the_default_route_rebuilds_the_declared_argv_byte_for_byte(argv):
     assert isinstance(route, ip.Route), route
     assert _argvs(route) == [argv]
     assert route.provider == request.native_provider
+    assert route.skipped == ()
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["apk", "add", "jq"],
+        ["apk", "--no-cache", "--no-interactive", "add", "jq"],
+        ["apk", "add", "--no-cache", "jq=1.7.1-r0"],
+    ],
+)
+def test_the_default_route_of_an_apk_add_is_the_declared_argv_owned_by_apk(argv):
+    request = ip.classify_install_command(argv, False, "jq-like")
+
+    route = ip.route_install(request, ip.EnvOptions(), providers=None, context=DEFAULT)
+
+    assert isinstance(route, ip.Route), route
+    assert _argvs(route) == [argv]
+    assert route.provider == "apk"
     assert route.skipped == ()
 
 
@@ -238,6 +275,123 @@ def test_a_manager_with_no_row_for_the_tool_is_refused_naming_the_missing_row():
 
     assert isinstance(refused, ip.Refused)
     assert "facet has no apt row for unknown-tool" in refused.text
+
+
+def _with_a_row(monkeypatch, ecosystem, package, caveat, tool="jq-like"):
+    """A facet that names one ``ecosystem`` package for ``tool``."""
+    from automated_security_helper.base.install_package_facets import (
+        EcosystemPackage,
+        InstallPackageFacet,
+    )
+
+    facet = InstallPackageFacet(
+        tool=tool,
+        rows=(EcosystemPackage(ecosystem, package, caveat),),
+        preference=(ecosystem,),
+    )
+    monkeypatch.setattr(ip, "install_package_facet", lambda _name: facet)
+
+
+def test_apk_is_a_privileged_system_manager_registered_right_after_zypper():
+    apk = ip.INSTALL_PROVIDERS["apk"]
+
+    assert isinstance(apk, ip.PackageManagerProvider)
+    assert apk.install_prefix == ("apk", "--no-cache", "--no-interactive", "add")
+    assert apk.privileged is True
+    assert apk.description == "Alpine packages"
+    assert ip.KNOWN_PROVIDERS.index("apk") == ip.KNOWN_PROVIDERS.index("zypper") + 1
+    assert ip.parse_providers("apk, APT") == (["apk", "apt"], None)
+
+
+def test_yum_is_described_as_the_yum_front_end_of_the_red_hat_family():
+    yum = ip.INSTALL_PROVIDERS["yum"]
+
+    assert yum.description == "the yum front end of the Red Hat family"
+
+
+def test_a_root_apk_build_puts_the_non_interactive_options_before_the_add_verb(
+    monkeypatch,
+):
+    _with_a_row(monkeypatch, "apk", "jq", "Alpine packages lag upstream")
+    request = ip.classify_install_command(["gem", "install", "x"], False, "jq-like")
+
+    route = ip.route_install(request, ip.EnvOptions(), providers=["apk"], context=ROOT)
+
+    assert isinstance(route, ip.Route), route
+    assert route.provider == "apk"
+    assert _argvs(route) == [["apk", "--no-cache", "--no-interactive", "add", "jq"]]
+    assert route.caveats == ("Alpine packages lag upstream",)
+    assert route.skipped == ()
+
+
+def test_apk_refuses_when_the_run_is_not_root_and_adds_no_sudo(monkeypatch):
+    _with_a_row(monkeypatch, "apk", "jq", "Alpine packages lag upstream")
+    request = ip.classify_install_command(["gem", "install", "x"], False, "jq-like")
+
+    refused = ip.route_install(
+        request, ip.EnvOptions(), providers=["apk"], context=EXPLICIT
+    )
+
+    assert isinstance(refused, ip.Refused)
+    assert [name for name, _ in refused.tried] == ["apk"]
+    assert (
+        "apk installs system packages as root and this run is not root; "
+        "ASH does not add sudo"
+    ) in refused.text
+
+
+def test_apk_with_no_row_for_the_tool_is_refused_naming_the_missing_row():
+    request = ip.classify_install_command(
+        ["gem", "install", "x"], False, "unknown-tool"
+    )
+
+    refused = ip.route_install(
+        request, ip.EnvOptions(), providers=["apk"], context=EXPLICIT
+    )
+
+    assert isinstance(refused, ip.Refused)
+    assert "facet has no apk row for unknown-tool" in refused.text
+    # The missing row is refused before the run's privileges are looked at.
+    assert "not root" not in refused.text
+
+
+@pytest.mark.parametrize(
+    "manager, prefix",
+    [
+        ("apt", ["apt-get", "install", "-y"]),
+        ("apk", ["apk", "--no-cache", "--no-interactive", "add"]),
+    ],
+)
+def test_a_uv_tool_routed_to_a_privileged_manager_drops_the_range_and_says_so(
+    monkeypatch, manager, prefix
+):
+    _with_a_row(
+        monkeypatch,
+        manager,
+        "checkov-pkg",
+        "installs the version the distribution carries, not the plugin's range",
+        tool="checkov",
+    )
+
+    route = ip.route_install(
+        _tool(), ip.EnvOptions(), providers=[manager], context=ROOT
+    )
+
+    assert isinstance(route, ip.Route), route
+    assert _argvs(route) == [[*prefix, "checkov-pkg"]]
+    assert route.caveats == (
+        "installs the version the distribution carries, not the plugin's range",
+        f"{manager} installs checkov as a system package and does not honor the "
+        "interpreter request ('>=3.10,<3.14') or the --with dependencies (dep>=1) "
+        "from the declared install",
+    )
+
+
+def test_apk_is_tried_by_default_only_for_a_command_declared_for_it():
+    facet = ip.install_package_facet("checkov")
+
+    assert "apk" not in ip.candidate_order(None, "uv", facet)
+    assert ip.candidate_order(None, "apk", facet)[0] == "apk"
 
 
 def test_the_nix_provider_refuses_an_exact_pin_and_an_interpreter_request(monkeypatch):
