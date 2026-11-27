@@ -108,6 +108,16 @@ def _output(result):
     return result.stdout + result.stderr
 
 
+def _ended_by_its_own_exit(result):
+    """True unless an error escaped the command.
+
+    CliRunner reports an exception that escaped as exit code 1, the code a refusal
+    gives, so a traceback passes a check of the exit code alone. A refusal raises
+    typer.Exit, which the runner records as a SystemExit.
+    """
+    return result.exception is None or isinstance(result.exception, SystemExit)
+
+
 def test_control_reads_every_entry_and_writes_the_same_bytes(tree, capture):
     document = _document(tree)
     text = json.dumps(document, indent=2, sort_keys=True) + "\n"
@@ -364,7 +374,7 @@ def test_the_unknown_key_refusal_names_the_place_not_the_value(tree):
 
 
 def test_a_lock_this_version_wrote_still_adds_and_refreshes(tree):
-    _write_lock(tree, json_text(_document(tree)))
+    lock_path = _write_lock(tree, json_text(_document(tree)))
     added = _run(
         "add",
         "B105",
@@ -377,10 +387,31 @@ def test_a_lock_this_version_wrote_still_adds_and_refreshes(tree):
         root=tree,
     )
     assert added.exit_code == 0, _output(added)
-    stored = json.loads((tree / LOCK_RELATIVE_PATH).read_text(encoding="utf-8"))
+    stored = json.loads(lock_path.read_text(encoding="utf-8"))
     assert {"rule_id": "B105", "symbol": "Handler.check"} in stored["files"][
         "src/b.py"
     ]["scopes"]
+    # The lock the add wrote is then refreshed: the file changes, and the refresh
+    # records its new bytes beside every scope the entry already held.
+    write_text(tree / "src/b.py", SOURCES["src/b.py"] + "# reviewed\n")
+    edited = file_sha256(tree, "src/b.py")
+    assert edited != stored["files"]["src/b.py"]["sha256"]
+    refreshed = _run("refresh", "src/b.py", root=tree)
+    assert _ended_by_its_own_exit(refreshed), repr(refreshed.exception)
+    assert refreshed.exit_code == 0, _output(refreshed)
+    assert "refreshed: src/b.py" in _output(refreshed)
+    after = json.loads(lock_path.read_text(encoding="utf-8"))
+    # No entry is dropped.
+    assert set(after["files"]) == set(stored["files"])
+    # The new digest is stored.
+    entry = after["files"]["src/b.py"]
+    assert entry["sha256"] == edited
+    # No scope is lost: the one the add wrote, and the one the entry began with.
+    assert {"rule_id": "B105", "symbol": "Handler.check"} in entry["scopes"]
+    assert entry["scopes"] == stored["files"]["src/b.py"]["scopes"]
+    # The other entries are not touched.
+    for other in ("src/a.py", "src/c.py"):
+        assert after["files"][other] == stored["files"][other]
 
 
 def test_a_changed_locked_file_is_not_re_locked_by_add(tree):
