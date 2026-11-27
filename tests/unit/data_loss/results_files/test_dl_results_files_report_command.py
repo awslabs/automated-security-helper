@@ -78,7 +78,7 @@ def _rule_ids_of_every_run(document: dict) -> list:
     return [
         result["ruleId"]
         for run in document["sarif"]["runs"]
-        for result in run["results"] or []
+        for result in run.get("results") or []
     ]
 
 
