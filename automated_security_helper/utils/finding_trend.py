@@ -81,6 +81,7 @@ from automated_security_helper.utils.finding_diff import (
     match_findings,
 )
 from automated_security_helper.utils.frame_text import unwire, wire
+from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
 from automated_security_helper.utils.scan_history import (
     read_history_counted,
     run_record_body,
@@ -205,7 +206,34 @@ def _rows(run: TrendRun) -> list[_Row]:
     rows = [_Row(i, row) for i, row in enumerate(run.record["findings"])]
     if len({row.id for row in rows}) != len(rows):
         raise TrendRefusal(f"{run.label}: run contains duplicate finding IDs")
+    _report_non_boolean_flags(run)
     return rows
+
+
+_BOOLEAN_FLAGS = ("is_suppressed", "has_identity", "has_fingerprint_identity")
+
+
+def _report_non_boolean_flags(run: TrendRun) -> None:
+    """Warn of a flag a record writes as something other than true or false.
+
+    The reader keeps its truthiness reading (a string such as "false" counts as
+    true); this only says which field of which run it applied to, once per
+    field, by the first row's position and the number of rows.
+    """
+    for flag in _BOOLEAN_FLAGS:
+        positions = [
+            index
+            for index, row in enumerate(run.record["findings"])
+            if row.get(flag) is not None and not isinstance(row.get(flag), bool)
+        ]
+        if positions:
+            ASH_LOGGER.warning(
+                f"Run {run.label}: {len(positions)} finding(s) hold a '{flag}' "
+                f"value that is not true or false (first at /findings/"
+                f"{positions[0]}); it is read as true or false by its content, "
+                "as before.",
+                extra=NO_MARKUP,
+            )
 
 
 def _severity(value: str | None) -> str:
@@ -289,9 +317,11 @@ def longest_compatible_suffix(
     newest = runs[-1]
     kept = [newest]
     seen = {newest.report_id} if newest.report_id is not None else set()
+    reason = ""
     for run in reversed(runs[:-1]):
         rid = run.report_id
         if rid is not None and rid in seen:
+            reason = "it repeats the report id of a newer run"
             break
         # Against every kept run, not the newest alone: a newest with no project
         # name accepts any, and the pair it let through was refused by
@@ -300,13 +330,33 @@ def longest_compatible_suffix(
         try:
             for kept_run in kept:
                 check_same_project(_project_view(kept_run), _project_view(run))
-        except ComparabilityRefusal:
+        except ComparabilityRefusal as exc:
+            reason = str(exc)  # a fixed text, never a value from the record
             break
         if rid is not None:
             seen.add(rid)
         kept.append(run)
     kept.reverse()
-    return kept, [run.label for run in runs[: len(runs) - len(kept)]]
+    cut = runs[: len(runs) - len(kept)]
+    if cut:
+        _report_cut(cut, reason)
+    return kept, [run.label for run in cut]
+
+
+def _report_cut(cut: Sequence[TrendRun], reason: str) -> None:
+    """Name every run the cut leaves out, the findings it held, and why."""
+    counts = [len(run.record.get("findings") or []) for run in cut]
+    ASH_LOGGER.warning(
+        f"The trend leaves out {len(cut)} run(s) holding {sum(counts)} "
+        f"finding(s) in all: {cut[-1].label} is not part of one series with the "
+        f"newest run ({reason}), and every run older than it goes with it. Left "
+        "out: "
+        + ", ".join(
+            f"{run.label} ({count} finding(s))" for run, count in zip(cut, counts)
+        )
+        + ".",
+        extra=NO_MARKUP,
+    )
 
 
 def _project_view(run: TrendRun) -> Any:
