@@ -458,10 +458,25 @@ def test_a_repeated_runs_key_whose_last_copy_is_empty_never_passes_over_the_firs
 @pytest.mark.skipif(sys.platform == "win32", reason="links need a privilege")
 def test_a_link_at_the_report_name_is_not_read(tmp_path, monkeypatch):
     """The report at the link's target holds three findings and the model's
-    count is one: a count of 1 shows the link was not opened."""
+    count is one: a count of 1 shows the link was not opened. The exit code then
+    refuses the run and names the link, so a report skipped at its own name is
+    never silent."""
     results, sarif_file = _setup(tmp_path, monkeypatch, _report_document())
     real = sarif_file.with_name("earlier-run.sarif")
     sarif_file.rename(real)
     sarif_file.symlink_to(real.name)
 
     assert _count(tmp_path, results) == 1
+
+    opts = ras.ScanOptions(
+        source_dir=tmp_path / "src",
+        output_dir=tmp_path / "out",
+        min_severity="low",
+        fail_on_incomplete_scanners=False,
+    )
+    with pytest.raises(ras.ReportPathRefusedExit) as excinfo:
+        ras._compute_exit_code(results, opts, report_sarif_written_this_run=True)
+
+    assert excinfo.value.code not in (0, None)
+    assert "is a symlink" in excinfo.value.reason
+    assert sarif_file.as_posix() in excinfo.value.reason
