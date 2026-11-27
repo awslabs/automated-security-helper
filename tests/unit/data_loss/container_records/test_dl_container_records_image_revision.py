@@ -130,6 +130,19 @@ def test_a_repeated_requested_revision_is_refused_and_named(ash, capture):
     assert_ash_warning_naming(capture, "direct_url.json", "requested_revision")
 
 
+def test_a_repeated_key_is_said_without_the_key(ash, capture):
+    spelled = with_member(valid_record(), "", CANARY, "x")
+    ash.write_record(json_text_with_repeated_member(spelled, "/" + CANARY, "y"))
+
+    revision = rac.get_ash_revision()
+
+    assert revision == BUILT
+    assert_ash_warning_naming(
+        capture, "Failed to read direct_url.json", "writes a key more than once"
+    )
+    assert_not_echoed(ash_messages(capture))
+
+
 def test_a_record_nested_too_deep_falls_back_with_a_warning(ash, capture):
     ash.write_record("[" * 100000)
 
@@ -238,7 +251,9 @@ def test_a_recorded_tree_is_the_local_dockerfile(ash, tmp_path):
     assert found == tree / "Dockerfile"
 
 
-@pytest.mark.parametrize("kind", ["undecodable", "truncated", "repeated-url"])
+@pytest.mark.parametrize(
+    "kind", ["undecodable", "truncated", "repeated-url", "repeated-canary-key"]
+)
 def test_an_unreadable_record_is_named_when_the_local_build_has_no_tree(
     ash, tmp_path, capture, kind
 ):
@@ -250,13 +265,17 @@ def test_an_unreadable_record_is_named_when_the_local_build_has_no_tree(
     elif kind == "truncated":
         ash.write_record(cut_inside(json_text(document), '"dir_info"'))
         needles = ("direct_url.json",)
-    else:
+    elif kind == "repeated-url":
         ash.write_record(
             json_text_with_repeated_member(
                 document, "/url", "https://example.invalid/ash.git"
             )
         )
-        needles = ("direct_url.json", "key 'url'")
+        needles = ("direct_url.json", "writes a key more than once")
+    else:
+        spelled = with_member(document, "", CANARY, "x")
+        ash.write_record(json_text_with_repeated_member(spelled, "/" + CANARY, "y"))
+        needles = ("direct_url.json", "writes a key more than once")
 
     with pytest.raises(FileNotFoundError):
         rac._find_dockerfile("LOCAL")

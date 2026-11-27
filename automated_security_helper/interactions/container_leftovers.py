@@ -521,8 +521,9 @@ def _parse_record_file(fd: int, file_name: str) -> Tuple[Optional[Any], Optional
     """The JSON a record file holds, or ``(None, reason)``.
 
     The reason is None when the file is gone (a race with another start: nothing
-    to say). It never holds a value from the file. A key written twice is
-    refused, since the last one would otherwise name another run's container.
+    to say). It never holds a value from the file, nor a key of it. A key written
+    twice is refused, since the last one would otherwise name another run's
+    container; the reason says that and names no key.
     """
     try:
         handle = os.open(file_name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
@@ -534,8 +535,8 @@ def _parse_record_file(fd: int, file_name: str) -> Tuple[Optional[Any], Optional
         return None, "is not UTF-8 text"
     except OSError:
         return None, "cannot be opened as a plain file"
-    except RepeatedKeyError as e:
-        return None, f"is refused: {e}"
+    except RepeatedKeyError:
+        return None, "writes a key more than once"
     except RecursionError:
         return None, "nests too deeply to read"
     except ValueError:

@@ -76,7 +76,10 @@ from automated_security_helper.interactions.container_leftovers import (
 )
 from automated_security_helper.utils import subprocess_utils
 from automated_security_helper.utils.env_switches import OFF_WORDS, say_once
-from automated_security_helper.utils.repeated_keys import loads_refusing_repeated_keys
+from automated_security_helper.utils.repeated_keys import (
+    RepeatedKeyError,
+    loads_refusing_repeated_keys,
+)
 from automated_security_helper.utils.console import (
     COMMAND_READING_RUNNERS,
     CommandSafeStream,
@@ -400,10 +403,17 @@ def get_ash_revision(quiet: bool = False) -> str | None:
                     "release tag when it has one."
                 )
         # OSError: a record that cannot be read. ValueError covers JSONDecodeError and
-        # a record that is not UTF-8.
+        # a record that is not UTF-8. A key written twice is said as that and
+        # never by the key: it is text from the record.
         except (OSError, ValueError, KeyError, TypeError, RecursionError) as e:
+            why = (
+                "it writes a key more than once"
+                if isinstance(e, RepeatedKeyError)
+                else e
+            )
             warning(
-                f"Failed to read direct_url.json: {e}, falling back to latest revision"
+                f"Failed to read direct_url.json: {why}, "
+                "falling back to latest revision"
             )
             return_val = ASH_REPO_LATEST_REVISION
     else:
@@ -1453,6 +1463,9 @@ def _recorded_direct_url() -> object:
             reason = "it is not UTF-8 text"
         elif isinstance(error, RecursionError):
             reason = "it nests too deeply to read"
+        elif isinstance(error, RepeatedKeyError):
+            # Said as that, never by the key: it is text from the record.
+            reason = "it writes a key more than once"
         else:
             reason = str(error)
         ASH_LOGGER.warning(

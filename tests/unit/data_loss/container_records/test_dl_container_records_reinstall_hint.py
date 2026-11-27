@@ -180,7 +180,18 @@ def test_a_repeated_commit_is_refused_and_named(dist_info, capture):
 
     assert hint == RELEASE
     assert record is None
-    assert_ash_warning_naming(capture, "direct_url.json", "commit_id", "more than once")
+    assert_ash_warning_naming(capture, "direct_url.json", "writes a key more than once")
+
+
+def test_a_repeated_key_is_said_without_the_key(dist_info, capture):
+    spelled = with_member(_record(), "", CANARY, "x")
+    _install(dist_info, json_text_with_repeated_member(spelled, "/" + CANARY, "y"))
+
+    hint = ash_install.ash_install_arguments()
+
+    assert hint == RELEASE
+    assert_ash_warning_naming(capture, "direct_url.json", "writes a key more than once")
+    assert_not_echoed(ash_messages(capture))
 
 
 def test_a_truncated_record_is_named(dist_info, capture):

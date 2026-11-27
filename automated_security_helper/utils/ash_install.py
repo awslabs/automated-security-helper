@@ -529,7 +529,7 @@ def _direct_url() -> Any:
         return None
     except ValueError as error:
         _say_unusable_record(
-            f"writes a key twice ({error})"
+            "writes a key more than once"
             if isinstance(error, RepeatedKeyError)
             else "is not JSON text this version can read"
         )
@@ -546,7 +546,7 @@ _UNUSABLE_SAID: set = set()
 def _say_unusable_record(reason: str) -> None:
     """Say once that ``direct_url.json`` cannot name the source to reinstall.
 
-    The reason never holds a value from the record.
+    The reason never holds a value from the record, nor a key of it.
     """
     if reason in _UNUSABLE_SAID:
         return

@@ -118,7 +118,7 @@ _BAD_CONTAINER_RECORDS = [
     (
         "name-repeated",
         lambda b: json_text_with_repeated_member(b, "/name", EXTRA_NAME),
-        ("key 'name'", "more than once"),
+        ("writes a key more than once",),
     ),
     ("truncated", lambda b: cut_inside(json_text(b), '"creator_pid"'), ("JSON",)),
     (
@@ -175,7 +175,30 @@ def test_a_repeated_name_never_reaches_the_runtime(tmp_path, monkeypatch, captur
     assert b_file.exists()
     # The repeat is the reason given: the record also names a container that is
     # not its own file's, so only this needle shows the repeat was seen.
-    assert_ash_warning_naming(capture, b_file.name, "key 'name'", "more than once")
+    assert_ash_warning_naming(capture, b_file.name, "writes a key more than once")
+
+
+def _text_repeating_the_canary_key(record):
+    """*record* as JSON text that writes a key spelled as the canary twice."""
+    with_the_key = with_member(record, "", CANARY, "x")
+    return json_text_with_repeated_member(with_the_key, "/" + CANARY, "y")
+
+
+def test_a_repeated_key_is_named_without_the_key_in_a_container_record(
+    tmp_path, monkeypatch, capture
+):
+    state = prepare_state(tmp_path, monkeypatch)
+    written = write_container_records(state)
+    b_file, b_record = written["b"]
+    write_text(b_file, _text_repeating_the_canary_key(b_record))
+
+    listed = container_leftovers.leftover_records()
+    results = list(listed)
+
+    assert results == _listed(written, "a", "c")
+    assert b_file.exists()
+    assert_ash_warning_naming(capture, b_file.name, "writes a key more than once")
+    assert_not_echoed(ash_messages(capture))
 
 
 def test_a_creator_start_that_is_not_text_does_not_kill_a_live_run(
@@ -375,8 +398,21 @@ def test_a_repeated_dir_does_not_replace_another_directorys_record(
 
     _assert_env_dirs_all_kept(written)
 
-    assert_ash_warning_naming(capture, b_file.name, "key 'dir'", "more than once")
+    assert_ash_warning_naming(capture, b_file.name, "writes a key more than once")
     assert (a_directory / "container.env").exists()
+
+
+def test_a_repeated_key_is_named_without_the_key_in_an_env_dir_record(
+    tmp_path, monkeypatch, capture
+):
+    state, parent, written = _env_fixture(tmp_path, monkeypatch)
+    _directory, b_file, b_record = written["b"]
+    write_text(b_file, _text_repeating_the_canary_key(b_record))
+
+    _assert_env_dirs_all_kept(written)
+
+    assert_ash_warning_naming(capture, b_file.name, "writes a key more than once")
+    assert_not_echoed(ash_messages(capture))
 
 
 def test_an_unknown_field_in_an_env_dir_record_is_ignored(
