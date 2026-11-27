@@ -868,7 +868,8 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         offline-mode or sandbox verdict), nothing precludes the force
         (``_forced_binary_precluded_reason``), and the record still holds: the
         file is re-checked and re-hashed on every read
-        (``recorded_forced_binary``), never executed. The record is looked up
+        (``forced_binary_on_record``), never executed; a record that cannot be
+        read, or an entry that cannot be used, is named in a warning. The record is looked up
         under the name the installer wrote it under: the config's name, or the
         class name when the config carries none, exactly as
         ``ash dependencies install`` keys it.
@@ -884,11 +885,17 @@ class ScannerPluginBase(PluginBase, Generic[T]):
             )
             return False
         from automated_security_helper.utils.install_providers import (
-            recorded_forced_binary,
+            forced_binary_on_record,
         )
 
-        forced = recorded_forced_binary(name)
+        forced = forced_binary_on_record(name)
         if forced is None:
+            return False
+        if isinstance(forced, str):
+            ASH_LOGGER.warning(
+                f"{name}: no recorded --binary-path force is used: {forced}; "
+                "the dependency check takes the scanner's own route"
+            )
             return False
         ASH_LOGGER.debug(
             f"{name}: satisfied by the forced binary recorded by "

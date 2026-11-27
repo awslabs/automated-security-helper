@@ -1268,14 +1268,108 @@ def forced_binaries_record_path() -> Path:
     return receipt_root() / FORCED_BINARIES_RECORD
 
 
+#: Why a recorded force is not used when its file changed; the install line quotes it.
+FORCED_FILE_CHANGED = (
+    "the file is no longer the one --binary-path validated (moved, not an "
+    "executable regular file, or its content changed)"
+)
+
+
+def _unreadable(path: Path, why: str) -> str:
+    return f"the forced --binary-path record at {path} cannot be read: {why}"
+
+
+def _forced_binaries_document() -> Tuple[Dict[str, Any], Optional[str]]:
+    """The record's JSON object and why it cannot be read (None when it can).
+
+    An absent record, or a receipt store that is unavailable, is no problem: it
+    holds no force.
+    """
+    from automated_security_helper.utils.download_utils import ReceiptStoreUnavailable
+    from automated_security_helper.utils.repeated_keys import (
+        RepeatedKeyError,
+        loads_refusing_repeated_keys,
+    )
+
+    try:
+        path = forced_binaries_record_path()
+    except ReceiptStoreUnavailable:
+        return {}, None
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}, None
+    except UnicodeDecodeError:
+        return {}, _unreadable(path, "it is not UTF-8 text")
+    except OSError as exc:
+        return {}, _unreadable(
+            path, f"it cannot be opened ({exc.strerror or type(exc).__name__})"
+        )
+    try:
+        data = loads_refusing_repeated_keys(text)
+    except RepeatedKeyError as exc:
+        return {}, _unreadable(path, f"it writes a key more than once ({exc})")
+    except json.JSONDecodeError as exc:
+        return {}, _unreadable(
+            path,
+            f"it is not a complete JSON document (line {exc.lineno}, column {exc.colno})",
+        )
+    except (RecursionError, ValueError):
+        return {}, _unreadable(path, "it is not a readable JSON document")
+    if not isinstance(data, dict):
+        return {}, _unreadable(path, "it does not hold a JSON object")
+    if not isinstance(data.get("binaries", {}), dict):
+        return {}, _unreadable(path, "its binaries member is not an object")
+    return data, None
+
+
 def read_forced_binaries() -> Dict[str, Dict[str, Any]]:
     """The recorded forced binaries, ``{scanner_key: entry}``; empty when none."""
-    try:
-        data = json.loads(forced_binaries_record_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    data, problem = _forced_binaries_document()
+    if problem is not None:
         return {}
-    entries = data.get("binaries") if isinstance(data, dict) else None
-    return dict(entries) if isinstance(entries, dict) else {}
+    return dict(data.get("binaries") or {})
+
+
+def forced_binaries_record_problem() -> Optional[str]:
+    """Why the forced-binaries record cannot be read, or None when it can (or is absent)."""
+    return _forced_binaries_document()[1]
+
+
+def forced_binary_on_record(scanner_key: str) -> "ForcedBinary | str | None":
+    """The recorded force for ``scanner_key``, or why none is used.
+
+    A :class:`ForcedBinary` when the entry reads and its file is still the one the
+    flag validated. None when no entry names the scanner (or the key is empty). A
+    text naming the problem when the record as a whole cannot be read, the entry
+    cannot be used, or its file changed.
+    """
+    data, problem = _forced_binaries_document()
+    if problem is not None:
+        return problem
+    if not scanner_key:
+        return None
+    entries = data.get("binaries") or {}
+    if scanner_key not in entries:
+        return None
+    entry = entries[scanner_key]
+    where = f"its entry in {forced_binaries_record_path()}"
+    if not isinstance(entry, dict):
+        return f"{where} is not an object"
+    path_text = entry.get("path")
+    digest = entry.get("sha256")
+    if not isinstance(path_text, str) or not path_text:
+        return f"{where} has no path"
+    if not isinstance(digest, str):
+        return f"{where} has no sha256"
+    try:
+        os.fsencode(path_text)
+    except UnicodeError:
+        return f"{where} names a path this system cannot open"
+    binary = ForcedBinary(
+        scanner_key=scanner_key, path=Path(path_text), sha256=digest.lower()
+    )
+    return binary if forced_binary_still_usable(binary) else FORCED_FILE_CHANGED
 
 
 def recorded_forced_binary(scanner_key: str) -> Optional[ForcedBinary]:
@@ -1289,21 +1383,36 @@ def recorded_forced_binary(scanner_key: str) -> Optional[ForcedBinary]:
     (:func:`forced_binary_still_usable`: moved, not a regular executable file, a
     symlink, or content that no longer hashes to the recorded SHA-256) -- a stale
     record is set aside, never trusted by its path alone. The file is read and
-    hashed here, never executed.
+    hashed here, never executed. :func:`forced_binary_on_record` says why.
     """
-    if not scanner_key:
-        return None
-    entry = read_forced_binaries().get(scanner_key)
-    if not isinstance(entry, dict):
-        return None
-    path_text = entry.get("path")
-    digest = entry.get("sha256")
-    if not isinstance(path_text, str) or not path_text or not isinstance(digest, str):
-        return None
-    binary = ForcedBinary(
-        scanner_key=scanner_key, path=Path(path_text), sha256=digest.lower()
-    )
-    return binary if forced_binary_still_usable(binary) else None
+    forced = forced_binary_on_record(scanner_key)
+    return forced if isinstance(forced, ForcedBinary) else None
+
+
+def _keep_unreadable_record(path: Path) -> Path:
+    """Copy the record's bytes to a new name beside it and return that name.
+
+    A copy, not a link: below a registered output directory the atomic writer
+    refuses a file another name refers to. Any OSError propagates, so the record is
+    never rewritten without its bytes kept.
+    """
+    import datetime
+
+    raw = path.read_bytes()
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    number = 1
+    while True:
+        suffix = "" if number == 1 else f"-{number}"
+        kept = path.with_name(f"{path.name}.unreadable-{stamp}{suffix}")
+        try:
+            fd = os.open(kept, flags, 0o600)
+        except FileExistsError:
+            number += 1
+            continue
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(raw)
+        return kept
 
 
 def record_forced_binaries(
@@ -1322,7 +1431,19 @@ def record_forced_binaries(
 
     path = forced_binaries_record_path()
     _private_dir(path.parent)
-    entries = read_forced_binaries()
+    data, problem = _forced_binaries_document()
+    if problem is not None:
+        from automated_security_helper.utils.log import ASH_LOGGER
+
+        kept = _keep_unreadable_record(path)
+        ASH_LOGGER.warning(
+            f"Setting the forced-binaries record aside: {problem}. It is kept "
+            f"unchanged as {kept.name} beside it, and a new record holding this "
+            "run's --binary-path entries is written in its place; re-run "
+            "--binary-path <scanner>=<path> for each scanner it held."
+        )
+        data = {}
+    entries = dict(data.get("binaries") or {})
     for key in erase:
         entries.pop(key, None)
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
@@ -1335,7 +1456,8 @@ def record_forced_binaries(
             "recorded_by": "ash dependencies install",
         }
     write_text_atomically(
-        path, json.dumps({"binaries": entries}, indent=2, sort_keys=True) + "\n"
+        path,
+        json.dumps({**data, "binaries": entries}, indent=2, sort_keys=True) + "\n",
     )
     if sys.platform != "win32":
         os.chmod(path, 0o600)
