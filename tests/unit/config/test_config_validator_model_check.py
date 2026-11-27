@@ -528,11 +528,6 @@ def test_an_unknown_key_warning_says_what_a_scan_does(tmp_path):
             id="unknown-field",
         ),
         pytest.param(
-            "project_name: demo\nfail_on_findings: true\nfail_on_findings: false\n",
-            "fail_on_findings",
-            id="duplicate-field",
-        ),
-        pytest.param(
             "fail_on_findings: false\n", "project_name", id="missing-project-name"
         ),
     ],
@@ -545,6 +540,26 @@ def test_a_lint_issue_names_its_field_once(tmp_path, text, field):
     (issue,) = [i for i in ConfigLinter.lint(cfg).issues if i.path == field]
 
     assert str(issue).count(field) == 1, str(issue)
+
+
+def test_a_field_written_twice_is_refused_by_lint_with_one_issue_naming_it_once(
+    tmp_path,
+):
+    """A key written twice in one mapping is refused when the file is read, so
+    lint reports that one refusal (it has no field path) and names the key once;
+    it used to read the last writing and report the field as set twice."""
+    from automated_security_helper.config.config_linter import ConfigLinter
+
+    cfg = _write(
+        tmp_path / ".ash.yaml",
+        "project_name: demo\nfail_on_findings: true\nfail_on_findings: dlcanary\n",
+    )
+
+    (issue,) = ConfigLinter.lint(cfg).issues
+
+    assert str(issue).count("fail_on_findings") == 1, str(issue)
+    assert "appears more than once" in str(issue), str(issue)
+    assert "dlcanary" not in str(issue), str(issue)
 
 
 @pytest.mark.parametrize(
