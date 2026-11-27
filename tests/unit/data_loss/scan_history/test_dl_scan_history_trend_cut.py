@@ -5,6 +5,10 @@ asserts that the rule's result holds and that every run the cut leaves out is
 named with the findings it held. A record whose rows repeat an id never reaches
 the cut: the history read leaves it out and names it, and the trend is built
 from the others.
+
+The last cases are about a flag in a row written as something other than true or
+false: the run and field are named, the suppression flag reads as not
+suppressed, and the two identity flags read as they always have.
 """
 
 import json
@@ -311,8 +315,9 @@ def test_the_cut_names_every_run_up_to_the_foreign_one(capture, counts, data):
 
 
 # ---------------------------------------------------------------------------
-# A flag written as something other than true or false is read as before, and
-# the run and field are named.
+# A flag written as something other than true or false is named, with its run and
+# field. The suppression flag then reads as not suppressed; the two identity flags
+# are read as before.
 
 
 def _records_with_flag(field, value):
@@ -339,16 +344,45 @@ def _records_with_flag(field, value):
     return records
 
 
-@pytest.mark.parametrize(
-    "field", ["is_suppressed", "has_identity", "has_fingerprint_identity"]
-)
-def test_a_flag_written_as_text_is_named_and_read_as_before(capture, field):
-    trend = build_trend(_runs(_records_with_flag(field, "false")))
+@pytest.mark.parametrize("value", ["false", "true", 1, CANARY])
+def test_a_suppression_flag_that_is_not_a_boolean_is_read_as_not_suppressed(
+    capture, value
+):
+    trend = build_trend(_runs(_records_with_flag("is_suppressed", value)))
 
     assert_ash_warning_naming(
-        capture, f"Run {record_id(3)}", f"'{field}'", "/findings/1"
+        capture,
+        f"Run {record_id(3)}",
+        "'is_suppressed'",
+        "/findings/1",
+        "it is read as not suppressed",
     )
     assert len(ash_warnings(capture)) == 1
+    assert_not_echoed(ash_messages(capture))
+    # Only a real true suppresses: a text or a number reads the same as a real
+    # false, and not as a real true. The second comparison is the control: on
+    # this fixture the flag decides the trend, so a reading of the value as
+    # suppressed would show here as an equal trend.
+    assert trend == build_trend(_runs(_records_with_flag("is_suppressed", False)))
+    assert trend != build_trend(_runs(_records_with_flag("is_suppressed", True)))
+
+
+@pytest.mark.parametrize("value", ["false", CANARY])
+@pytest.mark.parametrize("field", ["has_identity", "has_fingerprint_identity"])
+def test_an_identity_flag_written_as_text_is_named_and_read_as_before(
+    capture, field, value
+):
+    trend = build_trend(_runs(_records_with_flag(field, value)))
+
+    assert_ash_warning_naming(
+        capture,
+        f"Run {record_id(3)}",
+        f"'{field}'",
+        "/findings/1",
+        "any non-empty text counts as true",
+    )
+    assert len(ash_warnings(capture)) == 1
+    assert_not_echoed(ash_messages(capture))
     # Read as before: the text counts as true, so the run reads the same as
     # one that wrote the flag as a real true.
     assert trend == build_trend(_runs(_records_with_flag(field, True)))
