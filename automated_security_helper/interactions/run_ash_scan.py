@@ -6857,9 +6857,9 @@ def _read_written_sarif(
     repeated_key)``.
 
     A key written twice does not make the report unreadable. JSON keeps only the
-    last copy, the exit code has always counted that copy, and falling back to
-    the scan's own count instead could count fewer results than it did, so the
-    last copy is read and the repeat is returned to be named."""
+    last copy, which is the copy the exit code has always counted; the caller
+    reads it, names the repeat, and keeps the count from falling below the
+    scan's own, since an earlier copy may hold what the last one lacks."""
     repeated_key: Optional[str] = None
     try:
         with open(path, encoding="utf-8") as f:
@@ -6889,7 +6889,8 @@ def _warn_of_a_repeated_sarif_key(path: Path, repeated_key: str) -> None:
     ASH_LOGGER.warning(
         shown_on_one_line(
             f"{path.name} writes a key twice ({repeated_key}); the exit code "
-            f"counts the last copy of it, as it always has"
+            f"reads the last copy of it, and its count is not below the "
+            f"scan's own"
         ),
         extra=NO_MARKUP,
     )
@@ -6898,15 +6899,16 @@ def _warn_of_a_repeated_sarif_key(path: Path, repeated_key: str) -> None:
 def _warn_of_invalid_sarif_elements(path: Path, named: List[str]) -> None:
     """Name the elements of the written report that are not valid results.
 
-    They are not dropped: the exit code counts each of them, so naming them
-    never lowers the count."""
+    Naming them never lowers the count: each is read as a result with no level
+    where it can be read, and counts as one finding where it cannot."""
     shown = ", ".join(named[:10])
     if len(named) > 10:
         shown += f", and {len(named) - 10} more"
     ASH_LOGGER.warning(
         shown_on_one_line(
             f"{path.name} holds {len(named)} element(s) that are not valid "
-            f"results: {shown}. The exit code still counts them"
+            f"results: {shown}. They are read as results with no level where "
+            f"they can be read, and one that cannot counts as one finding"
         ),
         extra=NO_MARKUP,
     )
@@ -7010,15 +7012,19 @@ def _gating_actionable_count(
                 _warn_of_a_repeated_sarif_key(sarif_file, repeated_key)
 
             sarif_active = 0
-            # Elements that are not valid results, named in one warning. Each is
-            # still counted: a non-object result reads as a result with no level
-            # (MEDIUM) and no suppression, as it always has.
+            # Elements that are not valid results, named in one warning. A
+            # non-object result is read as a result with no level (MEDIUM) and no
+            # suppression, as it always has been; whether that counts depends on
+            # its scanner's threshold and on --min-severity, like any result.
             invalid_elements: List[str] = []
             # Elements whose reading raised. Before the report was named, one of
             # them sent the whole count to the model's; each now counts as one
             # finding of unknown severity, and the count is never below the
-            # model's (see below).
-            unreadable = 0
+            # model's (see below). A key the report writes twice is treated the
+            # same way: the last copy is what is read, but the first copy may
+            # hold findings the last one does not, so the count is also never
+            # below the model's.
+            unreadable = 1 if repeated_key is not None else 0
             # The --min-severity question is answered on the file the count is
             # taken from. The model's own results can hold other findings: a
             # report phase over saved results writes this run's report from

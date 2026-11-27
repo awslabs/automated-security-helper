@@ -6,13 +6,13 @@ the report was read and a count of 1 shows the model's count stood.
 
 The count is never lower than it was before the report's elements were named:
 
-* a result that is not an object is still counted (as a result with no level),
-  and is named;
+* a result that is not an object is read as a result with no level, as it
+  always was, and is named;
 * a result that cannot be judged counts as one finding, and the count is never
   below the model's;
 * a report that cannot be read as a whole keeps the model's count, and says why;
-* a key the report writes twice is counted as its last copy, as it always was,
-  and is named.
+* a key the report writes twice is read as its last copy, as it always was, is
+  named, and the count is never below the scan's own.
 """
 
 import json
@@ -227,8 +227,14 @@ def test_an_element_that_is_not_a_valid_result_is_named_and_still_counted(
         ELEMENT_ROWS["result-not-an-object"],
         ELEMENT_ROWS["result-that-cannot-be-judged"],
         ELEMENT_ROWS["run-not-an-object"],
+        ELEMENT_ROWS["results-a-number"],
     ],
-    ids=["result-not-an-object", "result-that-cannot-be-judged", "run-not-an-object"],
+    ids=[
+        "result-not-an-object",
+        "result-that-cannot-be-judged",
+        "run-not-an-object",
+        "results-a-number",
+    ],
 )
 def test_a_bad_element_never_lets_the_count_fall_to_zero_when_the_report_has_findings(
     tmp_path, monkeypatch, capture, mutate, locator, expected
@@ -276,22 +282,62 @@ def test_a_report_that_cannot_be_read_as_a_whole_is_named_and_the_models_count_s
     assert_ash_warning_naming(capture, "ash.sarif", said)
 
 
-def test_a_key_the_report_writes_twice_is_counted_as_its_last_copy_and_named(
+def _findings_with_the_canary() -> list:
+    findings = _report_document()["runs"][0]["results"]
+    findings[0]["message"]["text"] += " " + CANARY
+    return findings
+
+
+def test_a_key_the_report_writes_twice_counts_its_last_copy_and_is_named(
     tmp_path, monkeypatch, capture
 ):
-    """JSON keeps the last copy of a key, and the exit code has always counted
-    that copy. The first copy of `results` is empty and the last holds the three
-    findings: counting the scan's own count (1) instead would be fewer."""
+    """JSON keeps the last copy of a key. The first copy of `results` is empty
+    and the last holds the three findings: the count is the last copy's (3),
+    which is more than the scan's own count (1)."""
     document = _report_document()
     text = json_text_with_repeated_member(
         with_value_at(document, "/runs/0/results", []),
         "/runs/0/results",
-        document["runs"][0]["results"],
+        _findings_with_the_canary(),
     )
     results, _ = _setup(tmp_path, monkeypatch, text)
 
     assert _count(tmp_path, results) == 3
     assert_ash_warning_naming(capture, "ash.sarif", "key 'results'")
+    assert_not_echoed(ash_messages(capture))
+
+
+@pytest.mark.parametrize(
+    "model_has_a_finding", [True, False], ids=["model", "empty-model"]
+)
+def test_a_repeated_key_whose_last_copy_is_empty_never_passes_over_the_first_copy(
+    tmp_path, monkeypatch, capture, model_has_a_finding
+):
+    """The first copy of `results` holds the three findings and the last copy is
+    empty. The last copy is what JSON keeps and counts 0, so the count must not
+    fall below the scan's own (1), with the model holding its finding and with
+    its own SARIF empty (where a count that stands as the model's is zeroed)."""
+    first_copy = with_value_at(
+        _report_document(), "/runs/0/results", _findings_with_the_canary()
+    )
+    text = json_text_with_repeated_member(first_copy, "/runs/0/results", [])
+    results, _ = _setup(
+        tmp_path, monkeypatch, text, model_has_a_finding=model_has_a_finding
+    )
+
+    assert _count(tmp_path, results) == 1
+    assert_ash_warning_naming(capture, "ash.sarif", "key 'results'")
+    assert_not_echoed(ash_messages(capture))
+
+
+def test_a_repeated_runs_key_whose_last_copy_is_empty_never_passes_over_the_first(
+    tmp_path, monkeypatch, capture
+):
+    text = json_text_with_repeated_member(_report_document(), "/runs", [])
+    results, _ = _setup(tmp_path, monkeypatch, text, model_has_a_finding=False)
+
+    assert _count(tmp_path, results) == 1
+    assert_ash_warning_naming(capture, "ash.sarif", "key 'runs'")
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="links need a privilege")
