@@ -47,10 +47,15 @@ the kinds below, so a new one cannot be added without deciding which:
   link, and it reads a glob that names an existing path as that path. So it refuses a
   target whose root ignore file is a link leaving it, and one that holds the path
   ``**/*``, and is run on every other tree. ``LINK_CASES`` holds the trees.
-- dependency-check, ggshield, gosec, kics and polaris refuse such a target too, and
-  the tool is not started. No module, README or capture of them records how the tool
-  treats a link, so no "follows no link" claim can be made for them (polaris reads
-  through one, and ASH only drops its results afterwards). They share snyk-code's
+- polaris opens each path whose name ends in ``.yaml`` or ``.yml``, through a link if
+  it is one, and has no option that leaves a path out (read from its v10.2.6 source,
+  which its scanner module cites). ASH only drops its results afterwards, which would
+  leave the file read. So it refuses a target holding a link leaving it, to a file or
+  to a directory, with such a name, and is run on every other tree. ``LINK_CASES``
+  holds the trees.
+- dependency-check, ggshield, gosec and kics refuse such a target too, and the tool is
+  not started. No module, README or capture of them records how the tool treats a
+  link, so no "follows no link" claim can be made for them. They share snyk-code's
   refusal text (``utils/link_exclusions.links_leaving_refusal``); a scanner whose tool
   is later measured not to follow such links can move to ``FOLLOWS_NO_LINK``.
 """
@@ -143,6 +148,12 @@ LINK_HANDLING = {
     # (secretlint_scanner.py, "Links leaving the tree": the v14.0.1 source, read and
     # not run). The trees are LINK_CASES's.
     "secretlint": REFUSES_A_REACHABLE_LINK,
+    # Polaris opens each path that ends in .yaml or .yml, through a link if it is one,
+    # and has no option that leaves a path out (polaris_scanner.py, "Links leaving the
+    # tree": the v10.2.6 source, read and not run). ASH only drops its results
+    # afterwards (_index_target), so the file would still be read. The trees are
+    # LINK_CASES's.
+    "polaris": REFUSES_A_REACHABLE_LINK,
     # No module, README or capture of these records how the tool treats a link
     # leaving its target, so no "follows no link" claim can be made: each refuses
     # the target, through utils/link_exclusions.py (unmeasured_link_refusal).
@@ -150,10 +161,6 @@ LINK_HANDLING = {
     "ggshield": REFUSES_THE_TARGET,
     "gosec": REFUSES_THE_TARGET,
     "kics": REFUSES_THE_TARGET,
-    # Polaris reads through such a link (polaris_scanner.py, module docstring) and
-    # ASH only drops the results afterwards (_index_target), which none of the other
-    # three kinds is: the tool still reads the file. So it refuses the target too.
-    "polaris": REFUSES_THE_TARGET,
 }
 
 _SCANNERS = "automated_security_helper.plugin_modules"
@@ -510,6 +517,30 @@ LINK_CASES: dict[str, dict[str, LinkCase]] = {
         ),
         "a root ignore file linking inside the tree": LinkCase(
             {"rules.txt": "a\n"}, {".secretlintignore": "rules.txt"}, None
+        ),
+    },
+    "polaris": {
+        "a file link named for a yaml file": LinkCase(
+            {}, {"link_out.yaml": "outside/config.yml"}, "link_out.yaml"
+        ),
+        "a nested file link named for a yml file": LinkCase(
+            {}, {"deploy/link_out.yml": "outside/config.yml"}, "deploy/link_out.yml"
+        ),
+        "a directory link named for a yaml file": LinkCase(
+            {}, {"link_out.yaml": "outside"}, "link_out.yaml"
+        ),
+        "a link to a yaml file named for a text file": LinkCase(
+            {}, {"link_out.txt": "outside/config.yml"}, None
+        ),
+        "a link with an upper-case suffix": LinkCase(
+            {}, {"link_out.YAML": "outside/config.yml"}, None
+        ),
+        "a link to a directory": LinkCase({}, {"creds": "outside"}, None),
+        "a virtual environment's interpreter": LinkCase(
+            {}, {".venv/bin/python": "outside/secret.py"}, None
+        ),
+        "a link named for a yaml file that stays inside the tree": LinkCase(
+            {}, {"inside.yaml": "settings.yml"}, None
         ),
     },
 }

@@ -48,8 +48,26 @@ for the object's ``kind``, ``metadata.name`` and ``metadata.namespace``. The rep
 line is the line of ``metadata.name`` in that document. An object found in two files is
 reported against both. An object that no regular file in the tree defines is dropped
 and counted in a warning.
-A target that holds a link leaving the tree is refused before Polaris starts, since
-Polaris reads through such a link (``_execute_scan``).
+
+Links leaving the tree
+----------------------
+``polaris audit --audit-path`` walks the directory with ``filepath.Walk`` and opens
+each path whose name ends in ``.yaml`` or ``.yml`` with ``os.ReadFile``, which
+follows a link. Read from Polaris v10.2.6 (commit 6e76dd36) and the Go standard
+library at go1.27.3, the version its ``go.mod`` requires. ``pkg/kube/resources.go``
+L200-219 tests the suffix (L204-206), reads the file (L207) and walks (L219), and
+``path/filepath/path.go`` of Go (L345-346, L419) says ``Walk`` does not follow a link
+and gives one to the callback as a non-directory. So a link to a file whose own name
+ends in ``.yaml`` or ``.yml`` is read, and the test is case-sensitive. A link to a
+directory is never entered, but one so named is opened as a file, which fails and
+ends the audit with exit 1 (``resources.go`` L208-210). A link with any other name
+is never opened. Polaris has no option that leaves a path out (``cmd/polaris/
+audit.go`` L56-72, ``root.go`` L45-52), and ASH drops results afterwards only
+(``_index_target``), which would leave the file read. So ``_refuse_links_leaving``
+refuses a target holding a link leaving it, to a file or to a directory, whose name
+ends in ``.yaml`` or ``.yml``, naming the link, before Polaris starts
+(``polaris_reads_link``). Every other link is left alone. This is a reading of the
+source at that version, not a run of the tool.
 
 Severity
 --------
@@ -102,7 +120,10 @@ from automated_security_helper.schemas.sarif_schema_model import SarifReport
 from automated_security_helper.plugin_modules.ash_polaris_plugins.polaris_install import (
     polaris_install_commands,
 )
-from automated_security_helper.utils.link_exclusions import links_leaving_refusal
+from automated_security_helper.utils.link_exclusions import (
+    LinkLeavingTree,
+    reachable_link_refusal,
+)
 from automated_security_helper.utils.log import ASH_LOGGER
 from automated_security_helper.utils.sandbox.fs_guard import read_bytes_at_most
 from automated_security_helper.utils.sandbox.policy import SandboxRequirements
@@ -127,6 +148,19 @@ UNKNOWN_SEVERITY: Tuple[str, str] = ("HIGH", "error")
 MAX_INDEXED_FILE_BYTES = 8 * 1024 * 1024
 
 _YAML_SUFFIXES = (".yaml", ".yml")
+
+
+def polaris_reads_link(link: LinkLeavingTree, target: Path) -> bool:
+    """Whether Polaris opens ``link``, a link leaving ``target``: one named ``*.yaml``
+    or ``*.yml``, to a file or to a directory.
+
+    Polaris tests the suffix of the path its walk gives it, case-sensitively, and
+    opens only a path that ends in one (see "Links leaving the tree" in the module
+    docstring), so a link named ``x.YAML`` or ``x.txt`` is never opened. A link to
+    a directory so named is opened too, as a file, and fails the audit.
+    """
+    return link.name.endswith(_YAML_SUFFIXES)
+
 
 #: (kind, name) -> [(namespace, uri, line)] for every object defined in the tree.
 ObjectIndex = Dict[Tuple[str, str], List[Tuple[str, str, int]]]
@@ -449,6 +483,30 @@ class PolarisScanner(ScannerPluginBase[PolarisScannerConfig]):
             f"--output-file={results_file.as_posix()}",
         ]
 
+    def _refuse_links_leaving(self, target: Path) -> None:
+        """Refuse a target holding a link leaving it whose name ends in YAML's.
+
+        Polaris opens each path that ends in ``.yaml`` or ``.yml``, through a link if
+        it is one, and has no option that leaves a path out (see "Links leaving the
+        tree" in the module docstring). The links come from ``links_leaving_target``,
+        which reads no ignore file and finds a link to a file or to a directory at any
+        depth.
+
+        Raises:
+            ScannerError: Naming the first such link. Polaris is then not run on
+                ``target``.
+        """
+        refusal = reachable_link_refusal(
+            target,
+            "polaris",
+            "polaris reads every path whose name ends in .yaml or .yml, through a "
+            "link if it is one, and has no option that leaves a path out. Rename or "
+            "remove the link, or use --exclude-scanners polaris.",
+            polaris_reads_link,
+        )
+        if refusal is not None:
+            raise ScannerError(refusal)
+
     def _execute_scan(
         self,
         target: Path,
@@ -460,18 +518,13 @@ class PolarisScanner(ScannerPluginBase[PolarisScannerConfig]):
         ``global_ignore_paths`` is not translated: it is applied to every scanner's
         SARIF by ``apply_suppressions_to_sarif``.
 
-        A target holding a link whose target leaves it is refused before anything
-        else, with no exit code: Polaris reads through such a link, and dropping the
-        results afterwards (``_index_target``) would leave the file read.
+        A target holding a link leaving it whose name ends in ``.yaml`` or ``.yml`` is
+        refused before anything else, with no exit code (``_refuse_links_leaving``):
+        Polaris reads such a link, and dropping the results afterwards
+        (``_index_target``) would leave the file read. Every other link is left
+        alone, since Polaris never opens it.
         """
-        refusal = links_leaving_refusal(
-            target,
-            "polaris",
-            "polaris reads a file through a link, so it would read the file it "
-            "points at.",
-        )
-        if refusal is not None:
-            raise ScannerError(refusal)
+        self._refuse_links_leaving(target)
         if self.results_dir is None:
             raise ScannerError("PolarisScanner has no results directory")
         # One instance scans source then converted; do not carry the last exit code.
@@ -749,4 +802,5 @@ __all__ = [
     "PolarisScanner",
     "PolarisScannerConfig",
     "PolarisScannerConfigOptions",
+    "polaris_reads_link",
 ]

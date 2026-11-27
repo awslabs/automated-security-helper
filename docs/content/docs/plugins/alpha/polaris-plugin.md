@@ -31,7 +31,7 @@ The plugin has no options of its own, only the shared ones (`severity_threshold`
 
 ## Links leaving the tree
 
-Polaris reads a file through a link, so ASH does not run it on a directory holding a link, to a file or to a directory, whose target is outside that directory. polaris is then `ERROR`, the error names the link, and Polaris is not started. Remove the link, or exclude polaris for that scan. The check reads no ignore file, so a link in a directory a `.gitignore` excludes, such as the interpreter link in a virtual environment, counts.
+Polaris reads every path whose name ends in `.yaml` or `.yml`, through a link if it is one, and it has no option that leaves a path out. So ASH does not run it on a directory holding a link, to a file or to a directory, whose name ends in `.yaml` or `.yml` and whose target is outside that directory: polaris is then `ERROR`, the error names the link, and Polaris is not started. Rename or remove the link, or exclude polaris for that scan. A link with any other name is never opened, so ASH leaves it alone. This is read from the source of Polaris v10.2.6, not measured with a run.
 
 ## Severity
 

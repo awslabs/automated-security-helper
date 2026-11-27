@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import copy
 import json
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -32,8 +33,13 @@ from automated_security_helper.plugin_modules.ash_polaris_plugins.polaris_scanne
     PolarisScanner,
     PolarisScannerConfig,
     PolarisScannerConfigOptions,
+    polaris_reads_link,
 )
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
+from automated_security_helper.utils.link_exclusions import (
+    LinkLeavingTree,
+    links_leaving_target,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -354,6 +360,166 @@ class TestInvocation:
             _run(scanner, FakePolaris(write=False, exit_code=0), monkeypatch)
 
 
+class TestLinkRule:
+    """Which link leaving the tree Polaris opens: one whose name ends in YAML's.
+
+    v10.2.6 (``pkg/kube/resources.go`` L200-219) opens, with ``os.ReadFile``, each
+    path ``filepath.Walk`` gives it whose name ends in ``.yaml`` or ``.yml``, and Walk
+    gives it a link as a non-directory without entering it.
+    """
+
+    @pytest.mark.parametrize(
+        "path, is_directory",
+        [
+            ("x.yaml", False),
+            ("x.yml", False),
+            ("k8s/deploy.yaml", False),
+            ("a/b/c.yml", True),
+            (".yaml", False),
+            (".yml", True),
+        ],
+    )
+    def test_a_link_named_for_a_yaml_file_is_read_whatever_it_leads_to(
+        self, tmp_path, path, is_directory
+    ):
+        assert polaris_reads_link(LinkLeavingTree(path, is_directory), tmp_path)
+
+    @pytest.mark.parametrize(
+        "path, is_directory",
+        [
+            ("x.YAML", False),
+            ("x.Yml", False),
+            ("x.yaml.bak", False),
+            ("x.txt", False),
+            ("x.json", False),
+            ("xyaml", False),
+            ("yaml", True),
+            ("creds", True),
+            (".venv/bin/python", False),
+        ],
+    )
+    def test_any_other_link_is_not_read(self, tmp_path, path, is_directory):
+        assert not polaris_reads_link(LinkLeavingTree(path, is_directory), tmp_path)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
+)
+class TestLinks:
+    """A link leaving the tree stops the scan only when Polaris would open it."""
+
+    @pytest.fixture
+    def outside(self, tmp_path) -> Path:
+        """A directory beside the tree: a manifest, a directory and a text file."""
+        outside = tmp_path / "outside"
+        (outside / "dir").mkdir(parents=True)
+        (outside / "deploy.yaml").write_text(DEPLOY_YAML, encoding="utf-8")
+        (outside / "notes.txt").write_text("outside\n", encoding="utf-8")
+        return outside
+
+    @staticmethod
+    def _link(root: Path, rel: str, leads_to: Path) -> None:
+        link = root / rel
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(leads_to, target_is_directory=leads_to.is_dir())
+
+    @pytest.mark.parametrize(
+        "rel, leads_to",
+        [
+            ("k8s/link.yaml", "deploy.yaml"),
+            ("k8s/link.yml", "deploy.yaml"),
+            ("k8s/dir.yaml", "dir"),
+            ("deep/er/x.yml", "dir"),
+            (".yaml", "notes.txt"),
+            ("k8s/gone.yaml", "missing"),
+        ],
+        ids=[
+            "file, .yaml",
+            "file, .yml",
+            "directory, .yaml",
+            "nested directory, .yml",
+            "the bare suffix",
+            "dangling",
+        ],
+    )
+    def test_a_link_named_for_a_yaml_file_is_refused_before_the_tool_starts(
+        self, tree, tmp_path, outside, on_path, monkeypatch, rel, leads_to
+    ):
+        self._link(tree, rel, outside / leads_to)
+        fake = FakePolaris()
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        text = str(refused.value)
+        assert f"'{rel}': link leaves the scanned tree" in text, text
+        assert "polaris reads every path whose name ends in .yaml or .yml" in text
+        assert fake.calls == []
+
+    @pytest.mark.parametrize(
+        "rel, leads_to",
+        [
+            ("k8s/link.txt", "deploy.yaml"),
+            ("k8s/link.YAML", "deploy.yaml"),
+            ("k8s/link.yaml.bak", "deploy.yaml"),
+            ("k8s/link.json", "notes.txt"),
+            ("k8s/linkyaml", "deploy.yaml"),
+            ("creds", "dir"),
+            (".venv/bin/python", "notes.txt"),
+        ],
+        ids=[
+            "yaml target, other name",
+            "upper-case suffix",
+            "suffix not last",
+            "json name",
+            "no dot",
+            "directory",
+            "virtual environment interpreter",
+        ],
+    )
+    def test_any_other_link_is_run_on_and_never_named(
+        self, tree, tmp_path, outside, on_path, monkeypatch, rel, leads_to
+    ):
+        self._link(tree, rel, outside / leads_to)
+        fake = FakePolaris()
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert [link.path for link in links_leaving_target(tree)] == [rel]
+        assert _findings(report) == POSITIVE_EXPECTED
+        assert len(fake.calls) == 1
+        assert not [arg for arg in fake.argv if arg.endswith(rel)]
+
+    def test_a_link_named_for_a_yaml_file_that_stays_inside_the_tree_is_run_on(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        (tree / "k8s" / "inside.yaml").symlink_to(tree / "k8s" / "deploy.yaml")
+        fake = FakePolaris()
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert links_leaving_target(tree) == []
+        assert _findings(report) == POSITIVE_EXPECTED
+        assert len(fake.calls) == 1
+
+    def test_the_converted_target_is_refused_the_same_way(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        converted = tmp_path / "out" / "converted"
+        converted.mkdir(parents=True)
+        (converted / "x.yaml").write_text(DEPLOY_YAML)
+        self._link(converted, "pkg/link.yaml", outside / "deploy.yaml")
+        scanner = _scanner(tree, tmp_path)
+        fake = FakePolaris(document=NEGATIVE, exit_code=0)
+        monkeypatch.setattr(scanner, "_run_subprocess", fake(scanner))
+
+        with pytest.raises(ScannerError) as refused:
+            scanner.scan(target=converted, target_type="converted")
+
+        assert "'pkg/link.yaml': link leaves the scanned tree" in str(refused.value)
+        assert fake.calls == []
+
+
 class TestReport:
     def test_positive_report_is_located_and_rated(
         self, tree, tmp_path, on_path, monkeypatch
@@ -428,11 +594,26 @@ class TestReport:
     def test_a_file_reached_through_a_link_is_not_a_location(
         self, tree, tmp_path, on_path, monkeypatch
     ):
+        """The scan runs end to end past the link, with the refusal set aside.
+
+        Without it, ``link.yaml`` stops the scan, so a run through ``_run`` would
+        say nothing of what the report conversion does with the link.
+        """
         outside = tmp_path / "outside.yaml"
         outside.write_text(DEPLOY_YAML)
         (tree / "k8s" / "deploy.yaml").unlink()
         (tree / "k8s" / "link.yaml").symlink_to(outside)
-        # The index reads regular files only, so the link locates nothing.
+        monkeypatch.setattr(
+            PolarisScanner, "_refuse_links_leaving", lambda self, target: None
+        )
+        fake = FakePolaris()
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        # The index reads regular files only, so the link locates nothing and the
+        # object only the link's target defines is dropped.
+        assert len(fake.calls) == 1
+        assert _findings(report) == []
         assert _scanner(tree, tmp_path)._index_target(tree) == {}
 
     def test_a_target_holding_a_link_leaving_it_is_refused(
@@ -441,8 +622,12 @@ class TestReport:
         outside = tmp_path / "outside.yaml"
         outside.write_text(DEPLOY_YAML)
         (tree / "k8s" / "link.yaml").symlink_to(outside)
+        fake = FakePolaris()
+
         with pytest.raises(ScannerError, match="link leaves the scanned tree"):
-            _run(_scanner(tree, tmp_path), FakePolaris(), monkeypatch)
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert fake.calls == []
 
     def test_a_file_under_ashs_output_directory_is_not_a_location(
         self, tree, tmp_path, on_path, monkeypatch

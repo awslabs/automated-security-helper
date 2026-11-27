@@ -30,6 +30,13 @@ The plugin has no options of its own, only the shared ones (`severity_threshold`
 exemptions off (`--disallow-exemptions`), so the scanned tree cannot hide findings with
 `polaris.fairwinds.com/<check>-exempt` annotations. Use ASH suppressions instead.
 
+## Links leaving the tree
+
+Polaris reads every path whose name ends in `.yaml` or `.yml`, through a link if it is
+one, and has no option that leaves a path out. ASH does not run it on a directory holding
+a link leaving it whose name ends in `.yaml` or `.yml`, and the error names the link. A
+link with any other name is never opened, so ASH leaves it alone.
+
 ## Severity
 
 Polaris `danger` is HIGH (SARIF level `error`); `warning` is MEDIUM (level `warning`).
