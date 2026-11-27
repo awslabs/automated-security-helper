@@ -1,9 +1,10 @@
 """A lockfile that is not read as written gives no identity, so a package-scoped
 suppression cannot hide a finding located in it.
 
-Two shapes are covered: a lockfile that does not decode, and a lockfile that
-writes a ``packages`` key twice, where an entry left out would let the name and
-version lookup see one copy of a package where the file holds two.
+Three shapes are covered: a lockfile that does not decode, a lockfile that
+writes a ``packages`` key twice, and one with a ``packages`` entry that is not an
+object, where an entry left out would let the name and version lookup see one
+copy of a package where the file holds two.
 
 The seam is the one production uses: NpmLockIndex.entries reads the lockfile
 under the scan root, the converters write package_path from the entry they find
@@ -157,6 +158,32 @@ def test_control_one_copy_of_a_version_claims_its_path(tmp_path):
     path = _name_version_path(root, "beta", "2.0.0")
     assert path == _NESTED
     assert _still_reported(_finding("beta", "2.0.0", path), _NESTED) == 0
+
+
+def _top_level_copy_not_an_object(value):
+    """The two-copies lockfile with the top-level copy written as ``value``."""
+    packages = dict(_TWO_COPIES["packages"])
+    packages[_KEY] = value
+    return {**_TWO_COPIES, "packages": packages}
+
+
+def test_an_entry_that_is_not_an_object_leaves_the_lookup_no_single_copy(tmp_path):
+    # The top-level copy is written as a bare version string, beside the nested
+    # copy. A reader that leaves it out sees the nested copy alone.
+    root = _write_lockfile(tmp_path, _top_level_copy_not_an_object("2.0.0"))
+    assert NpmLockIndex(root).unique_by_name_version(_LOCK, "beta", "2.0.0") is None
+
+
+def test_an_entry_that_is_not_an_object_does_not_let_a_suppression_hide_a_finding(
+    tmp_path,
+):
+    # A finding by name and version, as grype reports it, may be about the
+    # top-level copy. The nested copy's path must not be written for it, or a
+    # suppression scoped to the nested copy hides it.
+    root = _write_lockfile(tmp_path, _top_level_copy_not_an_object("2.0.0"))
+    path = _name_version_path(root, "beta", "2.0.0")
+    finding = _finding("beta", "2.0.0", path, scanner="grype")
+    assert _still_reported(finding, _NESTED) == 1, f"the finding got the path {path!r}"
 
 
 def test_a_repeated_key_leaves_the_name_version_lookup_no_single_copy(tmp_path):

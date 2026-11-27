@@ -149,7 +149,8 @@ def load_npm_lock_entries(
 
     Returns None when the file is not an npm lockfile, cannot be read, has no
     ``packages`` map (lockfile v1), or writes ``packages`` or one of its keys
-    more than once. The root entry (key ``""``) is skipped.
+    more than once, or holds an entry that is not an object. The root entry
+    (key ``""``) is skipped.
 
     With ``scan_root``, the lockfile is read under the scanned-tree rule
     (``utils/scanned_tree.py``), because the names and versions it holds are copied
@@ -288,13 +289,17 @@ def load_npm_lock_entries(
             )
         )
     if not_objects:
+        # Leaving the entry out would let the name and version lookup see one
+        # copy of a package where the file holds two, as a repeated key would, so
+        # the lockfile gives no identity.
         shown, many = _shown_keys(not_objects)
         ASH_LOGGER.warning(
             f"Lockfile '{lockfile}': the packages "
             f"{'entries' if many else 'entry'} {shown} "
-            f"{'are not objects' if many else 'is not an object'}, so "
-            f"{'they give' if many else 'it gives'} no package identity."
+            f"{'are not objects' if many else 'is not an object'}, so the "
+            "lockfile gives no package identity."
         )
+        return None
     if odd_versions:
         shown, many = _shown_keys(odd_versions)
         ASH_LOGGER.warning(
