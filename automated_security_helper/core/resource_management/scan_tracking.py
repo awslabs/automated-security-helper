@@ -38,6 +38,10 @@ from automated_security_helper.utils.error_text import (
     validation_errors_in,
 )
 from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
+from automated_security_helper.utils.repeated_keys import (
+    RepeatedKeyError,
+    loads_refusing_repeated_keys,
+)
 from automated_security_helper.utils.scanner_tool_types import result_scanner_name
 from automated_security_helper.utils.severity_ladder import (
     SUPPRESSED_COUNT_KEY,
@@ -598,6 +602,96 @@ def _read_result_file_bytes(path: Path, max_bytes: Optional[int]) -> Optional[by
             os.close(fd)
 
 
+#: What a progress view has said it leaves out, by (file, element, the file's
+#: identity and version): said once per version of a file, not once per poll,
+#: and again when a later scan rewrites the same output path.
+_REPORTED_UNREADABLE: Set[Tuple[str, str, Any]] = set()
+
+
+def _file_version(path: Path) -> Any:
+    """(device, inode, mtime, size) of *path*, or None when it cannot be read."""
+    try:
+        info = os.stat(path)
+    except OSError:
+        return None
+    return (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)
+
+
+def _report_once(path: Path, element: str, message: str) -> None:
+    """Log *message* as a WARNING once per version of *path* and *element*."""
+    key = (str(path), element, _file_version(path))
+    if key in _REPORTED_UNREADABLE:
+        return
+    _REPORTED_UNREADABLE.add(key)
+    _logger.warning(message)
+
+
+def _unreadable_counts(entry: Dict[str, Any]) -> List[Tuple[str, str]]:
+    """(element, consequence) for each count ``_counts_of_document`` drops.
+
+    The elements are named by key, never by value.
+    """
+    problems: List[Tuple[str, str]] = []
+    count = entry.get("finding_count")
+    if count is not None and (
+        isinstance(count, bool) or not isinstance(count, int) or count < 0
+    ):
+        problems.append(
+            (
+                "finding_count",
+                (
+                    "the progress count is taken from the severity counts or the "
+                    "findings instead"
+                ),
+            )
+        )
+    counts = entry.get("severity_counts")
+    if counts is not None:
+        if not isinstance(counts, dict):
+            problems.append(
+                (
+                    "severity_counts",
+                    "the progress counts are taken from the findings instead",
+                )
+            )
+        else:
+            for key, value in counts.items():
+                if str(key).lower() in _SEVERITY_SUMMARY_KEYS:
+                    continue
+                if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                    problems.append(
+                        (
+                            f"severity count {str(key)!r}",
+                            "it is left out of the progress counts",
+                        )
+                    )
+    return problems
+
+
+def _flag_is_readable(value: Any) -> bool:
+    """True when ``_recorded_flag`` reads *value* rather than defaulting."""
+    if isinstance(value, bool):
+        return True
+    if isinstance(value, int):
+        return value in (0, 1)
+    if isinstance(value, str):
+        return value.strip().lower() in (
+            "true",
+            "1",
+            "yes",
+            "on",
+            "t",
+            "y",
+            "false",
+            "0",
+            "no",
+            "off",
+            "f",
+            "n",
+        )
+    return False
+
+
 def _read_scanner_result_document(result_file: Path) -> Optional[Dict[str, Any]]:
     """The JSON object a scanner wrote into its ``ASH.ScanResults.json``, or None.
 
@@ -608,10 +702,34 @@ def _read_scanner_result_document(result_file: Path) -> Optional[Dict[str, Any]]
     if raw is None:
         return None
     try:
-        data = json.loads(raw.decode("utf-8"))
-    except (ValueError, RecursionError):
+        data = loads_refusing_repeated_keys(raw.decode("utf-8"))
+    except RepeatedKeyError as e:
+        # A key written twice: the document is left out and named, because
+        # json.loads would keep the last copy and drop the first silently.
+        _report_once(
+            result_file,
+            str(e),
+            f"The progress view leaves out {result_file}: {e}",
+        )
         return None
-    return data if isinstance(data, dict) else None
+    except (ValueError, RecursionError):
+        # Text that does not parse is a file still being written: not said.
+        return None
+    if not isinstance(data, dict):
+        _report_once(
+            result_file,
+            "document",
+            f"{result_file} holds a {type(data).__name__}, not an object; "
+            "the progress view leaves it out",
+        )
+        return None
+    for element, consequence in _unreadable_counts(data):
+        _report_once(
+            result_file,
+            element,
+            f"{element} in {result_file} cannot be read; {consequence}",
+        )
+    return data
 
 
 def _findings_of_document(data: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -1122,23 +1240,52 @@ def summarize_scanner_statuses(
         return empty
 
     try:
-        data = json.loads(raw)
+        data = loads_refusing_repeated_keys(raw)
+    except RepeatedKeyError as e:
+        # One document, read whole: a repeated key refuses it, by name.
+        _report_once(
+            results_path,
+            str(e),
+            f"The scanner status summary does not read {results_path}: {e}",
+        )
+        return empty
     except (ValueError, TypeError, RecursionError):
         # A poll can land midway through the file being written.
         return empty
 
     if not isinstance(data, dict):
+        _report_once(
+            results_path,
+            "document",
+            f"The results document in {results_path} is a {type(data).__name__}, "
+            "not an object; the scanner status summary is empty",
+        )
         return empty
 
     scanner_results = data.get("scanner_results")
     if not isinstance(scanner_results, dict):
+        if scanner_results is not None:
+            _report_once(
+                results_path,
+                "scanner_results",
+                f"scanner_results in {results_path} is a "
+                f"{type(scanner_results).__name__}, not an object; the scanner "
+                "status summary is empty",
+            )
         return empty
 
     statuses: Dict[str, Any] = {}
     skipped: List[Dict[str, Any]] = []
 
     for scanner_name, info in scanner_results.items():
+        where = f"scanner_results[{scanner_name!r}]"
         if not isinstance(info, dict):
+            _report_once(
+                results_path,
+                where,
+                f"{where} in {results_path} is a {type(info).__name__}, not an "
+                "object; it is left out of the scanner status summary",
+            )
             continue
 
         status = info.get("status")
@@ -1146,6 +1293,14 @@ def summarize_scanner_statuses(
         dependencies_satisfied = _recorded_flag(
             info.get("dependencies_satisfied"), True
         )
+        for flag, default in (("excluded", False), ("dependencies_satisfied", True)):
+            if flag in info and not _flag_is_readable(info[flag]):
+                _report_once(
+                    results_path,
+                    f"{flag} of {where}",
+                    f"{flag} of {where} in {results_path} cannot be read as a "
+                    f"boolean; the summary reads it as {default}",
+                )
 
         # The status is read as scanner_status_from_results reads it from the
         # same document, case-insensitively, and reported in the form the
@@ -1179,11 +1334,21 @@ def summarize_scanner_statuses(
             "status": recorded_status,
             "reason": reason,
         }
+        reason_field = (
+            "missing_reason" if info.get("missing_reason") else "skipped_reason"
+        )
         detail = info.get("missing_reason") or info.get("skipped_reason")
         if isinstance(detail, str) and detail:
             if environment_values:
                 detail = text_without_values(detail, environment_values)
             entry["detail"] = raw_controls_on_one_line(detail)
+        elif detail is not None and not isinstance(detail, str):
+            _report_once(
+                results_path,
+                f"{reason_field} of {where}",
+                f"{reason_field} of {where} in {results_path} is not text; the "
+                "entry carries no detail",
+            )
         skipped.append(entry)
 
     return {"scanner_statuses": statuses, "skipped_scanners": skipped}
@@ -1377,7 +1542,9 @@ class _UnusableResultsError(ValueError):
 
 
 def _add_aggregated_scanner_progress(
-    scan_progress: ScanProgress, results: Dict[str, Any]
+    scan_progress: ScanProgress,
+    results: Dict[str, Any],
+    results_path: Optional[Path] = None,
 ) -> None:
     """Add one ScannerProgress per entry in an aggregated results document.
 
@@ -1432,6 +1599,15 @@ def _add_aggregated_scanner_progress(
         # a bucket holding a string reached update_totals, whose TypeError
         # failed the whole document.
         recorded_count, recorded_counts = _counts_of_document(scanner_info)
+        if results_path is not None:
+            where = f"scanner_results[{scanner_name!r}]"
+            for element, consequence in _unreadable_counts(scanner_info):
+                _report_once(
+                    results_path,
+                    f"{element} of {where}",
+                    f"{element} of {where} in {results_path} cannot be read; "
+                    f"{consequence}",
+                )
         if not recorded_counts:
             # An object that names no usable bucket ({} or only unusable
             # values) records nothing, as it does for the per-target file
@@ -1634,7 +1810,9 @@ def create_scan_progress_from_files(
             return unusable(str(validation_error))
 
         try:
-            _add_aggregated_scanner_progress(scan_progress, results)
+            _add_aggregated_scanner_progress(
+                scan_progress, results, aggregated_results_path
+            )
         except _UnusableResultsError as e:
             return unusable(str(e))
         except (AttributeError, TypeError, ValueError) as e:
