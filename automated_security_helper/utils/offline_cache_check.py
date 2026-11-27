@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -23,6 +22,10 @@ from automated_security_helper.utils.content_databases import (
 from automated_security_helper.utils.content_db_refresh import default_cache_dir
 from automated_security_helper.utils.content_db_staleness import cache_check_policy
 from automated_security_helper.utils.process_env import snapshot_environ
+from automated_security_helper.utils.repeated_keys import (
+    RepeatedKeyError,
+    loads_refusing_repeated_keys,
+)
 
 if TYPE_CHECKING:
     from automated_security_helper.config.ash_config import AshConfig
@@ -122,7 +125,11 @@ def _trivy_built(path: Path) -> datetime:
     if len(raw) > _MAX_METADATA_BYTES:
         raise InvalidCache("Trivy metadata is too large")
     try:
-        record = json.loads(raw)
+        record = loads_refusing_repeated_keys(raw)
+    except RepeatedKeyError as exc:
+        raise InvalidCache(
+            f"Trivy metadata writes a key more than once ({exc})"
+        ) from None
     except (ValueError, RecursionError):
         raise InvalidCache("Trivy metadata is not a valid JSON document") from None
     if (
