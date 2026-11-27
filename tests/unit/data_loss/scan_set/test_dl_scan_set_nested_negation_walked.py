@@ -39,11 +39,12 @@ FILES = {
 }
 
 
-def _scan(monkeypatch, tmp_path, tree):
+def _scan(monkeypatch, tmp_path, tree, ignorefile=None):
     no_process(monkeypatch, tmp_path)
     (tmp_path / "out").mkdir()
     return relative_names(
-        tree, scan_set(source=str(tree), output=str(tmp_path / "out"))
+        tree,
+        scan_set(source=str(tree), output=str(tmp_path / "out"), ignorefile=ignorefile),
     )
 
 
@@ -116,6 +117,96 @@ def test_a_nested_negation_that_cannot_be_compiled_stops_no_pruning(
 
     assert "a/app.py" in scanned
     assert "a/build/gen.py" not in scanned
+
+
+# The root rules exclude build/, and a negation in a file the root reads cannot be
+# compiled (the token is held by that rule alone). build/.gitignore is made
+# unreadable by the cases that scan, so it fails them if the walk collects it.
+ROOT_FILES = {
+    ".gitignore": "build/\n",
+    "app.py": "print('app')\n",
+    "build/.gitignore": "*.tmp\n",
+    "build/gen.py": "GEN = 1\n",
+}
+NEGATION_THAT_CANNOT_BE_COMPILED = "!bad-?\n"
+
+
+def _make_unreadable(monkeypatch, ending: str) -> None:
+    """Reading the ignore file whose path ends with *ending* raises PermissionError."""
+    real_open = gss.open_in_scanned_tree
+
+    def unreadable(path, root):
+        if Path(path).as_posix().endswith(ending):
+            raise PermissionError("not readable")
+        return real_open(path, root)
+
+    monkeypatch.setattr(gss, "open_in_scanned_tree", unreadable)
+
+
+def test_control_a_root_negation_that_compiles_leaves_the_directory_pruned(
+    tmp_path, monkeypatch, capture
+):
+    tree = build_tree(tmp_path / "tree", {**ROOT_FILES, ".ignore": "!keep.txt\n"})
+    _make_unreadable(monkeypatch, "build/.gitignore")
+
+    scanned = _scan(monkeypatch, tmp_path, tree)
+
+    assert "app.py" in scanned
+    assert "build/gen.py" not in scanned
+    assert_no_ash_warning(capture)
+
+
+def test_a_root_negation_that_cannot_be_compiled_leaves_the_walk_pruning(
+    tmp_path, monkeypatch
+):
+    tree = build_tree(
+        tmp_path / "tree", {**ROOT_FILES, ".ignore": NEGATION_THAT_CANNOT_BE_COMPILED}
+    )
+    refusing_glob(monkeypatch, "bad-?")
+    no_process(monkeypatch, tmp_path)
+    pruned: dict[str, int] = {}
+
+    ignore_files, all_files = gss._collect_ignorefiles_and_all_files(
+        str(tree), [], pruned_counts=pruned
+    )
+
+    assert "app.py" in relative_names(tree, all_files)
+    assert "build/gen.py" not in relative_names(tree, all_files)
+    assert "build/.gitignore" not in relative_names(tree, ignore_files)
+    assert pruned
+
+
+def test_a_root_negation_that_cannot_be_compiled_stops_no_pruning(
+    tmp_path, monkeypatch, capture
+):
+    tree = build_tree(
+        tmp_path / "tree", {**ROOT_FILES, ".ignore": NEGATION_THAT_CANNOT_BE_COMPILED}
+    )
+    refusing_glob(monkeypatch, "bad-?")
+    _make_unreadable(monkeypatch, "build/.gitignore")
+
+    scanned = _scan(monkeypatch, tmp_path, tree)
+
+    assert "app.py" in scanned
+    assert "build/gen.py" not in scanned
+    assert_ash_warning_naming(capture, "Skipped ignore rule")
+
+
+def test_a_negation_in_a_named_ignore_file_that_cannot_be_compiled_stops_no_pruning(
+    tmp_path, monkeypatch, capture
+):
+    tree = build_tree(
+        tmp_path / "tree",
+        {**ROOT_FILES, "named-rules.txt": NEGATION_THAT_CANNOT_BE_COMPILED},
+    )
+    refusing_glob(monkeypatch, "bad-?")
+    _make_unreadable(monkeypatch, "build/.gitignore")
+
+    scanned = _scan(monkeypatch, tmp_path, tree, ignorefile=["named-rules.txt"])
+
+    assert "app.py" in scanned
+    assert "build/gen.py" not in scanned
+    assert_ash_warning_naming(capture, "Skipped ignore rule")
 
 
 def test_a_re_included_directory_with_a_plain_name_is_walked_without_a_warning(

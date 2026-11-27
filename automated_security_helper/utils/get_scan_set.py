@@ -962,7 +962,10 @@ def _negations_that_unprune(
     the full spec, while the pre-pass, which never saw it, had already pruned the
     directory, so its files were missing from the scan set. The negations are
     added to the pre-pass parser, where they take effect the same way, so such a
-    directory is walked and the full spec has the last word on each file.
+    directory is walked and the full spec has the last word on each file. A
+    negation that cannot be compiled is left out of the parser
+    (:func:`_add_rule_that_compiles`), so it cannot stop all pruning; the full spec
+    reports it.
 
     Only negations: a positive rule in these files is left to the full spec, so
     whatever the pre-pass prunes is still the root ``.gitignore``'s doing and is
@@ -1081,6 +1084,27 @@ def _warn_about_scanned_earlier_output_dirs(
         )
         if kept:
             warn_about_scanned_output_dir(relative, kept)
+
+
+def _add_rule_that_compiles(
+    parser: IgnoreParser, rule: str, base_path: str | Path
+) -> bool:
+    """Add *rule* to *parser* unless it cannot be compiled; say whether it was added.
+
+    ``add_rule`` only builds the rule, and igittigitt compiles its glob the first
+    time a path is matched against it. A rule it cannot compile that was added
+    raises out of every later match, and the pruning pass, which catches that per
+    directory, then prunes nothing: every excluded directory is walked and its
+    ignore files are collected. The rule is checked first
+    (:func:`_check_rule_compiles`), as the full spec checks every rule, and one
+    that fails is left out of *parser*. The full spec reports it.
+    """
+    try:
+        _check_rule_compiles(rule, base_path)
+        parser.add_rule(rule, base_path=base_path)
+    except _IGNORE_RULE_ERRORS:
+        return False
+    return True
 
 
 def _collect_ignorefiles_and_all_files(
@@ -1240,13 +1264,10 @@ def _collect_ignorefiles_and_all_files(
     for negation, base in _negations_that_unprune(
         root_path, extra_ignorefiles, honor_ignore_files
     ):
-        try:
-            root_ignore_parser.add_rule(negation, base_path=base)
+        # The full spec reports the rule it cannot compile; here it merely brings
+        # nothing back.
+        if _add_rule_that_compiles(root_ignore_parser, negation, base):
             root_rules.append((negation, base))
-        except _IGNORE_RULE_ERRORS:
-            # The full spec reports the rule it cannot compile; here it merely
-            # brings nothing back.
-            pass
     # Set once the walk has added a nested negation to the parser; built from
     # root_rules the first time a directory has to be checked against them.
     nested_negations_added = False
@@ -1348,16 +1369,13 @@ def _collect_ignorefiles_and_all_files(
                     for negation in _negation_rules_in(
                         Path(root) / ignore_name, root_absolute
                     ):
-                        # Checked first, as the full spec checks every rule: a rule
-                        # that cannot compile is added without a word and then
-                        # raises out of every later match, which would stop all
-                        # pruning below this point.
-                        try:
-                            _check_rule_compiles(negation, root_path)
-                            root_ignore_parser.add_rule(negation, base_path=root_path)
+                        # Left out when it cannot compile: added, it would raise
+                        # out of every later match and stop all pruning below
+                        # this point.
+                        if _add_rule_that_compiles(
+                            root_ignore_parser, negation, root_path
+                        ):
                             nested_negations_added = True
-                        except _IGNORE_RULE_ERRORS:
-                            pass
             for d in dirs:
                 dir_path = Path(root) / d
                 # The directory itself, as git decides whether to descend: a
