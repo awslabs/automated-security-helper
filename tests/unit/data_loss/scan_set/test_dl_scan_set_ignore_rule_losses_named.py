@@ -144,6 +144,46 @@ def test_an_ignore_file_with_a_second_hard_link_names_the_files_it_leaves_out(
     assert CANARY not in report
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32" or not hasattr(os, "link"),
+    reason="a Windows name cannot hold a colon, and the platform needs hard links",
+)
+def test_a_hard_linked_ignore_file_in_a_directory_named_with_a_colon_and_space(
+    tmp_path, monkeypatch, capture
+):
+    directory = "notes: v2"
+    tree = build_tree(
+        tmp_path / "tree",
+        {
+            ".gitignore": "*.log\n",
+            "a.log": "a\n",
+            "app.py": "print('app')\n",
+            f"{directory}/.gitignore": "!keep.log\n",
+            f"{directory}/keep.log": "kept\n",
+            f"{directory}/other.py": "x = 1\n",
+        },
+    )
+    (tree / "docs").mkdir()
+    os.link(tree / directory / ".gitignore", tree / "docs" / "ignore-copy.txt")
+
+    scanned = _scan(monkeypatch, tmp_path, tree)
+
+    assert scanned == [
+        ".gitignore",
+        "app.py",
+        "docs/ignore-copy.txt",
+        f"{directory}/.gitignore",
+        f"{directory}/other.py",
+    ]
+    record = assert_ash_warning_naming(
+        capture,
+        "no negation in it brings back",
+        f"{directory}/.gitignore",
+        f"{directory}/keep.log",
+    )
+    assert "a.log" not in record.getMessage()
+
+
 def _plain_tree(tmp_path: Path) -> Path:
     return build_tree(
         tmp_path / "tree",
