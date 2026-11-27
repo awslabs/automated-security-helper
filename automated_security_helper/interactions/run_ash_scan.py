@@ -7032,6 +7032,11 @@ def _gating_actionable_count(
             # Judging the model's results against a count made from the file
             # read a run whose only finding sat in the file as having none.
             file_has_qualifying = False
+            # What an element that cannot be judged counts as: one finding read
+            # at the severity a result with no level is read at (MEDIUM). It
+            # then meets --min-severity like any result, so a minimum above
+            # that one is still answered by the model's own results.
+            unreadable_qualifies = _SEVERITY_RANK[MinSeverity.MEDIUM] >= min_sev_rank
             for run_number, sarif_run in enumerate(sarif_json["runs"]):
                 if not isinstance(sarif_run, dict):
                     # No results can be taken from it, and it cannot be judged:
@@ -7039,22 +7044,22 @@ def _gating_actionable_count(
                     invalid_elements.append(f"runs[{run_number}]")
                     unreadable += 1
                     sarif_active += 1
-                    file_has_qualifying = True
                     continue
+                # An absent `results` is an empty list. Any value that is not a
+                # list (null, an object, a string, a boolean, a number) cannot
+                # be walked as results: it counts as one finding, and the
+                # count is never below the model's. A null is kept here, as it
+                # was before the elements were named: reading it as empty would
+                # count less than the model's count where the report said
+                # nothing readable.
                 run_results = sarif_run.get("results", [])
-                if not isinstance(run_results, (list, str, dict)):
+                if not isinstance(run_results, list):
                     invalid_elements.append(f"runs[{run_number}].results")
                     unreadable += 1
                     sarif_active += 1
-                    file_has_qualifying = True
                     continue
-                if not isinstance(run_results, list):
-                    # A string or an object is walked as it always has been,
-                    # character by character or key by key, each read as a
-                    # result with no level; the run's results are named once.
-                    invalid_elements.append(f"runs[{run_number}].results")
                 for result_number, r in enumerate(run_results):
-                    if isinstance(run_results, list) and not isinstance(r, dict):
+                    if not isinstance(r, dict):
                         # Counted below as it always was, and named.
                         invalid_elements.append(
                             f"runs[{run_number}].results[{result_number}]"
@@ -7086,14 +7091,13 @@ def _gating_actionable_count(
                         )
                     except (AttributeError, TypeError, KeyError, ValueError):
                         # What a malformed mapping raises. The result cannot be
-                        # judged, so it counts as one finding that qualifies:
-                        # it is never dropped.
+                        # judged, so it counts as one finding of unknown
+                        # severity: it is never dropped.
                         invalid_elements.append(
                             f"runs[{run_number}].results[{result_number}]"
                         )
                         unreadable += 1
                         sarif_active += 1
-                        file_has_qualifying = True
                         continue
                     sarif_active += 1
                     if qualifies:
@@ -7103,12 +7107,17 @@ def _gating_actionable_count(
                 # to the model's whole, and the --min-severity check then judged
                 # the model's own results. Here the count is the larger of that
                 # and what the report holds with each unreadable element
-                # counted, and it is not zeroed by that check, so it is never
-                # below what it was.
+                # counted, so it is never below the model's count. What
+                # --min-severity then asks is answered on the report where the
+                # report can answer it (a counted result, or an element read at
+                # MEDIUM, at or above the minimum); where it cannot, the model's
+                # own results are judged, as they were before the elements
+                # were named.
                 actionable_findings = max(
                     actionable_findings, sarif_active + non_sarif_actionable
                 )
-                counted_in_file = True
+                if file_has_qualifying or non_sarif_qualifying or unreadable_qualifies:
+                    counted_in_file = True
             else:
                 actionable_findings = sarif_active + non_sarif_actionable
                 counted_in_file = file_has_qualifying or non_sarif_qualifying

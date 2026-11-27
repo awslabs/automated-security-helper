@@ -10,6 +10,10 @@ The count is never lower than it was before the report's elements were named:
   always was, and is named;
 * a result that cannot be judged counts as one finding, and the count is never
   below the model's;
+* a `results` that is not a list (an object, a string, a boolean, a number or
+  null) cannot be walked as results: it counts as one finding too, and
+  --min-severity is still answered by the model's own results when the report
+  has no counted result at or above it;
 * a report that cannot be read as a whole keeps the model's count, and says why;
 * a key the report writes twice is read as its last copy, as it always was, is
   named, and the count is never below the scan's own.
@@ -42,12 +46,12 @@ from tests.unit.data_loss.dl_kit.dl_oracle import (
 pytestmark = pytest.mark.unit
 
 
-def _finding(index: int) -> dict:
+def _finding(index: int, severity: str = "HIGH", level: str = "error") -> dict:
     return {
         "ruleId": f"BANDIT-{index}",
-        "level": "error",
+        "level": level,
         "message": {"text": f"finding {index}"},
-        "properties": {"scanner_name": "bandit", "issue_severity": "HIGH"},
+        "properties": {"scanner_name": "bandit", "issue_severity": severity},
         "locations": [
             {
                 "physicalLocation": {
@@ -71,14 +75,17 @@ def _report_document() -> dict:
     }
 
 
-def _setup(tmp_path, monkeypatch, report, *, model_has_a_finding=True):
+def _setup(
+    tmp_path, monkeypatch, report, *, model_has_a_finding=True, model_severity="HIGH"
+):
     """A model that counts one actionable finding, and the report written by
     this run (*report*: a document, text or bytes).
 
     With *model_has_a_finding* the model's own SARIF holds that finding (a HIGH
-    one), so the --min-severity check over the model's results keeps the count
-    it is handed. Without it the model's SARIF is the default empty run, and
-    that check zeroes any count that stands as the model's."""
+    one, or a LOW one with *model_severity* "LOW"), so the --min-severity check
+    over the model's results keeps the count it is handed when the finding is
+    at or above the minimum. Without it the model's SARIF is the default empty
+    run, and that check zeroes any count that stands as the model's."""
     from automated_security_helper.config.ash_config import AshConfig
     from automated_security_helper.core.unified_metrics import ScannerMetrics
     from automated_security_helper.models.asharp_model import (
@@ -108,7 +115,15 @@ def _setup(tmp_path, monkeypatch, report, *, model_has_a_finding=True):
             runs=[
                 Run(
                     tool=Tool(driver=ToolComponent(name="ASH", version="1.0")),
-                    results=[Result.model_validate(_finding(0))],
+                    results=[
+                        Result.model_validate(
+                            _finding(
+                                0,
+                                model_severity,
+                                "error" if model_severity == "HIGH" else "note",
+                            )
+                        )
+                    ],
                 )
             ],
         )
@@ -135,9 +150,11 @@ def _setup(tmp_path, monkeypatch, report, *, model_has_a_finding=True):
     return results, sarif_file
 
 
-def _count(tmp_path, results):
+def _count(tmp_path, results, min_severity="low"):
     opts = ras.ScanOptions(
-        source_dir=tmp_path / "src", output_dir=tmp_path / "out", min_severity="low"
+        source_dir=tmp_path / "src",
+        output_dir=tmp_path / "out",
+        min_severity=min_severity,
     )
     return ras._gating_actionable_count(results, opts, True)
 
@@ -191,16 +208,38 @@ ELEMENT_ROWS = {
         "runs[0]",
         1,
     ),
+    # A `results` that is not a list cannot be walked as results, whatever it
+    # is: it counts as one finding, so the count never falls below the model's
+    # (1), where an object or a string read as holding nothing counted 0.
     "results-a-number": (
         lambda doc: with_value_at(doc, "/runs/0/results", 7),
         "runs[0].results",
         1,
     ),
-    # An empty object is walked as it always was: no results, none counted.
     "results-an-empty-object": (
         lambda doc: with_value_at(doc, "/runs/0/results", {}),
         "runs[0].results",
-        0,
+        1,
+    ),
+    "results-an-empty-string": (
+        lambda doc: with_value_at(doc, "/runs/0/results", ""),
+        "runs[0].results",
+        1,
+    ),
+    "results-a-string": (
+        lambda doc: with_value_at(doc, "/runs/0/results", "findings " + CANARY),
+        "runs[0].results",
+        1,
+    ),
+    "results-true": (
+        lambda doc: with_value_at(doc, "/runs/0/results", True),
+        "runs[0].results",
+        1,
+    ),
+    "results-null": (
+        lambda doc: with_value_at(doc, "/runs/0/results", None),
+        "runs[0].results",
+        1,
     ),
 }
 
@@ -228,12 +267,22 @@ def test_an_element_that_is_not_a_valid_result_is_named_and_still_counted(
         ELEMENT_ROWS["result-that-cannot-be-judged"],
         ELEMENT_ROWS["run-not-an-object"],
         ELEMENT_ROWS["results-a-number"],
+        ELEMENT_ROWS["results-an-empty-object"],
+        ELEMENT_ROWS["results-an-empty-string"],
+        ELEMENT_ROWS["results-a-string"],
+        ELEMENT_ROWS["results-true"],
+        ELEMENT_ROWS["results-null"],
     ],
     ids=[
         "result-not-an-object",
         "result-that-cannot-be-judged",
         "run-not-an-object",
         "results-a-number",
+        "results-an-empty-object",
+        "results-an-empty-string",
+        "results-a-string",
+        "results-true",
+        "results-null",
     ],
 )
 def test_a_bad_element_never_lets_the_count_fall_to_zero_when_the_report_has_findings(
@@ -251,6 +300,48 @@ def test_a_bad_element_never_lets_the_count_fall_to_zero_when_the_report_has_fin
     assert count == expected
     assert count > 0, "the gate passed over a report that holds actionable findings"
     assert_ash_warning_naming(capture, "ash.sarif", locator)
+
+
+def test_a_results_member_that_is_absent_reads_as_an_empty_list(
+    tmp_path, monkeypatch, capture
+):
+    """A run with no `results` holds no results: the report is read, it counts
+    none, and nothing is named, as a run whose `results` is `[]`."""
+    results, _ = _setup(
+        tmp_path, monkeypatch, without_member(_report_document(), "/runs/0/results")
+    )
+
+    assert _count(tmp_path, results) == 0
+    assert_no_ash_warning(capture)
+
+
+@pytest.mark.parametrize(
+    "bad_results", [{}, "", "findings", True, 7, None], ids=lambda v: repr(v)
+)
+@pytest.mark.parametrize(
+    "model_severity, min_severity, expected",
+    [
+        # The model's own only finding is LOW and the minimum is high: the
+        # minimum still applies, so the unreadable `results` does not make the
+        # run exit on a finding the minimum sets aside.
+        ("LOW", "high", 0),
+        # The model's own finding is HIGH: it meets the minimum and the count
+        # is the model's, which the unreadable `results` never lowers.
+        ("HIGH", "high", 1),
+    ],
+    ids=["model-low-minimum-high", "model-high-minimum-high"],
+)
+def test_an_unreadable_results_still_meets_the_minimum_severity(
+    tmp_path, monkeypatch, bad_results, model_severity, min_severity, expected
+):
+    results, _ = _setup(
+        tmp_path,
+        monkeypatch,
+        with_value_at(_report_document(), "/runs/0/results", bad_results),
+        model_severity=model_severity,
+    )
+
+    assert _count(tmp_path, results, min_severity) == expected
 
 
 WHOLE_FILE_ROWS = {
