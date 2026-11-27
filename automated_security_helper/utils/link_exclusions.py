@@ -30,12 +30,13 @@ allows (``get_scan_set.file_links_leaving_tree`` is the walk they share):
   under a directory the tool is itself told to skip is not put to the rule at its
   own path (``links_leaving_target``), since the tool never opens what is in that
   directory.
-  Three of those tools follow a link to a directory inside the tree: kics through
-  Helm's loader, gosec through the go command's import paths, and dependency-check
-  through the paths its npm analyzers build. The walk does not enter such a link, so
-  a link leaving the tree in a directory that one of them leads to is read under the
-  name of that link as well. For those three the tool's rule is put to the link at
-  every path it can be reached by (``reachable_link_refusal`` with
+  Four of those tools follow a link to a directory inside the tree: kics through
+  Helm's loader, gosec through the go command's import paths, dependency-check
+  through the paths its npm analyzers build, and kingfisher through a ``.git`` link
+  its search for repositories tests. The walk does not enter such a link, so a link
+  leaving the tree in a directory that one of them leads to is read under the name of
+  that link as well. For those four the tool's rule is put to the link at every path
+  it can be reached by (``reachable_link_refusal`` with
   ``through_directory_links``, built on ``inside_tree_directory_links``). That
   includes a link under a skipped directory: the tool's option for skipping reaches
   its walk and not a path it builds, so a link outside that directory which leads

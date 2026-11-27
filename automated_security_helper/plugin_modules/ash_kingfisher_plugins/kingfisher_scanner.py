@@ -83,13 +83,22 @@ of listing it, so a pattern naming the link does not stop it (``roots.rs`` L104,
 L133). gix reads the repository's HEAD and its shallow state through links, so a link
 that leaves the tree from inside a real ``.git`` directory is read as well, whatever
 its name. What else gix opens in a ``.git`` directory was not read, so ASH refuses
-every link in one. ``_refuse_links_leaving`` refuses a target that holds a link
-leaving it that is named ``.git`` or has a ``.git`` directory anywhere above it, at any
-depth, naming the link, before Kingfisher starts (``kingfisher_reads_link``). The
-``.git`` component is compared without regard to case. A ``.git`` file whose
-``gitdir:`` line names a directory outside the tree, as a ``git worktree`` checkout
-has, is a file and no link, and ASH does not refuse it. This is a reading of the
-source at that version, not a run of the tool.
+every link in one. A ``.git`` link that stays inside the tree has Kingfisher open the
+directory it leads to in the same way, and that directory can hold a link that leaves
+the tree: with ``.git`` leading to ``gitdata``, the link ``gitdata/HEAD`` is read as
+``.git/HEAD``, though the walk lists only ``gitdata/HEAD``. ``_refuse_links_leaving``
+refuses a target that holds a link leaving it that is named ``.git`` or has a ``.git``
+directory anywhere above it, at any depth, naming the link, before Kingfisher starts
+(``kingfisher_reads_link``). It puts each link to that rule at the path where the walk
+found it and at every path a link to a directory inside the tree gives it
+(``through_directory_links``), so ``gitdata/HEAD`` is refused, and the error names the
+path Kingfisher reads it by as well as the link. The search is bounded as it is for
+the other tools that follow such a link (``MAX_LINK_DEPTH`` and
+``MAX_REACHING_PATHS`` in ``utils/link_exclusions.py``): a target over either bound is
+refused, with the bound named. The ``.git`` component is compared without regard to
+case. A ``.git`` file whose ``gitdir:`` line names a directory outside the tree, as a
+``git worktree`` checkout has, is a file and no link, and ASH does not refuse it. This
+is a reading of the source at that version, not a run of the tool.
 
 Severity
 --------
@@ -232,7 +241,10 @@ def kingfisher_reads_link(link: LinkLeavingTree, target: Path) -> bool:
     the module docstring). ``.git`` is compared without regard to case wherever it
     stands in the path: a case-insensitive filesystem opens ``.GIT`` as ``.git``, and
     ASH does not ask which kind this is. A link to a file counts as well, since gix
-    reads a ``.git`` file as the pointer to the repository.
+    reads a ``.git`` file as the pointer to the repository. ``link`` is put to this
+    rule at every path a link to a directory inside the tree gives it, so the path may
+    be one the walk did not list: ``gitdata/HEAD`` is read as ``.git/HEAD`` when
+    ``.git`` leads to ``gitdata``.
     """
     return any(part.casefold() == _GIT_ENTRY for part in (*link.parents, link.name))
 
@@ -659,13 +671,17 @@ class KingfisherScanner(ScannerPluginBase[KingfisherScannerConfig]):
 
     def _refuse_links_leaving(self, target: Path) -> None:
         """Refuse a target holding a link that leaves it and is a ``.git`` link or is
-        inside a ``.git`` directory; no other link counts.
+        inside a ``.git`` directory, at the path where the walk found it or at one a
+        link to a directory inside the tree gives it; no other link counts.
 
         Kingfisher follows no link while it walks, but its repository audit opens
         what a ``.git`` link leads to, and reads a repository's HEAD and shallow state
-        through links (see "Links leaving the tree" in the module docstring). The
-        links come from ``links_leaving_target``, which reads no ignore file and finds
-        a link at any depth.
+        through links (see "Links leaving the tree" in the module docstring). A
+        ``.git`` link that stays inside the tree leads to a directory that can hold a
+        link leaving it, so each link is put to the rule at every path such links give
+        it (``through_directory_links``), and the error then names the link and the
+        path Kingfisher reads it by. The links come from ``links_leaving_target``,
+        which reads no ignore file and finds a link at any depth.
 
         Raises:
             ScannerError: Naming the first such link. Kingfisher is then not run on
@@ -678,6 +694,7 @@ class KingfisherScanner(ScannerPluginBase[KingfisherScannerConfig]):
             "a link inside a .git directory leads to, even with --git-history=none. "
             "Remove the link, or use --exclude-scanners kingfisher.",
             kingfisher_reads_link,
+            through_directory_links=True,
         )
         if refusal is not None:
             raise ScannerError(refusal)
@@ -694,8 +711,9 @@ class KingfisherScanner(ScannerPluginBase[KingfisherScannerConfig]):
         to every scanner's SARIF by ``apply_suppressions_to_sarif``.
 
         A target holding a ``.git`` link that leaves it, or a link that leaves it from
-        inside a ``.git`` directory, is refused before anything else, with no exit
-        code (``_refuse_links_leaving``). Every other link is left alone: Kingfisher
+        inside a ``.git`` directory, at its own path or through a link inside the
+        tree, is refused before anything else, with no exit code
+        (``_refuse_links_leaving``). Every other link is left alone: Kingfisher
         follows none.
         """
         self._refuse_links_leaving(target)

@@ -46,8 +46,11 @@ a new one cannot be added without deciding which:
   (read from its v2.19.1 source, which its scanner module cites). So it refuses a
   target holding a link that leaves it and is named ``.git`` or lies inside a
   directory named ``.git``, at any depth and in any case, and is run on every other
-  tree. ``LINK_CASES`` holds the trees, and the scanner's own behavior test runs the
-  tool on them.
+  tree. A ``.git`` link that stays inside the tree leads to a directory that can hold
+  such a link, so each link is also put to the rule at the paths a link to a
+  directory inside the tree gives it: with ``.git`` leading to ``gitdata``, the link
+  ``gitdata/HEAD`` is read as ``.git/HEAD``. ``LINK_CASES`` holds the trees, and the
+  scanner's own behavior test runs the tool on them.
 - secretlint drops every link its walk meets (read from its v14.0.1 source, which its
   scanner module cites), but it reads the scan root's ``.secretlintignore`` through a
   link, and it reads a glob that names an existing path as that path. So it refuses a
@@ -187,8 +190,9 @@ LINK_HANDLING = {
     # Kingfisher's walk and its search for repositories drop every link, but its audit
     # opens what a .git link leads to and reads a repository's HEAD and shallow state
     # through links, so a link leaving the tree that is named .git or lies inside a
-    # directory named .git is refused (kingfisher_scanner.py, "Links leaving the
-    # tree": the v2.19.1 source, read and not run). The trees are LINK_CASES's.
+    # directory named .git is refused, at its own path or at one a link to a directory
+    # inside the tree gives it (kingfisher_scanner.py, "Links leaving the tree": the
+    # v2.19.1 source, read and not run). The trees are LINK_CASES's.
     "kingfisher": REFUSES_A_REACHABLE_LINK,
     # Secretlint's walker drops every link, but the scan root's .secretlintignore is
     # read through one and a glob that names an existing path is read as that path
