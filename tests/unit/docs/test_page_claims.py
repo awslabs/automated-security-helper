@@ -22910,11 +22910,12 @@ def test_the_credsweeper_page_names_the_install_range_the_ratings_and_the_hashed
     )
 
     scanner, source, report = _alpha_scanner(CredSweeperScanner, tmp_path)
-    # credsweeper_scanner.py:138, the constraint, and :450-473, the Python request. The
-    # request is no constant of the module: it is the PIN row of the runtime-compat
-    # facet in the scanner's register row, which every installer reads through
-    # _get_tool_python_request. The page is held to what each of them gives here, so the
-    # range is written once, in the row, and this test carries no copy of it.
+    # CREDSWEEPER_DEFAULT_VERSION_CONSTRAINT (credsweeper_scanner.py:138) is the
+    # constraint. The Python request is no constant of the module: it is the PIN row of
+    # the runtime-compat facet in the scanner's register row
+    # (CredSweeperScanner.operational_facets, :450-473), which every installer reads
+    # through _get_tool_python_request. The page is held to what each of them gives
+    # here, so the range is written once, in the row, and this test holds no copy.
     constraint = CREDSWEEPER_DEFAULT_VERSION_CONSTRAINT
     python_request = scanner._get_tool_python_request()
     assert python_request, "the credsweeper register row declares no Python request"
@@ -22937,12 +22938,13 @@ def test_the_credsweeper_page_names_the_install_range_the_ratings_and_the_hashed
         "ASH passes `credsweeper --hashed`, so the report the tool writes holds no "
         "credential text,",
     )
-    # :144-160, the confidence map and the rating of one it does not name.
+    # CONFIDENCE_MAP, UNKNOWN_CONFIDENCE and rate_confidence (:144-160): the confidence
+    # map and the rating of one it does not name.
     rated = [rate_confidence(name) for name in ("strong", "moderate", "weak")]
     assert rated == [("HIGH", "error"), ("MEDIUM", "warning"), ("LOW", "note")]
     assert rate_confidence(None) == ("HIGH", "error")
     assert rate_confidence("unheard-of") == ("HIGH", "error")
-    # :630-641, the argv of one run.
+    # CredSweeperScanner._build_arguments (:630-641), the argv of one run.
     argv = scanner._build_arguments(source, report)
     assert argv[:2] == ["credsweeper", "--path=."], argv
     assert "--hashed" in argv and "--no-error" in argv, argv
