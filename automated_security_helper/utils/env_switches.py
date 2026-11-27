@@ -54,6 +54,10 @@ def switch_is_on(
     """
     if raw is None:
         return False
+    # Each yes/no reader keeps the words it accepts exactly. A value with a stray
+    # blank around an on word is not one of them: it reads as off and is named
+    # below. The log-level reader strips such blanks instead, because logging
+    # level names are read that way.
     if fold(raw) in on_words:
         return True
     if raw.strip().upper() not in OFF_WORDS:
