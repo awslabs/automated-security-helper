@@ -303,8 +303,10 @@ def test_the_cut_names_every_run_up_to_the_foreign_one(capture, counts, data):
 
     assert [run.label for run in kept] == labels[k + 1 :]
     assert cut == labels[: k + 1]
+    # The total in the warning's own words: a run's "(N finding(s))" entry, which
+    # the same warning lists, cannot meet it.
     assert_ash_warning_naming(
-        capture, *labels[: k + 1], f"{sum(counts[: k + 1])} finding(s)"
+        capture, *labels[: k + 1], f"holding {sum(counts[: k + 1])} finding(s) in all"
     )
 
 

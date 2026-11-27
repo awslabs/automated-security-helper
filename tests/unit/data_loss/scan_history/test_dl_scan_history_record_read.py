@@ -155,11 +155,12 @@ def test_the_named_row_tracks_the_position_of_the_bad_row(
 
     assert records == [r1, r3]
     assert seen == 3
+    # The pointer with the words that follow it in the reason, so a pointer to
+    # another row that starts with the same digits cannot meet it.
     assert_ash_warning_naming(
         capture,
         SECOND_NAME,
-        f"/findings/{bad}",
-        f"'{field}'",
+        f"its finding at /findings/{bad} has a value of the wrong type in '{field}'",
         f"all {len(rows)} of its findings",
     )
 
