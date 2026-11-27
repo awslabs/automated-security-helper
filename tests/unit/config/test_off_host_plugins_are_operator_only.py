@@ -96,17 +96,20 @@ OFF_HOST: Dict[Plugin, str] = {
     ),
     ("scanners", "detect-secrets"): (
         "each candidate secret, to the service that issued it, when the "
-        "verification filter is configured (detect_secrets_scanner.py:245-268)"
+        "verification filter is configured (detect_secrets_scanner.py: "
+        "`_verification_permitted`, and the network row of `operational_facets`)"
     ),
     ("scanners", "ggshield"): (
         "the content of every file it scans, to the GitGuardian API, by "
         "`ggshield secret scan path`; its register declares a service upload "
-        "(ggshield_scanner.py:7-8, :345-346, :433-434, :605-617)"
+        "(ggshield_scanner.py: the module docstring, `operational_facets`, "
+        "`subcommands` and `_build_arguments`)"
     ),
     ("scanners", "kingfisher"): (
         "each candidate credential it finds, to the provider that issued it, "
         "when `validate_credentials` is set; ASH passes `--no-validate` "
-        "otherwise (kingfisher_scanner.py:32-35, :79-80, :521-522)"
+        "otherwise (kingfisher_scanner.py: the module docstring's `--no-validate` "
+        "and Validation sections, and `_build_arguments`)"
     ),
     ("scanners", "dependency-check"): (
         "sends of the tool's own analyzers that ASH leaves on: the vulnerability "
