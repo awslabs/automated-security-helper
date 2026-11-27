@@ -69,9 +69,25 @@ def _fetching_kwargs() -> dict:
     }
 
 
+def _vendor_report_kwargs() -> dict:
+    """The row of a tool that sends its own vendor something derived from the scan,
+    which ASH turns off (KICS, dependency-check's telemetry): a content fetch that
+    names ``VENDOR_REPORT``. The sandbox grants such a tool no network, so the row
+    says what differs between the two runs, as every content fetch of that shape
+    does."""
+    return {
+        **_network_kwargs(),
+        "fetch_kind": opsf.FetchKind.CONTENT_FETCH,
+        "fetches": (opsf.Fetched.VENDOR_REPORT,),
+        "sandbox_tension": "the sends need a network and the sandbox grants none; "
+        "ASH turns each off either way",
+    }
+
+
 def test_the_controls_construct() -> None:
     opsf.NetworkFacet(**_network_kwargs())
     opsf.NetworkFacet(**_fetching_kwargs())
+    opsf.NetworkFacet(**_vendor_report_kwargs())
 
 
 # ---- network refusals -----------------------------------------------------
@@ -142,6 +158,29 @@ def test_the_controls_construct() -> None:
             "a network row cites its source",
             _network_kwargs,
             {"source": " "},
+        ),
+        # vendor_report is what separates a send of something from the scan from
+        # the update check or telemetry of tool_updates_only, which names nothing.
+        (
+            "a tool_updates_only row names no artifact, vendor_report included",
+            _network_kwargs,
+            {
+                "fetch_kind": opsf.FetchKind.TOOL_UPDATES_ONLY,
+                "fetches": (opsf.Fetched.VENDOR_REPORT,),
+            },
+        ),
+        (
+            "vendor_report is no service upload",
+            _fetching_kwargs,
+            {
+                "fetch_kind": opsf.FetchKind.SERVICE_UPLOAD,
+                "fetches": (opsf.Fetched.VENDOR_REPORT,),
+            },
+        ),
+        (
+            "vendor_report with no sandbox network must say what differs",
+            _vendor_report_kwargs,
+            {"sandbox_tension": None},
         ),
     ],
 )

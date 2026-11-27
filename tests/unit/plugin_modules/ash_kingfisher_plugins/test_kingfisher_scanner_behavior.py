@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
+from automated_security_helper.base import scanner_operational_facets as opsf
 from automated_security_helper.base.plugin_context import PluginContext
 from automated_security_helper.config.ash_config import AshConfig
 from automated_security_helper.config.default_config import get_default_config
@@ -198,6 +199,20 @@ class TestCommunityPlugin:
 
     def test_the_sandbox_requirements_are_the_strict_default(self):
         assert KingfisherScanner.sandbox_requirements == SandboxRequirements()
+
+    def test_the_network_row_declares_the_validation_requests(self):
+        """Validation is off unless the operator turns it on, and then it sends each
+        candidate credential to the provider that issued it. The row declares that
+        send, which is what lists the package in the off-host table:
+        tests/unit/config/test_off_host_plugin_modules_from_repo_config.py derives
+        the table from the declarations. The sandbox grants no network, so the row
+        says what differs between the runs."""
+        network = vars(KingfisherScanner)["operational_facets"].network
+        assert network.fetch_kind is opsf.FetchKind.CONTENT_FETCH
+        assert network.fetches == (opsf.Fetched.ISSUER_VERIFICATION,)
+        assert network.sandbox_network is opsf.SandboxNetwork.NONE
+        tension = network.sandbox_tension or ""
+        assert "sandbox.mode" in tension and "options.validate_credentials" in tension
 
     def test_the_success_exit_codes_are_the_three_kingfisher_documents(self):
         assert KingfisherScanner.success_exit_codes == {0, 200, 205}

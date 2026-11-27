@@ -516,7 +516,15 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
             scanner_name="dependency-check",
             network=opsf.NetworkFacet(
                 fetch_kind=opsf.FetchKind.CONTENT_FETCH,
-                fetches=(opsf.Fetched.VULN_DB, opsf.Fetched.PACKAGE_METADATA),
+                # PACKAGE_METADATA: the npm audit payload, the Maven Central and
+                # RetireJS lookups, which stay on. VENDOR_REPORT: the telemetry
+                # call, which ASH turns off by environment and which is declared
+                # because what it carries was not read.
+                fetches=(
+                    opsf.Fetched.VULN_DB,
+                    opsf.Fetched.PACKAGE_METADATA,
+                    opsf.Fetched.VENDOR_REPORT,
+                ),
                 prefetch=(),
                 offline_outcome=opsf.OfflineOutcome.NOT_RUN,
                 offline_reason=(
@@ -529,7 +537,8 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
                 "sandbox_requirements, dependency_check_environment and "
                 "_build_arguments; module header (Sends, Offline, Sandbox). Left as "
                 "it ships the tool would make a telemetry call to a Scarf gateway "
-                "and send package coordinates to OSS Index; ASH turns both off "
+                "(declared as a vendor report) and send package coordinates to OSS "
+                "Index; ASH turns both off "
                 "(SCARF_NO_ANALYTICS and DO_NOT_TRACK set to true, "
                 "--disableOssIndex). The vulnerability data downloads, the Maven "
                 "Central and RetireJS lookups, the npm audit request and the yarn "
@@ -537,9 +546,9 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
                 "the module",
                 unconfirmed="the telemetry opt-out and the sends that stay follow "
                 "the v13.0.0 source, read as text; no run was captured and the "
-                "tool's traffic was not observed, so what the Maven Central and "
-                "RetireJS lookups carry, and whether the call goes out with neither "
-                "variable set, are open",
+                "tool's traffic was not observed, so what the telemetry call and "
+                "the Maven Central and RetireJS lookups carry, and whether the "
+                "call goes out with neither variable set, are open",
             ),
             output=opsf.OutputFacet(
                 native_formats=(opsf.OutputFormat.SARIF,),

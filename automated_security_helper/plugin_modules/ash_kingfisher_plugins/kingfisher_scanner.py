@@ -324,12 +324,23 @@ class KingfisherScanner(ScannerPluginBase[KingfisherScannerConfig]):
         opsf.ScannerOperationalFacets(
             scanner_name="kingfisher",
             network=opsf.NetworkFacet(
-                fetch_kind=opsf.FetchKind.NONE,
-                fetches=(),
+                # Validation is off unless the operator turns it on, and then it
+                # sends each candidate credential to the provider that issued it:
+                # the row declares that send, as detect-secrets' row declares its
+                # own verification.
+                fetch_kind=opsf.FetchKind.CONTENT_FETCH,
+                fetches=(opsf.Fetched.ISSUER_VERIFICATION,),
                 prefetch=(),
                 offline_outcome=opsf.OfflineOutcome.UNCHANGED,
                 offline_strategy=OfflineStrategy.BUNDLED,
                 sandbox_network=opsf.SandboxNetwork.NONE,
+                sandbox_tension=(
+                    "the validation requests need a network and the sandbox "
+                    "declaration grants none, so they go out only when sandbox.mode "
+                    "is off, its default, and only once the operator turns "
+                    "options.validate_credentials on; a run that leaves it off "
+                    "sends nothing under either setting"
+                ),
                 source=(
                     "kingfisher_scanner.py offline_strategy, sandbox_requirements; "
                     "module header (Offline): ASH passes --no-validate and "

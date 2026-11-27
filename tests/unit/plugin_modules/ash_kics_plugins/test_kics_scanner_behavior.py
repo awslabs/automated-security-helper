@@ -646,10 +646,21 @@ class TestWhatKicsSends:
         assert _is_loopback_endpoint(endpoint), endpoint
         assert urlsplit(endpoint).port == 9, "the discard port, closed on a normal host"
 
-    def test_the_network_row_names_each_send_and_how_it_is_turned_off(self):
-        """The register row says what the code does: nothing is fetched, and why."""
+    def test_the_network_row_declares_the_vendor_sends_and_how_each_is_turned_off(self):
+        """The register row declares what KICS would send its vendor, and says how ASH
+        turns each send off.
+
+        The row is what the off-host table of config/plugin_module_trust.py is held to
+        (tests/unit/config/test_off_host_plugin_modules_from_repo_config.py reads it),
+        so it names the send even though ASH switches it off: the switches follow
+        KICS v2.1.20's source and the binary's traffic was not captured. The sandbox
+        grants no network, which is why the row says what differs between the runs.
+        """
         network = vars(KicsScanner)["operational_facets"].network
-        assert network.fetch_kind is opsf.FetchKind.NONE
+        assert network.fetch_kind is opsf.FetchKind.CONTENT_FETCH
+        assert network.fetches == (opsf.Fetched.VENDOR_REPORT,)
+        assert network.sandbox_network is opsf.SandboxNetwork.NONE
+        assert network.sandbox_tension and "off by default" in network.sandbox_tension
         for token in (
             ks.CRASH_REPORT_ENV,
             ks.SENTRY_DSN_ENV,

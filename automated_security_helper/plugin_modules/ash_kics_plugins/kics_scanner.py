@@ -456,12 +456,20 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
         opsf.ScannerOperationalFacets(
             scanner_name="kics",
             network=opsf.NetworkFacet(
-                fetch_kind=opsf.FetchKind.NONE,
-                fetches=(),
+                # The row declares what the tool sends to its own vendor, which ASH
+                # turns off; the three switches follow KICS v2.1.20's source, so
+                # the send stays declared (see ``unconfirmed``) and the package
+                # stays in the off-host table of config/plugin_module_trust.py.
+                fetch_kind=opsf.FetchKind.CONTENT_FETCH,
+                fetches=(opsf.Fetched.VENDOR_REPORT,),
                 prefetch=(),
                 offline_outcome=opsf.OfflineOutcome.UNCHANGED,
                 offline_strategy=OfflineStrategy.BUNDLED,
                 sandbox_network=opsf.SandboxNetwork.NONE,
+                sandbox_tension="the tool's own sends need a network and the "
+                "sandbox declaration grants none, but ASH turns each send off "
+                "whether the sandbox is on or not, and the sandbox is off by "
+                "default, so a run sends nothing under either setting",
                 source="kics_scanner.py offline_strategy, sandbox_requirements, "
                 "kics_environment and _build_arguments; the queries are "
                 "installed beside the binary. Left as it ships KICS would send "
@@ -470,7 +478,7 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
                 "version (module docstring, What KICS sends). ASH turns each off: "
                 "DISABLE_CRASH_REPORT=false with SENTRY_DSN removed, "
                 "--disable-full-descriptions, and KICS_DESCRIPTIONS_ENDPOINT at "
-                "a closed loopback port (127.0.0.1:9), so nothing is fetched",
+                "a closed loopback port (127.0.0.1:9), so nothing is sent",
                 unconfirmed="the three switches follow KICS v2.1.20's source, "
                 "read as text; the binary was not run under a packet capture, so "
                 "whether the release carries a Sentry DSN and a descriptions URL "

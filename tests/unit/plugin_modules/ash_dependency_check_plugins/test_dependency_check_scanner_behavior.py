@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
+from automated_security_helper.base import scanner_operational_facets as opsf
 from automated_security_helper.base.plugin_context import PluginContext
 from automated_security_helper.config.default_config import get_default_config
 from automated_security_helper.core.exceptions import ScannerError
@@ -583,6 +584,21 @@ class TestWhatDependencyCheckSends:
             "pnpm audit",
         ):
             assert token in source, token
+
+    def test_the_network_row_declares_the_sends_that_list_the_package_off_host(self):
+        """The row names the lookups that stay on (``PACKAGE_METADATA``: the npm
+        audit payload, Maven Central, RetireJS) and the telemetry call ASH turns off
+        (``VENDOR_REPORT``). tests/unit/config/
+        test_off_host_plugin_modules_from_repo_config.py derives the off-host table
+        from these declarations, so a row that stopped naming either would drop the
+        package from what that test expects."""
+        network = DependencyCheckScanner.operational_facets.network
+        assert network.fetch_kind is opsf.FetchKind.CONTENT_FETCH
+        assert opsf.Fetched.VULN_DB in network.fetches
+        assert opsf.Fetched.PACKAGE_METADATA in network.fetches
+        assert opsf.Fetched.VENDOR_REPORT in network.fetches
+        # What the telemetry call carries was not read, and the row says so.
+        assert "telemetry call" in (network.unconfirmed or "")
 
 
 class TestReport:

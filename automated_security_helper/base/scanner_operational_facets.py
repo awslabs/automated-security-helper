@@ -93,7 +93,11 @@ class FetchKind(str, Enum):
     #: Nothing found at the adapter's bytes.
     NONE = "none"
     #: Only the tool's own update check or telemetry, which ASH kills by
-    #: environment (``OFFLINE_TOOL_ENVIRONMENT``).
+    #: environment (``OFFLINE_TOOL_ENVIRONMENT``) and which carries nothing derived
+    #: from the scan. A send that does carry something from the scan (an error
+    #: report with file and query names, the ids of the queries that fired) is
+    #: ``Fetched.VENDOR_REPORT`` under ``CONTENT_FETCH``, whether or not ASH turns
+    #: it off.
     TOOL_UPDATES_ONLY = "tool_updates_only"
     #: Rulesets, vulnerability databases, advisories, package metadata,
     #: policies, module sources, issuer verification.
@@ -116,6 +120,21 @@ class Fetched(str, Enum):
     MODULE_SOURCES = "module_sources"
     ISSUER_VERIFICATION = "issuer_verification"
     SOURCE_UPLOAD = "source_upload"
+    #: Something derived from the scan that the tool sends to its own vendor, not
+    #: content it fetches: an error or crash report carrying file and query names
+    #: and error text, a request that names the queries that fired, a telemetry
+    #: call whose contents ASH has not read. It is not
+    #: ``FetchKind.TOOL_UPDATES_ONLY``, which is an update check or telemetry that
+    #: carries nothing from the scan. A row declares it whether or not ASH turns the
+    #: send off (KICS, dependency-check), and its ``source`` and ``unconfirmed``
+    #: text say which: the switches follow the tool's source, and its traffic was
+    #: not captured. The off-host table in ``config/plugin_module_trust.py`` is held
+    #: to these declarations by
+    #: ``tests/unit/config/test_off_host_plugin_modules_from_repo_config.py``: a
+    #: package outside ``ash_builtin`` whose scanner declares this member, or
+    #: ``SOURCE_UPLOAD``, ``PACKAGE_METADATA`` or ``ISSUER_VERIFICATION``, must be
+    #: listed there.
+    VENDOR_REPORT = "vendor_report"
     #: A registry read for the digest a tag-only image reference points at
     #: (``crane digest``, ``utils/image_digest_resolver.py``): the manifest's
     #: digest, no layer. Declared by the scanners that read images, whose scan
