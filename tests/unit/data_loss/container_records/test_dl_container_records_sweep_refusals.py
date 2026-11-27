@@ -18,8 +18,13 @@ from tests.unit.data_loss.container_records.dl_leftover_state import (
     runtime_stub,
     write_container_records,
 )
-from tests.unit.data_loss.dl_kit.dl_mutations import json_text, write_text
-from tests.unit.data_loss.dl_kit.dl_oracle import assert_ash_warning_naming
+from tests.unit.data_loss.dl_kit.dl_mutations import CANARY, json_text, write_text
+from tests.unit.data_loss.dl_kit.dl_oracle import (
+    ash_messages,
+    assert_ash_warning_naming,
+    assert_no_ash_warning,
+    assert_not_echoed,
+)
 
 pytestmark = [
     pytest.mark.unit,
@@ -29,17 +34,76 @@ pytestmark = [
 ]
 
 
-def test_a_symlinked_state_directory_is_refused(tmp_path, monkeypatch, capture):
+def test_a_symlinked_state_directory_is_refused_and_named_once(
+    tmp_path, monkeypatch, capture
+):
     state = prepare_state(tmp_path, monkeypatch, name="real-state")
     write_container_records(state)
-    link = tmp_path / "linked-state"
+    link = tmp_path / f"linked-state-{CANARY}"
     link.symlink_to(state)
     monkeypatch.setenv(container_leftovers.STATE_DIR_ENV, str(link))
 
     listed = container_leftovers.leftover_records()
     results = list(listed)
+    again = container_leftovers.leftover_records()
+    said = [m for m in ash_messages(capture) if "symbolic link" in m]
 
     assert results == []
+    assert again == []
+    assert len(said) == 1
+    assert_ash_warning_naming(
+        capture, container_leftovers.STATE_DIR_ENV, "symbolic link"
+    )
+    assert_not_echoed(ash_messages(capture))
+
+
+def test_a_state_directory_that_is_a_file_is_refused_and_named(
+    tmp_path, monkeypatch, capture
+):
+    prepare_state(tmp_path, monkeypatch)
+    plain = write_text(tmp_path / f"state-file-{CANARY}", "not a directory\n")
+    monkeypatch.setenv(container_leftovers.STATE_DIR_ENV, str(plain))
+
+    listed = container_leftovers.leftover_records()
+    results = list(listed)
+
+    assert results == []
+    assert_ash_warning_naming(
+        capture, container_leftovers.STATE_DIR_ENV, "is not a directory"
+    )
+    assert_not_echoed(ash_messages(capture))
+
+
+def test_another_users_state_directory_is_refused_and_named(
+    tmp_path, monkeypatch, capture
+):
+    state = prepare_state(tmp_path, monkeypatch)
+    write_container_records(state)
+    mine = os.geteuid()
+    monkeypatch.setattr(os, "geteuid", lambda: mine + 1)
+
+    listed = container_leftovers.leftover_records()
+    results = list(listed)
+
+    assert results == []
+    assert_ash_warning_naming(
+        capture, container_leftovers.STATE_DIR_ENV, "belongs to another user"
+    )
+    assert_not_echoed(ash_messages(capture), value=str(state))
+
+
+def test_a_state_directory_that_is_not_there_is_not_named(
+    tmp_path, monkeypatch, capture
+):
+    prepare_state(tmp_path, monkeypatch)
+    missing = tmp_path / "not-made-yet"
+    monkeypatch.setenv(container_leftovers.STATE_DIR_ENV, str(missing))
+
+    listed = container_leftovers.leftover_records()
+    results = list(listed)
+
+    assert results == []
+    assert_no_ash_warning(capture)
 
 
 def test_a_lax_state_directory_is_tightened(tmp_path, monkeypatch):
@@ -76,6 +140,35 @@ def test_a_record_name_off_the_pattern_never_reaches_the_runtime(
     )
 
 
+@pytest.mark.parametrize(
+    "name",
+    ["--volumes", "postgres"],
+    ids=["option-shaped", "another-container"],
+)
+def test_an_option_or_another_containers_name_in_a_record_never_reaches_the_runtime(
+    tmp_path, monkeypatch, capture, name
+):
+    state = prepare_state(tmp_path, monkeypatch)
+    written = write_container_records(state)
+    b_file, b_record = written["b"]
+    # The name sits in b's own record file: a file named after it would not match
+    # the sweep's own file-name pattern and would never be read.
+    b_file.unlink()
+    write_text(b_file, json_text(dict(b_record, name=name)))
+    stub = runtime_stub(tmp_path)
+    calls = record_run_command(monkeypatch)
+
+    container_leftovers.sweep_leftover_containers([str(stub)])
+    named = [argv[-1] for argv in calls if argv[1:3] == ["rm", "-f"]]
+    expected = [written["a"][1]["name"], written["c"][1]["name"]]
+
+    assert not any(name in argv for argv in calls)
+    assert sorted(named) == sorted(expected)
+    assert_ash_warning_naming(
+        capture, b_file.name, "in the shape ASH names its containers"
+    )
+
+
 def test_a_symlinked_record_file_is_not_read(tmp_path, monkeypatch, capture):
     state = prepare_state(tmp_path, monkeypatch)
     written = write_container_records(state)
@@ -93,7 +186,9 @@ def test_a_symlinked_record_file_is_not_read(tmp_path, monkeypatch, capture):
     assert_ash_warning_naming(capture, b_file.name, "plain file")
 
 
-def test_only_a_private_directory_of_this_user_is_deleted(tmp_path, monkeypatch):
+def test_a_directory_of_this_user_that_differs_only_in_its_mode_is_left_and_named(
+    tmp_path, monkeypatch, capture
+):
     state = prepare_state(tmp_path, monkeypatch)
     parent = prepare_env_dir_parent(tmp_path, monkeypatch)
     directory = private_directory(parent, "dla")
@@ -106,9 +201,43 @@ def test_only_a_private_directory_of_this_user_is_deleted(tmp_path, monkeypatch)
 
     removed = container_leftovers.sweep_env_dirs()
     results = list(removed)
+    container_leftovers.sweep_env_dirs()
+    mode = directory.stat().st_mode & 0o777
+    said = [m for m in ash_messages(capture) if directory.name in m]
 
     assert results == []
     assert (directory / "container.env").exists()
+    assert mode == 0o755
+    assert len(said) == 1
+    assert_ash_warning_naming(capture, directory.name, "mode is not 0700")
+
+
+def test_a_directory_of_another_user_is_left_without_a_warning(
+    tmp_path, monkeypatch, capture
+):
+    state = prepare_state(tmp_path, monkeypatch)
+    parent = prepare_env_dir_parent(tmp_path, monkeypatch)
+    directory = private_directory(parent, "dla")
+    record = env_dir_record(directory, start=GONE_START)
+    write_text(
+        state / f"{container_leftovers._ENV_DIR_RECORD_PREFIX}{directory.name}.json",
+        json_text(record),
+    )
+    mine = os.geteuid()
+    # The state directory is checked as this user's; only the directories found
+    # under the parents are judged as another user's.
+    monkeypatch.setattr(
+        container_leftovers,
+        "_AFTER_STATE_DIR_OPENED",
+        lambda: monkeypatch.setattr(os, "geteuid", lambda: mine + 1),
+    )
+
+    removed = container_leftovers.sweep_env_dirs()
+    results = list(removed)
+
+    assert results == []
+    assert (directory / "container.env").exists()
+    assert_no_ash_warning(capture)
 
 
 def test_a_link_inside_a_private_directory_is_unlinked_not_followed(
@@ -131,7 +260,10 @@ def test_a_link_inside_a_private_directory_is_unlinked_not_followed(
     results = list(removed)
 
     assert results == [directory.name]
-    assert (outside / "keep.txt").exists()
+    assert not directory.exists()
+    assert not os.path.lexists(directory / "link")
+    assert outside.is_dir()
+    assert (outside / "keep.txt").read_text(encoding="utf-8") == "keep\n"
 
 
 def test_a_directory_nested_too_deep_is_kept_and_named(tmp_path, monkeypatch, capture):
