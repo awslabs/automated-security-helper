@@ -6,7 +6,6 @@ is named, so a server read with no command or no environment does not look
 like one written that way.
 """
 
-from pathlib import Path
 from typing import NamedTuple
 
 import pytest
@@ -17,7 +16,6 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
     json_text,
     with_member,
     with_value_at,
-    write_text,
 )
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     ash_messages,
@@ -28,6 +26,8 @@ from tests.unit.data_loss.dl_kit.dl_oracle import (
 )
 from tests.unit.data_loss.mcp_client_configs.dl_mcp_world import (
     DOCUMENT,
+    assert_scripts_match,
+    control_fields,
     description,
     fields_by_name,
     finding_pointers,
@@ -36,6 +36,7 @@ from tests.unit.data_loss.mcp_client_configs.dl_mcp_world import (
     run_converter,
     run_scanner,
     scripts,
+    write_config,
     writing_lines,
 )
 
@@ -53,12 +54,6 @@ def _line_in_notes(text: str, key: str) -> int:
     begins. It is found in the text, with no help from the reader under test."""
     (begins,) = writing_lines(text, "notes")
     return next(line for line in writing_lines(text, key) if line > begins)
-
-
-def _control() -> dict:
-    entries, notes = read(json_text(DOCUMENT))
-    assert notes == []
-    return fields_by_name(entries)
 
 
 def _with_notes_field(field: str, value):
@@ -202,7 +197,7 @@ def test_a_field_of_the_wrong_type_is_named_and_the_rest_is_read_as_before(
     text = json_text(_with_notes_field(field, value))
     entries, notes = read(text)
 
-    control = _control()
+    control = control_fields()
     fields = fields_by_name(entries)
     assert set(fields) == set(control)
     assert_mapping_survives(
@@ -295,26 +290,21 @@ def test_the_pinned_stringification_still_holds_and_names_what_it_drops():
     ]
 
 
-def _write(context, text):
-    path = Path(context.source_dir) / ".mcp.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    write_text(path, text)
-    return path
-
-
 def test_the_scanner_names_a_command_of_the_wrong_type_and_still_checks_the_rest(
     tmp_path, monkeypatch, capture
 ):
     control_context = plugin_context(tmp_path / "control", monkeypatch)
     _, control_report = run_scanner(
-        control_context, monkeypatch, [_write(control_context, json_text(DOCUMENT))]
+        control_context,
+        monkeypatch,
+        [write_config(control_context, json_text(DOCUMENT))],
     )
     control = finding_pointers(control_report)
     assert_no_ash_warning(capture)
 
     context = plugin_context(tmp_path / "mutated", monkeypatch)
     text = json_text(_with_notes_field("command", {"value": CANARY}))
-    _, report = run_scanner(context, monkeypatch, [_write(context, text)])
+    _, report = run_scanner(context, monkeypatch, [write_config(context, text)])
 
     pointers = finding_pointers(report)
     assert pointers["/mcpServers/files"] == control["/mcpServers/files"]
@@ -332,21 +322,20 @@ def test_the_converter_names_a_command_of_the_wrong_type_and_writes_the_rest(
 ):
     control_context = plugin_context(tmp_path / "control", monkeypatch)
     _, control_results = run_converter(
-        control_context, monkeypatch, [_write(control_context, json_text(DOCUMENT))]
+        control_context,
+        monkeypatch,
+        [write_config(control_context, json_text(DOCUMENT))],
     )
     control = scripts(control_results)
     assert_no_ash_warning(capture)
 
     context = plugin_context(tmp_path / "mutated", monkeypatch)
     text = json_text(_with_notes_field("command", {"value": CANARY}))
-    _, results = run_converter(context, monkeypatch, [_write(context, text)])
+    _, results = run_converter(context, monkeypatch, [write_config(context, text)])
 
     written = scripts(results)
     assert set(written) == {"files.sh", "search.sh"}
-    for name in written:
-        assert [
-            line for line in written[name].splitlines() if "ash-mcp-span" not in line
-        ] == [line for line in control[name].splitlines() if "ash-mcp-span" not in line]
+    assert_scripts_match(written, control)
     assert_ash_warning_naming(
         capture, "Converting '.mcp.json'", "/mcpServers/notes/command"
     )

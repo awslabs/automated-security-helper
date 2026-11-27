@@ -5,8 +5,6 @@ is not an object holds no readable server, and the file says so. The servers
 beside a bad entry are read as they are written.
 """
 
-from pathlib import Path
-
 import pytest
 
 from automated_security_helper.utils.mcp_config import parse_mcp_config_text
@@ -17,7 +15,6 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
     with_member,
     with_value_at,
     without_member,
-    write_text,
 )
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     ash_messages,
@@ -30,6 +27,8 @@ from tests.unit.data_loss.mcp_client_configs.dl_mcp_world import (
     DOCUMENT,
     OTHER_FILES,
     SERVERS,
+    assert_scripts_match,
+    control_fields,
     description,
     entry_fields,
     fields_by_name,
@@ -39,20 +38,15 @@ from tests.unit.data_loss.mcp_client_configs.dl_mcp_world import (
     run_converter,
     run_scanner,
     scripts,
+    write_config,
     writing_lines,
 )
 
 pytestmark = pytest.mark.unit
 
 
-def _control() -> dict:
-    entries, notes = read(json_text(DOCUMENT))
-    assert notes == []
-    return fields_by_name(entries)
-
-
 def _siblings_survive(entries, *, bad_name):
-    control = _control()
+    control = control_fields()
     fields = fields_by_name(entries)
     assert_mapping_survives(control, fields, bad_key=bad_name)
 
@@ -198,15 +192,8 @@ def test_fields_the_reader_does_not_know_are_ignored_by_design():
     document = {**document, "inputs": []}
     entries, notes = read(json_text(document))
 
-    assert fields_by_name(entries) == _control()
+    assert fields_by_name(entries) == control_fields()
     assert notes == []
-
-
-def _write(context, name, text):
-    path = Path(context.source_dir) / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    write_text(path, text)
-    return path
 
 
 def test_the_scanner_names_a_servers_block_that_is_not_an_object(
@@ -214,13 +201,12 @@ def test_the_scanner_names_a_servers_block_that_is_not_an_object(
 ):
     context = plugin_context(tmp_path, monkeypatch)
     paths = [
-        _write(context, name, json_text(document))
+        write_config(context, json_text(document), name)
         for name, document in OTHER_FILES.items()
     ]
     paths.append(
-        _write(
+        write_config(
             context,
-            ".mcp.json",
             json_text(
                 with_value_at(DOCUMENT, "/mcpServers", [*SERVERS.values(), CANARY])
             ),
@@ -240,21 +226,18 @@ def test_the_converter_names_a_server_that_is_not_an_object_and_writes_the_rest(
     tmp_path, monkeypatch, capture
 ):
     control_context = plugin_context(tmp_path / "control", monkeypatch)
-    path = _write(control_context, ".mcp.json", json_text(DOCUMENT))
+    path = write_config(control_context, json_text(DOCUMENT))
     _, control_results = run_converter(control_context, monkeypatch, [path])
     control = scripts(control_results)
     assert_no_ash_warning(capture)
 
     context = plugin_context(tmp_path / "mutated", monkeypatch)
     text = json_text(with_value_at(DOCUMENT, "/mcpServers/notes", "npx -y " + CANARY))
-    path = _write(context, ".mcp.json", text)
+    path = write_config(context, text)
     _, results = run_converter(context, monkeypatch, [path])
 
     written = scripts(results)
     assert set(written) == {"files.sh", "search.sh"}
-    for name in written:
-        assert [
-            line for line in written[name].splitlines() if "ash-mcp-span" not in line
-        ] == [line for line in control[name].splitlines() if "ash-mcp-span" not in line]
+    assert_scripts_match(written, control)
     assert_ash_warning_naming(capture, "Converting '.mcp.json'", "/mcpServers/notes")
     assert_not_echoed(ash_messages(capture))

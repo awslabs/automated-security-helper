@@ -6,6 +6,7 @@ dotted path:
     from tests.unit.data_loss.mcp_client_configs.dl_mcp_world import ...
 """
 
+import json
 from pathlib import Path
 from typing import Dict, List, Set, Tuple
 
@@ -21,6 +22,7 @@ from automated_security_helper.utils.mcp_config import (
     McpServerEntry,
     parse_mcp_config_text,
 )
+from tests.unit.data_loss.dl_kit.dl_mutations import json_text, write_text
 from tests.unit.data_loss.notebooks_archives.dl_converter_world import (  # noqa: F401
     plugin_context,
     use_scan_set,
@@ -91,6 +93,22 @@ def fields_by_name(entries: List[McpServerEntry]) -> Dict[str, tuple]:
     return {entry.server_name: entry_fields(entry) for entry in entries}
 
 
+def control_fields() -> Dict[str, tuple]:
+    """The fixture document read on its own: its entries by name, with no note."""
+    entries, notes = read(json_text(DOCUMENT))
+    assert notes == []
+    return fields_by_name(entries)
+
+
+def write_config(context, text: str, name: str = ".mcp.json") -> Path:
+    """Write *text* as the config file *name* under the context's source directory
+    and return its path."""
+    path = Path(context.source_dir) / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_text(path, text)
+    return path
+
+
 def run_scanner(context, monkeypatch, paths):
     scanner = McpConfigScanner(context=context, config=McpConfigScannerConfig())
     use_scan_set(monkeypatch, SCANNER, paths)
@@ -121,6 +139,36 @@ def run_converter(context, monkeypatch, paths):
 def scripts(results) -> Dict[str, str]:
     """Script file name -> its text."""
     return {Path(path).name: Path(path).read_text("utf-8") for path in results}
+
+
+SPAN_COMMENT = "# ash-mcp-span: "
+
+
+def _without_positions(script: str) -> List[str]:
+    """The script's lines, the line and column in its span comment taken out.
+
+    The comment names the line and column the server is written at, which a
+    mutation of the config can move. Its file and pointer stay in, and no other
+    line is dropped.
+    """
+    lines = []
+    for line in script.splitlines():
+        if line.startswith(SPAN_COMMENT):
+            record = json.loads(line[len(SPAN_COMMENT) :])
+            record.pop("line", None)
+            record.pop("col", None)
+            line = SPAN_COMMENT + json.dumps(record, sort_keys=True)
+        lines.append(line)
+    return lines
+
+
+def assert_scripts_match(written: Dict[str, str], control: Dict[str, str]) -> None:
+    """Each script in *written* is the script of the same name in *control*, but for
+    the position in its span comment. A wrong file or pointer in that comment, or
+    any other changed line, fails."""
+    for name, script in written.items():
+        assert name in control, f"{name} is not a script of the control"
+        assert _without_positions(script) == _without_positions(control[name]), name
 
 
 def writing_lines(text: str, key: str) -> List[int]:

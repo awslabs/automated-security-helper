@@ -15,7 +15,6 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
     CANARY,
     json_text,
     json_text_with_repeated_member,
-    write_text,
 )
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     ash_messages,
@@ -27,6 +26,8 @@ from tests.unit.data_loss.mcp_client_configs.dl_mcp_world import (
     DOCUMENT,
     OTHER_FILES,
     SERVERS,
+    assert_scripts_match,
+    control_fields,
     description,
     entry_fields,
     fields_by_name,
@@ -36,6 +37,7 @@ from tests.unit.data_loss.mcp_client_configs.dl_mcp_world import (
     run_converter,
     run_scanner,
     scripts,
+    write_config,
     writing_lines,
 )
 from automated_security_helper.utils.mcp_config import parse_mcp_config_text
@@ -73,12 +75,6 @@ def _notes_twice_text() -> str:
     return json_text_with_repeated_member(DOCUMENT, "/mcpServers/notes", NOTES_SECOND)
 
 
-def _control_fields() -> dict:
-    entries, notes = read(json_text(DOCUMENT))
-    assert notes == []
-    return fields_by_name(entries)
-
-
 def _lines_phrase(lines: list) -> str:
     if len(lines) == 2:
         return f"lines {lines[0]} and {lines[1]}"
@@ -96,7 +92,7 @@ def test_control_the_fixture_reads_with_no_note():
 def test_a_server_written_twice_keeps_the_last_and_names_the_first():
     text = _notes_twice_text()
     entries, notes = read(text)
-    control = _control_fields()
+    control = control_fields()
     first, second = writing_lines(text, "notes")
 
     fields = fields_by_name(entries)
@@ -116,7 +112,7 @@ def test_the_scanner_names_the_shadowed_server_and_still_checks_the_rest(
     tmp_path, monkeypatch, capture
 ):
     control_context = plugin_context(tmp_path / "control", monkeypatch)
-    (path,) = _write(control_context, json_text(DOCUMENT))
+    path = write_config(control_context, json_text(DOCUMENT))
     _, control_report = run_scanner(control_context, monkeypatch, [path])
     control = finding_pointers(control_report)
     assert control["/mcpServers/files"] and control["/mcpServers/search"]
@@ -124,7 +120,7 @@ def test_the_scanner_names_the_shadowed_server_and_still_checks_the_rest(
 
     text = _notes_twice_text()
     context = plugin_context(tmp_path / "mutated", monkeypatch)
-    (path,) = _write(context, text)
+    path = write_config(context, text)
     started = refuse_process_starts(monkeypatch)
     _, report = run_scanner(context, monkeypatch, [path])
 
@@ -146,14 +142,14 @@ def test_the_converter_names_the_shadowed_server_and_still_writes_the_rest(
     tmp_path, monkeypatch, capture
 ):
     control_context = plugin_context(tmp_path / "control", monkeypatch)
-    (path,) = _write(control_context, json_text(DOCUMENT))
+    path = write_config(control_context, json_text(DOCUMENT))
     _, control_results = run_converter(control_context, monkeypatch, [path])
     control = scripts(control_results)
     assert set(control) == {"files.sh", "notes.sh", "search.sh"}
     assert_no_ash_warning(capture)
 
     context = plugin_context(tmp_path / "mutated", monkeypatch)
-    (path,) = _write(context, _notes_twice_text())
+    path = write_config(context, _notes_twice_text())
     started = refuse_process_starts(monkeypatch)
     _, results = run_converter(context, monkeypatch, [path])
 
@@ -164,25 +160,12 @@ def test_the_converter_names_the_shadowed_server_and_still_writes_the_rest(
     assert set(written) == {"files.sh", "notes.sh", "search.sh"}
     assert NOTES_SECOND["command"] in written["notes.sh"]
     assert SERVERS["notes"]["command"] not in written["notes.sh"]
-    # The span comment names a line, and the repeat moves every later line.
-    assert _command(written["files.sh"]) == _command(control["files.sh"])
-    assert _command(written["search.sh"]) == _command(control["search.sh"])
+    # The servers beside it are written as they are in the control.
+    assert_scripts_match(
+        {name: written[name] for name in ("files.sh", "search.sh")}, control
+    )
     assert_ash_warning_naming(capture, "Converting '.mcp.json'", "/mcpServers/notes")
     assert_not_echoed(ash_messages(capture))
-
-
-def _command(script: str) -> list:
-    """The script's lines that are not span comments."""
-    return [line for line in script.splitlines() if not line.startswith("# ash-mcp-")]
-
-
-def _write(context, text, name=".mcp.json"):
-    from pathlib import Path
-
-    path = Path(context.source_dir) / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    write_text(path, text)
-    return [path]
 
 
 def test_a_servers_block_written_twice_names_every_server_it_shadows():
@@ -196,7 +179,7 @@ def test_a_servers_block_written_twice_names_every_server_it_shadows():
     earlier_search, later_search = writing_lines(text, "search")
 
     assert [entry.server_name for entry in entries] == ["search"]
-    assert fields_by_name(entries)["search"] == _control_fields()["search"]
+    assert fields_by_name(entries)["search"] == control_fields()["search"]
     assert notes == [
         (
             f"/mcpServers is written more than once (lines {first} and {second}); "
