@@ -40,7 +40,7 @@ from automated_security_helper.schemas.sarif_schema_model import (
     SarifReport,
 )
 from automated_security_helper.utils.display_text import escape_controls
-from automated_security_helper.utils.log import ASH_LOGGER, VERBOSE_LEVEL
+from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP, VERBOSE_LEVEL
 from automated_security_helper.utils.repeated_keys import repeated_yaml_key
 from automated_security_helper.utils.get_scan_set import (
     file_links_leaving_tree,
@@ -94,8 +94,9 @@ def tree_exclusion_files(
 
     A ``.snyk`` policy counts when its ``exclude.code`` or ``exclude.global`` has
     an entry, and an ignore file when it has a rule. One that is not a regular
-    file inside the tree (snyk reads a link's target), cannot be read, or cannot
-    be parsed counts too. ``.git`` is walked as well, as snyk's native filter
+    file inside the tree (snyk reads a link's target), cannot be read, cannot be
+    parsed, or writes a key twice (snyk's reading of that is not known) counts
+    too. ``.git`` is walked as well, as snyk's native filter
     walks it. A file named exactly ``.gitignore`` counts only with
     ``gitignore_excludes``: the scan set honors it too unless
     ``honor_ignore_files`` is false, and then the files it names are in the scan
@@ -154,13 +155,16 @@ def _excludes(path: Path, root: Path) -> bool:
     except (yaml.YAMLError, RecursionError, ValueError):
         repeat = None
     if repeat is not None:
-        # Report only: snyk's own reading of a repeated key is not known, and
-        # the judgment below is by the last writing.
+        # snyk's own reading of a repeated key is not known: it may take the
+        # first writing, the last or both. A file ASH cannot judge counts, as an
+        # unparsable one does above.
         ASH_LOGGER.warning(
             f"The snyk policy file {relative_display(path, root)}: "
-            f"{repeat.describe()}. ASH judges whether it excludes files by the "
-            "last writing; snyk may read the file otherwise."
+            f"{repeat.describe()}. snyk's reading of a repeated key is not "
+            "known, so the file counts as excluding files.",
+            extra=NO_MARKUP,
         )
+        return True
     exclude = policy.get("exclude") if isinstance(policy, dict) else None
     return isinstance(exclude, dict) and any(
         exclude.get(section) for section in _POLICY_SECTIONS

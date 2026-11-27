@@ -113,6 +113,7 @@ def _write(context: PluginContext, name: str, text: str) -> Path:
         ("tests.gitignore", "app.js\n"),
         (".snyk", "exclude: {global: [app.js\n"),
         (".snyk", "exclude: " + "[" * 3000 + "\n"),
+        (".snyk", "exclude:\n  code:\n    - app.js\nexclude: {}\n"),
     ],
     ids=[
         "global",
@@ -124,6 +125,7 @@ def _write(context: PluginContext, name: str, text: str) -> Path:
         "suffixed-gitignore",
         "unparseable",
         "nested-too-deep-to-parse",
+        "repeated-key",
     ],
 )
 def test_a_tree_exclusion_file_refuses_the_scan(
