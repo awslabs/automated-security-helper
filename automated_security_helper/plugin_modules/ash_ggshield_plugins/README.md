@@ -9,7 +9,7 @@
 This plugin ships with ASH and is loaded only when its module is listed. Listing it makes the scanner available; turning it on is a second, explicit step, because the scan uploads your files.
 
 ```yaml
-# a config file outside the scanned tree, passed with --config
+# a config file outside every git checkout and the scanned directory, passed with --config
 ash_plugin_modules:
   - automated_security_helper.plugin_modules.ash_ggshield_plugins
 

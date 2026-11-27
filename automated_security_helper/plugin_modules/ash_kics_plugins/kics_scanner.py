@@ -16,8 +16,14 @@ scan that does not list this plugin module is unchanged.
 This is the template-scanner shape (``_execute_scan``): one invocation per target
 that writes its report files, which the base ``scan()`` then reads.
 
-Invocation (measured on KICS v2.1.20; the pin is deferred)
-----------------------------------------------------------
+Invocation (the pin is deferred)
+--------------------------------
+The captures under tests/test_data/scanners/kics/captured were made on KICS v2.1.20
+with the argument list below minus ``--disable-full-descriptions``, and the behaviors
+marked "measured" were measured on that release. ``--disable-full-descriptions`` and
+the environment ``kics_environment`` builds were added after the captures, from KICS'
+source; no run of KICS used them.
+
 ``kics scan --no-progress --no-color --silent --disable-secrets
 --disable-full-descriptions --ignore-on-exit=results --exclude-gitignore
 --report-formats=json,sarif --output-name=kics --output-path=<dir>

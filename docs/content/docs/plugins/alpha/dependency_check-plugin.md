@@ -7,7 +7,7 @@
 Dependency-Check is a community plugin that ships with ASH. Its plugin module is loaded only when you list it, so an `ash scan` that does not list it is unchanged: no row in the results, the summary, the reports or the SARIF.
 
 ```yaml
-# a config file outside the scanned tree, passed with --config
+# a config file outside every git checkout and the scanned directory, passed with --config
 ash_plugin_modules:
   - automated_security_helper.plugin_modules.ash_dependency_check_plugins
 ```

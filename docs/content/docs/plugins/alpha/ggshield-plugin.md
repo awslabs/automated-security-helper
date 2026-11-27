@@ -9,7 +9,7 @@
 Two steps, both explicit. Listing the module makes the scanner available. It stays off until you enable it, and it does not run without an API key.
 
 ```yaml
-# a config file outside the scanned tree, passed with --config
+# a config file outside every git checkout and the scanned directory, passed with --config
 ash_plugin_modules:
   - automated_security_helper.plugin_modules.ash_ggshield_plugins
 

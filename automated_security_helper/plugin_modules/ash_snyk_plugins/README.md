@@ -94,7 +94,7 @@ rest of this page assume is set:
 export ASH_PLUGIN_MODULES=automated_security_helper.plugin_modules.ash_snyk_plugins
 ```
 
-A config file outside the scanned tree, passed with `--config`, can list it too:
+A config file outside every git checkout and the scanned directory, passed with `--config`, can list it too:
 
 ```yaml
 ash_plugin_modules:

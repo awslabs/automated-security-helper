@@ -21,12 +21,26 @@ directory holding `queries` and `libraries` and `<out>` the report directory:
 
 ```
 kics scan --no-progress --no-color --silent --disable-secrets \
-  --ignore-on-exit=results --exclude-gitignore --report-formats=json,sarif \
-  --output-name=kics --output-path=<out> --config=<out>/stub.json \
-  --queries-path=<assets>/queries --libraries-path=<assets>/libraries --path=.
+  --disable-full-descriptions --ignore-on-exit=results --exclude-gitignore \
+  --report-formats=json,sarif --output-name=kics --output-path=<out> \
+  --config=<out>/stub.json --queries-path=<assets>/queries \
+  --libraries-path=<assets>/libraries --path=.
 ```
 
-`stub.json` holds `{}`. Both runs exited 0.
+`stub.json` holds `{}`.
+
+## Environment
+
+The scanner runs KICS with the environment `kics_environment` builds: the parent's,
+without `SENTRY_DSN` and every `KICS_*` name, and with `DISABLE_CRASH_REPORT=false` and
+`KICS_DESCRIPTIONS_ENDPOINT=http://127.0.0.1:9`. With `--disable-full-descriptions` it
+turns off the three requests KICS makes on its own (the scanner module's "What KICS
+sends" lists them).
+
+## What the captures ran with
+
+Both captures ran the argv above without `--disable-full-descriptions`, and both exited
+0. ASH added that flag and the environment after the captures, so no capture used either.
 
 ## Files
 
@@ -47,5 +61,8 @@ was changed.
 
 ## Refresh
 
-Install KICS v2.1.20 and its assets as the Tool section says, run the argv above over each
-fixture tree, and replace the files. A change in KICS' report shape fails the captured-report tests.
+Install KICS v2.1.20 and its assets as the Tool section says, run the argv above in the
+environment above over each fixture tree, and replace the files. A run without the flag
+and the environment sends the three requests of the scanner module's "What KICS sends"
+from the machine that refreshes. A change in KICS' report shape fails the captured-report
+tests.

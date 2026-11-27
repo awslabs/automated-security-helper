@@ -7,7 +7,7 @@
 Kingfisher is a community plugin that ships with ASH. Its plugin module is loaded only when you list it, so an `ash scan` that does not list it is unchanged: no row in the results, the summary, the reports or the SARIF.
 
 ```yaml
-# a config file outside the scanned tree, passed with --config
+# a config file outside every git checkout and the scanned directory, passed with --config
 ash_plugin_modules:
   - automated_security_helper.plugin_modules.ash_kingfisher_plugins
 ```
@@ -72,7 +72,7 @@ scanners:
 
 Validation is Kingfisher's default: it contacts the issuer of each credential it matched (a cloud provider, a SaaS API) to see whether the credential works. ASH turns it off, because that sends what may be a live secret from the scanned tree to a third party, and the scanned repository must not be able to cause that.
 
-`validate_credentials: true` removes `--no-validate`. Like the options of the other community plugins that widen what a scan does, it is used only when the operator sets it, with `--config-overrides` or in a config file outside every git checkout and the scanned directory. Set in a config inside one, or by an MCP client, it is ignored with a warning and Kingfisher still runs with `--no-validate`. An MCP client cannot configure Kingfisher at all: its whole section, `/scanners/kingfisher/**`, is denied to every client, as for each scanner that can send data off the host. That denial refuses a client's setting first, and the scanner's own clause that ignores it stays as a second layer. The scanner sandbox grants Kingfisher no network when it is on, and `sandbox.mode` is off by default, so validation requests go out once the operator turns validation on.
+`validate_credentials: true` removes `--no-validate`. Like the options of the other community plugins that widen what a scan does, it is used only when the operator sets it, with `--config-overrides` or in a config file outside every git checkout and the scanned directory. Set in a config inside one, it is ignored with a warning and Kingfisher still runs with `--no-validate`. An MCP client cannot configure Kingfisher at all: its whole section, `/scanners/kingfisher/**`, is denied to every client, as for each scanner that can send data off the host. For a client the outcome is a refusal: the denial refuses its setting first, so the setting never reaches the scanner's own clause that ignores it with a warning, which stays as a second layer. The scanner sandbox grants Kingfisher no network when it is on, and `sandbox.mode` is off by default, so validation requests go out once the operator turns validation on.
 
 With validation on, Kingfisher exits 205 when a credential is confirmed live; ASH treats that as a successful scan, as it does 0 (nothing found) and 200 (something found).
 

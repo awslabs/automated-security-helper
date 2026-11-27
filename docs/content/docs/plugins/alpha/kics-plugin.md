@@ -7,7 +7,7 @@
 KICS is a community plugin that ships with ASH. Its plugin module is loaded only when you list it, so an `ash scan` that does not list it is unchanged: no row in the results, the summary, the reports or the SARIF.
 
 ```yaml
-# a config file outside the scanned tree, passed with --config
+# a config file outside every git checkout and the scanned directory, passed with --config
 ash_plugin_modules:
   - automated_security_helper.plugin_modules.ash_kics_plugins
 ```
@@ -29,7 +29,7 @@ KICS runs beside the builtin IaC scanners, not instead of them, so a misconfigur
 KICS publishes its binary and its queries separately: the release archive holds the `kics` executable only, and the queries and libraries it evaluates are a second download from the same release. ASH needs both.
 
 - **Container mode:** the ASH image does not include KICS yet; bring a `kics` with its queries beside it.
-- **Local mode:** once the pinned download rows are added to ASH, `ash dependencies install --tool kics`, with the module listed in `ash_plugin_modules` (or added with `--config-overrides 'ash_plugin_modules+=["automated_security_helper.plugin_modules.ash_kics_plugins"]'`), downloads the pinned release archive and the pinned queries, verifies each against the SHA256 digest pinned in ASH, and installs them. The queries go in an `assets` directory beside the `kics` executable (or in `../share/kics/assets`), which is where ASH looks. Linux, macOS and Windows on x86_64 and arm64 are supported.
+- **Local mode:** once the pinned download rows are added to ASH, `ash dependencies install --tool kics`, with the module listed in `ash_plugin_modules` (or added with `--config-overrides 'ash_plugin_modules+=["automated_security_helper.plugin_modules.ash_kics_plugins"]'`), downloads the pinned release archive and the pinned queries, verifies each against the SHA256 digest pinned in ASH, and installs them. The queries go in an `assets` directory beside the `kics` executable (or in `../share/kics/assets`), which is where ASH looks. The rows will cover Linux, macOS and Windows on x86_64 and arm64.
 - **Nix mode:** the flake does not supply KICS. Bring a `kics` with its queries beside it.
 - Any `kics` already on `PATH` is also used, provided its `assets/queries` and `assets/libraries` directories are in one of those two places. A `kics` binary with no queries beside it fails the scan with a message naming the directories ASH looked in.
 

@@ -22811,14 +22811,12 @@ def alpha_scanners() -> Dict[str, str]:
 def scanners_of_page(page: str, scanners: Iterable[str]) -> List[str]:
     """The scanners among ``scanners`` that the alpha page ``page`` is named for.
 
-    A page's file name is its scanner's name followed by ``-plugin.md``. The one name
-    with a hyphen that the file name writes as an underscore is ``dependency-check``'s
-    (``dependency_check-plugin.md``); ``ferret-scan-plugin.md`` keeps its hyphen. No
-    page drops a word of its scanner's name, but two pages are named for the first
-    word of theirs and match by prefix: ``snyk-plugin.md`` is ``snyk-code``'s and
-    ``trivy-plugin.md`` is ``trivy-repo``'s. So the stem of the file name, read with
-    hyphens, is a scanner's name (every other page, ``dependency_check-plugin.md``
-    included) or the start of one (those two).
+    A page's file name is its scanner's name followed by ``-plugin.md``, except that
+    ``dependency_check-plugin.md`` writes the hyphen of ``dependency-check`` as an
+    underscore, and that two pages drop the last word of their scanner's name:
+    ``snyk-plugin.md`` is ``snyk-code``'s and ``trivy-plugin.md`` is ``trivy-repo``'s.
+    So the stem of the file name, with underscores read as hyphens, is a scanner's name
+    or the start of one, which is what the match below tests.
     """
     stem = Path(page).name.removesuffix("-plugin.md").replace("_", "-")
     return [name for name in scanners if name == stem or name.startswith(f"{stem}-")]
@@ -23506,8 +23504,16 @@ def test_the_kingfisher_page_names_the_pin_the_exit_codes_and_that_validation_is
     )
     assert_on_page(
         KINGFISHER_PLUGIN,
-        "Set in a config inside one, or by an MCP client, it is ignored with a "
-        "warning and Kingfisher still runs with `--no-validate`.",
+        "Set in a config inside one, it is ignored with a warning and Kingfisher "
+        "still runs with `--no-validate`.",
+    )
+    assert_on_page(
+        KINGFISHER_PLUGIN,
+        "its whole section, `/scanners/kingfisher/**`, is denied to every client, as "
+        "for each scanner that can send data off the host. For a client the outcome is "
+        "a refusal: the denial refuses its setting first, so the setting never "
+        "reaches the scanner's own clause that ignores it with a warning, which stays "
+        "as a second layer.",
     )
     assert_on_page(
         KINGFISHER_PLUGIN,
@@ -23515,11 +23521,18 @@ def test_the_kingfisher_page_names_the_pin_the_exit_codes_and_that_validation_is
         "`sandbox.mode` is off by default, so validation requests go out once the "
         "operator turns validation on.",
     )
+    from automated_security_helper.config.client_config_policy import (
+        SHIPPED_DEFAULT_DENIED_PATHS,
+    )
     from automated_security_helper.plugin_modules.ash_kingfisher_plugins.kingfisher_scanner import (
         KingfisherScanner,
         KingfisherScannerConfigOptions,
     )
     from automated_security_helper.utils.tool_downloads import TOOL_VERSIONS
+
+    # SHIPPED_DEFAULT_DENIED_PATHS, the newest entry: the whole section a client may not
+    # touch, which is why its setting is refused before the scanner reads it.
+    assert "/scanners/kingfisher/**" in SHIPPED_DEFAULT_DENIED_PATHS[-1]
 
     # TOOL_VERSIONS, in utils/tool_downloads.py, the pinned release.
     assert TOOL_VERSIONS["kingfisher"] == "v2.19.1"
