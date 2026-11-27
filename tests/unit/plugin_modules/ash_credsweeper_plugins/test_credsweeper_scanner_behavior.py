@@ -417,6 +417,25 @@ class TestLinks:
         assert below_path == f"--path={(linked / 'services').absolute().as_posix()}"
         assert Path(below_path.split("=", 1)[1]).is_dir()
 
+    def test_a_virtual_environments_interpreter_link_does_not_stop_the_scan(
+        self, tree, tmp_path, monkeypatch
+    ):
+        """``.venv/bin/python`` leads to an interpreter outside the tree."""
+        interpreter = tmp_path / "interpreter" / "python3"
+        interpreter.parent.mkdir()
+        interpreter.write_text("", encoding="utf-8")
+        link = tree / ".venv" / "bin" / "python"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(interpreter)
+        fake = FakeCredSweeper()
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        expected = [LinkLeavingTree(".venv/bin/python", False)]
+        assert links_leaving_target(tree) == expected
+        assert isinstance(report, SarifReport)
+        assert len(fake.calls) == 1
+
 
 class TestScan:
     def test_happy_path_returns_the_findings(self, tree, tmp_path, monkeypatch):
