@@ -133,6 +133,11 @@ def test_unknown_field_scan_settings_entries_a_repository_may_not_set_are_named(
     config = resolve_config(source_dir=repo)
 
     _siblings_survive(config)
-    assert_ash_warning_naming(
-        capture, "Ignoring scanners.detect-secrets.options.scan_settings entries"
+    # The entry whose path names a file to import is the one named, by the
+    # list's path; the file's own path and name are not in the text.
+    record = assert_ash_warning_naming(
+        capture,
+        "Ignoring scanners.detect-secrets.options.",
+        ".plugins_used[].path from",
     )
+    assert "dl.py" not in record.getMessage()

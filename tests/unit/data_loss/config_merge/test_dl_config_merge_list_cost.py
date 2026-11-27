@@ -58,15 +58,15 @@ def test_a_long_list_of_mappings_replaced_by_another_is_merged_in_linear_time():
 
 
 def test_a_long_list_of_numbers_under_a_list_of_sets_is_merged_in_linear_time():
-    base = list(range(DICT_SIZE))
-    overlay = [{n, n + 1} for n in range(DICT_SIZE, 2 * DICT_SIZE)]
+    base = list(range(SIZE))
+    overlay = [{n, n + 1} for n in range(SIZE, 2 * SIZE)]
 
     merged, drops, seconds = _timed_merge(base, overlay)
 
     assert merged == {"x": overlay}
     assert len(drops) == 1
-    assert drops[0].positions == tuple(range(DICT_SIZE))
-    assert seconds < BOUND, f"{DICT_SIZE} x {DICT_SIZE} entries took {seconds:.1f} s"
+    assert drops[0].positions == tuple(range(SIZE))
+    assert seconds < BOUND, f"{SIZE} x {SIZE} entries took {seconds:.1f} s"
 
 
 def test_a_list_of_set_entries_a_config_file_writes_is_merged_in_linear_time(tmp_path):

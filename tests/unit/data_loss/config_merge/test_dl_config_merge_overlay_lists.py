@@ -144,12 +144,14 @@ def test_unknown_field_a_list_under_a_key_the_model_does_not_read_is_reported(
 def test_unknown_field_a_key_the_overlay_read_from_the_environment_is_not_printed(
     tmp_path, capture, monkeypatch
 ):
-    monkeypatch.setenv("ASH_DL_OVERLAY_KEY", PLANTED_KEY)
+    # The name must be one a config file may read: a name ending in KEY, TOKEN
+    # and the like is a credential's and is left as written.
+    monkeypatch.setenv("ASH_DL_OVERLAY_LABEL", PLANTED_KEY)
 
     _resolve(
         tmp_path,
         f"scanners:\n  not-loaded:\n    options:\n      {PLANTED_KEY}: [a, b, c]\n",
-        "scanners:\n  not-loaded:\n    options:\n      ${ASH_DL_OVERLAY_KEY}: [d]\n",
+        "scanners:\n  not-loaded:\n    options:\n      ${ASH_DL_OVERLAY_LABEL}: [d]\n",
     )
 
     record = assert_ash_warning_naming(
