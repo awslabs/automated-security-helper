@@ -13,11 +13,13 @@ from automated_security_helper.config.config_sources import (
 
 pytestmark = pytest.mark.unit
 
-#: Entries in each list. A scan of the later list per entry of the earlier is
-#: SIZE * SIZE comparisons (2.5 billion here, many tens of seconds); one pass
-#: over each is a fraction of a second.
-SIZE = 50_000
-DICT_SIZE = 20_000
+#: Entries in each list, per row. A scan of the later list per entry of the
+#: earlier is N * N comparisons (many tens of seconds at these sizes, measured
+#: at 11 s for 50,000 numbers on a desk); one pass over each is a fraction of
+#: a second.
+NUMBERS_SIZE = 100_000
+DICT_SIZE = 50_000
+SIZE = 50_000  # the numbers-under-sets row
 #: Seconds: far above the pass-per-list cost, far below the scan-per-entry cost.
 BOUND = 5.0
 
@@ -30,16 +32,18 @@ def _timed_merge(base, overlay):
 
 
 def test_a_long_list_of_numbers_replaced_by_another_is_merged_in_linear_time():
-    base = list(range(SIZE))
-    overlay = list(range(SIZE, 2 * SIZE))
+    base = list(range(NUMBERS_SIZE))
+    overlay = list(range(NUMBERS_SIZE, 2 * NUMBERS_SIZE))
 
     merged, drops, seconds = _timed_merge(base, overlay)
 
     assert merged == {"x": overlay}
     assert len(drops) == 1
-    assert (drops[0].count, drops[0].total) == (SIZE, SIZE)
-    assert drops[0].positions == tuple(range(SIZE))
-    assert seconds < BOUND, f"{SIZE} x {SIZE} entries took {seconds:.1f} s"
+    assert (drops[0].count, drops[0].total) == (NUMBERS_SIZE, NUMBERS_SIZE)
+    assert drops[0].positions == tuple(range(NUMBERS_SIZE))
+    assert seconds < BOUND, (
+        f"{NUMBERS_SIZE} x {NUMBERS_SIZE} entries took {seconds:.1f} s"
+    )
 
 
 def test_a_long_list_of_mappings_replaced_by_another_is_merged_in_linear_time():
