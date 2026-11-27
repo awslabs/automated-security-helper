@@ -376,12 +376,47 @@ def pyvenv_cfg_version(path: Path) -> Optional[str]:
     return None
 
 
+#: How virtualenv writes ``version_info`` in ``pyvenv.cfg``: the five parts of
+#: ``sys.version_info`` joined by dots, such as ``3.12.1.final.0``.
+_VIRTUALENV_VERSION_INFO = re.compile(
+    r"([0-9]+\.[0-9]+\.[0-9]+)\.(alpha|beta|candidate|final)\.([0-9]+)"
+)
+
+#: The PEP 440 letters of the release levels that have one; ``final`` has none.
+_PRE_RELEASE_LETTERS = {"alpha": "a", "beta": "b", "candidate": "rc"}
+
+
+def _pep440_form(version: str) -> str:
+    """``version`` as PEP 440 reads it when it is virtualenv's five-part spelling.
+
+    ``3.12.1.final.0`` reads ``3.12.1`` (the serial of a final release is zero and
+    is dropped), ``3.13.0.candidate.2`` reads ``3.13.0rc2``, ``3.14.0.beta.1`` reads
+    ``3.14.0b1`` and ``3.14.0.alpha.3`` reads ``3.14.0a3``. Any other text comes
+    back as it was given.
+    """
+    match = _VIRTUALENV_VERSION_INFO.fullmatch(version)
+    if match is None:
+        return version
+    release, level, serial = match.groups()
+    if level == "final":
+        return release
+    return f"{release}{_PRE_RELEASE_LETTERS[level]}{serial}"
+
+
 def request_satisfied(request: str, version: str) -> Optional[bool]:
     """Whether Python ``version`` meets the interpreter ``request``, None if unjudgeable.
 
     A request is a PEP 440 specifier (``>=3.10,<3.14``) or a bare version (``3.12``).
     Anything else (``cpython@3.12``, a path) cannot be judged from a version string,
     and the caller refuses rather than assume it holds.
+
+    ``version`` is usually what ``pyvenv_cfg_version`` returns, and virtualenv writes
+    that as ``<major>.<minor>.<micro>.<releaselevel>.<serial>`` (``3.12.1.final.0``,
+    ``3.13.0.candidate.2``), which is not a PEP 440 version. A specifier reads that
+    spelling in its PEP 440 form (``3.12.1``, ``3.13.0rc2``; ``beta`` is ``b`` and
+    ``alpha`` is ``a``), so ``>=3.13`` is not met by ``3.13.0.candidate.2``. A bare
+    version is compared with the text as given, so ``3.12`` still matches
+    ``3.12.1.final.0`` by its prefix. Any other version is read as it is written.
     """
     request = request.strip()
     try:
@@ -390,7 +425,9 @@ def request_satisfied(request: str, version: str) -> Optional[bool]:
 
         if re.fullmatch(r"\d+(\.\d+){0,2}", request):
             return version == request or version.startswith(request + ".")
-        return SpecifierSet(request).contains(Version(version), prereleases=True)
+        return SpecifierSet(request).contains(
+            Version(_pep440_form(version)), prereleases=True
+        )
     except Exception:
         return None
 
