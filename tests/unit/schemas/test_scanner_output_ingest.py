@@ -2706,6 +2706,36 @@ def test_a_summary_that_names_no_known_format_is_read_as_sarif(named):
     assert IngestRecord.from_summary(summary).format_name == "SARIF"
 
 
+@pytest.mark.parametrize("isolate", [False, True], ids=["off", "on"])
+def test_a_report_refused_whole_leaves_the_record_as_it_found_it(isolate):
+    """A part the table repairs and a part nothing can repair (the tool's driver
+    has no name, outside any result, so isolation cannot leave it out): the
+    document is refused, and what the repair went through is not on the record."""
+    doc = copy.deepcopy(_BASES["gitleaks"])
+    _region(doc)["startLine"] = 0
+    del doc["runs"][0]["tool"]["driver"]["name"]
+    record = IngestRecord()
+    record.results_read = 7
+    before = record.checkpoint()
+
+    with pytest.raises(ValidationError):
+        ingest_sarif(doc, record, isolate=isolate)
+
+    assert record.checkpoint() == before
+    assert (record.repaired, record.left_out, record.results_read) == (0, 0, 7)
+    assert record.summary() is None and record.sentence() is None
+
+
+def test_control_the_same_report_without_the_refused_part_notes_its_repair():
+    doc = copy.deepcopy(_BASES["gitleaks"])
+    _region(doc)["startLine"] = 0
+    record = IngestRecord()
+
+    ingest_sarif(doc, record, isolate=True)
+
+    assert (record.repaired, record.left_out) == (1, 0)
+
+
 def test_a_converters_left_out_code_for_a_model_error_is_its_first_error_type():
     with pytest.raises(ValidationError) as refused:
         SarifReport.model_validate({"version": "2.1.0", "runs": [{"results": []}]})

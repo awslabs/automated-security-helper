@@ -34,6 +34,7 @@ from automated_security_helper.core.enums import (
     ScannerStatus,
     ScannerToolType,
 )
+from automated_security_helper.core.exceptions import ReasonCode
 from automated_security_helper.core.phases.scanner_executor import ScannerExecutor
 from automated_security_helper.models.asharp_model import AshAggregatedResults
 
@@ -245,6 +246,55 @@ def test_a_post_processing_failure_is_not_reported_as_unreadable_sarif(
     errors = " ".join(str(e) for e in row.errors)
     assert "post-processing defect" in errors
     assert "not SARIF" not in errors, errors
+
+
+@pytest.mark.unit
+class TestAReportRefusedWholeClaimsNoRepair:
+    """A report ASH refuses whole holds nothing the repairs changed, so the row
+    claims none of them.
+
+    The reading step repairs what it can and then refuses a document it cannot
+    read in the end (a tool whose driver has no name is not a report to grade).
+    The repairs it went through changed nothing a report keeps: the row is ERROR
+    for the refusal, and carries no record of repairs or of results left out.
+    The control is the same document without the part that is refused, whose
+    repair is on the row.
+    """
+
+    @staticmethod
+    def _document(driver: dict) -> str:
+        found = {"ruleId": "R1", "level": "note", "message": {"text": "found"}}
+        return json.dumps(
+            {
+                "version": "2.1.0",
+                "runs": [
+                    {
+                        "tool": {"driver": driver},
+                        "results": [
+                            {**found, "aKeySarifDoesNotDefine": 1},
+                            {**found, "ruleId": "R2"},
+                        ],
+                    }
+                ],
+            }
+        )
+
+    def test_control_the_repair_alone_is_on_the_row(self, plugin_context):
+        row = _template_row(plugin_context, self._document({"name": "shape-tool"}))
+
+        assert row.status == ScannerStatus.PASSED, (row.status, row.errors)
+        assert row.output_left_out is not None
+        assert (row.output_left_out.repaired, row.output_left_out.left_out) == (1, 0)
+
+    def test_a_report_refused_after_a_repair_carries_no_record(self, plugin_context):
+        row = _template_row(plugin_context, self._document({}))
+
+        assert row.status == ScannerStatus.ERROR, row.status.value
+        assert _says_why(row), f"errors: {row.errors!r}"
+        assert row.output_left_out is None
+        assert row.error_reason_code != ReasonCode.OUTPUT_LEFT_OUT
+        assert "repaired" not in " ".join(str(e) for e in row.errors)
+        assert "repaired" not in (row.error_reason or "")
 
 
 @pytest.mark.unit
