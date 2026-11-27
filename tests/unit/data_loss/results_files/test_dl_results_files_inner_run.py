@@ -37,9 +37,12 @@ from tests.unit.data_loss.results_files.dl_results_files_fixtures import (
     RESULTS_NAME,
     ROWS,
     RULES,
+    counts_of,
+    null_and_empty_documents,
     refused_paths,
     row_names,
     rule_ids,
+    rule_ids_of_every_run,
     valid_results_document,
     write_results,
 )
@@ -49,6 +52,15 @@ pytestmark = pytest.mark.unit
 RUN_ID = "0" * 32
 LOGGER = logging.getLogger("ash.test")
 RESULT_1 = "/sarif/runs/0/results/1"
+
+
+def _null_lines(capture) -> list:
+    """The messages that say a run's ``results`` is written as null."""
+    return [
+        message
+        for message in ash_messages(capture)
+        if "runs[0].results" in message and "null" in message
+    ]
 
 
 def _read_back(tmp_path, content):
@@ -99,6 +111,25 @@ def test_a_key_in_a_refused_input_record_is_counted_and_the_file_named(
 
     _assert_siblings(model)
     assert_ash_warning_naming(capture, "Dropped 1 key", RESULTS_NAME)
+
+
+def test_a_run_whose_results_is_null_is_named_with_the_file(tmp_path, capture):
+    """The inner run's first SARIF run has a null ``results``. The read-back names
+    the field and the file, keeps every other element, and counts what it counts
+    for the same file with an empty list there, which it does not name."""
+    null, empty = null_and_empty_documents()
+    read_empty = _read_back(tmp_path / "empty", empty)
+    assert _null_lines(capture) == []
+
+    model = _read_back(tmp_path / "null", null)
+
+    assert_ash_warning_naming(capture, RESULTS_NAME, "sarif.runs[0].results", "null")
+    assert not model.sarif.runs[0].results
+    assert rule_ids_of_every_run(model) == RULES
+    assert row_names(model) == ROWS
+    assert refused_paths(model) == REFUSED
+    assert counts_of(model) == counts_of(read_empty)
+    assert_not_echoed(ash_messages(capture))
 
 
 def test_a_repeated_key_exits_one_and_names_the_key(tmp_path, capture):

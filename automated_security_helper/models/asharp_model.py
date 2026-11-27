@@ -2279,6 +2279,25 @@ def _shown_key(key: str) -> str:
     return f"'{key}'"
 
 
+def _runs_with_null_results(document: Any) -> List[int]:
+    """The positions in ``sarif.runs`` of the runs a results document writes with a
+    null ``results`` member.
+
+    Only the positions are returned, so nothing of the document is held past the
+    call. A run that leaves ``results`` out is not in the list: an absent member
+    reads as an empty list, where a null one states nothing.
+    """
+    sarif = document.get("sarif") if isinstance(document, dict) else None
+    runs = sarif.get("runs") if isinstance(sarif, dict) else None
+    if not isinstance(runs, list):
+        return []
+    return [
+        position
+        for position, run in enumerate(runs)
+        if isinstance(run, dict) and "results" in run and run["results"] is None
+    ]
+
+
 @contextmanager
 def warning_of_dropped_keys(
     source: str | Path | None,
@@ -2298,20 +2317,26 @@ def warning_of_dropped_keys(
     *document* is the file's parsed JSON (``results_document``). When it holds
     top-level keys the model does not define, which the read ignores, a second
     warning names each one (a name longer than 64 characters by its length) and
-    the file, and never a value. Only those names are kept, not the document, so
-    a reader that validates the text and passes the parse in without keeping it
-    has let go of the copy before the model is built. *source* None says "results
-    that name no file". *said_before* counts without logging: a second read of a
-    file the first read already reported.
+    the file, and never a value. A SARIF run the document writes with a null
+    ``results`` member reads as holding no results, and one more warning names the
+    field of each (``sarif.runs[1].results``) and the file, and never a value; a
+    run that leaves the member out is an empty one and is not named. Only those
+    names and positions are kept, not the document, so a reader that validates
+    the text and passes the parse in without keeping it has let go of the copy
+    before the model is built. *source* None says "results that name no file".
+    *said_before* counts without logging: a second read of a file the first read
+    already reported.
     """
     context: Dict[str, int] = {_DROPPED_RECORD_KEYS: 0, _DROPPED_TOP_LEVEL_KEYS: 0}
     ignored: list = []
+    nulled: List[int] = []
     if isinstance(document, dict):
         defined = _top_level_keys_of_results()
         ignored = [
             key for key in document if isinstance(key, str) and key not in defined
         ]
         context[_DROPPED_TOP_LEVEL_KEYS] = len(ignored)
+        nulled = _runs_with_null_results(document)
     # Held here until the read ends, a parsed copy of the text would be walked by
     # every garbage collection that runs while the model is built.
     del document
@@ -2328,15 +2353,15 @@ def warning_of_dropped_keys(
                 f"failed-input record does not define from {where}"
             )
         )
+    head = (
+        f"The results in '{source}'"
+        if source is not None
+        else "Results that name no file"
+    )
     if ignored:
         count = len(ignored)
         noun = "key" if count == 1 else "keys"
         pronoun = "it" if count == 1 else "them"
-        head = (
-            f"The results in '{source}'"
-            if source is not None
-            else "Results that name no file"
-        )
         ASH_LOGGER.warning(
             shown_on_one_line(
                 f"{head} hold {count} top-level {noun} this version of ASH does "
@@ -2344,6 +2369,17 @@ def warning_of_dropped_keys(
                 "Nothing made from these results (a report, a comparison, merged "
                 f"or rewritten results) carries {pronoun}."
             )
+        )
+    if nulled:
+        fields = ", ".join(f"sarif.runs[{position}].results" for position in nulled)
+        pronoun = "it" if len(nulled) == 1 else "them"
+        ASH_LOGGER.warning(
+            shown_on_one_line(
+                f"{head} write {fields} as null, which reads as no results. "
+                "Nothing made from these results (a report, a comparison, merged "
+                f"or rewritten results) holds a finding for {pronoun}."
+            ),
+            extra=NO_MARKUP,
         )
 
 

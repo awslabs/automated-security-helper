@@ -42,11 +42,14 @@ from tests.unit.data_loss.results_files.dl_results_files_fixtures import (
     REFUSED,
     ROWS,
     RULES,
+    counts_of,
     messages,
+    null_and_empty_documents,
     plugin_ids,
     refused_paths,
     row_names,
     rule_ids,
+    rule_ids_of_every_run,
     uris,
     valid_results_document,
     write_results,
@@ -55,6 +58,15 @@ from tests.unit.data_loss.results_files.dl_results_files_fixtures import (
 pytestmark = pytest.mark.unit
 
 RESULT_1 = "/sarif/runs/0/results/1"
+
+
+def _null_lines(capture) -> list:
+    """The messages that say a run's ``results`` is written as null."""
+    return [
+        message
+        for message in ash_messages(capture)
+        if "runs[0].results" in message and "null" in message
+    ]
 
 
 def _bytes(content):
@@ -240,6 +252,31 @@ def test_a_top_level_key_is_named_with_the_file_a_caller_gives(capture):
     assert_not_echoed(ash_messages(capture))
 
 
+@pytest.mark.parametrize(
+    "source, where",
+    [(None, "that name no file"), ("named-file.json", "named-file.json")],
+    ids=["no-file", "named-file"],
+)
+def test_a_run_whose_results_is_null_is_named_by_the_parse(capture, source, where):
+    """The first run's ``results`` is written as null. The parse names the field,
+    and the file when the caller gives one, keeps every other element, and counts
+    what it counts for the same file with an empty list there, which it does not
+    name."""
+    null, empty = null_and_empty_documents()
+    parsed_empty = _parse(empty)
+    assert _null_lines(capture) == []
+
+    model = parse_full_scan_results(_bytes(null), source=source)
+
+    assert_ash_warning_naming(capture, where, "sarif.runs[0].results", "null")
+    assert not model.sarif.runs[0].results
+    assert rule_ids_of_every_run(model) == RULES
+    assert row_names(model) == ROWS
+    assert refused_paths(model) == REFUSED
+    assert counts_of(model) == counts_of(parsed_empty)
+    assert_not_echoed(ash_messages(capture))
+
+
 def test_a_directory_and_a_fifo_are_refused_before_anything_is_read(tmp_path):
     from automated_security_helper.utils.scan_results_file import read_regular_file
 
@@ -348,6 +385,22 @@ def test_a_baseline_top_level_key_and_record_key_are_named_with_the_file(
     _assert_every_finding(baseline.findings)
     assert_ash_warning_naming(capture, "top-level", "future_section", "baseline.json")
     assert_ash_warning_naming(capture, "Dropped 1 key", "baseline.json")
+
+
+def test_a_baseline_run_whose_results_is_null_is_named_with_the_file(tmp_path, capture):
+    """The baseline's first run has a null ``results``. Its other run's findings
+    and the plugin entries are all in the baseline, as many as the same file
+    gives with an empty list there, and the read names the field and the file."""
+    null, empty = null_and_empty_documents()
+    baseline_empty = _baseline(tmp_path / "empty", empty)
+    assert _null_lines(capture) == []
+
+    baseline = _baseline(tmp_path / "null", null)
+
+    assert_ash_warning_naming(capture, "baseline.json", "sarif.runs[0].results", "null")
+    _assert_every_finding(baseline.findings)
+    assert len(baseline.findings) == len(baseline_empty.findings)
+    assert_not_echoed(ash_messages(capture))
 
 
 def test_a_baseline_that_is_not_utf8_is_refused_by_offset(tmp_path):

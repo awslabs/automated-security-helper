@@ -34,6 +34,7 @@ from tests.unit.data_loss.results_files.dl_results_files_fixtures import (
     RESULTS_NAME,
     ROWS,
     RULES,
+    null_and_empty_documents,
     valid_results_document,
     write_results,
 )
@@ -70,18 +71,22 @@ def _assert_every_sibling_reported(yaml_text: str) -> dict:
     A name that appears anywhere in the text is not a sibling that survived: the
     scanner names are also in the recorded metadata and in every result, so a
     report that wrote no scanner rows would still hold them. The scanner rows are
-    compared by the keys of ``scanner_results``, the rules by the results' own
-    ``ruleId`` and the refused inputs by their ``path``.
+    compared by the keys of ``scanner_results``, the rules by the ``ruleId`` of the
+    results of every run and the refused inputs by their ``path``.
 
     The report writes each mapping with its keys sorted, so the scanner rows come
     out in name order and not in the order the results file wrote them: they are
     compared as sorted names, and a lost row or an extra one still differs. The
     rules and the refused inputs are lists, which the report writes in the order
-    the file held them, so those two are compared in that order."""
+    the file held them (the runs in order, and the results of each in order), so
+    those two are compared in that order. A run whose ``results`` is null has no
+    result to list."""
     document = yaml.safe_load(yaml_text)
     assert sorted(document["scanner_results"]) == sorted(ROWS)
     assert [
-        result["ruleId"] for result in document["sarif"]["runs"][0]["results"]
+        result["ruleId"]
+        for run in document["sarif"]["runs"]
+        for result in run["results"] or []
     ] == RULES
     assert [
         record["path"]
@@ -96,6 +101,32 @@ def _top_level_lines(capture) -> list:
         for record in ash_warnings(capture)
         if "top-level" in record.getMessage()
     ]
+
+
+def _null_lines(capture) -> list:
+    """The messages that say a run's ``results`` is written as null."""
+    return [
+        message
+        for message in ash_messages(capture)
+        if "runs[0].results" in message and "null" in message
+    ]
+
+
+def _counts_of_report(document: dict) -> dict:
+    """What the report counts, read from its YAML: the SARIF results over every
+    run, the scanner rows, the refused inputs and the counts of the summary (its
+    timing left out, which is this run's own)."""
+    stats = document["metadata"]["summary_stats"]
+    return {
+        "results": sum(len(run["results"] or []) for run in document["sarif"]["runs"]),
+        "rows": len(document["scanner_results"]),
+        "refused": len(document["converter_results"]["archive"]["refused_inputs"]),
+        "summary": {
+            name: value
+            for name, value in stats.items()
+            if name not in ("start", "end", "duration")
+        },
+    }
 
 
 def test_the_valid_file_is_reported_with_every_sibling_and_no_warning(
@@ -137,6 +168,41 @@ def test_a_top_level_key_added_between_the_two_reads_is_named_by_the_second(
     orchestrator.execute_scan(phases=[ExecutionPhase.REPORT])
 
     assert_ash_warning_naming(capture, "top-level", "late_section", RESULTS_NAME)
+
+
+def test_a_run_whose_results_is_null_is_named_and_the_report_counts_stay(
+    tmp_path, capture
+):
+    """The first run's ``results`` is written as null. The run reports every
+    other element, names the field and the file, and counts what it counts for
+    the same file with an empty list there, which it does not name."""
+    null, empty = null_and_empty_documents()
+    empty_report = _report_from(tmp_path / "empty", _results(tmp_path / "empty", empty))
+    assert _null_lines(capture) == []
+
+    yaml_text = _report_from(tmp_path / "null", _results(tmp_path / "null", null))
+
+    assert_ash_warning_naming(capture, RESULTS_NAME, "sarif.runs[0].results", "null")
+    document = _assert_every_sibling_reported(yaml_text)
+    assert _counts_of_report(document) == _counts_of_report(
+        yaml.safe_load(empty_report)
+    )
+    assert_not_echoed(ash_messages(capture))
+
+
+def test_a_run_whose_results_is_null_is_named_once_over_the_two_reads(
+    tmp_path, capture
+):
+    """The file is read at create and again before the report phase: the second
+    read is of the same text, so the field is named by the first only."""
+    null, _ = null_and_empty_documents()
+
+    yaml_text = _report_from(tmp_path, _results(tmp_path, null))
+
+    _assert_every_sibling_reported(yaml_text)
+    lines = _null_lines(capture)
+    assert len(lines) == 1, ash_messages(capture)
+    assert RESULTS_NAME in lines[0]
 
 
 def test_the_first_read_keeps_the_digest_of_the_text_it_said_everything_about(

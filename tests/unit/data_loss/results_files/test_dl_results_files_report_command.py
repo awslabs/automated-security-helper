@@ -8,6 +8,7 @@ and says where, or reports on every sibling and names what it ignored.
 import sys
 
 import pytest
+import yaml
 from typer.testing import CliRunner
 
 from tests.unit.data_loss.dl_kit.dl_mutations import (
@@ -32,6 +33,7 @@ from tests.unit.data_loss.results_files.dl_results_files_fixtures import (
     RESULTS_NAME,
     ROWS,
     RULES,
+    null_and_empty_documents,
     valid_results_document,
     write_results,
 )
@@ -63,6 +65,40 @@ def _assert_reported_on_every_sibling(result):
         assert path in result.stdout, path
 
 
+def _null_lines(capture) -> list:
+    """The messages that say a run's ``results`` is written as null."""
+    return [
+        message
+        for message in ash_messages(capture)
+        if "runs[0].results" in message and "null" in message
+    ]
+
+
+def _rule_ids_of_every_run(document: dict) -> list:
+    return [
+        result["ruleId"]
+        for run in document["sarif"]["runs"]
+        for result in run["results"] or []
+    ]
+
+
+def _refused_paths(document: dict) -> list:
+    return [
+        record["path"]
+        for record in document["converter_results"]["archive"]["refused_inputs"]
+    ]
+
+
+def _counts(document: dict) -> dict:
+    """What the printed report counts: the SARIF results over every run, the
+    scanner rows and the refused inputs."""
+    return {
+        "results": len(_rule_ids_of_every_run(document)),
+        "rows": len(document["scanner_results"]),
+        "refused": len(_refused_paths(document)),
+    }
+
+
 def test_the_valid_file_is_reported_with_every_sibling_and_no_warning(
     tmp_path, capture
 ):
@@ -70,6 +106,29 @@ def test_the_valid_file_is_reported_with_every_sibling_and_no_warning(
 
     _assert_reported_on_every_sibling(result)
     assert_no_ash_warning(capture)
+
+
+def test_a_run_whose_results_is_null_is_named_and_the_report_counts_stay(
+    tmp_path, capture
+):
+    """The first run's ``results`` is written as null. The command names the field
+    and the file, reports every other element, and counts what it counts for the
+    same file with an empty list there, which it does not name."""
+    null, empty = null_and_empty_documents()
+    reported_empty = _report(tmp_path / "empty", empty)
+    assert reported_empty.exit_code == 0, reported_empty.output
+    assert _null_lines(capture) == []
+
+    result = _report(tmp_path / "null", null)
+
+    assert_ash_warning_naming(capture, RESULTS_NAME, "sarif.runs[0].results", "null")
+    assert result.exit_code == 0, result.output
+    document = yaml.safe_load(result.stdout)
+    assert _rule_ids_of_every_run(document) == RULES
+    assert sorted(document["scanner_results"]) == sorted(ROWS)
+    assert _refused_paths(document) == REFUSED
+    assert _counts(document) == _counts(yaml.safe_load(reported_empty.stdout))
+    assert_not_echoed(ash_messages(capture))
 
 
 REFUSED_ROWS = {

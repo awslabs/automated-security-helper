@@ -15,7 +15,12 @@ from pathlib import Path
 from typing import Any, Union
 
 from automated_security_helper.models.asharp_model import AshAggregatedResults
-from tests.unit.data_loss.dl_kit.dl_mutations import write_bytes, write_text
+from tests.unit.data_loss.dl_kit.dl_mutations import (
+    CANARY,
+    with_value_at,
+    write_bytes,
+    write_text,
+)
 
 RESULTS_NAME = "ash_aggregated_results.json"
 RULES = ["B101", "B105", "B602"]
@@ -23,6 +28,7 @@ ROWS = ["bandit", "semgrep", "checkov"]
 REFUSED = ["lib/a.tar", "lib/b.tar", "lib/c.tar"]
 PLUGIN = "example-plugin"
 PLUGIN_IDS = [f"{PLUGIN}-p-1", f"{PLUGIN}-p-2", f"{PLUGIN}-p-3"]
+NULL_RUN_TOOL = "semgrep"
 URIS = ["a.py", "b.py", "c.py"]
 LINES = [3, 7, 11]
 MESSAGES = ["first finding", "middle finding", "last finding"]
@@ -101,6 +107,32 @@ def valid_results_document() -> dict:
     return document
 
 
+def with_a_run_whose_results_are(results: Any) -> dict:
+    """The valid document with one more SARIF run in front of the findings' own,
+    whose ``results`` member is *results*: None writes a null, [] an empty list.
+
+    The findings, the scanner rows and the refused inputs are the valid document's,
+    so a reader that keeps them has them to keep. The run in front carries a value
+    in its properties that a message about it must not repeat."""
+    document = valid_results_document()
+    document["sarif"]["runs"].insert(
+        0,
+        {
+            "tool": {"driver": {"name": NULL_RUN_TOOL}},
+            "results": results,
+            "properties": {"note": CANARY},
+        },
+    )
+    return document
+
+
+def null_and_empty_documents() -> tuple:
+    """Two documents that differ in one member: the first run's ``results`` is
+    null in the first and an empty list in the second."""
+    null = with_a_run_whose_results_are(None)
+    return null, with_value_at(null, "/sarif/runs/0/results", [])
+
+
 def a_copy(document: Any) -> Any:
     return copy.deepcopy(document)
 
@@ -123,6 +155,31 @@ def sarif_results(model: AshAggregatedResults) -> list:
 
 def rule_ids(model: AshAggregatedResults) -> list:
     return [result["ruleId"] for result in sarif_results(model)]
+
+
+def results_of_every_run(model: AshAggregatedResults) -> list:
+    """Every SARIF result of the model, run after run, as the plain JSON the model
+    writes. A run whose ``results`` is null holds none: ``exclude_none`` leaves the
+    member out of the dump."""
+    dumped = model.model_dump(by_alias=True, exclude_none=True, mode="json")
+    return [
+        result for run in dumped["sarif"]["runs"] for result in run.get("results", [])
+    ]
+
+
+def rule_ids_of_every_run(model: AshAggregatedResults) -> list:
+    return [result["ruleId"] for result in results_of_every_run(model)]
+
+
+def counts_of(model: AshAggregatedResults) -> dict:
+    """What a reader counts from loaded results: the SARIF results over every run,
+    the flat findings, the scanner rows and the refused inputs."""
+    return {
+        "results": len(results_of_every_run(model)),
+        "findings": len(model.to_flat_vulnerabilities()),
+        "rows": len(model.scanner_results),
+        "refused": len(refused_paths(model)),
+    }
 
 
 def messages(model: AshAggregatedResults) -> list:

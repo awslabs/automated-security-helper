@@ -50,15 +50,26 @@ from tests.unit.data_loss.results_files.dl_results_files_fixtures import (
     refused_paths,
     row_names,
     rule_ids,
+    rule_ids_of_every_run,
     messages,
     uris,
     valid_results_document,
+    with_a_run_whose_results_are,
     write_results,
 )
 
 pytestmark = pytest.mark.unit
 
 RESULT_1 = "/sarif/runs/0/results/1"
+
+
+def _null_lines(capture) -> list:
+    """The messages that say a run's ``results`` is written as null."""
+    return [
+        message
+        for message in ash_messages(capture)
+        if "runs[0].results" in message and "null" in message
+    ]
 
 
 def _read(path):
@@ -424,3 +435,80 @@ def test_a_key_with_a_newline_is_shown_on_one_line(tmp_path, capture):
     ]
     assert "\n" not in record.getMessage()
     assert "bad" in record.getMessage()
+
+
+def test_each_run_whose_results_is_null_is_named_by_its_position(tmp_path, capture):
+    """Two of the three runs write ``results`` as null: one line names both
+    fields, in order, and the run that holds results is not named."""
+    document = with_a_run_whose_results_are(None)
+    document["sarif"]["runs"].append(
+        {"tool": {"driver": {"name": "checkov"}}, "results": None}
+    )
+    path = _file(tmp_path, document)
+
+    model = _read(path)
+
+    record = assert_ash_warning_naming(
+        capture,
+        RESULTS_NAME,
+        "sarif.runs[0].results, sarif.runs[2].results as null",
+    )
+    assert "sarif.runs[1].results" not in record.getMessage()
+    assert rule_ids_of_every_run(model) == RULES
+    assert_not_echoed(ash_messages(capture))
+
+
+def test_a_null_results_member_is_said_for_results_that_name_no_file(capture):
+    from automated_security_helper.models.asharp_model import warning_of_dropped_keys
+
+    with warning_of_dropped_keys(None, with_a_run_whose_results_are(None)):
+        pass
+
+    assert_ash_warning_naming(
+        capture, "Results that name no file", "sarif.runs[0].results", "null"
+    )
+
+
+def test_a_second_read_of_a_null_results_member_says_nothing(tmp_path, capture):
+    from automated_security_helper.models.asharp_model import warning_of_dropped_keys
+
+    document = with_a_run_whose_results_are(None)
+    path = tmp_path / RESULTS_NAME
+
+    with warning_of_dropped_keys(path, document, said_before=True):
+        pass
+    assert _null_lines(capture) == []
+
+    with warning_of_dropped_keys(path, document):
+        pass
+    assert_ash_warning_naming(capture, RESULTS_NAME, "sarif.runs[0].results", "null")
+
+
+ODD_DOCUMENTS = {
+    "no-sarif": lambda doc: without_member(doc, "/sarif"),
+    "sarif-null": lambda doc: with_value_at(doc, "/sarif", None),
+    "runs-null": lambda doc: with_value_at(doc, "/sarif/runs", None),
+    "runs-an-object": lambda doc: with_value_at(doc, "/sarif/runs", {}),
+    "runs-hold-no-objects": lambda doc: with_value_at(
+        doc, "/sarif/runs", [None, 5, "text", []]
+    ),
+    "results-left-out": lambda doc: without_member(doc, "/sarif/runs/0/results"),
+}
+
+
+@pytest.mark.parametrize(
+    "mutate", list(ODD_DOCUMENTS.values()), ids=list(ODD_DOCUMENTS)
+)
+def test_a_document_with_no_null_results_member_names_none_and_never_fails(
+    capture, mutate
+):
+    """The check reads the document before the model validates it: a shape the
+    model refuses (runs that are not a list, a run that is not an object) is the
+    model's to refuse, not a failure of the check, and a run that leaves
+    ``results`` out is an empty one and is not named."""
+    from automated_security_helper.models.asharp_model import warning_of_dropped_keys
+
+    with warning_of_dropped_keys(None, mutate(valid_results_document())):
+        pass
+
+    assert_no_ash_warning(capture)

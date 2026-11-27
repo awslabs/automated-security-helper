@@ -33,9 +33,12 @@ from tests.unit.data_loss.results_files.dl_results_files_fixtures import (
     RESULTS_NAME,
     ROWS,
     RULES,
+    counts_of,
+    null_and_empty_documents,
     refused_paths,
     row_names,
     rule_ids,
+    rule_ids_of_every_run,
     valid_results_document,
     write_results,
 )
@@ -49,6 +52,27 @@ def _assert_siblings(model):
     assert rule_ids(model) == RULES
     assert row_names(model) == ROWS
     assert refused_paths(model) == REFUSED
+
+
+def _null_lines(capture) -> list:
+    """The messages that say a run's ``results`` is written as null."""
+    return [
+        message
+        for message in ash_messages(capture)
+        if "runs[0].results" in message and "null" in message
+    ]
+
+
+def _assert_the_other_runs_survive(model, read_with_an_empty_list):
+    """The first run reads as holding no results, and everything else the file
+    wrote is there: the findings of the second run, the scanner rows and the
+    refused inputs, counted as the same file is counted when its first run holds
+    an empty list."""
+    assert not model.sarif.runs[0].results
+    assert rule_ids_of_every_run(model) == RULES
+    assert row_names(model) == ROWS
+    assert refused_paths(model) == REFUSED
+    assert counts_of(model) == counts_of(read_with_an_empty_list)
 
 
 def test_the_valid_text_and_dict_load_with_every_sibling_and_no_warning(capture):
@@ -84,6 +108,24 @@ def test_a_read_with_no_file_says_the_results_name_none(capture):
     AshAggregatedResults.from_json(document)
 
     assert_ash_warning_naming(capture, "that name no file", "future_section")
+
+
+@pytest.mark.parametrize(
+    "given", [json_text, lambda document: document], ids=["text", "dict"]
+)
+def test_a_run_whose_results_is_null_is_named_with_the_file(capture, given):
+    """The first run's ``results`` is written as null. The read says so, naming
+    the field and the file, and keeps every other element; the same file with an
+    empty list there is not named."""
+    null, empty = null_and_empty_documents()
+    read_empty = AshAggregatedResults.from_json(given(empty), source="agg.json")
+    assert _null_lines(capture) == []
+
+    model = AshAggregatedResults.from_json(given(null), source="agg.json")
+
+    assert_ash_warning_naming(capture, "agg.json", "sarif.runs[0].results", "null")
+    _assert_the_other_runs_survive(model, read_empty)
+    assert_not_echoed(ash_messages(capture))
 
 
 def test_a_repeated_key_in_the_text_refuses_the_read(capture):
@@ -152,6 +194,22 @@ def test_load_model_names_a_top_level_key_with_the_file(tmp_path, capture):
 
     _assert_siblings(model)
     assert_ash_warning_naming(capture, "top-level", "future_section", RESULTS_NAME)
+    assert_not_echoed(ash_messages(capture))
+
+
+def test_load_model_names_a_run_whose_results_is_null_with_the_file(tmp_path, capture):
+    null, empty = null_and_empty_documents()
+    read_empty = AshAggregatedResults.load_model(
+        write_results(tmp_path / "empty" / RESULTS_NAME, empty)
+    )
+    assert _null_lines(capture) == []
+
+    model = AshAggregatedResults.load_model(
+        write_results(tmp_path / "null" / RESULTS_NAME, null)
+    )
+
+    assert_ash_warning_naming(capture, RESULTS_NAME, "sarif.runs[0].results", "null")
+    _assert_the_other_runs_survive(model, read_empty)
     assert_not_echoed(ash_messages(capture))
 
 

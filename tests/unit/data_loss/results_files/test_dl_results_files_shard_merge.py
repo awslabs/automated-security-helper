@@ -82,6 +82,30 @@ def _merged(paths):
     return merge_shard_results(load_shard_results(paths))
 
 
+def _null_lines(capture) -> list:
+    """The messages that say a run's ``results`` is written as null."""
+    return [
+        message
+        for message in ash_messages(capture)
+        if "runs[0].results" in message and "null" in message
+    ]
+
+
+def _with_a_run_in_front(document, results):
+    """The shard with one more SARIF run in front, whose ``results`` member is
+    *results* (None writes a null) and whose tool is the shard's own, so the merge
+    folds nothing new from it."""
+    document = json.loads(json.dumps(document))
+    runs = document["sarif"]["runs"]
+    tool = json.loads(json.dumps(runs[0]["tool"]))
+    runs.insert(0, {"tool": tool, "results": results})
+    return document
+
+
+def _merged_counts(model):
+    return {"results": len(_rule_ids(model)), "rows": len(model.scanner_results)}
+
+
 def _with_dangling_index(document, position):
     """The shard's result at *position* names its file by an artifact index its
     run does not list."""
@@ -156,6 +180,30 @@ def test_a_top_level_key_in_a_shard_is_named_with_its_file(tmp_path, capture):
     assert _rule_ids(merged) == _every_rule()
     assert "future_section" not in merged.model_dump_json(by_alias=True)
     assert_ash_warning_naming(capture, "top-level", "future_section", "shard-0")
+    assert_not_echoed(ash_messages(capture))
+
+
+@pytest.mark.parametrize("shard", [0, 1], ids=["base-shard", "later-shard"])
+def test_a_shard_run_whose_results_is_null_is_named_with_its_file(
+    tmp_path, capture, shard
+):
+    """One shard's first SARIF run has a null ``results``. The load names the
+    field and the shard's file. Every shard's findings are in the merged set,
+    counted as when that run holds an empty list, which is not named."""
+    with_an_empty_list = _documents()
+    with_an_empty_list[shard] = _with_a_run_in_front(with_an_empty_list[shard], [])
+    merged_empty = _merged(_write(tmp_path / "empty", with_an_empty_list))
+    assert _null_lines(capture) == []
+
+    with_a_null = _documents()
+    with_a_null[shard] = _with_a_run_in_front(with_a_null[shard], None)
+    merged = _merged(_write(tmp_path / "null", with_a_null))
+
+    assert_ash_warning_naming(
+        capture, f"shard-{shard}", "sarif.runs[0].results", "null"
+    )
+    assert _rule_ids(merged) == _every_rule()
+    assert _merged_counts(merged) == _merged_counts(merged_empty)
     assert_not_echoed(ash_messages(capture))
 
 
