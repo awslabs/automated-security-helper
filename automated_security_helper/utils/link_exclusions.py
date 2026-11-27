@@ -50,8 +50,13 @@ allows (``get_scan_set.file_links_leaving_tree`` is the walk they share):
   ``rglob``, 3.9 to 3.11) enter it. ggshield's exclusion of a link to a file also
   cannot match a Windows path. So there ggshield refuses a target holding any link
   that leaves it, and credsweeper one holding a link to a directory that leaves it.
-  The platform is read in one place, ``windows_host``, which a test replaces to make
-  another host act as Windows.
+  The platform is read in one place for those two rules, ``windows_host``, which a
+  test replaces to make another host act as Windows.
+  The shared walks take a junction for a link to a directory (``get_scan_set``). So
+  the search through links inside the tree lists a junction that stays inside the
+  tree and never enters one, and the tools that follow a link to a directory inside
+  the tree are asked about a link reached through a junction on Windows as they are
+  about one reached through a symlink.
 
 The same goes for the operator's ``global_settings.ignore_paths``
 (``ignored_entries``): ASH drops the findings in those paths after the scan, but a
@@ -79,7 +84,10 @@ from typing import (
     Tuple,
 )
 
-from automated_security_helper.utils.get_scan_set import file_links_leaving_tree
+from automated_security_helper.utils.get_scan_set import (
+    _entry_is_link_to_directory,
+    file_links_leaving_tree,
+)
 from automated_security_helper.utils.log import ASH_LOGGER
 from automated_security_helper.utils.scanned_tree import (
     REASON_LINK_LEAVES_TREE,
@@ -334,6 +342,14 @@ def windows_host() -> bool:
     not Windows act as one by replacing this function, and both scanners call it as
     ``link_exclusions.windows_host()``, not by a name they imported, so one
     replacement reaches each.
+
+    The search through links inside the tree (``inside_tree_directory_links``) is not
+    one of those rules and does not call this function. It takes a junction for a link
+    to a directory by the test ``get_scan_set`` makes of each directory entry
+    (``os.path.isjunction``, or the reparse tag where Python has no such function, on
+    Windows alone). So on Windows gosec, kics, dependency-check and kingfisher judge a
+    link reached through a junction inside the tree as they judge one reached through
+    a symlink.
     """
     return sys.platform == "win32"
 
@@ -537,6 +553,17 @@ def inside_tree_directory_links(target: str | Path) -> Dict[str, str]:
     tool that follows inside-tree directory links (syft) reads files behind. Each
     key is the link and its value the directory it leads to, with every link
     resolved; both relative to ``target`` and ``/``-joined.
+
+    A Windows junction is a link to a directory here, as it is to that walk
+    (``get_scan_set._entry_is_link_to_directory``, which asks ``os.path.isjunction``
+    where Python has it and the reparse tag where not). One that stays inside the tree
+    is listed like a symlink to a directory, and none is entered. A walk that took a
+    junction for a directory would enter it on Python 3.10 and 3.11, where a junction
+    to an ancestor loops until the path is too long and one that leaves the tree has
+    the directory outside walked; on 3.12 and later it would find a junction neither a
+    link nor a directory, and a path through one would never be judged. A junction
+    that leaves the tree is neither listed nor entered, and ``links_leaving_target``
+    reports it, through the shared walk.
     """
     real_target = os.path.realpath(target)
     found: Dict[str, str] = {}
@@ -551,7 +578,7 @@ def inside_tree_directory_links(target: str | Path) -> Dict[str, str]:
         for entry in listed:
             relative = f"{prefix}{entry.name}"
             try:
-                if entry.is_symlink():
+                if _entry_is_link_to_directory(entry):
                     if os.path.isdir(entry.path) and resolves_inside(
                         entry.path, target
                     ):
