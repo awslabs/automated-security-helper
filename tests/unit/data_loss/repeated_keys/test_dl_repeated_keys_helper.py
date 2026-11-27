@@ -359,22 +359,26 @@ _CHAINED_MERGES = (
     "  <<: *w\n"
 )
 
+# In the three documents below the anchored node sits deeper than the mapping
+# that merges it. PyYAML builds shallow mappings first, so the merging mapping
+# folds the deeper node in place before that node's own turn.
 _MERGE_TWO_LEVELS = (
-    "base: &b\n  k: 1\n  j: 2\nmid: &m\n  <<: *b\n  k: 3\ntop:\n  <<: *m\n  z: 0\n"
+    "base: &b\n  k: 1\n  j: 2\n"
+    "lvl1:\n  lvl2:\n    one: &o\n      <<: *b\n      k: 3\n"
+    "top:\n  <<: *o\n  z: 0\n"
 )
 
 _MERGE_THREE_LEVELS = (
     "base: &b\n  k: 1\n  j: 2\n"
-    "one: &o\n  <<: *b\n  k: 3\n"
-    "two: &t\n  <<: *o\n  k: 4\n"
+    "lvl1:\n  lvl2:\n    one: &o\n      <<: *b\n      k: 2\n"
+    "    two: &t\n      <<: *o\n      k: 3\n"
     "top:\n  <<: *t\n  z: 0\n"
 )
 
 _MERGE_LISTED_AND_NESTED = (
-    "base: &b\n  k: 1\n"
-    "other: &o\n  j: 2\n"
-    "mid: &m\n  <<: [*b, *o]\n  k: 5\n"
-    "holder:\n  inner:\n    <<: *m\n    k: 6\n"
+    "src: &s\n  q: 1\n"
+    "holder:\n  inner:\n    a: &a\n      <<: *s\n      q: 2\n"
+    "m:\n  <<: [*a, *s]\n  k: 5\n"
 )
 
 
@@ -409,6 +413,14 @@ def test_the_chained_merge_example_keeps_the_overriding_value():
             "a: &x\n  k: 1\nb: &y\n  <<: *x\n  k: 2\nc:\n  <<: *y\n  q: 1\n  q: 2\n",
             8,
             id="after-a-chain",
+        ),
+        # Seen first while another mapping flattens, before its own turn: only
+        # the check inside flatten_mapping can refuse these.
+        pytest.param("a:\n  <<: {x: 1, x: 2}\n  y: 3\n", 2, id="merge-only-source"),
+        pytest.param(
+            "outer:\n  x: &x\n    k: 1\n    k: 2\nq:\n  <<: *x\n",
+            3,
+            id="first-seen-while-another-flattens",
         ),
     ],
 )

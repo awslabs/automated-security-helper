@@ -94,7 +94,10 @@ def assert_siblings_survive(
     Otherwise every expected element except ``expected[bad_index]`` appears in
     *actual*, in order, matched by ``key()`` and equal by ``same()``; *actual*
     may hold at most one more element, and only one whose ``key()`` equals the
-    bad element's (the bad element kept as written).
+    bad element's (the bad element kept as written). That element is compared
+    with ``same(expected[bad_index], it)``, so ``expected[bad_index]`` must be
+    the bad element as the input wrote it (the mutated value), not the control
+    one. The elements of *expected* are taken to be distinct by ``same()``.
     """
     problems: list[str] = []
     wanted = [

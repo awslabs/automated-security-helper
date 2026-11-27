@@ -286,10 +286,12 @@ class RefusesRepeatedKeys:
     folds a merged node into the mapping that merges it, in place, and builds
     nested mappings in rounds by depth, so a node can be flattened before its
     own turn comes. The check therefore also runs inside ``flatten_mapping``,
-    which PyYAML calls on every mapping and on every merged node before it
-    edits either; a node already checked is not checked again, so a chain of
-    merges loads exactly as ``yaml.safe_load`` loads it and only a key a
-    mapping really writes twice is refused."""
+    which PyYAML calls on every mapping it builds as a mapping, and on every
+    merged node, before it edits either; a node already checked is not checked
+    again, so a chain of merges loads exactly as ``yaml.safe_load`` loads it
+    and only a key a mapping really writes twice is refused. A composed
+    document is built once: building the same composed node twice starts with
+    an empty record of checked nodes, which is not supported."""
 
     def _check_mapping_once(self, node) -> None:
         checked = self.__dict__.get("_repeat_checked_nodes")
