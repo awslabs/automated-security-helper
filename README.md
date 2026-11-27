@@ -310,11 +310,24 @@ for new capabilities.
 | [actionlint](https://github.com/rhysd/actionlint) | GitHub Actions workflows | `ash dependencies install` (pinned release binary) |
 | [zizmor](https://github.com/zizmorcore/zizmor) | GitHub Actions workflows and composite actions | Managed through uv tool isolation |
 
-Six more scanners ship as alpha plugin modules (Betterleaks, Ferret Scan,
-GuardDog, hadolint, Snyk Code, and Trivy repository scanning). Alpha scanners are
-opt-in: ASH ships them but does not yet promote them as supported. A scan runs one only
-when `ash_plugin_modules` or `--ash-plugin-modules` names its module; see the
-[alpha plugins](docs/content/docs/plugins/alpha/index.md).
+More scanners ship as alpha plugin modules:
+[Betterleaks](docs/content/docs/plugins/alpha/betterleaks-plugin.md),
+[CredSweeper](docs/content/docs/plugins/alpha/credsweeper-plugin.md),
+[Ferret Scan](docs/content/docs/plugins/alpha/ferret-scan-plugin.md),
+[ggshield](docs/content/docs/plugins/alpha/ggshield-plugin.md),
+[Kingfisher](docs/content/docs/plugins/alpha/kingfisher-plugin.md) and
+[Secretlint](docs/content/docs/plugins/alpha/secretlint-plugin.md) for secrets,
+[Dependency-Check](docs/content/docs/plugins/alpha/dependency_check-plugin.md) for
+vulnerable dependencies, [gosec](docs/content/docs/plugins/alpha/gosec-plugin.md) for Go
+source, [GuardDog](docs/content/docs/plugins/alpha/guarddog-plugin.md) for malicious
+packages, [hadolint](docs/content/docs/plugins/alpha/hadolint-plugin.md) for
+Dockerfiles, [KICS](docs/content/docs/plugins/alpha/kics-plugin.md) for infrastructure
+as code, [Polaris](docs/content/docs/plugins/alpha/polaris-plugin.md) for Kubernetes
+manifests, [Snyk Code](docs/content/docs/plugins/alpha/snyk-plugin.md) for SAST, and
+[Trivy](docs/content/docs/plugins/alpha/trivy-plugin.md) for repository scanning. Alpha
+scanners are opt-in: ASH ships them but does not yet promote them as supported. A scan
+runs one only when `ash_plugin_modules` or `--ash-plugin-modules` names its module; see
+the [alpha plugins](docs/content/docs/plugins/alpha/index.md).
 
 Enabled scanners depend on your execution mode and configuration. Check the
 [scanner catalog](docs/content/reference/scanners.md) for capabilities
