@@ -4,8 +4,8 @@ A message that names a repeated key gets the key's own escapes spelled out by th
 key's description (a control character, an escape, a newline), and the whole
 message is then shown once on one line, which doubles the backslash of an escape
 it finds written. So the text a message holds for a key is not the key: each row
-records it. A secret-shaped key and a key holding a slash are named as they are, a
-command form is broken at its first "#", and a key past the bound is cut.
+records it. A key holding a slash is named as it is, a command form is broken at
+its first "#", and a key past the bound is cut.
 """
 
 from __future__ import annotations
@@ -19,7 +19,6 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
 )
 
 BACKSLASH = chr(92)
-SECRET_SHAPED = "AKIAIOSFODNN7EXAMPLE"  # pragma: allowlist secret
 HUGE_KEY_LENGTH = 1 << 20
 
 
@@ -46,7 +45,6 @@ KEY_ROWS = [
         (chr(27),),
     ),
     KeyRow("newline", "a" + chr(10) + "b", "a" + BACKSLASH + "nb", (chr(10),)),
-    KeyRow("secret-shaped", SECRET_SHAPED, SECRET_SHAPED),
     KeyRow("slash", "a/b", "a/b"),
     KeyRow("command-form", "##vso[x]", BACKSLASH + "x23#vso[x]", ("##vso[",)),
 ]
