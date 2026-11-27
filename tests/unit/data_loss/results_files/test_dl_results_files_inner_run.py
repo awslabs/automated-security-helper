@@ -250,7 +250,7 @@ def _repeated():
 UNREADABLE_ROWS = {
     "oversized": (_padded, "larger than"),
     "truncated": (
-        lambda: cut_inside(json.dumps(BASE_RECORD), '"message"'),
+        lambda: cut_inside(json.dumps(BASE_RECORD), '"output_dir"'),
         "not JSON",
     ),
     "not-utf8": (
@@ -261,13 +261,16 @@ UNREADABLE_ROWS = {
         ),
         "not UTF-8",
     ),
-    "not-an-object": (lambda: "[1]", "not a JSON object"),
+    "not-an-object": (lambda: json.dumps([CANARY]), "not a JSON object"),
     "another-record-type": (
         lambda: json.dumps({**BASE_RECORD, "type": "run_completed"}),
         "not a refusal record",
     ),
     "repeated-key": (_repeated, "key 'message'"),
-    "nested-too-deep": (lambda: "[" * 100_000 + "]" * 100_000, "nested"),
+    "nested-too-deep": (
+        lambda: "[" * 100_000 + json.dumps(CANARY) + "]" * 100_000,
+        "nested",
+    ),
 }
 
 

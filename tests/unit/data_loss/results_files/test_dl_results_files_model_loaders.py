@@ -240,7 +240,7 @@ def test_inspect_findings_refuses_a_repeated_key_and_names_it(tmp_path, app_reco
     not tell the refusal from a failure of the app: the key is named and the app
     was never built."""
     content = json_text_with_repeated_member(
-        valid_results_document(), "/scanner_results", {}
+        valid_results_document(), "/scanner_results", {CANARY: {"status": CANARY}}
     )
 
     result = _inspect(tmp_path, content)
@@ -248,6 +248,7 @@ def test_inspect_findings_refuses_a_repeated_key_and_names_it(tmp_path, app_reco
     assert result.exit_code == 1, result.output
     assert "Error loading model or report" in result.output
     assert "scanner_results" in result.output
+    assert CANARY not in result.output
     assert app_recorder.built == []
 
 
