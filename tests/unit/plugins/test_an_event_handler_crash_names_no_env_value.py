@@ -450,9 +450,12 @@ def test_a_failed_reload_of_the_existing_results_is_redacted(
         tmp_path, monkeypatch, engine, existing_results_path=existing
     )
 
+    # The report phase reads the file again with model_validate (it read it with
+    # from_json before the read named the keys it drops), so that is the call
+    # that fails here.
     with patch.object(
         AshAggregatedResults,
-        "from_json",
+        "model_validate",
         side_effect=ValueError(f"results cannot use {QUOTED}"),
     ):
         with pytest.raises(ASHValidationError) as raised:
@@ -462,3 +465,30 @@ def test_a_failed_reload_of_the_existing_results_is_redacted(
     assert QUOTED not in str(raised.value)
     _printed_redacted(raised.value)
     _lines_redacted(log_records, "Failed to load existing results: results cannot use")
+
+
+def test_results_that_hold_no_scan_are_refused_without_the_values(
+    tmp_path, monkeypatch, log_records
+):
+    """The file loads, and holds no scanner results and no findings, so the run
+    is refused as one that would report a clean scan. That refusal is loud and
+    carries no value the config read from the environment either."""
+    from automated_security_helper.models.asharp_model import AshAggregatedResults
+    from automated_security_helper.utils.inner_run_outcome import (
+        ExistingResultsRefused,
+    )
+
+    existing = tmp_path / "existing.json"
+    existing.write_text(AshAggregatedResults().model_dump_json(), encoding="utf-8")
+    engine = _EngineCarryingNothing(AssertionError("the engine never runs"))
+    orchestrator = _orchestrator(
+        tmp_path, monkeypatch, engine, existing_results_path=existing
+    )
+
+    with pytest.raises(ExistingResultsRefused) as raised:
+        orchestrator.execute_scan(phases=["report"])
+
+    assert "holds no scanner results and no findings" in str(raised.value)
+    assert QUOTED not in str(raised.value)
+    _printed_redacted(raised.value)
+    assert [message for message in log_records if QUOTED in message] == []
