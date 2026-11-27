@@ -23,6 +23,13 @@ from tests.unit.data_loss.container_records.dl_leftover_state import (
     write_container_records,
     write_env_dir_records,
 )
+from tests.unit.data_loss.container_records.dl_repeated_key_rows import (
+    KEY_ROW_IDS,
+    KEY_ROWS,
+    cut_key,
+    huge_key,
+    text_repeating_a_key,
+)
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     CANARY,
     UNDECODABLE_UTF8,
@@ -118,7 +125,7 @@ _BAD_CONTAINER_RECORDS = [
     (
         "name-repeated",
         lambda b: json_text_with_repeated_member(b, "/name", EXTRA_NAME),
-        ("writes a key more than once",),
+        ("key 'name'", "more than once"),
     ),
     ("truncated", lambda b: cut_inside(json_text(b), '"creator_pid"'), ("JSON",)),
     (
@@ -175,29 +182,51 @@ def test_a_repeated_name_never_reaches_the_runtime(tmp_path, monkeypatch, captur
     assert b_file.exists()
     # The repeat is the reason given: the record also names a container that is
     # not its own file's, so only this needle shows the repeat was seen.
-    assert_ash_warning_naming(capture, b_file.name, "writes a key more than once")
+    assert_ash_warning_naming(capture, b_file.name, "key 'name'", "more than once")
 
 
-def _text_repeating_the_canary_key(record):
-    """*record* as JSON text that writes a key spelled as the canary twice."""
-    with_the_key = with_member(record, "", CANARY, "x")
-    return json_text_with_repeated_member(with_the_key, "/" + CANARY, "y")
+@pytest.mark.parametrize("row", KEY_ROWS, ids=KEY_ROW_IDS)
+def test_a_repeated_key_is_named_on_one_line_in_a_container_record(
+    row, tmp_path, monkeypatch, capture
+):
+    state = prepare_state(tmp_path, monkeypatch)
+    written = write_container_records(state)
+    b_file, b_record = written["b"]
+    write_text(b_file, text_repeating_a_key(b_record, row.key))
+
+    listed = container_leftovers.leftover_records()
+    results = list(listed)
+    texts = ash_messages(capture)
+
+    assert results == _listed(written, "a", "c")
+    assert b_file.exists()
+    assert_ash_warning_naming(
+        capture,
+        b_file.name,
+        f"key '{row.shown}' appears more than once at the top level",
+    )
+    assert not [t for t in texts if any(raw in t for raw in row.raw)]
+    assert_not_echoed(texts)
 
 
-def test_a_repeated_key_is_named_without_the_key_in_a_container_record(
+def test_a_key_of_a_megabyte_is_cut_and_counted_in_a_container_record(
     tmp_path, monkeypatch, capture
 ):
     state = prepare_state(tmp_path, monkeypatch)
     written = write_container_records(state)
     b_file, b_record = written["b"]
-    write_text(b_file, _text_repeating_the_canary_key(b_record))
+    write_text(b_file, text_repeating_a_key(b_record, huge_key()))
+    cut = cut_key(container_leftovers._REPEATED_KEY_SHOWN_CHARACTERS)
 
     listed = container_leftovers.leftover_records()
     results = list(listed)
+    said = assert_ash_warning_naming(
+        capture, b_file.name, f"key '{cut}' appears more than once at the top level"
+    )
+    message = said.getMessage()
 
     assert results == _listed(written, "a", "c")
-    assert b_file.exists()
-    assert_ash_warning_naming(capture, b_file.name, "writes a key more than once")
+    assert len(message) < 1000
     assert_not_echoed(ash_messages(capture))
 
 
@@ -402,20 +431,45 @@ def test_a_repeated_dir_does_not_replace_another_directorys_record(
 
     _assert_env_dirs_all_kept(written)
 
-    assert_ash_warning_naming(capture, b_file.name, "writes a key more than once")
+    assert_ash_warning_naming(capture, b_file.name, "key 'dir'", "more than once")
     assert (a_directory / "container.env").exists()
 
 
-def test_a_repeated_key_is_named_without_the_key_in_an_env_dir_record(
+@pytest.mark.parametrize("row", KEY_ROWS, ids=KEY_ROW_IDS)
+def test_a_repeated_key_is_named_on_one_line_in_an_env_dir_record(
+    row, tmp_path, monkeypatch, capture
+):
+    state, parent, written = _env_fixture(tmp_path, monkeypatch)
+    _directory, b_file, b_record = written["b"]
+    write_text(b_file, text_repeating_a_key(b_record, row.key))
+
+    _assert_env_dirs_all_kept(written)
+    texts = ash_messages(capture)
+
+    assert_ash_warning_naming(
+        capture,
+        b_file.name,
+        f"key '{row.shown}' appears more than once at the top level",
+    )
+    assert not [t for t in texts if any(raw in t for raw in row.raw)]
+    assert_not_echoed(texts)
+
+
+def test_a_key_of_a_megabyte_is_cut_and_counted_in_an_env_dir_record(
     tmp_path, monkeypatch, capture
 ):
     state, parent, written = _env_fixture(tmp_path, monkeypatch)
     _directory, b_file, b_record = written["b"]
-    write_text(b_file, _text_repeating_the_canary_key(b_record))
+    write_text(b_file, text_repeating_a_key(b_record, huge_key()))
+    cut = cut_key(container_leftovers._REPEATED_KEY_SHOWN_CHARACTERS)
 
     _assert_env_dirs_all_kept(written)
+    said = assert_ash_warning_naming(
+        capture, b_file.name, f"key '{cut}' appears more than once at the top level"
+    )
+    message = said.getMessage()
 
-    assert_ash_warning_naming(capture, b_file.name, "writes a key more than once")
+    assert len(message) < 1000
     assert_not_echoed(ash_messages(capture))
 
 

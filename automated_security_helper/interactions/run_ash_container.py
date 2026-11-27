@@ -73,6 +73,7 @@ from automated_security_helper.interactions.container_leftovers import (
     record_container,
     record_env_dir,
     remove_leftovers,
+    repeated_key_text,
 )
 from automated_security_helper.utils import subprocess_utils
 from automated_security_helper.utils.env_switches import OFF_WORDS, say_once
@@ -403,17 +404,15 @@ def get_ash_revision(quiet: bool = False) -> str | None:
                     "release tag when it has one."
                 )
         # OSError: a record that cannot be read. ValueError covers JSONDecodeError and
-        # a record that is not UTF-8. A key written twice is said as that and
-        # never by the key: it is text from the record.
+        # a record that is not UTF-8. A key written twice is named, cut at a fixed
+        # length: it is text from the record. The whole message is shown once.
         except (OSError, ValueError, KeyError, TypeError, RecursionError) as e:
-            why = (
-                "it writes a key more than once"
-                if isinstance(e, RepeatedKeyError)
-                else e
-            )
+            why = repeated_key_text(e) if isinstance(e, RepeatedKeyError) else e
             warning(
-                f"Failed to read direct_url.json: {why}, "
-                "falling back to latest revision"
+                shown_on_one_line(
+                    f"Failed to read direct_url.json: {why}, "
+                    "falling back to latest revision"
+                )
             )
             return_val = ASH_REPO_LATEST_REVISION
     else:
@@ -1464,14 +1463,16 @@ def _recorded_direct_url() -> object:
         elif isinstance(error, RecursionError):
             reason = "it nests too deeply to read"
         elif isinstance(error, RepeatedKeyError):
-            # Said as that, never by the key: it is text from the record.
-            reason = "it writes a key more than once"
+            # The key is text from the record: named, cut at a fixed length.
+            reason = repeated_key_text(error)
         else:
             reason = str(error)
         ASH_LOGGER.warning(
-            f"direct_url.json at {direct_url_json_path.as_posix()} could not be "
-            f"read as an install record ({reason}), so no ASH source tree it names "
-            "is used."
+            shown_on_one_line(
+                f"direct_url.json at {direct_url_json_path.as_posix()} could not be "
+                f"read as an install record ({reason}), so no ASH source tree it "
+                "names is used."
+            )
         )
         return None
 

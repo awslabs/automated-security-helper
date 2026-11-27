@@ -13,6 +13,13 @@ from pathlib import Path
 import pytest
 
 from automated_security_helper.utils import ash_install
+from tests.unit.data_loss.container_records.dl_repeated_key_rows import (
+    KEY_ROW_IDS,
+    KEY_ROWS,
+    cut_key,
+    huge_key,
+    text_repeating_a_key,
+)
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     CANARY,
     UNDECODABLE_UTF8,
@@ -185,17 +192,45 @@ def test_a_repeated_commit_is_refused_and_named(dist_info, capture):
 
     assert hint == RELEASE
     assert record is None
-    assert_ash_warning_naming(capture, "direct_url.json", "writes a key more than once")
+    assert_ash_warning_naming(capture, "direct_url.json", "commit_id", "more than once")
 
 
-def test_a_repeated_key_is_said_without_the_key(dist_info, capture):
-    spelled = with_member(_record(), "", CANARY, "x")
-    _install(dist_info, json_text_with_repeated_member(spelled, "/" + CANARY, "y"))
+@pytest.mark.parametrize("row", KEY_ROWS, ids=KEY_ROW_IDS)
+def test_a_repeated_key_is_named_on_one_line(row, dist_info, capture):
+    _install(dist_info, text_repeating_a_key(_record(), row.key))
 
     hint = ash_install.ash_install_arguments()
+    texts = ash_messages(capture)
 
     assert hint == RELEASE
-    assert_ash_warning_naming(capture, "direct_url.json", "writes a key more than once")
+    assert_ash_warning_naming(
+        capture,
+        "direct_url.json",
+        f"writes a key twice (key '{row.shown}' appears more than once at the top level)",
+    )
+    assert not [t for t in texts if any(raw in t for raw in row.raw)]
+    assert_not_echoed(texts)
+
+
+@pytest.mark.parametrize(
+    ("pointer", "where"),
+    [("", "at the top level"), ("/vcs_info", "in the object at /vcs_info")],
+    ids=["top-level", "nested"],
+)
+def test_a_key_of_a_megabyte_is_cut_and_counted(dist_info, capture, pointer, where):
+    _install(dist_info, text_repeating_a_key(_record(), huge_key(), pointer))
+    cut = cut_key(ash_install._REPEATED_KEY_SHOWN_CHARACTERS)
+
+    hint = ash_install.ash_install_arguments()
+    said = assert_ash_warning_naming(
+        capture,
+        "direct_url.json",
+        f"writes a key twice (key '{cut}' appears more than once {where})",
+    )
+    message = said.getMessage()
+
+    assert hint == RELEASE
+    assert len(message) < 1000
     assert_not_echoed(ash_messages(capture))
 
 

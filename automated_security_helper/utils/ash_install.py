@@ -48,6 +48,7 @@ import json
 import re
 import shlex
 import sys
+from dataclasses import replace
 from importlib.metadata import (
     PackageNotFoundError,
     distribution,
@@ -73,6 +74,7 @@ from automated_security_helper.utils.repeated_keys import (
     RepeatedKeyError,
     loads_refusing_repeated_keys,
 )
+from automated_security_helper.utils.terminal_text import shown_on_one_line
 
 #: ASH's distribution name. Only meaningful with a direct reference after it.
 ASH_DISTRIBUTION_NAME = "automated-security-helper"
@@ -492,6 +494,26 @@ def extra_requirements_from_metadata(extra: str) -> Optional[List[str]]:
     return accumulated or None
 
 
+#: How many characters of a repeated key a message shows. A key is text the record
+#: chose, with no bound on its length, so the rest is cut and counted. The place
+#: of the repeat, which says where it is, is never cut.
+_REPEATED_KEY_SHOWN_CHARACTERS = 80
+
+
+def _repeated_key_text(error: RepeatedKeyError) -> str:
+    """What ``error`` says, with a key longer than the bound cut and counted.
+
+    The wording is RepeatedKey's own (``describe``); only the key is shortened, to
+    its first characters and its length. The text is for a caller to build a
+    message from and then show once, on one line, as a whole.
+    """
+    repeat = error.repeat
+    key = repeat.key
+    if len(key) > _REPEATED_KEY_SHOWN_CHARACTERS:
+        key = f"{key[:_REPEATED_KEY_SHOWN_CHARACTERS]}... ({len(key)} characters)"
+    return replace(repeat, key=key).describe()
+
+
 def _direct_url() -> Any:
     """The parsed PEP 610 ``direct_url.json`` of ASH's distribution, or None.
 
@@ -529,7 +551,7 @@ def _direct_url() -> Any:
         return None
     except ValueError as error:
         _say_unusable_record(
-            "writes a key more than once"
+            f"writes a key twice ({_repeated_key_text(error)})"
             if isinstance(error, RepeatedKeyError)
             else "is not JSON text this version can read"
         )
@@ -546,15 +568,19 @@ _UNUSABLE_SAID: set = set()
 def _say_unusable_record(reason: str) -> None:
     """Say once that ``direct_url.json`` cannot name the source to reinstall.
 
-    The reason never holds a value from the record, nor a key of it.
+    The reason holds no value from the record. A repeated key is the one text of it
+    a reason names, cut at a fixed length, and the whole message is shown on one
+    line.
     """
     if reason in _UNUSABLE_SAID:
         return
     _UNUSABLE_SAID.add(reason)
     ASH_LOGGER.warning(
-        f"direct_url.json, the record of how this ASH was installed, {reason}, so "
-        "the command printed to reinstall or extend this ASH names its release "
-        "instead of the source the record names.",
+        shown_on_one_line(
+            f"direct_url.json, the record of how this ASH was installed, {reason}, so "
+            "the command printed to reinstall or extend this ASH names its release "
+            "instead of the source the record names."
+        ),
         extra=NO_MARKUP,
     )
 
@@ -643,7 +669,9 @@ def _recorded_source_or_reason(
     """``_recorded_source``'s answer with the reason a record gave none.
 
     ``(None, None)`` for no record at all: an install from an index writes none
-    and there is nothing to say. The reason never holds a value from the record.
+    and there is nothing to say. The reason holds no value from the record (the
+    repeated key a record may write twice is said by ``_direct_url``, cut at a
+    fixed length and shown on one line).
     """
     if record is None:
         return None, None

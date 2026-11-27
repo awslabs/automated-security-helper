@@ -41,6 +41,7 @@ import stat
 import sys
 import tempfile
 import time
+from dataclasses import replace
 from pathlib import Path
 from subprocess import SubprocessError
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
@@ -52,6 +53,7 @@ from automated_security_helper.utils.repeated_keys import (
     RepeatedKeyError,
     loads_refusing_repeated_keys,
 )
+from automated_security_helper.utils.terminal_text import shown_on_one_line
 
 #: Records already reported in this process, by (file name, reason): a record
 #: that stays on disk is read at every sweep and is said once.
@@ -567,13 +569,34 @@ def discard_record(path: Optional[Path]) -> None:
         os.close(fd)
 
 
+#: How many characters of a repeated key a message shows. A key is text the record
+#: chose, with no bound on its length, so the rest is cut and counted. The record's
+#: file name and the pointer, which say where the repeat is, are never cut.
+_REPEATED_KEY_SHOWN_CHARACTERS = 80
+
+
+def repeated_key_text(error: RepeatedKeyError) -> str:
+    """What ``error`` says, with a key longer than the bound cut and counted.
+
+    The wording is RepeatedKey's own (``describe``); only the key is shortened, to
+    its first characters and its length. The text is for a caller to build a
+    message from and then show once, on one line, as a whole.
+    """
+    repeat = error.repeat
+    key = repeat.key
+    if len(key) > _REPEATED_KEY_SHOWN_CHARACTERS:
+        key = f"{key[:_REPEATED_KEY_SHOWN_CHARACTERS]}... ({len(key)} characters)"
+    return replace(repeat, key=key).describe()
+
+
 def _parse_record_file(fd: int, file_name: str) -> Tuple[Optional[Any], Optional[str]]:
     """The JSON a record file holds, or ``(None, reason)``.
 
     The reason is None when the file is gone (a race with another start: nothing
-    to say). It never holds a value from the file, nor a key of it. A key written
-    twice is refused, since the last one would otherwise name another run's
-    container; the reason says that and names no key.
+    to say). It holds no value from the file. A key written twice is refused,
+    since the last one would otherwise name another run's container, and the
+    reason names that key and where it repeats: the key cut at a fixed length
+    (:func:`repeated_key_text`), the message that quotes it shown on one line.
     """
     try:
         handle = os.open(file_name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
@@ -585,8 +608,8 @@ def _parse_record_file(fd: int, file_name: str) -> Tuple[Optional[Any], Optional
         return None, "is not UTF-8 text"
     except OSError:
         return None, "cannot be opened as a plain file"
-    except RepeatedKeyError:
-        return None, "writes a key more than once"
+    except RepeatedKeyError as e:
+        return None, f"is refused: {repeated_key_text(e)}"
     except RecursionError:
         return None, "nests too deeply to read"
     except ValueError:
@@ -636,7 +659,9 @@ def _say_once(file_name: str, key: str, message: str) -> None:
     if (file_name, key) in _RECORDS_SAID:
         return
     _RECORDS_SAID.add((file_name, key))
-    ASH_LOGGER.warning(message, extra=NO_MARKUP)
+    # The message quotes a record's file name and, for a repeated key, the key: the
+    # whole of it is shown here, once, on one line.
+    ASH_LOGGER.warning(shown_on_one_line(message), extra=NO_MARKUP)
 
 
 def _usable_start(file_name: str, record: Dict[str, Any]) -> Optional[str]:
