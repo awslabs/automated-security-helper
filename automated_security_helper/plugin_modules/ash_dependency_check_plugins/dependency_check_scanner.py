@@ -90,7 +90,8 @@ directory and the source target is ``.``.
 
 Never passed: ``--failOnCVSS`` (ASH rates the findings), ``--noupdate`` (an online
 run must refresh the database), ``--purge``, ``--updateonly``, ``--suppression``
-and ``--hints`` (they read files or URLs the tree could name). ``--enableExperimental``
+and ``--hints`` (they read files or URLs the tree could name), and ``--symLink`` (the
+walk would then follow every link; see "Links leaving the tree"). ``--enableExperimental``
 is never passed either, so the tool's experimental analyzers, the Python and Go ones
 among them, stay off.
 
@@ -161,6 +162,62 @@ override cannot touch ``/scanners/dependency-check/**``.
   ``https://registry.npmjs.org/-/npm/v1/security/audits``
   (core/src/main/java/org/owasp/dependencycheck/analyzer/NodeAuditAnalyzer.java:187-191).
 
+Links leaving the tree
+----------------------
+The tool's walk reaches no link, but some of its analyzers open paths they build, and
+``_refuse_links_leaving`` refuses a target holding a link at one of those, naming the
+link, before the tool starts. This is a reading of the v13.0.0 source
+(dependency-check/DependencyCheck, commit 4aacdb10707fe88a55b873dd8f7235ad4ad3555f)
+and of Apache Ant 1.10.17, not a run of the tool. Paths are in the CLI and core
+modules unless named.
+
+* The walk is Ant's ``DirectoryScanner``. ``--symLink`` defaults to 0 and ASH never
+  passes it, so the walk follows no link (``cli/.../App.java`` L408-411,
+  ``CliParser.java`` L619-622): Ant drops every entry that is a link, to a file, to a
+  directory or dangling, from the listing before the include test (Ant
+  ``DirectoryScanner.java`` L1223-1229), and only a listed file reaches the engine
+  (``App.java`` L271 and L420-423). ``--exclude`` is the only control over the walk, and
+  ASH gives it its own output directory only.
+* Some analyzers open paths of their own, and no option reaches them (``--symLink``
+  reaches only the walk, ``App.java`` L268). For a walked ``package-lock.json``,
+  ``npm-shrinkwrap.json`` or ``package.json``, the npm package analyzer requires
+  ``node_modules`` to be a directory, which a link to one is, and reads
+  ``node_modules/<name>/package.json`` for each package
+  (``analyzer/NodePackageAnalyzer.java`` L251-252, L374, L387 and L434). The npm audit
+  analyzer reads the ``package.json`` beside a walked ``package-lock.json`` and sends a
+  payload built from it to the npm audit service (``NodeAuditAnalyzer.java`` L143,
+  L179 and L187-191). The yarn audit analyzer reads the one beside a walked
+  ``yarn.lock`` (``YarnAuditAnalyzer.java`` L321), and the pnpm audit analyzer runs
+  ``pnpm audit`` in the directory of a walked ``pnpm-lock.yaml``
+  (``PnpmAuditAnalyzer.java`` L215-216). The first three are on by default
+  (``dependencycheck.properties`` L106-108); the pnpm one's default was not read, and
+  it is treated as on.
+* The npm package analyzer also joins each key of a lock file's ``packages`` object to
+  the directory holding the lock (``NodePackageAnalyzer.java`` L369-372), so a key with
+  a ``..`` segment reaches outside it with no link at all. The npm analyzers refuse a
+  file whose canonical path holds ``/node_modules/`` or ``/bower_components/``
+  (``AbstractNpmAnalyzer.java`` L129-131), so a lock below one is not read.
+
+A link leaving the target is therefore refused when it is a ``package.json`` beside a
+regular ``package-lock.json``, ``npm-shrinkwrap.json``, ``yarn.lock`` or
+``pnpm-lock.yaml``; or when it leads to a directory and is named ``node_modules``,
+``node_modules/<name>`` or ``node_modules/@<scope>/<name>``, or is the ``package.json``
+inside one of those packages, below a directory that holds a regular ``package.json``
+or npm lock file. Every other link is left alone, since the walk never reaches it. A
+target is also refused when a regular npm lock file holds a ``packages`` key that,
+joined to the lock's directory and resolved, leaves the target; a key such as
+``../shared`` that stays inside it reads tree content and is left alone.
+
+Not covered. The MSBuild analyzer looks for ``Directory.Build.props`` and
+``Directory.Packages.props`` in the project directory and in every parent up to the
+filesystem root, and follows relative ``<Import>`` paths
+(``MSBuildProjectAnalyzer.java`` L253-258, L302-307 and L320); it is turned off by
+``--disableMSBuild``, which is not on this branch yet, so no rule is written for it.
+The other analyzers on by default (Jar, Assembly, bundle-audit, Nuspec, NuGet,
+Composer, Python, pip, Swift, Dart and others) were not read for sibling or parent
+reads, and the programs the analyzers start (yarn, pnpm, bundle-audit) make reads of
+their own.
+
 Offline
 -------
 The tool needs its vulnerability database, which the first online run downloads from
@@ -179,7 +236,9 @@ three. Where the sandbox keeps the database between runs was not measured.
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import sys
 from pathlib import Path
 from typing import (
@@ -220,11 +279,18 @@ from automated_security_helper.utils.download_utils import (
     current_bin_path,
     refusing_install_command,
 )
-from automated_security_helper.utils.link_exclusions import unmeasured_link_refusal
+from automated_security_helper.utils.link_exclusions import (
+    LinkLeavingTree,
+    reachable_link_refusal,
+)
 from automated_security_helper.utils.log import ASH_LOGGER
 from automated_security_helper.utils.process_env import snapshot_environ
 from automated_security_helper.utils.sandbox.fs_guard import open_for_write
 from automated_security_helper.utils.sandbox.policy import SandboxRequirements
+from automated_security_helper.utils.scanned_tree import (
+    TreeInputRefused,
+    open_in_scanned_tree,
+)
 from automated_security_helper.utils.subprocess_utils import find_executable
 
 #: The release this plugin installs. Not a prerelease.
@@ -382,6 +448,143 @@ def dependency_check_environment(parent: Mapping[str, str]) -> Dict[str, str]:
     }
     env.update(dict.fromkeys(TELEMETRY_ENV_NAMES, "true"))
     return env
+
+
+#: The lock files whose ``packages`` keys the npm package analyzer joins to the
+#: directory holding the lock (dependency-check v13.0.0, ``NodePackageAnalyzer.java``
+#: L369-372).
+NPM_LOCK_FILES = ("package-lock.json", "npm-shrinkwrap.json")
+
+#: The lock files beside which an audit analyzer reads ``package.json`` (``NodeAudit``,
+#: ``YarnAudit`` and ``PnpmAudit`` analyzers; see "Links leaving the tree").
+NODE_LOCK_FILES = (*NPM_LOCK_FILES, "yarn.lock", "pnpm-lock.yaml")
+
+#: The manifest the npm analyzers read for a package, and the directory they read it
+#: under.
+PACKAGE_MANIFEST = "package.json"
+NODE_MODULES = "node_modules"
+
+#: Directories whose files the npm analyzers refuse (``AbstractNpmAnalyzer.java``
+#: L129-131: a canonical path holding ``/node_modules/`` or ``/bower_components/``).
+_NPM_SKIPPED_DIRECTORIES = (NODE_MODULES, "bower_components")
+
+#: The most of a lock file ASH reads to look at the paths in its ``packages`` object.
+_LOCK_READ_LIMIT = 256 * 1024 * 1024
+
+
+def _is_regular_file(path: Path) -> bool:
+    """A file that is not a link, which is what Ant's walk lists."""
+    return os.path.isfile(path) and not os.path.islink(path)
+
+
+def _holds_a_file(directory: Path, names: Tuple[str, ...]) -> bool:
+    return any(_is_regular_file(directory / name) for name in names)
+
+
+def _is_package_path(below: Tuple[str, ...], is_directory: bool) -> bool:
+    """Whether ``below`` (the names after a ``node_modules``) is a path DC builds.
+
+    The analyzer opens ``<name>/package.json`` and ``@<scope>/<name>/package.json``
+    under ``node_modules``, and needs ``node_modules`` and each package directory to
+    be directories, which a link to one is.
+    """
+    scoped = bool(below) and below[0].startswith("@")
+    if is_directory:
+        return len(below) <= 1 or (scoped and len(below) == 2)
+    return below[-1:] == (PACKAGE_MANIFEST,) and (
+        len(below) == 2 or (scoped and len(below) == 3)
+    )
+
+
+def dependency_check_reads_link(link: LinkLeavingTree, target: Path) -> bool:
+    """Whether dependency-check opens ``link``, a link leaving ``target``.
+
+    Its walk follows no link, so only a path an analyzer builds from a walked file
+    can be read through one: the ``package.json`` beside a regular lock file, and
+    ``node_modules``, ``node_modules/<name>``, ``node_modules/@<scope>/<name>`` and
+    the ``package.json`` inside a package, at any depth, below a directory that holds
+    a regular ``package.json`` or npm lock file. See "Links leaving the tree" in the
+    module docstring.
+    """
+    root = Path(target)
+    if link.name == PACKAGE_MANIFEST and not link.is_directory:
+        if _holds_a_file(root.joinpath(*link.parents), NODE_LOCK_FILES):
+            return True
+    elements = (*link.parents, link.name)
+    if NODE_MODULES not in elements:
+        return False
+    holder = root.joinpath(*elements[: elements.index(NODE_MODULES)])
+    if not _holds_a_file(holder, (*NPM_LOCK_FILES, PACKAGE_MANIFEST)):
+        return False
+    return any(
+        _is_package_path(elements[index + 1 :], link.is_directory)
+        for index, element in enumerate(elements)
+        if element == NODE_MODULES
+    )
+
+
+def _npm_lock_files(root: Path, skip_directories: List[Path]) -> List[Path]:
+    """The regular npm lock files the walk lists below ``root``, sorted by path.
+
+    Without a link entered, below no ``node_modules`` or ``bower_components`` and none
+    of ``skip_directories`` (relative to ``root``), which the tool is told to leave out.
+    """
+    skipped = {root / directory for directory in skip_directories}
+    found: List[Path] = []
+    for directory, subdirectories, files in os.walk(root):
+        here = Path(directory)
+        subdirectories[:] = sorted(
+            name
+            for name in subdirectories
+            if name not in _NPM_SKIPPED_DIRECTORIES and here / name not in skipped
+        )
+        found.extend(
+            here / name
+            for name in files
+            if name in NPM_LOCK_FILES and not os.path.islink(here / name)
+        )
+    return sorted(found, key=lambda path: path.relative_to(root).as_posix())
+
+
+def _key_leaving_tree(lock: Path, root: Path) -> Optional[str]:
+    """The first key of ``lock``'s ``packages`` object that resolves outside ``root``.
+
+    The analyzer joins each key to the directory holding the lock, so a key with a
+    ``..`` segment can leave the tree with no link. It is resolved the way the
+    operating system will, links included, and compared with ``root`` resolved. A key
+    that stays inside reads tree content and is not named.
+
+    Raises:
+        ScannerError: The lock is too large to read, so its keys cannot be checked.
+    """
+    try:
+        with open_in_scanned_tree(lock, root, allow_hardlinks=True) as handle:
+            raw = handle.read(_LOCK_READ_LIMIT + 1)
+    except (TreeInputRefused, OSError):
+        return None
+    if len(raw) > _LOCK_READ_LIMIT:
+        raise ScannerError(
+            f"Not running dependency-check on {root.as_posix()}: "
+            f"{lock.relative_to(root).as_posix()!r} is larger than the "
+            f"{_LOCK_READ_LIMIT // (1024 * 1024)} MiB ASH reads to check the paths in "
+            'its "packages" object, and dependency-check joins each of them to the '
+            "directory holding the lock. Use --exclude-scanners dependency-check."
+        )
+    try:
+        document = json.loads(raw)
+    except (ValueError, RecursionError):
+        return None
+    packages = document.get("packages") if isinstance(document, dict) else None
+    if not isinstance(packages, dict):
+        return None
+    real_root = Path(os.path.realpath(root))
+    for key in packages:
+        if ".." not in key.replace("\\", "/").split("/"):
+            continue
+        joined = os.path.join(lock.parent, key.lstrip("/"))
+        if not Path(os.path.realpath(joined)).is_relative_to(real_root):
+            return key
+    return None
 
 
 class DependencyCheckScannerConfigOptions(ScannerOptionsBase):
@@ -689,8 +892,8 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
             return "."
         return Path(target).absolute().as_posix()
 
-    def _excluded_output_dirs(self, target: Path) -> List[str]:
-        """Ant patterns for ASH's output directories inside ``target``."""
+    def _output_dirs_to_skip(self, target: Path) -> List[Path]:
+        """ASH's output directories inside ``target``, relative to it."""
         found: List[Path] = []
         own = self._output_dir_inside(target)
         if own is not None:
@@ -698,7 +901,14 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
         for relative in self._ash_output_dirs_inside(target):
             if relative not in found:
                 found.append(relative)
-        return [f"**/{Path(rel).as_posix().strip('/')}/**" for rel in found]
+        return found
+
+    def _excluded_output_dirs(self, target: Path) -> List[str]:
+        """Ant patterns for ASH's output directories inside ``target``."""
+        return [
+            f"**/{Path(rel).as_posix().strip('/')}/**"
+            for rel in self._output_dirs_to_skip(target)
+        ]
 
     def _property_file(self) -> Optional[Path]:
         """A mode 0600 properties file holding ``NVD_API_KEY``, or None without one."""
@@ -741,18 +951,58 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
             args.append(f"--propertyfile={properties.as_posix()}")
         return args
 
+    def _refuse_links_leaving(self, target: Path) -> None:
+        """Refuse a target in which dependency-check would read outside the tree.
+
+        Two things stop the scan, each naming what it found (see "Links leaving the
+        tree" in the module docstring): a link leaving ``target`` at a path an analyzer
+        builds from a walked file (``dependency_check_reads_link``), and a regular npm
+        lock file whose ``packages`` object names a path that leaves ``target`` with
+        no link. The tool's walk is not told to skip any directory but ASH's own
+        output directory, so a link or a lock below that one is not looked at, and
+        every other directory is.
+
+        Raises:
+            ScannerError: Naming the first link, or else the first lock file and key.
+                dependency-check is then not run on ``target``.
+        """
+        skipped = self._output_dirs_to_skip(target)
+        refusal = reachable_link_refusal(
+            target,
+            "dependency-check",
+            "dependency-check does not follow a link while it walks, but its npm, "
+            "yarn and pnpm analyzers open the package.json beside a lock file and "
+            "the packages under node_modules through a link, and it has no option "
+            "that leaves one out. Remove the link, or use --exclude-scanners "
+            "dependency-check.",
+            dependency_check_reads_link,
+            skipped,
+        )
+        if refusal is not None:
+            raise ScannerError(refusal)
+        root = Path(target)
+        for lock in _npm_lock_files(root, skipped):
+            key = _key_leaving_tree(lock, root)
+            if key is not None:
+                raise ScannerError(
+                    f"Not running dependency-check on {root.as_posix()}: "
+                    f'{lock.relative_to(root).as_posix()!r}: its "packages" object '
+                    f"names {key!r}, which leaves the scanned tree, and "
+                    "dependency-check joins each name to the directory holding the "
+                    "lock and reads package.json there. Remove the entry, or use "
+                    "--exclude-scanners dependency-check."
+                )
+
     def _execute_scan(
         self,
         target: Path,
         target_type: Literal["source", "converted"],
         global_ignore_paths: List[IgnorePathWithReason],
     ) -> Tuple[List[str], Path, Optional[Dict[str, str]]]:
-        # A target holding a link whose target leaves it is refused first, with no
-        # exit code: how dependency-check treats such a link has not been measured.
-        # The --exclude for ASH's output directory below is passed as before.
-        refusal = unmeasured_link_refusal(target, "dependency-check")
-        if refusal is not None:
-            raise ScannerError(refusal)
+        # A target in which dependency-check would read outside the tree is refused
+        # first, with no exit code. The --exclude for ASH's output directory below is
+        # passed as before.
+        self._refuse_links_leaving(target)
         if self.results_dir is None:
             raise ScannerError("DependencyCheckScanner has no results directory")
         # The base keeps the worst exit code across the source and converted runs.
@@ -917,10 +1167,15 @@ __all__ = [
     "DependencyCheckScanner",
     "DependencyCheckScannerConfig",
     "DependencyCheckScannerConfigOptions",
+    "NODE_LOCK_FILES",
+    "NODE_MODULES",
+    "NPM_LOCK_FILES",
+    "PACKAGE_MANIFEST",
     "REPORT_NAME",
     "SCARF_NO_ANALYTICS_ENV",
     "TELEMETRY_ENV_NAMES",
     "dependency_check_environment",
+    "dependency_check_reads_link",
     "rate_rule",
     "severity_for_score",
 ]

@@ -67,9 +67,15 @@ the kinds below, so a new one cannot be added without deciding which:
   v2.1.20 source, which its scanner module cites). Its ``--exclude-paths`` matches by
   file identity, so it cannot name a link. So it refuses a target holding such a link,
   and is run on every other tree. ``LINK_CASES`` holds the trees.
-- dependency-check and ggshield refuse such a target too, and the tool is not started.
-  No module, README or capture of them records how the tool treats a link, so no
-  "follows no link" claim can be made for them. They share snyk-code's refusal text
+- dependency-check walks with Ant, which follows no link, but its npm, yarn and pnpm
+  analyzers open the ``package.json`` beside a walked lock file and the packages under
+  ``node_modules`` through any link, and read each ``packages`` key of an npm lock as
+  a path (read from its v13.0.0 source, which its scanner module cites). So it refuses
+  a target holding a link at such a path, and one whose lock names a path outside the
+  tree, and is run on every other tree. ``LINK_CASES`` holds the trees.
+- ggshield refuses such a target too, and the tool is not started. No module, README
+  or capture of it records how the tool treats a link, so no "follows no link" claim
+  can be made for it. It shares snyk-code's refusal text
   (``utils/link_exclusions.links_leaving_refusal``); a scanner whose tool is later
   measured not to follow such links can move to ``FOLLOWS_NO_LINK``.
 """
@@ -179,10 +185,15 @@ LINK_HANDLING = {
     # cannot name a link (kics_scanner.py, "Links leaving the tree": the v2.1.20
     # source, read and not run). The trees are LINK_CASES's.
     "kics": REFUSES_A_REACHABLE_LINK,
-    # No module, README or capture of these records how the tool treats a link
-    # leaving its target, so no "follows no link" claim can be made: each refuses
-    # the target, through utils/link_exclusions.py (unmeasured_link_refusal).
-    "dependency-check": REFUSES_THE_TARGET,
+    # dependency-check's walk follows no link, but its npm, yarn and pnpm analyzers
+    # open the package.json beside a lock file and the packages under node_modules
+    # through one, and read each packages key of an npm lock as a path
+    # (dependency_check_scanner.py, "Links leaving the tree": the v13.0.0 source, read
+    # and not run). The trees are LINK_CASES's.
+    "dependency-check": REFUSES_A_REACHABLE_LINK,
+    # No module, README or capture of this records how the tool treats a link leaving
+    # its target, so no "follows no link" claim can be made: it refuses the target,
+    # through utils/link_exclusions.py (unmeasured_link_refusal).
     "ggshield": REFUSES_THE_TARGET,
 }
 
@@ -647,6 +658,40 @@ LINK_CASES: dict[str, dict[str, LinkCase]] = {
         ),
         "a link named for a yaml file that stays inside the tree": LinkCase(
             {}, {"inside.yml": "settings.yml"}, None
+        ),
+    },
+    "dependency-check": {
+        "a package.json link beside a lock file": LinkCase(
+            {"web/package-lock.json": "{}\n"},
+            {"web/package.json": "outside/config.yml"},
+            "web/package.json",
+        ),
+        "a node_modules link below a manifest": LinkCase(
+            {"package.json": "{}\n"}, {"node_modules": "outside"}, "node_modules"
+        ),
+        "a package directory link below a lock file": LinkCase(
+            {"web/package-lock.json": "{}\n"},
+            {"web/node_modules/left-pad": "outside"},
+            "web/node_modules/left-pad",
+        ),
+        "a lock file naming a path outside the tree": LinkCase(
+            {"web/package-lock.json": '{"packages": {"../../outside": {}}}\n'},
+            {},
+            "web/package-lock.json",
+        ),
+        "a package.json link with no lock file beside it": LinkCase(
+            {}, {"web/package.json": "outside/config.yml"}, None
+        ),
+        "a link to a file": LinkCase({}, {"link_out.py": "outside/secret.py"}, None),
+        "a link to a directory": LinkCase({}, {"creds": "outside"}, None),
+        "a virtual environment's interpreter": LinkCase(
+            {}, {".venv/bin/python": "outside/secret.py"}, None
+        ),
+        "a node_modules link with no manifest above it": LinkCase(
+            {}, {"web/node_modules/left-pad": "outside"}, None
+        ),
+        "a lock file naming a path inside the tree": LinkCase(
+            {"web/package-lock.json": '{"packages": {"../app": {}}}\n'}, {}, None
         ),
     },
 }

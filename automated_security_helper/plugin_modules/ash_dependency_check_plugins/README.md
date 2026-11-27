@@ -51,6 +51,10 @@ scanners:
       severity_threshold: null
 ```
 
+## Links leaving the tree
+
+dependency-check walks the target with Apache Ant and follows no link, but some of its analyzers open paths they build from a walked file, and no option leaves one out: the `package.json` beside a lock file, and `node_modules` with the packages under it. ASH does not run it on a directory holding a link leaving it at one of those paths, and the error names the link. It also refuses a directory with an npm lock file whose `packages` object names a path that leads outside the directory. Every other link is never reached, so ASH leaves it alone.
+
 ## Severity
 
 Dependency-Check writes every result as `warning`. ASH rates each result from its rule's CVSS score: 9.0 and up is CRITICAL, 7.0 and up HIGH, 4.0 and up MEDIUM, above 0 LOW, 0 INFO. A rule with only a CVSS v2 severity uses that word, and a rule with neither is MEDIUM. The SARIF level is set to match.

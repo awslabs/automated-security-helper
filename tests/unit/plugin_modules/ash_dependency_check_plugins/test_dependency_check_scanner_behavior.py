@@ -16,6 +16,7 @@ import json
 import os
 import re
 import stat
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -36,10 +37,15 @@ from automated_security_helper.plugin_modules.ash_dependency_check_plugins.depen
     DependencyCheckScanner,
     DependencyCheckScannerConfig,
     DependencyCheckScannerConfigOptions,
+    dependency_check_reads_link,
     rate_rule,
     severity_for_score,
 )
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
+from automated_security_helper.utils.link_exclusions import (
+    LinkLeavingTree,
+    links_leaving_target,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -396,6 +402,7 @@ class TestInvocation:
             "--updateonly",
             "--suppression",
             "--hints",
+            "--symLink",
             "--enableExperimental",
             "--enableNexus",
             "--enableArtifactory",
@@ -454,6 +461,474 @@ class TestInvocation:
         assert (
             timeout is not None and 0 < timeout <= scanner.config.options.scan_timeout
         )
+
+
+class TestLinkRule:
+    """Which link leaving the tree dependency-check opens.
+
+    Its walk follows no link, so a link is read only at a path an analyzer builds from
+    a walked file: the ``package.json`` beside a lock file, and ``node_modules`` with
+    the packages under it, below a directory that holds a regular manifest or npm lock
+    file.
+    """
+
+    @staticmethod
+    def _write(root: Path, *names: str) -> None:
+        for name in names:
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text("{}\n", encoding="utf-8")
+
+    @pytest.mark.parametrize(
+        "lock",
+        ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml"],
+    )
+    def test_a_package_json_link_beside_a_lock_file_is_read(self, tmp_path, lock):
+        self._write(tmp_path, f"web/{lock}")
+
+        link = LinkLeavingTree("web/package.json", False)
+
+        assert dependency_check_reads_link(link, tmp_path)
+
+    def test_a_package_json_link_with_no_lock_file_beside_it_is_not_read(
+        self, tmp_path
+    ):
+        self._write(tmp_path, "web/other.json", "lock/package-lock.json")
+
+        link = LinkLeavingTree("web/package.json", False)
+
+        assert not dependency_check_reads_link(link, tmp_path)
+
+    @pytest.mark.parametrize(
+        "path, is_directory",
+        [
+            ("web/package.json", True),
+            ("web/data.json", False),
+            ("web/yarn.lock", False),
+        ],
+    )
+    def test_nothing_else_beside_a_lock_file_is_read(
+        self, tmp_path, path, is_directory
+    ):
+        self._write(tmp_path, "web/package-lock.json")
+
+        link = LinkLeavingTree(path, is_directory)
+
+        assert not dependency_check_reads_link(link, tmp_path)
+
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
+    )
+    def test_a_lock_file_that_is_itself_a_link_does_not_count(self, tmp_path):
+        """Ant's walk drops it, so no analyzer runs on it."""
+        (tmp_path / "web").mkdir()
+        (tmp_path / "web" / "package-lock.json").symlink_to(tmp_path / "elsewhere")
+
+        link = LinkLeavingTree("web/package.json", False)
+
+        assert not dependency_check_reads_link(link, tmp_path)
+
+    @pytest.mark.parametrize(
+        "path, is_directory",
+        [
+            ("node_modules", True),
+            ("node_modules/left-pad", True),
+            ("node_modules/@babel", True),
+            ("node_modules/@babel/core", True),
+            ("node_modules/left-pad/package.json", False),
+            ("node_modules/@babel/core/package.json", False),
+            ("node_modules/left-pad/node_modules/ms", True),
+            ("web/node_modules/left-pad", True),
+            ("web/node_modules/@babel/core/package.json", False),
+        ],
+    )
+    def test_a_link_at_a_path_the_package_analyzer_builds_is_read(
+        self, tmp_path, path, is_directory
+    ):
+        self._write(tmp_path, "package.json", "web/package-lock.json")
+
+        link = LinkLeavingTree(path, is_directory)
+
+        assert dependency_check_reads_link(link, tmp_path)
+
+    @pytest.mark.parametrize(
+        "path, is_directory",
+        [
+            ("node_modules/left-pad/lib", True),
+            ("node_modules/left-pad/lib/index.js", False),
+            ("node_modules/@babel/core/lib", True),
+            ("node_modules/left-pad", False),
+            ("node_modules/package.json", False),
+            ("node_modules/.bin/tool", False),
+            ("node_modules/left-pad/package.json", True),
+            ("docs/node_modules_old", True),
+            ("src/left-pad", True),
+        ],
+    )
+    def test_any_other_link_is_not_read(self, tmp_path, path, is_directory):
+        self._write(tmp_path, "package.json")
+
+        link = LinkLeavingTree(path, is_directory)
+
+        assert not dependency_check_reads_link(link, tmp_path)
+
+    def test_a_node_modules_link_with_no_manifest_above_it_is_not_read(self, tmp_path):
+        link = LinkLeavingTree("web/node_modules/left-pad", True)
+
+        assert not dependency_check_reads_link(link, tmp_path)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
+)
+class TestLinks:
+    """A link leaving the tree stops the scan only where dependency-check reads it."""
+
+    @pytest.fixture
+    def outside(self, tmp_path) -> Path:
+        """A directory beside the tree: a manifest, a directory and a text file."""
+        outside = tmp_path / "outside"
+        (outside / "dir").mkdir(parents=True)
+        (outside / "package.json").write_text('{"name": "x"}\n', encoding="utf-8")
+        (outside / "notes.txt").write_text("outside\n", encoding="utf-8")
+        return outside
+
+    @staticmethod
+    def _link(root: Path, rel: str, leads_to: Path) -> None:
+        link = root / rel
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(leads_to, target_is_directory=leads_to.is_dir())
+
+    @staticmethod
+    def _write(root: Path, *names: str) -> None:
+        for name in names:
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text("{}\n", encoding="utf-8")
+
+    @pytest.mark.parametrize(
+        "lock",
+        ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml"],
+    )
+    def test_a_package_json_link_beside_a_lock_file_is_refused_before_the_tool_starts(
+        self, tree, tmp_path, outside, on_path, monkeypatch, lock
+    ):
+        self._write(tree, f"web/{lock}")
+        self._link(tree, "web/package.json", outside / "package.json")
+        fake = FakeDependencyCheck(tree)
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        text = str(refused.value)
+        assert "'web/package.json': link leaves the scanned tree" in text, text
+        assert "dependency-check does not follow a link while it walks" in text
+        assert "--exclude-scanners dependency-check" in text
+        assert fake.calls == []
+
+    @pytest.mark.parametrize(
+        "rel, leads_to, manifest",
+        [
+            ("node_modules", "dir", "package.json"),
+            ("web/node_modules/left-pad", "dir", "web/package-lock.json"),
+            ("web/node_modules/@babel/core", "dir", "web/npm-shrinkwrap.json"),
+            (
+                "web/node_modules/left-pad/package.json",
+                "package.json",
+                "web/package.json",
+            ),
+        ],
+        ids=[
+            "the node_modules directory",
+            "a package directory",
+            "a scoped package directory",
+            "a package's manifest",
+        ],
+    )
+    def test_a_link_at_a_path_the_package_analyzer_builds_is_refused(
+        self, tree, tmp_path, outside, on_path, monkeypatch, rel, leads_to, manifest
+    ):
+        self._write(tree, manifest)
+        self._link(tree, rel, outside / leads_to)
+        fake = FakeDependencyCheck(tree)
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert f"'{rel}': link leaves the scanned tree" in str(refused.value)
+        assert fake.calls == []
+
+    @pytest.mark.parametrize(
+        "rel, leads_to, files",
+        [
+            ("web/package.json", "package.json", ()),
+            ("web/data.json", "package.json", ("web/package-lock.json",)),
+            ("web/node_modules/left-pad/lib", "dir", ("web/package-lock.json",)),
+            ("node_modules/left-pad", "dir", ()),
+            ("build/out", "dir", ()),
+            ("lib/link.jar", "notes.txt", ()),
+            (".venv/bin/python", "notes.txt", ()),
+            ("web/package-lock.json", "package.json", ()),
+        ],
+        ids=[
+            "package.json with no lock file beside it",
+            "another name beside a lock file",
+            "a directory inside a package",
+            "node_modules with no manifest above it",
+            "a directory",
+            "a jar the walk would drop",
+            "virtual environment interpreter",
+            "a lock file that is itself a link",
+        ],
+    )
+    def test_any_other_link_is_run_on_and_never_named(
+        self, tree, tmp_path, outside, on_path, monkeypatch, rel, leads_to, files
+    ):
+        self._write(tree, *files)
+        self._link(tree, rel, outside / leads_to)
+        fake = FakeDependencyCheck(tree)
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert [link.path for link in links_leaving_target(tree)] == [rel]
+        assert _findings(report) == EXPECTED
+        assert len(fake.calls) == 1
+        assert not [arg for arg in fake.argv if arg.endswith(rel)]
+
+    def test_a_link_that_stays_inside_the_tree_is_run_on(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        self._write(tree, "web/package-lock.json")
+        (tree / "web" / "package.json").symlink_to(tree / "requirements.txt")
+        (tree / "node_modules").symlink_to(tree / "lib", target_is_directory=True)
+        fake = FakeDependencyCheck(tree)
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert links_leaving_target(tree) == []
+        assert _findings(report) == EXPECTED
+        assert len(fake.calls) == 1
+
+    def test_a_link_in_ashs_output_directory_is_not_looked_at(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        """The tool is told to leave that directory out, so its walk never reaches it."""
+        output = tree / ".ash" / "ash_output"
+        self._write(output, "web/package-lock.json")
+        self._link(output, "web/package.json", outside / "package.json")
+        fake = FakeDependencyCheck(tree)
+
+        report = _run(_scanner(tree, tmp_path, output_dir=output), fake, monkeypatch)
+
+        assert [link.path for link in links_leaving_target(tree)] == [
+            ".ash/ash_output/web/package.json"
+        ]
+        assert _findings(report) == EXPECTED
+        assert len(fake.calls) == 1
+
+    def test_the_first_link_the_analyzers_read_is_the_one_named(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        self._write(tree, "a/package-lock.json", "b/package-lock.json")
+        self._link(tree, "a/data.json", outside / "package.json")
+        self._link(tree, "b/package.json", outside / "package.json")
+        self._link(tree, "a/package.json", outside / "package.json")
+        fake = FakeDependencyCheck(tree)
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        text = str(refused.value)
+        assert "'a/package.json'" in text
+        assert "a/data.json" not in text
+        assert "b/package.json" not in text
+
+    def test_the_converted_target_is_refused_the_same_way(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        converted = tmp_path / "out" / "converted"
+        converted.mkdir(parents=True)
+        self._write(converted, "pkg/package-lock.json")
+        self._link(converted, "pkg/package.json", outside / "package.json")
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeDependencyCheck(tree, clean=True)
+
+        with pytest.raises(ScannerError) as refused:
+            _run(scanner, fake, monkeypatch, target=converted, target_type="converted")
+
+        assert "'pkg/package.json': link leaves the scanned tree" in str(refused.value)
+        assert fake.calls == []
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
+)
+class TestLockKeys:
+    """A lock file whose keys name a path outside the tree stops the scan.
+
+    The npm package analyzer joins each key of a lock file's ``packages`` object to the
+    directory holding the lock, so a key with a ``..`` segment can leave the tree with
+    no link.
+    """
+
+    @staticmethod
+    def _lock(root: Path, rel: str, *keys: str) -> Path:
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        document = {"lockfileVersion": 3, "packages": {key: {} for key in keys}}
+        path.write_text(json.dumps(document), encoding="utf-8")
+        return path
+
+    @pytest.mark.parametrize("name", ["package-lock.json", "npm-shrinkwrap.json"])
+    def test_a_key_that_leaves_the_tree_is_refused_before_the_tool_starts(
+        self, tree, tmp_path, on_path, monkeypatch, name
+    ):
+        self._lock(tree, f"web/{name}", "", "node_modules/left-pad", "../../outside")
+        fake = FakeDependencyCheck(tree)
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        text = str(refused.value)
+        assert f"'web/{name}': its \"packages\" object names '../../outside'" in text
+        assert "leaves the scanned tree" in text
+        assert "--exclude-scanners dependency-check" in text
+        assert fake.calls == []
+
+    def test_a_key_that_stays_inside_the_tree_is_run_on(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        """``../lib`` and ``..`` from ``web`` are the tree's own ``lib`` and the tree."""
+        self._lock(tree, "web/package-lock.json", "../lib", "..", "./x/../y")
+        fake = FakeDependencyCheck(tree)
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert _findings(report) == EXPECTED
+        assert len(fake.calls) == 1
+
+    def test_a_key_is_judged_by_where_the_operating_system_takes_it(
+        self, tree, tmp_path, outside_link, on_path, monkeypatch
+    ):
+        """``shortcut/../x`` is ``web/x`` as written, and beside ``dir`` as read."""
+        self._lock(tree, "web/package-lock.json", "shortcut/../x")
+        fake = FakeDependencyCheck(tree)
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert "names 'shortcut/../x'" in str(refused.value)
+        assert fake.calls == []
+
+    @pytest.fixture
+    def outside_link(self, tree, tmp_path) -> Path:
+        """``web/shortcut``: a link to a directory outside the tree, named for no package."""
+        target = tmp_path / "outside" / "dir"
+        target.mkdir(parents=True)
+        (tree / "web" / "shortcut").symlink_to(target, target_is_directory=True)
+        return target
+
+    @pytest.mark.parametrize(
+        "rel",
+        [
+            "node_modules/pkg/package-lock.json",
+            "web/bower_components/pkg/package-lock.json",
+        ],
+    )
+    def test_a_lock_the_npm_analyzers_refuse_is_not_read(
+        self, tree, tmp_path, on_path, monkeypatch, rel
+    ):
+        self._lock(tree, rel, "../../../../outside")
+        fake = FakeDependencyCheck(tree)
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert _findings(report) == EXPECTED
+        assert len(fake.calls) == 1
+
+    def test_a_lock_in_ashs_output_directory_is_not_read(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        output = tree / ".ash" / "ash_output"
+        self._lock(output, "package-lock.json", "../../../../outside")
+        fake = FakeDependencyCheck(tree)
+
+        report = _run(_scanner(tree, tmp_path, output_dir=output), fake, monkeypatch)
+
+        assert _findings(report) == EXPECTED
+        assert len(fake.calls) == 1
+
+    def test_a_lock_file_that_is_a_link_is_not_read(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        """Ant's walk drops it, so no analyzer joins its keys to anything."""
+        elsewhere = tmp_path / "elsewhere.json"
+        elsewhere.write_text(
+            json.dumps({"packages": {"../../../outside": {}}}), encoding="utf-8"
+        )
+        (tree / "web" / "package-lock.json").symlink_to(elsewhere)
+        fake = FakeDependencyCheck(tree)
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert _findings(report) == EXPECTED
+        assert len(fake.calls) == 1
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "{",
+            "[]",
+            '{"packages": []}',
+            '{"packages": "../../outside"}',
+            '{"dependencies": {"../../outside": {}}}',
+            "[" * 100000,
+        ],
+        ids=[
+            "not JSON",
+            "not an object",
+            "packages is a list",
+            "packages is a string",
+            "an old lock's dependencies",
+            "nested past the parser's depth",
+        ],
+    )
+    def test_a_lock_with_no_packages_object_is_left_to_the_tool(
+        self, tree, tmp_path, on_path, monkeypatch, text
+    ):
+        (tree / "web" / "package-lock.json").write_text(text, encoding="utf-8")
+        fake = FakeDependencyCheck(tree)
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert _findings(report) == EXPECTED
+        assert len(fake.calls) == 1
+
+    def test_a_lock_too_large_to_read_is_refused(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        """Its keys cannot be checked, and a tree cannot dodge the check by size."""
+        monkeypatch.setattr(ds, "_LOCK_READ_LIMIT", 16)
+        self._lock(tree, "web/package-lock.json", "a", "b", "c")
+        fake = FakeDependencyCheck(tree)
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert "'web/package-lock.json' is larger than" in str(refused.value)
+        assert fake.calls == []
+
+    def test_the_converted_target_is_checked_the_same_way(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        converted = tmp_path / "out" / "converted"
+        self._lock(converted, "pkg/package-lock.json", "../../outside")
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeDependencyCheck(tree, clean=True)
+
+        with pytest.raises(ScannerError) as refused:
+            _run(scanner, fake, monkeypatch, target=converted, target_type="converted")
+
+        assert "'pkg/package-lock.json'" in str(refused.value)
+        assert fake.calls == []
 
 
 class TestNvdApiKey:
