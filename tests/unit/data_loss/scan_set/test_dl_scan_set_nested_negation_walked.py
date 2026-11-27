@@ -9,6 +9,7 @@ root rules alone and never walked ``src/build``; the full spec keeps it.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
 
@@ -18,6 +19,7 @@ from tests.unit.data_loss.dl_kit.dl_oracle import assert_no_ash_warning
 from tests.unit.data_loss.scan_set.dl_scan_set_tree import (
     build_tree,
     no_process,
+    refusing_glob,
     relative_names,
 )
 
@@ -81,6 +83,35 @@ def test_the_walk_reaches_the_directory_the_nested_negation_re_includes(tmp_path
     names = relative_names(tree, all_files)
     assert "src/build/gen.py" in names
     assert "build/out.txt" not in names
+
+
+def test_a_nested_negation_that_cannot_be_compiled_stops_no_pruning(
+    tmp_path, monkeypatch
+):
+    tree = build_tree(
+        tmp_path / "tree",
+        {
+            ".gitignore": "build/\n",
+            "a/.gitignore": "!bad-?\n",
+            "a/app.py": "print('app')\n",
+            "a/build/.gitignore": "*.tmp\n",
+            "a/build/gen.py": "GEN = 1\n",
+        },
+    )
+    refusing_glob(monkeypatch, "bad-?")
+    real_open = gss.open_in_scanned_tree
+
+    def unreadable_inside_build(path, root):
+        if Path(path).as_posix().endswith("a/build/.gitignore"):
+            raise PermissionError("not readable")
+        return real_open(path, root)
+
+    monkeypatch.setattr(gss, "open_in_scanned_tree", unreadable_inside_build)
+
+    scanned = _scan(monkeypatch, tmp_path, tree)
+
+    assert "a/app.py" in scanned
+    assert "a/build/gen.py" not in scanned
 
 
 def test_the_full_spec_alone_keeps_the_directory_the_nested_negation_re_includes(

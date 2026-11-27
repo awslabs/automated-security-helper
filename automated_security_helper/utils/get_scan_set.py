@@ -1297,7 +1297,12 @@ def _collect_ignorefiles_and_all_files(
                     for negation in _negation_rules_in(
                         Path(root) / ignore_name, root_absolute
                     ):
+                        # Checked first, as the full spec checks every rule: a rule
+                        # that cannot compile is added without a word and then
+                        # raises out of every later match, which would stop all
+                        # pruning below this point.
                         try:
+                            _check_rule_compiles(negation, root_path)
                             root_ignore_parser.add_rule(negation, base_path=root_path)
                         except _IGNORE_RULE_ERRORS:
                             pass
