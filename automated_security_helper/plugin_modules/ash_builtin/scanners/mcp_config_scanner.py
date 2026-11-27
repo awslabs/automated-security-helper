@@ -146,7 +146,9 @@ from automated_security_helper.utils.mcp_config import (
 )
 from automated_security_helper.utils.mcp_config.model import (
     command_prefix_matches as _path_prefix_matches,
-    normalized_command_path as _normalized_command_path,
+    # No check here calls it since command_prefix_matches normalizes the command
+    # itself; it is kept importable from here under the scanner's old name.
+    normalized_command_path as _normalized_command_path,  # noqa: F401
     split_url as _split_url,
     url_prefix_matches as _prefix_matches,
 )
@@ -312,11 +314,13 @@ class McpConfigScannerConfigOptions(ScannerOptionsBase):
         List[str],
         Field(
             description=(
-                "When not empty, every stdio command must be a path that starts "
-                "with one of these prefixes (MEDIUM), compared on path boundaries "
-                "after the command is normalized. A bare command name such as `npx` "
-                "does not start with a path prefix and is flagged. Empty turns the "
-                "check off."
+                "When not empty, every stdio command must be allowed by one of "
+                "these entries (MEDIUM). An entry that is a path allows the "
+                "commands that start with it, compared on path boundaries after "
+                "the command is normalized. An entry that is a bare name such as "
+                "`npx` allows exactly that bare command, which the client finds "
+                "on PATH, and no command that has a path, `./npx` included. "
+                "Empty turns the check off."
             ),
         ),
     ] = []
@@ -580,11 +584,10 @@ def check_remote(
 def check_command_prefix(
     entry: McpServerEntry, prefixes: List[str]
 ) -> List[PolicyFinding]:
-    """Declared commands must live under an allowed path prefix."""
+    """A declared command must be allowed by a listed entry, a bare name or a path."""
     if not prefixes or entry.command is None:
         return []
-    path = _normalized_command_path(entry.command)
-    if any(_path_prefix_matches(path, prefix) for prefix in prefixes):
+    if any(_path_prefix_matches(entry.command, prefix) for prefix in prefixes):
         return []
     return [
         PolicyFinding(

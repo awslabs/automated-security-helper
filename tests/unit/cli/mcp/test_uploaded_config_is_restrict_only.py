@@ -494,8 +494,11 @@ def test_an_upload_that_leaves_out_an_off_host_scanner_the_profile_turns_off_doe
     assert section_enabled(config.get_plugin_config("scanner", "snyk-code")) is False
 
 
-# mcp-config's checks and prefix lists are on no denied list, so the judge accepts
-# an upload that writes them; they are floors the upload may not go below.
+# mcp-config's require_local and its two prefix lists are on no denied list, so the
+# judge accepts an upload that writes them; they are floors the upload may not go
+# below. Its other four checks are on the default denied list, so the judge refuses
+# an upload that changes one (the mcp-config rows of NON_PATH_EXCLUSIONS in
+# test_delivered_scanner_exclusions.py), and the upload below leaves them out.
 
 MCP_PREFIX = "https://mcp.example.test/tools/"
 MCP_COMMANDS = "/opt/mcp/bin"
@@ -524,7 +527,6 @@ def test_an_upload_cannot_lower_the_bound_profile_s_mcp_config_checks(_server) -
                 "scanners:\n"
                 "  mcp-config:\n"
                 "    options:\n"
-                "      forbid_auto_approval: false\n"
                 "      require_local: false\n"
                 "      remote_url_prefixes: []\n"
                 "      allowed_command_prefixes: ['/usr/local/bin']\n"

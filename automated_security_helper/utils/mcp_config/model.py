@@ -109,8 +109,8 @@ class McpServerEntry(BaseModel):
 
 
 # The MCP config scanner's URL and command-path prefix checks and the operator's floors
-# for those two lists (config/restrictions_kept.py) use these four functions, so the
-# two cannot drift apart.
+# for those two lists (config/restrictions_kept.py) use these functions, so the two
+# cannot drift apart.
 
 
 def split_url(url: str) -> Optional[Tuple[str, Optional[str], str]]:
@@ -144,11 +144,28 @@ def normalized_command_path(command: str) -> str:
     return posixpath.normpath(text) if "/" in text else text
 
 
-def command_prefix_matches(path: str, prefix: str) -> bool:
-    """Whether the normalized command ``path`` is, or is under, the path ``prefix``."""
+def is_bare_name(text: str) -> bool:
+    """Whether ``text`` has no directory part. A backslash separates like a slash."""
+    return "/" not in text.replace("\\", "/")
+
+
+def command_prefix_matches(command: str, prefix: str) -> bool:
+    """Whether the listed ``prefix`` allows ``command``, as the config wrote it.
+
+    A prefix that is a bare name (``npx``) names the program a client finds on
+    PATH. It allows exactly that bare command and no command that carries a path,
+    and the two are compared as written. A command that carries a path is a file
+    the scanned repository can ship, and normalizing it first would turn ``./npx``
+    and ``x/../npx`` into ``npx``. Any other prefix is a path: the command is
+    normalized, then it must equal the prefix or lie under it, on a path boundary.
+    A prefix of ``.`` allows nothing.
+    """
     normalized_prefix = posixpath.normpath(prefix.replace("\\", "/"))
     if normalized_prefix == ".":
         return False
+    if is_bare_name(prefix):
+        return command == prefix
+    path = normalized_command_path(command)
     if path == normalized_prefix:
         return True
     root = (
