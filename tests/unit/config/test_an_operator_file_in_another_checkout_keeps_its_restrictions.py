@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import pytest
 
@@ -1335,3 +1335,135 @@ def test_an_in_tree_config_cannot_turn_back_on_grype(
     assert _enabled(config, "scanner", "grype") is False
     named = [w for w in _warnings(ash_log) if "scanners.grype.enabled" in w]
     assert len(named) == 1, _warnings(ash_log)
+
+
+# ---------------------------------------------------------------------------
+# A plugin section written as a single value
+# ---------------------------------------------------------------------------
+#
+# A plugin ASH does not type keeps its section as the config wrote it, so a file
+# can write the section as one value or a list instead of a mapping. Such a section
+# holds no switch, and the run reads it as on. The step that keeps the operator's off
+# raised on one, which stopped resolution. snyk-code and the sdist-lock-harvester
+# converter are plugins of this kind.
+
+SINGLE_VALUES = {"true": True, "false": False, "word": "off", "list": ["scan"]}
+SINGLE_VALUE_SECTIONS = [
+    pytest.param(kind, name, value, id=f"{name}-{label}")
+    for kind, name in (("scanner", "snyk-code"), ("converter", HARVESTER))
+    for label, value in SINGLE_VALUES.items()
+]
+
+
+def _attempt(call: Callable[[], Any]) -> Tuple[Any, Optional[Exception]]:
+    """What ``call`` returned and the exception it raised, if any.
+
+    A test whose subject is that nothing raises asserts that the exception is None,
+    so its failure is an assertion that shows the exception.
+    """
+    try:
+        return call(), None
+    except Exception as exc:
+        return None, exc
+
+
+@pytest.mark.parametrize("kind, name, value", SINGLE_VALUE_SECTIONS)
+def test_a_plugin_section_written_as_a_single_value_keeps_the_operator_s_off(
+    kind: str, name: str, value: Any, ash_log: List[logging.LogRecord]
+) -> None:
+    segment = f"{kind}s"
+    trusted = _loaded({segment: {name: {"enabled": False}}})
+    config = _loaded({segment: {name: value}})
+
+    _, raised = _attempt(lambda: _floors(config, trusted))
+
+    assert raised is None, raised
+    assert _enabled(config, kind, name) is False
+    named = [w for w in _warnings(ash_log) if f"{segment}.{name}" in w]
+    assert len(named) == 1, _warnings(ash_log)
+
+
+@pytest.mark.parametrize("kind, name, value", SINGLE_VALUE_SECTIONS)
+def test_control_a_single_value_section_the_operator_leaves_on_stays_as_written(
+    kind: str, name: str, value: Any
+) -> None:
+    trusted = _loaded({})
+    config = _loaded({f"{kind}s": {name: value}})
+
+    _, raised = _attempt(lambda: _floors(config, trusted))
+
+    assert raised is None, raised
+    assert config.get_plugin_config(kind, name) == value
+
+
+def test_control_the_option_floors_leave_a_single_value_section_to_the_scanner() -> (
+    None
+):
+    trusted = _loaded(
+        {
+            "scanners": {
+                "trivy-repo": {
+                    "options": {
+                        "offline": True,
+                        "scanners": ["secret"],
+                        "module_dir": "/opt/ops/modules",
+                    }
+                }
+            }
+        }
+    )
+    config = _loaded({"scanners": {"trivy-repo": "off"}})
+
+    _, raised = _attempt(lambda: _floors(config, trusted))
+
+    assert raised is None, raised
+    assert config.get_plugin_config("scanner", "trivy-repo") == "off"
+
+
+SNYK_OFF_OPERATOR = """\
+project_name: operator
+scanners:
+  snyk-code:
+    enabled: false
+"""
+
+SNYK_SINGLE_VALUE_REPOSITORY = """\
+project_name: repository
+scanners:
+  snyk-code: false
+"""
+
+
+def test_an_in_tree_single_value_section_resolves_with_the_operator_s_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ash_log: List[logging.LogRecord]
+) -> None:
+    config, raised = _attempt(
+        lambda: _resolve(
+            tmp_path,
+            monkeypatch,
+            "outside",
+            "trusted_config_path",
+            operator_text=SNYK_OFF_OPERATOR,
+            repository_text=SNYK_SINGLE_VALUE_REPOSITORY,
+        )
+    )
+
+    assert raised is None, raised
+    assert _enabled(config, "scanner", "snyk-code") is False
+    named = [w for w in _warnings(ash_log) if "scanners.snyk-code" in w]
+    assert len(named) == 1, _warnings(ash_log)
+
+
+def test_control_an_in_tree_single_value_section_resolves_where_the_operator_leaves_it_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _resolve(
+        tmp_path,
+        monkeypatch,
+        "outside",
+        "trusted_config_path",
+        operator_text="project_name: operator\n",
+        repository_text=SNYK_SINGLE_VALUE_REPOSITORY,
+    )
+
+    assert config.get_plugin_config("scanner", "snyk-code") is False
