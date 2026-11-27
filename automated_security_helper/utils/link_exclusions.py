@@ -1,21 +1,34 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Exclusion values that keep a tree-walking scanner off links leaving its target.
+"""What keeps a tree-walking scanner off links leaving its target.
 
 ASH's scan set leaves out every link to a file whose target, with every link
 resolved, leaves the scanned tree. Scanners that walk the directory they are given
-do not read the scan set, so each is also given, in its own exclusion option, every
-such link under its target (``get_scan_set.file_links_leaving_tree``). bandit,
-checkov and ferret-scan read such a link, so their scanners build their values
-themselves and refuse a target whose link cannot be written. The scanners here do
-not read one (measured, see each function), so the values are a second guard: a
-link that cannot be written exactly is left out of the option rather than the
-target refused, because a pattern that also matched other paths would hide files
-the scan should read.
+do not read the scan set, so each is kept off such a link in the way its tool
+allows (``get_scan_set.file_links_leaving_tree`` is the walk they share):
 
-semgrep and opengrep get no such value: they follow no link either, and their
-``--exclude`` cannot name one path (see ``_grep_scanner_base._execute_scan``).
+* grype, syft and trivy are given, in their own exclusion option, every such link
+  under their target (``syft_excludes``, ``trivy_skip_files``). They follow none
+  (measured with grype 0.120.1, syft 1.54.1 and trivy 0.75.0), so the values are a
+  second guard: a link that cannot be written exactly is left out of the option
+  rather than the target refused, because a pattern that also matched other paths
+  would hide files the scan should read.
+* bandit, checkov and ferret-scan read such a link, so their scanners build their
+  values themselves and refuse a target whose link cannot be written.
+* semgrep and opengrep get no such value: they follow no link either, and their
+  ``--exclude`` cannot name one path (see ``_grep_scanner_base._execute_scan``).
+* snyk-code uploads what it reads and has no option that names one path, so it
+  refuses a target holding any such link (``links_leaving_refusal``).
+* credsweeper, dependency-check, ggshield, gosec, kics, kingfisher, polaris and
+  secretlint are kept off a link by what their tool does with it. Each scanner
+  module states its tool's rule and cites the tool's source at the pinned version
+  (file and line). That is a reading of the source, not a measurement of a run. A
+  tool that cannot reach a link gets nothing and refuses nothing; one whose option
+  names exactly that path is given it; for any other link the target is refused,
+  for that tool only, before the tool starts (``reachable_link_refusal``). The
+  walk leaves out the directories the tool is itself told to skip
+  (``links_leaving_target``), since the tool never opens what is in them.
 
 The same goes for the operator's ``global_settings.ignore_paths``
 (``ignored_entries``): ASH drops the findings in those paths after the scan, but a
@@ -28,7 +41,17 @@ from __future__ import annotations
 import os
 from bisect import bisect_left
 from pathlib import Path
-from typing import Callable, Collection, Dict, Iterable, List, Mapping, Sequence
+from typing import (
+    Callable,
+    Collection,
+    Dict,
+    Iterable,
+    List,
+    Mapping,
+    NamedTuple,
+    Sequence,
+    Tuple,
+)
 
 from automated_security_helper.utils.get_scan_set import file_links_leaving_tree
 from automated_security_helper.utils.log import ASH_LOGGER
@@ -160,12 +183,120 @@ def trivy_skip_files(
     return values
 
 
+class LinkLeavingTree(NamedTuple):
+    """A link below a target whose target, every link resolved, leaves it."""
+
+    #: The link's own path below the target, ``/``-joined.
+    path: str
+    #: True for a link to a directory, which the walk does not enter. False for
+    #: every other link: to a file, to a special file, or one that dangles.
+    is_directory: bool
+
+    @property
+    def name(self) -> str:
+        """The link's own name: the last part of its path."""
+        return self.path.rsplit("/", 1)[-1]
+
+    @property
+    def parents(self) -> Tuple[str, ...]:
+        """The names of the directories above the link, from the target down."""
+        return tuple(self.path.split("/")[:-1])
+
+
+#: What a scanner says of its tool: whether it reads this link (``True``), given the
+#: link and the directory the tool is given. A tool that cannot reach the link
+#: answers False, and ASH passes it nothing and refuses nothing.
+LinkReader = Callable[[LinkLeavingTree, Path], bool]
+
+
+def _relative_posix(path: str | Path) -> str:
+    """``path``, below the target, as ``/``-joined text; empty for the target itself."""
+    text = Path(path).as_posix()
+    return "" if text == "." else text.strip("/")
+
+
+def links_leaving_target(
+    target: str | Path, skip_directories: Iterable[str | Path] = ()
+) -> List[LinkLeavingTree]:
+    """Every link below ``target`` whose target leaves it, sorted by path.
+
+    The walk ``file_links_leaving_tree`` makes, which does not enter a link to a
+    directory and reads no ignore file, with each link's kind recorded: a link to a
+    directory is told from the rest.
+
+    ``skip_directories`` are directories below ``target`` (relative paths) that the
+    tool is itself given as exclusions and keeps out, ASH's own output directory
+    for kics and dependency-check. A link under one is left out of the answer, as
+    the tool never opens what is in it. A directory the tool is not told to skip
+    stays in the walk. A link at the path of a skipped directory is kept: whether
+    the tool's option keeps a link out is the caller's to know, and the tools here
+    match what they are given by the identity of what it names.
+    """
+    directory_links: List[str] = []
+    file_links = file_links_leaving_tree(target, directory_links=directory_links)
+    skipped = [
+        text for text in (_relative_posix(path) for path in skip_directories) if text
+    ]
+    found = [LinkLeavingTree(path, False) for path in file_links]
+    found += [LinkLeavingTree(path, True) for path in directory_links]
+    return sorted(
+        link
+        for link in found
+        if not any(link.path.startswith(f"{directory}/") for directory in skipped)
+    )
+
+
+def link_refusal_text(target: str | Path, tool: str, path: str, because: str) -> str:
+    """``Not running <tool> on <target>: <path>: link leaves the scanned tree, and <because>``.
+
+    The one wording every refusal for a link has, snyk-code's included. ``path`` is
+    the link's path below ``target``, written with ``repr`` so a name with a
+    control character is read as one.
+    """
+    return (
+        f"Not running {tool} on {Path(target).as_posix()}: "
+        f"{path!r}: {REASON_LINK_LEAVES_TREE}, and {because}"
+    )
+
+
+def reachable_link_refusal(
+    target: str | Path,
+    tool: str,
+    because: str,
+    reaches: LinkReader,
+    skip_directories: Iterable[str | Path] = (),
+) -> str | None:
+    """The text that refuses ``target`` for the first link its tool can read, or None.
+
+    For a scanner whose tool follows some links and not others. Each link leaving
+    ``target`` (``links_leaving_target``, in path order) is put to ``reaches``,
+    the scanner's own statement of its tool's rule, and the first the tool reads is
+    named. A link the tool cannot reach does not stop the scan. The caller raises
+    the scanner's error with the text, so this module imports nothing from
+    ``core``.
+
+    Args:
+        target: The directory the tool would be given.
+        tool: What is not run, as the message words it (``kics``).
+        because: Why a link of that kind stops it, finishing the sentence after
+            ``and``: the tool's rule, and what the user can do.
+        reaches: ``(link, target) -> bool``: whether the tool reads that link.
+        skip_directories: Directories below ``target`` the tool is told to skip.
+    """
+    root = Path(target)
+    for link in links_leaving_target(root, skip_directories):
+        if reaches(link, root):
+            return link_refusal_text(root, tool, link.path, because)
+    return None
+
+
 def links_leaving_refusal(target: str | Path, tool: str, because: str) -> str | None:
     """The text that refuses ``target`` for holding a link whose target leaves it.
 
-    For a scanner that does not run on such a target (snyk-code, and the scanners
-    whose handling of a link has not been measured: ``unmeasured_link_refusal``).
-    Every link counts, to a file or to a directory, and no ignore file is read
+    For a scanner that does not run on such a target whatever the link is
+    (snyk-code, which uploads what it reads and has no option that names one path;
+    ``reachable_link_refusal`` is for a tool that follows only some links). Every
+    link counts, to a file or to a directory, and no ignore file is read
     (``file_links_leaving_tree``). The first link, sorted, is named. None when the
     target holds none. The caller raises the scanner's error with the text, so this
     module imports nothing from ``core``.
@@ -182,10 +313,7 @@ def links_leaving_refusal(target: str | Path, tool: str, because: str) -> str | 
     )
     if not links:
         return None
-    return (
-        f"Not running {tool} on {Path(target).as_posix()}: "
-        f"{links[0]!r}: {REASON_LINK_LEAVES_TREE}, and {because}"
-    )
+    return link_refusal_text(target, tool, links[0], because)
 
 
 def unmeasured_link_refusal(target: str | Path, tool: str) -> str | None:

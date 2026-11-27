@@ -76,9 +76,13 @@ READS_THE_SCAN_SET = "reads the scan set"
 EXCLUDES_THE_LINK = "names the link in its exclusion option"
 #: It follows no link, and its command names none.
 FOLLOWS_NO_LINK = "follows no link and is given no exclusion"
-#: It is not run on a target that holds such a link, and otherwise on a copy of the
-#: scan set that holds no link.
-REFUSES_THE_TARGET = "refuses a target holding the link"
+#: It is not run on a target that holds a link leaving it, whatever the link is
+#: (snyk-code uploads what it reads and has no option that names one path), and
+#: otherwise it is run on a copy of the scan set that holds no link.
+REFUSES_THE_TARGET = "refuses a target holding any link"
+#: It is not run on a target that holds a link its tool reads, and is run on one
+#: whose links its tool cannot reach, as the scanner's own rule says and cites.
+REFUSES_A_REACHABLE_LINK = "refuses a target holding a link its tool reads"
 
 #: How each registered scanner is kept off a link that leaves its target, which
 #: test_each_scanners_link_handling_holds checks for each of them.
