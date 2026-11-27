@@ -173,7 +173,7 @@ def test_a_lone_surrogate_exits_one(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="links need a privilege")
-def test_a_link_at_the_results_path_is_never_read(tmp_path):
+def test_a_link_at_the_results_path_is_never_read(tmp_path, capsys):
     from automated_security_helper.interactions.run_ash_scan import (
         ReportPathRefusedExit,
         _read_back_inner_results,
@@ -188,14 +188,24 @@ def test_a_link_at_the_results_path_is_never_read(tmp_path):
         _read_back_inner_results(link, LOGGER)
 
     assert excinfo.value.code not in (0, None)
+    # The refusal says what the file is and where: in the exception's reason,
+    # and in the line printed for the operator. The console wraps a long line, so
+    # the printed text is compared with its whitespace removed.
+    assert "is a symlink" in excinfo.value.reason
+    assert link.as_posix() in excinfo.value.reason
+    printed = "".join(capsys.readouterr().out.split())
+    assert "".join("is a symlink".split()) in printed
+    assert "".join(link.as_posix().split()) in printed
 
 
 # --- the refusal record -----------------------------------------------------
 
+# The record's message and output directory hold the canary, so a warning that
+# repeated either value would fail the no-echo check of the rows below.
 BASE_RECORD = {
     "type": InnerRunRecordType.REPORT_PATH_REFUSED.value,
-    "message": "the reports were refused",
-    "metadata": {"run_id": RUN_ID, "output_dir": "/out"},
+    "message": "the reports were refused " + CANARY,
+    "metadata": {"run_id": RUN_ID, "output_dir": "/out/" + CANARY},
 }
 
 
@@ -218,8 +228,8 @@ def test_a_valid_refusal_record_reads_with_all_four_fields_and_no_warning(
 
     refusal = read_refusal_outcome(tmp_path, RUN_ID)
 
-    assert refusal.message == "the reports were refused"
-    assert refusal.inner_output_dir == "/out"
+    assert refusal.message == BASE_RECORD["message"]
+    assert refusal.inner_output_dir == BASE_RECORD["metadata"]["output_dir"]
     assert_no_ash_warning(capture)
 
 
@@ -232,9 +242,9 @@ def _padded():
 
 def _repeated():
     return (
-        '{"type": "%s", "message": "first", "message": "second", '
-        '"metadata": {"run_id": "%s"}}'
-    ) % (InnerRunRecordType.REPORT_PATH_REFUSED.value, RUN_ID)
+        '{"type": "%s", "message": "first %s", "message": "second %s", '
+        '"metadata": {"run_id": "%s", "output_dir": "/out/%s"}}'
+    ) % (InnerRunRecordType.REPORT_PATH_REFUSED.value, CANARY, CANARY, RUN_ID, CANARY)
 
 
 UNREADABLE_ROWS = {

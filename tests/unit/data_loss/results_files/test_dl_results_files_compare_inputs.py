@@ -212,6 +212,18 @@ def test_a_top_level_key_the_model_does_not_read_is_named(capture):
     assert_not_echoed(ash_messages(capture))
 
 
+def test_a_top_level_key_is_named_with_the_file_a_caller_gives(capture):
+    document = with_member(
+        valid_results_document(), "", "future_section", {"note": CANARY}
+    )
+
+    model = parse_full_scan_results(_bytes(document), source="named-file.json")
+
+    _assert_siblings(model)
+    assert_ash_warning_naming(capture, "top-level", "future_section", "named-file.json")
+    assert_not_echoed(ash_messages(capture))
+
+
 def test_a_directory_and_a_fifo_are_refused_before_anything_is_read(tmp_path):
     from automated_security_helper.utils.scan_results_file import read_regular_file
 
@@ -345,6 +357,16 @@ def test_two_plugin_entries_with_one_id_refuse_the_baseline(tmp_path):
         _baseline(tmp_path, document)
 
 
+def test_a_directory_at_the_baseline_path_is_refused(tmp_path):
+    directory = tmp_path / "baseline-dir"
+    directory.mkdir()
+
+    with pytest.raises(BaselineRefused, match="regular scan results file"):
+        read_baseline(
+            directory, source_dir=tmp_path / "src", output_dir=tmp_path / "out"
+        )
+
+
 def test_a_baseline_inside_the_scanned_tree_is_refused(tmp_path):
     source = tmp_path / "src"
     path = write_results(source / "baseline.json", valid_results_document())
@@ -417,6 +439,19 @@ def test_a_plugin_entry_of_each_wrong_type_is_named(tmp_path, capture):
 
     assert result.exit_code == 0, result.output
     assert_ash_warning_naming(capture, "Entry 1", "list")
+
+
+def test_a_top_level_key_on_the_before_side_names_the_before_file(tmp_path, capture):
+    before = with_member(
+        valid_results_document(), "", "future_section", {"note": CANARY}
+    )
+
+    result = _diff(tmp_path, before, _after_document())
+
+    assert result.exit_code == 0, result.output
+    assert_ash_warning_naming(capture, "top-level", "future_section", "before.json")
+    assert not any("after.json" in message for message in ash_messages(capture))
+    assert_not_echoed(ash_messages(capture))
 
 
 def test_a_repeated_key_on_one_side_refuses_the_comparison(tmp_path):

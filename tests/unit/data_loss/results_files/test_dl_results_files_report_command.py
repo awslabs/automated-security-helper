@@ -5,6 +5,8 @@ inputs gets ONE element made wrong. The command either refuses the whole file
 and says where, or reports on every sibling and names what it ignored.
 """
 
+import sys
+
 import pytest
 from typer.testing import CliRunner
 
@@ -196,6 +198,30 @@ def test_a_key_in_a_refused_input_record_is_counted_and_the_file_named(
     _assert_reported_on_every_sibling(result)
     assert_ash_warning_naming(capture, "Dropped 1 key", RESULTS_NAME)
     assert CANARY not in result.output
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="links need a privilege")
+def test_a_linked_output_directory_is_refused_before_the_results_are_read(tmp_path):
+    """The directory the link names holds a results file that is cut, so a
+    command that read it first would refuse it as unreadable, exit 1. The
+    refusal of the link comes first: exit 3, and no read refusal."""
+    from automated_security_helper.cli.main import app
+
+    real = tmp_path / "real-out"
+    write_results(
+        real / RESULTS_NAME,
+        cut_inside(json_text(valid_results_document()), '"middle finding"'),
+    )
+    link = tmp_path / "out"
+    link.symlink_to(real, target_is_directory=True)
+
+    result = CliRunner().invoke(
+        app, ["report", "--format", "yaml", "--output-dir", str(link)]
+    )
+
+    assert result.exit_code == 3, result.output
+    assert REFUSAL not in result.output
+    assert RULES[0] not in result.stdout
 
 
 def test_ash_results_report_refuses_a_wrong_element_as_ash_report_does(tmp_path):

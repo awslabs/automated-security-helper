@@ -60,6 +60,14 @@ def _run(tmp_path):
     )
 
 
+def _analyzed(tmp_path) -> set:
+    """The reports (named by their stem) that contributed a field to the output."""
+    fields = json.loads(
+        (tmp_path / "inspect" / "sarif_fields.json").read_text(encoding="utf-8")
+    )
+    return {name for scanners in fields.values() for name in scanners}
+
+
 def test_the_valid_reports_are_all_analyzed(tmp_path):
     _reports(tmp_path)
 
@@ -67,6 +75,7 @@ def test_the_valid_reports_are_all_analyzed(tmp_path):
 
     assert result.exit_code == 0, result.output
     assert "could not be read" not in result.output
+    assert _analyzed(tmp_path) == {"ash", "first", "second"}
 
 
 DAMAGED_ROWS = {
@@ -90,6 +99,9 @@ def test_a_report_that_cannot_be_read_is_named_counted_and_fails_the_run(
     assert "Error processing" in result.output
     assert "first.sarif" in result.output
     assert "1 of 3 SARIF file(s) could not be read" in " ".join(result.output.split())
+    # The two reports that can be read are still analyzed, and the one that
+    # cannot is named and counted but contributes no field.
+    assert _analyzed(tmp_path) == {"ash", "second"}
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="links need a privilege")
@@ -104,3 +116,4 @@ def test_a_report_that_is_a_link_is_not_followed_and_fails_the_run(tmp_path):
 
     assert result.exit_code == 1, result.output
     assert "first.sarif" in result.output
+    assert _analyzed(tmp_path) == {"ash", "second"}

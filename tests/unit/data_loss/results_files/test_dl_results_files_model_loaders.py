@@ -177,6 +177,32 @@ def test_load_model_raises_for_a_file_that_is_not_utf8(tmp_path):
 # --- ash inspect findings ----------------------------------------------------
 
 
+class _AppRecorder:
+    """Stands in for the Textual app: records that it was built, and never runs.
+
+    Every exception raised after the results load, the app's own included,
+    prints the same line as a refused read does, so without this the refusal
+    cannot be told from a failure of the app, and a file that loads would start
+    an app that waits for input."""
+
+    built: list = []
+
+    def __init__(self, *args, **kwargs):
+        type(self).built.append((args, kwargs))
+
+    def run(self):
+        return None
+
+
+@pytest.fixture
+def app_recorder(monkeypatch):
+    from automated_security_helper.cli.inspect import inspect_findings_app
+
+    recorder = type("Recorder", (_AppRecorder,), {"built": []})
+    monkeypatch.setattr(inspect_findings_app, "FindingsExplorerApp", recorder)
+    return recorder
+
+
 def _inspect(tmp_path, content):
     from automated_security_helper.cli.main import app
 
@@ -195,19 +221,42 @@ def _inspect(tmp_path, content):
         json_text(valid_results_document())
         .encode("utf-8")
         .replace(b"middle finding", b"middle " + UNDECODABLE_UTF8),
-        json_text_with_repeated_member(
-            valid_results_document(), "/scanner_results", {}
-        ),
     ],
-    ids=["wrong-type", "cut", "not-utf8", "repeated-key"],
+    ids=["wrong-type", "cut", "not-utf8"],
 )
 def test_inspect_findings_refuses_a_file_it_cannot_read_as_one_document(
-    tmp_path, content
+    tmp_path, content, app_recorder
 ):
     result = _inspect(tmp_path, content)
 
     assert result.exit_code == 1, result.output
     assert "Error loading model or report" in result.output
+    assert app_recorder.built == []
+
+
+def test_inspect_findings_refuses_a_repeated_key_and_names_it(tmp_path, app_recorder):
+    """At the base the repeated `scanner_results` was read as its last copy and
+    the app was built over those findings, so the exit and the message alone do
+    not tell the refusal from a failure of the app: the key is named and the app
+    was never built."""
+    content = json_text_with_repeated_member(
+        valid_results_document(), "/scanner_results", {}
+    )
+
+    result = _inspect(tmp_path, content)
+
+    assert result.exit_code == 1, result.output
+    assert "Error loading model or report" in result.output
+    assert "scanner_results" in result.output
+    assert app_recorder.built == []
+
+
+def test_inspect_findings_builds_the_app_over_a_valid_file(tmp_path, app_recorder):
+    """Control: the same file with no repeat reaches the app, so the recorder
+    sees a build where the refusals above show none."""
+    result = _inspect(tmp_path, valid_results_document())
+
+    assert len(app_recorder.built) == 1, result.output
 
 
 def test_inspect_findings_names_a_missing_results_file(tmp_path):
