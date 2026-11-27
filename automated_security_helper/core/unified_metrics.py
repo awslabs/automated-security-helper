@@ -890,7 +890,7 @@ def output_left_out(asharp_model: AshAggregatedResults) -> list[tuple[str, str]]
     entries: list[tuple[str, str]] = []
     for scanner_name in sorted(asharp_model.additional_reports or {}):
         reports = own_target_reports(asharp_model, scanner_name)
-        records: list[tuple[int, dict]] = []
+        records: list[tuple[int, dict[str, Any]]] = []
         for key in sorted(reports, key=_report_order):
             record = reports[key].get("output_left_out")
             if not isinstance(record, dict):
@@ -904,7 +904,7 @@ def output_left_out(asharp_model: AshAggregatedResults) -> list[tuple[str, str]]
     return entries
 
 
-def _left_out_sentence(records: list[tuple[int, dict]]) -> str:
+def _left_out_sentence(records: list[tuple[int, dict[str, Any]]]) -> str:
     """The line for one scanner whose per-target reports left results out.
 
     *records* are the ``(left_out count, record)`` pairs of the scanner's own
