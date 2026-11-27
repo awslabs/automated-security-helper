@@ -10,14 +10,18 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 
 import pytest
 
 from automated_security_helper.base import scanner_plugin as scanner_plugin_module
 from automated_security_helper.utils import install_providers as ip
 from automated_security_helper.utils.install_providers import (
+    FORCED_FILE_CHANGED,
     ForcedBinary,
     forced_binaries_record_path,
+    forced_binaries_record_problem,
+    forced_binary_on_record,
     read_forced_binaries,
     record_forced_binaries,
     recorded_forced_binary,
@@ -71,22 +75,6 @@ def scene(tmp_path, monkeypatch):
     return tools, path, document
 
 
-def _where_present(name: str):
-    """A name install_providers gains when the record says why it is unusable.
-
-    None where the module does not have it, so a case that holds with or without
-    the name can still run its other checks.
-    """
-    return getattr(ip, name, None)
-
-
-def _required(name: str):
-    """The same name, for a case that measures it: the case fails here, naming it."""
-    found = getattr(ip, name, None)
-    assert found is not None, f"install_providers has no {name}"
-    return found
-
-
 def _siblings_on_record(tools, bad: str | None) -> None:
     for key in _NAMES:
         if key == bad:
@@ -100,9 +88,7 @@ def _siblings_on_record(tools, bad: str | None) -> None:
 def test_the_record_as_written_reads_back_whole_with_no_warning(scene, capture):
     tools, path, _ = scene
 
-    problem_of = _where_present("forced_binaries_record_problem")
-    if problem_of is not None:
-        assert problem_of() is None
+    assert forced_binaries_record_problem() is None
     assert set(read_forced_binaries()) == set(_NAMES)
     _siblings_on_record(tools, None)
     assert_no_ash_warning(capture)
@@ -158,18 +144,16 @@ _DOCUMENT_PROBLEMS = [
 
 @pytest.mark.parametrize(("damage", "needle"), _DOCUMENT_PROBLEMS)
 def test_a_record_that_cannot_be_read_says_why(scene, damage, needle):
-    problem_of = _required("forced_binaries_record_problem")
-    on_record = _required("forced_binary_on_record")
     tools, path, document = scene
     write_bytes(path, damage(document, tools))
 
-    problem = problem_of()
+    problem = forced_binaries_record_problem()
 
     assert problem is not None and needle in problem
     assert str(path) in problem
     # The reader's contract is kept: no force is used, and nothing raises.
     assert read_forced_binaries() == {}
-    assert on_record("checkov") == problem
+    assert forced_binary_on_record("checkov") == problem
 
 
 @pytest.mark.parametrize(("damage", "needle"), _DOCUMENT_PROBLEMS)
@@ -201,6 +185,16 @@ def test_a_run_over_a_record_that_cannot_be_read_keeps_its_bytes(
 
 # --------------------------------------------------------- one entry that cannot be used
 
+
+def _semgrep_member(document: dict, member: str) -> str:
+    return get_at(document, f"/binaries/semgrep/{member}")
+
+
+def _semgrep_with(document: dict, member: str, value: object) -> dict:
+    """The document with one member of the middle entry replaced."""
+    return with_value_at(document, f"/binaries/semgrep/{member}", value)
+
+
 _ENTRY_PROBLEMS = [
     pytest.param(
         lambda document, tools: with_value_at(
@@ -219,6 +213,32 @@ _ENTRY_PROBLEMS = [
         "has no path",
         id="empty-field",
     ),
+    pytest.param(
+        lambda document, tools: _semgrep_with(document, "sha256", ""),
+        "has no sha256",
+        id="empty-field-sha256",
+    ),
+    pytest.param(
+        lambda document, tools: _semgrep_with(
+            document, "sha256", _semgrep_member(document, "sha256")[:63]
+        ),
+        "has no sha256",
+        id="out-of-range-sha256-short",
+    ),
+    pytest.param(
+        lambda document, tools: _semgrep_with(
+            document, "sha256", _semgrep_member(document, "sha256")[:-1] + "g"
+        ),
+        "has no sha256",
+        id="bad-enum-sha256-not-hex",
+    ),
+    pytest.param(
+        lambda document, tools: _semgrep_with(
+            document, "path", _semgrep_member(document, "path") + chr(0)
+        ),
+        "names a path this system cannot open",
+        id="bad-path-nul",
+    ),
 ]
 
 
@@ -226,27 +246,53 @@ _ENTRY_PROBLEMS = [
 def test_an_entry_that_cannot_be_used_is_named_and_its_siblings_are_kept(
     scene, damage, needle
 ):
-    on_record = _required("forced_binary_on_record")
     tools, path, document = scene
     write_text(path, json_text(damage(document, tools)))
 
-    reason = on_record("semgrep")
+    reason = forced_binary_on_record("semgrep")
 
-    assert isinstance(reason, str)
-    assert reason.startswith(f"its entry in {path}")
-    assert needle in reason
+    assert isinstance(reason, str), reason
+    assert reason.startswith(f"its entry in {path}"), reason
+    assert needle in reason, reason
     _siblings_on_record(tools, "semgrep")
+
+
+def test_a_digest_written_in_capitals_is_still_the_recorded_one(scene):
+    tools, path, document = scene
+    digest = _semgrep_member(document, "sha256")
+    assert digest != digest.upper()
+    write_text(path, json_text(_semgrep_with(document, "sha256", digest.upper())))
+
+    found = recorded_forced_binary("semgrep")
+
+    assert isinstance(found, ForcedBinary), found
+    assert found.path == tools["semgrep"]
+    assert found.sha256 == digest
+    _siblings_on_record(tools, "semgrep")
+
+
+def test_a_path_holding_a_nul_is_no_usable_file_and_raises_nothing(scene):
+    tools, _, _ = scene
+    recorded = forced("semgrep", tools["semgrep"])
+    holding_a_nul = ForcedBinary(
+        scanner_key="semgrep",
+        path=Path(str(tools["semgrep"]) + chr(0)),
+        sha256=recorded.sha256,
+    )
+
+    # The same file and digest without the NUL is the control.
+    assert ip.forced_binary_still_usable(recorded) is True
+    assert ip.forced_binary_still_usable(holding_a_nul) is False
 
 
 @_ON_POSIX
 def test_a_path_with_a_lone_surrogate_is_named_and_raises_nothing(scene):
-    on_record = _required("forced_binary_on_record")
     tools, path, document = scene
     write_text(
         path, json_text_with_lone_surrogate_at(document, "/binaries/semgrep/path")
     )
 
-    reason = on_record("semgrep")
+    reason = forced_binary_on_record("semgrep")
 
     assert isinstance(reason, str)
     assert "names a path this system cannot open" in reason
@@ -254,12 +300,10 @@ def test_a_path_with_a_lone_surrogate_is_named_and_raises_nothing(scene):
 
 
 def test_a_file_that_was_deleted_after_it_was_recorded_is_the_changed_file(scene):
-    on_record = _required("forced_binary_on_record")
-    changed = _required("FORCED_FILE_CHANGED")
     tools, _, _ = scene
     tools["semgrep"].unlink()
 
-    assert on_record("semgrep") == changed
+    assert forced_binary_on_record("semgrep") == FORCED_FILE_CHANGED
     _siblings_on_record(tools, "semgrep")
 
 
@@ -386,6 +430,32 @@ def test_a_recorded_path_with_a_lone_surrogate_is_named_by_the_dependency_check(
     assert_ash_warning_naming(capture, "stub:", "names a path this system cannot open")
 
 
+def test_a_recorded_path_with_a_nul_is_named_and_the_check_takes_its_own_route(
+    stub_scene, capture, monkeypatch
+):
+    scanner, tools, path, document = stub_scene
+    looked_up: list[str] = []
+
+    def own_route(name, *_args, **_kwargs):
+        looked_up.append(name)
+        return None
+
+    monkeypatch.setattr(scanner_plugin_module, "find_executable", own_route)
+    nul_path = str(tools["stub"]) + chr(0)
+    write_text(
+        path,
+        json_text(with_value_at(document, "/binaries/stub/path", nul_path)),
+    )
+
+    assert scanner.validate_plugin_dependencies() is False
+    assert looked_up == ["stub-tool"]
+    assert_ash_warning_naming(
+        capture,
+        "stub: no recorded --binary-path force is used",
+        "names a path this system cannot open",
+    )
+
+
 # --------------------------------------------------- refusals of hostile input, pinned
 
 
@@ -433,8 +503,6 @@ def test_a_forced_file_whose_content_changed_is_no_longer_the_validated_one(scen
     tools["checkov"].chmod(0o755)
 
     assert recorded_forced_binary("checkov") is None
-    on_record = _where_present("forced_binary_on_record")
-    if on_record is not None:
-        assert on_record("checkov") == _required("FORCED_FILE_CHANGED")
+    assert forced_binary_on_record("checkov") == FORCED_FILE_CHANGED
     _siblings_on_record(tools, "checkov")
     assert forced_binaries_record_path() == path

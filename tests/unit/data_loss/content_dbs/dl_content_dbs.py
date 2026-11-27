@@ -74,22 +74,44 @@ class StubScanner:
         return self._ctx
 
 
+class _ProbeStandIn:
+    """The process boundary replaced by a function that answers two commands.
+
+    A command holding ``db`` is answered with the grype text and one holding
+    ``version`` with the trivy text. Any other command is refused: it is kept in
+    ``unknown`` and the call raises. The staleness measurer records every
+    exception as the record's error, so ``assess`` also asserts ``unknown`` empty
+    once the call is over.
+    """
+
+    def __init__(self, grype_text: str, trivy_text: str) -> None:
+        self._grype_text = grype_text
+        self._trivy_text = trivy_text
+        self.seen: list[list[str]] = []
+        self.unknown: list[list[str]] = []
+
+    def __call__(self, command, **kwargs):
+        self.seen.append(list(command))
+        if "db" in command:
+            text = self._grype_text
+        elif "version" in command:
+            text = self._trivy_text
+        else:
+            self.unknown.append(list(command))
+            raise AssertionError(f"the probe stand-in does not know {list(command)}")
+        return SimpleNamespace(returncode=0, stdout=text, stderr="")
+
+
 def probe_answering(
     grype_text: str, trivy_text: str
 ) -> tuple[list[list[str]], Callable[..., Any]]:
     """A stand-in for the process boundary: ``(commands seen, function)``.
 
     ``grype db status`` is answered with *grype_text* and ``trivy version`` with
-    *trivy_text*; nothing is started.
+    *trivy_text*; nothing is started, and any other command is refused.
     """
-    seen: list[list[str]] = []
-
-    def probe(command, **kwargs):
-        seen.append(list(command))
-        text = grype_text if command[1] == "db" else trivy_text
-        return SimpleNamespace(returncode=0, stdout=text, stderr="")
-
-    return seen, probe
+    probe = _ProbeStandIn(grype_text, trivy_text)
+    return probe.seen, probe
 
 
 def build_scene(tmp_path: Path) -> tuple[staleness.ProbeContext, Path]:
@@ -126,6 +148,8 @@ def assess(ctx: staleness.ProbeContext, names: list[str], monkeypatch, probe):
         StalenessPolicy.FAIL,
         now=NOW,
     )
+    unknown = getattr(probe, "unknown", [])
+    assert not unknown, f"the probe was run with commands it does not know: {unknown}"
     return {record.name: record for record in records}
 
 
