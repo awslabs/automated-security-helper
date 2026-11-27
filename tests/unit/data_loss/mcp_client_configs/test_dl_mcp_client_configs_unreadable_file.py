@@ -1,9 +1,10 @@
 """An MCP client config file the policy scanner cannot read.
 
 The scanner runs with the converter off in some configurations, so its own
-report is the only place a skipped file can be named. One unreadable file must
-not cost the findings of the files beside it, and it must show up in the
-results' list of inputs not scanned as well as in the log.
+log and report description are the places a skipped file is named. One
+unreadable file must not cost the findings of the files beside it, and it must
+be named in both with the reason and, for a parse error, the position. These
+cases pin that behavior; the refusals stay loud.
 """
 
 import os
@@ -86,15 +87,15 @@ def _others_survive(report):
     assert pointers.get("/servers/vscode_files") == {RULE_UNPINNED_RUNNER}
 
 
-def test_control_three_clean_files_leave_nothing_unscanned(
+def test_control_three_clean_files_are_all_read_with_no_note(
     tmp_path, monkeypatch, capture
 ):
     context = plugin_context(tmp_path, monkeypatch)
     paths = _stage(context, json_text(DOCUMENT))
-    scanner, report = run_scanner(context, monkeypatch, paths)
+    _, report = run_scanner(context, monkeypatch, paths)
 
     _others_survive(report)
-    assert getattr(scanner, "inputs_not_scanned", []) == []
+    assert "skipped" not in description(report)
     assert_no_ash_warning(capture)
 
 
@@ -131,40 +132,35 @@ UNREADABLE = {
 
 
 @pytest.mark.parametrize("case", list(UNREADABLE), ids=list(UNREADABLE))
-def test_a_file_the_scanner_cannot_read_is_named_in_the_log_and_the_results(
+def test_a_file_the_scanner_cannot_read_is_named_in_the_log_and_the_report(
     case, tmp_path, monkeypatch, capture
 ):
     build, reason_start = UNREADABLE[case]
     context = plugin_context(tmp_path, monkeypatch)
     paths = _stage(context, build())
-    scanner, report = run_scanner(context, monkeypatch, paths)
+    _, report = run_scanner(context, monkeypatch, paths)
 
     _others_survive(report)
     assert_ash_warning_naming(capture, ".mcp.json", "skipped", reason_start)
     assert f".mcp.json: skipped, {reason_start}" in description(report)
-    recorded = getattr(scanner, "inputs_not_scanned", None)
-    assert recorded is not None and len(recorded) == 1
-    assert recorded[0]["path"] == ".mcp.json"
-    assert recorded[0]["reason"].startswith(reason_start)
-    assert_not_echoed(ash_messages(capture) + [description(report), str(recorded)])
+    assert_not_echoed(ash_messages(capture) + [description(report)])
 
 
-def test_a_truncated_file_records_the_position_its_parser_gave(
+def test_a_truncated_file_is_named_with_the_position_its_parser_gave(
     tmp_path, monkeypatch, capture
 ):
     text = _truncated()
     expected = _parse_error_reason(text)
     context = plugin_context(tmp_path, monkeypatch)
     paths = _stage(context, text)
-    scanner, _ = run_scanner(context, monkeypatch, paths)
+    _, report = run_scanner(context, monkeypatch, paths)
 
-    assert getattr(scanner, "inputs_not_scanned", None) == [
-        {"path": ".mcp.json", "reason": expected}
-    ]
+    assert f".mcp.json: skipped, {expected}" in description(report)
+    assert_ash_warning_naming(capture, ".mcp.json", expected)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="needs symbolic links")
-def test_a_config_linking_out_of_the_tree_is_refused_loudly_and_recorded(
+def test_a_config_linking_out_of_the_tree_is_refused_loudly(
     tmp_path, monkeypatch, capture
 ):
     outside = tmp_path / "elsewhere" / "mcp.json"
@@ -173,19 +169,14 @@ def test_a_config_linking_out_of_the_tree_is_refused_loudly_and_recorded(
     context = plugin_context(tmp_path, monkeypatch)
     paths = _stage(context, None)
     paths[paths.index(Path(context.source_dir) / ".mcp.json")].symlink_to(outside)
-    scanner, report = run_scanner(context, monkeypatch, paths)
+    _, report = run_scanner(context, monkeypatch, paths)
 
     _others_survive(report)
     assert "/mcpServers/files" not in finding_pointers(report)
     assert_ash_warning_naming(
         capture, ".mcp.json", "the path is not read under the scanned-tree rule"
     )
-    assert getattr(scanner, "inputs_not_scanned", None) == [
-        {
-            "path": ".mcp.json",
-            "reason": "the path is not read under the scanned-tree rule",
-        }
-    ]
+    assert ".mcp.json: skipped, the path is not read" in description(report)
 
 
 def test_the_converter_records_the_same_file_as_a_failed_input(
@@ -202,16 +193,3 @@ def test_the_converter_records_the_same_file_as_a_failed_input(
     assert failed.kind == "input"
     assert failed.reason == expected
     assert CANARY not in failed.model_dump_json()
-
-
-def test_the_record_belongs_to_the_source_target_only(tmp_path, monkeypatch, capture):
-    context = plugin_context(tmp_path, monkeypatch)
-    paths = _stage(context, _truncated())
-    scanner, _ = run_scanner(context, monkeypatch, paths)
-    assert getattr(scanner, "inputs_not_scanned", None) == [
-        {"path": ".mcp.json", "reason": _parse_error_reason(_truncated())}
-    ]
-
-    scanner.scan(target=Path(context.source_dir), target_type="converted")
-
-    assert getattr(scanner, "inputs_not_scanned", None) == []

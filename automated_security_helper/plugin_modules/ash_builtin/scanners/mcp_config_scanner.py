@@ -914,7 +914,6 @@ class McpConfigScanner(ScannerPluginBase[McpConfigScannerConfig]):
         self.command = "ash-mcp-config-scanner"
         self.tool_type = ScannerToolType.SAST
         self.tool_version = None
-        self.inputs_not_scanned = []
         super().model_post_init(context)
 
     def _forced_binary_precluded_reason(self) -> Optional[str]:
@@ -951,31 +950,26 @@ class McpConfigScanner(ScannerPluginBase[McpConfigScannerConfig]):
     def _read_entries(
         self, path: str, display: str, notes: List[str]
     ) -> List[McpServerEntry]:
-        """The entries of one config file; a file that cannot be read adds a note.
-
-        The same file is put in ``inputs_not_scanned``, the record a scanner keeps for
-        an input it found and did not scan, so the results say which config the
-        policy checks never read, with the converter on or off.
-        """
-
-        def skipped(reason: str) -> List[McpServerEntry]:
-            notes.append(f"{display}: skipped, {reason}")
-            self.inputs_not_scanned.append({"path": display, "reason": reason})
-            return []
-
+        """The entries of one config file; a file that cannot be read adds a note."""
         try:
             with open_in_scanned_tree(path, self.context.source_dir) as handle:
                 data = handle.read(MAX_CONFIG_BYTES + 1)
         except TreeInputRefused:
-            return skipped("the path is not read under the scanned-tree rule")
+            notes.append(
+                f"{display}: skipped, the path is not read under the scanned-tree rule"
+            )
+            return []
         except OSError:
-            return skipped("the file could not be read")
+            notes.append(f"{display}: skipped, the file could not be read")
+            return []
         if len(data) > MAX_CONFIG_BYTES:
-            return skipped("the file is too large")
+            notes.append(f"{display}: skipped, the file is too large")
+            return []
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError:
-            return skipped("the file is not UTF-8")
+            notes.append(f"{display}: skipped, the file is not UTF-8")
+            return []
         found: List[str] = []
         try:
             entries = parse_mcp_config_text(text, display, notes=found)
@@ -985,7 +979,8 @@ class McpConfigScanner(ScannerPluginBase[McpConfigScannerConfig]):
         except McpConfigParseError as error:
             where = f" at line {error.line}, column {error.col}" if error.line else ""
             # The reason names a position and never quotes the file.
-            return skipped(f"{error.reason}{where}")
+            notes.append(f"{display}: skipped, {error.reason}{where}")
+            return []
 
     # -- results -----------------------------------------------------------------
 
@@ -1103,8 +1098,6 @@ class McpConfigScanner(ScannerPluginBase[McpConfigScannerConfig]):
         self.start_time = None
         self.end_time = None
         self.output = []
-        # Per target, as the record of a scanner that reports one is.
-        self.inputs_not_scanned = []
         self._reset_errors()
         errors_before = len(self.errors)
 
