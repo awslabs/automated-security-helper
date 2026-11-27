@@ -342,6 +342,8 @@ A refusal or a git failure returns `success: false` with an `error_type`: `clone
 
 A re-delivery needs room for both trees at once, because the new clone is made beside the delivered source, which is deleted only after it. When the disk is short, call `clear_source` first to free the delivered one. A clone, fetch or checkout that fails for want of space returns `git_clone_failed` or `git_checkout_failed` with git's own message, and that advice added when the session has a delivered source to free.
 
+A delivery onto a volume that folds case or Unicode normalization succeeds even when the volume could not write every path of the tree: git writes one file of each group of repository paths that differ only that way. The response then names the paths of every such group, the one written and the ones the tree lacks, in `collided_paths` (the first 20, each control character written as its escape), and counts them in `collided_paths_total`; neither key is there when the tree is whole. For a ref the checkout prints no report of its own, so one read-only `git ls-files` follows it, with 10 minutes of its own; a listing that fails or runs longer is logged on the server, and the delivery succeeds without the two keys.
+
 On failure, `error_type` is one of `clone_host_not_permitted`, `clone_ref_not_permitted`, `clone_timed_out`, `clone_too_large`, `clone_tree_unreadable`, `clone_url_not_permitted`, `git_checkout_failed`, `git_clone_failed`, `invalid_clone_depth`, `invalid_session_id`, `local_clone_source_refused`, `session_identity_required`, `session_workspace_unavailable`, `source_delivery_busy` and `ssh_key_not_registered`, or the class name of an exception.
 
 ## set_source_image

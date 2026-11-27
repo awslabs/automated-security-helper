@@ -666,6 +666,23 @@ TOOL_NOTES: dict[str, dict] = {
                 "`git_checkout_failed` with git's own message, and that advice added when "
                 "the session has a delivered source to free."
             ),
+            {
+                "needs": ["collided_paths", "collided_paths_total"],
+                "text": (
+                    "A delivery onto a volume that folds case or Unicode normalization "
+                    "succeeds even when the volume could not write every path of the "
+                    "tree: git writes one file of each group of repository paths that "
+                    "differ only that way. The response then names the paths of every "
+                    "such group, the one written and the ones the tree lacks, in "
+                    "`collided_paths` (the first 20, each control character written as "
+                    "its escape), and counts them in `collided_paths_total`; neither "
+                    "key is there when the tree is whole. For a ref the checkout prints "
+                    "no report of its own, so one read-only `git ls-files` follows it, "
+                    "with 10 minutes of its own; a listing that fails or runs longer is "
+                    "logged on the server, and the delivery succeeds without the two "
+                    "keys."
+                ),
+            },
         ],
     },
     "set_source_zip_finalize": {
