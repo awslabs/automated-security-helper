@@ -5,7 +5,9 @@ nothing: the files an earlier rule excluded stay excluded. An ignore file refuse
 for a second hard link is not read, so its negations bring nothing back either. The
 rules stay as they are (a rule that cannot be applied is not applied; the refusal
 of a file with a second hard link is kept); each time, the files left out are
-named, never the rule's text and never a refused file's content.
+named, never the rule's text and never a refused file's content. A directory the
+walk never entered, because another rule prunes it, is named with the number of
+files in it.
 """
 
 from __future__ import annotations
@@ -182,6 +184,70 @@ def test_a_hard_linked_ignore_file_in_a_directory_named_with_a_colon_and_space(
         f"{directory}/keep.log",
     )
     assert "a.log" not in record.getMessage()
+
+
+@pytest.mark.skipif(not hasattr(os, "link"), reason="the platform has no hard links")
+def test_a_directory_pruned_below_an_ignore_file_with_a_second_hard_link_is_named(
+    tmp_path, monkeypatch, capture
+):
+    tree = build_tree(
+        tmp_path / "tree",
+        {
+            ".gitignore": "build/\n",
+            "a/.gitignore": f"# {CANARY}\n!build/\n",
+            "a/app.py": "print('app')\n",
+            "a/build/gen.py": "GEN = 1\n",
+            "a/build/more.py": "MORE = 2\n",
+        },
+    )
+    (tree / "docs").mkdir()
+    os.link(tree / "a" / ".gitignore", tree / "docs" / "ignore-copy.txt")
+
+    scanned = _scan(monkeypatch, tmp_path, tree)
+
+    assert scanned == [
+        ".gitignore",
+        "a/.gitignore",
+        "a/app.py",
+        "docs/ignore-copy.txt",
+    ]
+    follow_ups = [
+        record.getMessage()
+        for record in ash_warnings(capture)
+        if "no negation in it brings back" in record.getMessage()
+    ]
+    assert len(follow_ups) == 1, ash_messages(capture)
+    assert "a/.gitignore" in follow_ups[0]
+    assert "a/build/ (2 files)" in follow_ups[0]
+    assert_not_echoed(ash_messages(capture))
+
+
+def test_a_directory_pruned_below_a_negation_that_cannot_be_compiled_is_named(
+    tmp_path, monkeypatch, capture
+):
+    tree = build_tree(
+        tmp_path / "tree",
+        {
+            ".gitignore": "out*/\n",
+            "a/.gitignore": "!out-?/\n",
+            "a/app.py": "print('app')\n",
+            "a/out-1/gen.py": "GEN = 1\n",
+            "a/out-1/more.py": "MORE = 2\n",
+        },
+    )
+    refusing_glob(monkeypatch, "out-?")
+
+    scanned = _scan(monkeypatch, tmp_path, tree)
+
+    assert scanned == [".gitignore", "a/.gitignore", "a/app.py"]
+    assert_ash_warning_naming(capture, "Skipped ignore rule")
+    record = assert_ash_warning_naming(
+        capture,
+        "brings back none of",
+        "${SOURCE_DIR}/a/.gitignore",
+        "a/out-1/ (2 files)",
+    )
+    assert_not_echoed([record.getMessage()], value="out-?")
 
 
 def _plain_tree(tmp_path: Path) -> Path:
