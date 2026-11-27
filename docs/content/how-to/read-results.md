@@ -286,7 +286,8 @@ do not list it. It shows in three places:
   with the number of results read, the number of parts repaired, and each kind of repair
   with its count.
 - The SARIF ASH writes. The repair is a warning notification on the scanner's run, and a
-  warning fails no scan.
+  warning fails no scan. A bill of materials has no run, so syft's repairs are in the
+  other two places only.
 - `ash.log`. One warning per scanner and target.
 
 Each repair is named by kind and by where it was, as field names and list positions. The
@@ -294,10 +295,16 @@ record never holds a value from the report, a path, a host or a user name.
 
 A left-out result does not keep the finding. When a result is unreadable in a way ASH
 cannot repair without guessing, such as a missing message or a severity level the format
-does not allow, ASH leaves that one result out and keeps the rest of the report. The
-`output_left_out` record counts it under `left_out`. The text, Markdown and HTML reports
-list one line for each such scanner, under "Scanner output ASH could not read", whatever
-its status is and whether or not the report includes its summary. In the text report:
+does not allow, ASH leaves that one result out and keeps the rest of the report. For
+syft's bill of materials the part left out is a component, and the line says so. A
+report that is damaged outside its results, such as a run that names no tool, is still
+refused whole: the scanner is `ERROR` and its row carries no `output_left_out` record,
+since nothing of the report was kept. The `output_left_out` record counts a result left
+out under `left_out`; a scanner that audits one target in several batches or lockfiles
+has one record for the target. The text, Markdown and HTML reports list one line for
+each such scanner, under "Scanner output ASH could not read", whatever its status is and
+whether or not the report includes its summary. The line gives the scanner's total over
+every target it scanned. In the text report:
 
 ```text
 Scanner output ASH could not read:
