@@ -898,7 +898,7 @@ def test_a_part_the_table_does_not_admit_is_refused_as_before(base, mutate):
     assert _errors_of(ingested.value) == _errors_of(plain.value)
 
 
-def test_the_repairs_made_before_a_refusal_are_kept_and_only_the_remaining_errors_are_raised():
+def test_the_repairs_made_before_a_refusal_are_not_counted_and_only_the_remaining_errors_are_raised():
     doc = copy.deepcopy(_BASES["gitleaks"])
     _region(doc, 0)["startLine"] = 0
     _result(doc, 1).pop("message")
@@ -907,10 +907,9 @@ def test_the_repairs_made_before_a_refusal_are_kept_and_only_the_remaining_error
     with pytest.raises(ValidationError) as refused:
         ingest_sarif(doc, record)
 
-    assert record.repaired == 1
-    assert [e["code"] for e in record.summary()["elements"]] == [
-        "region_line_unreadable"
-    ]
+    # The line-0 region was repaired on the way, and the report was then refused:
+    # nothing the report keeps changed, so the record holds nothing.
+    assert record.is_empty and record.summary() is None
     errors = refused.value.errors(include_input=False)
     assert [tuple(e["loc"]) for e in errors] == [("runs", 0, "results", 1, "message")]
 
@@ -927,16 +926,24 @@ def test_a_document_of_another_shape_is_refused_not_guessed_at():
         {"not": "sarif"},
         {"error": "the tool could not read the template", "code": 2},
         {"$schema": "https://example.com/other.json", "note": "x"},
+        {"$schema": "https://json.schemastore.org/sarif-2.1.0.json", "note": "x"},
         {"results": [{"ruleId": "r"}]},
     ],
-    ids=["one unknown key", "a tool's error object", "another schema", "a result list"],
+    ids=[
+        "one unknown key",
+        "a tool's error object",
+        "another schema",
+        "SARIF's own schema name and no run or version",
+        "a result list",
+    ],
 )
 def test_a_json_object_that_is_not_a_sarif_log_is_refused_and_not_repaired_to_an_empty_one(
     raw,
 ):
-    """Every key such a document holds is one the model does not define, so
-    dropping them would leave a report with no run, which a reader takes for a
-    scan that found nothing."""
+    """The rule is that a document is a SARIF log when it has a ``runs`` or a
+    ``version`` key; a ``$schema`` key does not make it one, though the model
+    defines it. Such a document is refused as it is: dropping its other keys would
+    leave a report with no run, which a reader takes for a scan that found nothing."""
     record = IngestRecord()
 
     with pytest.raises(ValidationError):
@@ -1366,7 +1373,7 @@ def test_a_document_takes_at_most_ten_thousand_changes_then_is_refused():
         with pytest.raises(ValidationError):
             ingest_sarif(doc, record)
 
-    assert record.repaired == 10_000
+    assert record.is_empty
     assert 1 <= validate.call_count <= 9
 
 
@@ -2189,3 +2196,80 @@ def test_absorbing_keeps_to_the_most_elements_a_record_names():
     assert len(summary["elements"]) == 50
     assert summary["elements_not_listed"] == 11
     assert summary["repaired"] == 61
+
+
+# --------------------------------------------------------------------------- #
+# What a refused or empty read leaves on the record
+# --------------------------------------------------------------------------- #
+
+
+#: The byte-order mark as text.
+_MARK = chr(0xFEFF)
+
+
+def _a_document_with_a_repair_and_one_part_that_cannot_be_repaired() -> dict:
+    result = {
+        "ruleId": "r-one",
+        "message": {"text": "found"},
+        "locations": [
+            {
+                "physicalLocation": {
+                    "artifactLocation": {"uri": "a.py"},
+                    "region": {"startLine": 0},
+                }
+            }
+        ],
+    }
+    unreadable = {"ruleId": "r-two"}
+    return {
+        "version": "2.1.0",
+        "runs": [{"tool": {"driver": {"name": "t"}}, "results": [result, unreadable]}],
+    }
+
+
+def test_a_refused_document_leaves_the_record_as_it_found_it():
+    """The line-0 region is repaired on the way, then the second result is refused
+    for its missing message. The report is not kept, so the repair is not counted;
+    what the record held before the document (a mark noted by the reader) stays."""
+    record = IngestRecord()
+    record.note("rewritten", "bom")
+    before = record.summary()
+
+    with pytest.raises(ValidationError):
+        ingest_sarif(
+            _a_document_with_a_repair_and_one_part_that_cannot_be_repaired(), record
+        )
+
+    assert record.summary() == before
+    assert record.repaired == 1 and record.left_out == 0
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        pytest.param(
+            lambda: read_json_tolerant(b"\xef\xbb\xbf", IngestRecord()), id="bytes"
+        ),
+        pytest.param(lambda: read_json_text_tolerant(_MARK, IngestRecord()), id="text"),
+    ],
+)
+def test_a_mark_with_nothing_after_it_reads_as_an_empty_file(read):
+    assert read() is None
+
+
+@pytest.mark.parametrize("blank", ["", " \n\t", _MARK, _MARK + " \n"])
+def test_an_empty_or_blank_file_notes_nothing(blank):
+    record = IngestRecord()
+
+    assert read_json_text_tolerant(blank, record) is None
+    assert read_json_tolerant(blank.encode("utf-8"), record) is None
+
+    assert record.summary() is None
+
+
+def test_a_mark_before_a_document_is_still_noted():
+    record = IngestRecord()
+
+    assert read_json_tolerant(b"\xef\xbb\xbf{}", record) == {}
+
+    assert record.repaired == 1
