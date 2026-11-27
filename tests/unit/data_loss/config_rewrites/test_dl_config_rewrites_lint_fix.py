@@ -173,12 +173,19 @@ def test_the_fix_rewrites_a_value_the_model_refuses_says_so_and_lint_still_refus
     """The fix writes the parsed settings, so a value the model refuses is kept as
     written, and it says so: the Fixed line and the warning that names the comment
     lines the rewrite removed. Lint's check of the written file still refuses the
-    value, so the command ends with its own refusal sentence and exit 3."""
+    value: the listing it prints after the fix names the field, and the command
+    prints its own refusal sentence and exits 3."""
     write_text(cfg, LINT_FIXTURE.replace(old, new, 1))
     result = _lint_fix(cfg)
     assert isinstance(result.exception, SystemExit), result.output
     assert result.exit_code == 3, result.output
     assert needle in result.output, result.output
+    # The listing of the written file's issues, which the command prints when they
+    # differ from the first lint's (the fix removed one). The needle above is met by
+    # the first lint's listing already, so it is read here after this header.
+    _, header, remaining = result.output.partition("Remaining after the fixes:")
+    assert header, result.output
+    assert needle in remaining, result.output
     # The command's own sentence, which the issue lines above it do not hold.
     assert "A scan refuses this configuration (exit 3)" in result.output, result.output
     # The file was written, and the rewrite said what it removed.
