@@ -88,9 +88,16 @@ def _blank(value: Optional[str]) -> bool:
 
 
 class FetchKind(str, Enum):
-    """What the scanner reaches the network for, as ASH invokes it."""
+    """What the scanner reaches the network for, as ASH invokes it.
 
-    #: Nothing found at the adapter's bytes.
+    A send of the tool's own that ASH turns off is declared as well, as
+    ``Fetched.VENDOR_REPORT`` under ``CONTENT_FETCH``: the register names what the
+    tool would send, not only what ASH lets out.
+    """
+
+    #: Nothing found at the adapter's bytes, and no send of the tool's own that ASH
+    #: turns off. A scanner that declares ``Fetched.VENDOR_REPORT`` is
+    #: ``CONTENT_FETCH``.
     NONE = "none"
     #: Only the tool's own update check or telemetry, which ASH kills by
     #: environment (``OFFLINE_TOOL_ENVIRONMENT``) and which carries nothing derived
@@ -99,8 +106,12 @@ class FetchKind(str, Enum):
     #: ``Fetched.VENDOR_REPORT`` under ``CONTENT_FETCH``, whether or not ASH turns
     #: it off.
     TOOL_UPDATES_ONLY = "tool_updates_only"
-    #: Rulesets, vulnerability databases, advisories, package metadata,
-    #: policies, module sources, issuer verification.
+    #: Every named exchange except the upload of the scanned source. Most fetch
+    #: content: rulesets, vulnerability databases, advisories, policies, module
+    #: sources, package downloads, an image's digest. Some send something derived
+    #: from the scan, and are declared under this kind too: package metadata, issuer
+    #: verification, and a vendor report (``Fetched.VENDOR_REPORT``), which a scanner
+    #: declares whether or not ASH turns the send off.
     CONTENT_FETCH = "content_fetch"
     #: The scanned source itself leaves the host. Never to be read as a mere
     #: ruleset fetch.
@@ -108,7 +119,11 @@ class FetchKind(str, Enum):
 
 
 class Fetched(str, Enum):
-    """The named artifacts a content fetch or an upload moves."""
+    """The named artifacts an exchange moves.
+
+    Content the tool fetches, something derived from the scan that it sends out, or
+    the scanned source itself, uploaded (``FetchKind.SERVICE_UPLOAD``).
+    """
 
     RULESET_REGISTRY = "ruleset_registry"
     VULN_DB = "vuln_db"
