@@ -569,9 +569,12 @@ def discard_record(path: Optional[Path]) -> None:
         os.close(fd)
 
 
-#: How many characters of a repeated key a message shows. A key is text the record
-#: chose, with no bound on its length, so the rest is cut and counted. The record's
-#: file name and the pointer, which say where the repeat is, are never cut.
+#: How many characters of text a record chose a message shows: a repeated key, the
+#: pointer to the object that repeats it (every ancestor key, joined) and the
+#: revision the image build names. None of them has a bound on its length, so each
+#: is cut and counted, the pointer as a whole (a cut of each ancestor alone would
+#: not bound a deep one). The record's file name, which says which file holds the
+#: repeat, is never cut.
 _REPEATED_KEY_SHOWN_CHARACTERS = 80
 
 
@@ -580,9 +583,9 @@ def cut_and_counted(text: str) -> str:
 
     Text a record chose has no bound on its length, so a message that quotes it
     shows the first characters up to the bound and says how long the whole was.
-    The cut is made on the text as written: the caller shows the whole message once,
-    on one line, afterwards. One cut for a repeated key and for the revision the
-    image build names.
+    The cut is made on the text as it stands: the caller shows the whole message
+    once, on one line, afterwards. One cut for a repeated key, the pointer to it
+    and the revision the image build names.
     """
     if len(text) > _REPEATED_KEY_SHOWN_CHARACTERS:
         return f"{text[:_REPEATED_KEY_SHOWN_CHARACTERS]}... ({len(text)} characters)"
@@ -590,14 +593,21 @@ def cut_and_counted(text: str) -> str:
 
 
 def repeated_key_text(error: RepeatedKeyError) -> str:
-    """What ``error`` says, with a key longer than the bound cut and counted.
+    """What ``error`` says, with the key and the pointer cut and counted.
 
-    The wording is RepeatedKey's own (``describe``); only the key is shortened, to
-    its first characters and its length. The text is for a caller to build a
-    message from and then show once, on one line, as a whole.
+    The wording is RepeatedKey's own (``describe``); the key is shortened to its
+    first characters and its length, and so is the pointer, which joins every
+    ancestor key of the repeat and so has no bound of its own. The pointer is
+    already written out, escapes included, so a cut can end inside one. The text is
+    for a caller to build a message from and then show once, on one line, as a
+    whole.
     """
     repeat = error.repeat
-    return replace(repeat, key=cut_and_counted(repeat.key)).describe()
+    return replace(
+        repeat,
+        key=cut_and_counted(repeat.key),
+        pointer=cut_and_counted(repeat.pointer),
+    ).describe()
 
 
 def _parse_record_file(fd: int, file_name: str) -> Tuple[Optional[Any], Optional[str]]:
@@ -606,8 +616,9 @@ def _parse_record_file(fd: int, file_name: str) -> Tuple[Optional[Any], Optional
     The reason is None when the file is gone (a race with another start: nothing
     to say). It holds no value from the file. A key written twice is refused,
     since the last one would otherwise name another run's container, and the
-    reason names that key and where it repeats: the key cut at a fixed length
-    (:func:`repeated_key_text`), the message that quotes it shown on one line.
+    reason names that key and where it repeats: the key and the pointer cut at a
+    fixed length (:func:`repeated_key_text`), the message that quotes them shown on
+    one line.
     """
     try:
         handle = os.open(file_name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)

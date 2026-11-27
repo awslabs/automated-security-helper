@@ -25,8 +25,10 @@ from tests.unit.data_loss.container_records.dl_repeated_key_rows import (
     KEY_ROW_IDS,
     KEY_ROWS,
     cut_key,
+    cut_pointer,
     huge_key,
     text_repeating_a_key,
+    text_repeating_a_key_under_a_huge_key,
 )
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     CANARY,
@@ -168,6 +170,26 @@ def test_a_key_of_a_megabyte_is_cut_and_counted(ash, capture):
         capture,
         "Failed to read direct_url.json: "
         f"key '{cut}' appears more than once at the top level, "
+        "falling back to latest revision",
+    )
+    message = said.getMessage()
+
+    assert revision == BUILT
+    assert len(message) < 1000
+    assert_not_echoed(ash_messages(capture))
+
+
+def test_a_pointer_of_a_megabyte_is_cut_and_counted(ash, capture):
+    # The repeated key is short; the key above it is a megabyte, and the pointer to
+    # the repeat joins it, so a cut of the key alone leaves the message that long.
+    ash.write_record(text_repeating_a_key_under_a_huge_key(valid_record()))
+    cut = cut_pointer(container_leftovers._REPEATED_KEY_SHOWN_CHARACTERS)
+
+    revision = rac.get_ash_revision()
+    said = assert_ash_warning_naming(
+        capture,
+        "Failed to read direct_url.json: "
+        f"key 'x' appears more than once in the object at {cut}, "
         "falling back to latest revision",
     )
     message = said.getMessage()
@@ -456,6 +478,28 @@ def test_a_key_of_a_megabyte_is_cut_and_counted_when_the_local_build_has_no_tree
         "direct_url.json at ",
         "could not be read as an install record "
         f"(key '{cut}' appears more than once at the top level)",
+    )
+    message = said.getMessage()
+
+    assert len(message) < 1000
+    assert_not_echoed(ash_messages(capture))
+
+
+def test_a_pointer_of_a_megabyte_is_cut_and_counted_when_the_local_build_has_no_tree(
+    ash, tmp_path, capture
+):
+    tree = make_source_tree(tmp_path)
+    document = {"url": tree.as_uri(), "dir_info": {}}
+    ash.write_record(text_repeating_a_key_under_a_huge_key(document))
+    cut = cut_pointer(container_leftovers._REPEATED_KEY_SHOWN_CHARACTERS)
+
+    with pytest.raises(FileNotFoundError):
+        rac._find_dockerfile("LOCAL")
+    said = assert_ash_warning_naming(
+        capture,
+        "direct_url.json at ",
+        "could not be read as an install record "
+        f"(key 'x' appears more than once in the object at {cut})",
     )
     message = said.getMessage()
 

@@ -12,14 +12,18 @@ from pathlib import Path
 
 import pytest
 
+from automated_security_helper.interactions import container_leftovers
 from automated_security_helper.utils import ash_install
+from automated_security_helper.utils.repeated_keys import RepeatedKey, RepeatedKeyError
 from tests.unit.data_loss.container_records.dl_ascii_failure import ascii_failure
 from tests.unit.data_loss.container_records.dl_repeated_key_rows import (
     KEY_ROW_IDS,
     KEY_ROWS,
     cut_key,
+    cut_pointer,
     huge_key,
     text_repeating_a_key,
+    text_repeating_a_key_under_a_huge_key,
 )
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     CANARY,
@@ -233,6 +237,46 @@ def test_a_key_of_a_megabyte_is_cut_and_counted(dist_info, capture, pointer, whe
     assert hint == RELEASE
     assert len(message) < 1000
     assert_not_echoed(ash_messages(capture))
+
+
+def test_a_pointer_of_a_megabyte_is_cut_and_counted(dist_info, capture):
+    # The repeated key is short; the key above it is a megabyte, and the pointer to
+    # the repeat joins it, so a cut of the key alone leaves the message that long.
+    _install(dist_info, text_repeating_a_key_under_a_huge_key(_record()))
+    cut = cut_pointer(ash_install._REPEATED_KEY_SHOWN_CHARACTERS)
+
+    hint = ash_install.ash_install_arguments()
+    said = assert_ash_warning_naming(
+        capture,
+        "direct_url.json",
+        f"writes a key twice (key 'x' appears more than once in the object at {cut})",
+    )
+    message = said.getMessage()
+    # The reason is also what the process remembers it said, for as long as it runs.
+    remembered = [len(reason) for reason in ash_install._UNUSABLE_SAID]
+
+    assert hint == RELEASE
+    assert len(message) < 1000
+    assert remembered
+    assert max(remembered) < 1000
+    assert_not_echoed(ash_messages(capture))
+
+
+def test_the_container_sweep_and_the_install_hint_cut_at_one_bound():
+    sweep = container_leftovers._REPEATED_KEY_SHOWN_CHARACTERS
+    hint = ash_install._REPEATED_KEY_SHOWN_CHARACTERS
+
+    assert sweep == hint
+
+
+def test_the_container_sweep_and_the_install_hint_cut_a_key_and_a_pointer_alike():
+    error = RepeatedKeyError(RepeatedKey(huge_key(), "/" + huge_key()))
+
+    from_the_sweep = container_leftovers.repeated_key_text(error)
+    from_the_hint = ash_install._repeated_key_text(error)
+    alike = from_the_sweep == from_the_hint
+
+    assert alike
 
 
 def test_a_truncated_record_is_named(dist_info, capture):

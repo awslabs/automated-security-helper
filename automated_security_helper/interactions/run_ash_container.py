@@ -411,8 +411,9 @@ def get_ash_revision(quiet: bool = False) -> str | None:
                     "release tag when it has one."
                 )
         # OSError: a record that cannot be read. ValueError covers JSONDecodeError and
-        # a record that is not UTF-8. A key written twice is named, cut at a fixed
-        # length: it is text from the record. The whole message is shown once.
+        # a record that is not UTF-8. A key written twice is named, the key and the
+        # pointer to it cut at a fixed length: they are text from the record. The
+        # whole message is shown once.
         except (OSError, ValueError, KeyError, TypeError, RecursionError) as e:
             why = repeated_key_text(e) if isinstance(e, RepeatedKeyError) else e
             warning(
@@ -1473,7 +1474,8 @@ def _recorded_direct_url() -> object:
         elif isinstance(error, RecursionError):
             reason = "it nests too deeply to read"
         elif isinstance(error, RepeatedKeyError):
-            # The key is text from the record: named, cut at a fixed length.
+            # The key and its pointer are text from the record: named, each cut at
+            # a fixed length.
             reason = repeated_key_text(error)
         else:
             reason = str(error)
