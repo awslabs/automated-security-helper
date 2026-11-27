@@ -298,8 +298,8 @@ def test_a_scanner_whose_only_count_is_a_boolean_still_fails_the_exit_count(
         )
         record_reports_written(model, [("ash.sarif", "sarif")])
     # Without a baseline a dict-result finding never qualifies under a minimum
-    # severity above "none" (an existing limit of the exit count, outside this
-    # group), so the fallback count is measured with no minimum.
+    # severity above "none" (an existing limit of the exit count), so the
+    # fallback count is measured with no minimum.
     opts = ScanOptions(
         source_dir=tmp_path,
         output_dir=tmp_path / "out",

@@ -206,7 +206,7 @@ def test_an_unknown_top_level_field_is_absent_from_the_answer_and_not_named(
 ):
     """The model ignores a top-level field it does not define and says nothing.
 
-    The silent drop sits in the model, which this group does not own; this case
+    The silent drop sits in the model, which this test does not change; this case
     pins what the reader does today so a later report for it is a visible change.
     """
     mutated = with_member(RESULTS_DOCUMENT, "", "extra_field", 1)
