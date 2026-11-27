@@ -104,8 +104,9 @@ def _padded(text: str, size: int) -> str:
 
 
 def _deep() -> str:
+    """Arrays nested past the limit, with the planted value at the bottom."""
     depth = json_spans.MAX_DEPTH + 5
-    return '{"mcpServers": ' + "[" * depth + "]" * depth + "}"
+    return '{"mcpServers": ' + "[" * depth + f'"{_PACKAGE}"' + "]" * depth + "}"
 
 
 def _truncated() -> str:
@@ -124,7 +125,7 @@ UNREADABLE = {
         "the file is not UTF-8",
     ),
     "oversized": (
-        lambda: _padded(json_text(DOCUMENT), MAX_CONFIG_BYTES + 1),
+        lambda: _padded(json_text(_RENAMED), MAX_CONFIG_BYTES + 1),
         "the file is too large",
     ),
     "out-of-range": (_deep, "nesting too deep at line 1"),
