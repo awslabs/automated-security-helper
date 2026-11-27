@@ -42,6 +42,7 @@ from automated_security_helper.utils.error_text import redact_then_split
 from automated_security_helper.utils.git_command import git_argv, resolved_git
 from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
 from automated_security_helper.utils.output_dir_links import OUTPUT_GITIGNORE
+from automated_security_helper.utils.repeated_keys import loads_refusing_repeated_keys
 from automated_security_helper.utils.scan_output_dirs import (
     SCAN_SET_RUN_FILE_NAME,
     SCAN_START_FILE_NAMES,
@@ -3854,12 +3855,15 @@ def _record_this_run_wrote(output_path: Path, run_id: str) -> Optional[Dict[str,
     or another run's. Damaged includes a record that parses but is not the shape
     :func:`_write_lists` writes (an ``inputs`` object holding the keys
     :func:`_scan_set_inputs` returns, and ``sha256`` as a map or null): it names
-    no owner, so the next call writes the pair again. A record
-    whose ``sha256`` is null marks a pair the run wrote but no call may read back
-    (a name with a newline in it).
+    no owner, so the next call writes the pair again. It also includes a record
+    in which an object writes a key twice: JSON keeps the last copy, so which
+    run, inputs, settings or digests the record named would depend on where each
+    copy sits, and a changed list whose digest is written last would be read
+    back. A record whose ``sha256`` is null marks a pair the run wrote but no
+    call may read back (a name with a newline in it).
     """
     try:
-        record = json.loads(
+        record = loads_refusing_repeated_keys(
             (output_path / SCAN_SET_RUN_FILE_NAME).read_text(encoding="utf-8")
         )
     except (OSError, ValueError):
