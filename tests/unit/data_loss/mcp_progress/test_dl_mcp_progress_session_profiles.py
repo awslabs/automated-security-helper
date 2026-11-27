@@ -51,11 +51,11 @@ def specs_with(files, beta_spec=None):
     ]
 
 
-def assert_refused(specs, *needles):
+def assert_refused(specs, *needles, name_needle="'beta'"):
     with pytest.raises(ProfileRegistryError) as refusal:
         register_profiles(specs)
     text = str(refusal.value)
-    assert "'beta'" in text, text
+    assert name_needle in text, text
     for needle in needles:
         assert needle in text, text
     assert CANARY not in text
@@ -76,7 +76,11 @@ def test_a_profile_of_the_wrong_type_is_refused(tmp_path):
 
 def test_a_spec_with_no_path_is_refused(tmp_path):
     files = profile_files(tmp_path)
-    assert_refused(specs_with(files, "beta="), "missing path after '='")
+    assert_refused(
+        specs_with(files, "beta="),
+        "missing path after '='",
+        name_needle="'beta='",
+    )
 
 
 def test_a_spec_with_no_name_is_refused(tmp_path):

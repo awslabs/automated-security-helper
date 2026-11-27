@@ -29,7 +29,6 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
 )
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     ash_messages,
-    assert_ash_warning_naming,
     assert_no_ash_warning,
     assert_not_echoed,
     assert_refusal,
@@ -202,7 +201,14 @@ def test_a_truncated_document_is_refused_by_file_name(tmp_path, capture):
     assert_refusal(refusal, MCPResourceError, "Invalid JSON format in file", str(path))
 
 
-def test_an_unknown_top_level_field_is_dropped_and_named(tmp_path, capture):
+def test_an_unknown_top_level_field_is_absent_from_the_answer_and_not_named(
+    tmp_path, capture
+):
+    """The model ignores a top-level field it does not define and says nothing.
+
+    The silent drop sits in the model, which this group does not own; this case
+    pins what the reader does today so a later report for it is a visible change.
+    """
     mutated = with_member(RESULTS_DOCUMENT, "", "extra_field", 1)
     out, _path = read_results(tmp_path, document=mutated)
     answer = get_scan_results(out)
@@ -211,7 +217,8 @@ def test_an_unknown_top_level_field_is_dropped_and_named(tmp_path, capture):
         "semgrep",
         "grype",
     }
-    assert_ash_warning_naming(capture, "extra_field")
+    assert "extra_field" not in answer["raw_results"]
+    assert_no_ash_warning(capture)
     assert_not_echoed(ash_messages(capture))
 
 

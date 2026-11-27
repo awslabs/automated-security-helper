@@ -66,7 +66,7 @@ def rows_of(reports):
 def test_the_control_gives_a_row_to_every_scanner(capture):
     assert rows_of(STOP_REPORTS) == CONTROL_ROWS
     result = scan_incompleteness(reports_model(copy.deepcopy(STOP_REPORTS)), gate=False)
-    assert result.could_not_stop == CONTROL_ROWS
+    assert list(result.could_not_stop) == CONTROL_ROWS
     assert bool(result) is True
     assert_no_ash_warning(capture)
 
