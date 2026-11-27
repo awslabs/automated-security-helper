@@ -20,7 +20,10 @@ it fails here.
 
 Each launch is read through a wrapper that calls the real launch function and
 returns what it returned, on the route the converter takes (the direct launch of
-the nbconvert it found, or the uv tool runner). This module is under
+the nbconvert it found, or the uv tool runner). The route is the one the
+converter's dependency check chooses for these notebooks, recorded as
+`route_chosen`; the check runs after the notebooks are written and named as the
+scan set, because with no notebook to convert it chooses none. This module is under
 ``tests/integration``, so it runs with ``--run-integration``. A host where
 nbconvert cannot be provided fails here rather than skipping.
 """
@@ -108,16 +111,28 @@ CASES = {
 
 
 @pytest.fixture
-def converter(test_plugin_context):
-    built = JupyterConverter(
-        context=test_plugin_context, config=JupyterConverterConfig()
-    )
-    if not built.validate_plugin_dependencies():
-        pytest.fail(
-            "nbconvert could not be provided, so the converter cannot be tested "
-            "against it; this test needs a nbconvert on the host or the network"
+def make_converter(test_plugin_context):
+    """Build the converter and ask whether nbconvert can run, as a scan does.
+
+    The check chooses the route nbconvert runs by (uv, or a jupyter-nbconvert it
+    verified on PATH) only when the tree holds a notebook to convert. With none it
+    answers True at once and chooses nothing, and the conversion then goes through
+    uv, which a host with no package index cannot use. So the test calls this after
+    it has written its notebooks and named them as the scan set, never before.
+    """
+
+    def build():
+        built = JupyterConverter(
+            context=test_plugin_context, config=JupyterConverterConfig()
         )
-    return built
+        if not built.validate_plugin_dependencies():
+            pytest.fail(
+                "nbconvert could not be provided, so the converter cannot be tested "
+                "against it; this test needs a nbconvert on the host or the network"
+            )
+        return built
+
+    return build
 
 
 @pytest.fixture
@@ -194,7 +209,7 @@ def _converted_text(context) -> dict[str, str]:
 @pytest.mark.parametrize("case", list(CASES), ids=list(CASES))
 def test_a_cell_nbformat_reports_invalid_is_accounted_for(
     case,
-    converter,
+    make_converter,
     test_plugin_context,
     monkeypatch,
     launches,
@@ -217,6 +232,13 @@ def test_a_cell_nbformat_reports_invalid_is_accounted_for(
         f"{jupyter_converter.__name__}.scan_set",
         lambda **kwargs: [str(path) for path in paths.values()],
     )
+    # The dependency check runs now that the notebooks exist and the scan set names
+    # them, so it chooses the route a scan of this tree would take.
+    converter = make_converter()
+    record_property("route_chosen", str(converter._nbconvert_route))
+    # What the check launched itself (a version probe, say) is not a conversion.
+    record_property("check_launches", str(len(launches)))
+    launches.clear()
 
     converter.convert()
 
