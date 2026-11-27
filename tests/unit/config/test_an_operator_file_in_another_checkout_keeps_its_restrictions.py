@@ -400,6 +400,31 @@ LISTS = {
     "allowed_command_prefixes": ([R], "/usr/local/bin/server"),
 }
 
+#: The bare program name npx. The scanner's matcher takes a prefix that is a bare name
+#: as exactly that command as written, and as no command that carries a path.
+BARE = "npx"
+#: Four ways to write a command path that normalizes to BARE: a leading dot and
+#: slash, a one-letter directory with two dots before the name, a dot and one
+#: backslash, and a trailing slash. As a path prefix each admits BARE, the dot-slash,
+#: dot-dot and backslash spellings of it and every file below a directory of that
+#: name; the bare name admits none of them but itself.
+PATH_SPELLINGS_OF_BARE = [
+    pytest.param("./" + BARE, id="a-dot-slash"),
+    pytest.param("x/../" + BARE, id="a-dot-dot-segment"),
+    pytest.param(".\\" + BARE, id="a-backslash"),
+    pytest.param(BARE + "/", id="a-trailing-slash"),
+]
+#: Commands to try against a prefix: the bare name, three path spellings of it, a
+#: file below a directory of that name, and the name under an absolute directory.
+COMMANDS = [
+    BARE,
+    "./" + BARE,
+    "x/../" + BARE,
+    ".\\" + BARE,
+    BARE + "/server",
+    "/usr/bin/" + BARE,
+]
+
 
 @pytest.mark.parametrize("check", BOOLEANS)
 def test_a_check_the_operator_turns_on_stays_on(check: str) -> None:
@@ -569,6 +594,85 @@ def test_a_command_prefix_not_under_the_operator_s_is_dropped(entry: str) -> Non
     _floors(config, trusted)
 
     assert _mcp(config).allowed_command_prefixes == [kept]
+
+
+@pytest.mark.parametrize("spelling", PATH_SPELLINGS_OF_BARE)
+def test_a_command_path_that_normalizes_to_the_operator_s_bare_name_is_dropped(
+    spelling: str,
+) -> None:
+    """As a path the entry admits files a scanned repository ships under that name.
+
+    The operator's bare name admits only the bare command, so the entry is not under
+    it. The operator's list holds two entries, so falling back to it cannot pass.
+    """
+    trusted = _mcp_document({"allowed_command_prefixes": [BARE, R]})
+    config = _mcp_document({"allowed_command_prefixes": [spelling, BARE]})
+
+    _floors(config, trusted)
+
+    assert _mcp(config).allowed_command_prefixes == [BARE]
+
+
+@pytest.mark.parametrize("spelling", PATH_SPELLINGS_OF_BARE)
+def test_a_narrowed_command_list_admits_no_command_the_operator_s_list_refuses(
+    spelling: str,
+) -> None:
+    from automated_security_helper.utils.mcp_config.model import (
+        command_prefix_matches,
+    )
+
+    def admitted(prefixes: List[str]) -> List[str]:
+        return [
+            command
+            for command in COMMANDS
+            if any(command_prefix_matches(command, prefix) for prefix in prefixes)
+        ]
+
+    # The scanner's own matcher: the bare name admits that command alone, and the
+    # spelling admits more, so the floor has something to take out.
+    assert admitted([BARE]) == [BARE]
+    assert set(admitted([spelling])) - set(admitted([BARE]))
+
+    trusted = _mcp_document({"allowed_command_prefixes": [BARE]})
+    config = _mcp_document({"allowed_command_prefixes": [spelling]})
+
+    _floors(config, trusted)
+
+    narrowed = _mcp(config).allowed_command_prefixes
+    assert [c for c in admitted(narrowed) if c not in admitted([BARE])] == []
+
+
+@pytest.mark.parametrize(
+    ("operator", "entries", "kept"),
+    [
+        pytest.param([BARE, R], [BARE], [BARE], id="the-same-bare-name"),
+        pytest.param(
+            [R],
+            [R + "/server", BARE],
+            [R + "/server"],
+            id="a-bare-name-under-a-directory",
+        ),
+        pytest.param(
+            [BARE, R],
+            ["/usr/local/bin/" + BARE, R + "/server"],
+            [R + "/server"],
+            id="a-command-path-under-a-bare-name",
+        ),
+        pytest.param(
+            ["./" + BARE], [BARE], [BARE], id="a-bare-name-under-a-path-that-spells-it"
+        ),
+    ],
+)
+def test_control_command_entries_are_kept_as_the_scanner_matches_them(
+    operator: List[str], entries: List[str], kept: List[str]
+) -> None:
+    """No row's kept list equals the operator's, so none passes by falling back."""
+    trusted = _mcp_document({"allowed_command_prefixes": operator})
+    config = _mcp_document({"allowed_command_prefixes": entries})
+
+    _floors(config, trusted)
+
+    assert _mcp(config).allowed_command_prefixes == kept
 
 
 @pytest.mark.parametrize("check", BOOLEANS)

@@ -583,6 +583,39 @@ def test_control_an_upload_still_tightens_a_profile_with_no_mcp_config_values(
     assert options["allowed_command_prefixes"] == [MCP_COMMANDS]
 
 
+MCP_BARE_NAME = "npx"
+MCP_BARE_PROFILE = (
+    "scanners:\n"
+    "  mcp-config:\n"
+    "    options:\n"
+    f"      allowed_command_prefixes: [{MCP_BARE_NAME}]\n"
+)
+
+
+def test_an_upload_cannot_widen_the_bound_profile_s_bare_command_name(_server) -> None:
+    """A bare name allows that command alone, and its dot-slash spelling is a path.
+
+    As a path the spelling also allows the files a scanned repository ships under
+    that name, which the profile's bare name refuses, so the profile's list stands.
+    """
+    _bind_profile(_server["tmp"], MCP_BARE_PROFILE)
+    within = _upload(
+        {
+            "ash.yaml": (
+                "project_name: uploaded\n"
+                "scanners:\n"
+                "  mcp-config:\n"
+                "    options:\n"
+                f"      allowed_command_prefixes: ['./{MCP_BARE_NAME}']\n"
+            )
+        }
+    )
+
+    config = _resolved_by_scan(_server["target"], str(within / "ash.yaml"))
+
+    assert _mcp_options(config)["allowed_command_prefixes"] == [MCP_BARE_NAME]
+
+
 # actionlint's shellcheck names the program run on every script of the scanned
 # tree. An upload that leaves it out must not turn the profile's choice into the
 # default, which runs nothing.
