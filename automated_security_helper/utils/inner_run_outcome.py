@@ -520,12 +520,19 @@ def existing_results_problem(results: object) -> Optional[str]:
 
 
 def _rows_count_findings_with_no_sarif_report(results: object) -> bool:
-    """Whether the file left out its ``sarif`` key while a scanner row counts
-    findings: the model's default report would then stand in for the one the
-    file lacks, and the findings would be reported as none."""
+    """Whether the file holds no SARIF report while a scanner row counts
+    findings: it left out its ``sarif`` key, or wrote it as null. The model's
+    default report would then stand in for the one the file lacks, and the
+    findings would be reported as none.
+
+    The value is read, not only whether the key was written: a null is a key in
+    ``model_fields_set`` that holds no report."""
     if getattr(results, "workspace", None) is not None:
         return False
-    if "sarif" in getattr(results, "model_fields_set", {"sarif"}):
+    if (
+        "sarif" in getattr(results, "model_fields_set", {"sarif"})
+        and getattr(results, "sarif", True) is not None
+    ):
         return False
     for row in (getattr(results, "scanner_results", None) or {}).values():
         count = getattr(row, "finding_count", 0)

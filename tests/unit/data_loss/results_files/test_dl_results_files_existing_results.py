@@ -219,6 +219,44 @@ def test_results_with_findings_in_the_rows_and_no_sarif_report_are_refused(tmp_p
     assert not (results.parent / "reports" / "ash.yaml").exists()
 
 
+def test_results_with_findings_in_the_rows_and_a_null_sarif_report_are_refused(
+    tmp_path,
+):
+    """A `sarif` written as null is a key the file wrote that holds no report:
+    the model's default report would stand in for it and the rows' findings
+    would be reported as none."""
+    from automated_security_helper.utils.inner_run_outcome import (
+        ExistingResultsRefused,
+    )
+
+    document = valid_results_document()
+    document["sarif"] = None
+    results = _results(tmp_path, document)
+
+    with pytest.raises(ExistingResultsRefused) as excinfo:
+        _report_from(tmp_path, results)
+
+    assert "holds no SARIF report" in str(excinfo.value)
+    assert not (results.parent / "reports" / "ash.yaml").exists()
+
+
+def test_a_null_sarif_report_is_counted_as_missing_and_a_real_one_is_not():
+    """The two answers side by side on loaded results: a null report (the rows
+    counting findings) is a problem, the same file with its report is not."""
+    from automated_security_helper.models.asharp_model import AshAggregatedResults
+    from automated_security_helper.utils.inner_run_outcome import (
+        existing_results_problem,
+    )
+
+    with_report = AshAggregatedResults.model_validate(valid_results_document())
+    document = valid_results_document()
+    document["sarif"] = None
+    with_null = AshAggregatedResults.model_validate(document)
+
+    assert existing_results_problem(with_report) is None
+    assert "holds no SARIF report" in (existing_results_problem(with_null) or "")
+
+
 def test_results_with_no_findings_and_no_sarif_report_still_report(tmp_path):
     document = without_member(valid_results_document(), "/sarif")
     for row in document["scanner_results"].values():
