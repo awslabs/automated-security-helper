@@ -2,10 +2,13 @@
 discarding the history record of an abandoned run.
 
 Pins that a results file the workspace cannot parse is still masked as text and
-named, and that a results file that names nothing removes nothing.
+named, that such a file is rewritten only when masking changed it, and that a
+results file that names nothing removes nothing.
 """
 
+import hashlib
 import json
+import string
 
 import pytest
 
@@ -22,6 +25,7 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
 )
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     assert_ash_warning_naming,
+    assert_bytes_unchanged,
     assert_no_ash_warning,
 )
 from tests.unit.data_loss.scan_history.dl_history_records import (
@@ -32,6 +36,19 @@ from tests.unit.data_loss.scan_history.dl_history_records import (
 )
 
 pytestmark = pytest.mark.unit
+
+
+def _derived(label, length):
+    alphabet = string.ascii_lowercase + string.digits
+    digest = hashlib.sha256(label.encode()).digest()
+    return "".join(alphabet[byte % len(alphabet)] for byte in digest)[:length]
+
+
+#: A value the maskers take (``secret_masking._propagates``: at least eight
+#: characters, not letters alone, not repetitive), derived at import time so this
+#: source holds no string a secret scanner would report. The label and length are
+#: those tests/unit/utils/test_secret_masking_across_results.py masks.
+VALUE = _derived("masking-unit-value", 14)
 
 
 @pytest.fixture(autouse=True)
@@ -68,15 +85,23 @@ def test_a_results_file_that_does_not_parse_is_named_and_masked_as_text(
     assert_ash_warning_naming(capture, "Could not read", "to mask it again", path.name)
 
 
-def test_undecodable_bytes_become_replacement_characters_and_the_rest_is_kept(
-    tmp_path, capture
+@pytest.mark.parametrize(
+    "values",
+    [
+        pytest.param(set(), id="no-values"),
+        pytest.param({VALUE}, id="a-value-the-file-does-not-hold"),
+    ],
+)
+def test_undecodable_bytes_are_left_as_they_are_when_nothing_is_masked(
+    tmp_path, capture, values
 ):
     _, path = _results_path(tmp_path)
-    write_bytes(path, b'{"a": "x' + UNDECODABLE_UTF8 + b'y"}')
+    data = b'{"a": "x' + UNDECODABLE_UTF8 + b'y"}'
+    write_bytes(path, data)
 
-    _remask_results_file(path, set(), [])
+    _remask_results_file(path, values, [])
 
-    assert path.read_text(encoding="utf-8") == '{"a": "x' + chr(0xFFFD) * 2 + 'y"}'
+    assert_bytes_unchanged(path, data)
     assert_ash_warning_naming(capture, "Could not read", "to mask it again", path.name)
 
 

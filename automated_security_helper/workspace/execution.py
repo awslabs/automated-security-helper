@@ -2771,12 +2771,14 @@ def _remask_results_file(path: Path, values: Set[str], shapes: List[Any]) -> Non
         # rather than leave it as it is.
         ASH_LOGGER.warning(f"Could not read {path} to mask it again: {error}")
         text = path.read_text(encoding="utf-8", errors="replace")
-        write_text_atomically(
-            path,
-            mask_secret_shapes_in_text(
-                mask_secret_values_in_text(text, values), shapes
-            ),
+        masked = mask_secret_shapes_in_text(
+            mask_secret_values_in_text(text, values), shapes
         )
+        # Written only when masking changed something: the text above has each
+        # undecodable byte replaced, and a rewrite that masked nothing would make
+        # that replacement permanent.
+        if masked != text:
+            write_text_atomically(path, masked)
         return
     mask_secrets_in_results(model, values=values, shapes=shapes)
     write_text_atomically(path, model.model_dump_json(indent=2, by_alias=True))
