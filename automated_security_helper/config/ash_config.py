@@ -5031,15 +5031,35 @@ def _lines_phrase(lines: list) -> str:
     return f"lines {', '.join(str(n) for n in lines[:-1])} and {lines[-1]}"
 
 
+def _after_the_header_line(text: str, start: int, end: int) -> int:
+    """Where a block scalar's own lines begin: just past the line break that
+    ends the line *start* is on, or *end* when the span holds no line break."""
+    for index in range(start, end):
+        if text[index] in _ALL_LINE_BREAKS:
+            after = index + 1
+            if text[index] == "\r" and text[after : after + 1] == "\n":
+                after += 1
+            return min(after, end)
+    return end
+
+
 def _comment_lines(text: str) -> list:
     """The 1-based lines of *text* that hold a YAML comment: a ``#`` that starts
     the line or follows a space, and lies outside every token (a ``#`` inside a
-    quoted or multi-line scalar is text)."""
+    quoted or multi-line scalar is text).
+
+    A block scalar (``|`` or ``>``) is the exception at its header. Its token
+    starts at the indicator and runs on through the rest of that line, so a
+    comment after the header (``run: | # note``) lies inside the token and is
+    still a comment. The scalar's text counts from the line below its header.
+    """
+    spans: list = []
     try:
-        spans = [
-            (token.start_mark.index, token.end_mark.index)
-            for token in yaml.scan(text, Loader=_KeepsEnvReferences)
-        ]
+        for token in yaml.scan(text, Loader=_KeepsEnvReferences):
+            start, end = token.start_mark.index, token.end_mark.index
+            if isinstance(token, yaml.ScalarToken) and token.style in ("|", ">"):
+                start = _after_the_header_line(text, start, end)
+            spans.append((start, end))
     except yaml.YAMLError:
         return []
     covered = bytearray(len(text) + 1)
