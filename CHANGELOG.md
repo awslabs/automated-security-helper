@@ -121,12 +121,15 @@
   off.
 - **mcp-config's checks are floors for a config that is not the operator's.** A config
   file inside the scanned tree or a git checkout, or one an MCP client delivered, may
-  turn on `forbid_privilege_escalation`, `forbid_unpinned_runners`,
-  `forbid_auto_approval`, `flag_env_secrets` and `require_local`, and may narrow
-  `remote_url_prefixes` and `allowed_command_prefixes` to entries under the operator's.
-  It no longer turns a check off or widens a list past the operator's config, or past
-  the defaults when the operator sets none. A value that would is ignored with a
-  warning.
+  turn on `require_local` and may narrow `remote_url_prefixes` and
+  `allowed_command_prefixes` to entries under the operator's; a bare name such as
+  `npx` stays in `allowed_command_prefixes` only where the operator's list allows that
+  bare command. A config file inside the scanned tree or a git checkout may also turn
+  on `forbid_privilege_escalation`, `forbid_unpinned_runners`, `forbid_auto_approval`
+  and `flag_env_secrets`. Such a config no longer turns a check off or widens a list
+  past the operator's config, or past the defaults when the operator sets none: a
+  value that would is ignored with a warning, and a delivered config that sets one of
+  those four checks to a value other than the operator's is refused.
 - **The operator's trivy-repo `module_dir`, actionlint `shellcheck` and `pyflakes`,
   and cfn-guard `rules_paths` stay in force** under a config file inside the scanned
   tree or a git checkout, or one an MCP client delivered, that leaves the option out,
