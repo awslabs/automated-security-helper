@@ -90,6 +90,15 @@ def warning_scope() -> Iterator[None]:
     One resolution of a configuration is one scan's worth of warnings, so a
     second scan in the same process (an MCP server runs many) is told again.
     A scope entered inside another adds nothing.
+
+    The scope covers the options that are checked while the configuration
+    resolves: the typed plugin sections. A section that is not a typed field of
+    the configuration (the AWS reporters and every plugin loaded from a module)
+    keeps its plain mapping until the plugin is built, and is checked then,
+    outside any scope; a refusal there is warned once per process, so a later
+    scan in the same process replaces the value with the default and says
+    nothing. Covering it needs the scope entered around the whole scan, by the
+    scan's entry point.
     """
     if _WARNED_IN_SCOPE.get() is not None:
         yield

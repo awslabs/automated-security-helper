@@ -5,6 +5,12 @@ warning. Each resolution of the configuration says so once, so a second scan in
 the same process (an MCP server runs many) is told again, and the validations
 that follow inside one resolution stay quiet. Each case resolves the same file
 twice and expects one warning from each resolution.
+
+The scope covers the options checked while the configuration resolves, which
+are the typed plugin sections. An option of a plugin that is not a typed section
+(the AWS reporters, a plugin loaded from a module) is checked when the plugin
+is built, outside the scope, and its warning is said once per process; the last
+two cases pin that, and what entering a scope around a whole scan would give.
 """
 
 import pytest
@@ -38,9 +44,9 @@ def _warned_afresh():
     reset_refused_tool_version_warnings()
 
 
-def _document_with(section, name, options):
+def _document_with(section, name, settings):
     plain = document()
-    plain[section].setdefault(name, {})["options"] = options
+    plain[section].setdefault(name, {}).update(settings)
     return plain
 
 
@@ -55,35 +61,35 @@ def _count(capture, needle):
 
 
 @pytest.mark.parametrize(
-    "section, name, options, needle",
+    "section, name, settings, needle",
     [
         pytest.param(
             "scanners",
             "bandit",
-            {"tool_version": 1.7},
+            {"options": {"tool_version": 1.7}},
             "scanners.bandit.options.tool_version",
             id="wrong-type",
         ),
         pytest.param(
             "scanners",
             "semgrep",
-            {"tool_version": f"latest-{CANARY}"},
+            {"options": {"tool_version": f"latest-{CANARY}"}},
             "options.tool_version",
             id="bad-enum",
         ),
         pytest.param(
             "reporters",
-            "bedrock-summary-reporter",
-            {"output_file": "a/b"},
-            "reporters.bedrock-summary-reporter.options.output_file",
+            "html",
+            {"extension": "a/b"},
+            "reporters.html.extension",
             id="bad-path",
         ),
     ],
 )
 def test_a_second_resolution_of_a_bad_option_warns_again(
-    tmp_path, monkeypatch, capture, section, name, options, needle
+    tmp_path, monkeypatch, capture, section, name, settings, needle
 ):
-    plain = _document_with(section, name, options)
+    plain = _document_with(section, name, settings)
 
     _resolve(tmp_path, monkeypatch, plain)
     after_first = _count(capture, needle)
@@ -101,7 +107,7 @@ def test_resolutions_inside_one_scope_warn_once_in_total(
 ):
     from automated_security_helper.base.options import warning_scope
 
-    plain = _document_with("scanners", "bandit", {"tool_version": 1.7})
+    plain = _document_with("scanners", "bandit", {"options": {"tool_version": 1.7}})
     needle = "scanners.bandit.options.tool_version"
 
     with warning_scope():
@@ -109,6 +115,47 @@ def test_resolutions_inside_one_scope_warn_once_in_total(
         _resolve(tmp_path, monkeypatch, plain)
 
     assert _count(capture, needle) == 1
+
+
+_BEDROCK_FILE = "reporters.bedrock-summary-reporter.options.output_file"
+
+
+def test_an_option_checked_when_the_plugin_is_built_is_warned_once_per_process(
+    capture,
+):
+    """The limit of the per-resolution scope.
+
+    A reporter that is not a typed section of the configuration keeps its plain
+    mapping through resolution and is checked when it is built, outside any
+    scope: the default replaces the value, and the warning is said once for the
+    process, so a later scan in the same process is told nothing.
+    """
+    from automated_security_helper.plugin_modules.ash_aws_plugins.bedrock_summary_reporter import (
+        BedrockSummaryReporterConfigOptions,
+    )
+
+    first = BedrockSummaryReporterConfigOptions(output_file="a/b")
+    second = BedrockSummaryReporterConfigOptions(output_file="a/b")
+
+    default = BedrockSummaryReporterConfigOptions.model_fields["output_file"].default
+    assert first.output_file == default
+    assert second.output_file == default
+    assert _count(capture, _BEDROCK_FILE) == 1
+
+
+def test_an_option_checked_when_the_plugin_is_built_is_warned_once_per_scope(capture):
+    """What a scope entered around the whole scan gives such a plugin."""
+    from automated_security_helper.base.options import warning_scope
+    from automated_security_helper.plugin_modules.ash_aws_plugins.bedrock_summary_reporter import (
+        BedrockSummaryReporterConfigOptions,
+    )
+
+    for _ in range(2):
+        with warning_scope():
+            BedrockSummaryReporterConfigOptions(output_file="a/b")
+            BedrockSummaryReporterConfigOptions(output_file="a/b")
+
+    assert _count(capture, _BEDROCK_FILE) == 2
 
 
 def test_a_document_with_valid_options_warns_about_none(tmp_path, monkeypatch, capture):
