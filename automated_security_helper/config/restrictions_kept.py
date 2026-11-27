@@ -28,7 +28,16 @@ let a file the repository wrote set, because they cannot widen anything:
   ``disable_telemetry: true``), when the file wrote it;
 - a ``network_scanners`` list, as a limit (``SandboxConfig.network_limit``): a
   scanner outside it gets no network. The list is not kept as a list, because a
-  list replaces the scanners' declared needs and so can add network.
+  list replaces the scanners' declared needs and so can add network;
+- each of the operator's floors (``keep_operator_floors``) the file wrote in the
+  direction that narrows: a plugin it turns off, ``offline: true``, an mcp-config
+  check it turns on or a prefix list it narrows, trivy-repo's ``scanners`` without
+  ``misconfig`` or ``vuln``, guarddog's ``verify`` or syft's sdist harvest off, a
+  lower ``max_sdist_mb``. The base is held to each the way a config that is not the
+  operator's is held to the base, so it only narrows. The options that choose rather
+  than restrict (trivy-repo's ``module_dir``, actionlint's programs, cfn-guard's
+  ``rules_paths``, trivy's ``scanners``) are not kept: a file in a checkout cannot
+  choose them for the base.
 Every other setting of the file falls to the defaults with its grants.
 
 The operator's floors
@@ -114,6 +123,9 @@ Limits
   settings (the file's own sandbox section, the operator's overrides) do not
   carry a private attribute. An operator override of ``network_scanners``
   replaces the limit, as an override replaces the other base values.
+- An operator file outside every checkout whose chain extends a file inside one is a
+  file in a checkout for the base (``trusted_base_config``), so only what its chain
+  writes that narrows is kept; a looser value its own file writes is not.
 """
 
 from __future__ import annotations
@@ -181,6 +193,7 @@ def keep_restrictions(base: "AshConfig", source: "AshConfig") -> None:
     _keep_archive_limits(base, source)
     _keep_tightening_values(base, source)
     _keep_network_limit(base, source)
+    _keep_floors(base, source)
 
 
 def _keep_archive_limits(base: "AshConfig", source: "AshConfig") -> None:
@@ -215,6 +228,84 @@ def _keep_network_limit(base: "AshConfig", source: "AshConfig") -> None:
     base.sandbox.network_limit = (
         list(listed) if held is None else [name for name in held if name in listed]
     )
+
+
+def _keep_floors(base: "AshConfig", source: "AshConfig") -> None:
+    """Hold *base* to each operator floor *source* wrote, in the direction that narrows.
+
+    The floors run with *base* in the config's place and what *source* wrote in the
+    operator's place, so every rule only narrows *base*: a plugin turned off,
+    ``offline: true``, an mcp-config check turned on or a prefix list narrowed,
+    trivy-repo's ``scanners`` without ``misconfig`` or ``vuln``, guarddog's ``verify``
+    or syft's sdist harvest off, a lower ``max_sdist_mb``. Only what *source* wrote
+    counts, because *base* can be the config of ``ASH_CONFIG`` and a default the file
+    never wrote must not lower what that file set. The options that choose rather
+    than restrict (``OPERATOR_SET``, ``OPERATOR_LIST``) are left out: carried, they
+    would become the trusted base's values, which ``set_by_operator`` takes as the
+    operator's, so a file in a checkout would choose them. The names the steps return
+    are not wanted: nothing is warned about here.
+    """
+    from automated_security_helper.config.client_scanner_exclusions import (
+        _scanner_sections,
+    )
+
+    extra = getattr(base.scanners, "__pydantic_extra__", None)
+    for kind, name in _switch_plugins():
+        for key, section in _sections_for(source, kind, name):
+            if _wrote_off(source, kind, key, section):
+                _turn_off(base, [], kind, name)
+                break
+    for (scanner, option), floor in OPERATOR_FLOORS.items():
+        if floor.rule in (OPERATOR_SET, OPERATOR_LIST):
+            continue
+        parts = option.split(".")
+        for key, section in _scanner_sections(source, scanner):
+            written = _written(source, key, section, parts, floor)
+            if written is not _MISSING:
+                _hold_floor(base, [], scanner, option, floor, written, extra)
+    for key, section in _plugin_sections(source.scanners):
+        if _wrote_offline(source, key, section):
+            _hold_floor(base, [], key, "offline", _OFFLINE, True, extra)
+
+
+def _wrote_off(config: "AshConfig", kind: PluginKind, key: str, section: Any) -> bool:
+    """Whether the config wrote the plugin's section ``key`` with its switch off."""
+    from automated_security_helper.base.plugin_config import section_enabled
+
+    if section_enabled(section):
+        return False
+    if isinstance(section, dict):
+        return "enabled" in section
+    return _file_wrote(
+        config, (kind.section, key, "enabled"), getattr(section, "enabled", None)
+    )
+
+
+def _written(
+    config: "AshConfig", key: str, section: Any, parts: Sequence[str], floor: Floor
+) -> Any:
+    """The value the config wrote for the option at ``parts`` in the scanner section
+    ``key``, as the floor's kind; _MISSING when it wrote none, or one the scanner
+    would refuse."""
+    options = _options_of(section)
+    if options is None:
+        return _MISSING
+    holder, spelling, raw = _locate(options, parts)
+    if spelling is None or raw is None:
+        return _MISSING
+    path = ("scanners", key, "options", *parts)
+    if not isinstance(holder, dict) and not _file_wrote(config, path, raw):
+        return _MISSING
+    return _typed(floor, raw)
+
+
+def _wrote_offline(config: "AshConfig", key: str, section: Any) -> bool:
+    """Whether the config wrote ``offline: true`` in the scanner section ``key``."""
+    if not _sets_offline(section):
+        return False
+    if isinstance(section, dict):
+        return True
+    return _file_wrote(config, ("scanners", key, "options", "offline"), True)
 
 
 def keep_operator_floors(
@@ -318,19 +409,45 @@ def _keep_switches_off(
     config may still turn one of them off. Both sides are read with
     ``section_enabled``, the reading the run uses.
     """
+    ignored: List[str] = []
+    for kind, name in _switch_plugins():
+        ignored.extend(_keep_off(config, trusted_config, landings, kind, name))
+    return ignored
+
+
+def _switch_plugins() -> List[Tuple[PluginKind, str]]:
+    """The plugins whose off switch is a floor: the off-host scanners, then the
+    scanners and the converter that fetch when they run (``FETCHING_*``)."""
     from automated_security_helper.config.runtime_patch import SECTION_FLOOR_ENTRIES
 
-    ignored: List[str] = []
     off_host = sorted(entry.split("/")[2] for entry in SECTION_FLOOR_ENTRIES)
-    for scanner in (*off_host, *FETCHING_SCANNERS):
-        ignored.extend(
-            _keep_off(config, trusted_config, landings, PluginKind.SCANNER, scanner)
-        )
-    for converter in FETCHING_CONVERTERS:
-        ignored.extend(
-            _keep_off(config, trusted_config, landings, PluginKind.CONVERTER, converter)
-        )
-    return ignored
+    return [
+        *((PluginKind.SCANNER, name) for name in (*off_host, *FETCHING_SCANNERS)),
+        *((PluginKind.CONVERTER, name) for name in FETCHING_CONVERTERS),
+    ]
+
+
+def _sections_for(
+    config: "AshConfig", kind: PluginKind, name: str
+) -> List[Tuple[str, Any]]:
+    """Each section of the config that is the plugin ``name``'s, by the key it is
+    written under."""
+    from automated_security_helper.config.ash_config import (
+        plugin_key_lookup_names,
+        reduced_plugin_name,
+    )
+    from automated_security_helper.config.client_scanner_exclusions import (
+        _scanner_sections,
+    )
+
+    if kind == PluginKind.SCANNER:
+        return _scanner_sections(config, name)
+    wanted = reduced_plugin_name(name)
+    return [
+        (key, section)
+        for key, section in _plugin_sections(getattr(config, kind.section))
+        if key == name or wanted in plugin_key_lookup_names(key)
+    ]
 
 
 def _keep_off(
@@ -365,25 +482,10 @@ def _turn_off(
     and is named when the config wrote ``enabled``.
     """
     from automated_security_helper.base.plugin_config import section_enabled
-    from automated_security_helper.config.ash_config import (
-        plugin_key_lookup_names,
-        reduced_plugin_name,
-    )
-    from automated_security_helper.config.client_scanner_exclusions import (
-        _scanner_sections,
-    )
 
     group = kind.section
     segment = getattr(config, group)
-    if kind == PluginKind.SCANNER:
-        sections = _scanner_sections(config, name)
-    else:
-        wanted = reduced_plugin_name(name)
-        sections = [
-            (key, section)
-            for key, section in _plugin_sections(segment)
-            if key == name or wanted in plugin_key_lookup_names(key)
-        ]
+    sections = _sections_for(config, kind, name)
     if not sections:
         # Only a plugin's section can be missing: a built-in plugin's is a typed
         # field and is always present.

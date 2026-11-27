@@ -153,6 +153,16 @@
   This holds under a config file inside the scanned tree or a git checkout, or one an
   MCP client delivered, whether it leaves the section out or turns the plugin on. A
   config that is not the operator's may still turn them off.
+- **An operator config file kept in a git checkout other than the scanned one still
+  sets the floors it narrows.** Such a file cannot grant, so the base a repository's
+  config is held to is built from the defaults, and it already kept the file's lowered
+  archive limits. It now also keeps the plugins the file turns off, a scanner it sets
+  `offline: true`, the mcp-config checks it turns on and the prefix lists it narrows,
+  trivy-repo's `scanners` without `misconfig` or `vuln`, guarddog's `verify` and syft's
+  sdist harvest off, and a lower `max_sdist_mb`. A looser value there, and its
+  trivy-repo `module_dir`, actionlint programs, cfn-guard `rules_paths` and trivy
+  `scanners` list, still need a config file outside every checkout or
+  `--config-overrides`.
 
 ### Maintenance
 
