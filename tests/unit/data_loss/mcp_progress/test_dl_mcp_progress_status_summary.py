@@ -141,6 +141,10 @@ def test_an_entry_that_is_not_an_object_is_left_out_and_named(tmp_path, capture)
     assert "scanner_results['grype'] must be an object" in scan.error_message
     assert scan.status == "failed"
     assert scan.scanners == {}
+    # The progress view names the entry's type only: its ERROR record, now in the
+    # capture beside the summary's WARNING, and the scan's message hold no value.
+    assert_not_echoed(ash_messages(capture))
+    assert_not_echoed([scan.error_message])
 
 
 def test_an_entry_with_no_status_is_kept_as_written(tmp_path, capture):
