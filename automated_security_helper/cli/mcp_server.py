@@ -89,6 +89,7 @@ from automated_security_helper.core.exceptions import CommittedOutputFilesError
 from automated_security_helper.core.resource_management.error_handling import (
     ErrorCategory,
 )
+from automated_security_helper.models.vocab import SUPPRESSED_COUNT_KEY
 from automated_security_helper.models.workspace import WorkspaceExitCode
 
 from automated_security_helper.core.resource_management.scan_registry import (
@@ -1715,10 +1716,13 @@ async def get_scan_progress(ctx: Context, scan_id: str) -> Dict[str, Any]:
 
                             scanner_results[scanner_name][target_type] = result_data
 
-                            problem = None
+                            # One file can give more than one text (a bucket that
+                            # cannot be read, and a total that disagrees with the
+                            # buckets), each said once.
+                            problems: List[str] = []
                             file_counts = None
                             if not isinstance(result_data, dict):
-                                problem = (
+                                problems.append(
                                     f"Result file {result_file} holds a "
                                     f"{type(result_data).__name__}, not an object; "
                                     "its counts are not read"
@@ -1728,7 +1732,7 @@ async def get_scan_progress(ctx: Context, scan_id: str) -> Dict[str, Any]:
                                 if file_counts is not None and not isinstance(
                                     file_counts, dict
                                 ):
-                                    problem = (
+                                    problems.append(
                                         f"severity_counts in result file "
                                         f"{result_file} is a "
                                         f"{type(file_counts).__name__}, not an "
@@ -1739,24 +1743,38 @@ async def get_scan_progress(ctx: Context, scan_id: str) -> Dict[str, Any]:
                             if isinstance(file_counts, dict):
                                 unreadable = []
                                 summary_keys = []
+                                # Each summary key's largest readable value, under
+                                # its lower-cased name.
+                                declared_counts: Dict[str, int] = {}
                                 counted = False
+                                # What the buckets add up to, the suppressed bucket
+                                # left out: ASH's own total is the sum of the
+                                # severity counts that are not suppressed.
+                                bucket_sum = 0
                                 for severity, count in file_counts.items():
-                                    # A total beside the buckets is no bucket;
-                                    # the progress views leave it out the same way.
-                                    # Its name is kept for a file that records
-                                    # nothing else, which is named below.
-                                    if str(severity).lower() in _SEVERITY_SUMMARY_KEYS:
-                                        summary_keys.append(repr(str(severity)))
-                                        continue
                                     # A count is a whole number of zero or more;
                                     # anything else is named and left out, so it
                                     # cannot cancel another file's count or stop
                                     # this file's later buckets from being summed.
-                                    if (
-                                        isinstance(count, bool)
-                                        or not isinstance(count, int)
-                                        or count < 0
-                                    ):
+                                    readable = (
+                                        isinstance(count, int)
+                                        and not isinstance(count, bool)
+                                        and count >= 0
+                                    )
+                                    # A total beside the buckets is no bucket;
+                                    # the progress views leave it out the same way.
+                                    # Its name is kept for the texts below, and a
+                                    # readable value for what the file declares.
+                                    summary_name = str(severity).lower()
+                                    if summary_name in _SEVERITY_SUMMARY_KEYS:
+                                        summary_keys.append(repr(str(severity)))
+                                        if readable:
+                                            declared_counts[summary_name] = max(
+                                                count,
+                                                declared_counts.get(summary_name, 0),
+                                            )
+                                        continue
+                                    if not readable:
                                         unreadable.append(repr(str(severity)))
                                         continue
                                     # A count under a key off the ladder is a
@@ -1769,26 +1787,64 @@ async def get_scan_progress(ctx: Context, scan_id: str) -> Dict[str, Any]:
                                     )
                                     severity_counts[bucket] += count
                                     counted = True
+                                    if bucket != SUPPRESSED_COUNT_KEY:
+                                        bucket_sum += count
                                 if unreadable:
-                                    problem = (
+                                    problems.append(
                                         f"Severity count(s) {', '.join(unreadable)} "
                                         f"in result file {result_file} are not "
                                         "non-negative whole numbers and are not "
                                         "counted"
                                     )
-                                elif summary_keys and not counted:
-                                    # Every key is a summary key, so the file
-                                    # holds counts but no severity count:
-                                    # nothing is added from it, and it is
-                                    # named, since its counts are left out.
-                                    problem = (
-                                        f"Result file {result_file} records only "
+                                # What the file declares: its largest readable
+                                # total, else its largest readable actionable
+                                # count. The two are never added.
+                                declared = declared_counts.get(
+                                    "total", declared_counts.get("actionable")
+                                )
+                                if declared is None:
+                                    if summary_keys and not counted and not unreadable:
+                                        # Every key is a summary key and none
+                                        # reads as a count, so the file holds
+                                        # counts but no severity count: nothing is
+                                        # added from it, and it is named, since its
+                                        # counts are left out.
+                                        problems.append(
+                                            f"Result file {result_file} records only "
+                                            "summary count(s) "
+                                            f"{', '.join(summary_keys)} "
+                                            "and no severity count, so nothing is "
+                                            "counted from it"
+                                        )
+                                elif declared > bucket_sum:
+                                    # The file declares findings its buckets do not
+                                    # hold. They are findings too, so the difference
+                                    # goes to the catch-all bucket: a file that
+                                    # records only a total adds its whole total,
+                                    # and a total beside buckets adds only what the
+                                    # buckets leave out. The file is named with the
+                                    # number counted.
+                                    beyond = declared - bucket_sum
+                                    severity_counts[UNKNOWN_SEVERITY] += beyond
+                                    problems.append(
+                                        f"Result file {result_file} records "
                                         f"summary count(s) {', '.join(summary_keys)} "
-                                        "and no severity count, so nothing is "
-                                        "counted from it"
+                                        "beyond its severity buckets, and "
+                                        f"{beyond} finding(s) were counted as "
+                                        "unknown severity"
+                                    )
+                                elif declared < bucket_sum:
+                                    # A total below the buckets: the buckets are
+                                    # counted, never fewer, and the file is named
+                                    # as recording a total below them.
+                                    problems.append(
+                                        f"Result file {result_file} records a "
+                                        "total below its severity buckets; the "
+                                        "buckets are counted and summary count(s) "
+                                        f"{', '.join(summary_keys)} are not"
                                     )
 
-                            if problem is not None:
+                            for problem in problems:
                                 logger.warning(problem)
                                 await _tell_client(
                                     ctx,
