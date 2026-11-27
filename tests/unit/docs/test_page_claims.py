@@ -22849,6 +22849,37 @@ def test_the_plugins_overview_names_every_alpha_scanner_and_no_other(
     assert named == alpha, (sorted(named - alpha), sorted(alpha - named))
 
 
+@pytest.mark.unit
+def test_the_plugins_overview_names_every_package_a_repo_config_cannot_load() -> None:
+    """plugins/index.md (Who may load a module).
+
+    The sentence that says which plugin packages a config inside a git checkout or the
+    scanned directory, or one an MCP client delivered, may never add names exactly the
+    packages of the off-host table. A package added to the table fails this test until
+    the page names it, and a name on the page that the table lacks fails it too. The
+    table itself is held to what the plugins declare, in both directions, by
+    tests/unit/config/test_off_host_plugin_modules_from_repo_config.py.
+    """
+    from automated_security_helper.config.plugin_module_trust import (
+        OFF_HOST_PLUGIN_PACKAGES,
+    )
+
+    assert_on_page(
+        _PLUGINS_INDEX,
+        "because their plugins send findings, the scanned source or other data to a "
+        "remote service with your credentials, or hold sends that ASH turns off.",
+    )
+    listed = re.search(
+        r"may never add (.*?), or any module inside one",
+        _normalize(_page_text(_PLUGINS_INDEX)),
+    )
+    assert listed, "the sentence that lists the packages a config may never add changed"
+    named = set(re.findall(r"`([^`]+)`", listed.group(1)))
+    table = {package.rsplit(".", 1)[-1] for package in OFF_HOST_PLUGIN_PACKAGES}
+    assert table, "the off-host table is empty: the probe found nothing"
+    assert named == table, (sorted(named - table), sorted(table - named))
+
+
 # --------------------------------------------------------------------------- #
 # The alpha scanners' own pages
 # --------------------------------------------------------------------------- #

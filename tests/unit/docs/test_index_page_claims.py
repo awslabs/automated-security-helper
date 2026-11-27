@@ -23,8 +23,9 @@ What is pinned, and what is not:
   each alpha scanner the manifest registry ships (its count is read from the registry,
   not kept here), and each entry that names a module (``ash_*_plugins``) names the
   package that holds that scanner, which exists under
-  ``automated_security_helper/plugin_modules``. Not pinned: the submission guidelines,
-  which are policy, and the tools each plugin runs.
+  ``automated_security_helper/plugin_modules``; the caution block names the alpha
+  packages of the off-host table in ``plugin_module_trust.py``, exactly. Not pinned: the
+  submission guidelines, which are policy, and the tools each plugin runs.
 - personas/index.md: the three roles in the table are the three role pages, and every
   link on the page names a page that exists. Not pinned: the argument about pace of
   iteration, which is prose.
@@ -261,6 +262,39 @@ def test_the_community_index_modules_exist() -> None:
         found = scanners_of_page(page, scanners)
         assert len(found) == 1, (page, found)
         assert module == scanners[found[0]], (page, module, scanners[found[0]])
+
+
+def test_the_community_caution_names_the_modules_only_the_operator_loads() -> None:
+    """The caution block names the alpha plugin modules that send data off the host, or
+    hold sends that ASH turns off, and says who may load them.
+
+    The names are the alpha packages among the off-host table's, which another test
+    holds to what the plugins declare (``plugin_module_trust.py``): the packages of the
+    registry's alpha scanners, intersected with the table's. A package added to the
+    table, or an alpha plugin that starts to send, fails here until the block names it,
+    and a name on the block that the table lacks fails too. ``ash_aws_plugins`` is in
+    the table and is not alpha: the page's opening aside names it, and the caution block
+    does not.
+    """
+    from automated_security_helper.config.plugin_module_trust import (
+        OFF_HOST_PLUGIN_PACKAGES,
+    )
+
+    assert_on_page(
+        COMMUNITY_INDEX,
+        "Only the operator can load their modules. A config file inside the scanned "
+        "tree or a git checkout cannot add them: ASH drops the entry and warns. A "
+        "config an MCP client delivers cannot add them either (Who may load a module).",
+    )
+    page = page_text(COMMUNITY_INDEX)
+    caution = re.search(r"^> \[!CAUTION\].*$", page, re.MULTILINE)
+    assert caution, "the page has no caution block: the probe found nothing"
+    named = set(re.findall(r"`(ash_[a-z0-9_]+_plugins)`", caution.group(0)))
+    table = {package.rsplit(".", 1)[-1] for package in OFF_HOST_PLUGIN_PACKAGES}
+    alpha = set(alpha_scanners().values())
+    expected = alpha & table
+    assert expected, (sorted(alpha), sorted(table), "no alpha package is in the table")
+    assert named == expected, (sorted(named - expected), sorted(expected - named))
 
 
 def test_the_community_index_links_resolve() -> None:
