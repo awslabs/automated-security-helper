@@ -133,6 +133,14 @@ def test_unknown_field_scan_settings_entries_a_repository_may_not_set_are_named(
     config = resolve_config(source_dir=repo)
 
     _siblings_survive(config)
+    # The two entries that name a detector stay, in order; the one that names a
+    # file to import is dropped whole, not left in with its path removed.
+    plugins = config.scanners.detect_secrets.options.scan_settings.plugins_used
+    assert [entry.model_dump(exclude_none=True) for entry in plugins] == [
+        {"name": "AWSKeyDetector"},
+        {"name": "PrivateKeyDetector"},
+    ]
+    assert all(getattr(entry, "path", None) is None for entry in plugins)
     # The entry whose path names a file to import is the one named, by the
     # list's path; the file's own path and name are not in the text.
     record = assert_ash_warning_naming(
