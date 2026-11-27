@@ -154,7 +154,7 @@ def test_pin_output_cut_inside_the_last_name_is_kept_as_written(
     assert_no_ash_warning(capture)
 
 
-def test_pin_an_attribute_after_a_worktree_path_is_skipped_by_design(
+def test_pin_an_attribute_after_a_worktree_path_is_not_a_worktree(
     tmp_path, monkeypatch
 ):
     repo = Path(os.path.abspath(os.sep + "repo"))

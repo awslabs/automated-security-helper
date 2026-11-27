@@ -43,6 +43,9 @@ def test_premise_the_raw_name_has_the_twin_as_its_record_form():
     assert text_of_undecodable(RAW_NAME) == TWIN_NAME
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="a Windows name cannot hold a backslash"
+)
 def test_string_level_two_names_with_one_form_are_reported_once(tmp_path, capture):
     tree = tmp_path / "tree"
     names = [tree / "app.py", tree / RAW_NAME, tree / TWIN_NAME]
