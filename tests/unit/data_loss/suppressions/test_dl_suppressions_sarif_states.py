@@ -1,9 +1,12 @@
-"""Pins of how a result's SARIF suppressions value is read today.
+"""A result's SARIF suppressions value is read closed: a malformed one hides nothing.
 
-The reading drives the exit code, the statistics and several reporters, and a
-change to it is an owner decision, so these rows pin what it does now: a value
-that is not a list of suppression objects is read leniently, and an unknown
-state counts as in effect. A row that goes red means the reading changed.
+A suppression hides a result only when it is in effect: an object (a mapping, in a
+result read back from its JSON) that states no state or the state accepted. A value
+that is not a list, a list item that is not an object and a state SARIF does not
+define are no suppression, so the finding still counts toward the exit code and the
+actionable view, and a WARNING names the result by its rule and its first location
+without showing the value. An item that is not read does not count, and an accepted
+suppression beside it still applies.
 """
 
 import copy
@@ -14,12 +17,19 @@ from automated_security_helper.core.resource_management.result_filters import (
     _counts_toward_exit_2,
     filter_actionable_only,
 )
+from automated_security_helper.utils import sarif_utils
 from automated_security_helper.utils.sarif_utils import (
     is_result_suppressed,
     suppressions_in_effect,
 )
 from tests.unit.data_loss.dl_kit.dl_mutations import CANARY
-from tests.unit.data_loss.dl_kit.dl_oracle import assert_no_ash_warning
+from tests.unit.data_loss.dl_kit.dl_oracle import (
+    ash_messages,
+    ash_warnings,
+    assert_ash_warning_naming,
+    assert_no_ash_warning,
+    assert_not_echoed,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -28,6 +38,74 @@ ACCEPTED = {
     "state": "accepted",
     "justification": "(ASH inline) constant command",
 }
+
+NOT_A_LIST = "is not a list"
+NOT_AN_OBJECT = "holds an item that is not an object"
+STATE_NOT_DEFINED = "names a state SARIF does not define"
+
+# Each value is no suppression: the finding counts and the value is named.
+MALFORMED = [
+    pytest.param(CANARY + "-accepted", NOT_A_LIST, id="string"),
+    pytest.param("", NOT_A_LIST, id="empty-string"),
+    pytest.param({"kind": "external"}, NOT_A_LIST, id="mapping"),
+    pytest.param({}, NOT_A_LIST, id="empty-mapping"),
+    pytest.param(1, NOT_A_LIST, id="number"),
+    pytest.param(True, NOT_A_LIST, id="boolean"),
+    pytest.param([None], NOT_AN_OBJECT, id="none-item"),
+    pytest.param(["accepted"], NOT_AN_OBJECT, id="string-item"),
+    pytest.param([1], NOT_AN_OBJECT, id="number-item"),
+    pytest.param(
+        [{"kind": "inSource", "state": "Rejected"}],
+        STATE_NOT_DEFINED,
+        id="state-case-variant",
+    ),
+    pytest.param(
+        [{"kind": "inSource", "state": "pending"}],
+        STATE_NOT_DEFINED,
+        id="state-unknown",
+    ),
+]
+
+# An accepted suppression beside an item that is not read still applies.
+MIXED = [
+    pytest.param([ACCEPTED, None], NOT_AN_OBJECT, id="none-after-accepted"),
+    pytest.param([None, ACCEPTED], NOT_AN_OBJECT, id="none-before-accepted"),
+    pytest.param(
+        [ACCEPTED, {"kind": "inSource", "state": "Rejected"}],
+        STATE_NOT_DEFINED,
+        id="case-variant-after-accepted",
+    ),
+    pytest.param(
+        [{"kind": "inSource", "state": "pending"}, ACCEPTED],
+        STATE_NOT_DEFINED,
+        id="unknown-before-accepted",
+    ),
+]
+
+# Values read as they always were: the reading has nothing to name.
+UNCHANGED = [
+    pytest.param([{"state": "accepted"}], True, id="no-kind"),
+    pytest.param([{}], True, id="empty-object"),
+    pytest.param(
+        [{"kind": "inSource", "state": "accepted", "reviewer": "x"}],
+        True,
+        id="unknown-field",
+    ),
+    pytest.param([], False, id="empty-list"),
+    pytest.param([{"kind": "inSource", "state": "rejected"}], False, id="rejected"),
+    pytest.param(
+        [{"kind": "inSource", "state": "underReview"}], False, id="under-review"
+    ),
+]
+
+
+@pytest.fixture(autouse=True)
+def _fresh_warning_state(monkeypatch):
+    # Each row is told afresh: the receipts of what this process already said are
+    # replaced (read first, so a module that holds none is left alone).
+    seen = getattr(sarif_utils, "_WARNED_SUPPRESSION_VALUES", None)
+    if seen is not None:
+        monkeypatch.setattr(sarif_utils, "_WARNED_SUPPRESSION_VALUES", type(seen)())
 
 
 def _result(rule, uri, suppressions):
@@ -66,6 +144,11 @@ def _kept_by_the_filter(results):
     ]
 
 
+def _value_warnings(capture):
+    """The WARNING records about a result's suppressions value."""
+    return [r for r in ash_warnings(capture) if "suppressions value" in r.getMessage()]
+
+
 def test_control_every_result_is_suppressed(capture):
     results = _three([ACCEPTED])
     assert [is_result_suppressed(r) for r in results] == [True, True, True]
@@ -81,54 +164,55 @@ def test_the_filter_keeps_a_result_whose_suppression_is_not_in_effect():
     assert _kept_by_the_filter(results) == ["src/b.py"]
 
 
+@pytest.mark.parametrize("value,problem", MALFORMED)
+def test_a_malformed_suppressions_value_hides_nothing_and_is_named(
+    capture, value, problem
+):
+    results = _three(value)
+    assert is_result_suppressed(results[1]) is False
+    assert is_result_suppressed(results[0]) is True
+    assert is_result_suppressed(results[2]) is True
+    assert _counts_toward_exit_2(results[1], "LOW") is True
+    assert len(_value_warnings(capture)) == 1
+    assert_ash_warning_naming(capture, "B101", "src/b.py", problem, "not suppressed")
+    assert_not_echoed(ash_messages(capture))
+    assert _kept_by_the_filter(results) == ["src/b.py"]
+
+
 @pytest.mark.parametrize(
-    "value,expected",
-    [
-        (CANARY + "-accepted", True),
-        ({"kind": "external"}, True),
-        ([None], True),
-        (["accepted"], True),
-        ([1], True),
-        ([{"kind": "inSource", "state": "Rejected"}], True),
-        ([{"kind": "inSource", "state": "pending"}], True),
-        ([{"state": "accepted"}], True),
-        ([{}], True),
-        ([{"kind": "inSource", "state": "accepted", "reviewer": "x"}], True),
-        ([], False),
-        ([{"kind": "inSource", "state": "rejected"}], False),
-        ([{"kind": "inSource", "state": "underReview"}], False),
-    ],
-    ids=[
-        "string",
-        "mapping",
-        "none-item",
-        "string-item",
-        "number-item",
-        "state-case-variant",
-        "state-unknown",
-        "no-kind",
-        "empty-object",
-        "unknown-field",
-        "empty-list",
-        "rejected",
-        "under-review",
-    ],
+    "value", [p.values[0] for p in MALFORMED], ids=[p.id for p in MALFORMED]
 )
-def test_todays_reading_of_a_suppressions_value(value, expected):
+def test_the_state_check_reads_a_malformed_value_as_nothing_in_effect(value):
+    assert suppressions_in_effect(value) == []
+
+
+@pytest.mark.parametrize("value,problem", MIXED)
+def test_an_accepted_suppression_beside_one_that_is_not_read_still_applies(
+    capture, value, problem
+):
+    results = _three(value)
+    assert suppressions_in_effect(results[1]["suppressions"]) == [ACCEPTED]
+    assert is_result_suppressed(results[1]) is True
+    assert _counts_toward_exit_2(results[1], "LOW") is False
+    assert_ash_warning_naming(
+        capture, "B101", "src/b.py", problem, "read as suppressed"
+    )
+
+
+@pytest.mark.parametrize("value,expected", UNCHANGED)
+def test_a_well_formed_suppressions_value_is_read_as_written(capture, value, expected):
     results = _three(value)
     assert is_result_suppressed(results[1]) is expected
     assert is_result_suppressed(results[0]) is True
     assert is_result_suppressed(results[2]) is True
     assert _counts_toward_exit_2(results[1], "LOW") is (not expected)
+    assert _value_warnings(capture) == []
 
 
-@pytest.mark.parametrize("value", [1, True], ids=["number", "boolean"])
-def test_a_number_or_a_boolean_raises_today(value):
-    result = _result("B101", "src/b.py", value)
-    with pytest.raises(TypeError):
-        suppressions_in_effect(result["suppressions"])
-    with pytest.raises(TypeError):
-        is_result_suppressed(result)
+def test_a_result_with_no_rule_id_or_location_is_named_by_what_is_absent(capture):
+    result = {"suppressions": "accepted"}
+    assert is_result_suppressed(result) is False
+    assert_ash_warning_naming(capture, "(no rule id)", "(no location)", NOT_A_LIST)
 
 
 def test_a_result_with_no_suppressions_key_is_not_suppressed():
