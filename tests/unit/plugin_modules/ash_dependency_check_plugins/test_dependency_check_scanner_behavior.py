@@ -1139,12 +1139,52 @@ class TestWhatDependencyCheckSends:
     ):
         text = " ".join((ds.__doc__ or "").split())
         stays_on = text.partition("The other sends stay on.")[2].partition(
-            "Offline -------"
+            "Links leaving the tree ----------------------"
         )[0]
-        # The control: the slice is the list of sends that stay on.
+        # The control: the slice is the list of sends that stay on, which ends where
+        # the next section of the module text starts.
         for send in self.STAYS_ON:
             assert send in stays_on, (send, stays_on)
         assert "yarn" not in stays_on and "pnpm" not in stays_on, stays_on
+
+    #: The tool's sends that ASH turns off, each by what turns it off. The telemetry
+    #: call goes by the environment (``SCARF_NO_ANALYTICS`` and ``DO_NOT_TRACK``), and
+    #: each of these by a flag of its own.
+    SEND_FLAGS_TURNED_OFF = (
+        "--disableOssIndex",
+        "--disableYarnAudit",
+        "--disablePnpmAudit",
+    )
+
+    def test_the_module_text_counts_and_lists_the_sends_ash_turns_off_against_the_argv(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        """The text says how many of the tool's sends ASH turns off and names each: the
+        telemetry call, which the environment turns off, and one send for each flag of
+        ``SEND_FLAGS_TURNED_OFF``, each of which the argument list holds once."""
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeDependencyCheck(tree, clean=True)
+        _run(scanner, fake, monkeypatch)
+        for flag in self.SEND_FLAGS_TURNED_OFF:
+            assert fake.argv.count(flag) == 1, (flag, fake.argv)
+        env = fake.calls[0]["env"]
+        assert [env[name] for name in ds.TELEMETRY_ENV_NAMES] == ["true", "true"]
+        count = {2: "two", 3: "three", 4: "four", 5: "five", 6: "six"}[
+            1 + len(self.SEND_FLAGS_TURNED_OFF)
+        ]
+        lead_in = f"ASH turns off {count} of the tool's sends:"
+        text = " ".join((ds.__doc__ or "").split())
+        assert lead_in in text
+        # The control: the slice is the list of those sends, up to the next paragraph.
+        listed = text.partition(lead_in)[2].partition("The MSBuild search")[0]
+        for token in (
+            "Telemetry.",
+            "OSS Index",
+            "The yarn audit request",
+            "The pnpm audit request",
+            *self.SEND_FLAGS_TURNED_OFF,
+        ):
+            assert token in listed, (token, listed)
 
     def test_the_network_row_says_what_is_turned_off_and_what_stays_on(self):
         source = DependencyCheckScanner.operational_facets.network.source

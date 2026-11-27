@@ -23143,7 +23143,9 @@ def test_the_dependency_check_page_names_the_opt_outs_the_msbuild_flag_and_the_s
     The two variables that turn the tool's telemetry call off are the module's own,
     and ASH sets both to ``true`` in the tool's environment. The MSBuild analyzer is
     off, and the page says why and what that leaves unanalyzed. The yarn audit and
-    pnpm audit analyzers are off too, so the page says they are not among the sends
+    pnpm audit analyzers are off too: the page counts their registry requests with the
+    telemetry call and OSS Index as the four sends ASH turns off, each by the flag or
+    the environment the argument list shows, and says they are not among the sends
     that stay on. The sends that stay on are the ones the module's text names, and the
     two endpoints the page gives are the ones the module's text gives.
     """
@@ -23177,16 +23179,28 @@ def test_the_dependency_check_page_names_the_opt_outs_the_msbuild_flag_and_the_s
         "analyzer is off, and .NET project files (`.csproj` and `.vbproj`) are not "
         "analyzed.",
     )
-    # _build_arguments, the two flags of the yarn audit and pnpm audit analyzers in the
-    # argument list of one run: the page puts them among the sends that are off.
+    # _build_arguments, the flags of the sends ASH turns off in the argument list of one
+    # run: OSS Index, and the yarn audit and pnpm audit analyzers. With the telemetry
+    # call, which the environment turns off, they are the four sends the page counts.
     argv = scanner._build_arguments(source, report)
-    assert "--disableYarnAudit" in argv and "--disablePnpmAudit" in argv, argv
+    for flag in ("--disableOssIndex", "--disableYarnAudit", "--disablePnpmAudit"):
+        assert argv.count(flag) == 1, (flag, argv)
+    assert_on_page(DEPENDENCY_CHECK_PLUGIN, "ASH turns off four of the tool's sends:")
+    assert_on_page(
+        DEPENDENCY_CHECK_PLUGIN,
+        "The yarn audit request. The yarn audit analyzer asks the package registry "
+        "about the packages in a `yarn.lock`, and it is off, as the flags above say.",
+    )
+    assert_on_page(
+        DEPENDENCY_CHECK_PLUGIN,
+        "The pnpm audit request. The pnpm audit analyzer asks the package registry "
+        "about the packages in a pnpm lock file, and it is off, as the flags above say.",
+    )
     assert_on_page(
         DEPENDENCY_CHECK_PLUGIN,
         "The MSBuild search above the scan root is a read, not a send. It is off too, "
-        "as the flags above say. So are the yarn audit and pnpm audit analyzers, which "
-        "ask the package registry about the packages in a lock file: they are two of "
-        "the six that start a program.",
+        "as the flags above say. So are the other four analyzers that start a program; "
+        "what their programs would fetch is not counted above.",
     )
     # The sends that stay on, each as the page words it.
     for sentence in (

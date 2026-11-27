@@ -67,12 +67,14 @@ ASH never passes `--failOnCVSS` (ASH rates the findings), `--noupdate`, `--purge
 
 This list is read from the tool's v13.0.0 source. It was not measured: no run was captured on a host with Java.
 
-ASH turns off two of the tool's sends:
+ASH turns off four of the tool's sends:
 
 - Telemetry. Unless `SCARF_NO_ANALYTICS` or `DO_NOT_TRACK` is `true` in its environment, the tool makes a call to `https://dependency-check.gateway.scarf.sh/scan/`. ASH sets both to `true` in the tool's environment, whatever your environment holds, and passes both through the scanner sandbox by name.
 - OSS Index. It is off, as the flags above say.
+- The yarn audit request. The yarn audit analyzer asks the package registry about the packages in a `yarn.lock`, and it is off, as the flags above say.
+- The pnpm audit request. The pnpm audit analyzer asks the package registry about the packages in a pnpm lock file, and it is off, as the flags above say.
 
-The MSBuild search above the scan root is a read, not a send. It is off too, as the flags above say. So are the yarn audit and pnpm audit analyzers, which ask the package registry about the packages in a lock file: they are two of the six that start a program.
+The MSBuild search above the scan root is a read, not a send. It is off too, as the flags above say. So are the other four analyzers that start a program; what their programs would fetch is not counted above.
 
 The other sends stay on. They run whenever the module is loaded, and only the operator can load it:
 

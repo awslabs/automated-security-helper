@@ -128,7 +128,7 @@ Sends
 What follows is read from the tool's v13.0.0 source. It was not measured: no run was
 captured on a host with Java, and the tool's traffic was not observed.
 
-ASH turns off two of the tool's sends:
+ASH turns off four of the tool's sends:
 
 * Telemetry. Unless ``SCARF_NO_ANALYTICS`` or ``DO_NOT_TRACK`` is ``true`` in its
   environment, the tool makes a call to ``https://dependency-check.gateway.scarf.sh/scan/``
@@ -139,13 +139,16 @@ ASH turns off two of the tool's sends:
   environment holds, and ``sandbox_requirements.env_names`` names them so the sandbox
   passes them on.
 * OSS Index, by ``--disableOssIndex`` (see Invocation).
+* The yarn audit request, by ``--disableYarnAudit`` (see Invocation): the analyzer
+  asks the package registry about the packages in a ``yarn.lock``
+  (YarnAuditAnalyzer.java:260-271, in the same directory as NodeAuditAnalyzer.java).
+* The pnpm audit request, by ``--disablePnpmAudit`` (see Invocation): the analyzer
+  asks the package registry about the packages in a pnpm lock file
+  (PnpmAuditAnalyzer.java:215-216).
 
 The MSBuild search above the scan root is a read, not a send, and is off too, by
-``--disableMSBuild`` (see Invocation). So are the yarn audit and pnpm audit analyzers,
-which ask the package registry about the packages in a lock file
-(YarnAuditAnalyzer.java:260-271 and PnpmAuditAnalyzer.java:215-216, in the same
-directory as NodeAuditAnalyzer.java): they are two of the six that start a program (see
-Invocation).
+``--disableMSBuild`` (see Invocation). So are the other four analyzers that start a
+program; what their programs would fetch is not counted above.
 
 The other sends stay on. They run whenever the module is loaded, which only the operator
 can do: a config file in the scanned tree or any git checkout, or one a client
