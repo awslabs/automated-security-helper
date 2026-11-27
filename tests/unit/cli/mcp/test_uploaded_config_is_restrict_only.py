@@ -641,3 +641,24 @@ def test_control_an_upload_that_sets_a_scanner_offline_is_still_refused(
     refusal = _refused_by_scan(_server["target"], str(within / "ash.yaml"))
 
     assert "scanners.grype.options.offline" in refusal, refusal
+
+
+# trivy takes no scanners set from a config that is not the operator's but its own
+# default, which holds vuln. An upload that leaves trivy out reads as that default,
+# so the profile's list, which leaves vuln out, must stand.
+
+
+def test_an_upload_that_leaves_out_trivy_keeps_the_profile_s_scanners(_server) -> None:
+    from automated_security_helper.utils.config_trust import set_by_operator
+
+    _bind_profile(
+        _server["tmp"],
+        "scanners:\n  trivy:\n    options:\n      scanners: [secret]\n",
+    )
+    within = _upload({"ash.yaml": "project_name: uploaded\n"})
+
+    config = _resolved_by_scan(_server["target"], str(within / "ash.yaml"))
+
+    shown = config.get_plugin_config("scanner", "trivy")["options"]["scanners"]
+    assert shown == ["secret"]
+    assert set_by_operator(config, "scanners.trivy.options.scanners", shown)

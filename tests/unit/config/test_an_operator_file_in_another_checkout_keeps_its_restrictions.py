@@ -662,6 +662,12 @@ FLOOR_MODELS = [
         f"{_PLUGINS}.ash_trivy_plugins.trivy_repo_scanner",
         "TrivyRepoScannerConfigOptions",
     ),
+    (
+        "trivy",
+        "scanners",
+        f"{_PLUGINS}.ash_builtin.scanners.trivy_scanner",
+        "TrivyScannerConfigOptions",
+    ),
     # A nested option is dotted; the class named is the nested model, which holds
     # the last part.
     (
@@ -1467,3 +1473,106 @@ def test_control_an_in_tree_single_value_section_resolves_where_the_operator_lea
     )
 
     assert config.get_plugin_config("scanner", "snyk-code") is False
+
+
+# ---------------------------------------------------------------------------
+# trivy's own scanners list
+# ---------------------------------------------------------------------------
+#
+# trivy takes no scanners set from a config that is not the operator's but its own
+# default, which holds vuln, and vuln opens the vulnerability database. A config
+# that leaves the list out, or writes another, ran vuln where the operator's list
+# left it out. The operator's list stands where it leaves vuln out; where it holds
+# vuln, or the operator sets none, trivy's own check decides.
+
+
+def test_trivy_s_scanners_without_vuln_stand_where_the_config_leaves_them_out() -> None:
+    trusted = _config_with("trivy", "scanners", ["secret"])
+    config = _loaded({})
+
+    _floors(config, trusted)
+
+    assert _option(config, "trivy", "scanners") == ["secret"]
+
+
+def test_trivy_s_scanners_without_vuln_replace_another_list_the_config_writes(
+    ash_log: List[logging.LogRecord],
+) -> None:
+    trusted = _config_with("trivy", "scanners", ["secret", "license"])
+    config = _config_with("trivy", "scanners", ["vuln", "license"])
+
+    _floors(config, trusted)
+
+    assert _option(config, "trivy", "scanners") == ["secret", "license"]
+    named = [w for w in _warnings(ash_log) if "scanners.trivy.options.scanners" in w]
+    assert len(named) == 1, _warnings(ash_log)
+
+
+def test_control_trivy_s_scanners_are_left_to_trivy_where_the_operator_s_list_holds_vuln() -> (
+    None
+):
+    trusted = _config_with("trivy", "scanners", ["vuln", "secret"])
+    config = _loaded({})
+
+    _floors(config, trusted)
+
+    # The config's list is the default, which trivy's own check keeps.
+    assert _option(config, "trivy", "scanners") == ["vuln"]
+
+
+def test_control_trivy_s_scanners_are_left_to_trivy_where_the_operator_sets_none(
+    ash_log: List[logging.LogRecord],
+) -> None:
+    trusted = _loaded({})
+    config = _config_with("trivy", "scanners", ["vuln", "license"])
+
+    _floors(config, trusted)
+
+    assert _option(config, "trivy", "scanners") == ["vuln", "license"]
+    assert not [w for w in _warnings(ash_log) if "scanners.trivy.options.scanners" in w]
+
+
+def test_control_trivy_s_scanners_the_config_repeats_are_unchanged() -> None:
+    trusted = _config_with("trivy", "scanners", ["secret"])
+    config = _config_with("trivy", "scanners", ["secret"])
+
+    _floors(config, trusted)
+
+    assert _option(config, "trivy", "scanners") == ["secret"]
+
+
+TRIVY_SECRET_OPERATOR = """\
+project_name: operator
+scanners:
+  trivy:
+    options:
+      scanners: [secret]
+"""
+
+TRIVY_VULN_REPOSITORY = """\
+project_name: repository
+scanners:
+  trivy:
+    options:
+      scanners: [vuln, license]
+"""
+
+
+def test_an_in_tree_config_cannot_bring_back_trivy_s_vulnerability_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ash_log: List[logging.LogRecord]
+) -> None:
+    from automated_security_helper.utils.config_trust import set_by_operator
+
+    config = _resolve(
+        tmp_path,
+        monkeypatch,
+        "outside",
+        "trusted_config_path",
+        operator_text=TRIVY_SECRET_OPERATOR,
+        repository_text=TRIVY_VULN_REPOSITORY,
+    )
+
+    assert _option(config, "trivy", "scanners") == ["secret"]
+    assert set_by_operator(config, "scanners.trivy.options.scanners", ["secret"])
+    named = [w for w in _warnings(ash_log) if "scanners.trivy.options.scanners" in w]
+    assert len(named) == 1, _warnings(ash_log)
