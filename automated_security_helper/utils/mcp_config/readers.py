@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from automated_security_helper.utils.mcp_config.json_spans import (
     JsonSpanError,
+    ShadowedMember,
     parse_json_with_spans,
 )
 from automated_security_helper.utils.mcp_config.model import (
@@ -33,6 +34,35 @@ from automated_security_helper.utils.mcp_config.toml_spans import (
 )
 
 MAX_CONFIG_BYTES = 1024 * 1024
+
+#: Most notes one config file adds. A file that would add more gets one further note
+#: that counts the rest: one wrong element can repeat for every item of a long list,
+#: and the file may be as large as :data:`MAX_CONFIG_BYTES`.
+MAX_NOTES = 50
+
+#: Most lines a note for a key written many times lists before it counts the rest.
+MAX_REPEAT_LINES = 10
+
+
+class _FileNotes:
+    """The notes one config file adds: the first :data:`MAX_NOTES` as they come, and a
+    count of the rest."""
+
+    def __init__(self) -> None:
+        self.kept: List[str] = []
+        self.left_out = 0
+
+    def append(self, note: str) -> None:
+        if len(self.kept) < MAX_NOTES:
+            self.kept.append(note)
+        else:
+            self.left_out += 1
+
+    def finish(self) -> List[str]:
+        """The kept notes, and one that counts the rest when there is a rest."""
+        if not self.left_out:
+            return self.kept
+        return [*self.kept, f"and {self.left_out} more notes are not listed"]
 
 
 class McpConfigParseError(ValueError):
@@ -135,7 +165,7 @@ def _scalar_text(value: Any) -> Optional[str]:
 
 
 def _note(
-    notes: Optional[List[str]],
+    notes: Optional[_FileNotes],
     pointer: str,
     sentence: str,
     spans: Dict[str, Span],
@@ -150,7 +180,7 @@ def _string_map(
     value: Any,
     pointer: str = "",
     what: str = "",
-    notes: Optional[List[str]] = None,
+    notes: Optional[_FileNotes] = None,
     spans: Optional[Dict[str, Span]] = None,
     key_spans: Optional[Dict[str, Span]] = None,
 ) -> Dict[str, str]:
@@ -192,7 +222,7 @@ def _entry(
     pointer: str,
     spans: Dict[str, Span],
     key_spans: Dict[str, Span],
-    notes: Optional[List[str]] = None,
+    notes: Optional[_FileNotes] = None,
 ) -> McpServerEntry:
     def note(field_pointer: str, sentence: str) -> None:
         _note(notes, field_pointer, sentence, spans, key_spans)
@@ -285,30 +315,89 @@ def _on_line(pointer: str, key_spans: Dict[str, Span], spans: Dict[str, Span]) -
     return f" (line {span.line})" if span is not None else ""
 
 
-def _repeat_notes(repeats: Any) -> List[str]:
-    """One line for each key the document writes more than once.
+class _Writes:
+    """The lines a key is written on: the first :data:`MAX_REPEAT_LINES`, how many
+    there are in all, and the last, which is the one read."""
+
+    def __init__(self, line: int) -> None:
+        self.first = [line]
+        self.count = 1
+        self.last = line
+
+    def add(self, line: int) -> None:
+        if len(self.first) < MAX_REPEAT_LINES:
+            self.first.append(line)
+        self.count += 1
+        self.last = line
+
+    def phrase(self) -> str:
+        """``a and b``, ``a, b and c``, or the first lines and a count of the rest."""
+        listed = [str(line) for line in self.first]
+        if self.count > len(listed):
+            return f"{', '.join(listed)} and {self.count - len(listed)} more"
+        if len(listed) == 2:
+            return " and ".join(listed)
+        return ", ".join(listed[:-1]) + f" and {listed[-1]}"
+
+
+def _repeat_notes(
+    repeats: Any,
+    base: str,
+    servers: Any,
+    key_spans: Dict[str, Span],
+    notes: _FileNotes,
+) -> None:
+    """Notes for each key at or below the servers block that the document writes more
+    than once, and for each server an earlier copy of the block held.
 
     The records are grouped by pointer in document order: the first gives the line of
     the earlier writing and of the later one, each further record adds its later line.
-    The value read is the last, as ``json.loads`` reads it. A line names the pointer
-    and the lines, never a value.
+    The value read is the last, as ``json.loads`` reads it, and a note always names
+    that line; past :data:`MAX_REPEAT_LINES` it lists the first lines and counts the
+    rest. A note names the pointer and the lines, never a value.
+
+    A repeated servers block gets, after its own note, one note for each server its
+    earlier copies held: the line the server was written on there and, when a server
+    of that name is read from the last copy, the line it is read from. A repeat
+    elsewhere in the document changes no server and gets no note.
     """
-    lines_by_pointer: Dict[str, List[int]] = {}
+    writes: Dict[str, _Writes] = {}
+    replaced: List[ShadowedMember] = []
     for repeat in repeats:
-        lines = lines_by_pointer.setdefault(repeat.pointer, [repeat.earlier.line])
-        lines.append(repeat.later.line)
-    notes: List[str] = []
-    for pointer, lines in lines_by_pointer.items():
-        joined = (
-            " and ".join(str(n) for n in lines)
-            if len(lines) == 2
-            else ", ".join(str(n) for n in lines[:-1]) + f" and {lines[-1]}"
-        )
+        pointer = repeat.pointer
+        if pointer != base and not pointer.startswith(base + "/"):
+            continue
+        seen = writes.get(pointer)
+        if seen is None:
+            seen = writes[pointer] = _Writes(repeat.earlier.line)
+        seen.add(repeat.later.line)
+        if pointer == base:
+            replaced.extend(repeat.shadowed)
+    read = (
+        {pointer_join(base, str(name)) for name in servers}
+        if isinstance(servers, dict)
+        else set()
+    )
+    for pointer, seen in writes.items():
         notes.append(
-            f"{pointer} is written more than once (lines {joined}); "
-            f"only the one at line {lines[-1]} is read"
+            f"{pointer} is written more than once (lines {seen.phrase()}); "
+            f"only the one at line {seen.last} is read"
         )
-    return notes
+        if pointer != base:
+            continue
+        for member in replaced:
+            where = (
+                f"{member.pointer} is written in an earlier copy of {base} "
+                f"(line {member.key_span.line})"
+            )
+            now = key_spans.get(member.pointer) if member.pointer in read else None
+            if now is not None:
+                notes.append(f"{where}; the one at line {now.line} is read instead")
+            else:
+                notes.append(
+                    f"{where}, and the copy at line {seen.last} does not write it, "
+                    "so the server is not read"
+                )
 
 
 def parse_mcp_config_text(
@@ -325,8 +414,9 @@ def parse_mcp_config_text(
     line and column and never quotes the text.
 
     When ``notes`` is given, one line is appended for each element the reading leaves
-    out or changes; each names the pointer and the line and never quotes a value. What
-    is returned does not depend on ``notes``.
+    out or changes; each names the pointer and the line and never quotes a value. A
+    file that adds more than :data:`MAX_NOTES` lines gets the first of them and one
+    that counts the rest. What is returned does not depend on ``notes``.
     """
     fmt = fmt or detect_format(rel_path)
     if fmt is None:
@@ -340,16 +430,32 @@ def parse_mcp_config_text(
     except JsonSpanError as exc:
         raise McpConfigParseError(source_file, exc.reason, exc.line, exc.col) from None
 
-    if notes is not None:
-        notes.extend(_repeat_notes(getattr(parsed, "repeats", ())))
+    sink = None if notes is None else _FileNotes()
+    entries = _read_servers(parsed, fmt, source_file, sink)
+    if notes is not None and sink is not None:
+        notes.extend(sink.finish())
+    return entries
 
+
+def _read_servers(
+    parsed: Any,
+    fmt: McpConfigFormat,
+    source_file: str,
+    notes: Optional[_FileNotes],
+) -> List[McpServerEntry]:
+    """The servers of one parsed config document; what the reading leaves out or
+    changes is added to ``notes``."""
     document = parsed.value
+    base = pointer_join("", fmt.servers_key)
+    servers = document.get(fmt.servers_key) if isinstance(document, dict) else None
+    if notes is not None:
+        _repeat_notes(
+            getattr(parsed, "repeats", ()), base, servers, parsed.key_spans, notes
+        )
     if not isinstance(document, dict):
         if notes is not None:
             notes.append("the document is not an object, so no server is read")
         return []
-    servers = document.get(fmt.servers_key)
-    base = pointer_join("", fmt.servers_key)
     if not isinstance(servers, dict):
         # An absent servers key is a config with no servers; a key that is
         # present and not an object leaves every server of the file unread.

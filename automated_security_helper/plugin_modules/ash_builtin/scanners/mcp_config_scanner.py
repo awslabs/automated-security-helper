@@ -357,6 +357,17 @@ def _words(text: str) -> List[str]:
         return text.split()
 
 
+def _server_phrase(entry: McpServerEntry) -> str:
+    """``MCP server 'name'``, which every finding message opens with.
+
+    The name is the key the config file wrote, so it can hold a control character or
+    an ANSI escape sequence, and the message goes into a SARIF result that report
+    viewers render. The name is shown on one line, each control character written as
+    its escape, as the log shows a note; a name with none reads as it is written.
+    """
+    return f"MCP server '{shown_on_one_line(entry.server_name)}'"
+
+
 def check_privilege_escalation(entry: McpServerEntry) -> List[PolicyFinding]:
     """``sudo``-class programs as the command or a whole argument."""
     found: List[PolicyFinding] = []
@@ -364,7 +375,7 @@ def check_privilege_escalation(entry: McpServerEntry) -> List[PolicyFinding]:
         found.append(
             PolicyFinding(
                 RULE_PRIVILEGE_ESCALATION,
-                f"MCP server '{entry.server_name}' runs its command through "
+                f"{_server_phrase(entry)} runs its command through "
                 f"'{_basename(entry.command)}', which raises the privilege the "
                 "server runs with.",
                 f"{entry.pointer}/command",
@@ -378,7 +389,7 @@ def check_privilege_escalation(entry: McpServerEntry) -> List[PolicyFinding]:
             found.append(
                 PolicyFinding(
                     RULE_PRIVILEGE_ESCALATION,
-                    f"MCP server '{entry.server_name}' passes "
+                    f"{_server_phrase(entry)} passes "
                     f"'{_basename(hit)}' on its command line (argument "
                     f"{index + 1}), which raises the privilege the server runs "
                     "with.",
@@ -474,7 +485,7 @@ def check_unpinned_runner(entry: McpServerEntry) -> List[PolicyFinding]:
     return [
         PolicyFinding(
             RULE_UNPINNED_RUNNER,
-            f"MCP server '{entry.server_name}' starts '{shown}' through "
+            f"{_server_phrase(entry)} starts '{shown}' through "
             f"'{program}' with no exact version, so each launch can run different "
             "code. Pin it, for example 'name@1.2.3'.",
             f"{entry.pointer}/args/{index}",
@@ -503,7 +514,7 @@ def check_auto_approval(entry: McpServerEntry) -> List[PolicyFinding]:
             found.append(
                 PolicyFinding(
                     RULE_AUTO_APPROVAL,
-                    f"MCP server '{entry.server_name}' sets '{field}', which lets "
+                    f"{_server_phrase(entry)} sets '{field}', which lets "
                     "its tools run without asking for approval.",
                     f"{entry.pointer}/{field}",
                     on_key=True,
@@ -569,7 +580,7 @@ def check_remote(
         found.append(
             PolicyFinding(
                 RULE_REMOTE_NOT_LOCAL,
-                f"MCP server '{entry.server_name}' is a remote server and its "
+                f"{_server_phrase(entry)} is a remote server and its "
                 "host is not loopback, but remote servers are not allowed here.",
                 pointer,
             )
@@ -580,7 +591,7 @@ def check_remote(
             found.append(
                 PolicyFinding(
                     RULE_REMOTE_URL_PREFIX,
-                    f"MCP server '{entry.server_name}' uses a remote URL that does "
+                    f"{_server_phrase(entry)} uses a remote URL that does "
                     "not start with any allowed prefix.",
                     pointer,
                 )
@@ -589,7 +600,7 @@ def check_remote(
             found.append(
                 PolicyFinding(
                     RULE_REMOTE_URL_INSECURE,
-                    f"MCP server '{entry.server_name}' uses a remote URL that is "
+                    f"{_server_phrase(entry)} uses a remote URL that is "
                     "not https and is not loopback.",
                     pointer,
                 )
@@ -628,7 +639,7 @@ def check_command_prefix(
     return [
         PolicyFinding(
             RULE_COMMAND_PREFIX,
-            f"MCP server '{entry.server_name}' runs a command that is not under "
+            f"{_server_phrase(entry)} runs a command that is not under "
             "any allowed path prefix.",
             f"{entry.pointer}/command",
         )
@@ -664,7 +675,7 @@ def check_env_secrets(entry: McpServerEntry) -> List[PolicyFinding]:
         found.append(
             PolicyFinding(
                 RULE_ENV_SECRET,
-                f"MCP server '{entry.server_name}' sets '{shown_on_one_line(key)}' "
+                f"{_server_phrase(entry)} sets '{shown_on_one_line(key)}' "
                 "to a literal value in its env. Use a reference such as "
                 "'${NAME}' instead.",
                 f"{entry.pointer}/env/{_pointer_token(key)}",
@@ -1064,6 +1075,13 @@ class McpConfigScanner(ScannerPluginBase[McpConfigScannerConfig]):
                 rules=[],
             )
         )
+        # A note names places built from the file's own keys, and report viewers act on
+        # control characters and escape sequences, so each element is shown as the log
+        # shows it: on one line, with controls written as escapes. The newline between
+        # elements is the report's own.
+        description = "\n".join(
+            shown_on_one_line(text) for text in [*self.errors[errors_before:], *notes]
+        )
         invocation = Invocation(
             commandLine=self.command,
             arguments=["--target", get_shortest_name(input=target)],
@@ -1071,7 +1089,7 @@ class McpConfigScanner(ScannerPluginBase[McpConfigScannerConfig]):
             endTimeUtc=self.end_time,
             executionSuccessful=True,
             exitCode=self.exit_code,
-            exitCodeDescription="\n".join([*self.errors[errors_before:], *notes]),
+            exitCodeDescription=description,
             workingDirectory=ArtifactLocation(uri=get_shortest_name(input=target)),
             properties=PropertyBag(tool=tool),
         )

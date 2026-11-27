@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess  # nosec B404 — DEVNULL and the errors of nbconvert's runs; spawns go through the runners below
 import tempfile
+from collections import Counter
 from contextlib import nullcontext
 from pathlib import Path
 from typing import (
@@ -24,6 +25,7 @@ from typing import (
     Literal,
     NamedTuple,
     Optional,
+    Sequence,
     Tuple,
 )
 
@@ -109,24 +111,342 @@ _STAGED_NAME = "notebook"
 #: separator or ``..`` would place the output outside the directory it was given.
 _PLAIN_EXTENSION = re.compile(r"\.[A-Za-z0-9_+-]{1,16}")
 
+#: The structure the notebook format gives a path through a notebook, place by
+#: place: all a failed input's reason shows of where a key repeats. A place maps
+#: each member name the format defines there to the place of that member's value.
+#: ``None`` is a value with no format structure under it: a number, text, or an
+#: object whose keys are the notebook author's own (cell metadata, an output's
+#: data, widget state), which can be a token or an id. The names are those in
+#: nbformat's JSON schemas for notebook format 4 and, where format 3 differs,
+#: format 3: the notebook (format 3 keeps its cells under ``worksheets``), the
+#: notebook's ``metadata``, a description of the kernel (``kernelspec`` and
+#: ``language_info`` share the names listed), a worksheet, a cell (a format 3 code
+#: cell keeps its text under ``input`` and its number under ``prompt_number``) and
+#: an output.
+_AT_NOTEBOOK = "notebook"
+_AT_NOTEBOOK_METADATA = "notebook metadata"
+_AT_KERNEL = "kernel description"
+_AT_WORKSHEET = "worksheet"
+_AT_CELL = "cell"
+_AT_OUTPUT = "output"
+_IN_CELLS = "cell list"
+_IN_WORKSHEETS = "worksheet list"
+_IN_OUTPUTS = "output list"
+_NOTEBOOK_PLACES: Dict[str, Dict[str, Optional[str]]] = {
+    _AT_NOTEBOOK: {
+        "cells": _IN_CELLS,
+        "worksheets": _IN_WORKSHEETS,
+        "metadata": _AT_NOTEBOOK_METADATA,
+        "nbformat": None,
+        "nbformat_minor": None,
+    },
+    _AT_NOTEBOOK_METADATA: {"kernelspec": _AT_KERNEL, "language_info": _AT_KERNEL},
+    _AT_KERNEL: dict.fromkeys(
+        ("name", "language", "display_name", "file_extension", "nbconvert_exporter")
+    ),
+    _AT_WORKSHEET: {"cells": _IN_CELLS, "metadata": None},
+    _AT_CELL: {
+        "cell_type": None,
+        "id": None,
+        "source": None,
+        "input": None,
+        "metadata": None,
+        "outputs": _IN_OUTPUTS,
+        "attachments": None,
+        "execution_count": None,
+        "prompt_number": None,
+    },
+    _AT_OUTPUT: {
+        "output_type": None,
+        "name": None,
+        "text": None,
+        "data": None,
+        "metadata": None,
+        "ename": None,
+        "evalue": None,
+        "traceback": None,
+    },
+}
+#: The lists the format defines, each with the place of one of its items. A number
+#: right inside one is a position in the list.
+_NOTEBOOK_LISTS: Dict[str, str] = {
+    _IN_CELLS: _AT_CELL,
+    _IN_WORKSHEETS: _AT_WORKSHEET,
+    _IN_OUTPUTS: _AT_OUTPUT,
+}
+#: The most digits a position in one of those lists is shown with. A path writes a
+#: position in a list and an object key made of digits the same way, so the length
+#: is all that tells them apart: a list of a notebook the converter reads (at most
+#: ``_NOTEBOOK_MAX_BYTES``, and two bytes at least for an item and its comma) has
+#: fewer than 10 ** 9 items.
+_MAX_POSITION_DIGITS = 9
+#: What a failed input's reason shows in place of a key or a path segment that is
+#: not at a place the notebook format defines.
+_WITHHELD = "withheld"
+#: The most path segments a failed input's reason shows for where a key repeats; a
+#: longer path says how many levels it leaves out.
+_MAX_POINTER_SEGMENTS = 6
+
+
+def _is_position(segment: str) -> bool:
+    """Whether a path segment reads as a position in a list: ASCII digits, at most
+    ``_MAX_POSITION_DIGITS`` of them."""
+    digits = segment.isascii() and segment.isdigit()
+    return digits and len(segment) <= _MAX_POSITION_DIGITS
+
+
+def _shown_at(place: Optional[str], segment: str) -> Tuple[str, Optional[str]]:
+    """What a path shows for *segment* inside the object or list at *place*, and
+    the place of the value under it.
+
+    The segment is shown when the notebook format defines it there: a member name
+    of a place that holds members, or a position in a list. Any other segment is
+    ``withheld`` and has no place, so every segment below it is ``withheld`` too.
+    """
+    if place is None:
+        return _WITHHELD, None
+    if place in _NOTEBOOK_LISTS:
+        if _is_position(segment):
+            return segment, _NOTEBOOK_LISTS[place]
+        return _WITHHELD, None
+    members = _NOTEBOOK_PLACES.get(place, {})
+    if segment in members:
+        return segment, members[segment]
+    return _WITHHELD, None
+
+
+def _repeat_reason(repeated: RepeatedKeyError) -> str:
+    """Where a notebook writes a key twice, in ASH's own words.
+
+    The path from the top of the notebook to the object that holds the key is read
+    a segment at a time. A segment is shown only where the notebook format defines
+    it (``_NOTEBOOK_PLACES``):
+
+    - at the top of the notebook: ``cells``, ``worksheets``, ``metadata``,
+      ``nbformat`` and ``nbformat_minor``;
+    - in the notebook's ``metadata``: ``kernelspec`` and ``language_info``, and in
+      each of those ``name``, ``language``, ``display_name``, ``file_extension``
+      and ``nbconvert_exporter``;
+    - in a worksheet: ``cells`` and ``metadata``;
+    - in a cell: ``cell_type``, ``id``, ``source``, ``input``, ``metadata``,
+      ``outputs``, ``attachments``, ``execution_count`` and ``prompt_number``;
+    - in an output: ``output_type``, ``name``, ``text``, ``data``, ``metadata``,
+      ``ename``, ``evalue`` and ``traceback``;
+    - directly inside a list of the format (the notebook's ``cells`` and
+      ``worksheets``, a worksheet's ``cells``, a cell's ``outputs``): a position,
+      which is ASCII digits, at most ``_MAX_POSITION_DIGITS`` of them.
+
+    The first segment that is not at such a place is shown as ``withheld``, and so
+    is every segment after it: an object the notebook's author keyed (cell
+    metadata, widget state, an output's data) holds no format structure, whatever
+    its keys are called, and its keys can be a token or an id. The repeated key is
+    shown only when it is one of the names listed for the place of the object that
+    holds it, and as ``withheld`` otherwise. A path of more than
+    ``_MAX_POINTER_SEGMENTS`` segments is shown to that depth and says how many
+    levels lie below it.
+
+    A path writes a position and an object key made of digits the same way. So
+    where a notebook writes one of the format's lists as an object, its keys of up
+    to ``_MAX_POSITION_DIGITS`` digits read as positions and are shown.
+    """
+    segments = repeated.pointer.split("/")[1:] if repeated.pointer else []
+    place: Optional[str] = _AT_NOTEBOOK
+    names: List[str] = []
+    for segment in segments:
+        name, place = _shown_at(place, segment)
+        names.append(name)
+    members = _NOTEBOOK_PLACES.get(place, {}) if place is not None else {}
+    key = repeated.key if repeated.key in members else _WITHHELD
+    if not segments:
+        return f"key '{key}' appears more than once at the top level"
+    shown = names[:_MAX_POINTER_SEGMENTS]
+    path = "".join(f"/{name}" for name in shown)
+    below = len(names) - len(shown)
+    if below:
+        where = f"{below} level{'' if below == 1 else 's'} below {path}"
+    else:
+        where = f"at {path}"
+    return f"key '{key}' appears more than once in the object {where}"
+
+
 #: nbformat's line when a notebook nbconvert read does not validate; nbconvert logs it
 #: and converts the notebook anyway, leaving out what it cannot render.
 _NBFORMAT_INVALID = "Notebook JSON is invalid"
-#: How nbformat's message places a cell: ``instance['cells'][3]``.
-_NBFORMAT_CELL = re.compile(r"\['cells'\]\[(\d+)\]")
+#: How nbformat's report places the error: a line of its own that starts with ``On
+#: instance`` and the path from the notebook down, ``On instance['cells'][3]['source']:``.
+#: Anchored to the start of a line, so a printed value that holds the same text, a
+#: code cell that reads ``nb['cells'][3]`` say, is not read as a place.
+_NBFORMAT_PLACE = re.compile(r"^On instance(?:\['cells'\]\[(\d{1,9})\])?", re.MULTILINE)
 
 
-def _invalid_cells(stderr: object) -> Optional[List[str]]:
-    """The ``/cells/N`` pointers nbformat names in nbconvert's stderr, in cell order
-    (``[]`` when it names none), or None when nbconvert reported no validation error.
+class _InvalidReport(NamedTuple):
+    """Where nbformat's report in nbconvert's stderr places the error, and nothing
+    else of the report: its text quotes the offending value."""
 
-    Only positions are read: the message quotes the offending value, and none of
-    that text is returned.
+    cells: Tuple[int, ...]
+    """The cells it names, by the number nbformat gives each (``/cells/N``), in
+    the order it names them."""
+    elsewhere: bool
+    """It names a place that is not in a cell."""
+
+
+def _invalid_report(stderr: object) -> Optional[_InvalidReport]:
+    """The places nbformat's report in nbconvert's stderr names, or None when
+    nbconvert reported no validation error.
+
+    nbformat raises the first error it finds, so the report names one place in
+    general, and it is the first, not every place the notebook is invalid at.
     """
     if not isinstance(stderr, str) or _NBFORMAT_INVALID not in stderr:
         return None
-    indexes = sorted({int(found) for found in _NBFORMAT_CELL.findall(stderr)})
-    return [f"/cells/{index}" for index in indexes]
+    cells: List[int] = []
+    elsewhere = False
+    for found in _NBFORMAT_PLACE.finditer(stderr):
+        if found.group(1) is None:
+            elsewhere = True
+        elif int(found.group(1)) not in cells:
+            cells.append(int(found.group(1)))
+    return _InvalidReport(tuple(cells), elsewhere)
+
+
+#: The cell types the notebook format defines for text and not for code: markdown
+#: and raw cells, and the heading cell format 3 adds. nbconvert writes such a cell as
+#: comments or leaves it out, whichever the exporter does, so a converted file that
+#: lacks one has lost no code.
+_TEXT_CELL_TYPES = ("markdown", "raw")
+_TEXT_CELL_TYPES_FORMAT_3 = (*_TEXT_CELL_TYPES, "heading")
+#: The start of a line of a code cell that the python exporter rewrites and does not
+#: copy: an IPython magic (``%``) or shell escape (``!``) becomes a ``get_ipython()``
+#: call, so the line is not looked for as it is written. A code cell whose first line
+#: starts ``%%`` is a cell magic, which the exporter writes as one call, so the cell is
+#: not checked. Only a code cell is rewritten this way: nbconvert writes no other cell
+#: that may hold code, so the lines of one are looked for as they are written.
+_REWRITTEN_LINE_START = ("%", "!")
+_CELL_MAGIC_START = "%%"
+#: The most cells a reason or a warning names; a longer list says how many more.
+_MAX_LISTED_CELLS = 10
+#: The sentence a reason or a warning adds when nbformat numbered the cells after
+#: an upgrade, so the number is not the cell's place in the file.
+_UPGRADED_COUNT = (
+    "; nbformat numbers the cells of a format 3 notebook as they are after "
+    "nbconvert upgrades it, which gathers the cells of every worksheet in one list"
+)
+
+
+def _cells_as_nbformat_counts(notebook: Dict[str, Any]) -> Tuple[List[Any], bool]:
+    """The notebook's cells in the order nbformat numbers them, and whether it
+    numbers them after upgrading the notebook from format 3.
+
+    nbconvert reads every notebook as format 4. A format 4 file keeps its cells in
+    its ``cells`` list. An older one keeps them under ``worksheets``, and the
+    upgrade gathers the cells of every worksheet into one list, so the number
+    nbformat gives a cell is its place in that list.
+    """
+    version = notebook.get("nbformat")
+    worksheets = notebook.get("worksheets")
+    if (isinstance(version, int) and version >= 4) or not isinstance(worksheets, list):
+        cells = notebook.get("cells")
+        return (cells if isinstance(cells, list) else []), False
+    gathered: List[Any] = []
+    for worksheet in worksheets:
+        if isinstance(worksheet, dict) and isinstance(worksheet.get("cells"), list):
+            gathered.extend(worksheet["cells"])
+    return gathered, True
+
+
+def _cell_may_hold_code(cell: Any, upgraded: bool) -> bool:
+    """Whether a converted file that lacks ``cell`` could have lost code: every cell
+    but one of a type the notebook format defines for text.
+
+    A cell with a type the format does not define, or none, counts: nbconvert leaves
+    such a cell out whatever its source holds, and the source may be code.
+    ``upgraded`` is a cell of a format 3 notebook, which also defines heading cells.
+    """
+    if not isinstance(cell, dict):
+        return True
+    kind = cell.get("cell_type")
+    types = _TEXT_CELL_TYPES_FORMAT_3 if upgraded else _TEXT_CELL_TYPES
+    return not (isinstance(kind, str) and kind in types)
+
+
+def _source_lines(cell: Any, upgraded: bool) -> Optional[List[str]]:
+    """The non-blank lines of a cell's source, each stripped, or None when the cell
+    has no source that is text: it is not an object, or its source is neither a
+    string nor a list of strings. ``upgraded`` is a cell of a format 3 notebook,
+    whose code cells keep their text under ``input``.
+    """
+    if not isinstance(cell, dict):
+        return None
+    code = cell.get("cell_type") == "code"
+    text = cell.get("input" if upgraded and code else "source")
+    if isinstance(text, list) and all(isinstance(part, str) for part in text):
+        text = "".join(text)
+    if not isinstance(text, str):
+        return None
+    return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+def _cells_missing_from(converted: str, cells: List[Any], upgraded: bool) -> List[int]:
+    """The numbers of the cells that may hold code and whose source is not in
+    ``converted``, the text of the converted file.
+
+    A cell's source is in the file when each non-blank line of it, stripped, is a
+    line of the file, as many times as the cells write it: two cells that write one
+    line need it twice, so a cell nbconvert left out is not covered by another
+    cell's copy of its lines. A cell that has no source that is text is never in the
+    file. Every cell is checked, whether or not nbformat's report names it, because
+    the report names only the first error it finds. The lines of the file are
+    counted once and each cell takes its own, so the work is linear in the notebook
+    and the converted file together.
+
+    What the exporter writes differently by design is not counted as missing:
+
+    - A markdown or raw cell, and a format 3 heading cell, is not looked for
+      (``_TEXT_CELL_TYPES``): the python exporter writes markdown as comments and a
+      raw cell by its mimetype, and another exporter can leave them out. They hold
+      text, not code.
+    - In a code cell, a line that starts with ``%`` or ``!`` is not looked for, and a
+      cell whose first line starts with ``%%`` is not checked
+      (``_REWRITTEN_LINE_START``): the python exporter rewrites an IPython magic or
+      shell escape into a ``get_ipython()`` call, so the line is not in the file as
+      written. This is for code cells only. A cell of a type the format does not
+      define, or of none, is a cell nbconvert never writes, so it rewrote nothing in
+      it: every line of such a cell, ``%`` and ``!`` lines and a ``%%`` first line
+      included, is looked for as written.
+    """
+    lines_of_file = (line.strip() for line in converted.splitlines())
+    available = Counter(line for line in lines_of_file if line)
+    missing: List[int] = []
+    for index, cell in enumerate(cells):
+        if not _cell_may_hold_code(cell, upgraded):
+            continue
+        lines = _source_lines(cell, upgraded)
+        if lines is None:
+            missing.append(index)
+            continue
+        # Only a code cell is rewritten: the lines of any other cell that may hold
+        # code are looked for as written.
+        is_code = cell.get("cell_type") == "code"
+        if is_code and lines and lines[0].startswith(_CELL_MAGIC_START):
+            continue
+        needed = Counter(
+            line
+            for line in lines
+            if not (is_code and line.startswith(_REWRITTEN_LINE_START))
+        )
+        if all(available[line] >= count for line, count in needed.items()):
+            available.subtract(needed)
+        else:
+            missing.append(index)
+    return missing
+
+
+def _cell_places(indexes: Sequence[int]) -> str:
+    """``/cells/N`` for each of the first ``_MAX_LISTED_CELLS`` numbers, then how many
+    more there are."""
+    listed = ", ".join(f"/cells/{index}" for index in indexes[:_MAX_LISTED_CELLS])
+    more = len(indexes) - _MAX_LISTED_CELLS
+    return f"{listed} and {more} more" if more > 0 else listed
 
 
 #: The most bytes of UTF-8 the folded part of a converted file's name may take.
@@ -235,11 +555,16 @@ def _parse_notebook(
     Decided from the copy before nbconvert runs, so a file that was never a
     notebook (malformed JSON, a Git LFS pointer, a fixture stub) is recorded as
     an input error, which a reviewed suppression can accept, rather than a tool
-    failure, which nothing can. The reason is ASH's own words and quotes nothing
+    failure, which nothing can. The reason is ASH's own words and quotes no value
     from the file: a failed input's reason reaches the results and the reports.
-    A notebook that writes a key twice, at any depth, is refused with the key and
-    where it repeats, since readers disagree on which of the two values is the
-    notebook's.
+    A notebook that writes a key twice, at any depth, is refused with where the
+    key repeats, since readers disagree on which of the two values is the
+    notebook's. The key and the path to its object are shown only as far as the
+    notebook format defines them, place by place from the top of the notebook
+    (``_repeat_reason`` says exactly what is shown): any other key, and every path
+    segment from the first one that is not at such a place, is shown as
+    ``withheld``, since a key inside cell metadata, widget state or an output can
+    be a token or an id.
 
     The structure check follows the declared nbformat version, because nbconvert
     reads every version with ``as_version=4``: a version 4 or later file keeps
@@ -262,8 +587,9 @@ def _parse_notebook(
     except RepeatedKeyError as repeated:
         # Readers disagree on a notebook that writes a key twice: json.loads and
         # nbformat keep the last, a reader that keeps the first gets other cells.
-        # The key and where it repeats name the place; no value is quoted.
-        return None, str(repeated)
+        # Where the key repeats names the place; no value is quoted, and neither is
+        # a key or a path segment the notebook format does not define at its place.
+        return None, _repeat_reason(repeated)
     except ValueError:
         return None, "its text is not JSON"
     except RecursionError:
@@ -366,6 +692,10 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
     # launches only that one.
     _nbconvert_route: Optional[str] = PrivateAttr(default=None)
     _nbconvert_path: Optional[str] = PrivateAttr(default=None)
+    # What nbformat's report placed on the run the uv route just made, for
+    # _run_nbconvert to hand back (_execute_nbconvert_via_uv answers only whether
+    # nbconvert ran). None when it reported nothing.
+    _nbformat_report: Optional[_InvalidReport] = PrivateAttr(default=None)
 
     # nbconvert converts a staged copy of one notebook, so under a sandbox it may not
     # read the scanned tree or the output directory, only that copy and its tools.
@@ -718,34 +1048,77 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
             getattr(verdict, "version", None),
         )
 
-    def _report_invalid_notebook(self, display: Optional[str], stderr: object) -> None:
-        """Say so when nbconvert exited 0 on a notebook nbformat reports invalid.
+    def _report_invalid_notebook(
+        self,
+        ipynb_file: str,
+        notebook: Optional[Dict[str, Any]],
+        report: _InvalidReport,
+        converted_text: str,
+    ) -> None:
+        """Say so when nbconvert exited 0 and wrote a converted file for a notebook
+        nbformat reports invalid.
 
-        nbconvert keeps what it can read of such a notebook, so the run reads as a
-        success while a cell may be missing from the converted file. The warning
-        names the notebook and the cells nbformat names, never a value: the report
-        quotes the offending value, so none of its text is logged.
+        nbconvert keeps what it can read of such a notebook and leaves out the rest,
+        so the run reads as a success while a cell's code may be missing from the
+        converted file. The converted file says which: every cell that may hold code
+        is looked for in ``converted_text``, whether or not the report names it,
+        because nbformat reports only the first error it finds
+        (``_cells_missing_from``). A cell whose source is not in the file is code
+        that reached no scanner, whatever nbformat said about it. The notebook is
+        then recorded as a failed input of kind input, as an archive extracted only
+        in part is, so the completeness gate counts it once and a reviewed
+        suppression can accept it; the converted file stays and is scanned. A place
+        the report names that is no cell of the notebook is recorded the same way.
+        When every such cell is in the file, the report is a warning: nbformat checks
+        more than nbconvert needs, an extra key or a count out of range say, and
+        nbconvert renders such a cell whole.
+
+        Only the places are read from the report, and only they are said: it
+        quotes the offending value. nbformat reports the first error it finds, so
+        a place named is the first, not every one.
         """
-        cells = _invalid_cells(stderr)
-        if cells is None or display is None:
-            return
-        where = ", ".join(cells) if cells else "a place it did not name"
-        shown = relative_display(display, self.context.source_dir)
-        ASH_LOGGER.warning(
-            shown_on_one_line(
-                f"nbconvert converted '{shown}' although nbformat reports it invalid "
-                f"at {where}; the converted file may lack what nbconvert could not read"
-            ),
-            extra=NO_MARKUP,
+        shown = relative_display(ipynb_file, self.context.source_dir)
+        cells, upgraded = _cells_as_nbformat_counts(notebook or {})
+        counted = _UPGRADED_COUNT if upgraded else ""
+        left_out = sorted(
+            {
+                *_cells_missing_from(converted_text, cells, upgraded),
+                *(index for index in report.cells if index >= len(cells)),
+            }
         )
+        if left_out:
+            self.record_failed_input(
+                ipynb_file,
+                "it was converted only in part: nbformat reports it invalid and the "
+                f"converted file does not hold the source of {_cell_places(left_out)}"
+                f", so {'its' if len(left_out) == 1 else 'their'} code may be "
+                f"missing from it{counted}",
+                kind=FailureKind.INPUT,
+            )
+            return
+        every = "every cell that may hold code is in the converted file"
+        if report.cells:
+            text = (
+                f"nbconvert converted '{shown}', although nbformat reports it "
+                f"invalid, first at {_cell_places(report.cells)}; {every}{counted}"
+            )
+        elif report.elsewhere:
+            text = (
+                f"nbconvert converted '{shown}', although nbformat reports it "
+                f"invalid at a place outside its cells, so no cell is named; {every}"
+            )
+        else:
+            text = (
+                f"nbconvert converted '{shown}' although nbformat reports it invalid "
+                f"at a place it did not name; {every}"
+            )
+        ASH_LOGGER.warning(shown_on_one_line(text), extra=NO_MARKUP)
 
     def _execute_nbconvert_via_uv(
         self,
         cmd: List[str],
         timeout: int = 60,
         cwd: Optional[Path] = None,
-        *,
-        display: Optional[str] = None,
     ) -> bool:
         """Execute jupyter nbconvert command via UV tool runner.
 
@@ -764,7 +1137,8 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
             True if nbconvert succeeded, False if uv could not run it at all: uv is
             unavailable, the run did not start, uv failed itself (its own
             ``error:`` line), or the runner raised. No other nbconvert runs in
-            uv's place.
+            uv's place. On success, where nbformat's report placed the error, if it
+            reported one, is left in ``_nbformat_report`` for the caller.
 
         Raises:
             subprocess.CalledProcessError: nbconvert ran under uv and exited
@@ -774,7 +1148,7 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
         if cwd is None:
             with tempfile.TemporaryDirectory(prefix="ash-nbconvert-cwd-") as empty:
                 return self._execute_nbconvert_via_uv(
-                    cmd, timeout=timeout, cwd=Path(empty), display=display
+                    cmd, timeout=timeout, cwd=Path(empty)
                 )
         try:
             from automated_security_helper.utils.uv_tool_runner import (
@@ -843,7 +1217,7 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
             # and it converted nothing ASH can rely on.
             if run_succeeded(result):
                 ASH_LOGGER.debug("jupyter execution via UV succeeded")
-                self._report_invalid_notebook(display, getattr(result, "stderr", None))
+                self._nbformat_report = _invalid_report(getattr(result, "stderr", None))
                 return True
             if isinstance(result, PostRunErrorProcess):
                 # ASH's failure after the start, whatever the code: no verdict
@@ -1166,7 +1540,7 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
         output_dir: Path,
         display: str,
         exporter: str = "python",
-    ) -> None:
+    ) -> Optional[_InvalidReport]:
         """Run nbconvert on ``notebook``, writing its output into ``output_dir``.
 
         nbconvert runs in the staged notebook's directory, which holds nothing but the
@@ -1188,6 +1562,12 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
                 named after the copy, ``notebook`` plus the exporter's extension.
             display: The original notebook's path, for messages.
             exporter: The ``--to`` exporter, as :meth:`_stage_notebook` chose it.
+
+        Returns:
+            Where nbformat's report in nbconvert's stderr placed the error, when
+            nbconvert exited 0 and reported the notebook invalid; None when it
+            reported nothing. The caller says so once it knows nbconvert wrote an
+            output (:meth:`_report_invalid_notebook`).
 
         Raises:
             subprocess.CalledProcessError: nbconvert exited non-zero, on either
@@ -1220,11 +1600,10 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
         ]
 
         sandboxed = sandbox_requested(self.context)
+        self._nbformat_report = None
         if not sandboxed and self.use_uv_tool and self._nbconvert_route in (None, "uv"):
-            if self._execute_nbconvert_via_uv(
-                cmd, timeout=60, cwd=run_dir, display=display
-            ):
-                return
+            if self._execute_nbconvert_via_uv(cmd, timeout=60, cwd=run_dir):
+                return self._nbformat_report
             # uv was the check's choice, so no jupyter-nbconvert from PATH runs in
             # its place: a second run after nbconvert failed on the notebook would
             # double the time and report the second failure's reason.
@@ -1315,7 +1694,7 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
             raise subprocess.CalledProcessError(
                 result.returncode, direct, result.stdout, result.stderr
             )
-        self._report_invalid_notebook(display, getattr(result, "stderr", None))
+        return _invalid_report(getattr(result, "stderr", None))
 
     def _output_base(self, ipynb_file: str, taken: Dict[str, str]) -> Path:
         """``<results_dir>/<name>-converted``, where this notebook's output goes.
@@ -1571,7 +1950,7 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
                         relative_display(ipynb_file, self.context.source_dir),
                     )
                     with confinement:
-                        self._run_nbconvert(
+                        report = self._run_nbconvert(
                             staged_notebook, output_dir, ipynb_file, exporter
                         )
                     converted = self._move_output(output_dir, target_base)
@@ -1585,6 +1964,17 @@ class JupyterConverter(ConverterPluginBase[JupyterConverterConfig]):
                 sources[converted] = relative_display(
                     ipynb_file, self.context.source_dir
                 )
+                # Said only for a notebook that was converted: a run that wrote
+                # nothing is recorded above, and nothing of it was converted. The
+                # converted file is read back, since it says which cells nbconvert
+                # left out.
+                if isinstance(report, _InvalidReport):
+                    self._report_invalid_notebook(
+                        ipynb_file,
+                        parsed,
+                        report,
+                        converted.read_text(encoding="utf-8", errors="replace"),
+                    )
                 ASH_LOGGER.debug(
                     f"Successfully converted {ipynb_file} to {converted}",
                     extra=NO_MARKUP,

@@ -157,15 +157,27 @@ def nbconvert_double(
     exit_code: int = 0,
     reported: Sequence[int] = (),
     dropped: Sequence[int] = (),
+    kept: Sequence[int] = (),
     bare_report: bool = False,
+    outside: bool = False,
+    printed: str = CANARY,
+    writes_nothing: bool = False,
     only: str = "middle",
 ) -> RecordingRunner:
     """A nbconvert that converts the staged copy, leaves out the code cells at
     the indexes in *dropped*, and says on stderr that the cells in *reported*
-    do not validate. The text it prints holds the CANARY where nbformat quotes
-    the offending value. The exit code, the report and the dropped cells apply
-    to the notebook whose first cell id starts with *only*; every other
-    notebook is converted cleanly."""
+    do not validate (*bare_report*: that the notebook does not, naming no place;
+    *outside*: naming a place in the notebook's metadata). It writes the code of
+    a cell whose type is not code only for the cells at the indexes in *kept*,
+    which it writes whatever their type. The text it prints
+    holds *printed*, the CANARY unless a case sets another, where nbformat quotes
+    the offending value. The exit code, the report, the dropped and kept cells and
+    *writes_nothing* (exit 0 with no output file) apply to the notebook whose
+    first cell id starts with *only*; every other notebook is converted cleanly.
+
+    Like nbconvert, it writes the converted file as UTF-8, so a notebook whose
+    cell text holds a lone surrogate exits 1 and writes nothing, whatever the
+    case sets: the copy it is given decides, not the case."""
 
     def answer(cmd: list, kwargs: dict) -> subprocess.CompletedProcess:
         staged = staged_notebook(cmd)
@@ -175,32 +187,48 @@ def nbconvert_double(
         stderr = ""
         if is_target and bare_report:
             stderr = "[NbConvertApp] ERROR | Notebook JSON is invalid: " + CANARY + "\n"
+        if is_target and outside:
+            stderr = (
+                "[NbConvertApp] ERROR | Notebook JSON is invalid: '"
+                + printed
+                + "' is a required property\n\n"
+                + "On instance['metadata']['kernelspec']:\n    '"
+                + printed
+                + "'\n"
+            )
         if is_target and reported:
             stderr = (
                 "[NbConvertApp] ERROR | Notebook JSON is invalid: '"
-                + CANARY
+                + printed
                 + "' is not one of ['code', 'markdown', 'raw']\n\n"
             )
             for index in reported:
-                stderr += f"On instance['cells'][{index}]:\n    '{CANARY}'\n"
+                stderr += f"On instance['cells'][{index}]:\n    '{printed}'\n"
         flags = {
             cmd[i]: cmd[i + 1] for i in range(len(cmd) - 1) if cmd[i].startswith("--")
         }
         text = ""
         for index, cell in enumerate(cells):
-            if (is_target and index in dropped) or cell.get("cell_type") != "code":
+            if is_target and index in dropped:
+                continue
+            if cell.get("cell_type") != "code" and not (is_target and index in kept):
                 continue
             source = cell.get("source", "")
             text += source if isinstance(source, str) else "".join(source)
         out = Path(flags["--output-dir"]) / (
             flags["--output"].format(notebook_name=staged.stem) + ".py"
         )
-        # A lone surrogate in a cell cannot be written as UTF-8; a real nbconvert
-        # fails there, which is the exit code the case sets.
-        out.write_text(text, encoding="utf-8", errors="replace")
-        return subprocess.CompletedProcess(
-            cmd, exit_code if is_target else 0, "", stderr
-        )
+        code = exit_code if is_target else 0
+        try:
+            encoded = text.encode("utf-8")
+        except UnicodeEncodeError:
+            # A lone surrogate in a cell cannot be written as UTF-8, and a real
+            # nbconvert fails there.
+            code = 1
+        else:
+            if not (is_target and writes_nothing):
+                out.write_bytes(encoded)
+        return subprocess.CompletedProcess(cmd, code, "", stderr)
 
     return RecordingRunner(answer)
 
