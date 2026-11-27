@@ -210,10 +210,17 @@ modules unless named.
   compared without regard to case, since a case-insensitive volume opens
   ``PACKAGE.JSON`` or ``Node_Modules`` for them.
 * The npm package analyzer also joins each key of a lock file's ``packages`` object to
-  the directory holding the lock (``NodePackageAnalyzer.java`` L369-372), so a key with
-  a ``..`` segment reaches outside it with no link at all. The npm analyzers refuse a
-  file whose canonical path holds ``/node_modules/`` or ``/bower_components/``
-  (``AbstractNpmAnalyzer.java`` L129-131), so a lock below one is not read.
+  the directory holding the lock and reads the ``package.json`` there
+  (``NodePackageAnalyzer.java`` L369-372), so a key reaches whatever path it names: with
+  a ``..`` segment, through a link anywhere in the path, or at a ``package.json`` that
+  is itself a link. For a lock of ``lockfileVersion`` below 2 it joins each name in the
+  ``dependencies`` object to ``node_modules`` below that directory (L374). The source
+  was not read for whether it also follows the names a package lists under its own
+  ``dependencies``, so ASH judges those as packages nested under that package's
+  ``node_modules``, and judges the names of every lock whatever its version. The npm
+  analyzers refuse a file whose canonical path holds ``/node_modules/`` or
+  ``/bower_components/`` (``AbstractNpmAnalyzer.java`` L129-131), so a lock below one
+  is not read.
 * Those analyzers open the paths they build through any link to a directory inside the
   tree: the operating system follows it, and the analyzers do not look at what is on
   the way. So a link leaving the tree in a directory that a link inside the tree leads
@@ -230,12 +237,26 @@ inside one of those packages, below a directory that holds a regular ``package.j
 or npm lock file. ``yarn.lock`` and ``pnpm-lock.yaml`` stay in the list although ASH
 turns off the analyzers that read them, because the source was not read for what the
 tool's other analyzers open beside a file (see Not covered). Every other link is left
-alone, since the walk never reaches it. A target is also refused when a regular npm
-lock file holds a ``packages`` key that, joined to the lock's directory and resolved,
-leaves the target; a key such as ``../shared`` that stays inside it reads tree content
-and is left alone.
+alone, since the walk never reaches it.
 
-Not covered. The MSBuild analyzer looks for ``Directory.Build.props`` and
+A target is also refused, by ``_lock_refusal``, when a regular npm lock file holds a
+``packages`` key or a ``dependencies`` name (read as a package under ``node_modules``)
+that, joined to the lock's directory and resolved with every link on the way, leaves
+the target, or whose directory stays inside while the ``package.json`` in it is a link
+that leaves. Every key is resolved, not only a key with a ``..`` segment, since a link
+in the middle of a path leads out as well. A path such as ``../shared`` that stays
+inside reads tree content and is left alone. A lock ASH cannot read (a file that is not
+a regular file, a read the operating system refuses) or cannot parse is refused by
+name, since its paths cannot be listed and the tool's parser is not ASH's. A lock that
+parses and holds neither object holds no name to join, and is left alone. A lock over
+``_LOCK_READ_LIMIT`` (256 MiB) is refused too. A path a lock names under ASH's own
+output directory is checked like any other: ``--exclude`` reaches the tool's walk, not
+a path an analyzer opens. A lock located in that directory is not read, since the walk
+never gives the analyzer one.
+
+Not covered. The ``resolved`` paths of a lock's link entries and the other fields of an
+entry were not read for what the analyzer opens, so no rule covers them. The MSBuild
+analyzer looks for ``Directory.Build.props`` and
 ``Directory.Packages.props`` in the project directory and in every parent up to the
 filesystem root, and follows relative ``<Import>`` paths
 (``MSBuildProjectAnalyzer.java`` L253-258, L302-307 and L320); ``--disableMSBuild``
@@ -273,6 +294,7 @@ from typing import (
     Any,
     ClassVar,
     Dict,
+    Iterator,
     List,
     Literal,
     Mapping,
@@ -498,7 +520,8 @@ NODE_MODULES = "node_modules"
 #: L129-131: a canonical path holding ``/node_modules/`` or ``/bower_components/``).
 _NPM_SKIPPED_DIRECTORIES = (NODE_MODULES, "bower_components")
 
-#: The most of a lock file ASH reads to look at the paths in its ``packages`` object.
+#: The most of a lock file ASH reads to look at the paths in its ``packages`` and
+#: ``dependencies`` objects.
 _LOCK_READ_LIMIT = 256 * 1024 * 1024
 
 
@@ -592,22 +615,113 @@ def _npm_lock_files(root: Path, skip_directories: List[Path]) -> List[Path]:
     return sorted(found, key=lambda path: path.relative_to(root).as_posix())
 
 
-def _key_leaving_tree(lock: Path, root: Path) -> Optional[str]:
-    """The first key of ``lock``'s ``packages`` object that resolves outside ``root``.
+#: What is wrong with a path a lock names, worded to follow ``names '<name>',``.
+_PATH_LEAVES = "which leaves the scanned tree"
+_MANIFEST_LEAVES = "whose package.json leaves the scanned tree"
+_PATH_UNRESOLVED = "which ASH cannot resolve"
 
-    The analyzer joins each key to the directory holding the lock, so a key with a
-    ``..`` segment can leave the tree with no link. It is resolved the way the
-    operating system will, links included, and compared with ``root`` resolved. A key
-    that stays inside reads tree content and is not named.
+#: What dependency-check does with a name in a lock, said at the end of a refusal.
+_JOINS_PACKAGES = (
+    "dependency-check joins each name to the directory holding the lock and reads "
+    "package.json there. Remove the entry, or use --exclude-scanners dependency-check."
+)
+_JOINS_DEPENDENCIES = (
+    "dependency-check joins each name to node_modules below the directory holding "
+    "the lock and reads package.json there. Remove the entry, or use "
+    "--exclude-scanners dependency-check."
+)
+
+#: Why a lock ASH cannot read or parse is refused, said at the end of its refusal.
+_CANNOT_CHECK = (
+    'so it cannot check the paths its "packages" and "dependencies" objects name, and '
+    "dependency-check joins each of them to the directory holding the lock and reads "
+    "package.json there. Fix or remove the lock, or use --exclude-scanners "
+    "dependency-check."
+)
+
+
+def _where_a_path_leads(base: str, name: str, real_root: Path) -> Optional[str]:
+    """Why ``name``, joined to ``base`` as the analyzer joins it, is not tree content.
+
+    The analyzer opens the directory the path names and reads the ``package.json`` in
+    it. The path is resolved the way the operating system will, links included, and so
+    is that ``package.json`` when it is a link; each is compared with ``real_root``, the
+    scanned tree resolved. The manifest is looked up by that name, so a link the volume
+    matches in another case is found too. A path with no ``..`` segment is resolved
+    like any other: a link in the middle of it leads out as well.
+
+    Returns:
+        None when both stay inside, else ``_PATH_LEAVES``, ``_MANIFEST_LEAVES`` or
+        ``_PATH_UNRESOLVED`` (a NUL names no file, and what the tool would do with it
+        is not known).
+    """
+    joined = os.path.join(base, name.lstrip("/"))
+    if "\0" in joined:
+        return _PATH_UNRESOLVED
+    try:
+        directory = Path(os.path.realpath(joined))
+        if not directory.is_relative_to(real_root):
+            return _PATH_LEAVES
+        manifest = directory / PACKAGE_MANIFEST
+        if manifest.is_symlink() and not Path(
+            os.path.realpath(manifest)
+        ).is_relative_to(real_root):
+            return _MANIFEST_LEAVES
+    except (ValueError, OSError):
+        return _PATH_UNRESOLVED
+    return None
+
+
+def _dependency_paths(document: Dict[str, Any]) -> Iterator[Tuple[str, str]]:
+    """``(name, path below the lock's directory)`` for each name in ``dependencies``.
+
+    The analyzer reads a name in a lock of ``lockfileVersion`` below 2 as a package
+    directory under ``node_modules`` (``NodePackageAnalyzer.java`` L374). The names a
+    package lists under its own ``dependencies`` are packages nested under its own
+    ``node_modules``. The source was not read for whether the analyzer follows those, so
+    they are yielded too, and the names of any lock are judged, whatever its version.
+    """
+    pending = [("node_modules", document.get("dependencies"))]
+    while pending:
+        prefix, names = pending.pop()
+        if not isinstance(names, dict):
+            continue
+        for name, entry in names.items():
+            path = f"{prefix}/{name}"
+            yield name, path
+            if isinstance(entry, dict):
+                pending.append((f"{path}/node_modules", entry.get("dependencies")))
+
+
+def _lock_refusal(lock: Path, root: Path) -> Optional[str]:
+    """Why dependency-check must not run on ``root`` because of ``lock``, or None.
+
+    The npm package analyzer joins each key of the lock's ``packages`` object, and each
+    name in its ``dependencies`` object under ``node_modules``, to the directory holding
+    the lock and reads the ``package.json`` in the directory that path names. Every
+    path is resolved, with or without a ``..`` segment (see ``_where_a_path_leads``),
+    and the first one that does not stay inside ``root`` is named. A path that stays
+    inside reads tree content and is not named. A lock ASH cannot read or parse has
+    paths ASH cannot list, and the tool's parser is not ASH's, so the lock is refused
+    too, by name. A lock that parses but holds no ``packages`` or ``dependencies``
+    object holds no name to join.
+
+    Returns:
+        The refusal text, or None when the lock holds no path that leaves the tree.
 
     Raises:
         ScannerError: The lock is too large to read, so its keys cannot be checked.
     """
+    named = lock.relative_to(root).as_posix()
+    start = f"Not running dependency-check on {root.as_posix()}: {named!r}: "
     try:
         with open_in_scanned_tree(lock, root, allow_hardlinks=True) as handle:
             raw = handle.read(_LOCK_READ_LIMIT + 1)
-    except (TreeInputRefused, OSError):
-        return None
+    except TreeInputRefused as refused:
+        return f"{start}ASH cannot read it ({refused.reason}), {_CANNOT_CHECK}"
+    except OSError as error:
+        why = error.strerror or type(error).__name__
+        return f"{start}ASH cannot read it ({why}), {_CANNOT_CHECK}"
     if len(raw) > _LOCK_READ_LIMIT:
         raise ScannerError(
             f"Not running dependency-check on {root.as_posix()}: "
@@ -619,17 +733,27 @@ def _key_leaving_tree(lock: Path, root: Path) -> Optional[str]:
     try:
         document = json.loads(raw)
     except (ValueError, RecursionError):
-        return None
-    packages = document.get("packages") if isinstance(document, dict) else None
-    if not isinstance(packages, dict):
+        return f"{start}ASH cannot parse it, {_CANNOT_CHECK}"
+    if not isinstance(document, dict):
         return None
     real_root = Path(os.path.realpath(root))
-    for key in packages:
-        if ".." not in key.replace("\\", "/").split("/"):
-            continue
-        joined = os.path.join(lock.parent, key.lstrip("/"))
-        if not Path(os.path.realpath(joined)).is_relative_to(real_root):
-            return key
+    base = str(lock.parent)
+    packages = document.get("packages")
+    if isinstance(packages, dict):
+        for key in packages:
+            problem = _where_a_path_leads(base, key, real_root)
+            if problem is not None:
+                return (
+                    f'{start}its "packages" object names {key!r}, {problem}, and '
+                    f"{_JOINS_PACKAGES}"
+                )
+    for name, under in _dependency_paths(document):
+        problem = _where_a_path_leads(base, under, real_root)
+        if problem is not None:
+            return (
+                f'{start}its "dependencies" object names {name!r}, {problem} as '
+                f"{under!r}, and {_JOINS_DEPENDENCIES}"
+            )
     return None
 
 
@@ -1003,10 +1127,12 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
         Two things stop the scan, each naming what it found (see "Links leaving the
         tree" in the module docstring): a link leaving ``target`` at a path an analyzer
         builds from a walked file (``dependency_check_reads_link``), and a regular npm
-        lock file whose ``packages`` object names a path that leaves ``target`` with
-        no link. The tool's walk is not told to skip any directory but ASH's own
-        output directory, so a link or a lock below that one is not looked at, and
-        every other directory is.
+        lock file that names a path leaving ``target`` or that ASH cannot read or
+        parse (``_lock_refusal``). The tool's walk is not told to skip any directory
+        but ASH's own output directory, so a link or a lock below that one is not
+        looked at, and every other directory is. A path a lock names under that
+        directory is checked all the same: the exclusion reaches the walk, not a path
+        an analyzer opens.
 
         Raises:
             ScannerError: Naming the first link, or else the first lock file and key.
@@ -1029,16 +1155,9 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
             raise ScannerError(refusal)
         root = Path(target)
         for lock in _npm_lock_files(root, skipped):
-            key = _key_leaving_tree(lock, root)
-            if key is not None:
-                raise ScannerError(
-                    f"Not running dependency-check on {root.as_posix()}: "
-                    f'{lock.relative_to(root).as_posix()!r}: its "packages" object '
-                    f"names {key!r}, which leaves the scanned tree, and "
-                    "dependency-check joins each name to the directory holding the "
-                    "lock and reads package.json there. Remove the entry, or use "
-                    "--exclude-scanners dependency-check."
-                )
+            refusal = _lock_refusal(lock, root)
+            if refusal is not None:
+                raise ScannerError(refusal)
 
     def _execute_scan(
         self,

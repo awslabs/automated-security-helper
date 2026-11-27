@@ -336,13 +336,14 @@ _ALLOWED_SIZED_READS = {
     "an action declaration; operator input, not tool output",
     (
         "plugin_modules/ash_dependency_check_plugins/dependency_check_scanner.py",
-        "_key_leaving_tree",
+        "_lock_refusal",
     ): "an npm lock file of the scanned tree through open_in_scanned_tree at "
     "_LOCK_READ_LIMIT + 1 (256 MiB), refused over the cap with a ScannerError that "
     "stops the run before dependency-check starts, so none of an oversize lock is "
-    "parsed; parsed as JSON for the paths in its packages object, and only the "
-    "first key that leaves the tree is named in the refusal; operator input, not "
-    "tool output",
+    "parsed; parsed as JSON for the paths in its packages and dependencies objects, "
+    "a lock that cannot be read or parsed is refused by name, and only the first "
+    "key that leaves the tree is named in the refusal; operator input, not tool "
+    "output",
     (
         "plugin_modules/ash_snyk_plugins/snyk_code_scanner.py",
         "_copy_stream",
