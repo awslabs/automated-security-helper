@@ -5,18 +5,23 @@
 
 ASH's own plugin packages are installed code, so ``plugin_module_trust`` keeps an
 in-tree config's entries that name them. The exception is a package whose plugins
-send data to a remote service with the operator's credentials, or hold sends that
-ASH turns off: ``ash_aws_plugins``, whose reporters send findings to AWS;
+send data to a remote service, in some cases with the operator's credentials, or hold
+sends that ASH turns off: ``ash_aws_plugins``, whose reporters send findings to AWS;
 ``ash_snyk_plugins``, whose scanner sends the scanned source to Snyk with the
 operator's Snyk token; ``ash_ggshield_plugins``, which sends the scanned files to
 GitGuardian; ``ash_dependency_check_plugins``, which downloads vulnerability data,
 looks packages up and sends an npm audit payload; ``ash_kingfisher_plugins``, which
 sends candidate credentials to their providers once the operator turns validation
 on; and ``ash_kics_plugins``, whose scanner makes three requests of its own that ASH
-turns off. The aws and snyk plugins are enabled by default, so naming the package was
-enough to send the data off the host. The other four are a second layer behind each
-scanner's own settings. Only the operator can add them now. See
-config/plugin_module_trust.py.
+turns off. The snyk-code and dependency-check scanners are enabled as soon as their
+module is loaded, so naming either package was enough to send the data off the host:
+dependency-check's sends run whenever its module is loaded. The AWS reporters and the
+ggshield scanner ship off, and Kingfisher validates a credential only when the
+operator turns validation on, so for those three the refusal is a second layer behind
+that default. The KICS scanner is enabled as soon as its module is loaded and ASH
+turns its three sends off; the refusal stays because the switches follow the tool's
+source and the binary's traffic was not captured. Only the operator can add them now.
+See config/plugin_module_trust.py.
 
 The table is declared there, because the layer rules forbid ``config`` importing a
 plugin module, and this file holds it to what the plugins declare, in both

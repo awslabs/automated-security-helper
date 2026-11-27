@@ -36,14 +36,17 @@ call that ASH turns off;
 ``ash_kingfisher_plugins``' scanner sends each credential it finds to the provider
 that issued it, once the operator turns validation on; and
 ``ash_kics_plugins``' scanner has three sends of its own, which ASH turns off (the
-module text of ``kics_scanner.py``, "What KICS sends"). The aws and snyk plugins are
-enabled by default, so naming their package is enough to send the data. For the
-other four the refusal is a second layer behind each scanner's own settings, which an
-MCP client may not change either (``client_config_policy``); for KICS it stays
-because its switches follow the tool's source and the binary's traffic was not
-captured. The entry of a file in the scanned tree or any git checkout that names one
-of them, or a module inside one, is kept only when the trusted list names it or its
-package.
+module text of ``kics_scanner.py``, "What KICS sends"). The snyk-code and
+dependency-check scanners are enabled as soon as their module is loaded, so naming
+either package is enough to send the data: dependency-check's sends run whenever its
+module is loaded. The AWS reporters and the ggshield scanner ship off, and Kingfisher
+validates a credential only when the operator turns validation on, so for those three
+the refusal is a second layer behind that default, which an MCP client may not change
+either (``client_config_policy``). The KICS scanner is enabled as soon as its module
+is loaded and ASH turns its three sends off; the refusal stays because its switches
+follow the tool's source and the binary's traffic was not captured. The entry of a
+file in the scanned tree or any git checkout that names one of them, or a module
+inside one, is kept only when the trusted list names it or its package.
 
 Each level of a dotted name is located without importing its parent packages
 (``_spec_without_importing``), so checking a name runs no code.

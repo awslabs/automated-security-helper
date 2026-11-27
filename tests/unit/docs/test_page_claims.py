@@ -22392,8 +22392,18 @@ def test_the_sandbox_page_states_the_plugin_module_rule_as_the_code_keeps_it() -
 
     That the code drops a module installed inside a checkout is held by
     test_a_home_directory_checkout_makes_every_config_under_it_repository_tier.
+
+    The page gives the same reason for the off-host packages that plugins/index.md
+    gives (see test_the_plugins_overview_names_every_package_a_repo_config_cannot_load):
+    their plugins send data off the host, in some cases with the operator's
+    credentials, or hold sends that ASH turns off.
     """
     assert_on_page(_SANDBOX_HOW_TO, _PLUGIN_MODULE_RULE_SENTENCE)
+    assert_on_page(
+        _SANDBOX_HOW_TO,
+        "because their plugins send findings, source or other data off the host, in "
+        "some cases with the operator's credentials, or hold sends that ASH turns off.",
+    )
     assert_on_page(
         TRUST_MODEL,
         "Only ASH's own plugin modules and modules installed outside every git "
@@ -22918,6 +22928,12 @@ def test_the_plugins_overview_names_every_package_a_repo_config_cannot_load() ->
     the page names it, and a name on the page that the table lacks fails it too. The
     table itself is held to what the plugins declare, in both directions, by
     tests/unit/config/test_off_host_plugin_modules_from_repo_config.py.
+
+    The reason the sentence gives holds for each package of the table: aws sends
+    findings, snyk the scanned source, ggshield the scanned files, dependency-check
+    package lookups and an npm audit payload, and kingfisher candidate credentials, in
+    some cases with the operator's credentials (AWS, Snyk, GitGuardian, and the NVD key
+    dependency-check uses when one is set); kics holds sends that ASH turns off.
     """
     from automated_security_helper.config.plugin_module_trust import (
         OFF_HOST_PLUGIN_PACKAGES,
@@ -22925,8 +22941,9 @@ def test_the_plugins_overview_names_every_package_a_repo_config_cannot_load() ->
 
     assert_on_page(
         _PLUGINS_INDEX,
-        "because their plugins send findings, the scanned source or other data to a "
-        "remote service with your credentials, or hold sends that ASH turns off.",
+        "because their plugins send findings, the scanned source or other data off "
+        "the host, in some cases with your credentials, or hold sends that ASH turns "
+        "off.",
     )
     listed = re.search(
         r"may never add (.*?), or any module inside one",
