@@ -1,12 +1,12 @@
 """How the converted-sources record and the span-map sidecar keep their siblings.
 
 A converter writes a record of what it converted and, per generated file, a
-sidecar of line spans. One bad entry costs only itself. A record that cannot be
-read, or is not a JSON object, costs only its converter's entries and is named in
-a warning. A record that is a link is skipped without a line: the suite pins the
-skip, not the silence. Every other converter's entries and every other row are
-read exactly as written. A repeated key in the record is not pinned: the read is
-last-wins, and pinning that would cement it.
+sidecar of line spans. One bad entry costs only itself. A record that is a link is
+skipped and not read, and one that cannot be read or is not a JSON object is
+skipped as well; each costs only its own converter's entries. Every other
+converter's entries and every other row are read exactly as written. A repeated
+key in the record is not pinned: the read is last-wins, and pinning that would
+cement it.
 """
 
 from types import SimpleNamespace
