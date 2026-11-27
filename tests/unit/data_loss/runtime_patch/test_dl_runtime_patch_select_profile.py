@@ -5,6 +5,7 @@ binding wrote, as they were.
 """
 
 import errno
+from copy import deepcopy
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -121,24 +122,30 @@ def test_a_profile_with_runtime_overrides_off_refuses_a_patch(tmp_path):
 # start from no binding and check that none is made, so a refusal that cleared an
 # earlier binding, or half-overwrote the files it wrote, would pass them.
 
-#: A rebind that applies: each op changes what ``valid_ops`` bound.
-REBOUND_OPS: List[Dict[str, Any]] = [
-    {"op": "replace", "path": "/project_name", "value": "rebound"},
-    {
-        "op": "replace",
-        "path": "/global_settings/severity_threshold",
-        "value": "MEDIUM",
-    },
-]
+
+def rebound_ops() -> List[Dict[str, Any]]:
+    """A rebind that applies: each op changes what ``valid_ops`` bound.
+
+    Fresh dicts on every call, as ``valid_ops`` makes them: a call that edits an op
+    it was handed must not change what a later case is handed."""
+    return [
+        {"op": "replace", "path": "/project_name", "value": "rebound"},
+        {
+            "op": "replace",
+            "path": "/global_settings/severity_threshold",
+            "value": "MEDIUM",
+        },
+    ]
+
 
 UNDECLARED_KEY_ADD = {"op": "add", "path": "/projct_name", "value": CANARY}
 ADD_WITHOUT_A_VALUE = {"op": "add", "path": "/project_name"}
 
 
 def _around(bad: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """The two ops of ``REBOUND_OPS`` with ``bad`` between them."""
-    first, last = REBOUND_OPS
-    return [first, bad, last]
+    """The two ops of ``rebound_ops`` with a copy of ``bad`` between them."""
+    first, last = rebound_ops()
+    return [first, deepcopy(bad), last]
 
 
 def _oversized_ops() -> List[Dict[str, Any]]:
@@ -158,13 +165,15 @@ def _snapshot(workspace: Path) -> Dict[str, Any]:
 
     The binding is read from the session's state and the files from the disk, so
     what a call left in memory and what it left on disk are both in the result.
+    The ops are copied: the state keeps its own dicts, and a call that edited one
+    in place would otherwise change the snapshot with it and be compared with itself.
     """
     state = get_session_state("client")
     assert state is not None, "the session no longer holds a binding"
     return {
         "config": state.bound_config.model_dump(),
         "profile_name": state.profile_name,
-        "patch_ops": state.patch_ops,
+        "patch_ops": deepcopy(state.patch_ops),
         "override_yaml": state.override_yaml,
         "config_path": state.config_path,
         "trusted_config_path": state.trusted_config_path,
@@ -259,7 +268,7 @@ REFUSED_REBINDS = [
     ),
     pytest.param(
         "closed",
-        {"patch_ops": REBOUND_OPS},
+        {"patch_ops": rebound_ops()},
         ("patch denied",),
         id="profile-with-runtime-overrides-off",
     ),
@@ -283,7 +292,9 @@ def test_a_rebind_that_applies_replaces_the_binding_and_its_client_copy(bound_se
     # The control for the cases above: what they compare does change when a call
     # is accepted, so an unchanged snapshot after a refusal says something.
     before = _snapshot(bound_session)
-    result = mcp_select_profile("operator", patch_ops=REBOUND_OPS, session_id="client")
+    result = mcp_select_profile(
+        "operator", patch_ops=rebound_ops(), session_id="client"
+    )
     assert result["success"] is True, result
     after = _snapshot(bound_session)
     assert after != before
@@ -292,6 +303,17 @@ def test_a_rebind_that_applies_replaces_the_binding_and_its_client_copy(bound_se
     client_copy = "client/client-config/ash.yaml"
     assert after["files"][client_copy] != before["files"][client_copy]
     assert b"rebound" in after["files"][client_copy]
+
+
+def test_the_snapshot_sees_a_stored_op_edited_in_place(bound_session):
+    # The control for the snapshot itself: the state keeps its own op dicts, and the
+    # snapshot copies them, so an edit made to one in place shows between two
+    # snapshots. A refusal that made such an edit would fail the cases above.
+    before = _snapshot(bound_session)
+    get_session_state("client").patch_ops[0]["value"] = "edited in place"
+    after = _snapshot(bound_session)
+    assert after["patch_ops"] != before["patch_ops"]
+    assert after != before
 
 
 @pytest.mark.parametrize(
@@ -323,7 +345,9 @@ def test_a_rebind_whose_copy_cannot_be_written_leaves_the_binding_and_its_files(
 
     before = _snapshot(bound_session)
     monkeypatch.setattr(AshConfig, "save", save_that_runs_out_of_room)
-    result = mcp_select_profile("operator", patch_ops=REBOUND_OPS, session_id="client")
+    result = mcp_select_profile(
+        "operator", patch_ops=rebound_ops(), session_id="client"
+    )
     # The failure was injected: the call reached the save made to fail, and made
     # no save after it.
     assert reached[-1:] == [failing_copy], reached
