@@ -444,7 +444,11 @@ def test_a_repeated_key_is_named_on_one_line_in_an_env_dir_record(
 ):
     state, parent, written = _env_fixture(tmp_path, monkeypatch)
     _directory, b_file, b_record = written["b"]
-    write_text(b_file, text_repeating_a_key(b_record, row.key))
+    # b's creator is gone in this record, so a sweep that took the refused record
+    # for b's directory would delete it: the directory stays only if the record is
+    # refused. With a live creator it would stay whether or not the record was.
+    gone = with_value_at(b_record, "/creator_start", GONE_START)
+    write_text(b_file, text_repeating_a_key(gone, row.key))
 
     _assert_env_dirs_all_kept(written)
     texts = ash_messages(capture)
@@ -463,7 +467,10 @@ def test_a_key_of_a_megabyte_is_cut_and_counted_in_an_env_dir_record(
 ):
     state, parent, written = _env_fixture(tmp_path, monkeypatch)
     _directory, b_file, b_record = written["b"]
-    write_text(b_file, text_repeating_a_key(b_record, huge_key()))
+    # b's creator is gone in this record, as in the row above: the directory stays
+    # only if the record is refused.
+    gone = with_value_at(b_record, "/creator_start", GONE_START)
+    write_text(b_file, text_repeating_a_key(gone, huge_key()))
     cut = cut_key(container_leftovers._REPEATED_KEY_SHOWN_CHARACTERS)
 
     _assert_env_dirs_all_kept(written)
