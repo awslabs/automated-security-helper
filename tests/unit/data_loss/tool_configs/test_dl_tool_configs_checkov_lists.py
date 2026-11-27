@@ -216,10 +216,19 @@ def test_a_file_nested_past_the_reader_is_named_not_raised(tmp_path, capture):
     token=st.sampled_from(["", "yes", "5", "{note: " + CANARY + "}"]),
 )
 def test_a_bad_entry_leaves_the_whole_framework_list_unapplied(
-    tmp_path, names, bad, token
+    tmp_path, capture, names, bad, token
 ):
+    # The list is left unapplied at base too (checkov_scanner.py base 1610 tests
+    # that every entry is text), so the count alone cannot tell the two apart.
+    # What the tip adds is the WARNING naming the file, the key and the entry
+    # (_file_list, tip 1521-1564): the case asserts it, and is red at base.
     index = bad % len(names)
     items = list(names)
     items[index] = token
+    capture.clear()
     scanner = _build(example_dir(tmp_path), _list_text("framework", items))
     assert _values(scanner, "--framework") == ["all"]
+    assert_ash_warning_naming(
+        capture, ".checkov.yaml", "'framework'", f"entry {index + 1}", "not applied"
+    )
+    assert_not_echoed(ash_messages(capture))

@@ -309,13 +309,19 @@ def test_a_lockfile_nested_past_the_reader_answers_none_and_is_named(
     bad=st.integers(min_value=0, max_value=5),
     value=st.sampled_from([["2.0.0"], 7, "text", None]),
 )
-def test_the_bad_entry_decides_nothing_about_the_others(tmp_path, names, bad, value):
+def test_the_bad_entry_decides_nothing_about_the_others(
+    tmp_path, capture, names, bad, value
+):
+    # Base (package_identity.py:182-183) leaves a non-object entry out with no
+    # record, so the siblings alone cannot tell base from tip. The tip (251-253,
+    # 272-279) also names the entry in one WARNING: asserted below, red at base.
     index = bad % len(names)
     packages = {"": {"name": "demo"}}
     for position, name in enumerate(names):
         packages[f"node_modules/{name}"] = {"version": f"{position + 1}.0.0"}
     packages[f"node_modules/{names[index]}"] = value
     text = json_text({"name": "demo", "lockfileVersion": 3, "packages": packages})
+    capture.clear()
     entries = _load(example_dir(tmp_path), text)
     assert entries is not None
     by_key = _by_key(entries)
@@ -325,3 +331,6 @@ def test_the_bad_entry_decides_nothing_about_the_others(tmp_path, names, bad, va
             continue
         assert by_key[key].version == f"{position + 1}.0.0"
         assert by_key[key].line == line_of(text, f'"{key}"')
+    assert_ash_warning_naming(
+        capture, "package-lock.json", f"'node_modules/{names[index]}'", "not an object"
+    )
