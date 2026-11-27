@@ -20,6 +20,7 @@ from tests.unit.data_loss.dl_kit.dl_oracle import (
     assert_no_ash_warning,
     assert_not_echoed,
     ash_messages,
+    ash_warnings,
 )
 
 pytestmark = pytest.mark.unit
@@ -38,6 +39,17 @@ def _wizard(cfg: Path, project_name: str = "demo"):
     return run_config(
         ["wizard", "--config", str(cfg)], stdin=wizard_answers(project_name)
     )
+
+
+def _rewrite_reports(capture) -> list[str]:
+    """The message of every ASH record that reports a rewrite, in either tense: the
+    report a write makes says "was rewritten", the preview a dry run makes says
+    "would be rewritten"."""
+    return [
+        record.getMessage()
+        for record in ash_warnings(capture)
+        if "rewritten" in record.getMessage()
+    ]
 
 
 def test_a_rewrite_reports_the_comments_and_the_build_section_it_removes(cfg, capture):
@@ -70,7 +82,8 @@ def test_a_fresh_wizard_run_with_no_existing_file_reports_nothing(cfg, capture):
     result = _wizard(cfg)
     assert result.exit_code == 0, result.output
     assert cfg.is_file()
-    assert "rewrite removed" not in " ".join(ash_messages(capture))
+    # There was no file to lose anything from, so no report is logged, in either tense.
+    assert _rewrite_reports(capture) == []
 
 
 def test_a_config_with_nothing_to_lose_is_rewritten_without_a_report(cfg, capture):
@@ -78,7 +91,8 @@ def test_a_config_with_nothing_to_lose_is_rewritten_without_a_report(cfg, captur
     result = _wizard(cfg, "renamed")
     assert result.exit_code == 0, result.output
     assert yaml.safe_load(cfg.read_text(encoding="utf-8"))["project_name"] == "renamed"
-    assert "rewrite removed" not in " ".join(ash_messages(capture))
+    # No comment and no section is lost, so no report is logged, in either tense.
+    assert _rewrite_reports(capture) == []
 
 
 @pytest.mark.parametrize(
@@ -135,8 +149,9 @@ def test_an_unknown_top_level_key_is_kept_and_no_removal_names_it(cfg, capture):
     result = _wizard(cfg)
     assert result.exit_code == 0, result.output
     assert yaml.safe_load(cfg.read_text(encoding="utf-8"))["legacy_option"] is True
-    removed = [m for m in ash_messages(capture) if "rewrite removed" in m]
-    assert all("legacy_option" not in m for m in removed)
+    # The key is kept and the file holds no comment or section to lose, so no report
+    # is logged, in either tense.
+    assert _rewrite_reports(capture) == []
 
 
 def test_a_suppression_without_a_reason_is_refused_and_untouched(cfg):

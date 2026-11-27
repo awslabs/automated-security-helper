@@ -22,6 +22,7 @@ from tests.unit.data_loss.dl_kit.dl_oracle import (
     assert_no_ash_warning,
     assert_not_echoed,
     ash_messages,
+    ash_warnings,
 )
 
 pytestmark = pytest.mark.unit
@@ -80,13 +81,27 @@ def _expected_suppressions():
     ]
 
 
+def _rewrite_reports(capture) -> list[str]:
+    """The message of every ASH record that reports a rewrite, in either tense: the
+    report a write makes says "was rewritten", the preview a dry run makes says
+    "would be rewritten"."""
+    return [
+        record.getMessage()
+        for record in ash_warnings(capture)
+        if "rewritten" in record.getMessage()
+    ]
+
+
 def test_a_rewrite_reports_the_comments_and_the_build_section_it_removes(cfg, capture):
     write_text(cfg, COMMENTED_CONFIG)
     result = _update(cfg, "project_name=renamed")
     assert result.exit_code == 0, result.output
+    # "was rewritten" is the write's own tense: a report worded as a preview would
+    # hold every other needle.
     assert_ash_warning_naming(
         capture,
         ".ash.yaml",
+        "was rewritten",
         "3 comment lines",
         "lines 1, 4 and 6",
         "'build' section (line 16)",
@@ -165,7 +180,9 @@ def test_a_comment_free_rewrite_with_no_build_section_says_nothing(cfg, capture)
     write_text(cfg, "project_name: demo\n")
     result = _update(cfg, "project_name=renamed")
     assert result.exit_code == 0, result.output
-    assert "rewrite removed" not in " ".join(ash_messages(capture))
+    # Nothing to lose, so nothing is logged: no report in either tense, and no other
+    # warning, as the last test of this module asserts for a one-key set on this file.
+    assert_no_ash_warning(capture)
 
 
 def test_a_first_line_schema_comment_is_kept_and_not_reported(cfg, capture):
@@ -176,15 +193,24 @@ def test_a_first_line_schema_comment_is_kept_and_not_reported(cfg, capture):
     )
     result = _update(cfg, "project_name=renamed")
     assert result.exit_code == 0, result.output
-    assert "rewrite removed" not in " ".join(ash_messages(capture))
+    # The schema line is kept, so the rewrite removes nothing and logs nothing.
+    assert_no_ash_warning(capture)
 
 
 def test_a_custom_schema_line_is_not_reported_when_kept(cfg, capture):
     write_text(cfg, SCHEMA_LINE_CONFIG)
     result = _update(cfg, "project_name=renamed")
     assert result.exit_code == 0, result.output
-    removed = " ".join(m for m in ash_messages(capture) if "rewrite removed" in m)
-    assert "1 comment" not in removed
+    # This file's build section is dropped, so the rewrite is reported. The report
+    # names that section and no comment, since the schema line is kept. It is read
+    # in either tense, so a report worded as a preview would be seen as well.
+    assert_ash_warning_naming(
+        capture,
+        ".ash.yaml",
+        "was rewritten",
+        "'build' section",
+    )
+    assert "1 comment" not in " ".join(_rewrite_reports(capture))
 
 
 def test_a_comment_on_a_block_scalar_header_is_reported(cfg, capture):
@@ -222,6 +248,12 @@ def test_a_dry_run_says_what_the_rewrite_would_remove_and_writes_nothing(cfg, ca
     assert "would be rewritten" in message, message
     assert "would remove" in message, message
     assert "was rewritten" not in message, message
+    # And it is the only report of a rewrite. The checks above read the first record
+    # that holds the needles: a dry run that went on to log the report a write makes
+    # would still pass them, and writes nothing for the bytes check to see.
+    reports = _rewrite_reports(capture)
+    assert len(reports) == 1, reports
+    assert "would be rewritten" in reports[0], reports
     assert_not_echoed(ash_messages(capture))
     assert_not_echoed([result.output])
     assert_bytes_unchanged(cfg, before)
@@ -292,8 +324,8 @@ def test_an_unknown_top_level_key_in_the_file_is_kept_without_a_report(cfg, capt
     assert result.exit_code == 0, result.output
     data = yaml.safe_load(cfg.read_text(encoding="utf-8"))
     assert data["legacy_option"] is True
-    removed = [m for m in ash_messages(capture) if "rewrite removed" in m]
-    assert all("legacy_option" not in m for m in removed)
+    # No comment and no section is lost, so no report is logged, in either tense.
+    assert _rewrite_reports(capture) == []
 
 
 def test_an_unknown_top_level_set_key_is_refused(cfg):
