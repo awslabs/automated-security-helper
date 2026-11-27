@@ -179,6 +179,7 @@ def test_the_plugin_module_list_stays_denied_under_an_open_allowlist():
 
 
 def test_runtime_overrides_off_by_default_refuse_any_patch():
-    allowlist = RuntimeOverridesConfig(enabled=False)
+    allowlist = RuntimeOverridesConfig()
+    assert allowlist.enabled is False
     with pytest.raises(RuntimePatchDeniedError):
         apply_runtime_patch(base_config(), valid_ops(), allowlist=allowlist)
