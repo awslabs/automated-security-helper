@@ -11,10 +11,11 @@ sends that ASH turns off: ``ash_aws_plugins``, whose reporters send findings to 
 operator's Snyk token; ``ash_ggshield_plugins``, which sends the scanned files to
 GitGuardian; ``ash_dependency_check_plugins``, which downloads vulnerability data,
 looks packages up and sends an npm audit payload; ``ash_kingfisher_plugins``, which
-sends candidate credentials to their providers once the operator turns validation
-on; and ``ash_kics_plugins``, whose scanner makes three requests of its own that ASH
-turns off. The snyk-code and dependency-check scanners are enabled as soon as their
-module is loaded, so naming either package was enough to send the data off the host:
+sends candidate credentials to their providers only when the operator turns
+validation on and the scan is online; and ``ash_kics_plugins``, whose scanner makes
+three requests of its own that ASH turns off. The snyk-code and dependency-check
+scanners are enabled as soon as their module is loaded, so naming either package was
+enough to send the data off the host:
 dependency-check's sends run whenever its module is loaded. The AWS reporters and the
 ggshield scanner ship off, and Kingfisher validates a credential only when the
 operator turns validation on, so for those three the refusal is a second layer behind

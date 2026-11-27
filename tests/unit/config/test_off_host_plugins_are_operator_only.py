@@ -107,9 +107,10 @@ OFF_HOST: Dict[Plugin, str] = {
     ),
     ("scanners", "kingfisher"): (
         "each candidate credential it finds, to the provider that issued it, "
-        "when `validate_credentials` is set; ASH passes `--no-validate` "
-        "otherwise (kingfisher_scanner.py: the module docstring's `--no-validate` "
-        "and Validation sections, and `_build_arguments`)"
+        "only when `validate_credentials` is set and the scan is online; ASH "
+        "passes `--no-validate` otherwise (kingfisher_scanner.py: the module "
+        "docstring's `--no-validate`, Offline and Validation sections, and "
+        "`_validate_credentials` and `_build_arguments`)"
     ),
     ("scanners", "dependency-check"): (
         "sends of the tool's own analyzers that ASH leaves on: the vulnerability "

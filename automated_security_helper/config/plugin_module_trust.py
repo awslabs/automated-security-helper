@@ -34,7 +34,7 @@ every file it reads to GitGuardian with the operator's API key;
 up on Maven Central, sends an npm audit payload, and makes a telemetry
 call that ASH turns off;
 ``ash_kingfisher_plugins``' scanner sends each credential it finds to the provider
-that issued it, once the operator turns validation on; and
+that issued it, only when the operator turns validation on and the scan is online; and
 ``ash_kics_plugins``' scanner has three sends of its own, which ASH turns off (the
 module text of ``kics_scanner.py``, "What KICS sends"). The snyk-code and
 dependency-check scanners are enabled as soon as their module is loaded, so naming
@@ -191,7 +191,8 @@ OFF_HOST_PLUGIN_SENDS: Dict[str, str] = {
         "that ASH turns off"
     ),
     "automated_security_helper.plugin_modules.ash_kingfisher_plugins": (
-        "its scanner sends candidate credentials to providers when validation is on"
+        "its scanner sends candidate credentials to providers only when validation "
+        "is on and the scan is online"
     ),
     "automated_security_helper.plugin_modules.ash_snyk_plugins": (
         "its scanner sends the scanned source off the host"
