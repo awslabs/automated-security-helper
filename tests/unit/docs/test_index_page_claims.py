@@ -114,10 +114,14 @@ def alpha_scanners() -> dict[str, str]:
 def scanners_of_page(page: str, scanners: Iterable[str]) -> list[str]:
     """The scanners among ``scanners`` that the alpha page ``page`` is named for.
 
-    A page's file name is its scanner's name with underscores for hyphens, and with
-    the words after the first dropped for two of them: ``dependency_check-plugin.md``
-    is ``dependency-check``'s and ``snyk-plugin.md`` is ``snyk-code``'s. So the stem
-    of the file name, read with hyphens, is a scanner's name or the start of one.
+    A page's file name is its scanner's name followed by ``-plugin.md``. The one name
+    with a hyphen that the file name writes as an underscore is ``dependency-check``'s
+    (``dependency_check-plugin.md``); ``ferret-scan-plugin.md`` keeps its hyphen. No
+    page drops a word of its scanner's name, but two pages are named for the first
+    word of theirs and match by prefix: ``snyk-plugin.md`` is ``snyk-code``'s and
+    ``trivy-plugin.md`` is ``trivy-repo``'s. So the stem of the file name, read with
+    hyphens, is a scanner's name (every other page, ``dependency_check-plugin.md``
+    included) or the start of one (those two).
     """
     stem = Path(page).name.removesuffix("-plugin.md").replace("_", "-")
     return [name for name in scanners if name == stem or name.startswith(f"{stem}-")]

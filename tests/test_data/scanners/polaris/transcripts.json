@@ -69,7 +69,7 @@
       },
       "id": "polaris-10.2.6-negative-json",
       "live_input": false,
-      "note": "a YAML file that is not a Kubernetes object, so Results is empty; Polaris v10.2.6 (linux/amd64 release archive) run from the directory that holds in/; the committed JSON was re-serialized by the repository's JSON formatter (two-space indent, sorted keys) with no value changed; positive.sarif beside it is ASH's converter output, not the tool's",
+      "note": "a YAML file that is not a Kubernetes object, so Results is empty and the exit code is 0; Polaris v10.2.6 (linux/amd64 release archive) run from the directory that holds in/; the committed JSON was re-serialized by the repository's JSON formatter (two-space indent, sorted keys) with no value changed; no SARIF is committed for this transcript",
       "observable": true,
       "pin_stamp": null,
       "provenance": "attested",
