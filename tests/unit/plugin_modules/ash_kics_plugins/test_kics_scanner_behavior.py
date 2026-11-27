@@ -874,11 +874,13 @@ class TestLinks:
     sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
 )
 class TestLinksReachedThroughLinksInTheTree:
-    """A link leaving the tree is read by every path KICS can reach it by.
+    """A link Helm reaches under another name is refused at its own path.
 
     Helm's loader follows links to directories, so a chart that holds a link to a
     directory inside the tree reads what that directory holds, a link leaving the
-    tree among it, under the chart's own names.
+    tree among it, under the chart's own names. KICS can read every link leaving the
+    tree, so ASH refuses the target for the link at the path the walk found it, and
+    the error names that path alone: it never says the link is reached as another.
     """
 
     @pytest.fixture
@@ -909,7 +911,7 @@ class TestLinksReachedThroughLinksInTheTree:
 
         text = str(refused.value)
         assert f"'shared/{name}': link leaves the scanned tree" in text, text
-        assert f"reached as 'chart/files/{name}' through links inside the tree" in text
+        assert "reached as" not in text, text
         assert fake.calls == []
 
     def test_a_link_two_links_away_from_a_chart_is_refused(
@@ -931,6 +933,7 @@ class TestLinksReachedThroughLinksInTheTree:
 
         text = str(refused.value)
         assert "'shared/deep/key.pem': link leaves the scanned tree" in text, text
+        assert "reached as" not in text, text
         assert fake.calls == []
 
 

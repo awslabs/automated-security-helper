@@ -42,10 +42,12 @@ a new one cannot be added without deciding which:
   3.11 enters it, so there it refuses a target holding a link to a directory that
   leaves it (its behavior test makes a Linux host act as Windows).
 - kingfisher follows no link while it walks, but its repository audit opens what a
-  ``.git`` link leads to (read from its v2.19.1 source, which its scanner module
-  cites). So it refuses a target holding a ``.git`` link that leaves it, at any depth,
-  and is run on every other tree. ``LINK_CASES`` holds the trees, and the scanner's
-  own behavior test runs the tool on them.
+  ``.git`` link leads to and reads a repository's HEAD and shallow state through links
+  (read from its v2.19.1 source, which its scanner module cites). So it refuses a
+  target holding a link that leaves it and is named ``.git`` or lies inside a
+  directory named ``.git``, at any depth and in any case, and is run on every other
+  tree. ``LINK_CASES`` holds the trees, and the scanner's own behavior test runs the
+  tool on them.
 - secretlint drops every link its walk meets (read from its v14.0.1 source, which its
   scanner module cites), but it reads the scan root's ``.secretlintignore`` through a
   link, and it reads a glob that names an existing path as that path. So it refuses a
@@ -63,22 +65,31 @@ a new one cannot be added without deciding which:
   and an imported package through a link to a directory (read from its v2.30.0 source
   and Go's, which its scanner module cites). It has no option that names one path. So
   it refuses a target holding such a link, and a link to a directory unless an element
-  of the link's path cannot be part of an import path, and is run on every other tree.
-  ``LINK_CASES`` holds the trees.
-- kics follows no link while it walks, but it asks each name for its extension through
-  the link, opens a link to a file whose extension a parser lists, reads whole one
-  whose name has none, and has Helm follow every link below a chart (read from its
-  v2.1.20 source, which its scanner module cites). Its ``--exclude-paths`` matches by
-  file identity, so it cannot name a link. So it refuses a target holding such a link,
-  and is run on every other tree. ``LINK_CASES`` holds the trees.
+  of its path below its module root (the directory of the nearest ``go.mod``) cannot
+  be part of an import path, and is run on every other tree. The go command also
+  follows a link to a directory inside the tree, so a link leaving the tree below one
+  is put to the same rule at the path an import takes to it, and the refusal names
+  both paths. ``LINK_CASES`` holds the trees.
+- kics can read any link that leaves its target: it opens a path that a JSON or YAML
+  value in the tree names, through a link of any name, to a file or to a directory,
+  and Helm's loader follows every link below a chart (read from its v2.1.20 source,
+  which its scanner module cites). Its ``--exclude-paths`` matches by file identity,
+  so it cannot name a link. So it refuses a target holding any link that leaves it,
+  whatever the link is called and wherever it stands, naming the first in path order
+  at its own path and never at another, and is run on every tree without one. It is
+  checked here on ``HANDLING_LINKS``, and the scanner's own behavior test holds the
+  other kinds of link.
 - dependency-check walks with Ant, which follows no link, but its npm analyzers open
   the ``package.json`` beside a walked lock file and the packages under
-  ``node_modules`` through any link, and read each ``packages`` key of an npm lock as
-  a path (read from its v13.0.0 source, which its scanner module cites). The module
-  also refuses a ``package.json`` link beside ``yarn.lock`` or ``pnpm-lock.yaml``,
-  whose analyzers ASH turns off, because the source was not read for what its other
-  analyzers open beside a file. So it refuses a target holding a link at such a path,
-  and one whose lock names a path outside the tree, and is run on every other tree.
+  ``node_modules`` through any link, read each name an npm lock holds as a path, and
+  open what they build through any link to a directory inside the tree (read from its
+  v13.0.0 source, which its scanner module cites). The module also refuses a
+  ``package.json`` link beside ``yarn.lock`` or ``pnpm-lock.yaml``, whose analyzers ASH
+  turns off, because the source was not read for what its other analyzers open beside
+  a file. The names the analyzers look up are compared without regard to case. So it
+  refuses a target holding a link at such a path, whether the walk finds it there or a
+  link inside the tree leads to it, one whose lock names a path outside the tree, and
+  one whose lock ASH cannot read or parse, and is run on every other tree.
   ``LINK_CASES`` holds the trees.
 - ggshield reads a link to a file and sends what it leads to, under the link's own
   name, and enters no link to a directory (read from its 1.56.1 source, which its
@@ -127,9 +138,11 @@ READS_THE_SCAN_SET = "reads the scan set"
 EXCLUDES_THE_LINK = "names the link in its exclusion option"
 #: It follows no link, and its command names none.
 FOLLOWS_NO_LINK = "follows no link and is given no exclusion"
-#: It is not run on a target that holds a link leaving it, whatever the link is
-#: (snyk-code uploads what it reads and has no option that names one path), and
-#: otherwise it is run on a copy of the scan set that holds no link.
+#: It is not run on a target that holds a link leaving it, whatever the link is:
+#: snyk-code uploads what it reads and has no option that names one path, and kics
+#: opens any path a value in the tree names and has no option that leaves one link
+#: out. Otherwise snyk-code is run on a copy of the scan set that holds no link, and
+#: kics on the tree.
 REFUSES_THE_TARGET = "refuses a target holding any link"
 #: It is not run on a target that holds a link its tool reads, and is run on one
 #: whose links its tool cannot reach, as the scanner's own rule says and cites.
@@ -172,7 +185,9 @@ LINK_HANDLING = {
     # tree": the 1.19.7 source, read and not run).
     "credsweeper": FOLLOWS_NO_LINK,
     # Kingfisher's walk and its search for repositories drop every link, but its audit
-    # opens what a .git link leads to (kingfisher_scanner.py, "Links leaving the
+    # opens what a .git link leads to and reads a repository's HEAD and shallow state
+    # through links, so a link leaving the tree that is named .git or lies inside a
+    # directory named .git is refused (kingfisher_scanner.py, "Links leaving the
     # tree": the v2.19.1 source, read and not run). The trees are LINK_CASES's.
     "kingfisher": REFUSES_A_REACHABLE_LINK,
     # Secretlint's walker drops every link, but the scan root's .secretlintignore is
@@ -188,22 +203,24 @@ LINK_HANDLING = {
     "polaris": REFUSES_A_REACHABLE_LINK,
     # gosec has the go command read a link to a source file, to go.mod, go.sum,
     # go.work, go.work.sum or vendor/modules.txt, and build an imported package
-    # through a link to a directory, and it has no option that names one path
-    # (gosec_scanner.py, "Links leaving the tree": the v2.30.0 and Go sources, read
-    # and not run). The trees are LINK_CASES's.
+    # through a link to a directory, one that a link to a directory inside the tree
+    # leads to included, and it has no option that names one path (gosec_scanner.py,
+    # "Links leaving the tree": the v2.30.0 and Go sources, read and not run). The
+    # trees are LINK_CASES's.
     "gosec": REFUSES_A_REACHABLE_LINK,
-    # KICS opens a link to a file whose extension a parser lists, reads whole one with
-    # no extension, and has Helm follow every link below a chart; its --exclude-paths
+    # KICS opens the path a JSON or YAML value in the tree names, through a link of
+    # any name, and has Helm follow every link below a chart; its --exclude-paths
     # cannot name a link (kics_scanner.py, "Links leaving the tree": the v2.1.20
-    # source, read and not run). The trees are LINK_CASES's.
-    "kics": REFUSES_A_REACHABLE_LINK,
+    # source, read and not run). So every link leaving the tree is refused, at its own
+    # path, and the one tree HANDLING_LINKS holds is the check.
+    "kics": REFUSES_THE_TARGET,
     # dependency-check's walk follows no link, but its npm analyzers open the
     # package.json beside a lock file and the packages under node_modules through
-    # one, and read each packages key of an npm lock as a path
-    # (dependency_check_scanner.py, "Links leaving the tree": the v13.0.0 source, read
-    # and not run). A package.json link beside yarn.lock or pnpm-lock.yaml is refused
-    # too, though ASH turns off the analyzers that read them. The trees are
-    # LINK_CASES's.
+    # one, read each name of an npm lock as a path, and open what they build through
+    # a link to a directory inside the tree (dependency_check_scanner.py, "Links
+    # leaving the tree": the v13.0.0 source, read and not run). A package.json link
+    # beside yarn.lock or pnpm-lock.yaml is refused too, though ASH turns off the
+    # analyzers that read them. The trees are LINK_CASES's.
     "dependency-check": REFUSES_A_REACHABLE_LINK,
     # ggshield reads a link to a file and uploads what it leads to, and enters no link
     # to a directory; its --exclude names one path as //<resolved path>
@@ -628,51 +645,6 @@ LINK_CASES: dict[str, dict[str, LinkCase]] = {
         ),
         "a link named for a Go file that stays inside the tree": LinkCase(
             {}, {"inside.go": "app.py"}, None
-        ),
-    },
-    "kics": {
-        "a link named for a terraform file": LinkCase(
-            {}, {"link_out.tf": "outside/main.tf"}, "link_out.tf"
-        ),
-        "a nested link named for a yaml file": LinkCase(
-            {}, {"deploy/link_out.yml": "outside/config.yml"}, "deploy/link_out.yml"
-        ),
-        "a link named for a json file, whatever it leads to": LinkCase(
-            {}, {"link_out.json": "outside/secret.py"}, "link_out.json"
-        ),
-        "a link with no extension": LinkCase(
-            {}, {"link_out": "outside/secret.py"}, "link_out"
-        ),
-        "a virtual environment's interpreter": LinkCase(
-            {}, {".venv/bin/python": "outside/secret.py"}, ".venv/bin/python"
-        ),
-        "a link to a file below a helm chart": LinkCase(
-            {"chart/Chart.yaml": "name: demo\n"},
-            {"chart/files/link_out.py": "outside/secret.py"},
-            "chart/files/link_out.py",
-        ),
-        "a link to a directory below a helm chart": LinkCase(
-            {"chart/Chart.yaml": "name: demo\n"},
-            {"chart/charts/dependency": "outside"},
-            "chart/charts/dependency",
-        ),
-        "a link to a file with another extension": LinkCase(
-            {}, {"link_out.py": "outside/secret.py"}, None
-        ),
-        "a link named for a text file": LinkCase(
-            {}, {"link_out.txt": "outside/requirements.txt"}, None
-        ),
-        "a link to a directory": LinkCase({}, {"creds": "outside"}, None),
-        "a link to a directory named for a json file": LinkCase(
-            {}, {"creds.json": "outside"}, None
-        ),
-        "a link with an extension beside a chart": LinkCase(
-            {"chart/Chart.yaml": "name: demo\n"},
-            {"link_out.py": "outside/secret.py"},
-            None,
-        ),
-        "a link named for a yaml file that stays inside the tree": LinkCase(
-            {}, {"inside.yml": "settings.yml"}, None
         ),
     },
     "dependency-check": {
