@@ -155,23 +155,38 @@ def test_the_content_databases_are_unchanged_by_the_move() -> None:
 
 
 def test_the_tool_pinned_by_every_binary_runtime_is_declared() -> None:
-    """A scanner whose runtime names a pinned tool must find that pin declared."""
-    names = {pin.tool for pin in ENGINE_TOOL_PINS}
+    """A scanner whose runtime names a pinned tool must find that pin declared.
+
+    The runtime side is read from the register rows of the scanners the plugin
+    packages ship: each scanner whose runtime is a pinned binary names its
+    ``TOOL_VERSIONS`` key. The declared side is what the engine and the manifests'
+    provisioning blocks pin. The engine pins the tools no scanner's runtime names
+    (``uv``, the installer, and ``crane``, the registry client), so the two sides are
+    the same set once the engine's pins are added to the runtime side. A scanner
+    added with a pinned binary needs no line here, and a pin declared for a runtime
+    that is not a pinned binary, or a pinned binary with no declared pin, fails.
+    """
+    from automated_security_helper.base import scanner_operational_facets as opsf
+    from tests.utils.scanner_enumeration import load_scanner_universe
+
+    engine = {pin.tool for pin in ENGINE_TOOL_PINS}
+    names = set(engine)
     for block in PROVISIONING.values():
         names.update(pin.tool for pin in block.tool_pins)
-    assert {
-        "actionlint",
-        "betterleaks",
-        "cfn-guard",
-        "crane",
-        "gitleaks",
-        "grype",
-        "hadolint",
-        "opengrep",
-        "syft",
-        "trivy",
-        "uv",
-    } == names
+
+    scanner_classes, _lost = load_scanner_universe()
+    named_by_a_runtime: set[str] = set()
+    for scanner_class in scanner_classes:
+        facets = vars(scanner_class).get(opsf.OPERATIONAL_FACETS_ATTR)
+        if facets is None or facets.runtime.kind is not opsf.RuntimeKind.PINNED_BINARY:
+            continue
+        assert facets.runtime.tool_versions_key, scanner_class.__qualname__
+        named_by_a_runtime.add(facets.runtime.tool_versions_key)
+
+    # The control: the sweep found pinned binaries the register names today, so a
+    # universe that shrank cannot make the equality below hold without them.
+    assert {"gitleaks", "grype", "trivy"} <= named_by_a_runtime
+    assert named_by_a_runtime | engine == names
 
 
 # ---------------------------------------------------------------------------
