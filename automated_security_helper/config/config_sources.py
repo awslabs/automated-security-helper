@@ -324,6 +324,7 @@ from automated_security_helper.utils.repeated_keys import (
     RepeatedKeyError,
     loads_refusing_repeated_keys,
 )
+from automated_security_helper.utils.terminal_text import shown_on_one_line
 
 # tomllib is stdlib only from Python 3.11; requires-python starts at 3.10. There
 # it is tomli, the parser tomllib was taken from, which pyproject.toml declares
@@ -482,8 +483,8 @@ def _ash_key_in_a_tool_inline_table(text: str) -> Optional[int]:
     The text did not parse, so this reads characters, not TOML: it follows the
     braces and brackets, skips comments and strings, and tests for the key at
     the start of each entry of the table itself, not of a table nested in it. An
-    unclosed table is read to the end of the text, which refuses more, not
-    less."""
+    entry starts after a comma or at the start of a line. An unclosed table is
+    read to the end of the text, which refuses more, not less."""
     scanned_to = 0
     for opening in _TOOL_INLINE_OPEN.finditer(text):
         if opening.start() < scanned_to:
@@ -514,7 +515,10 @@ def _ash_key_in_a_tool_inline_table(text: str) -> Optional[int]:
                 depth += 1
             elif char in "}]":
                 depth -= 1
-            elif char == "," and depth == 1:
+            elif char in ",\n" and depth == 1:
+                # A comma ends an entry, and so does a line: the comma a text
+                # left out between two lines is the likeliest reason it did not
+                # parse, and the entry after it is still an entry.
                 at_entry = True
             index += 1
         scanned_to = index
@@ -2744,6 +2748,14 @@ def _parse_text_by_format(path: Path, text: str) -> Any:
         return _json_document(text)
     if is_toml_file(path):
         document = _toml_document(path, text)
+        if isinstance(document, dict) and not document and not is_pyproject(path):
+            # A file truncated to nothing, or left with only comments, parses
+            # and loads the defaults. The settings it held are gone, so say so
+            # (a pyproject.toml without an ash table has its own refusal).
+            _log_merge_report(
+                f"{describe_config_path(path)} holds no settings, so the "
+                "defaults apply."
+            )
         try:
             return _resolve_toml_env(document)
         except ASHConfigSourceError as exc:
@@ -3646,10 +3658,8 @@ class _Dropped:
     folded away. Reported by ``_merge_drop_text``; the merge's result is the
     documented rule's and does not change."""
 
-    #: The key path of the setting, one ``(key, shown)`` pair per segment.
-    #: ``shown`` is False for a key the model does not read as a field, which a
-    #: report that cannot tell whether the environment chose it leaves unnamed.
-    where: Tuple[Tuple[Any, bool], ...]
+    #: The key path of the setting, one key per segment, as the document wrote it.
+    where: Tuple[Any, ...]
     #: A list replaced: the entries of the old list the new one does not hold,
     #: the number the old list held, and their positions in it.
     count: int = 0
@@ -3665,26 +3675,31 @@ class _Dropped:
 def _fold(
     pairs: List[Tuple[str, Any]],
     setting: _Setting,
-    where: Tuple[Tuple[Any, bool], ...] = (),
+    where: Tuple[Any, ...] = (),
     found: Optional[List[_Dropped]] = None,
 ) -> Any:
     """One document's spellings of ``setting``, read as the model reads them.
 
     ``pairs`` holds each spelling the document writes with its value. The
-    spellings a whole setting leaves out are appended to ``found``.
+    spellings a whole setting leaves out are appended to ``found``, except one
+    that sets nothing or sets what the spelling the model reads sets.
     """
     if setting.whole:
         if found is not None and len(pairs) > 1:
-            kept = pairs[-1][0]
+            kept, kept_value = pairs[-1]
             for spelling, value in pairs[:-1]:
-                if value is None or (isinstance(value, dict) and not value):
+                if (
+                    value is None
+                    or value == kept_value
+                    or (isinstance(value, dict) and not value)
+                ):
                     continue
                 keys = (
                     tuple(str(key) for key in value) if isinstance(value, dict) else ()
                 )
                 found.append(
                     _Dropped(
-                        where + ((setting.written, True),),
+                        where + (setting.written,),
                         spelling=spelling,
                         kept=kept,
                         keys=keys,
@@ -3803,7 +3818,7 @@ def _merged(
     base: Any,
     overlay: Any,
     model: Optional[type[BaseModel]],
-    where: Tuple[Tuple[Any, bool], ...],
+    where: Tuple[Any, ...],
     found: List[_Dropped],
 ) -> Any:
     if not isinstance(base, dict) or not isinstance(overlay, dict):
@@ -3837,7 +3852,7 @@ def _merged(
             continue
         settled.update(setting.spellings)
         lower = [(key, merged.pop(key)) for key in setting.spellings if key in merged]
-        here = where + ((setting.written, True),)
+        here = where + (setting.written,)
         value = _fold(upper, setting, where, found)
         merged[setting.written] = (
             _merged(_fold(lower, setting), value, setting.model, here, found)
@@ -3866,7 +3881,7 @@ def _merged(
             for other in same[1:]:
                 lower_value = _merged(lower_value, merged.pop(other), None, (), [])
             merged[key] = _merged(
-                lower_value, rest.pop(key), None, where + ((key, False),), found
+                lower_value, rest.pop(key), None, where + (key,), found
             )
     # The rest: a key the model does not read as a field. Keys that differ
     # only in '-' versus '_' are one key here, as they always were, so an
@@ -3890,7 +3905,7 @@ def _merged(
                 merged[target],
                 value,
                 field.model if field else None,
-                where + ((target, field is not None or model is None),),
+                where + (target,),
                 found,
             )
         else:
@@ -3913,25 +3928,20 @@ def _positions_text(positions: Sequence[int]) -> str:
     return f"positions {', '.join(shown[:-1])} and {shown[-1]}"
 
 
-def _pointer_of(drop: _Dropped, *, name_every_key: bool) -> str:
-    """The setting's path as an RFC 6901 pointer.
+def _pointer_of(drop: _Dropped) -> str:
+    """The setting's path as an RFC 6901 pointer, every key as written.
 
-    ``name_every_key`` is False where the keys cannot be known not to have come
-    from the environment: a key the model does not read as a field is then
-    shown as ``<key>``.
-    """
-    return "".join(
-        "/" + (_escape(str(key)) if shown or name_every_key else "<key>")
-        for key, shown in drop.where
-    )
+    A key the environment chose is hidden by value in the whole text
+    (``_redacted_report``), not masked here."""
+    return "".join("/" + _escape(str(key)) for key in drop.where)
 
 
-def _spelling_drop_text(drop: _Dropped, subject: str, *, name_every_key: bool) -> str:
+def _spelling_drop_text(drop: _Dropped, subject: str) -> str:
     """A document that writes two spellings of one setting, as a sentence about ``subject``."""
     place = ""
     if len(drop.where) > 1:
         parent = _Dropped(drop.where[:-1])
-        place = f" under {_pointer_of(parent, name_every_key=name_every_key)}"
+        place = f" under {_pointer_of(parent)}"
     text = (
         f"{subject} writes both {drop.spelling} and {drop.kept}{place}; the scan "
         f"reads {drop.kept} and leaves out "
@@ -3949,14 +3959,31 @@ def _list_count_text(drop: _Dropped) -> str:
     )
 
 
+def _redacted_report(text: str, values: Sequence[str]) -> str:
+    """``text`` with each environment value hidden, in the spelling a pointer gives it.
+
+    ``_pointer_of`` writes a key with ``~`` as ``~0`` and ``/`` as ``~1``, a
+    spelling ``redact_values`` does not match, so a value read from the
+    environment that holds either would reach the log in a pointer."""
+    from automated_security_helper.config.config_validator import redact_values
+
+    hidden = list(values)
+    for value in values:
+        spelled = _escape(value)
+        if spelled != value and spelled not in hidden:
+            hidden.append(spelled)
+    return redact_values(text, hidden)
+
+
 def _log_merge_report(text: str) -> None:
     reported = _MERGE_REPORTED.get()
     if reported is not None:
         if text in reported:
             return
         reported.add(text)
-    # NO_MARKUP: the text holds keys a file wrote.
-    ASH_LOGGER.warning(text, extra=NO_MARKUP)
+    # NO_MARKUP: the text holds keys a file wrote. It is shown here as one line,
+    # whole, so a newline in a key cannot start a line the file chose.
+    ASH_LOGGER.warning(shown_on_one_line(text), extra=NO_MARKUP)
 
 
 def _report_merge_drops(
@@ -3964,21 +3991,19 @@ def _report_merge_drops(
 ) -> None:
     """Name what an overlay's merge left out (``deep_merge`` with no collector).
 
-    A key the model does not read as a field is named as written (a level with
-    no model reads none), so a key the environment chose is hidden by value, as
-    the chain's report hides it (``_report_chain_drops``)."""
-    from automated_security_helper.config.config_validator import redact_values
-
+    Every key is named as written, as the chain's report names it
+    (``_report_chain_drops``), and a key the environment chose is hidden by
+    value."""
     for drop in found:
         if drop.spelling:
-            text = _spelling_drop_text(drop, "The overlay config", name_every_key=False)
+            text = _spelling_drop_text(drop, "The overlay config")
         else:
-            pointer = _pointer_of(drop, name_every_key=False)
+            pointer = _pointer_of(drop)
             text = (
                 f"The overlay config replaces the list at {pointer} of the config "
                 f"it is layered over: {_list_count_text(drop)}."
             )
-        _log_merge_report(redact_values(text, environment_values))
+        _log_merge_report(_redacted_report(text, environment_values))
 
 
 def _report_chain_drops(
@@ -3993,8 +4018,6 @@ def _report_chain_drops(
     """
     if not found or state.reader is read_config_file_literally:
         return
-    from automated_security_helper.config.config_validator import redact_values
-
     shown_file = state.shown(file)
     if base is None:
         subject = f"Config {shown_file}"
@@ -4003,20 +4026,24 @@ def _report_chain_drops(
     values = _values_of(state.read)
     for drop in found:
         if drop.spelling:
-            text = _spelling_drop_text(drop, subject, name_every_key=True)
+            text = _spelling_drop_text(drop, subject)
         else:
-            pointer = _pointer_of(drop, name_every_key=True)
-            earlier = (
-                "that the configs it extends set"
-                if base is None
-                else "that an earlier base set"
-            )
+            pointer = _pointer_of(drop)
+            if base is None:
+                earlier = "that the configs it extends set"
+                remedy = f"use a patch add at {pointer}/-"
+            else:
+                # A base's own patch is applied inside that base, before it is
+                # merged over the earlier base, so only the extending file's
+                # patch can keep the earlier base's entries.
+                earlier = "that an earlier base set"
+                remedy = f"use a patch add at {pointer}/- in {shown_file}"
             text = (
                 f"{subject} replaces the list at {pointer} {earlier}: "
-                f"{_list_count_text(drop)}. To add to that list instead, use a "
-                f"patch add at {pointer}/-."
+                f"{_list_count_text(drop)}. To add to that list instead, "
+                f"{remedy}."
             )
-        _log_merge_report(redact_values(text, values))
+        _log_merge_report(_redacted_report(text, values))
 
 
 def _unescape(segment: str) -> str:

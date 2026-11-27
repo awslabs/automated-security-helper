@@ -1,6 +1,9 @@
 """A child config's list replaces the list its bases set: the rule holds and the
 entries it leaves out are named."""
 
+import json
+import re
+
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
@@ -14,11 +17,20 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
     write_text,
 )
 from tests.unit.data_loss.dl_kit.dl_oracle import (
+    ash_messages,
+    ash_warnings,
     assert_ash_warning_naming,
     assert_no_ash_warning,
+    assert_not_echoed,
 )
 
 pytestmark = pytest.mark.unit
+
+#: A key holding a newline. YAML reads one from a double-quoted scalar's escape
+#: (a newline written inside the quotes is folded to a space), and the warning
+#: shows it as that escape's hex form, a backslash then x0a.
+NEWLINE_KEY = "dl" + chr(10) + "key"
+NEWLINE_KEY_SHOWN = "dl" + chr(92) + "x0akey"
 
 BASE = """\
 project_name: dl-base
@@ -48,6 +60,15 @@ def _rule_ids(config):
     return [s.rule_id for s in config.global_settings.suppressions]
 
 
+def _positions_phrase(positions):
+    """The positions as the report writes them: "position 4", "positions 1 and
+    4", "positions 0, 1 and 4"."""
+    shown = [str(position) for position in positions]
+    if len(shown) == 1:
+        return f"position {shown[0]}"
+    return f"positions {', '.join(shown[:-1])} and {shown[-1]}"
+
+
 def test_control_a_child_that_adds_no_list_keeps_the_base_list_whole(tmp_path, capture):
     write_text(tmp_path / "base.yaml", BASE)
     write_text(
@@ -64,15 +85,13 @@ def test_control_a_child_that_adds_no_list_keeps_the_base_list_whole(tmp_path, c
 
 def test_missing_field_a_child_without_the_list_keeps_the_bases(tmp_path, capture):
     write_text(tmp_path / "base.yaml", BASE)
-    write_text(
-        tmp_path / ".ash.yaml",
-        "extends: base.yaml\nglobal_settings:\n  severity_threshold: HIGH\n",
-    )
+    write_text(tmp_path / ".ash.yaml", "extends: base.yaml\nglobal_settings: {}\n")
 
     config = resolve_config(source_dir=tmp_path)
 
     assert _rule_ids(config) == ["B101", "B105", "B603"]
-    assert config.global_settings.severity_threshold == "HIGH"
+    assert config.global_settings.severity_threshold == "LOW"
+    assert config.project_name == "dl-base"
     assert_no_ash_warning(capture)
 
 
@@ -125,7 +144,7 @@ def test_repeated_key_the_report_is_made_once_for_one_resolution(tmp_path, captu
 
     mentions = [
         record
-        for record in capture.records
+        for record in ash_warnings(capture)
         if "/global_settings/suppressions" in record.getMessage()
     ]
     assert len(mentions) == 1
@@ -143,13 +162,19 @@ def test_repeated_key_a_later_base_replaces_an_earlier_bases_list(tmp_path, capt
     config = resolve_config(source_dir=tmp_path)
 
     assert _rule_ids(config) == ["B404"]
-    assert_ash_warning_naming(
+    record = assert_ash_warning_naming(
         capture,
         "Base config ",
         "base2.yaml",
         "extended by",
         "an earlier base",
         "3 of the 3 entries",
+    )
+    # base2's own patch is applied inside base2, before it is merged over base.yaml,
+    # so the patch that keeps base.yaml's entries belongs in the extending file.
+    assert re.search(
+        r"patch add at /global_settings/suppressions/- in \S*\.ash\.yaml\.",
+        record.getMessage(),
     )
 
 
@@ -202,6 +227,54 @@ def test_unknown_field_a_list_under_a_key_the_model_does_not_read_is_reported(
     )
 
 
+def test_unknown_field_a_key_holding_a_newline_is_named_on_one_line(tmp_path, capture):
+    quoted = json.dumps(NEWLINE_KEY)
+    write_text(
+        tmp_path / "base.yaml",
+        f"scanners:\n  not-loaded:\n    options:\n      {quoted}: [a, b, c]\n",
+    )
+    write_text(
+        tmp_path / ".ash.yaml",
+        "extends: base.yaml\n"
+        f"scanners:\n  not-loaded:\n    options:\n      {quoted}: [d]\n",
+    )
+
+    resolve_config(source_dir=tmp_path)
+
+    record = assert_ash_warning_naming(
+        capture,
+        ".ash.yaml",
+        "/scanners/not-loaded/options/" + NEWLINE_KEY_SHOWN,
+        "3 of the 3 entries",
+    )
+    assert chr(10) not in record.getMessage()
+
+
+def test_unknown_field_a_slashed_key_read_from_the_environment_is_not_printed_in_a_pointer(
+    tmp_path, capture, monkeypatch
+):
+    # A pointer writes "/" in a key as "~1" and "~" as "~0": a value held there
+    # is a value the message must not print in either spelling.
+    slashed = "dl-planted/slashed~value"
+    monkeypatch.setenv("ASH_DL_CHAIN_LABEL", slashed)
+    write_text(
+        tmp_path / "base.yaml",
+        f'scanners:\n  not-loaded:\n    options:\n      "{slashed}": [a, b, c]\n',
+    )
+    write_text(
+        tmp_path / ".ash.yaml",
+        "extends: base.yaml\nscanners:\n  not-loaded:\n    options:\n"
+        "      ${ASH_DL_CHAIN_LABEL}: [d]\n",
+    )
+
+    resolve_config(source_dir=tmp_path)
+
+    record = assert_ash_warning_naming(capture, ".ash.yaml", "3 of the 3 entries")
+    for spelling in (slashed, "dl-planted~1slashed~0value"):
+        assert spelling not in record.getMessage()
+        assert_not_echoed(ash_messages(capture), spelling)
+
+
 @given(
     base=sibling_lists(
         st.builds(
@@ -252,7 +325,8 @@ def test_the_report_names_exactly_the_base_entries_the_child_leaves_out(
             capture,
             ".ash.yaml",
             "/global_settings/suppressions",
-            f"{len(left_out)} of the {len(base)} entries",
+            f"{len(left_out)} of the {len(base)} entries there are not read "
+            f"({_positions_phrase(left_out)})",
         )
     else:
         assert_no_ash_warning(capture)

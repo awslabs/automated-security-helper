@@ -49,17 +49,23 @@ def test_control_no_operator_only_option_warns_of_nothing(tmp_path, capture):
     assert_no_ash_warning(capture)
 
 
+def _worker_output_mib(config):
+    return config.scanners.detect_secrets.options.max_worker_output_mib
+
+
 @pytest.mark.parametrize(
-    "value", ["lots", "", 99999], ids=["wrong-type", "empty", "out-of-range"]
+    "value",
+    ["lots", "", 99999, 512],
+    ids=["wrong-type", "empty", "out-of-range", "valid-value"],
 )
 def test_an_operator_only_option_is_ignored_and_named(tmp_path, capture, value):
-    config = _resolve(tmp_path, {"max_worker_output_mib": value})
+    # What the scan reads where no repository sets the option, read here and not
+    # written out, so a change of the default cannot make the test pass.
+    default = _worker_output_mib(_resolve(tmp_path / "control", {}))
+    assert value != default
+
+    config = _resolve(tmp_path / "scan", {"max_worker_output_mib": value})
 
     _siblings_survive(config)
     assert_ash_warning_naming(capture, "Ignoring", "max_worker_output_mib")
-    assert (
-        config.scanners.model_dump(by_alias=True)["detect-secrets"]["options"].get(
-            "max_worker_output_mib"
-        )
-        != value
-    )
+    assert _worker_output_mib(config) == default

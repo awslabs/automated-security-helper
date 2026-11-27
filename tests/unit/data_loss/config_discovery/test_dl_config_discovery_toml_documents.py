@@ -6,14 +6,19 @@ import sys
 
 import pytest
 
+from automated_security_helper.config.ash_config import AshConfig
 from automated_security_helper.config.config_sources import read_config_file
-from automated_security_helper.config.resolve_config import resolve_config
+from automated_security_helper.config.resolve_config import (
+    find_config_file,
+    resolve_config,
+)
 from automated_security_helper.core.constants import ASH_CONFIG_MAX_FILE_BYTES
 from automated_security_helper.core.exceptions import (
     ASHConfigSourceError,
     ASHConfigValidationError,
 )
 from tests.unit.data_loss.dl_kit.dl_mutations import (
+    CANARY,
     LONE_SURROGATE,
     UNDECODABLE_UTF8,
     cut_inside,
@@ -22,6 +27,7 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
     write_text,
 )
 from tests.unit.data_loss.dl_kit.dl_oracle import (
+    assert_ash_warning_naming,
     assert_no_ash_warning,
     assert_refusal,
 )
@@ -57,15 +63,47 @@ def test_control_the_valid_file_loads_with_every_sibling(tmp_path, capture):
     assert_no_ash_warning(capture)
 
 
-def test_empty_field_an_empty_file_loads_the_defaults(tmp_path, capture):
-    config = resolve_config(config_path=_cfg(tmp_path, ""))
+@pytest.mark.parametrize(
+    "text",
+    ["", "  \n\n", "# every setting was here\n"],
+    ids=["empty", "blank", "comment"],
+)
+def test_empty_field_a_file_with_no_settings_loads_the_defaults_and_says_so(
+    tmp_path, capture, text
+):
+    config = resolve_config(config_path=_cfg(tmp_path, text))
 
-    assert config.fail_on_findings is not None
+    default = AshConfig.model_fields["fail_on_findings"].default
+    assert config.fail_on_findings == default
+    assert_ash_warning_naming(
+        capture, "ash.toml", "holds no settings", "defaults apply"
+    )
+
+
+def test_empty_field_a_base_with_no_settings_is_named(tmp_path, capture):
+    write_text(tmp_path / "base.toml", "")
+    write_text(tmp_path / ".ash.yaml", "extends: base.toml\nproject_name: child\n")
+
+    config = resolve_config(source_dir=tmp_path)
+
+    assert config.project_name == "child"
+    assert_ash_warning_naming(capture, "base.toml", "holds no settings")
+
+
+def test_control_a_pyproject_without_an_ash_table_is_as_it_was(tmp_path, capture):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    write_text(repo / "pyproject.toml", '[project]\nname = "demo"\nversion = "0.1.0"\n')
+
+    assert find_config_file(repo) is None
     assert_no_ash_warning(capture)
 
 
 def test_out_of_range_an_integer_past_the_digit_limit_is_refused(tmp_path):
-    cfg = _cfg(tmp_path, BODY + "dl_number = " + "9" * 6000 + "\n")
+    limit = sys.get_int_max_str_digits()
+    if limit == 0:
+        pytest.skip("this interpreter has no limit on the digits of an integer")
+    cfg = _cfg(tmp_path, BODY + "dl_number = " + "9" * (limit + 1) + "\n")
 
     with pytest.raises(REFUSED) as excinfo:
         resolve_config(config_path=cfg)
@@ -140,6 +178,7 @@ def test_nesting_past_the_recursion_limit_is_refused(tmp_path):
 
 
 def test_a_client_delivered_file_may_not_read_the_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("ASH_DL_NAME", "dl-" + CANARY)
     root = tmp_path / "ash-mcp"
     monkeypatch.setenv("ASH_MCP_WORKSPACE_ROOT", str(root))
     folder = root / "session-a" / "source"
@@ -149,4 +188,23 @@ def test_a_client_delivered_file_may_not_read_the_environment(tmp_path, monkeypa
     with pytest.raises(ASHConfigSourceError) as excinfo:
         read_config_file(path)
 
-    assert_refusal(excinfo, ASHConfigSourceError, "ash.toml", "key")
+    assert_refusal(
+        excinfo,
+        ASHConfigSourceError,
+        "ash.toml uses !ENV (key project_name)",
+        "is not resolved in a config an MCP client delivered",
+    )
+
+
+def test_control_the_same_file_outside_the_delivery_root_reads_the_environment(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("ASH_DL_NAME", "dl-" + CANARY)
+    monkeypatch.setenv("ASH_MCP_WORKSPACE_ROOT", str(tmp_path / "ash-mcp"))
+    folder = tmp_path / "elsewhere"
+    folder.mkdir()
+    path = write_text(folder / "ash.toml", 'project_name = "${ASH_DL_NAME:demo}"\n')
+
+    document = read_config_file(path)
+
+    assert document["project_name"] == "dl-" + CANARY

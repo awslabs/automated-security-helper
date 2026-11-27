@@ -100,6 +100,7 @@ def test_wrong_type_a_variant_that_is_not_a_mapping_is_named_whole(tmp_path, cap
     config = resolve_config(source_dir=tmp_path)
 
     _siblings_survive(config)
+    assert config.scanners.cdk_nag.enabled is False
     assert_ash_warning_naming(
         capture, "scanners.cdk_nag", "scanners.cdk-nag", "whole value"
     )
@@ -156,8 +157,9 @@ def test_unknown_field_equal_values_on_both_spellings_lose_nothing(tmp_path, cap
         HEAD + "  cdk_nag:\n    enabled: false\n  cdk-nag:\n    enabled: false\n",
     )
 
-    resolve_config(source_dir=tmp_path)
+    config = resolve_config(source_dir=tmp_path)
 
+    assert config.scanners.cdk_nag.enabled is False
     assert_no_ash_warning(capture)
     assert not [m for m in ash_messages(capture) if "Keep one spelling" in m]
 

@@ -62,6 +62,7 @@ def test_out_of_range_an_expired_entry_is_named_and_its_neighbors_survive(tmp_pa
 
     _strip(config, tmp_path)
 
+    assert config.scanners.bandit.options.excluded_paths == []
     assert [item.pattern for item in config._client_scanner_exclusions] == ["a", "c"]
     assert any(
         "'b'" in warning and "expired" in warning

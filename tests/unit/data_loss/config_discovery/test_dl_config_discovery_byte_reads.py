@@ -2,6 +2,8 @@
 size cap, bytes that are not UTF-8 and a file swapped after it was checked are
 each refused naming the reason, and a file at the cap loads."""
 
+import os
+
 import pytest
 
 from automated_security_helper.config.config_sources import (
@@ -67,10 +69,15 @@ def test_control_the_valid_file_loads_with_every_sibling(tmp_path, capture):
 def test_empty_field_an_empty_file_is_refused_naming_it(tmp_path):
     cfg = write_text(_cfg(tmp_path), "")
 
-    with pytest.raises(REFUSED) as excinfo:
+    with pytest.raises(ASHConfigValidationError) as excinfo:
         resolve_config(config_path=cfg)
 
-    assert "ash.yaml" in str(excinfo.value)
+    assert_refusal(
+        excinfo,
+        ASHConfigValidationError,
+        "Configuration validation failed for",
+        "ash.yaml",
+    )
 
 
 def test_bad_path_a_directory_at_the_config_path_is_refused(tmp_path):
@@ -123,8 +130,16 @@ def test_undecodable_bytes_in_a_value_are_refused_with_their_offset(tmp_path, ba
 
 def test_a_file_swapped_after_it_was_checked_is_not_read(tmp_path):
     cfg = write_text(_cfg(tmp_path), BODY)
+    checked = os.stat(cfg)
+    identity = (checked.st_dev, checked.st_ino)
+
+    # The control: the file the identity was taken from is read.
+    assert read_config_bytes(cfg, expect=identity) == BODY.encode("utf-8")
+
+    replacement = write_text(cfg.with_name("ash.yaml.new"), BODY + "# swapped\n")
+    os.replace(replacement, cfg)
 
     with pytest.raises(ConfigFileChangedError) as excinfo:
-        read_config_bytes(cfg, expect=(0, 0))
+        read_config_bytes(cfg, expect=identity)
 
     assert "changed after it was checked" in str(excinfo.value)

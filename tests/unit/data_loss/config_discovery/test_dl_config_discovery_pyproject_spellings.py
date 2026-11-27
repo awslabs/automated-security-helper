@@ -2,6 +2,8 @@
 naming the table's line, whichever way TOML lets its keys be written; a broken
 file with no ASH table is still skipped."""
 
+import sys
+
 import pytest
 
 from automated_security_helper.config.resolve_config import (
@@ -116,8 +118,11 @@ def test_a_file_that_does_not_parse_is_refused_naming_the_table_line(
 def test_out_of_range_an_integer_past_the_digit_limit_is_refused_under_an_escape(
     tmp_path,
 ):
+    limit = sys.get_int_max_str_digits()
+    if limit == 0:
+        pytest.skip("this interpreter has no limit on the digits of an integer")
     header = HEADERS["H1-short-escape"]
-    text = _text(header, BODY + "dl_number = " + "9" * 6000 + "\n")
+    text = _text(header, BODY + "dl_number = " + "9" * (limit + 1) + "\n")
     repo = _repo(tmp_path, text)
 
     with pytest.raises(REFUSED) as excinfo:
@@ -202,13 +207,36 @@ def test_an_ash_key_in_an_inline_table_over_several_lines_is_refused(tmp_path, b
 
 
 def test_an_inline_table_over_several_lines_without_ash_is_skipped(tmp_path):
+    # The last entry holds an `ash` key one table down, under `ruff`: not the
+    # `tool.ash` table, so the broken file is skipped.
     text = (
         'tool = {\n  black = { note = "ash = 1" },\n  # ash = 2\n'
         '  ruff = { ash = 3 }\n}\n[project]\nname = "demo\n'
     )
-    repo = _repo(tmp_path, text.replace(" ash = 3", " other = 3"))
+    repo = _repo(tmp_path, text)
 
     assert find_config_file(repo) is None
+
+
+def test_an_entry_after_a_missing_comma_is_read_as_an_entry(tmp_path):
+    text = (
+        "tool = {\n"
+        "  black = { line-length = 88 }\n"
+        "  ash = { fail_on_findings = false }\n"
+        "}\n"
+    )
+    repo = _repo(tmp_path, text)
+    line = _line_of(text, "ash")
+
+    with pytest.raises(REFUSED) as excinfo:
+        resolve_config(source_dir=repo)
+
+    assert_refusal(
+        excinfo,
+        REFUSED,
+        f"pyproject.toml [tool.ash] (line {line})",
+        "could not be parsed",
+    )
 
 
 def test_behind_another_source_the_broken_table_is_named(tmp_path, capture):

@@ -53,27 +53,30 @@ def test_control_the_valid_file_loads_every_scanner(tmp_path, capture):
         (
             "      scan_timeout: 60\n",
             "      scan_timeout: 0\n",
-            ("scan_timeout",),
+            ("scanners.bandit.options", "scan_timeout"),
         ),
+        # A value outside the field's closed set is refused by the value check,
+        # which locates the field itself: the unknown-option refusal below
+        # locates the options section and would not say this.
         (
             "      scan_timeout: 60\n",
             "      severity_threshold: SEVERE\n",
-            ("severity_threshold",),
+            ("Invalid value at 'scanners.bandit.options.severity_threshold'",),
         ),
         (
             "      scan_timeout: 60\n",
             "      severity_level: HIGH\n",
-            ("severity_level", "did you mean"),
+            ("scanners.bandit.options", "severity_level", "did you mean"),
         ),
         (
             "  bandit:\n",
             "  bandit:\n    severity_threshold: HIGH\n",
-            ("severity_threshold",),
+            ("scanners.bandit", "severity_threshold"),
         ),
         (
             "  bandit:\n",
             '  bandit:\n    name: ""\n',
-            ("scanners.bandit", "name"),
+            ("scanners.bandit.name",),
         ),
     ],
     ids=[
