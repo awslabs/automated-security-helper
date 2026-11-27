@@ -302,6 +302,44 @@ def caller_is_remote(session_id: Optional[str]) -> bool:
 # Grant parsing
 # ---------------------------------------------------------------------------
 
+#: The Windows error code for a name the system cannot resolve. ntpath stops
+#: resolving at it for a link it cannot follow, and ``Path.resolve`` of Python 3.12
+#: and older read it as a link that leads back to itself.
+_WINERROR_CANT_RESOLVE_FILENAME = 1921
+
+
+def _is_a_link_loop(error: OSError) -> bool:
+    """Whether *error* says a symbolic link leads back to itself.
+
+    The test ``Path.resolve`` applied up to Python 3.12, where it turned this
+    error into a ``RuntimeError``: ``ELOOP``, or on Windows the code 1921.
+    """
+
+    return (
+        error.errno == errno.ELOOP
+        or getattr(error, "winerror", None) == _WINERROR_CANT_RESOLVE_FILENAME
+    )
+
+
+def _resolve_grant_entry(entry: Path) -> Path:
+    """*entry* resolved as far as it exists; a link loop in it raises.
+
+    ``Path.resolve`` raised ``RuntimeError`` for a link loop up to Python 3.12.
+    From 3.13 it raises ``OSError`` in strict mode only and nothing in its
+    default mode, which would keep the entry as spelled with no warning. So the
+    entry is resolved strictly first: a loop raises, whatever the version. Any
+    other error of the strict call (a path that does not exist, a directory
+    that cannot be listed, a name the file system finds too long) keeps the
+    default mode's answer, so such an entry is still granted as spelled.
+    """
+
+    try:
+        return entry.resolve(strict=True)
+    except OSError as error:
+        if _is_a_link_loop(error):
+            raise
+    return entry.resolve()
+
 
 def _parse_roots(raw: Optional[str]) -> Tuple[Path, ...]:
     """Parse an ``os.pathsep``-separated grant into resolved directories.
@@ -316,12 +354,24 @@ def _parse_roots(raw: Optional[str]) -> Tuple[Path, ...]:
     cwd and everything beneath it.
 
     An entry that cannot be resolved grants nothing and is left out, with a
-    warning that names the entry's position and no path: ``Path.resolve`` raises ``RuntimeError`` for a
-    symbolic link that leads back to itself on Python 3.12 and older, and
-    ``expanduser`` raises it for a ``~`` entry when no home directory can be found
-    (an ``OSError`` for what the file system refuses). Raised from here it would
+    warning that names the entry's position and no path. Three things leave one
+    out: a symbolic link that leads back to itself, a ``~`` entry when no home
+    directory can be found (``expanduser`` raises ``RuntimeError``), and an
+    ``OSError`` for what the file system refuses. Raised from here they would
     escape every gate that reads a grant, the refusals included, over one bad
-    entry. Leaving it out narrows the grant, which is the safe side.
+    entry. Leaving the entry out narrows the grant, which is the safe side.
+
+    A link loop is left out on every supported Python, not only up to 3.12
+    where ``Path.resolve`` raised for it: the entry is resolved strictly first
+    (:func:`_resolve_grant_entry`), and an error that says a link loops
+    (``ELOOP``, or code 1921 on Windows) leaves it out. A path that does not
+    exist, or that the process cannot list, is still granted as spelled.
+
+    An entry that is not absolute once ``~`` is expanded (``.``, ``sub``) is
+    resolved against the server's working directory: ``.`` grants that
+    directory and ``sub`` the directory under it, whether or not that exists.
+    It is named by position in a warning, with no path, and stays granted;
+    refusing it would narrow a grant an operator may rely on.
 
     An empty result therefore does not mean "no grant was set". A caller that must
     tell the two apart asks :func:`_grant_is_configured` about the same raw value:
@@ -339,7 +389,15 @@ def _parse_roots(raw: Optional[str]) -> Tuple[Path, ...]:
         if not entry:
             continue
         try:
-            roots.append(Path(entry).expanduser().resolve())
+            expanded = Path(entry).expanduser()
+            if not expanded.is_absolute():
+                _logger.warning(
+                    "MCP sandbox: grant entry %d of %d is not an absolute path; "
+                    "it is resolved against the server's working directory",
+                    position,
+                    len(pieces),
+                )
+            roots.append(_resolve_grant_entry(expanded))
         except (OSError, RuntimeError) as exc:
             # The position counts every piece of the split, the empty ones
             # included, so it is the entry's place in the variable as written.
