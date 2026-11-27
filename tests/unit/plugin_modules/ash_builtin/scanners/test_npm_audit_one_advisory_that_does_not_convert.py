@@ -7,6 +7,13 @@ record was built, and every lockfile's findings were lost with it. The advisory 
 now left out and counted on the scanner's record (``output_ingest_record``), and
 the report's other advisories are converted.
 
+A part that is an object or a string where the tool writes a list did not raise:
+it was read as the object's keys, or as one item for each character, and the
+advisory was kept. It is still kept. The part is dropped, since the advisory's
+level, rule, location and message come from none of these parts, and the drop is
+counted on the record as a repair, so the finding stays and the row is graded on
+it.
+
 A rule that cannot be built also takes every installed copy of its advisory with
 it, and each copy is counted.
 """
@@ -15,11 +22,15 @@ from __future__ import annotations
 
 import json
 import re
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from automated_security_helper.base.plugin_context import PluginContext
 from automated_security_helper.config.default_config import get_default_config
+from automated_security_helper.core.enums import ScannerStatus
+from automated_security_helper.core.exceptions import ReasonCode
+from automated_security_helper.core.phases.scanner_executor import ScannerExecutor
 from automated_security_helper.plugin_modules.ash_builtin.scanners import (
     npm_audit_scanner,
 )
@@ -137,13 +148,24 @@ class TestAdvisoryOfYarnAndPnpmThatDoesNotConvert:
         "damage",
         [
             {"cwe": 79},
-            {"cwe": {"id": 79}},
+            {"cwe": True},
             {"findings": 5},
+            {"findings": True},
             {"findings": [{"version": "1.0.0", "paths": 7}]},
+            {"findings": [{"version": "1.0.0", "paths": True}]},
         ],
-        ids=["cwe_a_number", "cwe_an_object", "findings_a_number", "paths_a_number"],
+        ids=[
+            "cwe_a_number",
+            "cwe_true",
+            "findings_a_number",
+            "findings_true",
+            "paths_a_number",
+            "paths_true",
+        ],
     )
     def test_a_pnpm_advisory_is_left_out_and_the_others_are_kept(self, scanner, damage):
+        """A number or ``true`` where the tool writes a list cannot be read as one,
+        or as anything else: it raised before the advisory's results could be made."""
         report = {
             "advisories": {
                 "1": _v1_advisory(1, **damage),
@@ -159,6 +181,125 @@ class TestAdvisoryOfYarnAndPnpmThatDoesNotConvert:
         summary = _summary(scanner)
         assert (summary["left_out"], summary["results_read"]) == (1, 3)
         assert "package-1" not in json.dumps(summary)
+
+    @pytest.mark.parametrize(
+        ("damage", "code"),
+        [
+            ({"cwe": {"id": 79}}, "cwe_unreadable"),
+            (
+                {"findings": {"0": {"version": "1.0.0", "paths": ["root>package-1"]}}},
+                "installed_versions_unreadable",
+            ),
+            ({"findings": "1.0.0"}, "installed_versions_unreadable"),
+            (
+                {"findings": [{"version": "1.0.0", "paths": {"0": "root>package-1"}}]},
+                "dependency_paths_unreadable",
+            ),
+            (
+                {"findings": [{"version": "1.0.0", "paths": "root>package-1"}]},
+                "dependency_paths_unreadable",
+            ),
+        ],
+        ids=[
+            "cwe_an_object",
+            "findings_an_object",
+            "findings_a_string",
+            "paths_an_object",
+            "paths_a_string",
+        ],
+    )
+    def test_a_pnpm_advisory_with_a_part_that_is_not_a_list_is_kept_with_the_part_dropped(
+        self, scanner, damage, code
+    ):
+        """None of these parts is read for the advisory's level, rule, location or
+        message, and the advisory was converted and kept before the part was
+        checked, so the part is dropped and counted as a repair. The advisory has
+        its result, as the npm 7 path gives it for the same cwe."""
+        report = {
+            "advisories": {
+                "1": _v1_advisory(1, **damage),
+                "2": _v1_advisory(2),
+                "3": _v1_advisory(3),
+            },
+            "metadata": {"vulnerabilities": {"high": 3}},
+        }
+
+        sarif = scanner._convert_npm_audit_to_sarif(report, "/fake")
+
+        assert _packages(sarif.runs[0].results) == [
+            "package-1",
+            "package-2",
+            "package-3",
+        ]
+        summary = _summary(scanner)
+        assert (summary["left_out"], summary["repaired"], summary["results_read"]) == (
+            0,
+            1,
+            3,
+        )
+        assert summary["changes"] == [{"action": "dropped", "code": code, "count": 1}]
+        assert "package-1" not in json.dumps(summary)
+
+    @pytest.mark.parametrize(
+        "damage",
+        [
+            {"findings": "1.0.0"},
+            {"findings": [{"version": "1.0.0", "paths": "root>package-1"}]},
+        ],
+        ids=["findings_a_string", "paths_a_string"],
+    )
+    def test_a_string_is_not_read_as_one_item_for_each_character(self, scanner, damage):
+        report = {
+            "advisories": {"1": _v1_advisory(1, **damage)},
+            "metadata": {"vulnerabilities": {"high": 1}},
+        }
+
+        sarif = scanner._convert_npm_audit_to_sarif(report, "/fake")
+
+        (result,) = sarif.runs[0].results
+        extra = result.properties.model_extra
+        assert extra.get("installed_version") in (None, "1.0.0")
+        assert "dependency_paths" not in extra
+
+    def test_a_repair_of_a_later_copy_of_a_yarn_1_advisory_reaches_the_merged_record(
+        self, scanner
+    ):
+        """yarn 1 writes the advisory once for each path that reaches it, and the
+        copies are merged into one record. A copy with a part dropped no longer
+        marks the merged advisory unreadable: it keeps it, and the repair is
+        counted once for that copy."""
+
+        def event(advisory: dict) -> str:
+            return json.dumps({"type": "auditAdvisory", "data": {"advisory": advisory}})
+
+        stdout = "\n".join(
+            [
+                event(_v1_advisory(1)),
+                event(_v1_advisory(1, cwe={"id": 79})),
+                event(_v1_advisory(2)),
+                json.dumps(
+                    {
+                        "type": "auditSummary",
+                        "data": {"vulnerabilities": {"high": 2}},
+                    }
+                ),
+            ]
+        )
+
+        report, reason = NpmAuditScanner._parse_yarn_audit(
+            1, {"stdout": stdout, "stderr": "", "returncode": 8}
+        )
+
+        assert reason is None
+        assert report is not None
+        sarif = scanner._convert_npm_audit_to_sarif(report, "/fake")
+        assert _packages(sarif.runs[0].results) == ["package-1", "package-2"]
+        summary = _summary(scanner)
+        assert (summary["left_out"], summary["repaired"], summary["results_read"]) == (
+            0,
+            1,
+            2,
+        )
 
     def test_control_the_same_report_undamaged_keeps_all_three(self, scanner):
         report = {
@@ -232,6 +373,83 @@ class TestAdvisoryOfYarnAndPnpmThatDoesNotConvert:
         assert sorted(rules) == sorted({r.ruleId for r in results})
         summary = _summary(scanner)
         assert (summary["left_out"], summary["results_read"]) == (1, 3)
+
+
+class TestTheRowOfAnAdvisoryKeptWithAPartDropped:
+    """A pnpm project whose one advisory has a part that is not a list, through the
+    executor: the row is graded on the advisory's finding, not on a result left out."""
+
+    @pytest.fixture
+    def context(self, tmp_path, monkeypatch) -> PluginContext:
+        isolate_from_aws(monkeypatch, tmp_path)
+        monkeypatch.delenv("ASH_OFFLINE", raising=False)
+        monkeypatch.setattr(
+            npm_audit_scanner, "find_executable", lambda name: str(tmp_path / name)
+        )
+        context = PluginContext(
+            source_dir=tmp_path / "project",
+            output_dir=tmp_path / "out",
+            work_dir=tmp_path / "out" / "converted",
+            config=get_default_config(),
+        )
+        for directory in (context.source_dir, context.output_dir, context.work_dir):
+            directory.mkdir(parents=True, exist_ok=True)
+        (context.source_dir / "package.json").write_text(
+            json.dumps({"name": "placeholder-app", "version": "1.0.0"}),
+            encoding="utf-8",
+        )
+        (context.source_dir / "pnpm-lock.yaml").write_text(
+            "lockfileVersion: '9.0'\n", encoding="utf-8"
+        )
+        return context
+
+    def _row(self, context, advisory: dict):
+        stdout = json.dumps(
+            {
+                "advisories": {"1": advisory},
+                "metadata": {"vulnerabilities": {"high": 1}},
+            }
+        )
+
+        def answer(self, command, **kwargs):
+            if "--version" in command:
+                return {"stdout": "10.0.0\n", "stderr": "", "returncode": 0}
+            response = {"stdout": stdout, "stderr": "", "returncode": 1}
+            self._process_command_response(response)
+            return response
+
+        executor = ScannerExecutor(
+            plugin_context=context, progress_display=MagicMock(), scanner_tasks=[]
+        )
+        with patch.object(
+            NpmAuditScanner, "_run_subprocess", autospec=True, side_effect=answer
+        ):
+            (row,) = executor._execute_scanner(
+                "npm-audit",
+                NpmAuditScanner(context=context, config=NpmAuditScannerConfig()),
+                [{"path": context.source_dir, "type": "source"}],
+            )
+        return row
+
+    def test_the_row_is_graded_on_the_finding(self, context):
+        row = self._row(context, _v1_advisory(1, cwe={"id": 79}))
+
+        assert row.status != ScannerStatus.ERROR, (row.status, row.errors)
+        assert row.error_reason_code != ReasonCode.OUTPUT_LEFT_OUT
+        assert row.finding_count == 1
+        assert row.output_left_out is not None
+        assert (row.output_left_out.left_out, row.output_left_out.repaired) == (0, 1)
+
+    def test_control_an_advisory_that_cannot_be_read_makes_the_row_an_error(
+        self, context
+    ):
+        row = self._row(context, _v1_advisory(1, cwe=79))
+
+        assert row.status == ScannerStatus.ERROR, (row.status, row.errors)
+        assert row.error_reason_code == ReasonCode.OUTPUT_LEFT_OUT
+        assert row.finding_count == 0
+        assert row.output_left_out is not None
+        assert row.output_left_out.left_out == 1
 
 
 class TestARuleThatCannotBeBuiltTakesEveryCopyWithIt:

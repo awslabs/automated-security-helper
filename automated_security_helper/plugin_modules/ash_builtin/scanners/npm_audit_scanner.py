@@ -1662,29 +1662,35 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
         package = advisory.get("module_name")
         if not package:
             return None
-        # A part of the advisory that is not the shape npm writes (a number where
-        # the CWE list is, a number where the installed copies are) is not read
-        # as one. The record is still built, so the advisory merges and counts
-        # with the others, and is marked unreadable: the conversion leaves that
-        # one advisory out and counts it, and keeps the rest of the report.
+        # A part that npm writes as a list (the CWE ids, the installed copies, the
+        # paths to a copy) and that is not one is not read as one (_listed_part).
+        # An object or a string is dropped and the advisory kept: none of the
+        # three gives the advisory its level, rule, location or message, and the
+        # record names the drop, so the conversion counts it as a repair. A number
+        # or true cannot be read at all: the record is marked unreadable, the
+        # conversion leaves that one advisory out and counts it, and the rest of
+        # the report is kept. The record is built either way, so the advisory
+        # merges and counts with the others.
+        repairs: List[str] = []
         unreadable = False
         cwe = advisory.get("cwe") or []
         if isinstance(cwe, str):
             cwes: List[Any] = [cwe]
-        elif isinstance(cwe, (list, tuple)):
-            cwes = list(cwe)
         else:
-            cwes, unreadable = [], True
-        found = advisory.get("findings") or []
-        if not isinstance(found, (list, tuple)):
-            found, unreadable = [], True
+            cwes, readable = _listed_part(cwe, "cwe_unreadable", repairs)
+            unreadable = unreadable or not readable
+        found, readable = _listed_part(
+            advisory.get("findings"), "installed_versions_unreadable", repairs
+        )
+        unreadable = unreadable or not readable
         versions: Dict[str, List[str]] = {}
         for finding in found:
             if not isinstance(finding, dict) or not finding.get("version"):
                 continue
-            listed = finding.get("paths") or []
-            if not isinstance(listed, (list, tuple)):
-                listed, unreadable = [], True
+            listed, readable = _listed_part(
+                finding.get("paths"), "dependency_paths_unreadable", repairs
+            )
+            unreadable = unreadable or not readable
             paths = versions.setdefault(str(finding["version"]), [])
             paths.extend(str(p) for p in listed if p not in paths)
         record: Dict[str, Any] = {
@@ -1702,6 +1708,8 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
             "versions": versions,
             "paths_key": "dependency_paths",
         }
+        if repairs:
+            record["repairs"] = repairs
         if unreadable:
             record["unreadable"] = True
         return record
@@ -1986,6 +1994,8 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
                 continue
             if record.get("unreadable"):
                 merged[key]["unreadable"] = True
+            if record.get("repairs"):
+                merged[key].setdefault("repairs", []).extend(record["repairs"])
             for version, paths in record["versions"].items():
                 known = merged[key]["versions"].setdefault(version, [])
                 known.extend(p for p in paths if p not in known)
@@ -2183,6 +2193,12 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
                 if not rule_was_there:
                     rules_dict.pop(vuln_id, None)
                 self._leave_out_an_advisory(error, place, vuln_id)
+            else:
+                # A part that was not a list was dropped when the record was built
+                # (_listed_part). It is counted once the advisory is kept: an
+                # advisory left out above takes its drops with it.
+                for code in record.get("repairs") or ():
+                    self._ingest_record.note("dropped", code, place, rule_id=vuln_id)
 
     def _copies_outside_every_range(
         self,
@@ -4270,6 +4286,29 @@ def _cwe_tags(cwe: Any) -> List[str]:
     if isinstance(cwe, str):
         cwe = [cwe]
     return cwes_of_tags(cwe) if isinstance(cwe, (list, tuple)) else []
+
+
+def _listed_part(value: Any, code: str, repairs: List[str]) -> tuple[List[Any], bool]:
+    """``(items, readable)`` for a part of an audit advisory that npm or yarn
+    writes as a list: the CWE ids, the installed copies, the paths to a copy.
+
+    A list is its own items, and nothing there (null, false, zero, an empty
+    string or object) is no items. An object or a string is not a list and is
+    not read as one item for each key or character: it is dropped, and *code* is
+    added to *repairs*, because the advisory keeps its level, rule, location and
+    message without the part. Anything else (a number, ``true``) cannot be read
+    as a list: no items and ``readable`` is False, so the caller marks the whole
+    advisory unreadable. Defined last in the module, for the reason ``_cwe_tags``
+    is.
+    """
+    if isinstance(value, (list, tuple)):
+        return list(value), True
+    if not value:
+        return [], True
+    if isinstance(value, (str, dict)):
+        repairs.append(code)
+        return [], True
+    return [], False
 
 
 if __name__ == "__main__":
