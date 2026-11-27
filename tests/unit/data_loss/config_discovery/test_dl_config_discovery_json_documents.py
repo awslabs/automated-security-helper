@@ -3,6 +3,7 @@ is refused naming where; every other JSON config loads with its siblings."""
 
 import pytest
 
+from automated_security_helper.config.ash_config import AshConfig
 from automated_security_helper.config.config_sources import (
     parse_config_text_literally,
     read_config_file,
@@ -353,7 +354,7 @@ def test_empty_field_an_empty_object_loads_the_defaults(tmp_path, capture):
 
     config = resolve_config(config_path=cfg)
 
-    assert config.fail_on_findings is not None
+    assert config.fail_on_findings == AshConfig.model_fields["fail_on_findings"].default
     assert_no_ash_warning(capture)
 
 
