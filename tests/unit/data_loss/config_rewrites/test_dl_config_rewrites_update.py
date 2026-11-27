@@ -41,6 +41,22 @@ PLUGIN_SECTIONS = textwrap.dedent(
     """
 )
 
+# A suppression whose reason is a block scalar: a comment on its header line
+# (line 6), and a '#' line among the scalar's own lines (line 8).
+BLOCK_SCALAR_CONFIG = textwrap.dedent(
+    f"""\
+    project_name: demo
+    global_settings:
+      suppressions:
+        - rule_id: B101
+          path: src/one.py
+          reason: |  # note {CANARY}
+            reviewed one
+            # not a comment
+            in two lines
+    """
+)
+
 
 @pytest.fixture
 def cfg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -171,13 +187,53 @@ def test_a_custom_schema_line_is_not_reported_when_kept(cfg, capture):
     assert "1 comment" not in removed
 
 
-def test_a_dry_run_writes_nothing_and_reports_nothing(cfg, capture):
+def test_a_comment_on_a_block_scalar_header_is_reported(cfg, capture):
+    write_text(cfg, BLOCK_SCALAR_CONFIG)
+    result = _update(cfg, "project_name=renamed")
+    assert result.exit_code == 0, result.output
+    # The header's comment only: the '#' line below it is the entry's own text.
+    assert_ash_warning_naming(capture, ".ash.yaml", "1 comment line (line 6)")
+    assert_not_echoed(ash_messages(capture))
+    assert_not_echoed([result.output])
+    entry = suppressions_of(cfg)[0]
+    assert entry["rule_id"] == "B101"
+    assert entry["reason"].splitlines() == [
+        "reviewed one",
+        "# not a comment",
+        "in two lines",
+    ]
+
+
+def test_a_dry_run_says_what_the_rewrite_would_remove_and_writes_nothing(cfg, capture):
     write_text(cfg, COMMENTED_CONFIG)
     before = cfg.read_bytes()
     result = _update(cfg, "project_name=renamed", extra=["--dry-run"])
     assert result.exit_code == 0, result.output
+    # The removals the real run reports (the first test of this module), in the
+    # conditional: this command rewrites nothing.
+    record = assert_ash_warning_naming(
+        capture,
+        ".ash.yaml",
+        "3 comment lines",
+        "lines 1, 4 and 6",
+        "'build' section (line 16)",
+    )
+    message = record.getMessage()
+    assert "would be rewritten" in message, message
+    assert "would remove" in message, message
+    assert "was rewritten" not in message, message
+    assert_not_echoed(ash_messages(capture))
+    assert_not_echoed([result.output])
     assert_bytes_unchanged(cfg, before)
-    assert "rewrite removed" not in " ".join(ash_messages(capture))
+
+
+def test_a_dry_run_that_would_remove_nothing_says_nothing(cfg, capture):
+    write_text(cfg, "project_name: demo\n")
+    before = cfg.read_bytes()
+    result = _update(cfg, "project_name=renamed", extra=["--dry-run"])
+    assert result.exit_code == 0, result.output
+    assert_no_ash_warning(capture)
+    assert_bytes_unchanged(cfg, before)
 
 
 def test_a_json_config_reports_its_build_section_without_a_line(

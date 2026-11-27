@@ -61,6 +61,53 @@ def test_a_text_with_no_comment_and_no_section_to_lose_is_falsy():
             (),
             id="inside-block-scalar",
         ),
+        # A comment on a block scalar's header line is a comment; the lines
+        # below the header, a '#' line among them, are the scalar's own text.
+        pytest.param(
+            "project_name: demo\nnote: |  # header\n  text\n",
+            (2,),
+            id="block-scalar-header-literal",
+        ),
+        pytest.param(
+            "project_name: demo\nnote: >  # header\n  text\n",
+            (2,),
+            id="block-scalar-header-folded",
+        ),
+        pytest.param(
+            "project_name: demo\nnote: >+ # header\n  text\n",
+            (2,),
+            id="block-scalar-header-chomping-indicator",
+        ),
+        pytest.param(
+            "project_name: demo\nnote: |2-  # header\n  text\n",
+            (2,),
+            id="block-scalar-header-indentation-and-chomping-indicators",
+        ),
+        pytest.param(
+            "project_name: demo\nnote: |  # header\n  # inside\n  text\n",
+            (2,),
+            id="block-scalar-header-with-a-hash-line-inside",
+        ),
+        pytest.param(
+            "project_name: demo\r\nnote: |  # header\r\n  # inside\r\n  text\r\n",
+            (2,),
+            id="block-scalar-header-crlf",
+        ),
+        pytest.param(
+            "project_name: demo\nnote: |  # header\nother: 1  # tail\n",
+            (2, 3),
+            id="block-scalar-header-with-no-content",
+        ),
+        pytest.param(
+            "project_name: demo\nnote: |  # header",
+            (2,),
+            id="block-scalar-header-at-the-end-of-the-file",
+        ),
+        pytest.param(
+            "project_name: demo\nnote: |\n  # inside\n  text\n# after\n",
+            (5,),
+            id="comment-after-a-block-scalar",
+        ),
         pytest.param("# one\r\nproject_name: demo\r\n# two\r\n", (1, 3), id="crlf"),
         pytest.param(
             chr(0xFEFF) + "# first\nproject_name: demo\n", (1,), id="byte-order-mark"
@@ -152,6 +199,6 @@ def test_a_plugin_section_that_keeps_every_key_reports_no_setting():
     assert _removed(text, text).settings == ()
 
 
-def test_a_comment_on_a_block_scalar_header_is_a_known_limit():
+def test_a_comment_on_a_block_scalar_header_is_reported():
     old = "project_name: demo\nnote: |  # header comment\n  text\n"
-    assert _removed(old, BARE, sections=False).comment_lines == ()
+    assert _removed(old, BARE, sections=False).comment_lines == (2,)

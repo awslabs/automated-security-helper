@@ -1825,6 +1825,11 @@ def _update_config_file(
             )
             raise typer.Exit(AshExitCode.SCAN_ERRORS)
     else:
+        # Nothing is written, so say what the write would remove: the report the
+        # write path makes, from the same two texts, in the conditional.
+        warn_of_rewrite_removals(
+            config_path, current_bytes.decode("utf-8-sig"), updated_text, preview=True
+        )
         secho(
             "Dry run mode: No changes were written to the file", fg=typer.colors.YELLOW
         )

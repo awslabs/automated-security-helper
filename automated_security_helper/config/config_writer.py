@@ -435,7 +435,14 @@ class RewriteRemovals:
 
 
 def _comments_of(text: str) -> List[Tuple[int, str]]:
-    """Each comment of a YAML text: its 1-based line and its text from the '#'."""
+    """Each comment of a YAML text: its 1-based line and its text from the '#'.
+
+    A '#' inside a scalar is its text, not a comment. A block scalar (``|`` or
+    ``>``) is the exception at its header: the scanner's token starts at the
+    indicator and holds the rest of that line, so a comment after the header's
+    indicators lies inside the token and is still a comment. Its span starts on
+    the line below the header, which keeps the scalar's own lines uncounted.
+    """
     text = text.removeprefix(_BYTE_ORDER_MARK)
     starts = [0]
     for line_break in _YAML_BREAK.finditer(text):
@@ -445,7 +452,11 @@ def _comments_of(text: str) -> List[Tuple[int, str]]:
     try:
         for token in yaml.scan(text, Loader=yaml.SafeLoader):
             if isinstance(token, yaml.ScalarToken):
-                spans.append((token.start_mark.index, token.end_mark.index))
+                begin, end = token.start_mark.index, token.end_mark.index
+                if token.style in ("|", ">"):
+                    header_end = _YAML_BREAK.search(text, begin)
+                    begin = min(header_end.end(), end) if header_end else end
+                spans.append((begin, end))
     except yaml.YAMLError:
         return [
             (number, line.strip())
@@ -574,18 +585,35 @@ def rewrite_removals(
 
 
 def warn_of_rewrite_removals(
-    config_path: Path, old_text: str, new_text: str, *, sections: bool = True
+    config_path: Path,
+    old_text: str,
+    new_text: str,
+    *,
+    sections: bool = True,
+    preview: bool = False,
 ) -> None:
     """Say, at WARNING, what a rewrite of ``config_path`` removed from its text.
 
     The rewrite writes the file from its parsed settings, so comments and the
     sections the model does not write are gone; the message names lines and
     keys, never a value. Nothing is logged when nothing was removed.
+
+    ``preview`` is for a command that writes nothing (``config update
+    --dry-run``): the same removals, said as what the rewrite would remove, since
+    the file is still as it was.
     """
     removed = rewrite_removals(config_path, old_text, new_text, sections=sections)
-    if removed:
-        ASH_LOGGER.warning(
-            f"{describe_config_path(config_path)} was rewritten from its parsed "
-            f"settings; the rewrite removed {removed.describe()}",
-            extra=NO_MARKUP,
+    if not removed:
+        return
+    where = describe_config_path(config_path)
+    if preview:
+        message = (
+            f"{where} would be rewritten from its parsed settings; "
+            f"the rewrite would remove {removed.describe()}"
         )
+    else:
+        message = (
+            f"{where} was rewritten from its parsed settings; "
+            f"the rewrite removed {removed.describe()}"
+        )
+    ASH_LOGGER.warning(message, extra=NO_MARKUP)
