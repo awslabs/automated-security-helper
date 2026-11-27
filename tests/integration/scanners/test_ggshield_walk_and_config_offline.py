@@ -275,13 +275,15 @@ def _listed(stderr: str) -> List[str]:
 
 def test_the_namespace_holds_nothing_but_loopback(unshare, tmp_path):
     """The namespace the run helper makes, which every ggshield run is made in."""
+    # The parameters are named so the child-import check reads this as the `-c pass`
+    # child it is: given by position, the interpreter twice reads as a script path.
     run = _run_in_namespace(
         unshare,
-        sys.executable,
-        [sys.executable, "-c", "pass"],
-        [],
-        {"PATH": os.environ["PATH"]},
-        tmp_path,
+        program=sys.executable,
+        argv=[sys.executable, "-c", "pass"],
+        options=[],
+        env={"PATH": os.environ["PATH"]},
+        cwd=tmp_path,
     )
 
     assert run.returncode == 0, run.stderr[-2000:]
