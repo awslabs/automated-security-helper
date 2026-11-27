@@ -3,9 +3,10 @@ discarding the history record of an abandoned run.
 
 Pins that a value to mask is replaced in a results file the model reads, in one
 that does not parse and in one with undecodable bytes; that a results file the
-workspace cannot parse is still masked as text and named, and is rewritten only
-when masking changed it; and that a results file that names nothing removes
-nothing.
+workspace cannot parse is still masked as text and named, is rewritten only when
+masking changed it, and keeps every byte masking leaves alone, its undecodable
+bytes and its line endings included; and that a results file that names nothing
+removes nothing.
 """
 
 import hashlib
@@ -54,6 +55,8 @@ def _derived(label, length):
 #: source holds no string a secret scanner would report. The label and length are
 #: those tests/unit/utils/test_secret_masking_across_results.py masks.
 VALUE = _derived("masking-unit-value", 14)
+#: What the maskers write in place of ``VALUE``, as the bytes a file holds.
+MASKED = _mask_secret_value(VALUE).encode("ascii")
 
 
 @pytest.fixture(autouse=True)
@@ -183,8 +186,8 @@ def test_a_value_to_mask_is_replaced_in_a_results_file_that_does_not_parse(
 def test_a_value_to_mask_is_replaced_in_undecodable_bytes_and_the_file_is_rewritten(
     tmp_path, capture
 ):
-    """Fails if the text path reads the file with any ``errors=`` but
-    ``"replace"``."""
+    """Fails if the rewrite writes the replacement character where the file holds
+    an undecodable byte: the value is masked and every other byte is the file's."""
     _, path = _results_path(tmp_path)
     value = VALUE.encode("ascii")
     data = b'{"a": "x' + UNDECODABLE_UTF8 + b'", "b": "' + value + b'"}'
@@ -194,13 +197,113 @@ def test_a_value_to_mask_is_replaced_in_undecodable_bytes_and_the_file_is_rewrit
 
     written = path.read_bytes()
     assert value not in written
-    # Masked in the text the file reads as, so each undecodable byte stays the
-    # replacement character it was read as.
-    expected = data.decode("utf-8", errors="replace").replace(
-        VALUE, _mask_secret_value(VALUE)
+    assert UNDECODABLE_UTF8 in written
+    assert written == data.replace(value, MASKED)
+    assert_ash_warning_naming(capture, "Could not read", "to mask it again", path.name)
+
+
+def test_a_truncated_sequence_keeps_its_bytes_though_it_reads_as_one_character(
+    tmp_path, capture
+):
+    """Fails if the rewrite writes the replacement character where the file holds
+    a sequence cut short, which reads as one character for its two bytes."""
+    _, path = _results_path(tmp_path)
+    value = VALUE.encode("ascii")
+    cut_short = bytes([0xE2, 0x82])
+    data = b'{"a": "x' + cut_short + b'", "b": "' + value + b'"}'
+    write_bytes(path, data)
+
+    _remask_results_file(path, {VALUE}, [])
+
+    written = path.read_bytes()
+    assert value not in written
+    assert cut_short in written
+    assert written == data.replace(value, MASKED)
+    assert_ash_warning_naming(capture, "Could not read", "to mask it again", path.name)
+
+
+@pytest.mark.parametrize(
+    "ending",
+    [pytest.param(b"\r\n", id="crlf"), pytest.param(b"\r", id="lone-cr")],
+)
+def test_line_endings_are_kept_when_a_value_is_masked_in_a_file_that_does_not_parse(
+    tmp_path, capture, ending
+):
+    """Fails if the rewrite writes each line ending as the line feed the file is
+    read with."""
+    _, path = _results_path(tmp_path)
+    value = VALUE.encode("ascii")
+    lines = [
+        b'{"metadata": {"report_id": "x",',
+        b' "token": "' + value + b'",',
+        b' "more": ',
+    ]
+    data = ending.join(lines)
+    write_bytes(path, data)
+
+    _remask_results_file(path, {VALUE}, [])
+
+    written = path.read_bytes()
+    assert value not in written
+    assert written == data.replace(value, MASKED)
+    assert_ash_warning_naming(capture, "Could not read", "to mask it again", path.name)
+
+
+# The rewrite that keeps a file's bytes is masked from the bytes read as surrogate
+# escapes, not from the text the file reads as, and is written only when it reads
+# back as exactly that text. The two rows below make the two maskers disagree.
+
+
+def test_the_bytes_are_not_kept_when_keeping_them_would_mask_less(
+    tmp_path, capture, monkeypatch
+):
+    """Fails if the rewrite that keeps the file's bytes is written without reading
+    back as the masked text the replacement reading gave: that text masks a U+FFFD
+    the byte reading leaves alone, so the file would hold what masking hides."""
+    _, path = _results_path(tmp_path)
+    data = b'{"a": "x' + UNDECODABLE_UTF8 + b'y"}'
+    write_bytes(path, data)
+    replacement = chr(0xFFFD)
+
+    def masks_only_the_replacement_character(text, values):
+        return text.replace(replacement, "#")
+
+    monkeypatch.setattr(
+        execution, "mask_secret_values_in_text", masks_only_the_replacement_character
     )
-    assert written.decode("utf-8") == expected
-    assert written != data
+
+    _remask_results_file(path, set(), [])
+
+    expected = data.decode("utf-8", errors="replace").replace(replacement, "#")
+    assert path.read_bytes() == expected.encode("utf-8")
+    assert_ash_warning_naming(capture, "Could not read", "to mask it again", path.name)
+
+
+def test_a_rewrite_no_byte_can_spell_is_left_to_the_masked_text(
+    tmp_path, capture, monkeypatch
+):
+    """Fails if a masked text that cannot be encoded back to bytes ends the rewrite
+    instead of leaving it to the masked text the replacement reading gave."""
+    _, path = _results_path(tmp_path)
+    data = b'{"a": "x' + UNDECODABLE_UTF8 + b'y"}'
+    write_bytes(path, data)
+    replacement = chr(0xFFFD)
+    escape_of_the_first_byte = chr(0xDC00 + UNDECODABLE_UTF8[0])
+    no_byte_spells_it = chr(0xD800)
+
+    def masks_each_reading_its_own_way(text, values):
+        if escape_of_the_first_byte in text:
+            return text + no_byte_spells_it
+        return text.replace(replacement, "#")
+
+    monkeypatch.setattr(
+        execution, "mask_secret_values_in_text", masks_each_reading_its_own_way
+    )
+
+    _remask_results_file(path, set(), [])
+
+    expected = data.decode("utf-8", errors="replace").replace(replacement, "#")
+    assert path.read_bytes() == expected.encode("utf-8")
     assert_ash_warning_naming(capture, "Could not read", "to mask it again", path.name)
 
 
