@@ -200,24 +200,46 @@ def test_the_cut_names_every_run_up_to_the_foreign_one(capture, counts, data):
 # the run and field are named.
 
 
+def _records_with_flag(field, value):
+    """Four records whose third run's second finding writes *field* as *value*.
+
+    The flag has to decide something in the trend, or reading the text as a
+    real false would leave the trend unchanged and the row green:
+
+    - ``is_suppressed`` enters the series rows of the finding directly.
+    - ``has_identity``: the fourth run rewords the same finding. Two findings
+      that share an id and both have an identity pair by id only when their
+      messages agree, so with the flag true the pair is split (fixed and new)
+      and with it false the pair is kept (carried).
+    - ``has_fingerprint_identity``: the same rewording, with the fourth run's
+      finding fingerprinted. A pair is split unless BOTH sides are
+      fingerprinted, so the third run's flag alone decides whether it is kept.
+    """
+    records = _records()
+    if field in ("has_identity", "has_fingerprint_identity"):
+        records[3]["findings"][1]["identity_message"] = "finding 1 reworded"
+    if field == "has_fingerprint_identity":
+        records[3]["findings"][1]["has_fingerprint_identity"] = True
+    records[2]["findings"][1][field] = value
+    return records
+
+
 @pytest.mark.parametrize(
     "field", ["is_suppressed", "has_identity", "has_fingerprint_identity"]
 )
 def test_a_flag_written_as_text_is_named_and_read_as_before(capture, field):
-    records = _records()
-    records[2]["findings"][1][field] = "false"
+    trend = build_trend(_runs(_records_with_flag(field, "false")))
 
-    trend = build_trend(_runs(records))
-
-    # Read as before: the text counts as true, so the run reads the same as
-    # one that wrote the flag as a real true.
-    records_true = _records()
-    records_true[2]["findings"][1][field] = True
-    assert trend == build_trend(_runs(records_true))
     assert_ash_warning_naming(
         capture, f"Run {record_id(3)}", f"'{field}'", "/findings/1"
     )
     assert len(ash_warnings(capture)) == 1
+    # Read as before: the text counts as true, so the run reads the same as
+    # one that wrote the flag as a real true.
+    assert trend == build_trend(_runs(_records_with_flag(field, True)))
+    # The control: on this fixture the flag decides the trend, so a reading of
+    # the text as false would show here as an equal trend.
+    assert trend != build_trend(_runs(_records_with_flag(field, False)))
 
 
 def test_real_booleans_give_no_warning(capture):

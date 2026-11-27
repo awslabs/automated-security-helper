@@ -66,8 +66,10 @@ def test_an_entry_that_is_not_an_object_is_left_out_and_its_siblings_stay(tmp_pa
 def test_a_unified_file_the_model_refuses_is_refused_whole_not_partly_loaded(tmp_path):
     path = _write(tmp_path, {"metadata": "not an object"})
 
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as excinfo:
         _load_workspace_model(path)
+
+    assert excinfo.value.errors()[0]["loc"][0] == "metadata"
 
 
 def test_a_file_that_is_not_json_says_nothing_about_projects(tmp_path):

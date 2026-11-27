@@ -182,6 +182,14 @@ def test_two_projects_reducing_to_one_key_are_refused(tmp_path):
     )
 
 
+_NAME_LIMIT_DEPENDS_ON_HOST = pytest.mark.skipif(
+    os.name == "nt",
+    reason="the error for a name past the limit depends on the host's "
+    "long-path setting",
+)
+
+
+@_NAME_LIMIT_DEPENDS_ON_HOST
 def test_a_name_past_the_file_system_limit_is_refused_as_not_examinable(tmp_path):
     _, path = _setup(tmp_path, with_value_at(DEFINITION, "/folders/1/path", "a" * 300))
 
@@ -195,6 +203,7 @@ def test_a_name_past_the_file_system_limit_is_refused_as_not_examinable(tmp_path
     )
 
 
+@_NAME_LIMIT_DEPENDS_ON_HOST
 def test_a_name_past_the_file_system_limit_is_left_out_when_the_flag_asks(tmp_path):
     _, path = _setup(tmp_path, with_value_at(DEFINITION, "/folders/1/path", "a" * 300))
 
