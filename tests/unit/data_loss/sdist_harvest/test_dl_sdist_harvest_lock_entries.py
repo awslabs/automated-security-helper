@@ -313,20 +313,28 @@ def test_bytes_that_are_not_utf8_refuse_the_lockfile_by_name():
     assert_refusal(excinfo, ValueError, "uv.lock", "UnicodeDecodeError")
 
 
-def test_an_escape_that_is_not_a_character_is_refused_or_rejected(capture):
+def test_an_escape_that_is_not_a_character_refuses_the_lockfile_by_name():
     names = NAMES[:3]
     entries = _mutated(names, 1, _set("version", "2.0.0" + LONE_SURROGATE))
     text = uv_lock_text(entries)
 
-    try:
-        actual = flagged_packages_in_uv_lock(text.encode(), "uv.lock")
-    except ValueError as error:
-        assert "uv.lock" in str(error)
-        assert "TOMLDecodeError" in str(error)
-    else:
-        assert "not a valid package identifier" in (actual[1].rejected_reason or "")
-        assert actual[0] == _flagged("alphapkg")
-        assert actual[2] == _flagged("gammapkg")
+    with pytest.raises(ValueError) as excinfo:
+        flagged_packages_in_uv_lock(text.encode(), "uv.lock")
+
+    assert_refusal(excinfo, ValueError, "uv.lock", "TOMLDecodeError")
+
+
+def test_a_character_above_the_basic_plane_is_read_and_its_entry_is_rejected(capture):
+    names = NAMES[:3]
+    beyond = chr(0x10000)
+    text = uv_lock_text(_mutated(names, 1, _set("version", "2.0.0" + beyond)))
+
+    actual = flagged_packages_in_uv_lock(text.encode(), "uv.lock")
+
+    assert [p.name for p in actual] == names
+    assert "not a valid package identifier" in (actual[1].rejected_reason or "")
+    assert actual[0] == _flagged("alphapkg")
+    assert actual[2] == _flagged("gammapkg")
 
 
 def test_keys_uv_adds_later_are_ignored(capture):

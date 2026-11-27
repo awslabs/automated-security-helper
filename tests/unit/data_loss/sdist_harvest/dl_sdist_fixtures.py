@@ -95,11 +95,35 @@ def sdist_for(
     }
 
 
+def _toml_string(value: str) -> str:
+    """A TOML basic string holding *value*, in ASCII.
+
+    The quote and the backslash are escaped, and so is every control character
+    and every character outside ASCII. A character above U+FFFF is written as an
+    8-digit escape; a lone surrogate keeps the 4-digit escape, which TOML
+    refuses, so a row that plants one tests the refusal of the whole lockfile.
+    """
+    backslash = chr(92)
+    pieces = ['"']
+    for character in value:
+        code = ord(character)
+        if character in ('"', backslash):
+            pieces.append(backslash + character)
+        elif code < 0x20 or 0x7F <= code <= 0xFFFF:
+            pieces.append(f"{backslash}u{code:04x}")
+        elif code > 0xFFFF:
+            pieces.append(f"{backslash}U{code:08x}")
+        else:
+            pieces.append(character)
+    pieces.append('"')
+    return "".join(pieces)
+
+
 def _toml_value(value: Any) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, str):
-        return json.dumps(value)
+        return _toml_string(value)
     if isinstance(value, (int, float)):
         return repr(value)
     if isinstance(value, list):
