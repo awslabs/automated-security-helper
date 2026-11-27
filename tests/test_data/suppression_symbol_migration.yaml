@@ -672,15 +672,15 @@ kept:
 - config: .ash/.ash_alpha_plugins.yaml
   rule_id: API_KEY_OR_SECRET
   path: Dockerfile
-  line_start: 834
-  line_end: 836
+  line_start: 867
+  line_end: 869
   remeasured_at: c15148192f4
   kept_because: no symbol grammar for this file type
 - config: .ash/.ash_alpha_plugins.yaml
   rule_id: API_KEY_OR_SECRET
   path: automated_security_helper/assets/Dockerfile
-  line_start: 834
-  line_end: 836
+  line_start: 867
+  line_end: 869
   remeasured_at: c15148192f4
   kept_because: no symbol grammar for this file type
 - config: .ash/.ash_alpha_plugins.yaml
@@ -744,15 +744,15 @@ kept:
 - config: .ash/.ash_alpha_plugins.yaml
   rule_id: API_KEY_OR_SECRET
   path: automated_security_helper/utils/tool_downloads.py
-  line_start: 397
-  line_end: 549
+  line_start: 438
+  line_end: 618
   remeasured_at: c15148192f4
   kept_because: module-level code; the Python grammar addresses class and function definitions only
 - config: .ash/.ash_alpha_plugins.yaml
   rule_id: API_KEY_OR_SECRET
   path: automated_security_helper/utils/tool_downloads.py
-  line_start: 1028
-  line_end: 1074
+  line_start: 1104
+  line_end: 1156
   remeasured_at: c15148192f4
   kept_because: module-level code; the Python grammar addresses class and function definitions only
 - config: .ash/.ash_alpha_plugins.yaml
