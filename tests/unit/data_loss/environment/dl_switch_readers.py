@@ -30,12 +30,24 @@ class _SwitchModule:
 env_switches = _SwitchModule()
 
 
+def forget_held_switch_words(monkeypatch) -> None:
+    """Start a case with no switch word held back for a handler to say.
+
+    The logger module holds a word a switch reader met while no handler could take
+    it, and says it at the next logger setup or at exit. Where the module holds
+    none, naming the attribute sets one that nothing reads, and it is put back
+    afterwards.
+    """
+    monkeypatch.setattr(log, "_HELD_SWITCH_WORDS", [], raising=False)
+
+
 def forget_said_switches(monkeypatch) -> None:
-    """Start a case with no switch word remembered as already said.
+    """Start a case with no switch word remembered as already said, or held to be said.
 
     Where the module does not exist nothing is remembered, so there is nothing
     to forget.
     """
+    forget_held_switch_words(monkeypatch)
     try:
         from automated_security_helper.utils import env_switches as module
     except ImportError:

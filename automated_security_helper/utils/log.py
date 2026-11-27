@@ -1,3 +1,4 @@
+import atexit
 import contextvars
 import json
 import logging
@@ -688,6 +689,72 @@ def _on_a_ci_runner() -> bool:
     return os.environ.get("CI", "").strip().casefold() not in _CI_OFF
 
 
+#: Switch words held unsaid, as (variable, raw word, message): the words a switch
+#: reader met while no handler of "ash" could take a record (see
+#: _say_or_hold_switch_word). One list for the process, under its lock, since the
+#: MCP server sets loggers up in threads. _say_held_switch_words says them.
+_HELD_SWITCH_WORDS: list[tuple[str, str, str]] = []
+_HELD_SWITCH_WORDS_LOCK = threading.Lock()
+
+
+def _a_handler_takes_a_warning() -> bool:
+    """Whether a warning logged on "ash" now would reach a handler.
+
+    The walk ASHLogger.callHandlers makes, asked before a record exists: a handler
+    of the logger, or of a parent it propagates to, that takes the record (one of
+    another run's does not) and whose level admits a warning. The last resort is
+    not counted: a word said to it is out of reach of the handlers a logger setup
+    attaches next.
+    """
+    current_run = _RUN_LOG_SCOPE.get()
+    logger: Optional[logging.Logger] = ASH_LOGGER
+    while logger is not None:
+        for handler in list(logger.handlers):
+            scope = getattr(handler, _RUN_SCOPE_ATTR, None)
+            takes = scope is None or _run_takes(scope, current_run)
+            if takes and logging.WARNING >= handler.level:
+                return True
+        logger = logger.parent if logger.propagate else None
+    return False
+
+
+def _say_or_hold_switch_word(variable: str, raw: str, message: str) -> None:
+    """The reporter a switch reader uses when its caller names none.
+
+    With a handler to take it, the word is said at once (say_once). With none, as
+    while a command's module is imported (every typer app reads the show-locals
+    switch as it is built), saying it would send it to the last resort and mark
+    it as said: the logger setup that attaches the handlers a moment later would
+    find nothing left to say, so a log file never named it, and a run whose last
+    resort is gated above a warning named it nowhere. The word is held unsaid
+    instead, once per variable and word, and _say_held_switch_words says it.
+    """
+    if _a_handler_takes_a_warning():
+        say_once(variable, raw, message)
+        return
+    with _HELD_SWITCH_WORDS_LOCK:
+        if not any(held[:2] == (variable, raw) for held in _HELD_SWITCH_WORDS):
+            _HELD_SWITCH_WORDS.append((variable, raw, message))
+
+
+def _say_held_switch_words() -> None:
+    """Say the held switch words, once each, through say_once.
+
+    A logger setup runs this when its handlers are on, so the words reach them. It
+    also runs at exit, for a process that set no logger up: the words are homeless
+    then and go to the last resort at the gate it has by then. A process that ends
+    without running exit hooks (a signal, os._exit) says nothing it still held.
+    """
+    with _HELD_SWITCH_WORDS_LOCK:
+        held = list(_HELD_SWITCH_WORDS)
+        _HELD_SWITCH_WORDS.clear()
+    for variable, raw, message in held:
+        say_once(variable, raw, message)
+
+
+atexit.register(_say_held_switch_words)
+
+
 #: The variable's spelling for callers that must NAME it without reading it
 #: (the container pass-through exclusion list imports this constant instead of
 #: spelling it again). The read below spells it literally on purpose: the
@@ -698,14 +765,18 @@ def _on_a_ci_runner() -> bool:
 SHOW_LOCALS_VARIABLE = "ASH_DEBUG_SHOW_LOCALS"
 
 
-def _show_locals_requested(report: Callable[[str, str, str], None] = say_once) -> bool:
+def _show_locals_requested(
+    report: Callable[[str, str, str], None] = _say_or_hold_switch_word,
+) -> bool:
     raw = os.environ.get("ASH_DEBUG_SHOW_LOCALS", "NO")
     return switch_is_on(
         "ASH_DEBUG_SHOW_LOCALS", raw, ("YES", "1", "TRUE"), report=report
     )
 
 
-def show_debug_locals(report: Callable[[str, str, str], None] = say_once) -> bool:
+def show_debug_locals(
+    report: Callable[[str, str, str], None] = _say_or_hold_switch_word,
+) -> bool:
     """Whether a traceback shows each frame's local variables.
 
     ASH_DEBUG_SHOW_LOCALS asks for them, for a maintainer debugging on their
@@ -2194,7 +2265,10 @@ def get_logger(
         # call attaches is on, and also when the setup raises before that: the
         # caller turns the error into an exit, and a run that ends there would
         # otherwise never name a word it read. They go through say_once, so each
-        # is still said once per word for the process.
+        # is still said once per word for the process. The words a switch reader
+        # held before any setup (_say_or_hold_switch_word) go first, for the same
+        # reasons: this is the first point where a handler can take them.
+        _say_held_switch_words()
         for variable, raw, message in said_later:
             say_once(variable, raw, message)
 
