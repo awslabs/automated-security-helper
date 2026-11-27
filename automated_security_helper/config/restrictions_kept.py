@@ -45,10 +45,14 @@ The operator's floors
 ``keep_operator_floors`` runs in ``resolve_config``'s confinement block, for every
 config that is not the operator's: a file inside the scanned tree or a git
 checkout, one an MCP client delivered, and an MCP client's overrides. It reads
-the trusted base with the operator's ``--config-overrides`` replayed, which is
-the value ``set_by_operator`` compares with, and changes the resolved config in
-place. Such a config replaces the operator's config rather than adding to it, so
-a section or option it leaves out comes back as the plugin's default. For these
+the trusted base with the scanners and converters sections the operator's own
+chain files wrote merged over it (``resolve_config._with_operator_chain_plugins``)
+and the operator's ``--config-overrides`` replayed, and changes the resolved
+config in place. Where none of the operator's own chain files wrote one of those
+sections, that view is the trusted base itself, which is the value
+``set_by_operator`` compares with. Such a config replaces the operator's config
+rather than adding to it, so a section or option it leaves out comes back as the
+plugin's default. For these
 settings that default would run or send more than the operator chose. An
 off-host scanner the operator turns off (the eight ``/scanners/<name>/**``
 sections of ``ALWAYS_DENIED_PATHS``) stays off. A delivered file cannot write
@@ -126,6 +130,15 @@ Limits
 - An operator file outside every checkout whose chain extends a file inside one is a
   file in a checkout for the base (``trusted_base_config``), so only what its chain
   writes that narrows is kept; a looser value its own file writes is not.
+- The operator's own chain files' ``patch`` operations are not read for the floors,
+  so a floored value only such an operation wrote is held as not the operator's,
+  which errs toward the narrower value. A chain the configuration does not hold
+  (``trusted_config_path``'s, or ``ASH_CONFIG``'s when a repository config is
+  selected) adds nothing beyond the trusted base, which is the defaults when that
+  chain extends a file in the scanned tree (``trusted_base_config``). A value the
+  floors copy in from the operator's own chain files is not in the trusted base
+  ``set_by_operator`` compares with, so where a scanner checks it that way (trivy's
+  ``scanners``) it still reads as not the operator's.
 """
 
 from __future__ import annotations
@@ -332,9 +345,11 @@ def keep_operator_floors(
 
     Args:
         config: The resolved AshConfig, changed in place.
-        trusted_config: The trusted base ``resolve_config`` built for the sandbox
-            settings: the defaults, or the operator's config outside the tree. It
-            is only read.
+        trusted_config: The operator's floors: the trusted base ``resolve_config``
+            built for the sandbox settings (the defaults, narrowed by an operator
+            file in another checkout, or the operator's config outside the tree),
+            with the scanners and converters sections the operator's own chain
+            files wrote merged over it. It is only read.
         config_overrides: ``--config-overrides``. Those under ``scanners`` and
             ``converters`` are replayed onto ``trusted_config``, as
             ``confine_scanner_config_files`` replays them, so an override still

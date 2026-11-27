@@ -2949,6 +2949,9 @@ def resolve_config(
     # own overrides onto the trusted base itself. The operator's floors
     # (restrictions_kept.keep_operator_floors) follow the tool versions;
     # confine_to_trusted_base does not run them, since a merge runs no scanner.
+    # They read the trusted base with what the operator's own chain files wrote
+    # for scanners and converters merged over it (_with_operator_chain_plugins),
+    # for the reason the reporters view below gives.
     tier_two_documents = _cached_documents(in_tree, reads)
     tier_two_overrides = list(operator_overrides)
     # The source is recorded on config beside the record, for
@@ -3001,8 +3004,24 @@ def resolve_config(
     confine_tool_versions(
         config, trusted, tier_two_overrides, list(in_tree), source=tier_two_source
     )
+    # The floors read the trusted base with the scanners and converters sections
+    # the operator's own chain files wrote merged over it, for the reason the
+    # reporters view above gives: where those files extend a repository file the
+    # trusted base is the defaults, and the floors replaced what the operator's
+    # own files wrote and named it as the repository's. Only the floors read it;
+    # the steps around them, the provenance record and the operator-paths record
+    # keep the trusted base.
+    floors_base = _with_operator_chain_plugins(
+        trusted,
+        view_chain,
+        in_tree,
+        reads,
+        environment_paths,
+        roots=view_roots,
+        environment_values=config_environment_values(config),
+    )
     keep_operator_floors(
-        config, trusted, tier_two_overrides, list(in_tree), source=tier_two_source
+        config, floors_base, tier_two_overrides, list(in_tree), source=tier_two_source
     )
     confine_content_db_staleness(
         config, trusted, tier_two_overrides, list(in_tree), source=tier_two_source
@@ -4459,38 +4478,33 @@ def _disables_a_reporter(override: str) -> bool:
     return isinstance(parsed, str) and parsed.strip().lower() in _FALSE_SPELLINGS
 
 
-def _with_operator_chain_scanners(
-    view: AshConfig,
+def _operator_chain_sections(
+    segment: str,
+    existing: Iterable[Any],
     chain: Sequence[Path],
     repository_files: Sequence[Path],
     reads: Dict[Path, Any],
     environment_paths: Collection[Path],
-    environment_values: Sequence[str] = (),
     roots: int = 1,
-) -> Optional["_ScannerFileView"]:
-    """The ``scanners`` sections the operator's own chain files wrote, merged
-    over *view*'s, or None when those files wrote none.
+) -> Dict[str, Any]:
+    """The *segment* sections (``scanners`` or ``converters``) the operator's own
+    chain files wrote, merged in chain order; empty when those files wrote none.
 
-    The scanner half of :func:`_with_operator_chain_reporters`: the same files
-    (the ones the operator reached, from each file's own document in *reads*,
-    under the same *roots*), merged in chain order. A section a file spells another way is folded onto
-    the view's own spelling first (``section_fold_key``), so it lands on the
-    section the scanner reads instead of beside it. What is not taken: an
-    owned file's ``patch`` operations. The view then holds less than the
-    operator wrote, so a value only such an operation wrote is judged not the
-    operator's: the refusal gate errs toward refusing. The merged dump is not
-    validated into a model (see ``_ScannerFileView``): the values compared are
-    the files' own, and a dump that failed to round-trip through validation
-    would silently empty the view.
+    The walk behind :func:`_with_operator_chain_scanners` and
+    :func:`_with_operator_chain_plugins`: the files are the ones the operator
+    reached (:func:`_operator_chain_occurrences`, under *roots*), each read from
+    its own document in *reads*. A section a file spells another way is folded
+    onto the spelling *existing* (the keys of the base the sections are merged
+    over) holds for it (``section_fold_key``), so it lands on the section the
+    plugin reads instead of beside it.
     """
     from automated_security_helper.config.ash_config import section_fold_key
     from automated_security_helper.config.config_sources import deep_merge
 
-    base = view.scanners.model_dump(by_alias=True)
     by_fold: Dict[Tuple[str, str], str] = {}
-    for existing in base:
-        if isinstance(existing, str):
-            by_fold.setdefault(section_fold_key(existing), existing)
+    for key in existing:
+        if isinstance(key, str):
+            by_fold.setdefault(section_fold_key(key), key)
 
     merged: Dict[str, Any] = {}
     # warn=False: the reporters pass over the same chain already named a tree
@@ -4506,18 +4520,59 @@ def _with_operator_chain_scanners(
             # written, which never equaled the anchored value the scanner
             # passes, so an operator's relative tool path read as unnamed.
             own = anchor_document_paths(own, Path(file).resolve().parent)
-        scanners = own.get("scanners") if isinstance(own, dict) else None
-        if not isinstance(scanners, dict):
+        sections = own.get(segment) if isinstance(own, dict) else None
+        if not isinstance(sections, dict):
             continue
         folded: Dict[str, Any] = {}
-        for key, section in copy.deepcopy(scanners).items():
-            target = key
-            if isinstance(key, str):
-                target = by_fold.get(section_fold_key(key), key)
+        for name, section in copy.deepcopy(sections).items():
+            target = name
+            if isinstance(name, str):
+                target = by_fold.get(section_fold_key(name), name)
             folded[target] = (
                 deep_merge(folded[target], section) if target in folded else section
             )
         merged = deep_merge(merged, folded)
+    return merged
+
+
+def _with_operator_chain_scanners(
+    view: AshConfig,
+    chain: Sequence[Path],
+    repository_files: Sequence[Path],
+    reads: Dict[Path, Any],
+    environment_paths: Collection[Path],
+    environment_values: Sequence[str] = (),
+    roots: int = 1,
+) -> Optional["_ScannerFileView"]:
+    """The ``scanners`` sections the operator's own chain files wrote, merged
+    over *view*'s, or None when those files wrote none.
+
+    The scanner half of :func:`_with_operator_chain_reporters`: the same files
+    (the ones the operator reached, from each file's own document in *reads*,
+    under the same *roots*), merged in chain order by ``_operator_chain_sections``,
+    the walk the operator's floors' view (:func:`_with_operator_chain_plugins`)
+    reads too. A section a file spells another way is folded onto the view's own
+    spelling first (``section_fold_key``), so it lands on the section the scanner
+    reads instead of beside it. What is not taken: an
+    owned file's ``patch`` operations. The view then holds less than the
+    operator wrote, so a value only such an operation wrote is judged not the
+    operator's: the refusal gate errs toward refusing. The merged dump is not
+    validated into a model (see ``_ScannerFileView``): the values compared are
+    the files' own, and a dump that failed to round-trip through validation
+    would silently empty the view.
+    """
+    from automated_security_helper.config.config_sources import deep_merge
+
+    base = view.scanners.model_dump(by_alias=True)
+    merged = _operator_chain_sections(
+        "scanners",
+        base,
+        chain,
+        repository_files,
+        reads,
+        environment_paths,
+        roots=roots,
+    )
     if not merged:
         return None
     # The union of the trusted view's values and the caller's
@@ -4576,6 +4631,121 @@ class _ScannerFileView:
             plugin_name,
             self._environment_values,
         )
+
+
+def _with_operator_chain_plugins(
+    trusted: AshConfig,
+    chain: Sequence[Path],
+    repository_files: Sequence[Path],
+    reads: Dict[Path, Any],
+    environment_paths: Collection[Path],
+    roots: int = 1,
+    environment_values: Sequence[str] = (),
+) -> AshConfig:
+    """*trusted* with the ``scanners`` and ``converters`` sections the operator's
+    own chain files wrote merged over it, for the operator's floors.
+
+    The floors (``restrictions_kept.keep_operator_floors``) hold a config that
+    is not the operator's to what the operator set. The trusted base is the
+    defaults whenever the operator's own chain extends a repository file
+    (``trusted_base_config``), so it holds nothing the operator's own files
+    wrote, and the floors took the defaults for the operator's values: they
+    replaced what those files wrote and named it as the repository's. This view
+    holds it. The files are the ones the operator reached, as for the reporter
+    view (:func:`_with_operator_chain_reporters`), and their sections are merged
+    over the base's in chain order (``_operator_chain_sections``). What only a
+    repository file writes is not in it, so that is held as before.
+
+    It is *trusted* itself when those files wrote no such section, which is
+    every chain with no file of the operator's in it. Otherwise it is a copy, a
+    model and not a dump as ``_ScannerFileView`` is, because the floors replay
+    the operator's overrides onto it and read it with ``get_plugin_config``.
+    Each section is merged by itself, so one that fails never empties the view:
+    a built-in plugin's typed section is rebuilt with its own class from the
+    merge of its dump and the file's section, and one that does not load keeps
+    the base's; a plugin's section is merged into the segment's extras, where one
+    the base lacks is added. What is not taken: an owned file's ``patch``
+    operations. A value only such an operation wrote is held as not the
+    operator's, which errs toward the narrower value.
+
+    *environment_values* (the resolved configuration's) join the base's, as for
+    ``_with_operator_chain_scanners``: a value only an outer chain file's
+    section read from the environment is recorded on the resolved
+    configuration, never on the base, and the view's debug lines must hide it
+    too.
+    """
+    owned: Dict[str, Dict[str, Any]] = {}
+    for name in ("scanners", "converters"):
+        written = _operator_chain_sections(
+            name,
+            getattr(trusted, name).model_dump(by_alias=True),
+            chain,
+            repository_files,
+            reads,
+            environment_paths,
+            roots=roots,
+        )
+        if written:
+            owned[name] = written
+    if not owned:
+        return trusted
+    values = tuple(
+        dict.fromkeys((*config_environment_values(trusted), *environment_values))
+    )
+    view = trusted.model_copy(deep=True)
+    for name, written in owned.items():
+        _merge_operator_sections(getattr(view, name), name, written, values)
+    # Last, so every section the merge put in the view carries the values.
+    view._environment_values = list(values)
+    return view
+
+
+def _merge_operator_sections(
+    segment: Any, name: str, written: Dict[str, Any], environment_values: Sequence[str]
+) -> None:
+    """Merge *written*, the sections the operator's own chain files wrote under
+    *name* (``scanners`` or ``converters``), into *segment*, changed in place.
+
+    A built-in plugin's section is a typed field of the segment. It is rebuilt
+    with its own class from the merge of its dump and the written section, and
+    kept as it is, with a debug line that names the section and never a value,
+    when that does not load. Any other section is in the segment's extras, as a
+    plain mapping or value: the written section is merged into it, and one the
+    segment lacks is added. A key that is not a string names no plugin.
+    """
+    from automated_security_helper.config.config_sources import deep_merge
+
+    declared = {
+        (field.alias or field_name): field_name
+        for field_name, field in type(segment).model_fields.items()
+    }
+    extra = getattr(segment, "__pydantic_extra__", None)
+    for key, section in written.items():
+        if not isinstance(key, str):
+            continue
+        if key in declared:
+            current = getattr(segment, declared[key])
+            try:
+                rebuilt = type(current).model_validate(
+                    deep_merge(current.model_dump(by_alias=True), section)
+                )
+            except ValueError:
+                ASH_LOGGER.debug(
+                    redact_values(
+                        f"The operator's own {name} section '{key}' does not load "
+                        "over the trusted base's, so the operator's floors read "
+                        "the base's own section for it",
+                        environment_values,
+                    ),
+                    extra=NO_MARKUP,
+                )
+                continue
+            setattr(segment, declared[key], rebuilt)
+        elif isinstance(extra, dict):
+            held = extra.get(key)
+            if hasattr(held, "model_dump"):
+                held = held.model_dump(by_alias=True)
+            extra[key] = deep_merge(held, section)
 
 
 def _with_scanner_overrides(
