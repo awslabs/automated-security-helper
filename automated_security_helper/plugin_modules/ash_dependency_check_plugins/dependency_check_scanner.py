@@ -227,7 +227,13 @@ modules unless named.
   to is read under the name of that link as well. With ``web/node_modules`` leading to
   ``vendor_nm``, the link ``vendor_nm/left-pad`` is read as
   ``web/node_modules/left-pad``. ``_refuse_links_leaving`` puts each link to the rule
-  below at every path an analyzer can build to it (``through_directory_links``).
+  below at every path an analyzer can build to it (``through_directory_links``). That
+  holds under ASH's own output directory as well: ``--exclude`` keeps the walk out of
+  it, so no analyzer is given a path there, but an analyzer opens a path it builds
+  through a link outside it. With ``web/node_modules`` leading to
+  ``.ash/ash_output/nm``, the link ``.ash/ash_output/nm/left-pad`` is read as
+  ``web/node_modules/left-pad``. A link there is not put to the rule at its own path,
+  which no analyzer opens.
 
 A link leaving the target is therefore refused when it is a ``package.json`` beside a
 regular ``package-lock.json``, ``npm-shrinkwrap.json``, ``yarn.lock`` or
@@ -1129,10 +1135,12 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
         builds from a walked file (``dependency_check_reads_link``), and a regular npm
         lock file that names a path leaving ``target`` or that ASH cannot read or
         parse (``_lock_refusal``). The tool's walk is not told to skip any directory
-        but ASH's own output directory, so a link or a lock below that one is not
-        looked at, and every other directory is. A path a lock names under that
-        directory is checked all the same: the exclusion reaches the walk, not a path
-        an analyzer opens.
+        but ASH's own output directory, so a lock below that one is not looked at,
+        and a link below it is not put to the rule at its own path. Every other
+        directory is looked at. A link below ASH's own output directory is still put
+        to the rule at the paths a link inside the tree gives it, and a path a lock
+        names under that directory is checked all the same: the exclusion reaches the
+        walk, not a path an analyzer opens.
 
         Raises:
             ScannerError: Naming the first link, or else the first lock file and key.

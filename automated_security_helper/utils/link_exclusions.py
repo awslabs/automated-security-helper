@@ -26,19 +26,23 @@ allows (``get_scan_set.file_links_leaving_tree`` is the walk they share):
   (file and line). That is a reading of the source, not a measurement of a run. A
   tool that cannot reach a link gets nothing and refuses nothing; one whose option
   names exactly that path is given it; for any other link the target is refused,
-  for that tool only, before the tool starts (``reachable_link_refusal``). The
-  walk leaves out the directories the tool is itself told to skip
-  (``links_leaving_target``), since the tool never opens what is in them.
+  for that tool only, before the tool starts (``reachable_link_refusal``). A link
+  under a directory the tool is itself told to skip is not put to the rule at its
+  own path (``links_leaving_target``), since the tool never opens what is in that
+  directory.
   Three of those tools follow a link to a directory inside the tree: kics through
   Helm's loader, gosec through the go command's import paths, and dependency-check
   through the paths its npm analyzers build. The walk does not enter such a link, so
   a link leaving the tree in a directory that one of them leads to is read under the
   name of that link as well. For those three the tool's rule is put to the link at
   every path it can be reached by (``reachable_link_refusal`` with
-  ``through_directory_links``, built on ``inside_tree_directory_links``). The search
-  ends on a link loop and is bounded by ``MAX_LINK_DEPTH`` and
-  ``MAX_REACHING_PATHS``: a tree over either bound is refused for that tool, with the
-  bound named.
+  ``through_directory_links``, built on ``inside_tree_directory_links``). That
+  includes a link under a skipped directory: the tool's option for skipping reaches
+  its walk and not a path it builds, so a link outside that directory which leads
+  into it gives the link another name, and that name is put to the rule unless it
+  too lies under the skipped directory. The search ends on a link loop and is
+  bounded by ``MAX_LINK_DEPTH`` and ``MAX_REACHING_PATHS``: a tree over either bound
+  is refused for that tool, with the bound named.
   On Windows two of the tools that follow no link elsewhere can enter one: a junction
   is a link to a directory that ``os.path.islink`` does not call a link, and the walks
   of credsweeper (``os.walk``, Python 3.10 and 3.11) and ggshield (pathlib's
@@ -254,6 +258,11 @@ def _skipped_directories(skip_directories: Iterable[str | Path]) -> List[str]:
     ]
 
 
+def _under_a_directory(path: str, directories: Sequence[str]) -> bool:
+    """Whether ``path`` is below one of ``directories``, and not one of them itself."""
+    return any(path.startswith(f"{directory}/") for directory in directories)
+
+
 def links_leaving_target(
     target: str | Path, skip_directories: Iterable[str | Path] = ()
 ) -> List[LinkLeavingTree]:
@@ -265,22 +274,22 @@ def links_leaving_target(
 
     ``skip_directories`` are directories below ``target`` (relative paths) that the
     tool is itself given as exclusions and keeps out, ASH's own output directory
-    for dependency-check. A link under one is left out of the answer, as the tool
-    never opens what is in it. A directory the tool is not told to skip stays in
-    the walk. A link at the path of a skipped directory is kept: whether the tool's
-    option keeps a link out is the caller's to know, and the tools here match what
-    they are given by the identity of what it names.
+    for dependency-check. A link under one is left out of the answer, since the
+    tool's walk never opens what is in it and so never reads the link at that path.
+    That is the one path it leaves out: a tool that follows links to directories
+    inside the tree can read the link under the name of a link outside the skipped
+    directory that leads into it, and ``reachable_link_refusal`` looks for that from
+    the walk that leaves nothing out. A directory the tool is not told to skip stays
+    in the walk. A link at the path of a skipped directory is kept: whether the
+    tool's option keeps a link out is the caller's to know, and the tools here match
+    what they are given by the identity of what it names.
     """
     directory_links: List[str] = []
     file_links = file_links_leaving_tree(target, directory_links=directory_links)
     skipped = _skipped_directories(skip_directories)
     found = [LinkLeavingTree(path, False) for path in file_links]
     found += [LinkLeavingTree(path, True) for path in directory_links]
-    return sorted(
-        link
-        for link in found
-        if not any(link.path.startswith(f"{directory}/") for directory in skipped)
-    )
+    return sorted(link for link in found if not _under_a_directory(link.path, skipped))
 
 
 def link_refusal_text(
@@ -378,7 +387,7 @@ class _PathsThroughLinks:
                         reached = f"{link}/{below}"
                         if link in entered or reached in seen:
                             continue
-                        if any(reached.startswith(f"{skip}/") for skip in skipped):
+                        if _under_a_directory(reached, skipped):
                             continue
                         if len(entered) >= MAX_LINK_DEPTH:
                             raise ReachingPathsLimit(
@@ -432,7 +441,9 @@ def reachable_link_refusal(
     by its own path, with the path the tool reads it by when that is another. A link
     the search cannot finish (a chain over ``MAX_LINK_DEPTH`` links, or paths over
     ``MAX_REACHING_PATHS`` for the target) is refused, with the bound named: ASH
-    cannot tell whether the tool reads it.
+    cannot tell whether the tool reads it. A link under a skipped directory is
+    searched in the same way, in its place in path order, and put to ``reaches`` at
+    those other paths alone.
 
     Args:
         target: The directory the tool would be given.
@@ -443,15 +454,23 @@ def reachable_link_refusal(
             path reached through links, ``link`` holds that path, in the kind of the
             link found.
         skip_directories: Directories below ``target`` the tool is told to skip. No
-            path under one is put to ``reaches``, through links or not.
+            path under one is put to ``reaches``, whether the walk found the link
+            there or a link inside the tree builds the path. The tool's option
+            reaches its walk and not a path it builds, so a link under one is still
+            searched for through ``through_directory_links``: a link outside the
+            directory that leads into it gives the link another path, and that path
+            is put to ``reaches``.
         through_directory_links: Whether the tool follows links to directories
             inside ``target``.
     """
     root = Path(target)
     skipped = _skipped_directories(skip_directories)
     paths: _PathsThroughLinks | None = None
-    for link in links_leaving_target(root, skipped):
-        if reaches(link, root):
+    # Every link leaving the tree, the ones under a skipped directory too: the tool
+    # never opens such a link where the walk found it, but a link inside the tree can
+    # lead into the directory, and the tool then reads the link under that name.
+    for link in links_leaving_target(root):
+        if not _under_a_directory(link.path, skipped) and reaches(link, root):
             return link_refusal_text(root, tool, link.path, because)
         if not through_directory_links:
             continue
