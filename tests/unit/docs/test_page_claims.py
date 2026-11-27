@@ -22757,6 +22757,41 @@ def _shipped_scanner_split(
     return builtin, alpha
 
 
+def alpha_scanners() -> Dict[str, str]:
+    """``{scanner name: its plugin module's package}`` for every alpha scanner ASH ships.
+
+    Read from the manifest registry: the scanners of the plugin modules a scan loads
+    only when they are named. No list of them is kept beside the registry, so a scanner
+    merged later is one more entry here and the tests below ask the page for it. The
+    one registry query of the page tests: test_index_page_claims.py imports it too.
+    """
+    from automated_security_helper.plugin_manifests import scanner_manifests
+    from automated_security_helper.plugins.enablement import modules_needing_naming
+
+    needing_naming = set(modules_needing_naming())
+    return {
+        manifest.name: manifest.plugin_module.rsplit(".", 1)[-1]
+        for manifest in scanner_manifests()
+        if manifest.plugin_module in needing_naming
+    }
+
+
+def scanners_of_page(page: str, scanners: Iterable[str]) -> List[str]:
+    """The scanners among ``scanners`` that the alpha page ``page`` is named for.
+
+    A page's file name is its scanner's name followed by ``-plugin.md``. The one name
+    with a hyphen that the file name writes as an underscore is ``dependency-check``'s
+    (``dependency_check-plugin.md``); ``ferret-scan-plugin.md`` keeps its hyphen. No
+    page drops a word of its scanner's name, but two pages are named for the first
+    word of theirs and match by prefix: ``snyk-plugin.md`` is ``snyk-code``'s and
+    ``trivy-plugin.md`` is ``trivy-repo``'s. So the stem of the file name, read with
+    hyphens, is a scanner's name (every other page, ``dependency_check-plugin.md``
+    included) or the start of one (those two).
+    """
+    stem = Path(page).name.removesuffix("-plugin.md").replace("_", "-")
+    return [name for name in scanners if name == stem or name.startswith(f"{stem}-")]
+
+
 @pytest.mark.unit
 def test_the_homepage_names_and_links_every_alpha_scanner(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -22776,18 +22811,10 @@ def test_the_homepage_names_and_links_every_alpha_scanner(
     under docs/content; and the scanners reference has a row for every scanner the
     code ships, built in or alpha, which is what "every scanner" in the sentence says.
     """
-    from automated_security_helper.plugin_manifests import scanner_manifests
-    from automated_security_helper.plugins.enablement import modules_needing_naming
-
     assert_on_page(_HOMEPAGE, _HOMEPAGE_ALPHA_SENTENCE)
     builtin, alpha = _shipped_scanner_split(tmp_path, monkeypatch)
     assert builtin and alpha, (sorted(builtin), sorted(alpha))
-    needing_naming = set(modules_needing_naming())
-    registered_alpha = {
-        manifest.name
-        for manifest in scanner_manifests()
-        if manifest.plugin_module in needing_naming
-    }
+    registered_alpha = set(alpha_scanners())
     assert registered_alpha == alpha, sorted(registered_alpha ^ alpha)
     # The raw paragraph, whitespace-collapsed, as the plugins overview test reads its
     # row: _normalize would drop the targets read here.
@@ -22808,33 +22835,18 @@ def test_the_homepage_names_and_links_every_alpha_scanner(
     for link in links:
         assert (CONTENT / link).is_file(), link
 
-    # Each alpha scanner's own page is one of the links, by its name, and each page
-    # the sentence links is one alpha scanner's: the stem of a page's file name is the
-    # scanner's name, or the start of it ("snyk-plugin.md" is snyk-code's).
-    def pages_named_for(name: str) -> List[str]:
-        stems = {
-            link: Path(link).name.removesuffix("-plugin.md").replace("_", "-")
-            for link in scanner_pages
-        }
-        return [
-            link
-            for link, stem in stems.items()
-            if name == stem or name.startswith(f"{stem}-")
-        ]
-
-    for name in sorted(alpha):
-        assert len(pages_named_for(name)) == 1, (name, scanner_pages)
-    linked_for = [link for name in sorted(alpha) for link in pages_named_for(name)]
-    assert sorted(linked_for) == sorted(scanner_pages), (linked_for, scanner_pages)
+    # Each page the sentence links is one alpha scanner's, and each alpha scanner's own
+    # page is one of the links, by its name (scanners_of_page).
+    scanner_of = {link: scanners_of_page(link, alpha) for link in scanner_pages}
+    assert all(len(found) == 1 for found in scanner_of.values()), scanner_of
+    linked_for = sorted(name for found in scanner_of.values() for name in found)
+    assert linked_for == sorted(alpha), (linked_for, sorted(alpha))
     # A link's text is its scanner's name, or the start of it ("Trivy" for trivy-repo):
     # two links with their pages swapped name the same set of pages and fail here.
-    scanner_of = {
-        link: name for name in sorted(alpha) for link in pages_named_for(name)
-    }
     for text, link in pairs:
         if link in scanner_pages:
             words = text.lower().replace(" ", "-")
-            name = scanner_of[link]
+            (name,) = scanner_of[link]
             assert name == words or name.startswith(f"{words}-"), (text, link, name)
     reference = {
         row["Scanner"].strip("`")

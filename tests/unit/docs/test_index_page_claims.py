@@ -36,11 +36,15 @@ from __future__ import annotations
 import re
 import sys
 from pathlib import Path
-from typing import Iterable
 
 import pytest
 
-from tests.unit.docs.test_page_claims import CONTENT, assert_on_page
+from tests.unit.docs.test_page_claims import (
+    CONTENT,
+    alpha_scanners,
+    assert_on_page,
+    scanners_of_page,
+)
 from tests.unit.test_generated_docs_freshness import REFERENCE_PAGES
 
 pytestmark = pytest.mark.unit
@@ -94,38 +98,9 @@ def missing_links(page: str) -> list[str]:
     ]
 
 
-def alpha_scanners() -> dict[str, str]:
-    """``{scanner name: its plugin module's package}`` for every alpha scanner ASH ships.
-
-    Read from the manifest registry: the scanners of the plugin modules a scan loads
-    only when they are named. No list of them is kept beside the registry, so a scanner
-    merged later is one more entry here and the tests below ask the page for it.
-    """
-    from automated_security_helper.plugin_manifests import scanner_manifests
-    from automated_security_helper.plugins.enablement import modules_needing_naming
-
-    needing_naming = set(modules_needing_naming())
-    return {
-        manifest.name: manifest.plugin_module.rsplit(".", 1)[-1]
-        for manifest in scanner_manifests()
-        if manifest.plugin_module in needing_naming
-    }
-
-
-def scanners_of_page(page: str, scanners: Iterable[str]) -> list[str]:
-    """The scanners among ``scanners`` that the alpha page ``page`` is named for.
-
-    A page's file name is its scanner's name followed by ``-plugin.md``. The one name
-    with a hyphen that the file name writes as an underscore is ``dependency-check``'s
-    (``dependency_check-plugin.md``); ``ferret-scan-plugin.md`` keeps its hyphen. No
-    page drops a word of its scanner's name, but two pages are named for the first
-    word of theirs and match by prefix: ``snyk-plugin.md`` is ``snyk-code``'s and
-    ``trivy-plugin.md`` is ``trivy-repo``'s. So the stem of the file name, read with
-    hyphens, is a scanner's name (every other page, ``dependency_check-plugin.md``
-    included) or the start of one (those two).
-    """
-    stem = Path(page).name.removesuffix("-plugin.md").replace("_", "-")
-    return [name for name in scanners if name == stem or name.startswith(f"{stem}-")]
+# alpha_scanners (the registry's alpha scanners) and scanners_of_page (the scanner an
+# alpha page is named for) are defined once, in test_page_claims.py, with the homepage
+# test that reads the same pages.
 
 
 # --------------------------------------------------------------------------- #
