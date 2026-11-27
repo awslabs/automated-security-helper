@@ -53,11 +53,19 @@ the kinds below, so a new one cannot be added without deciding which:
   leave the file read. So it refuses a target holding a link leaving it, to a file or
   to a directory, with such a name, and is run on every other tree. ``LINK_CASES``
   holds the trees.
-- dependency-check, ggshield, gosec and kics refuse such a target too, and the tool is
-  not started. No module, README or capture of them records how the tool treats a
-  link, so no "follows no link" claim can be made for them. They share snyk-code's
-  refusal text (``utils/link_exclusions.links_leaving_refusal``); a scanner whose tool
-  is later measured not to follow such links can move to ``FOLLOWS_NO_LINK``.
+- gosec has the go command read what its walk lists: a source file (Go, C, assembly
+  and the like, unless its name begins with ``_`` or ``.``), ``go.mod``, ``go.sum``,
+  ``go.work``, ``go.work.sum`` and ``vendor/modules.txt`` through a link to a file,
+  and an imported package through a link to a directory (read from its v2.30.0 source
+  and Go's, which its scanner module cites). It has no option that names one path. So
+  it refuses a target holding such a link, and a link to a directory unless an element
+  of the link's path cannot be part of an import path, and is run on every other tree.
+  ``LINK_CASES`` holds the trees.
+- dependency-check, ggshield and kics refuse such a target too, and the tool is not
+  started. No module, README or capture of them records how the tool treats a link, so
+  no "follows no link" claim can be made for them. They share snyk-code's refusal text
+  (``utils/link_exclusions.links_leaving_refusal``); a scanner whose tool is later
+  measured not to follow such links can move to ``FOLLOWS_NO_LINK``.
 """
 
 from __future__ import annotations
@@ -154,12 +162,17 @@ LINK_HANDLING = {
     # afterwards (_index_target), so the file would still be read. The trees are
     # LINK_CASES's.
     "polaris": REFUSES_A_REACHABLE_LINK,
+    # gosec has the go command read a link to a source file, to go.mod, go.sum,
+    # go.work, go.work.sum or vendor/modules.txt, and build an imported package
+    # through a link to a directory, and it has no option that names one path
+    # (gosec_scanner.py, "Links leaving the tree": the v2.30.0 and Go sources, read
+    # and not run). The trees are LINK_CASES's.
+    "gosec": REFUSES_A_REACHABLE_LINK,
     # No module, README or capture of these records how the tool treats a link
     # leaving its target, so no "follows no link" claim can be made: each refuses
     # the target, through utils/link_exclusions.py (unmeasured_link_refusal).
     "dependency-check": REFUSES_THE_TARGET,
     "ggshield": REFUSES_THE_TARGET,
-    "gosec": REFUSES_THE_TARGET,
     "kics": REFUSES_THE_TARGET,
 }
 
@@ -541,6 +554,44 @@ LINK_CASES: dict[str, dict[str, LinkCase]] = {
         ),
         "a link named for a yaml file that stays inside the tree": LinkCase(
             {}, {"inside.yaml": "settings.yml"}, None
+        ),
+    },
+    "gosec": {
+        "a link named for a Go file": LinkCase(
+            {}, {"link_out.go": "outside/secret.py"}, "link_out.go"
+        ),
+        "a nested link named for a C file": LinkCase(
+            {}, {"pkg/link_out.c": "outside/secret.py"}, "pkg/link_out.c"
+        ),
+        "a nested module file link": LinkCase(
+            {}, {"sub/go.mod": "outside/config.yml"}, "sub/go.mod"
+        ),
+        "a vendor modules.txt link": LinkCase(
+            {}, {"vendor/modules.txt": "outside/requirements.txt"}, "vendor/modules.txt"
+        ),
+        "a link to a directory an import can cross": LinkCase(
+            {}, {"shared": "outside"}, "shared"
+        ),
+        "a nested link to a directory": LinkCase(
+            {}, {"pkg/shared": "outside"}, "pkg/shared"
+        ),
+        "a link to a file with another name": LinkCase(
+            {}, {"link_out.py": "outside/secret.py"}, None
+        ),
+        "a link to a Go file named for a text file": LinkCase(
+            {}, {"link_out.txt": "outside/secret.py"}, None
+        ),
+        "a Go file name with a leading underscore": LinkCase(
+            {}, {"_link_out.go": "outside/secret.py"}, None
+        ),
+        "a link to a directory no import path can hold": LinkCase(
+            {}, {"my creds": "outside"}, None
+        ),
+        "a virtual environment's interpreter": LinkCase(
+            {}, {".venv/bin/python": "outside/secret.py"}, None
+        ),
+        "a link named for a Go file that stays inside the tree": LinkCase(
+            {}, {"inside.go": "app.py"}, None
         ),
     },
 }

@@ -15,6 +15,7 @@ without gosec or the Go toolchain.
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -32,8 +33,13 @@ from automated_security_helper.plugin_modules.ash_gosec_plugins.gosec_scanner im
     GosecScanner,
     GosecScannerConfig,
     GosecScannerConfigOptions,
+    gosec_reads_link,
 )
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
+from automated_security_helper.utils.link_exclusions import (
+    LinkLeavingTree,
+    links_leaving_target,
+)
 from automated_security_helper.utils.sandbox.policy import SandboxRequirements
 from automated_security_helper.utils.tool_downloads import downloadable_tools
 
@@ -275,6 +281,294 @@ class TestInvocation:
             target_type="converted",
         )
         assert fake.argv[-2:] == ["--", converted.absolute().as_posix() + "/..."]
+
+
+class TestLinkRule:
+    """Which link leaving the tree gosec's toolchain reads.
+
+    go/build opens each source file of a package directory by name unless the name
+    begins with ``_`` or ``.``, and the go command opens ``go.mod``, ``go.sum``,
+    ``go.work``, ``go.work.sum`` and ``vendor/modules.txt`` by name. An import crosses
+    a link to a directory when every element of the link's path can be part of an
+    import path. The extensions below are written out from go/build's
+    ``fileListForExt`` (v1.27.3, ``go/build/build.go`` L1085-1105), not taken from
+    the code under test.
+    """
+
+    @pytest.mark.parametrize(
+        "extension",
+        [
+            ".go",
+            ".c",
+            ".cc",
+            ".cpp",
+            ".cxx",
+            ".m",
+            ".h",
+            ".hh",
+            ".hpp",
+            ".hxx",
+            ".f",
+            ".F",
+            ".for",
+            ".f90",
+            ".s",
+            ".S",
+            ".sx",
+            ".swig",
+            ".swigcxx",
+        ],
+    )
+    def test_a_link_with_a_build_source_extension_is_read(self, tmp_path, extension):
+        assert gosec_reads_link(LinkLeavingTree(f"pkg/x{extension}", False), tmp_path)
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "go.mod",
+            "go.sum",
+            "go.work",
+            "go.work.sum",
+            "sub/go.mod",
+            "vendor/modules.txt",
+            "sub/vendor/modules.txt",
+        ],
+    )
+    def test_a_link_the_go_command_opens_by_name_is_read(self, tmp_path, path):
+        assert gosec_reads_link(LinkLeavingTree(path, False), tmp_path)
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "x.syso",
+            "_x.go",
+            ".x.go",
+            "pkg/_gen.c",
+            "pkg/.hidden.h",
+            "x.GO",
+            "x.Go",
+            "x.go.bak",
+            "x.txt",
+            "x.md",
+            "x",
+            "gomod",
+            "go.mod.bak",
+            "go.sumx",
+            "modules.txt",
+            "pkg/modules.txt",
+            "vendor/sub/modules.txt",
+            "vendor/other.txt",
+            ".venv/bin/python",
+            "node_modules/.bin/tool",
+        ],
+    )
+    def test_any_other_link_to_a_file_is_not_read(self, tmp_path, path):
+        assert not gosec_reads_link(LinkLeavingTree(path, False), tmp_path)
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "docs",
+            "pkg/shared",
+            "a/b/c",
+            ".x",
+            "_x",
+            "testdata",
+            "v1.2.3",
+            "a~b",
+            "a+b",
+            # go/build does not open a link to a directory as a source file, but an
+            # import can still cross it.
+            "x.go",
+            "vendor/github.com/foo/bar",
+            "pkg/_x/y",
+        ],
+    )
+    def test_a_link_to_a_directory_an_import_can_cross_is_read(self, tmp_path, path):
+        assert gosec_reads_link(LinkLeavingTree(path, True), tmp_path)
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "my docs",
+            "docs/my docs",
+            "my dir/pkg",
+            "x@v1",
+            "a,b",
+            "a(b)",
+            "x.",
+            "a./b",
+            "...",
+            "pkg/_x/y z",
+        ],
+    )
+    def test_a_link_to_a_directory_no_import_path_can_hold_is_not_read(
+        self, tmp_path, path
+    ):
+        assert not gosec_reads_link(LinkLeavingTree(path, True), tmp_path)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
+)
+class TestLinks:
+    """A link leaving the tree stops the scan only when gosec's toolchain reads it."""
+
+    @pytest.fixture
+    def outside(self, tmp_path) -> Path:
+        """A directory beside the tree: Go source, a module file, a directory, text."""
+        outside = tmp_path / "outside"
+        (outside / "dir").mkdir(parents=True)
+        (outside / "lib.go").write_text("package lib\n", encoding="utf-8")
+        (outside / "go.mod").write_text(
+            "module example.com/outside\n\ngo 1.22\n", encoding="utf-8"
+        )
+        (outside / "notes.txt").write_text("outside\n", encoding="utf-8")
+        return outside
+
+    @staticmethod
+    def _link(root: Path, rel: str, leads_to: Path) -> None:
+        link = root / rel
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(leads_to, target_is_directory=leads_to.is_dir())
+
+    @pytest.mark.parametrize(
+        "rel, leads_to",
+        [
+            ("pkg/link.go", "lib.go"),
+            ("pkg/link.c", "notes.txt"),
+            ("pkg/link.S", "notes.txt"),
+            ("pkg/link_windows.go", "lib.go"),
+            ("sub/go.mod", "go.mod"),
+            ("go.sum", "notes.txt"),
+            ("go.work", "notes.txt"),
+            ("go.work.sum", "notes.txt"),
+            ("vendor/modules.txt", "notes.txt"),
+            ("pkg/gone.go", "missing"),
+            ("pkg/shared", "dir"),
+            ("a/b/c", "dir"),
+            ("pkg/_x", "dir"),
+        ],
+        ids=[
+            "Go source",
+            "C source, any target",
+            "assembly source",
+            "Go source for another platform",
+            "nested module file",
+            "go.sum",
+            "go.work",
+            "go.work.sum",
+            "vendor/modules.txt",
+            "dangling Go source",
+            "directory an import can cross",
+            "nested directory",
+            "directory with a leading underscore",
+        ],
+    )
+    def test_a_link_the_toolchain_reads_is_refused_before_the_tool_starts(
+        self, tree, tmp_path, outside, on_path, monkeypatch, rel, leads_to
+    ):
+        self._link(tree, rel, outside / leads_to)
+        fake = FakeGosec()
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        text = str(refused.value)
+        assert f"'{rel}': link leaves the scanned tree" in text, text
+        assert "gosec loads packages through the go command" in text
+        assert "--exclude-scanners gosec" in text
+        assert fake.calls == []
+
+    @pytest.mark.parametrize(
+        "rel, leads_to",
+        [
+            ("pkg/link.txt", "lib.go"),
+            ("pkg/link.GO", "lib.go"),
+            ("pkg/link.go.bak", "lib.go"),
+            ("pkg/_hidden.go", "lib.go"),
+            ("pkg/.hidden.go", "lib.go"),
+            ("pkg/link.syso", "notes.txt"),
+            ("modules.txt", "notes.txt"),
+            ("vendor/other/modules.txt", "notes.txt"),
+            ("docs/my docs", "dir"),
+            ("x@v1", "dir"),
+            ("pkg/trailing.", "dir"),
+            (".venv/bin/python", "notes.txt"),
+        ],
+        ids=[
+            "Go target, other name",
+            "upper-case extension",
+            "extension not last",
+            "leading underscore",
+            "leading dot",
+            "object file, never read",
+            "modules.txt outside vendor",
+            "modules.txt below another directory",
+            "directory with a space",
+            "directory with an at sign",
+            "directory ending in a dot",
+            "virtual environment interpreter",
+        ],
+    )
+    def test_any_other_link_is_run_on_and_never_named(
+        self, tree, tmp_path, outside, on_path, monkeypatch, rel, leads_to
+    ):
+        self._link(tree, rel, outside / leads_to)
+        fake = FakeGosec()
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert [link.path for link in links_leaving_target(tree)] == [rel]
+        assert _findings(report) == POSITIVE_EXPECTED
+        assert len(fake.calls) == 1
+        assert not [arg for arg in fake.argv if arg.endswith(rel)]
+
+    def test_a_link_that_stays_inside_the_tree_is_run_on(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        (tree / "pkg" / "inside.go").symlink_to(tree / "main.go")
+        (tree / "alias").symlink_to(tree / "pkg", target_is_directory=True)
+        fake = FakeGosec()
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert links_leaving_target(tree) == []
+        assert _findings(report) == POSITIVE_EXPECTED
+        assert len(fake.calls) == 1
+
+    def test_the_first_link_the_toolchain_reads_is_the_one_named(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        self._link(tree, "a/skipped.txt", outside / "notes.txt")
+        self._link(tree, "b/read.go", outside / "lib.go")
+        self._link(tree, "c/also.go", outside / "lib.go")
+        fake = FakeGosec()
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        text = str(refused.value)
+        assert "'b/read.go'" in text
+        assert "a/skipped.txt" not in text
+        assert "c/also.go" not in text
+
+    def test_the_converted_target_is_refused_the_same_way(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        converted = tmp_path / "converted"
+        converted.mkdir()
+        (converted / "x.go").write_text("package x\n")
+        self._link(converted, "pkg/link.go", outside / "lib.go")
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeGosec()
+        monkeypatch.setattr(scanner, "_run_subprocess", fake(scanner))
+
+        with pytest.raises(ScannerError) as refused:
+            scanner.scan(target=converted, target_type="converted")
+
+        assert "'pkg/link.go': link leaves the scanned tree" in str(refused.value)
+        assert fake.calls == []
 
 
 class TestReport:

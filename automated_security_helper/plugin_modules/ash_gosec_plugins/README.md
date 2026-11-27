@@ -45,6 +45,18 @@ scanners:
 `-nosec=true` makes gosec ignore `#nosec` comments so every finding reaches ASH, where
 suppressions are reported and counted.
 
+## Links leaving the tree
+
+gosec loads packages through the `go` command, which opens a link to a source file
+(unless its name begins with `_` or `.`), to `go.mod`, `go.sum`, `go.work`,
+`go.work.sum` or `vendor/modules.txt`, and builds an imported package through a link to a
+directory. gosec has no option that leaves one path out. ASH does not run it on a
+directory holding such a link leaving it, and the error names the link. A link to a
+directory is refused unless a name in its path cannot be part of an import path, since
+ASH cannot tell which packages are imported. A link to any other file is not opened by
+the `go` command, so ASH leaves it alone (a header that a cgo file includes is read by
+the C compiler under any name, which ASH does not cover).
+
 ## Severity
 
 LOW is LOW (SARIF `note`), MEDIUM is MEDIUM (`warning`), HIGH is HIGH (`error`). gosec

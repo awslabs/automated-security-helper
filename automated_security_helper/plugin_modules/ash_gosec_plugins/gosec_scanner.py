@@ -33,6 +33,55 @@ Severity
     (MEDIUM or HIGH) whose rule tag cannot tell which is rated HIGH, the more severe
     reading.
 
+Links leaving the tree
+    gosec walks ``./...`` itself and then has the Go toolchain read, so a link
+    matters in two ways, and ``_refuse_links_leaving`` refuses a target holding
+    either, naming the link, before gosec starts. Read from gosec v2.30.0 (commit
+    5eb1d104) and Go go1.26.0 (the walk and go/build re-read at go1.27.3, which builds
+    the release binary), not run. Paths below are in those repositories, and
+    ``cmd/go`` is Go's.
+
+    * gosec's walk is ``filepath.Walk`` (``helpers.go`` L517-532 in gosec), which
+      does not follow a link (``path/filepath/path.go`` L345-346 and L419): a link to
+      a directory is not entered, and a link to a file is handed on by its own path.
+      gosec records the directory of each entry named ``*.go``, and go/build opens
+      every source file of that directory except one whose name begins with ``_`` or
+      ``.`` (``go/build/build.go`` L1451-1453), reading its header, and a package
+      file whole. It opens through ``os.Open``, which follows a link (``build.go``
+      L216, L890-893 and L1477). The sources are Go and the C, C++,
+      Objective-C, header, Fortran, assembly and SWIG files (extension list at
+      ``build.go`` L1085-1105, ``.syso`` listed and never read). The go command
+      also opens ``vendor/modules.txt`` with ``os.ReadFile``
+      (``cmd/go/internal/modload/vendor.go`` L46-47), and ``go.mod``, ``go.sum``,
+      ``go.work`` and ``go.work.sum`` by name the same way, which the source read for
+      this did not check line by line. go/build and the go command open no other link
+      to a file. The C compiler that cgo runs reads a header a cgo file includes
+      under any name, and ASH does not cover that. go/build also leaves a file
+      unopened when its name carries a GOOS or GOARCH suffix that does not match the
+      build (``x_windows.go`` on Linux); ASH does not evaluate that, so such a link
+      is refused as well.
+    * The go command builds every package a scanned package imports, and an import
+      path is joined to a directory with no test of what is on the way
+      (``cmd/go/internal/modload/import.go`` L730-731, ``load/pkg.go`` L934-941), so
+      it reads through a link to a directory that an import crosses. Vendor mode, the
+      default when ``vendor/`` is a directory by ``Stat``, which follows links
+      (``modload/init.go`` L1597-1622), reads imports from under ``vendor/`` the same
+      way. ``-exclude-dir`` only filters gosec's own list of root packages
+      (``helpers.go`` L525-529), so nothing gosec offers stops that read, and ASH
+      cannot tell which packages are imported. A directory link is therefore refused
+      unless an element of its path below the target cannot be part of an import path:
+      one with a character outside ``A-Z a-z 0-9 - . _ ~ +``, or ending in a dot (an
+      element of only dots ends in one too), which ``module.CheckImportPath`` refuses
+      (``x/mod`` ``module.go`` L270 and L421-428, called at ``import.go`` L295-296).
+      ASH applies only those two tests, so a name that fails another test of that
+      function is refused as well. A directory such as ``.x``, ``_x`` or ``testdata``
+      is importable, and one in the path does not exempt the link.
+
+    gosec has no option that names one path (``-exclude-dir`` names a directory by
+    regular expression and drops its whole package), so a link it reads cannot be
+    kept out. This is a reading of the source at those versions, not a run of the
+    tool.
+
 Offline
     gosec makes no network call itself, but it loads packages through the Go
     toolchain, which needs the module dependencies in the local module cache (or a
@@ -48,6 +97,7 @@ from __future__ import annotations
 
 import logging
 import os
+import string
 from pathlib import Path
 from typing import Any, ClassVar, Dict, List, Literal, Optional, Set, Tuple
 
@@ -79,7 +129,10 @@ from automated_security_helper.schemas.sarif_schema_model import (
 from automated_security_helper.utils.download_utils import (
     pinned_tool_install_commands,
 )
-from automated_security_helper.utils.link_exclusions import unmeasured_link_refusal
+from automated_security_helper.utils.link_exclusions import (
+    LinkLeavingTree,
+    reachable_link_refusal,
+)
 from automated_security_helper.utils.log import ASH_LOGGER
 from automated_security_helper.utils.sandbox.policy import SandboxRequirements
 from automated_security_helper.utils.subprocess_utils import find_executable
@@ -97,6 +150,76 @@ GOSEC_LEVEL_MAP: Dict[str, Level] = {
     "MEDIUM": Level.warning,
     "LOW": Level.note,
 }
+
+#: The extensions go/build opens in a package directory (``go/build/build.go``
+#: L1085-1105, ``fileListForExt``, with ``.go``): Go and the C, C++, Objective-C,
+#: header, Fortran, assembly and SWIG sources. ``.syso`` is in that list too and is
+#: never read, so it is not here. The match is on the name as the directory lists it,
+#: so it is case-sensitive.
+GO_BUILD_SOURCE_SUFFIXES = (
+    ".go",
+    ".c",
+    ".cc",
+    ".cpp",
+    ".cxx",
+    ".m",
+    ".h",
+    ".hh",
+    ".hpp",
+    ".hxx",
+    ".f",
+    ".F",
+    ".for",
+    ".f90",
+    ".s",
+    ".S",
+    ".sx",
+    ".swig",
+    ".swigcxx",
+)
+
+#: Files the go command opens by name, wherever a module or workspace has its root.
+GO_COMMAND_FILES = frozenset({"go.mod", "go.sum", "go.work", "go.work.sum"})
+
+#: The characters an import path element may hold (``module.CheckImportPath``).
+_IMPORT_PATH_CHARACTERS = frozenset(string.ascii_letters + string.digits + "-._~+")
+
+
+def _can_be_an_import_path_element(element: str) -> bool:
+    """Whether a directory of this name can be part of an import path.
+
+    An element holds only ``A-Z a-z 0-9 - . _ ~ +`` and does not end in a dot, which
+    also refuses one made of dots. A leading dot or underscore is allowed.
+    """
+    return (
+        bool(element)
+        and all(character in _IMPORT_PATH_CHARACTERS for character in element)
+        and not element.endswith(".")
+    )
+
+
+def gosec_reads_link(link: LinkLeavingTree, target: Path) -> bool:
+    """Whether gosec's toolchain reads ``link``, a link leaving ``target``.
+
+    A link to a file is read when go/build opens it, as a source whose name does not
+    begin with ``_`` or ``.``, or when the go command opens it by name
+    (``go.mod``, ``go.sum``, ``go.work``, ``go.work.sum`` and
+    ``vendor/modules.txt``). Neither opens any other file link. A link to a
+    directory is read when an import can cross it: unless an element of its path
+    below ``target`` cannot be part of an import path, as ASH cannot tell which
+    packages are imported (see "Links leaving the tree" in the module docstring).
+    """
+    if link.is_directory:
+        elements = (*link.parents, link.name)
+        return all(_can_be_an_import_path_element(element) for element in elements)
+    name = link.name
+    if name in GO_COMMAND_FILES:
+        return True
+    if name == "modules.txt" and link.parents[-1:] == ("vendor",):
+        return True
+    if name.startswith(("_", ".")):
+        return False
+    return name.endswith(GO_BUILD_SOURCE_SUFFIXES)
 
 
 class GosecScannerConfigOptions(ScannerOptionsBase):
@@ -425,6 +548,34 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
         args.extend(["--", self._scan_path(target)])
         return args
 
+    def _refuse_links_leaving(self, target: Path) -> None:
+        """Refuse a target holding a link leaving it that gosec's toolchain reads.
+
+        gosec walks ``target`` without following a link, then has go/build and the go
+        command read: a source file, ``go.mod``, ``go.sum``, ``go.work``,
+        ``go.work.sum`` or ``vendor/modules.txt`` through a link to a file, and an
+        imported package through a link to a directory. gosec has no option that
+        leaves one out (see "Links leaving the tree" in the module docstring). The
+        links come from ``links_leaving_target``, which reads no ignore file and finds
+        a link to a file or to a directory at any depth.
+
+        Raises:
+            ScannerError: Naming the first such link. gosec is then not run on
+                ``target``.
+        """
+        refusal = reachable_link_refusal(
+            target,
+            "gosec",
+            "gosec loads packages through the go command, which opens a link to a "
+            "build source file, to go.mod, go.sum, go.work, go.work.sum or "
+            "vendor/modules.txt, and builds an imported package through a link to a "
+            "directory. gosec has no option that leaves one out. Remove or rename the "
+            "link, or use --exclude-scanners gosec.",
+            gosec_reads_link,
+        )
+        if refusal is not None:
+            raise ScannerError(refusal)
+
     def _execute_scan(
         self,
         target: Path,
@@ -436,13 +587,11 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
         ``global_ignore_paths`` is applied to every scanner's SARIF by
         ``apply_suppressions_to_sarif``, not translated into gosec flags.
 
-        A target holding a link whose target leaves it is refused before anything
-        else, with no exit code: how gosec treats such a link has not been
-        measured, so it is not started on one.
+        A target holding a link that leaves it and that gosec's toolchain reads is
+        refused before anything else, with no exit code (``_refuse_links_leaving``).
+        A link the toolchain does not read does not stop the scan.
         """
-        refusal = unmeasured_link_refusal(target, "gosec")
-        if refusal is not None:
-            raise ScannerError(refusal)
+        self._refuse_links_leaving(target)
         if self.results_dir is None:
             raise ScannerError("GosecScanner has no results directory")
         # The executor runs this instance over the source and then the converted
@@ -575,9 +724,12 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
 
 __all__ = [
     "GOSEC_LEVEL_MAP",
+    "GO_BUILD_SOURCE_SUFFIXES",
+    "GO_COMMAND_FILES",
     "GosecScanner",
     "GosecScannerConfig",
     "GosecScannerConfigOptions",
     "SUCCESS_EXIT_CODES",
+    "gosec_reads_link",
     "severity_for",
 ]
