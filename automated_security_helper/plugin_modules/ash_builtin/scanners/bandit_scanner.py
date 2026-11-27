@@ -175,6 +175,49 @@ def _command_line_bound_text(platform: str = os.name) -> str:
     return f"one command-line argument ({_EXCLUDE_ARGUMENT_LIMIT} bytes)"
 
 
+def _first_undecodable_line(path: Path) -> Optional[int]:
+    """The 1-based line of the first byte of ``path`` that is not UTF-8, counted
+    at the line feed, or None when the file cannot be read again."""
+    try:
+        data = Path(path).read_bytes()
+        data.decode("utf-8")
+    except UnicodeDecodeError as err:
+        return data.count(b"\n", 0, err.start) + 1
+    except OSError:
+        return None
+    return None
+
+
+def _ini_error_place(exc: BaseException, path: Path) -> str:
+    """Where an unreadable .bandit file went wrong: key names and line numbers
+    only, never a value."""
+    if isinstance(exc, configparser.DuplicateOptionError):
+        return (
+            f"key {exc.option!r} in section [{exc.section}] is written again "
+            f"on line {exc.lineno}"
+        )
+    if isinstance(exc, configparser.DuplicateSectionError):
+        return f"section [{exc.section}] is written again on line {exc.lineno}"
+    if isinstance(exc, configparser.MissingSectionHeaderError):
+        return f"line {exc.lineno} comes before any [section] header"
+    if isinstance(exc, configparser.ParsingError):
+        lines = [str(number) for number, _ in exc.errors]
+        if len(lines) == 1:
+            return f"line {lines[0]} does not parse"
+        return f"lines {', '.join(lines)} do not parse"
+    if isinstance(exc, configparser.InterpolationError):
+        return (
+            f"the value of {exc.option!r} in [{exc.section}] has a '%' that is "
+            "neither '%%' nor a '%(name)s' reference"
+        )
+    if isinstance(exc, UnicodeDecodeError):
+        line = _first_undecodable_line(path)
+        if line is None:
+            return "it is not UTF-8 text"
+        return f"it is not UTF-8 text from line {line}"
+    return "it cannot be read"
+
+
 def _holds_a_line_break(text: str) -> bool:
     """Whether ``text`` holds a line feed.
 
@@ -1725,11 +1768,15 @@ class BanditScanner(ScannerPluginBase[BanditScannerConfig]):
                 parser.read_file(handle)
             raw = parser.get("bandit", "exclude", fallback="")
         except (OSError, UnicodeDecodeError, configparser.Error) as exc:
+            # The file's exclude entries are not applied: an exclude list
+            # narrows the scan, so keeping the entries of a file that does not
+            # parse would scan less than the file as a whole allows.
             self._warn_about_ini_once(
                 "",
                 "unreadable",
                 f"Could not read the exclude setting of the configured .bandit "
-                f"file, so bandit gets no entries from it: {type(exc).__name__}.",
+                f"file ({_ini_error_place(exc, self._ini_file)}), so none of its "
+                f"exclude entries are applied: {type(exc).__name__}.",
             )
             return []
         entries: List[str] = []

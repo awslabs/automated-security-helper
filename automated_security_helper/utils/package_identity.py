@@ -38,6 +38,7 @@ from __future__ import annotations
 import json
 import posixpath
 import re
+from collections import Counter
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
@@ -45,6 +46,7 @@ from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple, Un
 
 from automated_security_helper.utils.frame_text import unwire_cell, wire
 from automated_security_helper.utils.log import ASH_LOGGER
+from automated_security_helper.utils.repeated_keys import KeyPairs
 from automated_security_helper.utils.undecodable_text import (
     path_in_record_form,
     resolve_uri_reading,
@@ -108,6 +110,27 @@ def _name_from_key(key: str, entry: Dict[str, Any]) -> str:
     return key[idx + len(marker) :] if idx >= 0 else posixpath.basename(key)
 
 
+_NAMED_KEY_LIMIT = 10
+
+
+def _shown_keys(keys: List[str]) -> Tuple[str, bool]:
+    """At most ten keys as their reprs and a count of the rest, and whether
+    there is more than one."""
+    shown = ", ".join(repr(key) for key in keys[:_NAMED_KEY_LIMIT])
+    if len(keys) > _NAMED_KEY_LIMIT:
+        shown += f" and {len(keys) - _NAMED_KEY_LIMIT} more"
+    return shown, len(keys) > 1
+
+
+def _warn_not_utf8(lockfile: Path, raw: bytes, start: int) -> None:
+    line = raw.count(b"\n", 0, start) + 1
+    ASH_LOGGER.warning(
+        f"Lockfile '{lockfile}' holds bytes that are not UTF-8 (the first on "
+        f"line {line}), so it gives no package identity; findings located in it "
+        "carry no package_name, package_version or package_path."
+    )
+
+
 def load_npm_lock_entries(
     lockfile: Path, scan_root: Optional[Path] = None
 ) -> Optional[List[NpmLockEntry]]:
@@ -126,28 +149,69 @@ def load_npm_lock_entries(
         return None
     try:
         if scan_root is None:
-            text = lockfile.read_text(encoding="utf-8")
+            try:
+                text = lockfile.read_text(encoding="utf-8")
+            except UnicodeDecodeError as err:
+                # A package-scoped suppression matches on package_path, so
+                # giving a lockfile identity it did not have would hide findings
+                # the base reported: the file gives no identity, and says so.
+                _warn_not_utf8(lockfile, lockfile.read_bytes(), err.start)
+                return None
         else:
             with open_in_scanned_tree(
                 lockfile, scan_root, follow_links_inside=True
             ) as handle:
-                text = handle.read().decode("utf-8")
-        data = json.loads(text)
+                raw = handle.read()
+            try:
+                text = raw.decode("utf-8")
+            except UnicodeDecodeError as err:
+                _warn_not_utf8(lockfile, raw, err.start)
+                return None
     except TreeInputRefused as refused:
         ASH_LOGGER.warning(
             f"Lockfile '{refused.path}' was not read for package identity: "
             f"{refused.reason}"
         )
         return None
-    except (OSError, ValueError, RecursionError) as exc:
+    except (OSError, ValueError) as exc:
+        ASH_LOGGER.debug(f"Could not read npm lockfile {lockfile}: {exc}")
+        return None
+    try:
+        data = json.loads(text, object_pairs_hook=KeyPairs)
+    except (ValueError, RecursionError) as exc:
         # RecursionError: json.loads recurses per nesting level, so a lockfile
         # nested past the interpreter's limit raises it; the contract here is
         # None for a lockfile that cannot be read, not a failed scanner run.
-        ASH_LOGGER.debug(f"Could not read npm lockfile {lockfile}: {exc}")
+        if isinstance(exc, json.JSONDecodeError):
+            cause = f"line {exc.lineno}, column {exc.colno}"
+        elif isinstance(exc, RecursionError):
+            cause = "it nests deeper than the JSON reader follows"
+        else:
+            cause = "it does not parse as JSON"
+        ASH_LOGGER.warning(
+            f"Lockfile '{lockfile}' was not read for package identity ({cause}); "
+            "findings located in it carry no package_name, package_version or "
+            "package_path."
+        )
         return None
     packages = data.get("packages") if isinstance(data, dict) else None
     if not isinstance(packages, dict):
         return None
+    if [key for key, _ in getattr(data, "pairs", ())].count("packages") > 1:
+        # Each entry's data would come from the last writing and its line from
+        # the first: the identity of one entry could be paired with another's.
+        ASH_LOGGER.warning(
+            f"Lockfile '{lockfile}': the key 'packages' is written more than "
+            "once, so it gives no package identity."
+        )
+        return None
+    repeated = {
+        key
+        for key, count in Counter(
+            key for key, _ in getattr(packages, "pairs", ())
+        ).items()
+        if count > 1
+    }
 
     # Line numbers: trivy reports each package by the line range of its entry,
     # and the entry starts on the line holding its key. A key is a JSON string
@@ -179,10 +243,17 @@ def load_npm_lock_entries(
             key_lines[key] = number
 
     entries = []
+    not_objects: List[str] = []
+    odd_versions: List[str] = []
     for key, entry in packages.items():
-        if not key or not isinstance(entry, dict):
+        if not key or key in repeated:
+            continue
+        if not isinstance(entry, dict):
+            not_objects.append(key)
             continue
         version = entry.get("version")
+        if version is not None and not isinstance(version, str):
+            odd_versions.append(key)
         entries.append(
             NpmLockEntry(
                 key=key,
@@ -190,6 +261,30 @@ def load_npm_lock_entries(
                 version=version if isinstance(version, str) else None,
                 line=key_lines.get(key),
             )
+        )
+    if repeated:
+        shown, many = _shown_keys(sorted(repeated))
+        ASH_LOGGER.warning(
+            f"Lockfile '{lockfile}': the packages key{'s' if many else ''} "
+            f"{shown} {'are' if many else 'is'} written more than once, so "
+            f"{'they give' if many else 'it gives'} no package identity."
+        )
+    if not_objects:
+        shown, many = _shown_keys(not_objects)
+        ASH_LOGGER.warning(
+            f"Lockfile '{lockfile}': the packages "
+            f"{'entries' if many else 'entry'} {shown} "
+            f"{'are not objects' if many else 'is not an object'}, so "
+            f"{'they give' if many else 'it gives'} no package identity."
+        )
+    if odd_versions:
+        shown, many = _shown_keys(odd_versions)
+        ASH_LOGGER.warning(
+            f"Lockfile '{lockfile}': the packages "
+            f"{'entries' if many else 'entry'} {shown} "
+            f"{'have a version that is' if many else 'has a version that is'} "
+            "not text, so findings in "
+            f"{'them' if many else 'it'} carry no package_version."
         )
     return entries
 

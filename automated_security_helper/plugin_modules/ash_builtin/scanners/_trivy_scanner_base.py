@@ -103,6 +103,7 @@ from automated_security_helper.utils.link_exclusions import (
     trivy_skip_files,
 )
 from automated_security_helper.utils.log import ASH_LOGGER
+from automated_security_helper.utils.repeated_keys import repeated_yaml_key
 from automated_security_helper.utils.process_env import snapshot_environ
 from automated_security_helper.utils.subprocess_utils import (
     find_executable,
@@ -327,6 +328,28 @@ _TRIVY_SCANNER_ALIASES = {
     "misconfiguration": "misconfig",
     "config": "misconfig",
 }
+
+
+def _yaml_read_cause(error: BaseException, path: str) -> str:
+    """Why a YAML file was not read: a place or a cause, never the file's text."""
+    mark = getattr(error, "problem_mark", None)
+    if mark is not None:
+        return f"line {mark.line + 1}, column {mark.column + 1}"
+    if isinstance(error, UnicodeDecodeError):
+        try:
+            data = Path(path).read_bytes()
+            line = data.count(b"\n", 0, error.start) + 1
+            return f"it is not UTF-8 text from line {line}"
+        except OSError:
+            return "it is not UTF-8 text"
+    if isinstance(error, RecursionError):
+        return "it nests deeper than ASH's YAML reader follows"
+    if isinstance(error, ValueError):
+        return (
+            "it holds a value ASH's YAML reader cannot read, such as a date "
+            "that names no day"
+        )
+    return "it cannot be opened"
 
 
 def _split_list_string(value: str) -> List[str]:
@@ -1428,18 +1451,121 @@ class TrivyScannerBase(ScannerPluginBase[C], Generic[C]):
             config_file = self._scan_config_file or self._operator_config_file()
         if not config_file:
             return []
+        name = Path(config_file).name
         try:
             with open(config_file, "r", encoding="utf-8") as handle:
-                document = yaml.safe_load(handle)
-        except (OSError, ValueError, yaml.YAMLError):
+                text = handle.read()
+            document = yaml.safe_load(text)
+        except (OSError, ValueError, RecursionError, yaml.YAMLError) as error:
+            self._warn_config_file_once(
+                config_file,
+                "unreadable",
+                f"ASH could not read the trivy config file {name} "
+                f"({_yaml_read_cause(error, config_file)}), so it takes no setting "
+                "from it: a scan.skip-dirs or scan.skip-files list in it is not "
+                "given back to trivy beside ASH's own skip flags, and a "
+                "scan.scanners list in it is not seen.",
+            )
             return []
+        try:
+            repeat = repeated_yaml_key(yaml.compose(text, Loader=yaml.SafeLoader))
+        except (ValueError, RecursionError, yaml.YAMLError):
+            repeat = None
+        if repeat is not None:
+            self._warn_config_file_once(
+                config_file,
+                "repeat",
+                f"The trivy config file {name}: {repeat.describe()}. ASH reads the "
+                "last writing, so what the earlier ones set is not given back to "
+                "trivy.",
+            )
+        label = f"{section}.{key}"
+        if document is not None and not isinstance(document, dict):
+            self._warn_config_file_once(
+                config_file,
+                "shape:document",
+                f"The trivy config file {name} is not a mapping, so ASH takes no "
+                "setting from it.",
+            )
         table = document.get(section) if isinstance(document, dict) else None
+        if table is not None and not isinstance(table, dict):
+            self._warn_config_file_once(
+                config_file,
+                f"shape:{section}",
+                f"The {section!r} setting of the trivy config file {name} is not a "
+                "mapping, so ASH takes no setting from it.",
+            )
+        # Report only: ASH reads these keys by exact name and trivy may read
+        # another spelling, so a differently spelled key is named, not read.
+        if isinstance(document, dict) and section not in document:
+            for spelled in document:
+                lowered = str(spelled).lower()
+                if lowered in (section, label):
+                    canonical = section if lowered == section else label
+                    self._warn_config_file_once(
+                        config_file,
+                        f"spelling:{spelled}",
+                        f"The trivy config file {name} spells a key {spelled!r}, "
+                        f"which ASH reads only as {canonical!r}, so ASH takes "
+                        "nothing from it; trivy may read it.",
+                    )
+        elif isinstance(table, dict) and key not in table:
+            for spelled in table:
+                if str(spelled).lower() == key:
+                    self._warn_config_file_once(
+                        config_file,
+                        f"spelling:{section}.{spelled}",
+                        f"The trivy config file {name} spells a key {spelled!r} "
+                        f"under {section!r}, which ASH reads only as {key!r}, so "
+                        "ASH takes nothing from it; trivy may read it.",
+                    )
         listed = table.get(key) if isinstance(table, dict) else None
         if isinstance(listed, str):
             listed = _split_list_string(listed)
+        if listed is not None and not isinstance(listed, list):
+            self._warn_config_file_once(
+                config_file,
+                f"shape:{label}",
+                f"The {label} value of the trivy config file {name} is neither a "
+                "list nor a string, so ASH takes no entry from it.",
+            )
         if not isinstance(listed, list):
             return []
-        return [str(name) for name in listed if str(name)]
+        kept: List[str] = []
+        for position, entry in enumerate(listed, start=1):
+            if not isinstance(entry, str):
+                self._warn_config_file_once(
+                    config_file,
+                    f"entry:{label}:{position}",
+                    f"Entry {position} of {label} in the trivy config file {name} "
+                    "is not text as ASH's YAML reader reads it (a bare yes, no, "
+                    "~, number or date is not; quote it), so it is not given back "
+                    "to trivy.",
+                )
+                continue
+            if not entry:
+                continue
+            try:
+                os.fsencode(entry)
+            except UnicodeEncodeError:
+                self._warn_config_file_once(
+                    config_file,
+                    f"entry:{label}:{position}",
+                    f"Entry {position} of {label} in the trivy config file {name} "
+                    "holds a character no command-line argument can carry, so it "
+                    "is not given back to trivy.",
+                )
+                continue
+            kept.append(entry)
+        return kept
+
+    def _warn_config_file_once(self, config_file: str, subject: str, message: str):
+        """One warning per file and subject for the lifetime of the scanner."""
+        marker = f"config-file:{subject}:{config_file}"
+        if marker in self._warned_inputs:
+            return
+        self._warned_inputs.add(marker)
+        self._plugin_log(message, level=logging.WARNING)
 
     def _environment_list(self, name: str) -> List[str]:
         """``name`` in the scan's environment as trivy reads a list flag from it.

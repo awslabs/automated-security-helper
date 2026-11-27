@@ -1331,11 +1331,19 @@ class CfnLintScanner(ScannerPluginBase[CfnLintScannerConfig]):
                 "read the rest of it, so cfn-lint is not run with a file ASH could "
                 "not check."
             ) from exc
-        except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        except (
+            OSError,
+            UnicodeDecodeError,
+            ValueError,
+            RecursionError,
+            yaml.YAMLError,
+        ) as exc:
             # Closed, not open: the file is still handed to cfn-lint whole, so a
             # merge_configs it sets would apply with ASH unable to check it, and
             # cfn-lint would read what ASH could not. UnicodeDecodeError is a
-            # ValueError, not an OSError: a file that is not UTF-8 lands here too.
+            # ValueError, not an OSError: a file that is not UTF-8 lands here too,
+            # as does a value PyYAML's constructor refuses (a date that names no
+            # day), and a file nested past the recursion limit.
             raise ScannerError(
                 f"ASH could not read {Path(config_file).as_posix()} "
                 f"({type(exc).__name__}). ASH checks that file for merge_configs "
@@ -1423,6 +1431,12 @@ class CfnLintScanner(ScannerPluginBase[CfnLintScannerConfig]):
         raw = settings.get(key)
         if isinstance(raw, str):
             raw = raw.split(",")
+        elif raw is not None and not isinstance(raw, list):
+            self._plugin_log(
+                f"The {key} value in {Path(config_file).as_posix()} is neither a "
+                "list nor a string, so no entry of it is read.",
+                level=logging.WARNING,
+            )
         checks: List[str] = []
         for item in raw if isinstance(raw, list) else []:
             if isinstance(item, str) and _CHECK_PATTERN.match(item):
