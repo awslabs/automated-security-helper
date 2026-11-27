@@ -72,17 +72,18 @@ SEND_NAMED = {
     SNYK: "source",
 }
 #: The sends dependency-check keeps on, each as a phrase its text must hold: the
-#: vulnerability data downloads, the Maven Central and RetireJS lookups, the npm audit
-#: request, and the yarn audit and pnpm audit runs (the scanner module's "Sends"
-#: section).
+#: vulnerability data downloads, the Maven Central and RetireJS lookups, and the npm
+#: audit request (the scanner module's "Sends" section). The yarn audit and pnpm audit
+#: runs are off, with the other four analyzers that start a program, so the text names
+#: neither.
 DEPENDENCY_CHECK_SENDS = (
     "vulnerability data",
     "Maven Central",
     "RetireJS",
     "npm audit",
-    "yarn audit",
-    "pnpm audit",
 )
+#: Words of the two audit runs that ASH turns off, which the text must not hold.
+DEPENDENCY_CHECK_TURNED_OFF_RUNS = ("yarn", "pnpm")
 #: The alpha packages an in-tree config can still add.
 ALPHA = [
     "automated_security_helper.plugin_modules.ash_trivy_plugins",
@@ -191,11 +192,17 @@ def test_the_dependency_check_text_names_each_send_that_stays_on():
     gets says what loading the module lets the tool do. It names the telemetry call
     ASH turns off too, because the scanner's row declares it (``VENDOR_REPORT``) and
     ``test_each_text_names_the_sends_its_plugins_declare`` holds the text to the row.
-    OSS Index, which ASH turns off and no row declares, the text need not name."""
+    OSS Index, which ASH turns off and no row declares, the text need not name. The
+    yarn audit and pnpm audit runs are off too (``--disableYarnAudit`` and
+    ``--disablePnpmAudit``), so the text names neither: a warning that listed them
+    would say the module lets the tool start a package manager, which it no longer
+    does."""
     text = OFF_HOST_PLUGIN_SENDS[DEPENDENCY_CHECK]
     for send in DEPENDENCY_CHECK_SENDS:
         assert send in text, (send, text)
     assert "telemetry call that ASH turns off" in text, text
+    for word in DEPENDENCY_CHECK_TURNED_OFF_RUNS:
+        assert word not in text, (word, text)
 
 
 @pytest.mark.unit

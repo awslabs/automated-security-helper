@@ -23142,9 +23142,10 @@ def test_the_dependency_check_page_names_the_opt_outs_the_msbuild_flag_and_the_s
 
     The two variables that turn the tool's telemetry call off are the module's own,
     and ASH sets both to ``true`` in the tool's environment. The MSBuild analyzer is
-    off, and the page says why and what that leaves unanalyzed. The sends that stay on
-    are the ones the module's text names, and the two endpoints the page gives are the
-    ones the module's text gives.
+    off, and the page says why and what that leaves unanalyzed. The yarn audit and
+    pnpm audit analyzers are off too, so the page says they are not among the sends
+    that stay on. The sends that stay on are the ones the module's text names, and the
+    two endpoints the page gives are the ones the module's text gives.
     """
     monkeypatch.delenv("NVD_API_KEY", raising=False)
     from automated_security_helper.plugin_modules.ash_dependency_check_plugins import (
@@ -23176,6 +23177,17 @@ def test_the_dependency_check_page_names_the_opt_outs_the_msbuild_flag_and_the_s
         "analyzer is off, and .NET project files (`.csproj` and `.vbproj`) are not "
         "analyzed.",
     )
+    # _build_arguments, the two flags of the yarn audit and pnpm audit analyzers in the
+    # argument list of one run: the page puts them among the sends that are off.
+    argv = scanner._build_arguments(source, report)
+    assert "--disableYarnAudit" in argv and "--disablePnpmAudit" in argv, argv
+    assert_on_page(
+        DEPENDENCY_CHECK_PLUGIN,
+        "The MSBuild search above the scan root is a read, not a send. It is off too, "
+        "as the flags above say. So are the yarn audit and pnpm audit analyzers, which "
+        "ask the package registry about the packages in a lock file: they are two of "
+        "the six that start a program.",
+    )
     # The sends that stay on, each as the page words it.
     for sentence in (
         (
@@ -23191,13 +23203,19 @@ def test_the_dependency_check_page_names_the_opt_outs_the_msbuild_flag_and_the_s
             "`package.json` beside it to "
             "`https://registry.npmjs.org/-/npm/v1/security/audits`."
         ),
-        (
-            "For a `yarn.lock` or a pnpm lock file, the tool runs the package "
-            "manager's audit in the lock file's directory when that package manager "
-            "is installed, and the audit asks the package registry."
-        ),
     ):
         assert_on_page(DEPENDENCY_CHECK_PLUGIN, sentence)
+    # The list of sends that stay on, between its lead-in and the next section. The
+    # control is that the list holds the sends above, and the check is that it holds
+    # neither package manager.
+    stays_on = _page_section(
+        DEPENDENCY_CHECK_PLUGIN,
+        "The other sends stay on. They run whenever the module is loaded, and only the "
+        "operator can load it:",
+        "The plugin has no options of its own.",
+    )
+    assert "Maven Central and RetireJS" in stays_on, stays_on
+    assert "yarn" not in stays_on and "pnpm" not in stays_on, stays_on
     # The page and the module's text name the same two endpoints.
     text = " ".join((module.__doc__ or "").split())
     for endpoint in (
@@ -23206,6 +23224,91 @@ def test_the_dependency_check_page_names_the_opt_outs_the_msbuild_flag_and_the_s
     ):
         assert endpoint in text, endpoint
         assert_on_page(DEPENDENCY_CHECK_PLUGIN, endpoint)
+
+
+@pytest.mark.unit
+def test_the_dependency_check_page_lists_the_six_analyzers_that_start_a_program(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """dependency_check-plugin.md (What is scanned).
+
+    Six analyzers of the tool start a program of their own in the scanned directory,
+    and ASH turns each off, so dependency-check starts no package-manager tool inside
+    the scanned tree. The page names the flag of each and what the analyzer would have
+    started, says the two experimental ones are off in the tool too and that the npm
+    analyzers stay on, and says the yarn and pnpm lock files are not analyzed. The argv
+    of one run is read for the six flags, the module's text for the same six, and the
+    control is that NodeAudit's flag is in neither.
+    """
+    monkeypatch.delenv("NVD_API_KEY", raising=False)
+    from automated_security_helper.plugin_modules.ash_dependency_check_plugins import (
+        dependency_check_scanner as module,
+    )
+
+    scanner, source, report = _alpha_scanner(module.DependencyCheckScanner, tmp_path)
+    flags = (
+        "--disableYarnAudit",
+        "--disablePnpmAudit",
+        "--disableBundleAudit",
+        "--disableMixAudit",
+        "--disableGolangMod",
+        "--disableAssembly",
+    )
+    # _build_arguments, each of the six flags once in the argument list of one run, and
+    # the flag of an analyzer that starts no program left out.
+    argv = scanner._build_arguments(source, report)
+    for flag in flags:
+        assert argv.count(flag) == 1, (flag, argv)
+    assert "--disableNodeAudit" not in argv, argv
+    assert_on_page(
+        DEPENDENCY_CHECK_PLUGIN,
+        "`--disableYarnAudit`, `--disablePnpmAudit`, `--disableBundleAudit`, "
+        "`--disableMixAudit`, `--disableGolangMod` and `--disableAssembly`: "
+        "dependency-check starts no package-manager tool inside the scanned tree. Each "
+        "of these six analyzers starts a program of its own, and that program reads "
+        "its settings and project files from the scanned directory, where ASH cannot "
+        "bound what they ask of it. What each would have started:",
+    )
+    for sentence in (
+        (
+            "Yarn audit: `yarn --version`, then `yarn audit` (`yarn npm audit` from "
+            "yarn 2), in the directory of each `yarn.lock`."
+        ),
+        (
+            "pnpm audit: `pnpm --help`, then `pnpm audit`, in the directory of each "
+            "pnpm lock file."
+        ),
+        (
+            "Bundler audit: `bundle-audit version`, then `bundle-audit check`, in the "
+            "directory of each `Gemfile.lock`."
+        ),
+        (
+            "Mix audit: `mix_audit --version`, then `mix_audit`, in the directory of "
+            "each `mix.lock`. The tool leaves it off until `--enableExperimental`."
+        ),
+        (
+            "Go modules: `go mod edit`, then `go list -m all`, in the directory of "
+            "each `go.mod`. The tool leaves it off until `--enableExperimental`."
+        ),
+        (
+            ".NET assemblies: `dotnet --info`, then the tool's GrokAssembly helper "
+            "over each `.dll` and `.exe`."
+        ),
+        (
+            "ASH passes all six flags, the two experimental ones included, so a "
+            "change to the tool's defaults cannot turn them on. The yarn and pnpm "
+            "analyzers are the ones that read `yarn.lock` and pnpm lock files, so "
+            "those files are not analyzed. The npm analyzers stay on, because they "
+            "start no program: the npm audit request is listed under What it sends."
+        ),
+    ):
+        assert_on_page(DEPENDENCY_CHECK_PLUGIN, sentence)
+    # The module's text names the same six flags, and not NodeAudit's as one that is
+    # passed.
+    text = " ".join((module.__doc__ or "").split())
+    for flag in flags:
+        assert flag in text, flag
+    assert "``--disableNodeAudit`` is never passed" in text
 
 
 @pytest.mark.unit
@@ -23218,10 +23321,12 @@ def test_the_coverage_page_lists_dependency_check_for_what_its_argv_reads(
     ASH never passes ``--enableExperimental``, so the tool's experimental analyzers,
     the Python and Go ones among them, are off: it reads no ``requirements.txt`` or
     ``go.mod``, and it does not resolve the dependencies of a standalone ``pom.xml``.
-    The By stack table therefore names dependency-check for the npm row alone, and the
-    By scanner row and the plugin page say the analyzers are off. The argv of one run
-    is read for the flag and the table for the rows that name the scanner; the control
-    is that exactly one row does.
+    ASH passes ``--disableYarnAudit`` and ``--disablePnpmAudit`` too, and those two
+    analyzers are the ones that read ``yarn.lock`` and pnpm lock files, so it analyzes
+    neither. The By stack table therefore names dependency-check for the npm row alone
+    (and only for its ``package-lock.json``), and the By scanner row and the plugin page
+    say the analyzers are off. The argv of one run is read for the flags and the table
+    for the rows that name the scanner; the control is that exactly one row does.
     """
     from automated_security_helper.plugin_modules.ash_dependency_check_plugins.dependency_check_scanner import (
         DependencyCheckScanner,
@@ -23234,14 +23339,28 @@ def test_the_coverage_page_lists_dependency_check_for_what_its_argv_reads(
         "standalone `pom.xml` declares.",
     )
     assert_on_page(
+        DEPENDENCY_CHECK_PLUGIN,
+        "It also turns off the analyzers that start a program of their own, among "
+        "them the ones for `yarn.lock` and pnpm lock files, so those files are not "
+        "analyzed.",
+    )
+    assert_on_page(
         COVERAGE_PAGE,
         "its experimental analyzers, the Python and Go ones among them, are off, and "
         "it does not resolve the dependencies a standalone `pom.xml` declares",
+    )
+    assert_on_page(
+        COVERAGE_PAGE,
+        "the analyzers for `yarn.lock` and pnpm lock files are off too, so it does "
+        "not analyze those files",
     )
     monkeypatch.delenv("NVD_API_KEY", raising=False)
     scanner, source, report = _alpha_scanner(DependencyCheckScanner, tmp_path)
     argv = scanner._build_arguments(source, report)
     assert not any(token.startswith("--enableExperimental") for token in argv), argv
+    # _build_arguments, the flags of the two analyzers that read the yarn and pnpm
+    # lock files, in the argument list of one run.
+    assert "--disableYarnAudit" in argv and "--disablePnpmAudit" in argv, argv
     rows = [
         row["What your repository has"]
         for row in _coverage_table(COVERAGE_PAGE, "## By stack")

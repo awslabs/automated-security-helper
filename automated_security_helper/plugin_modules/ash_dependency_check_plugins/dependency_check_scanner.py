@@ -6,13 +6,14 @@
 What it runs
 ------------
 ``dependency-check`` (https://github.com/dependency-check/DependencyCheck, Apache-2.0)
-over the scan target. It identifies third-party libraries (Java and .NET archives, npm,
-Yarn and pnpm files) and reports the known vulnerabilities, mostly from the NVD, that
-match them. ASH leaves the tool's experimental analyzers off (see Invocation), so it
-reads neither ``requirements.txt`` nor ``go.mod``, and it does not resolve the
-dependencies a standalone ``pom.xml`` declares. It is a Java program: a Java runtime
-must be installed. The plugin is off until its module is listed in
-``ash_plugin_modules``.
+over the scan target. It identifies third-party libraries (Java and .NET archives and
+npm files) and reports the known vulnerabilities, mostly from the NVD, that match them.
+ASH leaves the tool's experimental analyzers off (see Invocation), so it reads neither
+``requirements.txt`` nor ``go.mod``, and it does not resolve the dependencies a
+standalone ``pom.xml`` declares. It also turns off the analyzers that start a program
+of their own, among them the ones for ``yarn.lock`` and pnpm lock files, so those files
+are not analyzed. It is a Java program: a Java runtime must be installed. The plugin is
+off until its module is listed in ``ash_plugin_modules``.
 
 This is the template scan flow (as betterleaks): ``_execute_scan`` builds the argv
 and the report path, the base ``scan()`` runs the tool and reads the report. The
@@ -51,7 +52,35 @@ directory and the source target is ``.``.
   core/src/main/java/org/owasp/dependencycheck/analyzer/MSBuildProjectAnalyzer.java:253-258,
   :302-307, :320). That search reads above the scan root and ASH cannot bound it, so
   the analyzer is off, and .NET project files (``.csproj`` and ``.vbproj``) are not
-  analyzed. The other analyzers keep the tool's defaults.
+  analyzed.
+* ``--disableYarnAudit``, ``--disablePnpmAudit``, ``--disableBundleAudit``,
+  ``--disableMixAudit``, ``--disableGolangMod`` and ``--disableAssembly``:
+  dependency-check starts no package-manager tool inside the scanned tree. Six analyzers
+  start a program of their own, and they are the only analyzers that do (Dependency-Check
+  v13.0.0, the ``ProcessBuilder`` calls under
+  core/src/main/java/org/owasp/dependencycheck/analyzer/):
+
+  - ``YarnAuditAnalyzer``: ``yarn --version``, then ``yarn audit`` (``yarn npm audit``
+    from yarn 2), in the directory of each ``yarn.lock``. On by default.
+  - ``PnpmAuditAnalyzer``: ``pnpm --help``, then ``pnpm audit``, in the directory of each
+    pnpm lock file. On by default.
+  - ``RubyBundleAuditAnalyzer``: ``bundle-audit version``, then ``bundle-audit check``,
+    in the directory of each ``Gemfile.lock``. On by default.
+  - ``ElixirMixAuditAnalyzer``: ``mix_audit --version``, then ``mix_audit``, in the
+    directory of each ``mix.lock``. Experimental.
+  - ``GolangModAnalyzer``: ``go mod edit``, then ``go list -m all``, in the directory of
+    each ``go.mod``. Experimental.
+  - ``AssemblyAnalyzer``: ``dotnet --info``, then the tool's GrokAssembly helper over each
+    ``.dll`` and ``.exe``. On by default.
+
+  Each of those programs reads its settings and project files from the scanned
+  directory, and ASH cannot bound what they ask of it, so the six analyzers are off. The
+  two experimental ones are off in the tool until ``--enableExperimental``, which ASH
+  never passes; their flags are passed anyway, so a change to that default cannot turn
+  them on. The analyzers for ``yarn.lock`` and pnpm lock files are among the six, so those
+  files are not analyzed. NodeAudit stays on, and ``--disableNodeAudit`` is never passed:
+  it starts no program, and its request is listed under Sends. The other analyzers keep
+  the tool's defaults.
 * ``--exclude=**/<dir>/**``: ASH's own output directory when it is inside the
   target, so the converted copies ASH writes there are not analyzed.
 * ``--propertyfile=<file>``: only when ``NVD_API_KEY`` is set. The key goes in a
@@ -111,7 +140,11 @@ ASH turns off two of the tool's sends:
 * OSS Index, by ``--disableOssIndex`` (see Invocation).
 
 The MSBuild search above the scan root is a read, not a send, and is off too, by
-``--disableMSBuild`` (see Invocation).
+``--disableMSBuild`` (see Invocation). So are the yarn audit and pnpm audit analyzers,
+which ask the package registry about the packages in a lock file
+(YarnAuditAnalyzer.java:260-271 and PnpmAuditAnalyzer.java:215-216, in the same
+directory as NodeAuditAnalyzer.java): they are two of the six that start a program (see
+Invocation).
 
 The other sends stay on. They run whenever the module is loaded, which only the operator
 can do: a config file in the scanned tree or any git checkout, or one a client
@@ -127,11 +160,6 @@ override cannot touch ``/scanners/dependency-check/**``.
   payload built from it and the ``package.json`` beside it to
   ``https://registry.npmjs.org/-/npm/v1/security/audits``
   (core/src/main/java/org/owasp/dependencycheck/analyzer/NodeAuditAnalyzer.java:187-191).
-* The ``yarn audit`` and ``pnpm audit`` runs. For a ``yarn.lock`` or a pnpm lock file,
-  the tool runs the package manager's own audit in the lock file's directory, when that
-  package manager is installed, and the audit asks the package registry
-  (YarnAuditAnalyzer.java:260-271 and PnpmAuditAnalyzer.java:215-216, in the same
-  directory as NodeAuditAnalyzer.java).
 
 Offline
 -------
@@ -542,18 +570,19 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
                 "sandbox_requirements, dependency_check_environment and "
                 "_build_arguments; module header (Sends, Offline, Sandbox). Left as "
                 "it ships the tool would make a telemetry call to a Scarf gateway "
-                "(declared as a vendor report) and send package coordinates to OSS "
-                "Index; ASH turns both off "
+                "(declared as a vendor report), send package coordinates to OSS "
+                "Index, and have its yarn audit and pnpm audit analyzers ask the "
+                "package registry; ASH turns all of them off "
                 "(SCARF_NO_ANALYTICS and DO_NOT_TRACK set to true, "
-                "--disableOssIndex). The vulnerability data downloads, the Maven "
-                "Central and RetireJS lookups, the npm audit request and the yarn "
-                "audit and pnpm audit runs stay on, and only the operator can load "
-                "the module",
-                unconfirmed="the telemetry opt-out and the sends that stay follow "
-                "the v13.0.0 source, read as text; no run was captured and the "
-                "tool's traffic was not observed, so what the telemetry call and "
-                "the Maven Central and RetireJS lookups carry, and whether the "
-                "call goes out with neither variable set, are open",
+                "--disableOssIndex, --disableYarnAudit and --disablePnpmAudit). "
+                "The vulnerability data downloads, the Maven Central and RetireJS "
+                "lookups and the npm audit request stay on, and only the operator "
+                "can load the module",
+                unconfirmed="the telemetry opt-out, the analyzers turned off and the "
+                "sends that stay follow the v13.0.0 source, read as text; no run was "
+                "captured and the tool's traffic was not observed, so what the "
+                "telemetry call and the Maven Central and RetireJS lookups carry, "
+                "and whether the call goes out with neither variable set, are open",
             ),
             output=opsf.OutputFacet(
                 native_formats=(opsf.OutputFormat.SARIF,),
@@ -693,6 +722,17 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
             f"--out={results_file.parent.as_posix()}",
             "--disableOssIndex",
             "--disableMSBuild",
+            # The six analyzers that start a program of their own (see the module
+            # header, Invocation). Mix audit and Go modules are experimental, so the
+            # tool leaves them off until --enableExperimental, which ASH never passes;
+            # their flags are passed all the same, so a change to that default cannot
+            # turn them on. NodeAudit and the analyzers that start no program stay on.
+            "--disableYarnAudit",
+            "--disablePnpmAudit",
+            "--disableBundleAudit",
+            "--disableMixAudit",
+            "--disableGolangMod",
+            "--disableAssembly",
             f"--scan={self._scan_path(target)}",
         ]
         args.extend(f"--exclude={p}" for p in self._excluded_output_dirs(target))

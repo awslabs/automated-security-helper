@@ -1,6 +1,6 @@
 # Dependency-Check (community plugin)
 
-[OWASP Dependency-Check](https://github.com/dependency-check/DependencyCheck) is a software composition analysis tool. It identifies the third-party libraries in a tree from file names, hashes and package manifests (Java and .NET archives, npm, Yarn and pnpm files), matches them to CPE identifiers, and reports the known vulnerabilities that apply, mostly from the NVD. ASH leaves the tool's experimental analyzers off, so it reads neither `requirements.txt` nor `go.mod`, and it does not resolve the dependencies a standalone `pom.xml` declares. ASH runs it over the scan target and reads the SARIF report it writes. ASH pins release v13.0.0.
+[OWASP Dependency-Check](https://github.com/dependency-check/DependencyCheck) is a software composition analysis tool. It identifies the third-party libraries in a tree from file names, hashes and package manifests (Java and .NET archives and npm files), matches them to CPE identifiers, and reports the known vulnerabilities that apply, mostly from the NVD. ASH leaves the tool's experimental analyzers off, so it reads neither `requirements.txt` nor `go.mod`, and it does not resolve the dependencies a standalone `pom.xml` declares. It also turns off the analyzers that start a program of their own, among them the ones for `yarn.lock` and pnpm lock files, so those files are not analyzed. ASH runs it over the scan target and reads the SARIF report it writes. ASH pins release v13.0.0.
 
 ## Enabling it
 
@@ -49,6 +49,15 @@ Flags ASH passes, each as one `--flag=value` token:
 - `--scan=.`: the target. `--scan` takes its value and has no `--` form.
 - `--disableOssIndex`: OSS Index sends package coordinates to a third party and needs an account, so it is off.
 - `dependency-check --disableMSBuild`: the MSBuild project analyzer, on by default, looks for `Directory.Build.props` and `Directory.Packages.props` in the directory of each `.csproj` and `.vbproj` file and in every parent directory up to the filesystem root, and follows the relative `<Import>` paths in them. That search reads above the scan root and ASH cannot bound it, so the analyzer is off, and .NET project files (`.csproj` and `.vbproj`) are not analyzed.
+- `--disableYarnAudit`, `--disablePnpmAudit`, `--disableBundleAudit`, `--disableMixAudit`, `--disableGolangMod` and `--disableAssembly`: dependency-check starts no package-manager tool inside the scanned tree. Each of these six analyzers starts a program of its own, and that program reads its settings and project files from the scanned directory, where ASH cannot bound what they ask of it. What each would have started:
+  - Yarn audit: `yarn --version`, then `yarn audit` (`yarn npm audit` from yarn 2), in the directory of each `yarn.lock`.
+  - pnpm audit: `pnpm --help`, then `pnpm audit`, in the directory of each pnpm lock file.
+  - Bundler audit: `bundle-audit version`, then `bundle-audit check`, in the directory of each `Gemfile.lock`.
+  - Mix audit: `mix_audit --version`, then `mix_audit`, in the directory of each `mix.lock`. The tool leaves it off until `--enableExperimental`.
+  - Go modules: `go mod edit`, then `go list -m all`, in the directory of each `go.mod`. The tool leaves it off until `--enableExperimental`.
+  - .NET assemblies: `dotnet --info`, then the tool's GrokAssembly helper over each `.dll` and `.exe`.
+
+  ASH passes all six flags, the two experimental ones included, so a change to the tool's defaults cannot turn them on. The yarn and pnpm analyzers are the ones that read `yarn.lock` and pnpm lock files, so those files are not analyzed. The npm analyzers stay on, because they start no program: the npm audit request is listed under [What it sends](#what-it-sends).
 - `--exclude=**/<directory>/**`: ASH's own output directory when it is inside the source tree, so the copies of files ASH converted are not analyzed.
 - `--propertyfile=<file>`: only when `NVD_API_KEY` is set.
 
@@ -63,14 +72,13 @@ ASH turns off two of the tool's sends:
 - Telemetry. Unless `SCARF_NO_ANALYTICS` or `DO_NOT_TRACK` is `true` in its environment, the tool makes a call to `https://dependency-check.gateway.scarf.sh/scan/`. ASH sets both to `true` in the tool's environment, whatever your environment holds, and passes both through the scanner sandbox by name.
 - OSS Index. It is off, as the flags above say.
 
-The MSBuild search above the scan root is a read, not a send. It is off too, as the flags above say.
+The MSBuild search above the scan root is a read, not a send. It is off too, as the flags above say. So are the yarn audit and pnpm audit analyzers, which ask the package registry about the packages in a lock file: they are two of the six that start a program.
 
 The other sends stay on. They run whenever the module is loaded, and only the operator can load it:
 
 - Vulnerability data. The tool updates its database, mostly from the NVD, before any analyzer runs, and ASH does not stop it; see [Offline and air-gapped use](#offline-and-air-gapped-use).
 - Maven Central and RetireJS. The analyzers ASH leaves on look up the libraries they find at Maven Central and RetireJS. What those lookups carry was not read.
 - The npm audit request. For a `package-lock.json`, the tool sends a payload built from it and the `package.json` beside it to `https://registry.npmjs.org/-/npm/v1/security/audits`.
-- `yarn audit` and `pnpm audit`. For a `yarn.lock` or a pnpm lock file, the tool runs the package manager's audit in the lock file's directory when that package manager is installed, and the audit asks the package registry.
 
 ## Configuration
 

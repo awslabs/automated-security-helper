@@ -327,6 +327,56 @@ class TestInvocation:
         )
         assert fake.argv.count("--disableMSBuild") == 1, fake.argv
 
+    #: Every analyzer ASH turns off, by the tool's own flag (Dependency-Check v13.0.0,
+    #: cli/src/site/markdown/arguments.md). OSS Index sends package coordinates to a
+    #: third party and MSBuild reads above the scan root. Each of the six after them
+    #: starts a program of its own in the scanned directory (``ProcessBuilder`` in
+    #: YarnAuditAnalyzer, PnpmAuditAnalyzer, RubyBundleAuditAnalyzer,
+    #: ElixirMixAuditAnalyzer, GolangModAnalyzer and AssemblyAnalyzer, the only
+    #: analyzers that have one). Mix audit and Go modules are experimental, so the tool
+    #: leaves them off until ``--enableExperimental``; their flags are passed all the
+    #: same, so a change to that default cannot turn them on.
+    DISABLED_ANALYZER_FLAGS = (
+        "--disableOssIndex",
+        "--disableMSBuild",
+        "--disableYarnAudit",
+        "--disablePnpmAudit",
+        "--disableBundleAudit",
+        "--disableMixAudit",
+        "--disableGolangMod",
+        "--disableAssembly",
+    )
+
+    @pytest.mark.parametrize("target_type", ["source", "converted"])
+    def test_the_eight_disable_flags_are_passed_and_nodeaudit_is_not_disabled(
+        self, tree, tmp_path, on_path, monkeypatch, target_type
+    ):
+        """Each of the eight flags is in the argument list once, in the source run and
+        in the converted run, and no other ``--disable`` flag is.
+
+        NodeAudit sends its request from inside the tool's own process and starts no
+        program, so it stays on: the request is one of the sends the module text, the
+        register row and the off-host table name. Turning it off would drop the npm
+        audit lookups from every scan and leave that send undeclared."""
+        converted = tmp_path / "out" / "converted"
+        converted.mkdir(parents=True)
+        (converted / "x.py").write_text("print(1)\n")
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeDependencyCheck(tree, clean=True)
+        _run(
+            scanner,
+            fake,
+            monkeypatch,
+            target=converted if target_type == "converted" else None,
+            target_type=target_type,
+        )
+        argv = fake.argv
+        for flag in self.DISABLED_ANALYZER_FLAGS:
+            assert argv.count(flag) == 1, (flag, argv)
+        passed = sorted(token for token in argv if token.startswith("--disable"))
+        assert passed == sorted(self.DISABLED_ANALYZER_FLAGS), argv
+        assert "--disableNodeAudit" not in argv, argv
+
     def test_every_option_is_one_token(self, tree, tmp_path, on_path, monkeypatch):
         """``--scan .`` would be two tokens; ``--format SARIF`` too."""
         scanner = _scanner(tree, tmp_path)
@@ -547,16 +597,26 @@ class TestWhatDependencyCheckSends:
 
     #: Each send that stays on, as a phrase the module text holds: the database update
     #: (not "vulnerability data", which "vulnerability database" also contains), the
-    #: Maven Central and RetireJS lookups, the npm audit request, and the yarn audit and
-    #: pnpm audit runs. Dependency-Check v13.0.0, NodeAuditAnalyzer.java:187-191,
-    #: YarnAuditAnalyzer.java:260-271, PnpmAuditAnalyzer.java:215-216.
+    #: Maven Central and RetireJS lookups, and the npm audit request. Dependency-Check
+    #: v13.0.0, NodeAuditAnalyzer.java:187-191. The yarn audit and pnpm audit runs
+    #: (YarnAuditAnalyzer.java:260-271, PnpmAuditAnalyzer.java:215-216) are off, with
+    #: the other four analyzers that start a program.
     STAYS_ON = (
         "updates its database before any analyzer runs",
         "Maven Central",
         "RetireJS",
         "https://registry.npmjs.org/-/npm/v1/security/audits",
-        "yarn audit",
-        "pnpm audit",
+    )
+
+    #: The six analyzers that start a program of their own, by the flag that turns each
+    #: off (the module text, Invocation).
+    PROGRAM_STARTING_FLAGS = (
+        "--disableYarnAudit",
+        "--disablePnpmAudit",
+        "--disableBundleAudit",
+        "--disableMixAudit",
+        "--disableGolangMod",
+        "--disableAssembly",
     )
 
     @pytest.mark.parametrize(
@@ -573,18 +633,44 @@ class TestWhatDependencyCheckSends:
     def test_the_module_text_names_each_send_and_the_msbuild_search(self, text):
         assert text in " ".join((ds.__doc__ or "").split())
 
+    @pytest.mark.parametrize(
+        "text",
+        [
+            *PROGRAM_STARTING_FLAGS,
+            "starts no package-manager tool inside the scanned tree",
+            "--enableExperimental",
+        ],
+    )
+    def test_the_module_text_names_each_analyzer_that_starts_a_program(self, text):
+        assert text in " ".join((ds.__doc__ or "").split())
+
+    def test_the_module_text_does_not_list_the_yarn_and_pnpm_audits_among_the_sends_that_stay(
+        self,
+    ):
+        text = " ".join((ds.__doc__ or "").split())
+        stays_on = text.partition("The other sends stay on.")[2].partition(
+            "Offline -------"
+        )[0]
+        # The control: the slice is the list of sends that stay on.
+        for send in self.STAYS_ON:
+            assert send in stays_on, (send, stays_on)
+        assert "yarn" not in stays_on and "pnpm" not in stays_on, stays_on
+
     def test_the_network_row_says_what_is_turned_off_and_what_stays_on(self):
         source = DependencyCheckScanner.operational_facets.network.source
+        turned_off, _, stays_on = source.partition("The vulnerability data downloads")
         for token in (
             ds.SCARF_NO_ANALYTICS_ENV,
             ds.DO_NOT_TRACK_ENV,
             "--disableOssIndex",
-            "Maven Central",
-            "npm audit",
-            "yarn audit",
-            "pnpm audit",
+            "--disableYarnAudit",
+            "--disablePnpmAudit",
         ):
-            assert token in source, token
+            assert token in turned_off, token
+        # The control: the slice after the marker is the list of sends that stay on.
+        for token in ("Maven Central", "RetireJS", "npm audit"):
+            assert token in stays_on, token
+        assert "yarn" not in stays_on and "pnpm" not in stays_on, stays_on
 
     def test_the_network_row_declares_the_sends_that_list_the_package_off_host(self):
         """The row names the lookups that stay on (``PACKAGE_METADATA``: the npm
