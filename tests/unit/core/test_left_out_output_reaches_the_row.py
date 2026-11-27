@@ -271,7 +271,16 @@ class TestTheRowIsGradedOnWhatWasLeftOut:
     def test_no_path_reaches_the_row(self, tmp_path, monkeypatch):
         row = _row(tmp_path, monkeypatch, CLEAN, record=_record(left_out=1))
 
-        dumped = json.dumps(row.model_dump(exclude_unset=True, mode="json"))
+        # The row's own target and path fields name the scanned tree; what this
+        # unit adds, the record and the reason, must not.
+        dump = row.model_dump(exclude_unset=True, mode="json")
+        dumped = json.dumps(
+            {
+                "output_left_out": dump["output_left_out"],
+                "error_reason": dump["error_reason"],
+                "error_reason_code": dump["error_reason_code"],
+            }
+        )
         assert str(tmp_path) not in dumped
         assert "/home/" not in dumped
 

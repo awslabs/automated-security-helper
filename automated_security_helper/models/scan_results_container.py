@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Dict, Iterable, Literal, List, Optional
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from automated_security_helper.core.enums import ScannerStatus
 from automated_security_helper.models.vocab import TargetType
@@ -34,6 +34,10 @@ __all__ = [
 class OutputChangeCount(RecordModel):
     """How many parts of a scanner's report ASH changed in one way."""
 
+    # Read from a scanner's report or a results file, whose values an error does
+    # not quote.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     action: str
     code: str
     count: int = Field(strict=True, ge=1)
@@ -46,6 +50,8 @@ class OutputElement(RecordModel):
     defines, and ``*`` for any other key, so it carries no value, path, host or
     user name from the report.
     """
+
+    model_config = ConfigDict(hide_input_in_errors=True)
 
     action: str
     code: str
@@ -61,6 +67,8 @@ class OutputLeftOut(RecordModel):
     not hold. ``sentence`` is the one line the reports show when ``left_out`` is
     above zero, with no value or path in it.
     """
+
+    model_config = ConfigDict(hide_input_in_errors=True)
 
     # Strict: a count that is a string or a float is not a count, and a record
     # with one is read as no record (the executor's coercing reader).
