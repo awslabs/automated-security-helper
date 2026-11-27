@@ -23597,11 +23597,12 @@ def test_the_kics_page_names_the_flags_the_exit_rule_and_the_severity_table(
 def test_the_kingfisher_page_names_the_pin_the_exit_codes_and_that_validation_is_off(
     tmp_path: Path,
 ) -> None:
-    """kingfisher-plugin.md (Installing Kingfisher, Live validation).
+    """kingfisher-plugin.md (Installing Kingfisher, Live validation, Offline).
 
     The release the page says ASH pins is the one in ``utils/tool_downloads.py``. The
     exit codes 0, 200 and 205 are a finished run. Validation against the issuer's API
-    is off by default, which is a run with ``--no-validate``.
+    is off by default, which is a run with ``--no-validate``, and an offline scan
+    never validates whatever the option says.
     """
     assert_on_page(
         KINGFISHER_PLUGIN,
@@ -23638,7 +23639,17 @@ def test_the_kingfisher_page_names_the_pin_the_exit_codes_and_that_validation_is
         KINGFISHER_PLUGIN,
         "The scanner sandbox grants Kingfisher no network when it is on, and "
         "`sandbox.mode` is off by default, so validation requests go out once the "
-        "operator turns validation on.",
+        "operator turns validation on and the scan is online. In an offline scan "
+        "Kingfisher never validates: ASH passes `--no-validate` whatever "
+        "`validate_credentials` says.",
+    )
+    assert_on_page(
+        KINGFISHER_PLUGIN,
+        "Validation needs network access to each credential's issuer, so it never "
+        "runs in an offline scan: under `ash scan --offline`, with "
+        "`ASH_OFFLINE=YES`, or with `scanners.kingfisher.options.offline: true`, "
+        "ASH passes `--no-validate` whatever `validate_credentials` says, and one "
+        "INFO line in the scan log says the option was not used.",
     )
     from automated_security_helper.config.client_config_policy import (
         SHIPPED_DEFAULT_DENIED_PATHS,
@@ -23660,12 +23671,18 @@ def test_the_kingfisher_page_names_the_pin_the_exit_codes_and_that_validation_is
     assert KingfisherScanner.success_exit_codes == {0, 200, 205}
     # KingfisherScannerConfigOptions.validate_credentials, off by default, and the
     # --no-validate that KingfisherScanner._build_arguments inserts while it is off.
+    # That it is inserted in an offline scan whatever the option says is pinned by
+    # TestOfflineValidation, in tests/unit/plugin_modules/ash_kingfisher_plugins/
+    # test_kingfisher_scanner_behavior.py.
     assert KingfisherScannerConfigOptions().validate_credentials is False
-    # The option's own description says about the sandbox what the page says.
+    # The option's own description says about the sandbox and about an offline scan
+    # what the page says.
     field = KingfisherScannerConfigOptions.model_fields["validate_credentials"]
     described = field.description or ""
     assert "grants no network when it is on" in described, described
     assert "`sandbox.mode` is off by default" in described, described
+    assert "In an offline scan Kingfisher never validates" in described, described
+    assert "`--no-validate` whatever this option says" in described, described
     scanner, source, report = _alpha_scanner(KingfisherScanner, tmp_path)
     argv = scanner._build_arguments(source, report)
     assert argv[:2] == ["kingfisher", "scan"], argv

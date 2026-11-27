@@ -32,7 +32,8 @@ Every run carries these flags. Each is from Kingfisher's own documentation or so
 * ``--no-validate``: Kingfisher validates every finding it can against the provider's
   live API by default, which sends the candidate credential to a third party. ASH
   passes ``--no-validate`` unless the operator turns on
-  ``options.validate_credentials`` (see "Validation").
+  ``options.validate_credentials`` and the scan is not offline (see "Validation" and
+  "Offline").
 * ``--no-update-check``: Kingfisher otherwise checks for a newer release itself.
 * ``--quiet``: no progress output.
 * ``--redact``: report values are hashed ("Redact findings values using a secure
@@ -104,8 +105,13 @@ Offline
 With ``--no-validate`` and ``--no-update-check`` Kingfisher's rules are compiled into
 the binary and a local scan sends nothing anywhere ("Local checkout scans remain
 offline" is the documented behaviour for the repository-ID lookup; no rule download is
-documented). With ``validate_credentials`` on, validation sends the candidate
-credentials to each provider, so it is never combined with an offline run.
+documented). Validation sends the candidate credentials to each provider, so it is
+never combined with an offline run: in an offline scan Kingfisher never validates, and
+ASH passes ``--no-validate`` whatever ``options.validate_credentials`` says
+(``_validate_credentials``). A scan is offline under ``--offline``, with
+``ASH_OFFLINE=YES`` or another true value, or with this scanner's own
+``options.offline`` on (``_is_offline_mode``). When the operator had turned validation
+on, one INFO line in the scan log says the option was not used.
 
 Validation
 ----------
@@ -117,7 +123,8 @@ scanned directory, or from an MCP client, is ignored with a warning
 (``config/ash_config.py``, ``ALWAYS_DENIED_PATHS``) refuses a client's setting before
 it gets here, so for a client that clause is defense in depth. The strict sandbox
 below grants no network when it is on, and ``sandbox.mode`` is off by default, so
-validation requests go out once the operator turns validation on.
+validation requests go out once the operator turns validation on and the scan is
+online. In an offline scan Kingfisher never validates (see "Offline").
 
 Sandbox
 -------
@@ -144,7 +151,7 @@ from typing import (
     Tuple,
 )
 
-from pydantic import Field, model_validator
+from pydantic import Field, PrivateAttr, model_validator
 
 from automated_security_helper.base import scanner_operational_facets as opsf
 from automated_security_helper.base.options import ScannerOptionsBase
@@ -229,8 +236,11 @@ class KingfisherScannerConfigOptions(ScannerOptionsBase):
                 "because validation sends the candidate credential to a third party. "
                 "The scanner sandbox grants no network when it is on, and "
                 "`sandbox.mode` is off by default, so validation requests go out "
-                f"once the operator turns validation on. {SET_BY_THE_OPERATOR} Set "
-                "by such a config, it is ignored with a warning."
+                "once the operator turns validation on and the scan is online. In "
+                "an offline scan Kingfisher never validates: ASH passes "
+                "`--no-validate` whatever this option says. "
+                f"{SET_BY_THE_OPERATOR} Set by such a config, it is ignored with a "
+                "warning."
             ),
         ),
     ] = False
@@ -253,7 +263,8 @@ class KingfisherScanner(ScannerPluginBase[KingfisherScannerConfig]):
     #: release asset, so a Python-only scan does not run it.
     python_only: ClassVar[bool | None] = False
 
-    # With --no-validate and --no-update-check a local scan makes no network calls.
+    # With --no-validate and --no-update-check a local scan makes no network calls,
+    # and ASH passes --no-validate in every offline scan (_validate_credentials).
     offline_strategy: ClassVar[OfflineStrategy] = OfflineStrategy.BUNDLED
     success_exit_codes: ClassVar[Set[int]] = {
         NOTHING_FOUND_EXIT_CODE,
@@ -269,6 +280,11 @@ class KingfisherScanner(ScannerPluginBase[KingfisherScannerConfig]):
     # the stream out of both and out of the failure text. It stays in the log file.
     quote_tool_stderr: ClassVar[bool] = False
     unquoted_failure_tool_name: ClassVar[Optional[str]] = "kingfisher"
+
+    #: Whether the line saying an offline scan did not use ``validate_credentials``
+    #: was given already. One instance builds the argv for the source and then for the
+    #: converted target, and the line is given once between them.
+    _offline_validation_noted: bool = PrivateAttr(default=False)
 
     #: The facets register row (base/scanner_facets.py). Declaration only: no
     #: behavior changes. Native fields name Kingfisher's own SARIF (fixture
@@ -373,31 +389,42 @@ class KingfisherScanner(ScannerPluginBase[KingfisherScannerConfig]):
             network=opsf.NetworkFacet(
                 # Validation is off unless the operator turns it on, and then it
                 # sends each candidate credential to the provider that issued it:
-                # the row declares that send, as detect-secrets' row declares its
-                # own verification.
+                # the declaration names that send, as detect-secrets' declares its
+                # own verification. An offline scan never validates, so the
+                # outcome is degraded, as for detect-secrets' verification and
+                # GuardDog's verify, which are not run offline either.
                 fetch_kind=opsf.FetchKind.CONTENT_FETCH,
                 fetches=(opsf.Fetched.ISSUER_VERIFICATION,),
                 prefetch=(),
-                offline_outcome=opsf.OfflineOutcome.UNCHANGED,
+                offline_outcome=opsf.OfflineOutcome.DEGRADED,
+                offline_reason=(
+                    "the scan is unchanged (the rules are compiled into the "
+                    "binary); the opt-in validation is not run: ASH passes "
+                    "--no-validate whatever options.validate_credentials says, and "
+                    "one INFO line says so when the operator had turned it on"
+                ),
                 offline_strategy=OfflineStrategy.BUNDLED,
                 sandbox_network=opsf.SandboxNetwork.NONE,
                 sandbox_tension=(
                     "the validation requests need a network and the sandbox "
                     "declaration grants none, so they go out only when sandbox.mode "
-                    "is off, its default, and only once the operator turns "
-                    "options.validate_credentials on; a run that leaves it off "
-                    "sends nothing under either setting"
+                    "is off, its default, the operator has turned "
+                    "options.validate_credentials on and the scan is not offline; a "
+                    "run that leaves it off, or is offline, sends nothing under "
+                    "either sandbox setting"
                 ),
                 source=(
-                    "kingfisher_scanner.py offline_strategy, sandbox_requirements; "
-                    "module header (Offline): ASH passes --no-validate and "
-                    "--no-update-check, and the rules are compiled into the binary"
+                    "kingfisher_scanner.py offline_strategy, sandbox_requirements, "
+                    "_validate_credentials; module header (Offline): ASH passes "
+                    "--no-validate and --no-update-check, and the rules are compiled "
+                    "into the binary"
                 ),
                 unconfirmed=(
                     "options.validate_credentials, operator-only, sends candidate "
                     "credentials to each provider; the strict sandbox grants no "
                     "network when it is on, and sandbox.mode is off by default, so "
-                    "the requests go out once the operator turns validation on"
+                    "the requests go out once the operator turns validation on in a "
+                    "scan that is not offline"
                 ),
             ),
             output=opsf.OutputFacet(
@@ -546,6 +573,13 @@ class KingfisherScanner(ScannerPluginBase[KingfisherScannerConfig]):
     def _validate_credentials(self) -> bool:
         """Whether Kingfisher may validate findings against provider APIs.
 
+        Never in an offline scan, whatever the option says: validation sends each
+        candidate credential to the provider that issued it, which an offline scan
+        does not do (see "Offline" in the module docstring). The scan is offline
+        when ``_is_offline_mode`` says so, which is how GuardDog reads it for its
+        ``verify``. When the operator had turned validation on, one INFO line says
+        the option was not used, as detect-secrets says of its verification.
+
         A true setting from a config inside a git checkout or the scanned directory,
         or from an MCP client, is ignored with a warning. The client half is defense
         in depth: ``/scanners/kingfisher/**`` is denied to every client
@@ -553,7 +587,7 @@ class KingfisherScanner(ScannerPluginBase[KingfisherScannerConfig]):
         """
         if not self._options().validate_credentials:
             return False
-        return self._operator_gated(
+        if not self._operator_gated(
             _VALIDATE_OPTION_PATH,
             True,
             False,
@@ -561,7 +595,19 @@ class KingfisherScanner(ScannerPluginBase[KingfisherScannerConfig]):
             "or the scanned directory, or from an MCP client, so it is ignored: "
             "Kingfisher runs with --no-validate and sends no credential "
             f"anywhere. {KEEP_A_SETTING}",
-        )
+        ):
+            return False
+        if self._is_offline_mode():
+            if not self._offline_validation_noted:
+                self._offline_validation_noted = True
+                self._plugin_log(
+                    f"{_VALIDATE_OPTION_PATH} is true, but this scan is offline, so "
+                    "it is not used: Kingfisher runs with --no-validate and sends no "
+                    "credential anywhere. Validation runs only in an online scan.",
+                    level=logging.INFO,
+                )
+            return False
+        return True
 
     def _scan_path(self, target: Path) -> str:
         """The path Kingfisher is given: ``.`` for the source, absolute otherwise.
@@ -577,6 +623,8 @@ class KingfisherScanner(ScannerPluginBase[KingfisherScannerConfig]):
         """The full Kingfisher argv for one target.
 
         Every option is one ``--flag=value`` token and the scan path follows ``--``.
+        ``--no-validate`` is there unless ``_validate_credentials`` allows validation,
+        which it never does in an offline scan.
         """
         args: List[str] = [
             self.command or "kingfisher",

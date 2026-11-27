@@ -12,6 +12,7 @@ that serves those captures, so they run on every platform without the binary.
 from __future__ import annotations
 
 import json
+import logging
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -220,6 +221,16 @@ class TestCommunityPlugin:
         tension = network.sandbox_tension or ""
         assert "sandbox.mode" in tension and "options.validate_credentials" in tension
 
+    def test_the_network_declaration_says_an_offline_scan_does_not_validate(self):
+        """The scan itself is the same offline, and the opt-in validation is not run,
+        which is a degraded outcome with a reason, as GuardDog declares for its
+        verify. The scanner makes it so: TestOfflineValidation."""
+        network = vars(KingfisherScanner)["operational_facets"].network
+        assert network.offline_outcome is opsf.OfflineOutcome.DEGRADED
+        reason = network.offline_reason or ""
+        assert "--no-validate" in reason, reason
+        assert "options.validate_credentials" in reason, reason
+
     def test_the_success_exit_codes_are_the_three_kingfisher_documents(self):
         assert KingfisherScanner.success_exit_codes == {0, 200, 205}
 
@@ -284,6 +295,8 @@ class TestInvocation:
     def test_the_operator_can_turn_validation_on(
         self, tree, tmp_path, on_path, monkeypatch
     ):
+        # Online: an offline scan never validates (TestOfflineValidation).
+        monkeypatch.delenv("ASH_OFFLINE", raising=False)
         scanner = _scanner(tree, tmp_path, validate_credentials=True)
         fake = FakeKingfisher()
         _run(scanner, fake, monkeypatch)
@@ -322,6 +335,103 @@ class TestInvocation:
         fake = FakeKingfisher()
         _run(scanner, fake, monkeypatch, target=tmp_path / "gone")
         assert fake.calls == []
+
+
+class TestOfflineValidation:
+    """An offline scan never validates, whatever ``validate_credentials`` says.
+
+    Validation sends each candidate credential to the provider that issued it, and
+    offline mode means no scanner contacts the network
+    (``utils/offline_tool_env.py``). The scanner learns that a scan is offline as
+    GuardDog does for its ``verify``: ``_is_offline_mode``, which is ``ASH_OFFLINE``
+    or the scanner's own ``options.offline``.
+    """
+
+    def test_offline_with_validation_on_still_passes_no_validate(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        monkeypatch.setenv("ASH_OFFLINE", "YES")
+        scanner = _scanner(tree, tmp_path, validate_credentials=True)
+        fake = FakeKingfisher()
+        _run(scanner, fake, monkeypatch)
+        assert "--no-validate" in fake.argv
+
+    def test_online_with_validation_on_from_the_operator_passes_no_such_flag(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        monkeypatch.delenv("ASH_OFFLINE", raising=False)
+        scanner = _scanner(tree, tmp_path, validate_credentials=True)
+        fake = FakeKingfisher()
+        _run(scanner, fake, monkeypatch)
+        assert "--no-validate" not in fake.argv
+
+    def test_offline_with_validation_off_still_passes_no_validate(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        monkeypatch.setenv("ASH_OFFLINE", "YES")
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeKingfisher()
+        _run(scanner, fake, monkeypatch)
+        assert "--no-validate" in fake.argv
+
+    def test_the_scanners_own_offline_option_is_enough(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        monkeypatch.delenv("ASH_OFFLINE", raising=False)
+        scanner = _scanner(tree, tmp_path, validate_credentials=True, offline=True)
+        fake = FakeKingfisher()
+        _run(scanner, fake, monkeypatch)
+        assert "--no-validate" in fake.argv
+
+    def test_both_targets_of_an_offline_scan_pass_no_validate(
+        self, tree, tmp_path, monkeypatch
+    ):
+        """One instance builds the argv for the source and then for the converted
+        target, and the second carries the flag as the first does."""
+        converted = tmp_path / "out" / "converted"
+        converted.mkdir(parents=True)
+        monkeypatch.setenv("ASH_OFFLINE", "YES")
+        scanner = _scanner(tree, tmp_path, validate_credentials=True)
+        source_argv = scanner._build_arguments(tree, tmp_path / "source.sarif")
+        converted_argv = scanner._build_arguments(converted, tmp_path / "conv.sarif")
+        assert "--no-validate" in source_argv
+        assert "--no-validate" in converted_argv
+
+    def test_offline_with_validation_on_says_once_that_the_option_was_not_used(
+        self, tree, tmp_path, monkeypatch, caplog
+    ):
+        monkeypatch.setenv("ASH_OFFLINE", "YES")
+        scanner = _scanner(tree, tmp_path, validate_credentials=True)
+        with caplog.at_level(logging.INFO, logger="ash"):
+            assert scanner._validate_credentials() is False
+            assert scanner._validate_credentials() is False
+        said = (
+            "scanners.kingfisher.options.validate_credentials is true, but this "
+            "scan is offline, so it is not used"
+        )
+        assert caplog.text.count(said) == 1, caplog.text
+        assert "sends no credential anywhere" in caplog.text
+
+    def test_offline_with_validation_off_has_nothing_to_say(
+        self, tree, tmp_path, monkeypatch, caplog
+    ):
+        monkeypatch.setenv("ASH_OFFLINE", "YES")
+        scanner = _scanner(tree, tmp_path)
+        with caplog.at_level(logging.INFO, logger="ash"):
+            assert scanner._validate_credentials() is False
+        assert "this scan is offline" not in caplog.text
+
+    def test_a_tree_set_option_is_refused_for_its_own_reason_when_offline(
+        self, tree, tmp_path, monkeypatch, caplog
+    ):
+        """The operator's gate comes first, so a setting from a config inside the
+        tree is refused with the warning that names the tree, offline or not."""
+        monkeypatch.setenv("ASH_OFFLINE", "YES")
+        scanner = _scanner(tree, tmp_path, operator=False, validate_credentials=True)
+        with caplog.at_level(logging.INFO, logger="ash"):
+            assert scanner._validate_credentials() is False
+        assert "a config inside a git checkout or the scanned directory" in caplog.text
+        assert "this scan is offline" not in caplog.text
 
 
 class TestLinkRule:

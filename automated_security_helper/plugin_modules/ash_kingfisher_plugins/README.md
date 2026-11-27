@@ -19,7 +19,7 @@ or, for one run:
 ash scan --ash-plugin-modules automated_security_helper.plugin_modules.ash_kingfisher_plugins
 ```
 
-Only the operator can load this module. A config file inside the scanned tree or any git checkout, such as the repository's own `.ash/.ash.yaml`, or one an MCP client delivers, cannot: its `ash_plugin_modules` entry for the package, or a module inside it, is ignored with a warning. Kingfisher sends candidate credentials to the providers that issued them once the operator turns validation on.
+Only the operator can load this module. A config file inside the scanned tree or any git checkout, such as the repository's own `.ash/.ash.yaml`, or one an MCP client delivers, cannot: its `ash_plugin_modules` entry for the package, or a module inside it, is ignored with a warning. Kingfisher sends candidate credentials to the providers that issued them once the operator turns validation on, and never in an offline scan.
 
 With the module listed, `kingfisher` runs by default. `scanners.kingfisher.enabled: false` turns it off again. It runs beside the builtin secret scanners, so a secret more than one finds is reported by each.
 
@@ -35,13 +35,16 @@ scanners:
     enabled: true
     options:
       # Validate findings against each provider's live API (operator only; off,
-      # ASH passes --no-validate and no credential leaves the host).
+      # or in an offline scan, ASH passes --no-validate and no credential leaves
+      # the host).
       validate_credentials: false
       # Seconds for the whole Kingfisher scan (default 1800; null for no limit).
       scan_timeout: 1800
       # Scanner-level severity threshold override.
       severity_threshold: null
 ```
+
+In an offline scan (`ash scan --offline`, `ASH_OFFLINE=YES`, or `scanners.kingfisher.options.offline: true`) Kingfisher never validates: ASH passes `--no-validate` whatever `validate_credentials` says, and one INFO line in the scan log says the option was not used.
 
 ## Links leaving the tree
 
