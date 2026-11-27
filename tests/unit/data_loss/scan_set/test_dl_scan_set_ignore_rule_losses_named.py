@@ -275,14 +275,22 @@ def test_pin_empty_and_comment_rules_are_dropped_quietly(
 
 
 def test_pin_a_very_long_rule_costs_only_itself(tmp_path, monkeypatch, capture):
+    # Nothing between the ignore file and the glob caps a rule's length, so a literal
+    # of 1 MiB and one character compiles, matches no file and leaves the rules around
+    # it as they were: the scan says nothing. A loop over whatever warnings there
+    # were, each required to be a skipped rule, passed when the rule was skipped as
+    # well, so it could not tell the two apart.
+    rule = oversized_text(1 << 20)
     tree = _plain_tree(tmp_path)
-    write_in(tree / ".gitignore", f"*.log\n{oversized_text(1 << 20)}\nbuild/\n")
+    write_in(tree / ".gitignore", f"*.log\n{rule}\nbuild/\n")
 
     scanned = _scan(monkeypatch, tmp_path, tree)
 
     assert scanned == [".gitignore", "app.py", "lib/util.py"]
-    for record in ash_warnings(capture):
-        assert "Skipped ignore rule" in record.getMessage(), record.getMessage()
+    # The count and the heads, not the records: a skipped rule's line holds the rule.
+    warnings = ash_warnings(capture)
+    assert not warnings, [warning.getMessage()[:80] for warning in warnings]
+    assert_not_echoed(ash_messages(capture), value=rule[:64])
 
 
 def test_pin_a_positive_rule_that_cannot_be_compiled_costs_only_itself(
