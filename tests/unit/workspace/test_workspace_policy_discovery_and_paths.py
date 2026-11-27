@@ -457,8 +457,9 @@ class TestAPackagePathNamingNoProjectIsRefusedAcrossTheProjects:
         assert api.project_prefix == "apps/api"
 
     def test_an_entry_whose_path_reaches_no_project_is_left_alone(self):
-        """A dropped ``path`` is about other projects and is silent by design;
-        the package_path of such an entry is not judged either."""
+        """The package_path check leaves alone an entry whose path reaches no
+        project and does not judge its package_path; the entry itself is
+        reported by report_entries_reaching_no_project."""
         policy = WorkspacePolicyConfig(
             suppressions=[
                 AshSuppression(

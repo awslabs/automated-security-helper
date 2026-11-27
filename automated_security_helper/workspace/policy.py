@@ -155,7 +155,7 @@ from automated_security_helper.models.core import (
     AshSuppression,
     IgnorePathWithReason,
 )
-from automated_security_helper.utils.log import ASH_LOGGER
+from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
 from automated_security_helper.utils.repeated_keys import (
     RepeatedKeyError,
     loads_refusing_repeated_keys,
@@ -237,6 +237,11 @@ class ProjectPolicy:
     project_prefix: str
     package_paths_applied: tuple[int, ...] = ()
     package_paths_dropped: tuple[int, ...] = ()
+    # The 1-based positions of the suppressions and ignore paths whose path
+    # reaches this project, whatever their package_path then did. Read across
+    # every project by report_entries_reaching_no_project.
+    suppressions_reached: tuple[int, ...] = ()
+    ignore_paths_reached: tuple[int, ...] = ()
 
 
 def _refuse(message: str) -> WorkspaceDefinitionError:
@@ -1033,6 +1038,7 @@ def _push_down(
     )
     package_applied: list[int] = []
     package_dropped: list[int] = []
+    reached: list[int] = []
     # The one spelling every refusal below shows, the one the policy records
     # (_prefix_text): a backslash-written prefix reads as ``apps/api`` here as
     # it does in the pattern converter's own message, on POSIX too.
@@ -1054,6 +1060,7 @@ def _push_down(
             ) from exc
         if rewritten is None:
             continue
+        reached.append(position)
         update: dict[str, Any] = {"path": rewritten}
         # A suppression's package_path is matched against the project-relative
         # install path of a finding's package with the path matcher
@@ -1098,7 +1105,12 @@ def _push_down(
         # model_copy rather than reconstruction, so every field the model gains
         # later is carried over without this call site needing to learn about it.
         pushed.append(entry.model_copy(update=update))
-    return _PushedDown(tuple(pushed), tuple(package_applied), tuple(package_dropped))
+    return _PushedDown(
+        tuple(pushed),
+        tuple(package_applied),
+        tuple(package_dropped),
+        tuple(reached),
+    )
 
 
 @dataclass(frozen=True)
@@ -1114,6 +1126,8 @@ class _PushedDown:
     entries: tuple[IgnorePathWithReason, ...]
     package_path_applied: tuple[int, ...]
     package_path_dropped: tuple[int, ...]
+    #: The positions whose path reached the project (the rewrite was not None).
+    reached: tuple[int, ...] = ()
 
 
 def refuse_package_paths_naming_no_project(
@@ -1291,6 +1305,12 @@ def policy_for_project(
         kind=SUPPRESSION,
         quote_values=quote_values,
     )
+    ignore = _push_down(
+        policy.ignore_paths,
+        project_prefix,
+        kind=IGNORE_PATH,
+        quote_values=quote_values,
+    )
     return ProjectPolicy(
         effective_threshold=effective,
         # "" and None are the same value to stricter_of (the gate off), so a
@@ -1299,15 +1319,84 @@ def policy_for_project(
         # _push_down returns the base type; suppressions keep their own type
         # because model_copy preserves the class it was called on.
         suppressions=cast(tuple[AshSuppression, ...], suppressions.entries),
-        ignore_paths=_push_down(
-            policy.ignore_paths,
-            project_prefix,
-            kind=IGNORE_PATH,
-            quote_values=quote_values,
-        ).entries,
+        ignore_paths=ignore.entries,
         policy_scanners=policy_scanners,
         policy_scanners_gate=policy.policy_scanners_gate,
         package_paths_applied=suppressions.package_path_applied,
         package_paths_dropped=suppressions.package_path_dropped,
         project_prefix=_prefix_text(project_prefix),
+        suppressions_reached=suppressions.reached,
+        ignore_paths_reached=ignore.reached,
+    )
+
+
+def _path_reaches(path: str, project_prefix: PathLike, kind: PatternKind) -> bool:
+    """Whether *path* is about the project at *project_prefix*: it rewrites into
+    the project, or it has no sound rewrite there, which only a pattern that can
+    match inside the project has."""
+    prefix = (
+        project_prefix
+        if isinstance(project_prefix, str)
+        else PurePosixPath(project_prefix.as_posix())
+    )
+    try:
+        return to_project_pattern(path, prefix, kind=kind) is not None
+    except WorkspacePatternError:
+        return True
+
+
+def report_entries_reaching_no_project(
+    policy: WorkspacePolicyConfig,
+    resolved: Iterable[ProjectPolicy],
+    *,
+    every_project_prefix: Iterable[PathLike],
+    policy_file: PathLike,
+) -> None:
+    """Warn of each suppression and ignore path whose path reaches no project.
+
+    Read across the projects, as :func:`refuse_package_paths_naming_no_project`
+    is: one project cannot tell an entry about a sibling from one about no
+    project at all. Such an entry is applied nowhere, the safe direction, so it
+    is reported rather than refused. One that reaches only a project this run
+    leaves out applies there and is left alone; the plan records that project.
+    The warning names an entry by its list and position, never by its path.
+    """
+    resolved = tuple(resolved)
+    scanned = {project_policy.project_prefix for project_policy in resolved}
+    left_out = [
+        prefix
+        for prefix in (_prefix_text(each) for each in every_project_prefix)
+        if prefix not in scanned
+    ]
+    names: list[str] = []
+    for field_name, kind, entries, reached in (
+        (
+            "suppressions",
+            SUPPRESSION,
+            policy.suppressions,
+            {p for each in resolved for p in each.suppressions_reached},
+        ),
+        (
+            "ignore_paths",
+            IGNORE_PATH,
+            policy.ignore_paths,
+            {p for each in resolved for p in each.ignore_paths_reached},
+        ),
+    ):
+        for position, entry in enumerate(entries, start=1):
+            if position in reached or any(
+                _path_reaches(entry.path, prefix, kind) for prefix in left_out
+            ):
+                continue
+            names.append(f"{field_name} entry {position}")
+    if not names:
+        return
+    one = len(names) == 1
+    ASH_LOGGER.warning(
+        f"Workspace policy file '{Path(policy_file).as_posix()}': "
+        f"{', '.join(names)} reach{'es' if one else ''} no project of this "
+        f"workspace, so {'it is' if one else 'they are'} applied to none. A policy "
+        "path is read from the workspace root and starts with a project's "
+        "directory, for example 'api/src/app.py' for project 'api'.",
+        extra=NO_MARKUP,
     )
