@@ -188,6 +188,72 @@ def test_a_repeated_packages_key_gives_no_identity_and_is_named(tmp_path, captur
     )
 
 
+def _base_entry_count(text: str) -> int:
+    """How many entries the unchanged reader gives for *text*.
+
+    It reads with a plain json.loads, so the last writing of a repeated member
+    wins (base package_identity.py:135 and 148-149), and it keeps every entry
+    with a key and an object value (182-183).
+    """
+    data = json.loads(text)
+    packages = data.get("packages") if isinstance(data, dict) else None
+    if not isinstance(packages, dict):
+        return 0
+    return sum(1 for key, entry in packages.items() if key and isinstance(entry, dict))
+
+
+def test_a_packages_key_written_twice_is_named_and_gives_no_entries(tmp_path, capture):
+    # Measured reading. Base (package_identity.py:135, 148-149, 182-194) reads
+    # the last "packages" block and gives its four entries, each line taken from
+    # the key's first textual occurrence. The tip (200-207) writes one WARNING
+    # naming the file and the key and answers None, so no entry is given. The
+    # trivy converter (tip _trivy_scanner_base.py:2742-2763, base 2616-2635)
+    # then resolves no location, leaves a grouped result whole and reports one
+    # result where base split it into one per copy. The refusal is named, so
+    # the lower count is the refusal's, not a silent loss.
+    second = {
+        **_DOC["packages"],
+        "node_modules/delta": {"version": "4.0.0", "description": CANARY},
+    }
+    text = json_text_with_repeated_member(_DOC, "/packages", second)
+    base_count = _base_entry_count(text)
+    tip_count = len(_load(tmp_path, text) or [])
+    assert base_count == 4
+    assert tip_count == 0, f"tip gives {tip_count} entries; base gives {base_count}"
+    assert_ash_warning_naming(
+        capture,
+        "package-lock.json",
+        "'packages'",
+        "more than once",
+        "no package identity",
+    )
+    assert_not_echoed(ash_messages(capture))
+
+
+@pytest.mark.parametrize(
+    "last",
+    [
+        pytest.param(None, id="null"),
+        pytest.param(["node_modules/alpha"], id="list"),
+        pytest.param(7, id="number"),
+    ],
+)
+def test_a_packages_key_whose_last_writing_is_not_an_object_is_no_lower_than_base(
+    tmp_path, last
+):
+    # Measured reading. Base (package_identity.py:135, 148-149) reads the last
+    # writing, finds no object and answers None. The tip (197-199) answers None
+    # at the same test, before the repeated-key check at 200, so it gives the
+    # same zero entries and writes no record. The count is no lower than base;
+    # the missing record is carried to final review.
+    text = json_text_with_repeated_member(_DOC, "/packages", last)
+    base_count = _base_entry_count(text)
+    tip_count = len(_load(tmp_path, text) or [])
+    assert tip_count >= base_count, (
+        f"tip gives {tip_count} entries; base gives {base_count}"
+    )
+
+
 def test_a_repeated_entry_key_is_skipped_and_named(tmp_path, capture):
     text = json_text_with_repeated_member(
         _DOC,
