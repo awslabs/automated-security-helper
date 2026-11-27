@@ -127,7 +127,7 @@ def test_a_toml_config_with_a_fixable_issue_is_refused_and_untouched(
     result = run_config(["lint", "--config", str(path), "--fix", "--non-interactive"])
     assert isinstance(result.exception, SystemExit), result.output
     assert result.exit_code != 0, result.output
-    assert "toml" in result.output.lower(), result.output
+    assert "rewrites YAML and JSON config files" in result.output, result.output
     assert_bytes_unchanged(path, before)
 
 
@@ -150,23 +150,25 @@ def test_a_toml_config_with_a_fixable_issue_is_refused_and_untouched(
         ),
     ],
 )
-def test_a_value_the_model_refuses_survives_the_fix_or_the_file_is_refused(
+def test_a_value_the_model_refuses_is_kept_by_the_fix_and_the_scan_refusal_names_it(
     cfg, old, new, needle, value
 ):
+    """The fix applies the fixable issues and writes the file as parsed, so a
+    value the model refuses is kept as written. The command then reads the
+    fixed file, still sees the value, and exits 3 naming the field."""
     write_text(cfg, LINT_FIXTURE.replace(old, new, 1))
-    before = cfg.read_bytes()
     result = _lint_fix(cfg)
-    if isinstance(result.exception, SystemExit):
-        assert result.exit_code == 3, result.output
-        assert needle in result.output, result.output
-        assert_bytes_unchanged(cfg, before)
-    else:
-        assert value in cfg.read_text(encoding="utf-8"), result.output
-        assert rule_fields(suppressions_of(cfg)) == [
-            ("B102", "src/two.py", "reviewed two"),
-            ("B101", "src/one.py", "reviewed one"),
-            ("B103", "src/three.py", "reviewed three"),
-        ]
+    assert isinstance(result.exception, SystemExit), result.output
+    assert result.exit_code == 3, result.output
+    assert needle in result.output, result.output
+    assert value in cfg.read_text(encoding="utf-8"), result.output
+    entries = suppressions_of(cfg)
+    assert rule_fields(entries) == [
+        ("B102", "src/two.py", "reviewed two"),
+        ("B101", "src/one.py", "reviewed one"),
+        ("B103", "src/three.py", "reviewed three"),
+    ]
+    assert {e["rule_id"]: e for e in entries}["B101"]["line_end"] == 10
 
 
 def test_an_oversized_file_is_refused_and_untouched(cfg):
@@ -177,7 +179,7 @@ def test_an_oversized_file_is_refused_and_untouched(cfg):
     )
     before = cfg.read_bytes()
     result = _lint_fix(cfg)
-    _assert_refused(result, cfg, before, ".ash.yaml")
+    _assert_refused(result, cfg, before, "is larger than")
     assert result.exit_code == 3, result.output
 
 
@@ -189,7 +191,7 @@ def test_a_file_that_does_not_decode_is_refused_and_untouched(cfg):
     )
     before = cfg.read_bytes()
     result = _lint_fix(cfg)
-    _assert_refused(result, cfg, before, ".ash.yaml")
+    _assert_refused(result, cfg, before, "not UTF-8")
     assert result.exit_code == 3, result.output
 
 
@@ -197,7 +199,7 @@ def test_a_truncated_file_is_refused_and_untouched(cfg):
     write_text(cfg, "project_name: demo\nglobal_settings:\n  suppressions: [\n")
     before = cfg.read_bytes()
     result = _lint_fix(cfg)
-    _assert_refused(result, cfg, before, ".ash.yaml")
+    _assert_refused(result, cfg, before, "could not be parsed")
     assert result.exit_code == 3, result.output
 
 

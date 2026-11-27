@@ -4,11 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from automated_security_helper.config.config_writer import (
-    RewriteRemovals,
-    rewrite_removals,
-    warn_of_rewrite_removals,
-)
+from automated_security_helper.config import config_writer
 from tests.unit.data_loss.config_rewrites.dl_config_rewrites import COMMENTED_CONFIG
 from tests.unit.data_loss.dl_kit.dl_mutations import CANARY
 from tests.unit.data_loss.dl_kit.dl_oracle import (
@@ -30,8 +26,10 @@ REWRITTEN = (
 )
 
 
-def _removed(old: str, new: str = BARE, **kwargs) -> RewriteRemovals:
-    return rewrite_removals(YAML, old, new, **kwargs)
+# The functions are looked up when a case runs, not imported, so a tree without
+# them collects this module and fails each case instead of failing the import.
+def _removed(old: str, new: str = BARE, **kwargs) -> "config_writer.RewriteRemovals":
+    return config_writer.rewrite_removals(YAML, old, new, **kwargs)
 
 
 def test_the_commented_config_reports_comments_and_the_build_section():
@@ -106,7 +104,7 @@ def test_a_section_kept_under_its_alias_or_its_field_name_is_not_reported():
 
 def test_a_json_text_reports_a_section_without_a_line_and_no_comments():
     old = '{"project_name": "demo", "build": {"build_mode": "ONLINE"}}'
-    removed = rewrite_removals(JSON, old, '{"project_name": "demo"}')
+    removed = config_writer.rewrite_removals(JSON, old, '{"project_name": "demo"}')
     assert removed.comment_lines == ()
     assert removed.describe() == "the 'build' section"
 
@@ -127,7 +125,7 @@ def test_the_comment_value_is_never_in_the_description():
 
 
 def test_the_warning_is_logged_once_and_names_the_file(capture):
-    warn_of_rewrite_removals(YAML, COMMENTED_CONFIG, REWRITTEN)
+    config_writer.warn_of_rewrite_removals(YAML, COMMENTED_CONFIG, REWRITTEN)
     assert_ash_warning_naming(
         capture, ".ash.yaml", "3 comment lines", "'build' section (line 16)"
     )
@@ -136,7 +134,7 @@ def test_the_warning_is_logged_once_and_names_the_file(capture):
 
 
 def test_nothing_is_logged_when_nothing_was_removed(capture):
-    warn_of_rewrite_removals(YAML, BARE, BARE)
+    config_writer.warn_of_rewrite_removals(YAML, BARE, BARE)
     assert_no_ash_warning(capture)
 
 

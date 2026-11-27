@@ -23,6 +23,7 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
     write_text,
     yaml_text_with_lone_surrogate_at,
 )
+from tests.unit.data_loss.dl_kit.dl_oracle import assert_bytes_unchanged
 
 pytestmark = pytest.mark.unit
 
@@ -51,15 +52,19 @@ def _with_surrogate_in_the_third_reason(text: str) -> str:
     )
 
 
-def test_update_writes_a_lone_surrogate_value_and_keeps_every_suppression(cfg):
+def test_update_refuses_a_lone_surrogate_value_by_name_and_writes_nothing(cfg):
+    """The model reads a string as UTF-8 to strip it, and a lone surrogate is not
+    UTF-8: the override is refused whole, naming the key and not the value."""
     write_text(cfg, COMMENTED_CONFIG)
+    before = cfg.read_bytes()
     result = run_config(
         ["update", "--config", str(cfg), "--set", "project_name=demo" + LONE_SURROGATE]
     )
-    assert result.exit_code == 0, result.output
-    data = yaml.safe_load(cfg.read_text(encoding="utf-8"))
-    assert data["project_name"] == "demo" + LONE_SURROGATE
-    assert rule_fields(suppressions_of(cfg)) == THREE
+    assert isinstance(result.exception, SystemExit), result.output
+    assert result.exit_code == 3, result.output
+    assert "project_name" in result.output, result.output
+    assert LONE_SURROGATE not in result.output
+    assert_bytes_unchanged(cfg, before)
 
 
 def test_wizard_keeps_every_suppression_of_a_file_holding_a_lone_surrogate(cfg):
@@ -82,19 +87,18 @@ def test_lint_fix_keeps_every_suppression_of_a_file_holding_a_lone_surrogate(cfg
     assert LONE_SURROGATE in entries[2]["reason"]
 
 
-def test_update_with_an_empty_value_keeps_every_suppression_or_refuses(cfg):
+def test_update_with_an_empty_value_writes_the_empty_value_and_keeps_every_suppression(
+    cfg,
+):
     write_text(cfg, COMMENTED_CONFIG)
-    before = cfg.read_bytes()
     result = run_config(["update", "--config", str(cfg), "--set", "project_name="])
-    if isinstance(result.exception, SystemExit) and result.exit_code != 0:
-        assert "project_name" in result.output
-        assert cfg.read_bytes() == before
-    else:
-        assert result.exit_code == 0, result.output
-        assert rule_fields(suppressions_of(cfg)) == THREE
+    assert result.exit_code == 0, result.output
+    data = yaml.safe_load(cfg.read_text(encoding="utf-8"))
+    assert data["project_name"] == ""
+    assert rule_fields(suppressions_of(cfg)) == THREE
 
 
-def test_update_with_an_index_past_the_end_of_the_list_refuses_or_keeps_the_list(cfg):
+def test_update_with_an_index_past_the_end_of_the_list_is_refused_and_untouched(cfg):
     write_text(cfg, COMMENTED_CONFIG)
     before = cfg.read_bytes()
     result = run_config(
@@ -106,9 +110,7 @@ def test_update_with_an_index_past_the_end_of_the_list_refuses_or_keeps_the_list
             "global_settings.suppressions.7.reason=x",
         ]
     )
-    if isinstance(result.exception, SystemExit) and result.exit_code != 0:
-        assert "suppressions" in result.output
-        assert cfg.read_bytes() == before
-    else:
-        assert result.exit_code == 0, result.output
-        assert rule_fields(suppressions_of(cfg))[:3] == THREE
+    assert isinstance(result.exception, SystemExit), result.output
+    assert result.exit_code == 3, result.output
+    assert "suppressions" in result.output, result.output
+    assert_bytes_unchanged(cfg, before)

@@ -25,10 +25,12 @@ from tests.unit.data_loss.dl_kit.dl_oracle import (
 pytestmark = pytest.mark.unit
 
 # A suppression whose reason reads the environment: no wizard prompt sets it, so
-# a rewrite that resolved it would write the value, not the reference.
+# a rewrite that resolved it would write the value, not the reference. The text
+# holds the canary nowhere else (COMMENTED_CONFIG's comment does), so the canary
+# in the file after a run can only be a value the run wrote.
 REFERENCE_CONFIG = COMMENTED_CONFIG.replace(
-    "reason: reviewed three", "reason: ${ASH_DEMO_CANARY}"
-)
+    f"# Reviewed entries {CANARY}.", "# Reviewed entries."
+).replace("reason: reviewed three", "reason: ${ASH_DEMO_CANARY}")
 
 
 @pytest.fixture
@@ -42,25 +44,29 @@ def cfg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def test_the_wizard_refuses_a_file_that_reads_the_environment_and_writes_nothing(cfg):
     write_text(cfg, REFERENCE_CONFIG)
     before = cfg.read_bytes()
+    assert CANARY not in before.decode("utf-8")
     result = run_config(["wizard", "--config", str(cfg)], stdin=wizard_answers("demo"))
     assert isinstance(result.exception, SystemExit), result.output
     assert result.exit_code == 1, result.output
     assert "environment" in result.output
-    assert_bytes_unchanged(cfg, before)
+    assert_not_echoed([result.output])
     assert CANARY not in cfg.read_text(encoding="utf-8")
+    assert_bytes_unchanged(cfg, before)
 
 
 def test_update_refuses_a_file_that_reads_the_environment_and_writes_nothing(cfg):
     write_text(cfg, REFERENCE_CONFIG)
     before = cfg.read_bytes()
+    assert CANARY not in before.decode("utf-8")
     result = run_config(
         ["update", "--config", str(cfg), "--set", "fail_on_findings=false"]
     )
     assert isinstance(result.exception, SystemExit), result.output
     assert result.exit_code == 1, result.output
     assert "environment" in result.output
-    assert_bytes_unchanged(cfg, before)
+    assert_not_echoed([result.output])
     assert CANARY not in cfg.read_text(encoding="utf-8")
+    assert_bytes_unchanged(cfg, before)
 
 
 PLUGIN_FILE = {

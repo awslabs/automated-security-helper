@@ -99,7 +99,9 @@ def test_a_config_with_nothing_to_lose_is_rewritten_without_a_report(cfg, captur
             "max_concurrent_scans",
             id="out-of-range",
         ),
-        pytest.param("project_name: [unclosed\n", "project_name", id="truncated"),
+        pytest.param(
+            "project_name: [unclosed\n", "could not be parsed", id="truncated"
+        ),
     ],
 )
 def test_a_config_the_model_refuses_is_refused_and_untouched(cfg, text, needle):
@@ -139,17 +141,13 @@ def test_a_suppression_without_a_reason_is_refused_and_untouched(cfg):
     write_text(cfg, COMMENTED_CONFIG.replace("      reason: reviewed three\n", ""))
     before = cfg.read_bytes()
     result = _wizard(cfg)
-    if isinstance(result.exception, SystemExit) and result.exit_code != 0:
-        assert result.exit_code == INVALID_CONFIG_EXIT, result.output
-        assert "reason" in result.output
-        assert_bytes_unchanged(cfg, before)
-    else:
-        assert result.exit_code == 0, result.output
-        assert rule_fields(suppressions_of(cfg))[:2] == [
-            ("B101", "src/one.py", "reviewed one"),
-            ("B102", "src/two.py", "reviewed two"),
-        ]
-        assert [e["rule_id"] for e in suppressions_of(cfg)] == ["B101", "B102", "B103"]
+    # The entry model requires a reason, so the file does not load and the
+    # wizard refuses it before the first prompt.
+    assert isinstance(result.exception, SystemExit), result.output
+    assert result.exit_code == INVALID_CONFIG_EXIT, result.output
+    assert "suppressions" in result.output, result.output
+    assert "reason" in result.output, result.output
+    assert_bytes_unchanged(cfg, before)
 
 
 def test_a_suppression_path_outside_the_tree_is_kept_as_written(cfg):
@@ -158,7 +156,9 @@ def test_a_suppression_path_outside_the_tree_is_kept_as_written(cfg):
     result = _wizard(cfg)
     if isinstance(result.exception, SystemExit) and result.exit_code != 0:
         assert result.exit_code == INVALID_CONFIG_EXIT, result.output
-        assert "path" in result.output
+        # Not "path" alone: the config's own temporary path always holds it.
+        assert "suppressions" in result.output, result.output
+        assert "outside" in result.output or "three.py" in result.output, result.output
         assert_bytes_unchanged(cfg, before)
     else:
         assert result.exit_code == 0, result.output

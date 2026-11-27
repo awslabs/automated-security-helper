@@ -174,11 +174,14 @@ def test_an_unknown_top_level_member_in_the_report_is_ignored(cfg, report_path):
     assert not any("Failed to read" in m for m in _lint_messages(cfg))
 
 
-def test_a_large_reason_in_an_entry_is_read_without_trouble(cfg, report_path):
+def test_a_large_reason_in_an_entry_is_read_and_the_entry_is_still_fixed(
+    cfg, report_path
+):
+    # An entry is matched by its rule and path, not by its reason.
     entry = dict(ENTRY_B102, reason="x" * (2 * 1024 * 1024))
     _write_report(report_path, _report_dict([entry]))
     content, fixed, _ = _fix(cfg)
-    assert len(fixed) in (0, 1)
+    assert len(fixed) == 1
     assert "src/one.py" in content and "src/three.py" in content
 
 
