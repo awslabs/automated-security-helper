@@ -55,6 +55,10 @@ def assert_previous_kept(workspace, bound) -> None:
     assert list((workspace / SESSION / "incoming").glob("*.zip")) == []
 
 
+class NotRefused(AssertionError):
+    """The archive was delivered where it had to be refused."""
+
+
 def duplicate_members(second_name: str) -> bytes:
     """README, the first app.py, a second member under *second_name*, then the
     guide. An exact repeat makes zipfile warn about the duplicate name, which
@@ -195,7 +199,7 @@ def test_names_that_differ_only_in_case_are_both_kept_where_the_volume_keeps_bot
 )
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=NotRefused,
     reason=(
         "whether names that differ only in letter case are refused on every "
         "platform or only where the volume folds them is the owner's call"
@@ -216,7 +220,7 @@ def test_names_that_differ_only_in_case_are_refused_naming_both(previous):
 )
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=NotRefused,
     reason=(
         "whether names that differ only in Unicode normalization are refused on "
         "every platform or only where the volume folds them is the owner's call"
@@ -233,14 +237,16 @@ def test_names_that_differ_only_in_normalization_are_refused_naming_both(previou
 
 
 def refusal_of(data: bytes, workspace) -> str:
-    """The text of the refusal. A delivery that raises nothing is an
-    AssertionError, the type the strict xfail markers expect, so a missing
-    refusal reads XFAIL and a later fix reads XPASS(strict)."""
+    """The text of the refusal. A delivery that raises nothing is a NotRefused,
+    the one type the strict xfail markers expect, so a missing refusal reads XFAIL
+    and a later fix reads XPASS(strict). Any other failure in a case body (a
+    refusal that names one member, a previous tree that was lost) is a failure,
+    not an XFAIL."""
     try:
         deliver_zip(data, session_id=SESSION, workspace_root=workspace)
     except ValueError as exc:
         return str(exc)
-    raise AssertionError("the archive was delivered with one of two names lost")
+    raise NotRefused("the archive was delivered with one of two names lost")
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows maps names on extraction")
