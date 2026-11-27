@@ -159,6 +159,11 @@ def test_the_converter_names_the_shadowed_server_and_still_writes_the_rest(
 
     assert started == []
     written = scripts(results)
+    # The repeated server still gets its script, and it holds the command of the
+    # copy that is read, not the one written before it.
+    assert set(written) == {"files.sh", "notes.sh", "search.sh"}
+    assert NOTES_SECOND["command"] in written["notes.sh"]
+    assert SERVERS["notes"]["command"] not in written["notes.sh"]
     # The span comment names a line, and the repeat moves every later line.
     assert _command(written["files.sh"]) == _command(control["files.sh"])
     assert _command(written["search.sh"]) == _command(control["search.sh"])
