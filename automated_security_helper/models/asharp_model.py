@@ -3,7 +3,6 @@
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
-import json
 from pathlib import Path
 import re
 import uuid
@@ -69,6 +68,10 @@ from automated_security_helper.utils.undecodable_text import (
 )
 from automated_security_helper.utils.get_ash_version import get_ash_version
 from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
+from automated_security_helper.utils.repeated_keys import (
+    RepeatedKeyError,
+    loads_refusing_repeated_keys,
+)
 from automated_security_helper.utils.secret_masking import (
     SecretValueShape,
     mask_secrets_in_results,
@@ -1386,6 +1389,7 @@ class AshAggregatedResults(RecordModel):
 
         notes: List[str] = []
         unreadable: List[Any] = []
+        removed_entries: Dict[str, int] = {}
         try:
             config = AshConfig.model_validate(
                 v, context={TOLERATE_STORED_CONFIG: notes}
@@ -1394,7 +1398,9 @@ class AshAggregatedResults(RecordModel):
             # A results file keeps an environment reference as the file wrote
             # it, and a fixed-choice field (severity_threshold) cannot hold one.
             # Read with that field's default; any other refusal still fails.
-            kept, unreadable = without_unreadable_references(v, error)
+            kept, unreadable = without_unreadable_references(
+                v, error, removed_entries=removed_entries
+            )
             if not unreadable:
                 raise
             notes = []
@@ -1440,11 +1446,20 @@ class AshAggregatedResults(RecordModel):
             # In configure.md's words (Read values from the environment): the
             # command warns that the field reads as its default, then a command
             # that acts on it refuses or takes its own value.
+            left_out = removed_entries.get(field)
+            list_note = (
+                f" The field is a list, so {left_out} other "
+                f"{'entry is' if left_out == 1 else 'entries are'} left out "
+                "with it, not only the entries that hold a reference."
+                if left_out is not None
+                else ""
+            )
             ASH_LOGGER.warning(
                 f"The recorded configuration holds {reference} for {field}, a "
                 "value the scan read from the environment, and the field cannot "
-                "hold a reference, so it reads as its default. A command that "
-                "acts on it takes the value from its own configuration.",
+                f"hold a reference, so it reads as its default.{list_note} A "
+                "command that acts on it takes the value from its own "
+                "configuration.",
                 extra={"markup": False},
             )
         config._unreadable_references = unreadable
@@ -1704,6 +1719,16 @@ class AshAggregatedResults(RecordModel):
             if isinstance(results, list):
                 for index, finding in enumerate(results):
                     if not isinstance(finding, dict):
+                        # Named by its scanner, position and type, never its value.
+                        ASH_LOGGER.warning(
+                            shown_on_one_line(
+                                f"Entry {index} of the additional report of scanner "
+                                f"{scanner_name} is not an object "
+                                f"({type(finding).__name__}), so it is left out of "
+                                "the flat findings"
+                            ),
+                            extra=NO_MARKUP,
+                        )
                         continue
                     try:
                         flat_vuln = FlatVulnerability.from_additional_report(
@@ -1935,22 +1960,38 @@ class AshAggregatedResults(RecordModel):
             target_info.severity_counts.suppressed = count
 
     @classmethod
-    def from_json(cls, json_data: Union[str, Dict[str, Any]]) -> "AshAggregatedResults":
+    def from_json(
+        cls,
+        json_data: Union[str, Dict[str, Any]],
+        *,
+        source: str | Path | None = None,
+    ) -> "AshAggregatedResults":
         """Parse JSON data into an AshAggregatedResults instance.
 
         Args:
             json_data: Either a JSON string or dictionary containing the report data.
                 Must include metadata and findings fields.
+            source: The file the data came from, named in the warnings a read
+                gives about what it ignored (a top-level key the model does not
+                read, a key a record drops).
 
         Returns:
             AshAggregatedResults instance populated with the report data.
 
         Raises:
             ValidationError: If the JSON data is missing required fields or has invalid values.
+            RepeatedKeyError: If a JSON string writes a key twice in one object.
         """
-        if isinstance(json_data, str):
-            return cls.model_validate_json(json_data)
-        return cls.model_validate(json_data)
+        # The parsed copy is passed straight in and not kept: only the checks read
+        # it, and alive during the validation below it would be walked by every
+        # garbage collection that runs while the model is built.
+        with warning_of_dropped_keys(
+            source,
+            json_data if isinstance(json_data, dict) else results_document(json_data),
+        ) as context:
+            if isinstance(json_data, str):
+                return cls.model_validate_json(json_data, context=context)
+            return cls.model_validate(json_data, context=context)
 
     def save_model(self, output_dir: Path) -> None:
         """Save AshAggregatedResults as JSON alongside aggregated results.
@@ -2081,11 +2122,15 @@ class AshAggregatedResults(RecordModel):
         # UTF-8, as every writer of this file writes it: the platform's locale
         # encoding read it wrong, or refused it, on Windows.
         with open(json_path, encoding="utf-8") as f:
-            json_data = json.load(f)
+            json_data = loads_refusing_repeated_keys(f.read())
 
         # As ash report, ash merge and --use-existing read a results file: one
-        # warning says how many keys the records dropped, and from which file.
-        with warning_of_dropped_keys(json_path) as context:
+        # warning says how many keys the records dropped, and from which file,
+        # and one names the top-level keys the model does not read.
+        with warning_of_dropped_keys(
+            json_path,
+            results_document(json_data) if isinstance(json_data, str) else json_data,
+        ) as context:
             if isinstance(json_data, str):
                 return cls.model_validate_json(json_data, context=context)
             return cls.model_validate(json_data, context=context)
@@ -2186,8 +2231,80 @@ def _resolve_forward_refs() -> None:
 # tests/unit/plugins/test_entry_module_import_order.py.
 
 
+#: The context key under which the top-level keys a results file holds and the
+#: model does not define are counted, beside the record keys.
+_DROPPED_TOP_LEVEL_KEYS = "dropped_top_level_keys"
+
+#: A key name longer than this is reported by its length, not shown.
+_SHOWN_KEY_LIMIT = 64
+
+
+def results_document(text: Union[str, bytes]) -> Any:
+    """A results file's JSON, parsed only to check it beside the model's own validation.
+
+    Raises RepeatedKeyError (a ValueError) when one object writes a key twice: JSON
+    keeps only the last of the two, so the file does not say which section, finding
+    or row its producer meant. Returns None when the text is not JSON this parser
+    reads (not UTF-8, cut short, nested past the interpreter's limit); the model's
+    validation then refuses it with the description every reader already gives.
+    """
+    try:
+        return loads_refusing_repeated_keys(text)
+    except RepeatedKeyError:
+        raise
+    except (ValueError, RecursionError):
+        return None
+
+
+def _top_level_keys_of_results() -> frozenset:
+    """Every name a results file's top level can use for a field of the model."""
+    names: set = set()
+    for name, field in AshAggregatedResults.model_fields.items():
+        names.add(name)
+        if field.alias:
+            names.add(field.alias)
+        validation_alias = field.validation_alias
+        if isinstance(validation_alias, str):
+            names.add(validation_alias)
+        else:
+            for choice in getattr(validation_alias, "choices", ()):
+                if isinstance(choice, str):
+                    names.add(choice)
+    return frozenset(names)
+
+
+def _shown_key(key: str) -> str:
+    if len(key) > _SHOWN_KEY_LIMIT:
+        return f"a key of {len(key)} characters"
+    return f"'{key}'"
+
+
+def _runs_with_null_results(document: Any) -> List[int]:
+    """The positions in ``sarif.runs`` of the runs a results document writes with a
+    null ``results`` member.
+
+    Only the positions are returned, so nothing of the document is held past the
+    call. A run that leaves ``results`` out is not in the list: an absent member
+    reads as an empty list, where a null one states nothing.
+    """
+    sarif = document.get("sarif") if isinstance(document, dict) else None
+    runs = sarif.get("runs") if isinstance(sarif, dict) else None
+    if not isinstance(runs, list):
+        return []
+    return [
+        position
+        for position, run in enumerate(runs)
+        if isinstance(run, dict) and "results" in run and run["results"] is None
+    ]
+
+
 @contextmanager
-def warning_of_dropped_keys(source: str | Path) -> Iterator[Dict[str, int]]:
+def warning_of_dropped_keys(
+    source: str | Path | None,
+    document: Any = None,
+    *,
+    said_before: bool = False,
+) -> Iterator[Dict[str, int]]:
     """The validation context for reading a results file, as ash report, ash merge
     and --use-existing do:
     ``AshAggregatedResults.model_validate_json(text, context=context)``.
@@ -2196,17 +2313,73 @@ def warning_of_dropped_keys(source: str | Path) -> Iterator[Dict[str, int]]:
     define. When the file's records held others, one warning after the read says
     how many were dropped and from which file. It names neither a key nor its
     value, which come from the file.
+
+    *document* is the file's parsed JSON (``results_document``). When it holds
+    top-level keys the model does not define, which the read ignores, a second
+    warning names each one (a name longer than 64 characters by its length) and
+    the file, and never a value. A SARIF run the document writes with a null
+    ``results`` member reads as holding no results, and one more warning names the
+    field of each (``sarif.runs[1].results``) and the file, and never a value; a
+    run that leaves the member out is an empty one and is not named. Only those
+    names and positions are kept, not the document, so a reader that validates
+    the text and passes the parse in without keeping it has let go of the copy
+    before the model is built. *source* None says "results that name no file".
+    *said_before* counts without logging: a second read of a file the first read
+    already reported.
     """
-    context: Dict[str, int] = {_DROPPED_RECORD_KEYS: 0}
+    context: Dict[str, int] = {_DROPPED_RECORD_KEYS: 0, _DROPPED_TOP_LEVEL_KEYS: 0}
+    ignored: list = []
+    nulled: List[int] = []
+    if isinstance(document, dict):
+        defined = _top_level_keys_of_results()
+        ignored = [
+            key for key in document if isinstance(key, str) and key not in defined
+        ]
+        context[_DROPPED_TOP_LEVEL_KEYS] = len(ignored)
+        nulled = _runs_with_null_results(document)
+    # Held here until the read ends, a parsed copy of the text would be walked by
+    # every garbage collection that runs while the model is built.
+    del document
     yield context
+    if said_before:
+        return
     dropped = context[_DROPPED_RECORD_KEYS]
     if dropped:
         noun = "key" if dropped == 1 else "keys"
+        where = f"'{source}'" if source is not None else "results that name no file"
         ASH_LOGGER.warning(
             shown_on_one_line(
                 f"Dropped {dropped} {noun} that a refused-input record or a "
-                f"failed-input record does not define from '{source}'"
+                f"failed-input record does not define from {where}"
             )
+        )
+    head = (
+        f"The results in '{source}'"
+        if source is not None
+        else "Results that name no file"
+    )
+    if ignored:
+        count = len(ignored)
+        noun = "key" if count == 1 else "keys"
+        pronoun = "it" if count == 1 else "them"
+        ASH_LOGGER.warning(
+            shown_on_one_line(
+                f"{head} hold {count} top-level {noun} this version of ASH does "
+                f"not read: {', '.join(_shown_key(key) for key in ignored)}. "
+                "Nothing made from these results (a report, a comparison, merged "
+                f"or rewritten results) carries {pronoun}."
+            )
+        )
+    if nulled:
+        fields = ", ".join(f"sarif.runs[{position}].results" for position in nulled)
+        pronoun = "it" if len(nulled) == 1 else "them"
+        ASH_LOGGER.warning(
+            shown_on_one_line(
+                f"{head} write {fields} as null, which reads as no results. "
+                "Nothing made from these results (a report, a comparison, merged "
+                f"or rewritten results) holds a finding for {pronoun}."
+            ),
+            extra=NO_MARKUP,
         )
 
 

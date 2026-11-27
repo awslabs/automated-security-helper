@@ -71,6 +71,12 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
 from automated_security_helper.core.exceptions import ASHValidationError
 from automated_security_helper.utils.atomic_write import write_text_atomically
+from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
+from automated_security_helper.utils.repeated_keys import (
+    RepeatedKeyError,
+    loads_refusing_repeated_keys,
+)
+from automated_security_helper.utils.terminal_text import shown_on_one_line
 
 PathLike = Union[str, "os.PathLike[str]"]
 
@@ -398,6 +404,22 @@ class InnerRunRefusal:
 _MAX_OUTCOME_BYTES = 1 << 20
 
 
+def _not_read(path: Path, why: str) -> None:
+    """Say why the refusal record is not read as this run's, and give None.
+
+    Names the file and the reason, never anything the record held. The caller
+    reports the run as not completed either way."""
+    # Shown on one line: *why* can quote a key the record wrote, and a key
+    # holding a newline would start a line the file chose.
+    ASH_LOGGER.warning(
+        shown_on_one_line(
+            f"{path.as_posix()} is not read as this run's refusal record: {why}"
+        ),
+        extra=NO_MARKUP,
+    )
+    return None
+
+
 def read_refusal_outcome(
     output_dir: PathLike, run_id: str
 ) -> Optional[InnerRunRefusal]:
@@ -417,34 +439,48 @@ def read_refusal_outcome(
     )
     try:
         fd = os.open(path, flags)
-    except OSError:
+    except FileNotFoundError:
         return None
+    except OSError as error:
+        return _not_read(path, f"it cannot be opened ({type(error).__name__})")
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return None
+            return _not_read(path, "it is not a regular file")
         with open(fd, "rb") as handle:
             fd = -1
             # Read as bytes, so the cap is the bytes it names: a text-mode read
             # of the same count took characters, up to four bytes each.
             data = handle.read(_MAX_OUTCOME_BYTES + 1)
-    except (OSError, ValueError):
-        return None
+    except (OSError, ValueError) as error:
+        return _not_read(path, f"it cannot be read ({type(error).__name__})")
     finally:
         if fd != -1:
             os.close(fd)
     if len(data) > _MAX_OUTCOME_BYTES:
-        return None
+        return _not_read(
+            path,
+            f"it is larger than {_MAX_OUTCOME_BYTES} bytes, more than any refusal "
+            "record ASH writes",
+        )
     try:
-        record = json.loads(data.decode("utf-8"))
-    except (ValueError, RecursionError):
-        # ValueError: not UTF-8, or not JSON. RecursionError: a record nested
-        # deeper than the parser can follow, which is no record this ASH wrote.
-        return None
-    if not (
-        isinstance(record, dict)
-        and record.get("type") == InnerRunRecordType.REPORT_PATH_REFUSED
-        and _run_id_of(record) == run_id
-    ):
+        record = loads_refusing_repeated_keys(data.decode("utf-8"))
+    except RepeatedKeyError as error:
+        return _not_read(path, str(error))
+    except UnicodeDecodeError:
+        return _not_read(path, "it is not UTF-8")
+    except RecursionError:
+        # A record nested deeper than the parser can follow is no record this
+        # ASH wrote.
+        return _not_read(path, "it is nested deeper than the parser follows")
+    except ValueError:
+        return _not_read(path, "it is not JSON")
+    if not isinstance(record, dict):
+        return _not_read(path, "it is not a JSON object")
+    if record.get("type") != InnerRunRecordType.REPORT_PATH_REFUSED:
+        # A record of another kind. The silence of another run's record or of
+        # one with no run id below is by design: a leftover is not this run's.
+        return _not_read(path, "it is not a refusal record")
+    if _run_id_of(record) != run_id:
         return None
     metadata = record.get("metadata") or {}
     recorded_dir = metadata.get("output_dir")
@@ -471,6 +507,11 @@ def existing_results_problem(results: object) -> Optional[str]:
                 f"({checkpoint.get('message') or 'its reports were refused'}), so it "
                 "holds no complete scan"
             )
+    if _rows_count_findings_with_no_sarif_report(results):
+        return (
+            "records findings in its scanner rows but holds no SARIF report, so "
+            "its findings cannot be reported"
+        )
     if (
         getattr(results, "scanner_results", None)
         or getattr(results, "workspace", None) is not None
@@ -481,6 +522,28 @@ def existing_results_problem(results: object) -> Optional[str]:
         "holds no scanner results and no findings, as a run that stopped before "
         "its scan recorded anything leaves"
     )
+
+
+def _rows_count_findings_with_no_sarif_report(results: object) -> bool:
+    """Whether the file holds no SARIF report while a scanner row counts
+    findings: it left out its ``sarif`` key, or wrote it as null. The model's
+    default report would then stand in for the one the file lacks, and the
+    findings would be reported as none.
+
+    The value is read, not only whether the key was written: a null is a key in
+    ``model_fields_set`` that holds no report."""
+    if getattr(results, "workspace", None) is not None:
+        return False
+    if (
+        "sarif" in getattr(results, "model_fields_set", {"sarif"})
+        and getattr(results, "sarif", True) is not None
+    ):
+        return False
+    for row in (getattr(results, "scanner_results", None) or {}).values():
+        count = getattr(row, "finding_count", 0)
+        if isinstance(count, int) and count > 0:
+            return True
+    return False
 
 
 def _holds_findings(results: object) -> bool:

@@ -307,6 +307,7 @@ from automated_security_helper.core.unified_metrics import (
 from automated_security_helper.models.asharp_model import (
     AshAggregatedResults,
     new_report_id,
+    results_document,
     warning_of_dropped_keys,
 )
 from automated_security_helper.models.asharp_model import (
@@ -598,16 +599,19 @@ def load_shard_results(
     for target in targets:
         results_file = resolve_results_file(target)
         try:
-            with (
-                open(results_file, "r", encoding="utf-8") as handle,
-                warning_of_dropped_keys(results_file) as context,
-            ):
+            with open(results_file, "r", encoding="utf-8") as handle:
+                text = handle.read()
+            # A key a shard writes twice refuses the merge, as any other file
+            # that cannot be read as one document does; a top-level key the
+            # model does not read is named with the shard's file. The parsed copy
+            # is not kept while the model is built from the text.
+            with warning_of_dropped_keys(
+                results_file, results_document(text)
+            ) as context:
                 loaded.append(
                     (
                         results_file,
-                        AshAggregatedResults.model_validate_json(
-                            handle.read(), context=context
-                        ),
+                        AshAggregatedResults.model_validate_json(text, context=context),
                     )
                 )
         except ShardCoverageError:
@@ -1684,6 +1688,75 @@ def _refuse_shards_without_a_config(
         )
 
 
+def _indexes_without_an_artifact(node: Any, artifacts: list) -> bool:
+    """Whether an artifact location in *node* (a result as plain JSON) names its
+    file by an artifact index the run does not list, and holds no uri of its own.
+    The walk is the fold's: ``artifactLocation`` and ``analysisTarget``, never
+    inside ``properties``."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "properties":
+                continue
+            if key in ("artifactLocation", "analysisTarget") and isinstance(
+                value, dict
+            ):
+                index = value.get("index")
+                if (
+                    isinstance(index, int)
+                    and not isinstance(index, bool)
+                    and index >= 0
+                    and value.get("uri") is None
+                    and (
+                        index >= len(artifacts)
+                        or artifacts[index].get("location") is None
+                    )
+                ):
+                    return True
+            if _indexes_without_an_artifact(value, artifacts):
+                return True
+    elif isinstance(node, list):
+        return any(_indexes_without_an_artifact(item, artifacts) for item in node)
+    return False
+
+
+def _report_artifact_indexes_without_an_artifact(
+    path: Path, results: AshAggregatedResults
+) -> None:
+    """Name the findings of one shard that give their file only as an artifact
+    index their run does not list. The fold drops such an index (and the base
+    shard keeps it), so the merged finding holds no file location; this says
+    which findings, never what the index was."""
+    if results.sarif is None:
+        return
+    where: List[str] = []
+    for run_number, run in enumerate(results.sarif.runs):
+        artifacts = [
+            artifact.model_dump(by_alias=True, exclude_none=True, mode="json")
+            for artifact in (run.artifacts or [])
+        ]
+        for result_number, result in enumerate(run.results or []):
+            dumped = result.model_dump(by_alias=True, exclude_none=True, mode="json")
+            if _indexes_without_an_artifact(dumped, artifacts):
+                where.append(f"sarif.runs[{run_number}].results[{result_number}]")
+    if not where:
+        return
+    shown = ", ".join(where[:10])
+    if len(where) > 10:
+        shown += f", and {len(where) - 10} more"
+    noun, pronoun, verb = (
+        ("finding names its", "it", "an artifact index")
+        if len(where) == 1
+        else ("findings name their", "them", "an artifact index")
+    )
+    ASH_LOGGER.warning(
+        _shown_lines(
+            f"In {_shown(path)}, {len(where)} {noun} file by {verb} its run does "
+            f"not list ({shown}), so the merged results hold {pronoun} without a "
+            "file location."
+        )
+    )
+
+
 def merge_shard_results(
     loaded: Sequence[Tuple[Path, AshAggregatedResults]],
     require_scanner_completion: bool = False,
@@ -1733,6 +1806,9 @@ def merge_shard_results(
     _report_scanners_no_shard_selected(shards)
     if require_scanner_completion:
         _verify_shard_contributions(shards)
+
+    for shard_path, shard_results, _ in shards:
+        _report_artifact_indexes_without_an_artifact(shard_path, shard_results)
 
     merged = shards[0][1].model_copy(deep=True)
     # Without each shard's records about its own run: its completion marker, a

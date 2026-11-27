@@ -62,6 +62,7 @@ from automated_security_helper.core.enums import (
 from automated_security_helper.core.exceptions import ASHConfigValidationError
 from automated_security_helper.models.asharp_model import (
     AshAggregatedResults,
+    results_document,
     warning_of_dropped_keys,
 )
 from automated_security_helper.plugins import ash_plugin_manager
@@ -1187,10 +1188,12 @@ def report_command(
     # render a report for any scan whose results were not pure cp1252.
     try:
         with open(results_file, "r", encoding="utf-8") as f:
-            with warning_of_dropped_keys(results_file) as context:
-                model = AshAggregatedResults.model_validate_json(
-                    f.read(), context=context
-                )
+            text = f.read()
+        # Checked once beside the model's own parse: a key written twice, and a
+        # top-level key the model does not read, are named, not dropped silently.
+        # The parsed copy is not kept while the model is built from the text.
+        with warning_of_dropped_keys(results_file, results_document(text)) as context:
+            model = AshAggregatedResults.model_validate_json(text, context=context)
     except Exception as e:
         # Not str(e): pydantic's text quotes the input, and this file holds
         # finding snippets. On one line: the path is the --output-dir as given.

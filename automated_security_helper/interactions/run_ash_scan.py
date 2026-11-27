@@ -137,7 +137,11 @@ from automated_security_helper.interactions.run_ash_nix import (
     nix_executable_for_this_run,
     run_ash_nix,
 )
-from automated_security_helper.models.asharp_model import AshAggregatedResults
+from automated_security_helper.models.asharp_model import (
+    AshAggregatedResults,
+    results_document,
+    warning_of_dropped_keys,
+)
 from automated_security_helper.models.workspace import (
     ProjectRunStatus,
     WorkspaceExitCode,
@@ -176,6 +180,10 @@ from automated_security_helper.utils.converter_refusals import inert_text
 from automated_security_helper.utils.directory_refusals import output_dir_unmakeable
 from automated_security_helper.utils.error_text import error_text, log_unexpected_error
 from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP, escape_markup
+from automated_security_helper.utils.repeated_keys import (
+    RepeatedKeyError,
+    loads_refusing_repeated_keys,
+)
 from automated_security_helper.utils.output_dir_links import (
     OUTPUT_RESULT_FILES,
     OUTPUT_WORKING_DIRS,
@@ -1104,7 +1112,11 @@ def _read_back_inner_results(
     try:
         with open(output_file, mode="r", encoding="utf-8") as f:
             content = f.read()
-        return AshAggregatedResults.model_validate_json(content)
+        # A key written twice is refused as any malformed results file is, and a
+        # top-level key a newer image wrote that this ASH does not read is named.
+        # The parsed copy is not kept while the model is built from the text.
+        with warning_of_dropped_keys(output_file, results_document(content)) as context:
+            return AshAggregatedResults.model_validate_json(content, context=context)
     except (ValidationError, ValueError) as e:
         # UnicodeDecodeError is a ValueError, so the read is inside the handler.
         logger.error(
@@ -6833,6 +6845,75 @@ def _is_a_regular_report_file(path: Path) -> bool:
         return False
 
 
+class _WrittenSarifUnread(Exception):
+    """The written SARIF report cannot be read as a whole; the text says why."""
+
+
+def _read_written_sarif(
+    path: Path,
+) -> Tuple[Dict[str, Any], Optional[str], Optional[str]]:
+    """The written SARIF report as a mapping with a ``runs`` list, why it is not
+    one, and the repeated key it writes, if any: ``(document, why_unread,
+    repeated_key)``.
+
+    A key written twice does not make the report unreadable. JSON keeps only the
+    last copy, which is the copy the exit code has always counted; the caller
+    reads it, names the repeat, and keeps the count from falling below the
+    scan's own, since an earlier copy may hold what the last one lacks."""
+    repeated_key: Optional[str] = None
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        try:
+            document = loads_refusing_repeated_keys(text)
+        except RepeatedKeyError as error:
+            repeated_key = str(error)
+            document = json.loads(text)
+    except UnicodeDecodeError:
+        return {}, "it is not UTF-8", None
+    except RecursionError:
+        return {}, "it is nested deeper than the parser follows", None
+    except ValueError:
+        return {}, "it is not JSON", None
+    except OSError as error:
+        return {}, f"it cannot be read ({type(error).__name__})", None
+    if not isinstance(document, dict):
+        return {}, "it is not a JSON object", None
+    if not isinstance(document.get("runs"), list):
+        return {}, "it holds no list of runs", None
+    return document, None, repeated_key
+
+
+def _warn_of_a_repeated_sarif_key(path: Path, repeated_key: str) -> None:
+    """Say that the exit code counted the last copy of a key the report repeats."""
+    ASH_LOGGER.warning(
+        shown_on_one_line(
+            f"{path.name} writes a key twice ({repeated_key}); the exit code "
+            f"reads the last copy of it, and its count is not below the "
+            f"scan's own"
+        ),
+        extra=NO_MARKUP,
+    )
+
+
+def _warn_of_invalid_sarif_elements(path: Path, named: List[str]) -> None:
+    """Name the elements of the written report that are not valid results.
+
+    Naming them never lowers the count: each is read as a result with no level
+    where it can be read, and counts as one finding where it cannot."""
+    shown = ", ".join(named[:10])
+    if len(named) > 10:
+        shown += f", and {len(named) - 10} more"
+    ASH_LOGGER.warning(
+        shown_on_one_line(
+            f"{path.name} holds {len(named)} element(s) that are not valid "
+            f"results: {shown}. They are read as results with no level where "
+            f"they can be read, and one that cannot counts as one finding"
+        ),
+        extra=NO_MARKUP,
+    )
+
+
 def _gating_actionable_count(
     results: AshAggregatedResults,
     opts: ScanOptions,
@@ -6923,10 +7004,27 @@ def _gating_actionable_count(
         and report_sarif_written_this_run is not False
     ):
         try:
-            with open(sarif_file, encoding="utf-8") as f:
-                sarif_json = json.load(f)  # nosec
+            sarif_json, why_unread, repeated_key = _read_written_sarif(sarif_file)
+            if why_unread is not None:
+                # The count stays the model's, and the exit code's source is said.
+                raise _WrittenSarifUnread(why_unread)
+            if repeated_key is not None:
+                _warn_of_a_repeated_sarif_key(sarif_file, repeated_key)
 
             sarif_active = 0
+            # Elements that are not valid results, named in one warning. A
+            # non-object result is read as a result with no level (MEDIUM) and no
+            # suppression, as it always has been; whether that counts depends on
+            # its scanner's threshold and on --min-severity, like any result.
+            invalid_elements: List[str] = []
+            # Elements whose reading raised. Before the report was named, one of
+            # them sent the whole count to the model's; each now counts as one
+            # finding of unknown severity, and the count is never below the
+            # model's (see below). A key the report writes twice is treated the
+            # same way: the last copy is what is read, but the first copy may
+            # hold findings the last one does not, so the count is also never
+            # below the model's.
+            unreadable = 1 if repeated_key is not None else 0
             # The --min-severity question is answered on the file the count is
             # taken from. The model's own results can hold other findings: a
             # report phase over saved results writes this run's report from
@@ -6934,35 +7032,130 @@ def _gating_actionable_count(
             # Judging the model's results against a count made from the file
             # read a run whose only finding sat in the file as having none.
             file_has_qualifying = False
-            for sarif_run in sarif_json.get("runs", []):
-                for r in sarif_run.get("results", []):
-                    # A suppression hides the result only when it is in effect:
-                    # one whose state is rejected or underReview (SARIF 3.35.4)
-                    # was never an approval, so the finding counts and the scan
-                    # exits non-zero, as the per-scanner counts, the flat finding
-                    # and the workspace verdict already read it.
-                    if is_result_suppressed(r):
-                        continue
-                    # The one actionability rule, with the shared lookup: the
-                    # same threshold and the same severity reading the
-                    # --min-severity filter below applies to the model's results.
-                    if not _result_fails_its_scanner_threshold(
-                        r, threshold_for, sarif_run
-                    ):
+            # What an element that cannot be judged counts as: one finding read
+            # at the severity a result with no level is read at (MEDIUM). It
+            # then meets --min-severity like any result, so a minimum above
+            # that one is still answered by the model's own results.
+            unreadable_qualifies = _SEVERITY_RANK[MinSeverity.MEDIUM] >= min_sev_rank
+            # Set when such an element was counted as a finding. A repeated key
+            # stands for the findings its first copy may hold.
+            unjudged_counted = repeated_key is not None
+            for run_number, sarif_run in enumerate(sarif_json["runs"]):
+                if not isinstance(sarif_run, dict):
+                    # No results can be taken from it, and it cannot be judged:
+                    # it counts as one finding of unknown severity.
+                    invalid_elements.append(f"runs[{run_number}]")
+                    unreadable += 1
+                    sarif_active += 1
+                    unjudged_counted = True
+                    continue
+                # An absent `results` is an empty list. A null is named, and
+                # the count is never below the model's, but it adds no finding
+                # of its own: it states nothing, so a scan the model counts as
+                # clean stays clean, and a scan it counts findings in keeps
+                # them. Any other value that is not a list (an object, a
+                # string, a boolean, a number) cannot be walked as results: it
+                # counts as one finding, and the count is never below the
+                # model's.
+                run_results = sarif_run.get("results", [])
+                if run_results is None:
+                    invalid_elements.append(f"runs[{run_number}].results")
+                    unreadable += 1
+                    continue
+                if not isinstance(run_results, list):
+                    invalid_elements.append(f"runs[{run_number}].results")
+                    unreadable += 1
+                    sarif_active += 1
+                    unjudged_counted = True
+                    continue
+                for result_number, r in enumerate(run_results):
+                    if not isinstance(r, dict):
+                        # Counted below as it always was, and named.
+                        invalid_elements.append(
+                            f"runs[{run_number}].results[{result_number}]"
+                        )
+                    try:
+                        # A suppression hides the result only when it is in
+                        # effect: one whose state is rejected or underReview
+                        # (SARIF 3.35.4) was never an approval, so the finding
+                        # counts and the scan exits non-zero, as the per-scanner
+                        # counts, the flat finding and the workspace verdict
+                        # already read it.
+                        if is_result_suppressed(r):
+                            continue
+                        # The one actionability rule, with the shared lookup:
+                        # the same threshold and the same severity reading the
+                        # --min-severity filter below applies to the model's
+                        # results.
+                        if not _result_fails_its_scanner_threshold(
+                            r, threshold_for, sarif_run
+                        ):
+                            continue
+                        # Rank as _severity_filters_finding ranks a model
+                        # result: the one severity rule
+                        # (utils.severity_ladder.result_severity) reads a
+                        # result's JSON form too.
+                        qualifies = (
+                            _SEVERITY_RANK.get(_resolve_result_severity(r), 1)
+                            >= min_sev_rank
+                        )
+                    except (AttributeError, TypeError, KeyError, ValueError):
+                        # What a malformed mapping raises. The result cannot be
+                        # judged, so it counts as one finding of unknown
+                        # severity: it is never dropped.
+                        invalid_elements.append(
+                            f"runs[{run_number}].results[{result_number}]"
+                        )
+                        unreadable += 1
+                        sarif_active += 1
+                        unjudged_counted = True
                         continue
                     sarif_active += 1
-                    # Rank as _severity_filters_finding ranks a model result:
-                    # the one severity rule (utils.severity_ladder.result_severity)
-                    # reads a result's JSON form too.
-                    if (
-                        _SEVERITY_RANK.get(_resolve_result_severity(r), 1)
-                        >= min_sev_rank
-                    ):
+                    if qualifies:
                         file_has_qualifying = True
-            actionable_findings = sarif_active + non_sarif_actionable
-            counted_in_file = file_has_qualifying or non_sarif_qualifying
-        except Exception:  # nosec B110
-            pass  # Fall through to the unified-metrics count
+            if unreadable:
+                # Before the elements were named, one that raised sent the count
+                # to the model's whole, and the --min-severity check then judged
+                # the model's own results. Here the count is the larger of that
+                # and what the report holds with each unreadable element
+                # counted, so it is never below the model's count. What
+                # --min-severity then asks is answered on the report where the
+                # report can answer it (a counted result, or an element read at
+                # MEDIUM, at or above the minimum); where it cannot, the model's
+                # own results are judged, as they were before the elements
+                # were named.
+                actionable_findings = max(
+                    actionable_findings, sarif_active + non_sarif_actionable
+                )
+                if (
+                    file_has_qualifying
+                    or non_sarif_qualifying
+                    or (unjudged_counted and unreadable_qualifies)
+                ):
+                    counted_in_file = True
+            else:
+                actionable_findings = sarif_active + non_sarif_actionable
+                counted_in_file = file_has_qualifying or non_sarif_qualifying
+            if invalid_elements:
+                _warn_of_invalid_sarif_elements(sarif_file, invalid_elements)
+        except _WrittenSarifUnread as unread:
+            ASH_LOGGER.warning(
+                shown_on_one_line(
+                    f"The exit code counts the scan's findings, not "
+                    f"{sarif_file.name}: {unread}"
+                ),
+                extra=NO_MARKUP,
+            )
+        except Exception as error:  # nosec B110
+            # Fall through to the unified-metrics count, saying so.
+            ASH_LOGGER.warning(
+                shown_on_one_line(
+                    f"The exit code counts the scan's findings, not "
+                    f"{sarif_file.name}: it could not be counted "
+                    f"({type(error).__name__})"
+                ),
+                extra=NO_MARKUP,
+            )
 
     if min_sev_rank > 0 and actionable_findings > 0:
         if counted_in_file is not None:

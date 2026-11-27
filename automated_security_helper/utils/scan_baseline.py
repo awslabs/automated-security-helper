@@ -63,7 +63,7 @@ def read_baseline(path: Path, *, source_dir: Path, output_dir: Path) -> ScanBase
                 data = stream.read()
         finally:
             opened.close()
-        results = parse_full_scan_results(data)
+        results = parse_full_scan_results(data, source=path)
         findings = tuple(unique_findings(results, "Baseline"))
     except (ScanResultsRefused, OSError, ValueError) as exc:
         raise BaselineRefused(getattr(exc, "reason", str(exc))) from exc
@@ -80,6 +80,12 @@ def check_baseline_scope(
         if old_source != scan_source:
             raise BaselineRefused("the baseline scanned a different directory")
         return []
+    if old_source is not None and not isinstance(old_source, str):
+        not_text = (
+            "The baseline's metadata.scan_source is not text, so the scan "
+            "directories cannot be compared reliably."
+        )
+        return [not_text]
     return ["The scan directories cannot be compared reliably."]
 
 

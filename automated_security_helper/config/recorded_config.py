@@ -26,7 +26,7 @@ the warning the load logged.
 from __future__ import annotations
 
 import copy
-from typing import Any, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
 
 from automated_security_helper.core.exceptions import ASHConfigValidationError
 
@@ -111,7 +111,7 @@ def _a_choice_refused(item: Any) -> bool:
 
 
 def without_unreadable_references(
-    data: Any, error: Any
+    data: Any, error: Any, *, removed_entries: Optional[Dict[str, int]] = None
 ) -> Tuple[Any, List[UnreadableReference]]:
     """``data`` without each field whose refusal is a reference it cannot hold.
 
@@ -120,12 +120,20 @@ def without_unreadable_references(
     ``data`` and no fields, and the caller raises ``error``. A reference in a
     list (a fixed-choice item of a scanner's ``additional_formats``, an
     ``output_formats`` entry) takes the whole list out, so the field is its
-    default, not a list with one item missing.
+    default, not a list with one item missing. When *removed_entries* is given,
+    each list taken out is recorded in it by field with the number of entries
+    it held beyond the ones that hold a reference, so the caller can say what
+    the rule discarded besides what it names. A list whose every entry holds a
+    reference is not recorded: nothing was taken out that was not named.
     """
     if not isinstance(data, dict):
         return data, []
     kept = copy.deepcopy(data)
     found: List[UnreadableReference] = []
+    #: The list entries, by field, that hold a reference.
+    holding: Dict[str, Set[int]] = {}
+    #: The size of each list taken out, by field.
+    sizes: Dict[str, int] = {}
     for item in error.errors():
         value = item.get("input")
         if not _is_reference(value) or not _a_choice_refused(item):
@@ -140,20 +148,33 @@ def without_unreadable_references(
         # the index, which the pop below cannot walk, so the record reported
         # the field handled and removed nothing, and the whole recorded
         # config stayed unreadable.
+        entry_index: Optional[int] = None
         for position, segment in enumerate(path):
             if isinstance(segment, int):
+                entry_index = segment
                 path = path[:position]
                 break
         if not path:
             return data, []
         field = ".".join(str(segment) for segment in path)
+        if entry_index is not None:
+            holding.setdefault(field, set()).add(entry_index)
         if field not in {known for known, _ in found}:
             found.append((field, value))
         node: Any = kept
         for segment in path[:-1]:
             node = node.get(segment) if isinstance(node, dict) else None
         if isinstance(node, dict):
-            node.pop(path[-1], None)
+            taken_out = node.pop(path[-1], None)
+            if isinstance(taken_out, list) and field not in sizes:
+                sizes[field] = len(taken_out)
+    if removed_entries is not None:
+        for field, size in sizes.items():
+            # Only what the rule discarded besides the entries that hold a
+            # reference, which the caller names already.
+            others = size - len(holding.get(field, ()))
+            if others > 0:
+                removed_entries[field] = others
     return kept, found
 
 
