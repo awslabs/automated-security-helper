@@ -12,7 +12,11 @@ from automated_security_helper.plugin_modules.ash_trivy_plugins.trivy_repo_scann
     TrivyRepoScanner,
 )
 from tests.unit.data_loss.dl_kit.dl_mutations import with_member
-from tests.unit.data_loss.dl_kit.dl_oracle import assert_no_ash_warning, assert_refusal
+from tests.unit.data_loss.dl_kit.dl_oracle import (
+    assert_ash_warning_naming,
+    assert_no_ash_warning,
+    assert_refusal,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -52,12 +56,21 @@ def test_empty_field_no_options_is_accepted(options):
 @pytest.mark.parametrize(
     ("section", "needles"),
     [
-        ({"options": {"ignore_unfixed": "sometimes"}}, ("ignore_unfixed",)),
-        ({"options": {"scan_timeout": 0}}, ("scan_timeout",)),
-        ({"options": {"skip_dirs": ["x"]}}, ("scanner 'trivy-repo'", "skip_dirs")),
+        (
+            {"options": {"ignore_unfixed": "sometimes"}},
+            ("scanners.trivy-repo.options.ignore_unfixed",),
+        ),
+        (
+            {"options": {"scan_timeout": 0}},
+            ("scanners.trivy-repo.options.scan_timeout",),
+        ),
+        (
+            {"options": {"skip_dirs": ["x"]}},
+            ("scanners.trivy-repo.options", "scanner 'trivy-repo'", "skip_dirs"),
+        ),
         (
             {"options": {"ignore_unfix": True}},
-            ("did you mean 'ignore_unfixed'",),
+            ("scanners.trivy-repo.options", "did you mean 'ignore_unfixed'"),
         ),
     ],
     ids=["wrong-type", "out-of-range", "unknown-option", "typo-option"],
@@ -88,10 +101,29 @@ def test_repeated_key_another_spelling_holding_an_unknown_option_is_refused(spel
     with pytest.raises(ASHConfigValidationError) as excinfo:
         _check(document)
 
-    assert_refusal(excinfo, ASHConfigValidationError, f"scanners.{spelling}.options")
+    assert_refusal(
+        excinfo,
+        ASHConfigValidationError,
+        f"scanners.{spelling}.options",
+        "skip_dirs",
+    )
 
 
-def test_the_siblings_of_a_refused_section_are_not_mistaken_for_it():
-    document = with_member(DOC, "/scanners", "extra-plugin", {"enabled": True})
+def test_the_siblings_of_a_refused_section_are_not_mistaken_for_it(capture):
+    document = with_member(
+        _with_section({"options": {"skip_dirs": ["x"]}}),
+        "/scanners",
+        "extra-plugin",
+        {"enabled": True},
+    )
 
-    assert _check(document) is None
+    with pytest.raises(ASHConfigValidationError) as excinfo:
+        _check(document)
+
+    assert_refusal(excinfo, ASHConfigValidationError, "scanners.trivy-repo.options")
+    assert "extra-plugin" not in str(excinfo.value)
+    # The section no loaded plugin reads is named as not checked, apart from the
+    # refusal of the section that is read.
+    assert_ash_warning_naming(
+        capture, "Options in scanners.extra-plugin were not checked"
+    )
