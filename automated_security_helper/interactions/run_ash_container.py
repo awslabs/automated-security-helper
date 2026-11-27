@@ -1447,12 +1447,15 @@ def _directory_in(direct_url: object) -> Path | None:
 
 
 def _recorded_direct_url() -> object:
-    """This package's direct_url.json record, parsed, or None."""
+    """This package's direct_url.json record, parsed, or None.
+
+    A record that cannot be read, or that is not a JSON object, is named at
+    WARNING and read as None: it names no source tree, and says so."""
     direct_url_json_path = _direct_url_json_path()
     if direct_url_json_path is None:
         return None
     try:
-        return loads_refusing_repeated_keys(
+        record = loads_refusing_repeated_keys(
             direct_url_json_path.read_text(encoding="utf-8")
         )
     except OSError:
@@ -1467,14 +1470,18 @@ def _recorded_direct_url() -> object:
             reason = repeated_key_text(error)
         else:
             reason = str(error)
-        ASH_LOGGER.warning(
-            shown_on_one_line(
-                f"direct_url.json at {direct_url_json_path.as_posix()} could not be "
-                f"read as an install record ({reason}), so no ASH source tree it "
-                "names is used."
-            )
+    else:
+        if isinstance(record, dict):
+            return record
+        reason = "it is not a JSON object"
+    ASH_LOGGER.warning(
+        shown_on_one_line(
+            f"direct_url.json at {direct_url_json_path.as_posix()} could not be "
+            f"read as an install record ({reason}), so no ASH source tree it "
+            "names is used."
         )
-        return None
+    )
+    return None
 
 
 def _recorded_source_tree() -> Path | None:

@@ -282,7 +282,9 @@ def test_a_recorded_tree_is_the_local_dockerfile(ash, tmp_path):
     assert found == tree / "Dockerfile"
 
 
-@pytest.mark.parametrize("kind", ["undecodable", "truncated", "repeated-url"])
+@pytest.mark.parametrize(
+    "kind", ["undecodable", "truncated", "too-deep", "repeated-url"]
+)
 def test_an_unreadable_record_is_named_when_the_local_build_has_no_tree(
     ash, tmp_path, capture, kind
 ):
@@ -294,6 +296,9 @@ def test_an_unreadable_record_is_named_when_the_local_build_has_no_tree(
     elif kind == "truncated":
         ash.write_record(cut_inside(json_text(document), '"dir_info"'))
         needles = ("direct_url.json",)
+    elif kind == "too-deep":
+        ash.write_record("[" * 100000)
+        needles = ("direct_url.json", "nests too deeply")
     else:
         ash.write_record(
             json_text_with_repeated_member(
@@ -307,6 +312,30 @@ def test_an_unreadable_record_is_named_when_the_local_build_has_no_tree(
 
     assert_ash_warning_naming(capture, *needles)
     assert_not_echoed(ash_messages(capture))
+
+
+@pytest.mark.parametrize("kind", ["null", "list", "string"])
+def test_a_record_that_is_not_an_object_is_named_when_the_local_build_has_no_tree(
+    ash, tmp_path, capture, kind
+):
+    tree = make_source_tree(tmp_path)
+    document = {"url": tree.as_uri(), "dir_info": {}}
+    # The list holds a record that would name the tree, one level too deep to be
+    # read as it. The string holds the canary, which no message may repeat.
+    records = {"null": None, "list": [document], "string": "v" + CANARY}
+    ash.write_record(json_text(records[kind]))
+
+    with pytest.raises(FileNotFoundError):
+        rac._find_dockerfile("LOCAL")
+    texts = ash_messages(capture)
+
+    assert_ash_warning_naming(
+        capture,
+        "direct_url.json at ",
+        "could not be read as an install record (it is not a JSON object)",
+        "so no ASH source tree it names is used",
+    )
+    assert_not_echoed(texts)
 
 
 @pytest.mark.parametrize("row", KEY_ROWS, ids=KEY_ROW_IDS)
