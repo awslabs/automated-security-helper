@@ -2149,13 +2149,34 @@ class ScannerPluginBase(PluginBase, Generic[T]):
 
         Returns:
             (final_args, results_file, subprocess_env) where subprocess_env is
-            the tool's whole environment, or None to inherit the parent's. A dict
-            is not merged with os.environ: a name it leaves out is absent from the
-            child even when the parent holds it, which is how a scanner keeps a
-            variable from its tool (KICS and Dependency-Check build theirs from
-            ``snapshot_environ()`` less the names they remove). ASH adds only its
-            own settings on the way to the child (the offline, runtime-compat and
-            uv variables) and drops PATH entries that are not anchored.
+            the environment the tool starts from, or None to start from the
+            parent's. A dict is not merged with os.environ: a name it leaves out
+            is absent from the child even when the parent holds it, which is how
+            a scanner keeps a variable from its tool (KICS and Dependency-Check
+            build theirs from ``snapshot_environ()`` less the names they remove).
+
+            The child does not always get the dict as it is. ASH adds its own
+            settings (the offline, runtime-compat and uv variables, and its
+            decision on in-tree tools, ``ASH_ALLOW_IN_TREE_TOOLS``), drops a
+            ``UV_PYTHON`` that names an interpreter inside the scanned tree, and
+            cleans PATH (``_spawn_env``): an entry that is relative or empty
+            goes, and so does one inside the scanned trees unless the operator
+            allows in-tree tools. A PATH with no entry left, or set to the empty
+            string, becomes the system's default directories; a PATH that is not
+            set stays unset.
+
+            With the scanner sandbox on, the child starts from the sandbox
+            plan's environment instead: the dict reduced to the sandbox's
+            allowlist. That is the fixed names, the ``LC_``, ``ASH_``, ``UV_``
+            and ``PYTHON`` prefixes, the names the operator lists, and the
+            ``env_prefixes`` and ``env_names`` the scanner declares (a scanner
+            whose declaration follows its options gets them only when the
+            operator names it in ``sandbox.env_scanners``). A name that marks a
+            credential, and a URL value that carries a login, are dropped
+            unless the scanner names the variable in ``env_names``. HOME is set
+            to the home directory the policy hides from the tool. The offline
+            variables and the PATH cleaning are applied to that environment
+            too.
         """
         raise NotImplementedError(
             f"{self.__class__.__name__} must implement _execute_scan() "
