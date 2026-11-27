@@ -218,10 +218,10 @@ def test_a_file_nested_past_the_reader_is_named_not_raised(tmp_path, capture):
 def test_a_bad_entry_leaves_the_whole_framework_list_unapplied(
     tmp_path, capture, names, bad, token
 ):
-    # The list is left unapplied at base too (checkov_scanner.py base 1610 tests
-    # that every entry is text), so the count alone cannot tell the two apart.
-    # What the tip adds is the WARNING naming the file, the key and the entry
-    # (_file_list, tip 1521-1564): the case asserts it, and is red at base.
+    # One entry that is not text leaves the file's whole framework list
+    # unapplied, because a list that narrows the scan must not be applied in
+    # part. The operator is told: a warning names the file, the key and the
+    # entry's position.
     index = bad % len(names)
     items = list(names)
     items[index] = token

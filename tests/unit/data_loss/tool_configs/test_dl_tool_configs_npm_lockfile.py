@@ -188,13 +188,10 @@ def test_a_repeated_packages_key_gives_no_identity_and_is_named(tmp_path, captur
     )
 
 
-def _base_entry_count(text: str) -> int:
-    """How many entries the unchanged reader gives for *text*.
-
-    It reads with a plain json.loads, so the last writing of a repeated member
-    wins (base package_identity.py:135 and 148-149), and it keeps every entry
-    with a key and an object value (182-183).
-    """
+def _last_writing_entry_count(text: str) -> int:
+    """How many entries a reader that keeps the last writing of a repeated
+    member finds in *text*: every key with an object value, the root key left
+    out."""
     data = json.loads(text)
     packages = data.get("packages") if isinstance(data, dict) else None
     if not isinstance(packages, dict):
@@ -203,23 +200,23 @@ def _base_entry_count(text: str) -> int:
 
 
 def test_a_packages_key_written_twice_is_named_and_gives_no_entries(tmp_path, capture):
-    # Measured reading. Base (package_identity.py:135, 148-149, 182-194) reads
-    # the last "packages" block and gives its four entries, each line taken from
-    # the key's first textual occurrence. The tip (200-207) writes one WARNING
-    # naming the file and the key and answers None, so no entry is given. The
-    # trivy converter (tip _trivy_scanner_base.py:2742-2763, base 2616-2635)
-    # then resolves no location, leaves a grouped result whole and reports one
-    # result where base split it into one per copy. The refusal is named, so
-    # the lower count is the refusal's, not a silent loss.
+    # A reader that keeps the last "packages" block would give its four entries,
+    # while each line comes from the key's first written occurrence, so an entry
+    # could be paired with another's location. The lockfile is refused instead:
+    # no entry is given, and one warning names the file and the key. A package
+    # scoped suppression then matches nothing in it, and dependency results
+    # located in it carry no package path.
     second = {
         **_DOC["packages"],
         "node_modules/delta": {"version": "4.0.0", "description": CANARY},
     }
     text = json_text_with_repeated_member(_DOC, "/packages", second)
-    base_count = _base_entry_count(text)
-    tip_count = len(_load(tmp_path, text) or [])
-    assert base_count == 4
-    assert tip_count == 0, f"tip gives {tip_count} entries; base gives {base_count}"
+    last_writing_count = _last_writing_entry_count(text)
+    given_count = len(_load(tmp_path, text) or [])
+    assert last_writing_count == 4
+    assert given_count == 0, (
+        f"{given_count} entries given; the last writing holds {last_writing_count}"
+    )
     assert_ash_warning_naming(
         capture,
         "package-lock.json",
@@ -238,19 +235,18 @@ def test_a_packages_key_written_twice_is_named_and_gives_no_entries(tmp_path, ca
         pytest.param(7, id="number"),
     ],
 )
-def test_a_packages_key_whose_last_writing_is_not_an_object_is_no_lower_than_base(
+def test_a_packages_key_whose_last_writing_is_not_an_object_gives_no_entries(
     tmp_path, last
 ):
-    # Measured reading. Base (package_identity.py:135, 148-149) reads the last
-    # writing, finds no object and answers None. The tip (197-199) answers None
-    # at the same test, before the repeated-key check at 200, so it gives the
-    # same zero entries and writes no record. The count is no lower than base;
-    # the missing record is carried to final review.
+    # The last writing is the one a reader keeps, and it is not a mapping, so
+    # the lockfile has no entries. The first block's entries must not be given
+    # in its place: identity the last writing does not carry could make a
+    # package scoped suppression match. The answer is exactly None.
     text = json_text_with_repeated_member(_DOC, "/packages", last)
-    base_count = _base_entry_count(text)
-    tip_count = len(_load(tmp_path, text) or [])
-    assert tip_count >= base_count, (
-        f"tip gives {tip_count} entries; base gives {base_count}"
+    given = _load(tmp_path, text)
+    assert given is None, (
+        f"{len(given or [])} entries given; the last writing holds "
+        f"{_last_writing_entry_count(text)}"
     )
 
 
@@ -312,9 +308,9 @@ def test_a_lockfile_nested_past_the_reader_answers_none_and_is_named(
 def test_the_bad_entry_decides_nothing_about_the_others(
     tmp_path, capture, names, bad, value
 ):
-    # Base (package_identity.py:182-183) leaves a non-object entry out with no
-    # record, so the siblings alone cannot tell base from tip. The tip (251-253,
-    # 272-279) also names the entry in one WARNING: asserted below, red at base.
+    # An entry that is not an object is left out, and the others keep their
+    # version and line. The entry is also named in a warning, so its absence is
+    # reported and not silent.
     index = bad % len(names)
     packages = {"": {"name": "demo"}}
     for position, name in enumerate(names):
