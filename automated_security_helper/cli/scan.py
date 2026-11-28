@@ -467,6 +467,26 @@ def _scanner_list_source(ctx: typer.Context, parameter: str) -> str:
     return name
 
 
+#: Where click takes a value from when it was given: the command line, the option's
+#: variable, or a --cli-json-input document (click's default_map).
+_GIVEN_SOURCES = frozenset({"COMMANDLINE", "ENVIRONMENT", "DEFAULT_MAP"})
+
+
+def _scanner_list_given(ctx: typer.Context, parameter: str) -> bool:
+    """Whether *parameter*'s list was given, whatever it holds.
+
+    typer hands the command None for a list option whose value holds no item, so
+    the value alone cannot tell "given with no name" from "not given": a
+    document's ``"only_scanners": []`` and a variable that holds only blanks (click
+    splits a variable's value on whitespace) arrive as None. click records where
+    it took each value from, and a value it took from the command line, the
+    variable or the document was given. An empty variable is unset, as click reads
+    it, and a document's ``null`` is no value, so neither counts.
+    """
+    source = ctx.get_parameter_source(parameter)
+    return getattr(source, "name", None) in _GIVEN_SOURCES
+
+
 def _clone_git_source(ctx: typer.Context, url: str, ref: str | None, depth: int) -> str:
     """Clone ``--source-git`` into a temporary directory and return the source dir.
 
@@ -2340,15 +2360,20 @@ def run_ash_scan_cli_command(
     # names, each name is stripped, and empty names are dropped. A list that
     # was given and names no scanner is refused below rather than read as "not
     # given": an empty --only-scanners would mean "every scanner" further down,
-    # and an empty addition would hide a typo. only_scanners stays None when it
-    # was not given; typer never produces an empty list for it.
-    scanners_given = bool(scanners)
-    add_scanners_given = bool(add_scanners)
+    # and an empty addition would hide a typo. Whether a list was given is read
+    # from where click took its value (_scanner_list_given), because typer hands
+    # the command None for a list that holds no item: a --cli-json-input
+    # document's [] and a variable of blanks arrive that way. only_scanners stays
+    # None when it was not given.
+    only_scanners_given = only_scanners is not None or _scanner_list_given(
+        ctx, "only_scanners"
+    )
+    scanners_given = bool(scanners) or _scanner_list_given(ctx, "scanners")
+    add_scanners_given = bool(add_scanners) or _scanner_list_given(ctx, "add_scanners")
     scanners = split_values(scanners)
     exclude_scanners = split_values(exclude_scanners)
     add_scanners = split_values(add_scanners)
-    if only_scanners is not None:
-        only_scanners = split_values(only_scanners)
+    only_scanners = split_values(only_scanners or []) if only_scanners_given else None
     # --only-scanners states the whole selection, so either additive flag beside
     # it is ambiguous: names in both repeat themselves, names in one contradict
     # "exactly these". The deprecated --scanners states the whole selection
