@@ -364,6 +364,17 @@ _ALLOWED_SIZED_READS = {
     "_MAX_EXCLUSION_FILE_BYTES + 1; over the cap counts as an exclusion; "
     "operator input, not tool output",
     (
+        "plugin_modules/ash_kics_plugins/kics_scanner.py",
+        "_copy_stream",
+    ): "chunked copy of source files into the copy kics is run on",
+    (
+        "plugin_modules/ash_kics_plugins/kics_scanner.py",
+        "_copy_file",
+    ): "a JSON or YAML file of the scanned tree through open_in_scanned_tree at "
+    "_VALUE_CHECK_LIMIT + 1, left out of the copy and listed over the cap; parsed "
+    "for string values that name a path outside the tree, and only the answer to "
+    "that leaves it; operator input, not tool output",
+    (
         "utils/cdk_nag_worker.py",
         "_read_response",
     ): "bounded+1 read of the worker's structured response in chunks; the "

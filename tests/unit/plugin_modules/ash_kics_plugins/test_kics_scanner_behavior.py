@@ -10,15 +10,26 @@ documents below are that output with the taxonomies, relationships and help link
 removed; the expected findings are written out by hand from it, not derived from the
 code under test. The scan() tests replace the subprocess with a fake that serves
 those documents, so they run on every platform without the binary.
+
+KICS is run from inside a copy of the target that holds no link. The fake records what
+the copy holds at the moment it runs (``FakeKics.copies``), which is all the real KICS
+could read under ``--path=.``, so a test can say what never reached it.
 """
 
 from __future__ import annotations
 
+import errno
+import io
 import ipaddress
 import json
+import logging
+import os
 import sys
+import tempfile
+import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
+from unittest.mock import MagicMock
 from urllib.parse import urlsplit
 
 import pytest
@@ -36,13 +47,10 @@ from automated_security_helper.plugin_modules.ash_kics_plugins.kics_scanner impo
     KicsScanner,
     KicsScannerConfig,
     KicsScannerConfigOptions,
-    kics_reads_link,
 )
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
-from automated_security_helper.utils.link_exclusions import (
-    LinkLeavingTree,
-    links_leaving_target,
-)
+from automated_security_helper.utils import scanned_tree
+from automated_security_helper.utils.link_exclusions import links_leaving_target
 from automated_security_helper.utils.sandbox.policy import SandboxRequirements
 
 pytestmark = pytest.mark.unit
@@ -184,8 +192,34 @@ def _findings(report: SarifReport) -> List[tuple]:
     return out
 
 
+def _copy_listing(root: Path) -> Dict[str, Any]:
+    """What the directory ``root`` holds: ``files`` (path to bytes) and ``links``.
+
+    A link is listed and never followed, so a copy that held one shows it.
+    """
+    files: Dict[str, bytes] = {}
+    links: List[str] = []
+    for directory, names, filenames in os.walk(root):
+        for name in [*names, *filenames]:
+            path = Path(directory) / name
+            relative = path.relative_to(root).as_posix()
+            if path.is_symlink():
+                links.append(relative)
+            elif path.is_file():
+                files[relative] = path.read_bytes()
+    return {"files": files, "links": sorted(links)}
+
+
 class FakeKics:
-    """Stands in for _run_subprocess: records argv, writes the two reports."""
+    """Stands in for _run_subprocess: records argv, writes the two reports.
+
+    KICS is run from inside a copy of the target, so ``cwd`` is that copy. The fake
+    lists what the copy holds as it runs (``copies``), which is everything the real
+    KICS could read under ``--path=.``; ``during`` is called with the copy while it
+    exists; ``raises`` makes the run fail with that exception, and
+    ``sarif_for_copy`` builds the SARIF from the copy's path, for a KICS that wrote
+    absolute paths.
+    """
 
     def __init__(
         self,
@@ -196,12 +230,17 @@ class FakeKics:
         write_json: bool = True,
         timed_out: bool = False,
         stderr: str = "",
+        sarif_for_copy: Optional[Callable[[Path], Dict[str, Any]]] = None,
+        during: Optional[Callable[[Path], None]] = None,
+        raises: Optional[BaseException] = None,
     ):
         self.sarif = _sarif_document() if sarif is None else sarif
         self.json_report = _json_document() if json_report is None else json_report
         self.exit_code, self.timed_out, self.stderr = exit_code, timed_out, stderr
         self.write_sarif, self.write_json = write_sarif, write_json
+        self.sarif_for_copy, self.during, self.raises = sarif_for_copy, during, raises
         self.calls: List[Dict[str, Any]] = []
+        self.copies: List[Optional[Dict[str, Any]]] = []
 
     @staticmethod
     def _text(value: Any) -> str:
@@ -212,12 +251,18 @@ class FakeKics:
             self.calls.append(
                 {"argv": list(command), "env": env, "timeout": timeout, "cwd": cwd}
             )
+            self.copies.append(_copy_listing(Path(cwd)) if cwd is not None else None)
+            if self.during is not None and cwd is not None:
+                self.during(Path(cwd))
+            if self.raises is not None:
+                raise self.raises
             out = Path(_flag(command, "--output-path="))
             out.mkdir(parents=True, exist_ok=True)
+            sarif = self.sarif
+            if self.sarif_for_copy is not None and cwd is not None:
+                sarif = self.sarif_for_copy(Path(cwd))
             if self.write_sarif:
-                (out / "kics.sarif").write_text(
-                    self._text(self.sarif), encoding="utf-8"
-                )
+                (out / "kics.sarif").write_text(self._text(sarif), encoding="utf-8")
             if self.write_json:
                 (out / "kics.json").write_text(
                     self._text(self.json_report), encoding="utf-8"
@@ -288,6 +333,19 @@ def no_install_table(monkeypatch):
     monkeypatch.setattr(ks, "pinned_tool_install_commands", lambda tool: {})
 
 
+@pytest.fixture(autouse=True)
+def ash_warnings_in_caplog(capture):
+    """Route ASH's logger at WARNING into ``caplog`` for every test of this module.
+
+    Several tests read the one warning a run raises, and a few read that it raised
+    none. The ``capture`` fixture of tests/unit/conftest.py puts pytest's handlers on
+    the logger and sets its level, so a run that warns of nothing is a measurement and
+    not the result of a logger that was left at a higher level or that renders to a
+    console.
+    """
+    return capture
+
+
 @pytest.fixture
 def tree(tmp_path) -> Path:
     src = tmp_path / "src"
@@ -306,6 +364,97 @@ def kics_install(tmp_path, monkeypatch) -> Path:
     binary.write_text("#!/bin/sh\n")
     monkeypatch.setattr(ks, "find_executable", lambda cmd: binary.as_posix())
     return bin_dir
+
+
+#: A string no file of the scanned tree holds. Every file beside the tree that a link
+#: below leads to holds it, so a copy that held one of them, or anything read through
+#: a link, would hold it too: the tests count it in what the copy holds.
+SENTINEL = "ASH-KICS-OUTSIDE-SENTINEL-7f3a"
+
+#: A backslash, spelled so that no escape sequence is written out in this file.
+BACKSLASH = chr(92)
+
+
+@pytest.fixture(autouse=True)
+def temp_root(tmp_path, monkeypatch) -> Path:
+    """The directory the copy is made in: this test's own, beside the tree.
+
+    A test then sees only the copies it planted and the one its run made, and the copy
+    is outside the scanned directory and the output directory, as it has to be.
+    """
+    root = tmp_path / "tmp"
+    root.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", root.as_posix())
+    return root
+
+
+@pytest.fixture
+def outside(tmp_path) -> Path:
+    """A directory beside the tree, with the files a link in the tree could lead to."""
+    outside = tmp_path / "outside"
+    (outside / "dir").mkdir(parents=True)
+    (outside / "main.tf").write_text(
+        f'# {SENTINEL}\nresource "aws_s3_bucket" "o" {{}}\n', encoding="utf-8"
+    )
+    (outside / "config.yml").write_text(f"a: 1  # {SENTINEL}\n", encoding="utf-8")
+    (outside / "notes.txt").write_text(f"{SENTINEL}\n", encoding="utf-8")
+    (outside / "dir" / "inner.txt").write_text(f"{SENTINEL}\n", encoding="utf-8")
+    return outside
+
+
+def _link(root: Path, rel: str, leads_to: Path) -> Path:
+    """A symbolic link at ``root/rel`` to ``leads_to``, with the directories above it."""
+    link = root / rel
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(leads_to, target_is_directory=leads_to.is_dir())
+    return link
+
+
+def _the_copy(fake: FakeKics) -> Dict[str, Any]:
+    """What the copy KICS was run in held when it ran: ``files`` and ``links``."""
+    assert len(fake.copies) == 1, "KICS was run once"
+    assert fake.copies[0] is not None, "KICS was run in the scanned directory itself"
+    return fake.copies[0]
+
+
+def _sentinels(copy: Dict[str, Any]) -> int:
+    """How many times the sentinel is in the files of a copy."""
+    return sum(data.count(SENTINEL.encode()) for data in copy["files"].values())
+
+
+def _listed(scanner: KicsScanner) -> Dict[str, str]:
+    """The scanner's ``inputs_not_scanned`` as path to reason."""
+    return {
+        item["path"]: item["reason"]
+        for item in getattr(scanner, "inputs_not_scanned", None) or []
+    }
+
+
+def _warnings(caplog) -> List[str]:
+    """The warnings of a run that say input was left out of the copy."""
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno >= logging.WARNING
+        and "left out of the copy" in record.getMessage()
+    ]
+
+
+def _copies_in(directory: Path) -> List[str]:
+    """The names in ``directory`` that are copies made for a kics run."""
+    return sorted(
+        path.name for path in directory.iterdir() if path.name.startswith("ash-kics-")
+    )
+
+
+def _stale_copy(temp_root: Path, name: str, age_seconds: float) -> Path:
+    """A copy a killed run left behind: a directory with a file, last changed long ago."""
+    copy = temp_root / name
+    copy.mkdir()
+    (copy / "main.tf").write_text("left\n", encoding="utf-8")
+    then = time.time() - age_seconds
+    os.utime(copy, (then, then))
+    return copy
 
 
 class TestCommunityPlugin:
@@ -366,9 +515,11 @@ class TestInvocation:
             "--output-name=kics",
         ):
             assert expected in argv
-        # The source target is "." from the source dir (the working directory).
+        # KICS scans its working directory, which is the copy of the target.
         assert argv[-1] == "--path=."
-        assert fake.calls[0]["cwd"] is None, "the run starts in the source directory"
+        cwd = fake.calls[0]["cwd"]
+        assert cwd is not None, "the run starts in the scanned directory, not a copy"
+        assert Path(cwd).resolve() != tree.resolve()
 
     def test_every_option_is_one_token(self, tree, tmp_path, kics_install, monkeypatch):
         """A value in its own token would be read as the next flag or a path."""
@@ -499,7 +650,7 @@ class TestInvocation:
         with pytest.raises(ScannerError, match="not found"):
             _scanner(tree, tmp_path)._assets_dir()
 
-    def test_the_converted_target_is_an_absolute_path(
+    def test_the_converted_target_is_run_from_a_copy_of_its_own(
         self, tree, tmp_path, kics_install, monkeypatch
     ):
         converted = tmp_path / "out" / "converted"
@@ -508,16 +659,27 @@ class TestInvocation:
         scanner = _scanner(tree, tmp_path)
         fake = FakeKics(sarif=NEGATIVE_SARIF, json_report=NEGATIVE_JSON)
         _run(scanner, fake, monkeypatch, target=converted, target_type="converted")
-        assert fake.argv[-1] == f"--path={converted.absolute().as_posix()}"
+        assert fake.argv[-1] == "--path=."
+        assert _the_copy(fake)["files"] == {"x.tf": (converted / "x.tf").read_bytes()}
 
-    def test_ashs_output_directory_inside_the_tree_is_excluded_by_absolute_path(
+    def test_ashs_output_directory_inside_the_tree_is_not_copied(
         self, tree, tmp_path, kics_install, monkeypatch
     ):
+        """KICS is never told to leave it out: what it holds is not in the copy.
+
+        A file an earlier run left under it, and the files this run writes there before
+        the copy is made, stay out; a file beside it, in the same ``.ash`` directory, is
+        the tree's own and is copied.
+        """
         output = tree / ".ash" / "ash_output"
+        (output / "earlier").mkdir(parents=True)
+        (output / "earlier" / "report.sarif").write_text("{}\n", encoding="utf-8")
+        (tree / ".ash" / "settings.txt").write_text("kept\n", encoding="utf-8")
         scanner = _scanner(tree, tmp_path, output_dir=output)
         fake = FakeKics()
         _run(scanner, fake, monkeypatch)
-        assert f"--exclude-paths={output.absolute().as_posix()}" in fake.argv
+        assert sorted(_the_copy(fake)["files"]) == [".ash/settings.txt", "main.tf"]
+        assert _flag(fake.argv, "--exclude-paths=") is None
 
     def test_nothing_is_excluded_when_the_output_directory_is_outside_the_tree(
         self, tree, tmp_path, kics_install, monkeypatch
@@ -536,145 +698,363 @@ class TestInvocation:
         assert fake.calls == []
 
 
-class TestLinkRule:
-    """Which link leaving the tree KICS reads: every one.
+class TestTheCopy:
+    """KICS is run from inside a copy of the target, made for the run and removed after.
 
-    A JSON or YAML value that names a path is joined to the directory of the file
-    that holds it and opened, through a link of any name, to a file or to a directory,
-    and a Helm chart's loader follows every link below it. KICS' own walk opens a link
-    to a file when its name's extension is one a parser lists, and reads a name with
-    no extension whole to tell whether it holds a Dockerfile. The extensions are
-    written out here from the parsers' ``SupportedExtensions`` (v2.1.20), not taken
-    from the code under test.
+    The fake KICS lists the copy as it runs, which is everything the real tool could
+    read under ``--path=.``. The copy is made the way snyk-code's is
+    (``SnykCodeScanner._stage_source``): outside the scanned directory and the output
+    directory, swept of the copies killed runs left, held by a lock while it is in use,
+    removed however the run ends, and never partial.
     """
 
-    @pytest.mark.parametrize(
-        "extension",
-        [
-            ".json",
-            ".yaml",
-            ".yml",
-            ".tf",
-            ".tfvars",
-            ".bicep",
-            ".dockerfile",
-            ".ubi8",
-            ".debian",
-            ".proto",
-            ".sh",
-            ".cfg",
-            ".conf",
-            ".ini",
-        ],
-    )
-    def test_a_link_to_a_file_with_a_parsers_extension_is_read(
-        self, tmp_path, extension
+    def test_the_run_starts_in_a_copy_holding_the_trees_regular_files(
+        self, tree, tmp_path, kics_install, monkeypatch
     ):
-        assert kics_reads_link(LinkLeavingTree(f"a/x{extension}", False), tmp_path)
+        (tree / "deploy").mkdir()
+        (tree / "deploy" / "stack.yaml").write_text("Resources: {}\n", encoding="utf-8")
+        fake = FakeKics()
 
-    @pytest.mark.parametrize("path", ["x.JSON", "x.Yaml", "main.TF", "x.Dockerfile"])
-    def test_the_extension_is_compared_without_regard_to_case(self, tmp_path, path):
-        assert kics_reads_link(LinkLeavingTree(path, False), tmp_path)
+        _run(_scanner(tree, tmp_path), fake, monkeypatch)
 
-    @pytest.mark.parametrize(
-        "path",
-        [
-            "Dockerfile",
-            "tfvars",
-            "Makefile",
-            "README",
-            "bin/python",
-            ".venv/bin/python3",
-        ],
-    )
-    def test_a_link_to_a_file_with_no_extension_is_read(self, tmp_path, path):
-        assert kics_reads_link(LinkLeavingTree(path, False), tmp_path)
+        assert fake.calls[0]["cwd"] is not None, "KICS ran in the scanned directory"
+        assert Path(fake.calls[0]["cwd"]).resolve() != tree.resolve()
+        assert _the_copy(fake) == {
+            "files": {
+                "main.tf": (tree / "main.tf").read_bytes(),
+                "deploy/stack.yaml": (tree / "deploy" / "stack.yaml").read_bytes(),
+            },
+            "links": [],
+        }
 
-    @pytest.mark.parametrize(
-        "path",
-        [
-            "x.txt",
-            "x.py",
-            "x.go",
-            "x.md",
-            "x.tar.gz",
-            "x.json.bak",
-            "x.jsonl",
-            "x.env",
-            ".env",
-            ".venv/lib/python3.12",
-            "x.",
-            "Dockerfile.dev",
-        ],
-    )
-    def test_a_link_to_a_file_with_any_other_extension_is_read_too(
-        self, tmp_path, path
+    def test_no_path_of_the_copy_is_in_the_argument_list_or_the_report(
+        self, tree, tmp_path, kics_install, monkeypatch
     ):
-        """A value in a JSON or YAML file can name a file of any name."""
-        assert kics_reads_link(LinkLeavingTree(path, False), tmp_path)
+        fake = FakeKics()
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        copy = fake.calls[0]["cwd"]
+        assert copy is not None, "KICS ran in the scanned directory"
+        assert fake.argv[-1] == "--path=."
+        for text in (" ".join(fake.argv), report.model_dump_json()):
+            assert Path(copy).as_posix() not in text
+            assert "ash-kics-" not in text
+
+    def test_the_copy_is_made_outside_the_scanned_directory_and_the_output_directory(
+        self, tree, tmp_path, kics_install, monkeypatch, temp_root
+    ):
+        fake = FakeKics()
+
+        _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        cwd = fake.calls[0]["cwd"]
+        assert cwd is not None, "KICS ran in the scanned directory"
+        copy = Path(cwd).resolve()
+        for inside in (tree, tmp_path / "out"):
+            assert not copy.is_relative_to(inside.resolve()), (copy, inside)
+        assert copy.is_relative_to(temp_root.resolve())
+        assert copy.name.startswith("ash-kics-")
+
+    def test_the_copy_is_removed_when_the_run_ends(
+        self, tree, tmp_path, kics_install, monkeypatch, temp_root
+    ):
+        fake = FakeKics()
+
+        _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        cwd = fake.calls[0]["cwd"]
+        assert cwd is not None, "KICS ran in the scanned directory"
+        assert not Path(cwd).exists()
+        assert _copies_in(temp_root) == []
 
     @pytest.mark.parametrize(
-        "path",
-        ["creds", "a/b/c", "creds.json", "x.yaml", "Dockerfile", ".venv/lib64"],
-    )
-    def test_a_link_to_a_directory_outside_a_chart_is_read_too(self, tmp_path, path):
-        """A value that joins a path below the link opens a file through it."""
-        assert kics_reads_link(LinkLeavingTree(path, True), tmp_path)
-
-    @pytest.mark.parametrize(
-        "path, is_directory",
+        "options",
         [
-            ("deploy/chart/data.txt", False),
-            ("deploy/chart/templates/notes", False),
-            ("deploy/chart/templates/deep/er/x.py", False),
-            ("deploy/chart/charts", True),
-            ("deploy/chart/files/data", True),
+            {"raises": RuntimeError("the tool could not be started")},
+            {"exit_code": 126},
+            {"write_sarif": False},
+            {"sarif": "this is not json"},
         ],
+        ids=["the run raised", "an engine error", "no report", "an unreadable report"],
     )
-    def test_every_link_below_a_helm_chart_is_read(self, tmp_path, path, is_directory):
-        (tmp_path / "deploy" / "chart").mkdir(parents=True)
-        (tmp_path / "deploy" / "chart" / "Chart.yaml").write_text("name: demo\n")
+    def test_the_copy_is_removed_when_the_scan_fails(
+        self, tree, tmp_path, kics_install, monkeypatch, temp_root, options
+    ):
+        fake = FakeKics(**options)
 
-        assert kics_reads_link(LinkLeavingTree(path, is_directory), tmp_path)
+        with pytest.raises(ScannerError):
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
 
-    def test_a_chart_at_the_root_of_the_target_covers_every_link(self, tmp_path):
-        (tmp_path / "Chart.yaml").write_text("name: demo\n")
+        cwd = fake.calls[0]["cwd"]
+        assert cwd is not None, "KICS ran in the scanned directory"
+        assert not Path(cwd).exists()
+        assert _copies_in(temp_root) == []
 
-        assert kics_reads_link(LinkLeavingTree("data.txt", False), tmp_path)
-        assert kics_reads_link(LinkLeavingTree("a/b", True), tmp_path)
+    def test_a_temporary_directory_inside_the_scanned_directory_is_refused(
+        self, tree, tmp_path, kics_install, monkeypatch
+    ):
+        inside = tree / "tmp"
+        inside.mkdir()
+        monkeypatch.setattr(tempfile, "tempdir", inside.as_posix())
+        fake = FakeKics()
 
-    def test_a_link_beside_a_chart_is_read_too(self, tmp_path):
-        (tmp_path / "deploy" / "chart").mkdir(parents=True)
-        (tmp_path / "deploy" / "chart" / "Chart.yaml").write_text("name: demo\n")
+        with pytest.raises(ScannerError, match="TMPDIR") as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
 
-        assert kics_reads_link(LinkLeavingTree("deploy/data.txt", False), tmp_path)
-        assert kics_reads_link(LinkLeavingTree("deploy/other", True), tmp_path)
-        assert kics_reads_link(LinkLeavingTree("deploy/data.json", False), tmp_path)
+        assert "scanned directory" in str(refused.value)
+        assert fake.calls == []
+        assert _copies_in(inside) == [], "no copy was made there"
+
+    def test_a_temporary_directory_inside_the_output_directory_is_refused(
+        self, tree, tmp_path, kics_install, monkeypatch
+    ):
+        inside = tmp_path / "out" / "tmp"
+        inside.mkdir(parents=True)
+        monkeypatch.setattr(tempfile, "tempdir", inside.as_posix())
+        fake = FakeKics()
+
+        with pytest.raises(ScannerError, match="TMPDIR") as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert "output directory" in str(refused.value)
+        assert fake.calls == []
+        assert _copies_in(inside) == [], "no copy was made there"
+
+    def test_control_a_temporary_directory_named_like_the_tree_but_beside_it_is_used(
+        self, tree, tmp_path, kics_install, monkeypatch
+    ):
+        """``src-copies`` starts with the tree's name and is not inside it."""
+        beside = tmp_path / "src-copies"
+        beside.mkdir()
+        monkeypatch.setattr(tempfile, "tempdir", beside.as_posix())
+        fake = FakeKics()
+
+        _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert len(fake.calls) == 1
+
+    def test_a_full_disk_while_copying_is_a_scanner_error(
+        self, tree, tmp_path, kics_install, monkeypatch
+    ):
+        """KICS must never scan part of the tree and have it reported as the whole."""
+        from automated_security_helper.utils.sandbox import fs_guard
+
+        real_open = fs_guard.open_for_write_bytes
+        made: List[Path] = []
+
+        class FullDisk:
+            def __init__(self, path):
+                made.append(Path(path))
+                self._handle = real_open(path)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self._handle.close()
+
+            def write(self, data):
+                raise OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setattr(ks, "open_for_write_bytes", FullDisk, raising=False)
+        fake = FakeKics()
+
+        with pytest.raises(ScannerError, match="No space left on device") as raised:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert "partial tree" in str(raised.value)
+        assert fake.calls == [], "KICS was started on part of the tree"
+        assert made, "a file of the copy was being written"
+        assert not any(path.parent.exists() for path in made), "the copy was removed"
+
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="the liveness check uses flock, which is POSIX"
+    )
+    def test_a_copy_left_by_a_killed_run_is_removed_by_the_next_run(
+        self, tree, tmp_path, kics_install, monkeypatch, temp_root
+    ):
+        """A SIGTERM or SIGKILL skips the ``finally`` that removes the copy.
+
+        The next run removes such a copy once no process holds it and it is older than
+        the scan timeout. A copy that is too young, one a live run holds, and a
+        directory that is not one of these copies are kept.
+        """
+        import fcntl
+
+        scanner = _scanner(tree, tmp_path)
+        timeout = scanner._effective_scan_timeout()
+        assert timeout is not None
+        stale = _stale_copy(temp_root, "ash-kics-stale", timeout + 60)
+        fresh = _stale_copy(temp_root, "ash-kics-fresh", 5)
+        held = _stale_copy(temp_root, "ash-kics-held", timeout + 60)
+        other = _stale_copy(temp_root, "not-a-kics-copy", timeout + 60)
+        held_fd = os.open(held, os.O_RDONLY)
+        fcntl.flock(held_fd, fcntl.LOCK_EX)
+        fake = FakeKics()
+
+        try:
+            _run(scanner, fake, monkeypatch)
+        finally:
+            os.close(held_fd)
+
+        assert not stale.exists(), "a copy no process holds, past the timeout"
+        assert fresh.exists(), "a copy younger than the scan timeout"
+        assert held.exists(), "a copy a live run holds"
+        assert other.exists(), "not one of kics' copies"
+        assert len(fake.calls) == 1
+
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="the liveness check uses flock, which is POSIX"
+    )
+    def test_the_sweep_leaves_another_users_copies(
+        self, tree, tmp_path, kics_install, monkeypatch, temp_root
+    ):
+        scanner = _scanner(tree, tmp_path)
+        real_uid = os.getuid()
+        stale = _stale_copy(
+            temp_root, "ash-kics-other", scanner._effective_scan_timeout() + 60
+        )
+        monkeypatch.setattr(ks.os, "getuid", lambda: real_uid + 1)
+
+        _run(scanner, FakeKics(), monkeypatch)
+
+        assert stale.exists(), "a copy another user owns was removed"
+
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
+    )
+    def test_the_sweep_does_not_follow_a_link_named_like_a_copy(
+        self, tree, tmp_path, kics_install, monkeypatch, temp_root
+    ):
+        """A link with a copy's name is not a copy: neither it nor its target goes."""
+        scanner = _scanner(tree, tmp_path)
+        victim = tmp_path / "victim"
+        victim.mkdir()
+        (victim / "keep.txt").write_text("keep\n", encoding="utf-8")
+        then = time.time() - scanner._effective_scan_timeout() - 60
+        os.utime(victim, (then, then))
+        link = temp_root / "ash-kics-link"
+        link.symlink_to(victim, target_is_directory=True)
+
+        _run(scanner, FakeKics(), monkeypatch)
+
+        assert (victim / "keep.txt").exists()
+        assert link.is_symlink()
+
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="the liveness check uses flock, which is POSIX"
+    )
+    def test_with_no_scan_timeout_a_copy_is_swept_after_an_hour(
+        self, tree, tmp_path, kics_install, monkeypatch, temp_root
+    ):
+        scanner = _scanner(tree, tmp_path, scan_timeout=None)
+        assert scanner._effective_scan_timeout() is None
+        half = _stale_copy(temp_root, "ash-kics-half", 1801)
+        hour = _stale_copy(temp_root, "ash-kics-hour", 3601)
+
+        _run(scanner, FakeKics(), monkeypatch)
+
+        assert half.exists(), "a copy younger than the hour was removed"
+        assert not hour.exists(), "a copy older than the hour was kept"
+
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="the liveness check uses flock, which is POSIX"
+    )
+    def test_the_sweep_never_removes_the_scanned_or_output_directory(
+        self, tmp_path, kics_install, monkeypatch, temp_root
+    ):
+        """Both can sit in the temporary directory under a name that starts like a copy's.
+
+        The output directory already holds the directories the run writes in, so the
+        run does not make it look new before the sweep sees it.
+        """
+        source = temp_root / "ash-kics-source"
+        source.mkdir()
+        (source / "main.tf").write_text('resource "aws_s3_bucket" "b" {}\n')
+        output = temp_root / "ash-kics-output"
+        (output / "scanners" / "kics" / "source").mkdir(parents=True)
+        scanner = _scanner(source, tmp_path, output_dir=output)
+        then = time.time() - scanner._effective_scan_timeout() - 60
+        os.utime(source, (then, then))
+        os.utime(output, (then, then))
+
+        _run(scanner, FakeKics(), monkeypatch)
+
+        assert (source / "main.tf").is_file(), "the scanned directory was removed"
+        assert output.is_dir(), "the output directory was removed"
+
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="the liveness check uses flock, which is POSIX"
+    )
+    def test_the_copy_is_held_while_kics_runs(
+        self, tree, tmp_path, kics_install, monkeypatch
+    ):
+        """The lock another run's sweep checks is taken before KICS starts."""
+        import fcntl
+
+        seen: Dict[str, bool] = {}
+
+        def probe(copy: Path) -> None:
+            fd = os.open(copy, os.O_RDONLY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                seen["lockable"] = True
+            except BlockingIOError:
+                seen["lockable"] = False
+            finally:
+                os.close(fd)
+
+        _run(_scanner(tree, tmp_path), FakeKics(during=probe), monkeypatch)
+
+        assert seen == {"lockable": False}
+
+    def test_under_a_sandbox_kics_is_granted_the_copy(
+        self, tree, tmp_path, kics_install, monkeypatch
+    ):
+        """The scope active while KICS runs names the copy as the scan target."""
+        from automated_security_helper.utils.sandbox.scope import (
+            SandboxScope,
+            active_scope,
+            sandbox_scope,
+        )
+
+        scanner = _scanner(tree, tmp_path)
+        seen: Dict[str, Any] = {}
+
+        def probe(copy: Path) -> None:
+            seen["scope"] = active_scope()
+
+        fake = FakeKics(during=probe)
+        outer = SandboxScope(
+            backend=MagicMock(),
+            scanner_name="kics",
+            requirements=KicsScanner.sandbox_requirements,
+            source_dir=tree,
+            output_dir=tmp_path / "out",
+            results_dir=Path(scanner.results_dir),
+            scan_target=tree,
+            offline=False,
+        )
+
+        with sandbox_scope(outer):
+            _run(scanner, fake, monkeypatch)
+            after = active_scope()
+
+        assert seen["scope"].scan_target == Path(fake.calls[0]["cwd"])
+        assert after is outer, "the grant ends with the run"
 
 
 @pytest.mark.skipif(
     sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
 )
-class TestLinks:
-    """A link leaving the tree stops the scan, whatever it is: KICS can read any."""
+class TestLinksLeavingTheTree:
+    """A link leaving the tree is left out of the copy and named, whatever it is.
 
-    @pytest.fixture
-    def outside(self, tmp_path) -> Path:
-        """A directory beside the tree: Terraform, YAML, text and a directory."""
-        outside = tmp_path / "outside"
-        (outside / "dir").mkdir(parents=True)
-        (outside / "main.tf").write_text(
-            'resource "aws_s3_bucket" "o" {}\n', encoding="utf-8"
-        )
-        (outside / "config.yml").write_text("a: 1\n", encoding="utf-8")
-        (outside / "notes.txt").write_text("outside\n", encoding="utf-8")
-        return outside
-
-    @staticmethod
-    def _link(root: Path, rel: str, leads_to: Path) -> None:
-        link = root / rel
-        link.parent.mkdir(parents=True, exist_ok=True)
-        link.symlink_to(leads_to, target_is_directory=leads_to.is_dir())
+    KICS can read any link, so the copy it is given holds none. Each link is listed in
+    ``inputs_not_scanned`` with its path and a reason, and named in one warning for the
+    run, and the run goes on and reports what KICS found in the rest.
+    """
 
     @pytest.mark.parametrize(
         "rel, leads_to",
@@ -685,62 +1065,7 @@ class TestLinks:
             ("link.JSON", "notes.txt"),
             ("link.dockerfile", "notes.txt"),
             ("Dockerfile", "notes.txt"),
-            ("bin/python", "notes.txt"),
             ("gone.tf", "missing"),
-        ],
-        ids=[
-            "Terraform, any target",
-            "nested YAML",
-            "JSON name",
-            "upper-case extension",
-            "dockerfile extension",
-            "Dockerfile name",
-            "no extension",
-            "dangling Terraform",
-        ],
-    )
-    def test_a_link_kics_reads_is_refused_before_the_tool_starts(
-        self, tree, tmp_path, outside, kics_install, monkeypatch, rel, leads_to
-    ):
-        self._link(tree, rel, outside / leads_to)
-        fake = FakeKics()
-
-        with pytest.raises(ScannerError) as refused:
-            _run(_scanner(tree, tmp_path), fake, monkeypatch)
-
-        text = str(refused.value)
-        assert f"'{rel}': link leaves the scanned tree" in text, text
-        assert "kics opens any path a JSON or YAML value in the tree names" in text
-        assert "follows every link inside a Helm chart" in text
-        assert "--exclude-scanners kics" in text
-        assert fake.calls == []
-
-    @pytest.mark.parametrize(
-        "rel, leads_to",
-        [
-            ("chart/files/data.txt", "notes.txt"),
-            ("chart/templates/notes.py", "notes.txt"),
-            ("chart/charts/dependency", "dir"),
-        ],
-        ids=["a text file", "a file in templates", "a directory"],
-    )
-    def test_any_link_below_a_helm_chart_is_refused(
-        self, tree, tmp_path, outside, kics_install, monkeypatch, rel, leads_to
-    ):
-        (tree / "chart" / "templates").mkdir(parents=True)
-        (tree / "chart" / "Chart.yaml").write_text("name: demo\nversion: 0.1.0\n")
-        self._link(tree, rel, outside / leads_to)
-        fake = FakeKics()
-
-        with pytest.raises(ScannerError) as refused:
-            _run(_scanner(tree, tmp_path), fake, monkeypatch)
-
-        assert f"'{rel}': link leaves the scanned tree" in str(refused.value)
-        assert fake.calls == []
-
-    @pytest.mark.parametrize(
-        "rel, leads_to",
-        [
             ("link.txt", "main.tf"),
             ("link.py", "notes.txt"),
             ("link.tar.gz", "notes.txt"),
@@ -751,6 +1076,13 @@ class TestLinks:
             (".venv/lib64", "dir"),
         ],
         ids=[
+            "Terraform, any target",
+            "nested YAML",
+            "JSON name",
+            "upper-case extension",
+            "dockerfile extension",
+            "Dockerfile name",
+            "dangling Terraform",
             "Terraform target, text name",
             "Python name",
             "archive name",
@@ -761,180 +1093,600 @@ class TestLinks:
             "virtual environment directory",
         ],
     )
-    def test_any_other_link_is_refused_too(
-        self, tree, tmp_path, outside, kics_install, monkeypatch, rel, leads_to
+    def test_a_link_leaving_the_tree_is_left_out_of_the_copy_and_named(
+        self,
+        tree,
+        tmp_path,
+        outside,
+        kics_install,
+        monkeypatch,
+        caplog,
+        rel,
+        leads_to,
     ):
-        self._link(tree, rel, outside / leads_to)
+        _link(tree, rel, outside / leads_to)
+        scanner = _scanner(tree, tmp_path)
         fake = FakeKics()
 
-        with pytest.raises(ScannerError) as refused:
-            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+        with caplog.at_level(logging.WARNING):
+            report = _run(scanner, fake, monkeypatch)
 
-        text = str(refused.value)
-        assert f"'{rel}': link leaves the scanned tree" in text, text
-        assert "--exclude-scanners kics" in text
-        assert fake.calls == []
+        copy = _the_copy(fake)
+        assert copy["links"] == []
+        assert list(copy["files"]) == ["main.tf"]
+        assert _sentinels(copy) == 0
+        assert set(_listed(scanner)) == {rel}
+        reason = _listed(scanner)[rel]
+        assert reason.startswith("link leaves the scanned tree"), reason
+        if (outside / leads_to).is_dir():
+            assert "nothing below it was scanned" in reason
+        else:
+            assert "what it leads to was not scanned" in reason
+        (warning,) = _warnings(caplog)
+        assert f"{rel!r}" in warning
+        assert "1 input of the directory was left out of the copy" in warning
+        assert _findings(report) == POSITIVE_EXPECTED
 
-    def test_a_directory_a_value_in_a_file_joins_a_path_to_is_refused(
+    @pytest.mark.parametrize(
+        "rel, leads_to, kind",
+        [
+            (".venv/bin/python3", "notes.txt", "a virtual environment's interpreter"),
+            ("env/bin/python", "notes.txt", "a virtual environment's interpreter"),
+            ("env/bin/pypy3.10", "notes.txt", "a virtual environment's interpreter"),
+            ("result", "dir", "a Nix result link"),
+            ("result-bin", "dir", "a Nix result link"),
+            ("bazel-bin", "dir", "a Bazel output link"),
+            ("bazel-out", "dir", "a Bazel output link"),
+        ],
+    )
+    def test_a_virtual_environment_nix_and_bazel_link_is_described_plainly(
+        self, tree, tmp_path, outside, kics_install, monkeypatch, rel, leads_to, kind
+    ):
+        _link(tree, rel, outside / leads_to)
+        scanner = _scanner(tree, tmp_path)
+
+        _run(scanner, FakeKics(), monkeypatch)
+
+        reason = _listed(scanner)[rel]
+        assert reason.startswith("link leaves the scanned tree"), reason
+        assert f"it is {kind}, which is not what KICS scans" in reason, reason
+        assert "nothing needs to change" in reason, reason
+        assert "KICS can read any link" not in reason, reason
+
+    @pytest.mark.parametrize(
+        "rel, leads_to",
+        [
+            ("deep/result", "dir"),
+            ("deep/bazel-bin", "dir"),
+            ("lib/python3", "notes.txt"),
+            ("bin/python-config.json", "notes.txt"),
+            ("bin/pythonic", "notes.txt"),
+        ],
+        ids=[
+            "result below the top",
+            "bazel link below the top",
+            "interpreter name outside a bin directory",
+            "interpreter name with an extension",
+            "name that only starts like an interpreter",
+        ],
+    )
+    def test_control_any_other_link_is_not_described_as_one_of_the_three(
+        self, tree, tmp_path, outside, kics_install, monkeypatch, rel, leads_to
+    ):
+        _link(tree, rel, outside / leads_to)
+        scanner = _scanner(tree, tmp_path)
+
+        _run(scanner, FakeKics(), monkeypatch)
+
+        reason = _listed(scanner)[rel]
+        assert "KICS can read any link" in reason, reason
+        assert "nothing needs to change" not in reason, reason
+
+    def test_every_link_leaving_the_tree_is_named_not_only_the_first(
+        self, tree, tmp_path, outside, kics_install, monkeypatch, caplog
+    ):
+        names = ["c/also.tf", "a/first.txt", "b/read.tf", "d/dir-link"]
+        _link(tree, "c/also.tf", outside / "main.tf")
+        _link(tree, "a/first.txt", outside / "notes.txt")
+        _link(tree, "b/read.tf", outside / "main.tf")
+        _link(tree, "d/dir-link", outside / "dir")
+        scanner = _scanner(tree, tmp_path)
+
+        with caplog.at_level(logging.WARNING):
+            _run(scanner, FakeKics(), monkeypatch)
+
+        assert sorted(_listed(scanner)) == sorted(names)
+        (warning,) = _warnings(caplog)
+        assert "4 inputs of the directory were left out of the copy" in warning
+        positions = [warning.index(repr(name)) for name in sorted(names)]
+        assert positions == sorted(positions), "named in path order"
+
+    @pytest.mark.parametrize(
+        "count, words",
+        [(1, "1 input of the directory was"), (2, "2 inputs of the directory were")],
+    )
+    def test_the_warning_counts_in_english(
+        self, tree, tmp_path, outside, kics_install, monkeypatch, caplog, count, words
+    ):
+        for index in range(count):
+            _link(tree, f"link{index}.tf", outside / "main.tf")
+
+        with caplog.at_level(logging.WARNING):
+            _run(_scanner(tree, tmp_path), FakeKics(), monkeypatch)
+
+        (warning,) = _warnings(caplog)
+        assert f"{words} left out of the copy and not scanned" in warning
+
+    def test_a_run_with_more_than_fifty_links_names_fifty_and_lists_every_one(
+        self, tree, tmp_path, outside, kics_install, monkeypatch, caplog
+    ):
+        """The one warning stays readable; ``inputs_not_scanned`` holds them all."""
+        for index in range(55):
+            _link(tree, f"links/l{index:02d}.txt", outside / "notes.txt")
+        scanner = _scanner(tree, tmp_path)
+
+        with caplog.at_level(logging.WARNING):
+            _run(scanner, FakeKics(), monkeypatch)
+
+        assert len(_listed(scanner)) == 55
+        (warning,) = _warnings(caplog)
+        assert "55 inputs of the directory were left out of the copy" in warning
+        assert "'links/l49.txt'" in warning
+        assert "'links/l50.txt'" not in warning
+        assert "and 5 more, each of them in the scan's inputs_not_scanned" in warning
+
+    def test_control_the_sentinel_check_finds_the_sentinel_in_a_file_of_the_tree(
+        self, tree, tmp_path, kics_install, monkeypatch
+    ):
+        """What the other tests count: a file of the tree that holds the sentinel."""
+        (tree / "inside.txt").write_text(f"{SENTINEL}\n", encoding="utf-8")
+        fake = FakeKics()
+
+        _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert _sentinels(_the_copy(fake)) == 1
+
+    def test_a_tree_holding_no_link_lists_nothing_and_warns_of_nothing(
+        self, tree, tmp_path, kics_install, monkeypatch, caplog
+    ):
+        """The control: ``creds`` is a directory of the tree's own."""
+        (tree / "t.yaml").write_text("path: creds/config.json\n", encoding="utf-8")
+        (tree / "creds").mkdir()
+        (tree / "creds" / "config.json").write_text("{}\n", encoding="utf-8")
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeKics()
+
+        with caplog.at_level(logging.WARNING):
+            report = _run(scanner, fake, monkeypatch)
+
+        assert links_leaving_target(tree) == []
+        assert _findings(report) == POSITIVE_EXPECTED
+        assert len(fake.calls) == 1
+        assert _listed(scanner) == {}
+        assert _warnings(caplog) == []
+
+    def test_a_value_that_joins_a_path_to_a_linked_directory_reads_nothing_of_it(
         self, tree, tmp_path, outside, kics_install, monkeypatch
     ):
         """``t.yaml`` holds ``creds/config.json``, and ``creds`` leaves the tree."""
         (tree / "t.yaml").write_text("path: creds/config.json\n", encoding="utf-8")
-        (outside / "dir" / "config.json").write_text("{}\n", encoding="utf-8")
-        self._link(tree, "creds", outside / "dir")
+        (outside / "dir" / "config.json").write_text(
+            f'{{"s": "{SENTINEL}"}}\n', encoding="utf-8"
+        )
+        _link(tree, "creds", outside / "dir")
+        scanner = _scanner(tree, tmp_path)
         fake = FakeKics()
 
-        with pytest.raises(ScannerError) as refused:
-            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+        _run(scanner, fake, monkeypatch)
 
-        text = str(refused.value)
-        assert "'creds': link leaves the scanned tree" in text, text
-        assert fake.calls == []
+        copy = _the_copy(fake)
+        assert sorted(copy["files"]) == ["main.tf", "t.yaml"]
+        assert copy["links"] == []
+        assert _sentinels(copy) == 0
+        assert set(_listed(scanner)) == {"creds"}
 
-    def test_a_link_in_a_directory_a_chart_links_to_is_refused(
-        self, tree, tmp_path, outside, kics_install, monkeypatch
-    ):
-        """``chart/files`` leads to ``shared``, whose ``key.pem`` leaves the tree."""
-        (tree / "chart").mkdir()
-        (tree / "chart" / "Chart.yaml").write_text("name: demo\nversion: 0.1.0\n")
-        (tree / "shared").mkdir()
-        (tree / "shared" / "key.pem").symlink_to(outside / "notes.txt")
-        (tree / "chart" / "files").symlink_to("../shared", target_is_directory=True)
-        fake = FakeKics()
-
-        with pytest.raises(ScannerError) as refused:
-            _run(_scanner(tree, tmp_path), fake, monkeypatch)
-
-        text = str(refused.value)
-        assert "'shared/key.pem': link leaves the scanned tree" in text, text
-        assert fake.calls == []
-
-    def test_a_tree_with_no_link_leaving_it_still_runs(
-        self, tree, tmp_path, kics_install, monkeypatch
-    ):
-        """The same names, with ``creds`` a directory of the tree's own."""
-        (tree / "t.yaml").write_text("path: creds/config.json\n", encoding="utf-8")
-        (tree / "creds").mkdir()
-        (tree / "creds" / "config.json").write_text("{}\n", encoding="utf-8")
-        fake = FakeKics()
-
-        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
-
-        assert links_leaving_target(tree) == []
-        assert _findings(report) == POSITIVE_EXPECTED
-        assert len(fake.calls) == 1
-
-    def test_a_link_that_stays_inside_the_tree_is_run_on(
-        self, tree, tmp_path, kics_install, monkeypatch
-    ):
-        (tree / "inside.tf").symlink_to(tree / "main.tf")
-        (tree / "Dockerfile").symlink_to(tree / "main.tf")
-        fake = FakeKics()
-
-        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
-
-        assert links_leaving_target(tree) == []
-        assert _findings(report) == POSITIVE_EXPECTED
-        assert len(fake.calls) == 1
-
-    def test_the_first_link_in_path_order_is_the_one_named(
-        self, tree, tmp_path, outside, kics_install, monkeypatch
-    ):
-        self._link(tree, "c/also.tf", outside / "main.tf")
-        self._link(tree, "a/first.txt", outside / "notes.txt")
-        self._link(tree, "b/read.tf", outside / "main.tf")
-        fake = FakeKics()
-
-        with pytest.raises(ScannerError) as refused:
-            _run(_scanner(tree, tmp_path), fake, monkeypatch)
-
-        text = str(refused.value)
-        assert "'a/first.txt'" in text
-        assert "b/read.tf" not in text
-        assert "c/also.tf" not in text
-
-    def test_the_converted_target_is_refused_the_same_way(
-        self, tree, tmp_path, outside, kics_install, monkeypatch
+    def test_the_converted_target_is_given_a_copy_of_its_own(
+        self, tree, tmp_path, outside, kics_install, monkeypatch, caplog
     ):
         converted = tmp_path / "out" / "converted"
         converted.mkdir(parents=True)
         (converted / "x.tf").write_text('resource "aws_s3_bucket" "b" {}\n')
-        self._link(converted, "pkg/link.json", outside / "notes.txt")
+        _link(converted, "pkg/link.json", outside / "notes.txt")
         scanner = _scanner(tree, tmp_path)
         fake = FakeKics()
 
-        with pytest.raises(ScannerError) as refused:
+        with caplog.at_level(logging.WARNING):
             _run(scanner, fake, monkeypatch, target=converted, target_type="converted")
 
-        assert "'pkg/link.json': link leaves the scanned tree" in str(refused.value)
-        assert fake.calls == []
+        copy = _the_copy(fake)
+        assert list(copy["files"]) == ["x.tf"]
+        assert copy["links"] == []
+        assert _sentinels(copy) == 0
+        assert fake.argv[-1] == "--path=."
+        assert set(_listed(scanner)) == {"pkg/link.json"}
+        (warning,) = _warnings(caplog)
+        assert "'pkg/link.json'" in warning
+
+    def test_the_record_belongs_to_the_target_just_scanned(
+        self, tree, tmp_path, outside, kics_install, monkeypatch
+    ):
+        """One instance scans the source, then the converted target, and may return
+        before it makes a copy: it must not report the last target's inputs as its own."""
+        _link(tree, "link.tf", outside / "main.tf")
+        scanner = _scanner(tree, tmp_path)
+        _run(scanner, FakeKics(), monkeypatch)
+        assert set(_listed(scanner)) == {"link.tf"}
+        converted = tmp_path / "out" / "converted"
+        converted.mkdir(parents=True)
+        (converted / "x.tf").write_text('resource "aws_s3_bucket" "b" {}\n')
+
+        _run(
+            scanner, FakeKics(), monkeypatch, target=converted, target_type="converted"
+        )
+        assert _listed(scanner) == {}
+
+        _run(scanner, FakeKics(), monkeypatch)
+        assert set(_listed(scanner)) == {"link.tf"}
+        empty = tmp_path / "empty"
+        empty.mkdir()
+        assert scanner.scan(target=empty, target_type="source") is True
+        assert _listed(scanner) == {}
+
+    def test_a_file_with_a_second_hard_link_is_left_out_and_named(
+        self, tree, tmp_path, kics_install, monkeypatch, caplog
+    ):
+        (tree / "other.tf").write_text('resource "aws_s3_bucket" "c" {}\n')
+        os.link(tree / "main.tf", tree / "second.tf")
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeKics()
+
+        with caplog.at_level(logging.WARNING):
+            _run(scanner, fake, monkeypatch)
+
+        assert list(_the_copy(fake)["files"]) == ["other.tf"]
+        listed = _listed(scanner)
+        assert set(listed) == {"main.tf", "second.tf"}
+        for reason in listed.values():
+            assert reason == (
+                "it has more than one hard link, so it was left out of the copy "
+                "KICS scans"
+            )
+        (warning,) = _warnings(caplog)
+        assert "2 inputs of the directory were left out of the copy" in warning
+        assert "'main.tf'" in warning and "'second.tf'" in warning
+
+    def test_a_file_that_cannot_be_opened_is_left_out_and_named(
+        self, tree, tmp_path, kics_install, monkeypatch
+    ):
+        (tree / "locked.tf").write_text('resource "aws_s3_bucket" "c" {}\n')
+        real_open = scanned_tree.open_in_scanned_tree
+
+        def opener(path, root):
+            if Path(path).name == "locked.tf":
+                raise PermissionError(errno.EACCES, "Permission denied")
+            return real_open(path, root)
+
+        monkeypatch.setattr(ks, "open_in_scanned_tree", opener, raising=False)
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeKics()
+
+        _run(scanner, fake, monkeypatch)
+
+        assert list(_the_copy(fake)["files"]) == ["main.tf"]
+        assert _listed(scanner) == {
+            "locked.tf": (
+                "it could not be opened (PermissionError), so it was left out of the "
+                "copy KICS scans"
+            )
+        }
+
+    @pytest.mark.parametrize("name", ["part.tf", "part.yaml"])
+    def test_a_file_that_fails_while_it_is_read_is_left_out_and_not_half_copied(
+        self, tree, tmp_path, kics_install, monkeypatch, name
+    ):
+        (tree / name).write_text("a: 1\n", encoding="utf-8")
+        real_open = scanned_tree.open_in_scanned_tree
+
+        class FailsAfterOneChunk(io.RawIOBase):
+            def __init__(self):
+                self.calls = 0
+
+            def read(self, size=-1):
+                self.calls += 1
+                if self.calls == 1 and name.endswith(".tf"):
+                    return b"# the part read before the failure\n"
+                raise OSError(errno.EIO, "Input/output error")
+
+        def opener(path, root):
+            if Path(path).name == name:
+                return FailsAfterOneChunk()
+            return real_open(path, root)
+
+        monkeypatch.setattr(ks, "open_in_scanned_tree", opener, raising=False)
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeKics()
+
+        _run(scanner, fake, monkeypatch)
+
+        assert list(_the_copy(fake)["files"]) == ["main.tf"]
+        assert _listed(scanner) == {
+            name: "it could not be read, so it was left out of the copy KICS scans"
+        }
+
+    def test_a_link_leaving_the_tree_under_ashs_output_directory_is_named_too(
+        self, tree, tmp_path, outside, kics_install, monkeypatch
+    ):
+        """A link leaving the tree is left out wherever it is. One that stays inside is
+        named only outside ASH's output directory, where the copy leaves out the rest."""
+        output = tree / ".ash" / "ash_output"
+        (output / "scanners").mkdir(parents=True)
+        (output / "scanners" / "real.txt").write_text("ours\n", encoding="utf-8")
+        _link(output, "scanners/leak.txt", outside / "notes.txt")
+        _link(output, "scanners/inside.txt", output / "scanners" / "real.txt")
+        scanner = _scanner(tree, tmp_path, output_dir=output)
+        fake = FakeKics()
+
+        _run(scanner, fake, monkeypatch)
+
+        copy = _the_copy(fake)
+        assert list(copy["files"]) == ["main.tf"]
+        assert copy["links"] == []
+        assert set(_listed(scanner)) == {".ash/ash_output/scanners/leak.txt"}
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
+)
+class TestLinksInsideTheTree:
+    """A link that stays inside the tree is not copied: what it leads to is, at its path.
+
+    KICS scans the file there and not under the link's name, so nothing is lost, and the
+    link is listed in ``inputs_not_scanned`` with its own reason. The warning counts such
+    links and names none of them, unless what a link leads to is not in the copy.
+    """
+
+    def test_a_link_to_a_file_is_scanned_at_the_files_own_path_and_listed(
+        self, tree, tmp_path, kics_install, monkeypatch, caplog
+    ):
+        _link(tree, "inside.tf", tree / "main.tf")
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeKics()
+
+        with caplog.at_level(logging.WARNING):
+            report = _run(scanner, fake, monkeypatch)
+
+        copy = _the_copy(fake)
+        assert list(copy["files"]) == ["main.tf"]
+        assert copy["links"] == []
+        assert _listed(scanner) == {
+            "inside.tf": (
+                "a link inside the scanned directory; KICS scans the file it leads "
+                "to at its own path, not under this name"
+            )
+        }
+        assert _warnings(caplog) == [], "nothing was left unscanned"
+        assert _findings(report) == POSITIVE_EXPECTED
+
+    def test_a_link_to_a_directory_is_scanned_at_the_directorys_own_path_and_listed(
+        self, tree, tmp_path, kics_install, monkeypatch, caplog
+    ):
+        (tree / "modules").mkdir()
+        (tree / "modules" / "m.tf").write_text('resource "aws_s3_bucket" "m" {}\n')
+        (tree / "docs").symlink_to("modules", target_is_directory=True)
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeKics()
+
+        with caplog.at_level(logging.WARNING):
+            _run(scanner, fake, monkeypatch)
+
+        copy = _the_copy(fake)
+        assert sorted(copy["files"]) == ["main.tf", "modules/m.tf"]
+        assert copy["links"] == []
+        assert _listed(scanner) == {
+            "docs": (
+                "a link to a directory inside the scanned directory; KICS scans the "
+                "files below that directory at their own paths, not under this name"
+            )
+        }
+        assert _warnings(caplog) == []
+
+    def test_the_warning_counts_the_links_scanned_at_their_targets_paths(
+        self, tree, tmp_path, outside, kics_install, monkeypatch, caplog
+    ):
+        _link(tree, "leaves.tf", outside / "main.tf")
+        _link(tree, "inside-one.tf", tree / "main.tf")
+        _link(tree, "inside-two.tf", tree / "main.tf")
+        scanner = _scanner(tree, tmp_path)
+
+        with caplog.at_level(logging.WARNING):
+            _run(scanner, FakeKics(), monkeypatch)
+
+        assert set(_listed(scanner)) == {"leaves.tf", "inside-one.tf", "inside-two.tf"}
+        (warning,) = _warnings(caplog)
+        assert "'leaves.tf'" in warning
+        assert "inside-one.tf" not in warning and "inside-two.tf" not in warning
+        assert "2 links inside the directory were scanned at their targets' paths." in (
+            warning
+        )
+
+    def test_a_link_that_leads_to_nothing_in_the_copy_is_named_in_the_warning(
+        self, tree, tmp_path, kics_install, monkeypatch, caplog
+    ):
+        """It stays inside the tree, but there is no file at the path it names."""
+        _link(tree, "gone.tf", tree / "nothing.tf")
+        scanner = _scanner(tree, tmp_path)
+
+        with caplog.at_level(logging.WARNING):
+            _run(scanner, FakeKics(), monkeypatch)
+
+        assert _listed(scanner) == {
+            "gone.tf": (
+                "a link inside the scanned directory that leads to nothing in the "
+                "copy, so nothing was scanned through it"
+            )
+        }
+        (warning,) = _warnings(caplog)
+        assert "'gone.tf'" in warning
+        assert "scanned at" not in warning, "no link was scanned at its target's path"
+
+    def test_a_link_to_a_file_the_copy_left_out_leads_to_nothing_in_the_copy(
+        self, tree, tmp_path, kics_install, monkeypatch, caplog
+    ):
+        (tree / "a.tf").write_text('resource "aws_s3_bucket" "a" {}\n')
+        os.link(tree / "a.tf", tree / "b.tf")
+        _link(tree, "l.tf", tree / "a.tf")
+        scanner = _scanner(tree, tmp_path)
+
+        with caplog.at_level(logging.WARNING):
+            _run(scanner, FakeKics(), monkeypatch)
+
+        listed = _listed(scanner)
+        assert set(listed) == {"a.tf", "b.tf", "l.tf"}
+        assert "leads to nothing in the copy" in listed["l.tf"]
+        (warning,) = _warnings(caplog)
+        assert "3 inputs of the directory were left out of the copy" in warning
+
+    @pytest.mark.parametrize(
+        "rel, leads_to",
+        [
+            ("chart/files/data.txt", "notes.txt"),
+            ("chart/templates/notes.py", "notes.txt"),
+            ("chart/charts/dependency", "dir"),
+        ],
+        ids=["a text file", "a file in templates", "a directory"],
+    )
+    def test_any_link_below_a_helm_chart_is_left_out_of_the_copy(
+        self, tree, tmp_path, outside, kics_install, monkeypatch, rel, leads_to
+    ):
+        """Helm's loader follows every link below a chart, so none is in the copy."""
+        (tree / "chart" / "templates").mkdir(parents=True)
+        (tree / "chart" / "Chart.yaml").write_text("name: demo\nversion: 0.1.0\n")
+        _link(tree, rel, outside / leads_to)
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeKics()
+
+        _run(scanner, fake, monkeypatch)
+
+        copy = _the_copy(fake)
+        assert sorted(copy["files"]) == ["chart/Chart.yaml", "main.tf"]
+        assert copy["links"] == []
+        assert _sentinels(copy) == 0
+        assert set(_listed(scanner)) == {rel}
+
+    def test_a_link_in_a_directory_a_chart_links_to_is_left_out_and_the_chart_link_listed(
+        self, tree, tmp_path, outside, kics_install, monkeypatch, caplog
+    ):
+        """The chart's loader would read ``shared/notes.txt`` as ``chart/templates/notes.txt``.
+
+        The copy holds neither link, so the loader finds a chart with no templates and
+        the outside file is not in the copy. ``shared/notes.txt`` is the link that leaves
+        the tree and ``chart/templates`` the one that stays inside it.
+        """
+        (tree / "chart").mkdir()
+        (tree / "chart" / "Chart.yaml").write_text("name: demo\nversion: 0.1.0\n")
+        (tree / "shared").mkdir()
+        (tree / "shared" / "ok.yaml").write_text("a: 1\n", encoding="utf-8")
+        _link(tree, "shared/notes.txt", outside / "notes.txt")
+        (tree / "chart" / "templates").symlink_to("../shared", target_is_directory=True)
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeKics()
+
+        with caplog.at_level(logging.WARNING):
+            _run(scanner, fake, monkeypatch)
+
+        copy = _the_copy(fake)
+        assert sorted(copy["files"]) == [
+            "chart/Chart.yaml",
+            "main.tf",
+            "shared/ok.yaml",
+        ]
+        assert copy["links"] == []
+        assert _sentinels(copy) == 0
+        listed = _listed(scanner)
+        assert set(listed) == {"chart/templates", "shared/notes.txt"}
+        assert listed["shared/notes.txt"].startswith("link leaves the scanned tree")
+        assert (
+            "a link to a directory inside the scanned directory"
+            in (listed["chart/templates"])
+        )
+        (warning,) = _warnings(caplog)
+        assert "1 input of the directory was left out of the copy" in warning
+        assert "'shared/notes.txt'" in warning
+        assert "'chart/templates'" not in warning
+        assert "One link inside the directory was scanned at its target's path." in (
+            warning
+        )
 
 
 @pytest.mark.skipif(
     sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
 )
 class TestLinksReachedThroughLinksInTheTree:
-    """A link Helm reaches under another name is refused at its own path.
+    """A link Helm reaches under another name is left out at its own path.
 
     Helm's loader follows links to directories, so a chart that holds a link to a
     directory inside the tree reads what that directory holds, a link leaving the
-    tree among it, under the chart's own names. KICS can read every link leaving the
-    tree, so ASH refuses the target for the link at the path the walk found it, and
-    the error names that path alone: it never says the link is reached as another.
+    tree among it, under the chart's own names. The copy holds no link, so the chart's
+    loader follows none, and the link leaving the tree is named at the path the walk
+    found it, never as another path it could be reached by.
     """
-
-    @pytest.fixture
-    def outside(self, tmp_path) -> Path:
-        outside = tmp_path / "outside"
-        (outside / "dir").mkdir(parents=True)
-        (outside / "notes.txt").write_text("outside\n", encoding="utf-8")
-        return outside
 
     @pytest.mark.parametrize(
         "name, leads_to",
         [("key.pem", "notes.txt"), ("data", "dir")],
         ids=["a file", "a directory"],
     )
-    def test_a_link_in_a_directory_a_chart_links_to_is_refused(
-        self, tree, tmp_path, outside, kics_install, monkeypatch, name, leads_to
+    def test_a_link_in_a_directory_a_chart_links_to_is_named_at_its_own_path(
+        self, tree, tmp_path, outside, kics_install, monkeypatch, caplog, name, leads_to
     ):
         (tree / "chart").mkdir()
         (tree / "chart" / "Chart.yaml").write_text("name: demo\nversion: 0.1.0\n")
         (tree / "shared").mkdir()
-        target = outside / leads_to
-        (tree / "shared" / name).symlink_to(target, target_is_directory=target.is_dir())
+        (tree / "shared" / "ok.yaml").write_text("a: 1\n", encoding="utf-8")
+        _link(tree, f"shared/{name}", outside / leads_to)
         (tree / "chart" / "files").symlink_to(tree / "shared", target_is_directory=True)
+        scanner = _scanner(tree, tmp_path)
         fake = FakeKics()
 
-        with pytest.raises(ScannerError) as refused:
-            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+        with caplog.at_level(logging.WARNING):
+            _run(scanner, fake, monkeypatch)
 
-        text = str(refused.value)
-        assert f"'shared/{name}': link leaves the scanned tree" in text, text
-        assert "reached as" not in text, text
-        assert fake.calls == []
+        copy = _the_copy(fake)
+        assert copy["links"] == []
+        assert _sentinels(copy) == 0
+        assert set(_listed(scanner)) == {"chart/files", f"shared/{name}"}
+        (warning,) = _warnings(caplog)
+        assert f"'shared/{name}'" in warning
+        assert "reached as" not in warning
 
-    def test_a_link_two_links_away_from_a_chart_is_refused(
-        self, tree, tmp_path, outside, kics_install, monkeypatch
+    def test_a_link_two_links_away_from_a_chart_is_named_at_its_own_path(
+        self, tree, tmp_path, outside, kics_install, monkeypatch, caplog
     ):
         (tree / "chart").mkdir()
         (tree / "chart" / "Chart.yaml").write_text("name: demo\nversion: 0.1.0\n")
         (tree / "shared" / "deep").mkdir(parents=True)
+        (tree / "shared" / "deep" / "ok.yaml").write_text("a: 1\n", encoding="utf-8")
         (tree / "shared" / "deep" / "key.pem").symlink_to(outside / "notes.txt")
         (tree / "mid").mkdir()
         (tree / "mid" / "deep").symlink_to(
             tree / "shared" / "deep", target_is_directory=True
         )
         (tree / "chart" / "files").symlink_to(tree / "mid", target_is_directory=True)
+        scanner = _scanner(tree, tmp_path)
         fake = FakeKics()
 
-        with pytest.raises(ScannerError) as refused:
-            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+        with caplog.at_level(logging.WARNING):
+            _run(scanner, fake, monkeypatch)
 
-        text = str(refused.value)
-        assert "'shared/deep/key.pem': link leaves the scanned tree" in text, text
-        assert "reached as" not in text, text
-        assert fake.calls == []
+        copy = _the_copy(fake)
+        assert copy["links"] == []
+        assert _sentinels(copy) == 0
+        listed = _listed(scanner)
+        assert "shared/deep/key.pem" in listed
+        assert listed["shared/deep/key.pem"].startswith("link leaves the scanned tree")
+        (warning,) = _warnings(caplog)
+        assert "'shared/deep/key.pem'" in warning
+        assert "reached as" not in warning
 
 
 def _is_loopback_endpoint(endpoint: str) -> bool:
@@ -1008,6 +1760,39 @@ class TestWhatKicsSends:
         env = ks.kics_environment({name: "x", "UNRELATED_TEST_SETTING": "kept"})
         assert name not in env
         assert env["UNRELATED_TEST_SETTING"] == "kept"
+
+    @pytest.mark.parametrize("name", ["disable_crash_report", "Disable_Crash_Report"])
+    def test_a_crash_report_setting_in_another_case_is_removed_not_left_beside_ours(
+        self, name
+    ):
+        """Where the case of a name is folded, ``true`` here would be the same variable
+        as ASH's and leave the reporter on; elsewhere it is a second name beside ours."""
+        env = ks.kics_environment({name: "true", "UNRELATED_TEST_SETTING": "kept"})
+        assert name not in env
+        assert env["DISABLE_CRASH_REPORT"] == "false"
+        assert [n for n in env if n.upper() == "DISABLE_CRASH_REPORT"] == [
+            "DISABLE_CRASH_REPORT"
+        ]
+        assert env["UNRELATED_TEST_SETTING"] == "kept"
+
+    def test_control_an_upper_case_descriptions_endpoint_gives_way_to_ours(self):
+        env = ks.kics_environment(
+            {"KICS_DESCRIPTIONS_ENDPOINT": "https://example.invalid/descriptions"}
+        )
+        assert env["KICS_DESCRIPTIONS_ENDPOINT"] == ks.CLOSED_DESCRIPTIONS_ENDPOINT
+        assert [n for n in env if n.upper() == "KICS_DESCRIPTIONS_ENDPOINT"] == [
+            "KICS_DESCRIPTIONS_ENDPOINT"
+        ]
+
+    def test_control_a_mixed_case_descriptions_endpoint_gives_way_to_ours(self):
+        env = ks.kics_environment(
+            {"Kics_Descriptions_Endpoint": "https://example.invalid/descriptions"}
+        )
+        assert "Kics_Descriptions_Endpoint" not in env
+        assert env["KICS_DESCRIPTIONS_ENDPOINT"] == ks.CLOSED_DESCRIPTIONS_ENDPOINT
+        assert [n for n in env if n.upper() == "KICS_DESCRIPTIONS_ENDPOINT"] == [
+            "KICS_DESCRIPTIONS_ENDPOINT"
+        ]
 
     def test_the_scan_starts_kics_with_that_environment(
         self, tree, tmp_path, kics_install, monkeypatch
@@ -1226,6 +2011,322 @@ class TestReport:
         scanner = _scanner(tree, tmp_path)
         with pytest.raises(ScannerError):
             _run(scanner, FakeKics(sarif=""), monkeypatch)
+
+
+class TestReportPaths:
+    """Findings are reported at the real tree's paths, never at the copy's.
+
+    KICS is run from inside the copy with ``--path=.``, so it writes paths relative to
+    the copy's root, which is the target's own. A path that names the copy anyway, in
+    either spelling the copy's directory has, is changed to name the target.
+    """
+
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
+    )
+    @pytest.mark.parametrize("spelling", ["as made", "resolved"])
+    def test_a_path_that_names_the_copy_is_given_the_trees_path(
+        self, tree, tmp_path, kics_install, monkeypatch, temp_root, spelling
+    ):
+        """The temporary directory is a link here, so the copy has two spellings."""
+        link = tmp_path / "tmp-link"
+        link.symlink_to(temp_root, target_is_directory=True)
+        monkeypatch.setattr(tempfile, "tempdir", link.as_posix())
+        (tree / "deploy").mkdir()
+        (tree / "deploy" / "main.tf").write_text('resource "aws_s3_bucket" "b" {}\n')
+
+        def written(copy: Path) -> Dict[str, Any]:
+            named = copy if spelling == "as made" else Path(os.path.realpath(copy))
+            return _sarif_document(uri=f"{named.as_posix()}/deploy/main.tf")
+
+        fake = FakeKics(sarif_for_copy=written)
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert [finding[3] for finding in _findings(report)] == [
+            f"{tree.as_posix()}/deploy/main.tf"
+        ] * 5
+        assert "ash-kics-" not in report.model_dump_json()
+
+    def test_a_message_that_names_the_copy_names_the_tree_instead(
+        self, tree, tmp_path, kics_install, monkeypatch
+    ):
+        def written(copy: Path) -> Dict[str, Any]:
+            document = _sarif_document()
+            document["runs"][0]["results"][0]["message"]["text"] = (
+                f"see {copy.as_posix()}/main.tf"
+            )
+            return document
+
+        report = _run(
+            _scanner(tree, tmp_path), FakeKics(sarif_for_copy=written), monkeypatch
+        )
+
+        dumped = report.model_dump_json()
+        assert f"see {tree.as_posix()}/main.tf" in dumped
+        assert "ash-kics-" not in dumped
+
+    def test_a_finding_in_the_converted_target_is_located_by_an_absolute_path(
+        self, tree, tmp_path, kics_install, monkeypatch
+    ):
+        """ASH reads the converted target's results as absolute paths below it."""
+        converted = tmp_path / "out" / "converted"
+        converted.mkdir(parents=True)
+        (converted / "x.tf").write_text('resource "aws_s3_bucket" "b" {}\n')
+        fake = FakeKics(sarif=_sarif_document(uri="x.tf"))
+
+        report = _run(
+            _scanner(tree, tmp_path),
+            fake,
+            monkeypatch,
+            target=converted,
+            target_type="converted",
+        )
+
+        expected = (converted / "x.tf").absolute().as_posix()
+        assert [finding[3] for finding in _findings(report)] == [expected] * 5
+
+    @pytest.mark.parametrize("uri", ["/elsewhere/x.tf", "file:///elsewhere/x.tf"])
+    def test_control_a_location_that_is_not_a_relative_path_is_left_as_it_is(
+        self, tree, tmp_path, kics_install, monkeypatch, uri
+    ):
+        converted = tmp_path / "out" / "converted"
+        converted.mkdir(parents=True)
+        (converted / "x.tf").write_text('resource "aws_s3_bucket" "b" {}\n')
+        fake = FakeKics(sarif=_sarif_document(uri=uri))
+
+        report = _run(
+            _scanner(tree, tmp_path),
+            fake,
+            monkeypatch,
+            target=converted,
+            target_type="converted",
+        )
+
+        assert [finding[3] for finding in _findings(report)] == [uri] * 5
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="the paths here climb with POSIX separators"
+)
+class TestAFileThatNamesAPathOutside:
+    """A JSON or YAML value can name a path outside the tree with no link at all.
+
+    KICS' file resolver joins a string value to the directory of the file that holds it
+    and opens the result, so ``../../outside/notes.txt`` in ``deploy/t.yaml`` reads a
+    file beside the tree. Before such a file is copied ASH reads it, and it is left out
+    and listed when a string value in it, joined to the file's directory and
+    normalized, is a path outside the tree that exists. The list names the file, never
+    the value.
+    """
+
+    REASON = (
+        "it names a path outside the scanned directory, so it was left out of the "
+        "copy KICS scans"
+    )
+
+    #: ``../..`` with each dot written as an escape, as a JSON string and as a
+    #: double-quoted YAML scalar write it.
+    JSON_ESCAPED = (
+        '{"path": "'
+        + (BACKSLASH + "u002e") * 2
+        + "/"
+        + (BACKSLASH + "u002e") * 2
+        + '/outside/notes.txt"}\n'
+    )
+    YAML_ESCAPED = (
+        'path: "'
+        + (BACKSLASH + "x2e") * 2
+        + "/"
+        + (BACKSLASH + "x2e") * 2
+        + '/outside/notes.txt"\n'
+    )
+
+    @staticmethod
+    def _plant(tree: Path, name: str, data: str | bytes) -> None:
+        path = tree / "deploy" / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(data if isinstance(data, bytes) else data.encode("utf-8"))
+
+    @pytest.mark.parametrize(
+        "name, data",
+        [
+            ("t.yaml", "path: ../../outside/notes.txt\n"),
+            ("t.yml", "- ../../outside/notes.txt\n"),
+            ("t.YAML", "path: ../../outside/notes.txt\n"),
+            ("t.json", '{"path": "../../outside/notes.txt"}\n'),
+            ("t.Json", '{"a": ["b", {"c": "../../outside/notes.txt"}]}\n'),
+            ("t.yaml", "{path: ../../outside/notes.txt}\n"),
+            ("t.yaml", "a: 1\n---\npath: ../../outside/notes.txt\n"),
+            ("t.yaml", "path: !Ref ../../outside/notes.txt\n"),
+            ("t.yaml", "base: &p ../../outside/notes.txt\nagain: *p\n"),
+            ("t.yaml", "path: ../../outside/notes.txt\n".encode("utf-16")),
+            ("t.json", JSON_ESCAPED),
+            ("t.yaml", YAML_ESCAPED),
+        ],
+        ids=[
+            "YAML mapping",
+            "YAML list, .yml",
+            "upper-case extension",
+            "JSON object",
+            "JSON nested, mixed-case extension",
+            "YAML flow mapping",
+            "second YAML document",
+            "CloudFormation-style tag",
+            "YAML anchor and alias",
+            "UTF-16",
+            "JSON escapes",
+            "YAML escapes",
+        ],
+    )
+    def test_a_file_naming_a_path_outside_is_left_out_and_listed_by_its_own_name(
+        self,
+        tree,
+        tmp_path,
+        outside,
+        kics_install,
+        monkeypatch,
+        caplog,
+        name,
+        data,
+    ):
+        self._plant(tree, name, data)
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeKics()
+
+        with caplog.at_level(logging.WARNING):
+            _run(scanner, fake, monkeypatch)
+
+        copy = _the_copy(fake)
+        assert list(copy["files"]) == ["main.tf"]
+        assert _sentinels(copy) == 0
+        assert _listed(scanner) == {f"deploy/{name}": self.REASON}
+        (warning,) = _warnings(caplog)
+        assert f"'deploy/{name}'" in warning
+        assert "outside/notes.txt" not in warning, "the warning names the file only"
+
+    def test_a_file_at_the_top_of_the_tree_is_judged_from_there(
+        self, tree, tmp_path, outside, kics_install, monkeypatch
+    ):
+        (tree / "t.yaml").write_text("path: ../outside/notes.txt\n", encoding="utf-8")
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeKics()
+
+        _run(scanner, fake, monkeypatch)
+
+        assert list(_the_copy(fake)["files"]) == ["main.tf"]
+        assert _listed(scanner) == {"t.yaml": self.REASON}
+
+    def test_a_value_that_reaches_a_sibling_of_the_copy_is_caught_in_the_copys_frame(
+        self, tree, tmp_path, kics_install, monkeypatch, temp_root
+    ):
+        """KICS opens the file in the copy, which sits beside the other directories of
+        the temporary directory; from ``deploy``, ``../../victim/secret.txt`` reaches
+        one of them, and nothing of that name exists beside the tree."""
+        (temp_root / "victim").mkdir()
+        (temp_root / "victim" / "secret.txt").write_text(f"{SENTINEL}\n")
+        self._plant(tree, "t.yaml", "path: ../../victim/secret.txt\n")
+        assert not (tmp_path / "victim").exists()
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeKics()
+
+        _run(scanner, fake, monkeypatch)
+
+        copy = _the_copy(fake)
+        assert list(copy["files"]) == ["main.tf"]
+        assert _sentinels(copy) == 0
+        assert _listed(scanner) == {"deploy/t.yaml": self.REASON}
+
+    @pytest.mark.parametrize(
+        "name, data",
+        [
+            ("t.yaml", "path: ../main.tf\n"),
+            ("t.yaml", "path: ../../nonexistent/notes.txt\n"),
+            ("t.json", '{"../../outside/notes.txt": 1}\n'),
+            ("t.yaml", "../../outside/notes.txt: 1\n"),
+            ("t.yaml", "a: [../../outside/notes.txt\n"),
+            ("t.json", '{"path": "../../outside/notes.txt"\n'),
+            ("t.txt", "path: ../../outside/notes.txt\n"),
+            ("t.tf", 'variable "p" { default = "../../outside/notes.txt" }\n'),
+            ("t.yaml.bak", "path: ../../outside/notes.txt\n"),
+            ("t.yaml", "path: .../x\nother: a..b/c\n"),
+            ("t.yaml", "no: dots here\n"),
+        ],
+        ids=[
+            "climbs and stays inside the tree",
+            "names nothing that exists",
+            "a JSON key is not a value",
+            "a YAML key is not a value",
+            "YAML that cannot be parsed",
+            "JSON that cannot be parsed",
+            "another extension",
+            "Terraform",
+            "extension not last",
+            "dots that are not a parent directory",
+            "no dots at all",
+        ],
+    )
+    def test_control_a_file_that_names_no_path_outside_is_copied_whole(
+        self, tree, tmp_path, outside, kics_install, monkeypatch, caplog, name, data
+    ):
+        self._plant(tree, name, data)
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeKics()
+
+        with caplog.at_level(logging.WARNING):
+            _run(scanner, fake, monkeypatch)
+
+        copy = _the_copy(fake)
+        assert sorted(copy["files"]) == [f"deploy/{name}", "main.tf"]
+        assert copy["files"][f"deploy/{name}"] == (tree / "deploy" / name).read_bytes()
+        assert _listed(scanner) == {}
+        assert _warnings(caplog) == []
+
+    def test_control_a_value_written_as_an_absolute_path_is_joined_under_the_directory(
+        self, tree, tmp_path, outside, kics_install, monkeypatch
+    ):
+        """KICS joins it as Go's ``filepath.Join`` does, so a value that spells the
+        file beside the tree with its full path names a path below ``deploy``, which
+        is no reason to leave the file out."""
+        self._plant(
+            tree, "t.yaml", f"path: {outside.as_posix()}/../outside/notes.txt\n"
+        )
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeKics()
+
+        _run(scanner, fake, monkeypatch)
+
+        assert sorted(_the_copy(fake)["files"]) == ["deploy/t.yaml", "main.tf"]
+        assert _listed(scanner) == {}
+
+    def test_the_limit_is_sixteen_mebibytes(self):
+        assert ks._VALUE_CHECK_LIMIT == 16 * 1024 * 1024
+
+    def test_a_file_over_the_limit_is_left_out_unchecked_and_one_at_it_is_checked(
+        self, tree, tmp_path, kics_install, monkeypatch
+    ):
+        monkeypatch.setattr(ks, "_VALUE_CHECK_LIMIT", 64, raising=False)
+        self._plant(tree, "exact.yaml", "k: " + "v" * 60 + "\n")
+        self._plant(tree, "big.yaml", "k: " + "v" * 61 + "\n")
+        self._plant(tree, "big.tf", "# " + "v" * 100 + "\n")
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeKics()
+
+        _run(scanner, fake, monkeypatch)
+
+        assert sorted(_the_copy(fake)["files"]) == [
+            "deploy/big.tf",
+            "deploy/exact.yaml",
+            "main.tf",
+        ]
+        listed = _listed(scanner)
+        assert set(listed) == {"deploy/big.yaml"}
+        reason = listed["deploy/big.yaml"]
+        assert reason.startswith("it is over "), reason
+        assert (
+            "so ASH did not check whether it names a path outside the scanned directory"
+        ) in reason
+        assert reason.endswith("so it was left out of the copy KICS scans"), reason
 
 
 class TestExitStatus:
@@ -1500,3 +2601,20 @@ class TestFacetsDeclaration:
         facets = vars(KicsScanner)["facets"]
         assert facets.severity.state is FacetState.MAPPED
         assert "queries[].severity" in (facets.severity.native_field or "")
+
+    def test_the_targets_row_says_the_copy_holds_no_link_and_names_what_it_leaves_out(
+        self,
+    ):
+        """The register row says what KICS is given, and where the rest is recorded."""
+        selection = vars(KicsScanner)["operational_facets"].targets.selection
+        assert "a copy of the target that holds no link" in selection
+        assert "inputs_not_scanned" in selection
+
+    def test_the_file_path_the_register_calls_mapped_is_relative_to_the_copy(self):
+        from automated_security_helper.base.scanner_facets import FacetState
+
+        facets = vars(KicsScanner)["facets"]
+        assert facets.file_path.state is FacetState.MAPPED
+        assert "relative to the copy KICS ran in" in (
+            facets.file_path.native_field or ""
+        )

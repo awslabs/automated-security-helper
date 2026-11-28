@@ -23798,6 +23798,90 @@ def test_the_kics_page_names_the_flags_the_exit_rule_and_the_severity_table(
 
 
 @pytest.mark.unit
+def test_the_kics_page_says_what_the_copy_is_and_what_it_leaves_out() -> None:
+    """kics-plugin.md (What is scanned: links, the copy, a file that names a path).
+
+    KICS is not given the scanned directory but a copy that holds no link. Each link
+    that leaves the directory is left out and listed with its path and a reason, and
+    named in one warning per run; a link that stays inside is not copied either, and
+    what it leads to is scanned at its own path. The copy is made under the temporary
+    directory, removed however the run ends, and never partial. A JSON or YAML file
+    whose value names an existing path outside the directory is left out too, and a
+    file over 16 MiB is not read. Findings keep the real tree's paths.
+    """
+    assert_on_page(
+        KICS_PLUGIN,
+        "So ASH does not give KICS the scanned directory. It gives it a copy that "
+        "holds no link, and KICS never sees one.",
+    )
+    assert_on_page(
+        KICS_PLUGIN,
+        "A link that leaves the directory is left out of the copy whatever it is "
+        "named, whether it leads to a file or to a directory, at any depth, whatever "
+        "a `.gitignore` says and under ASH's output directory too.",
+    )
+    assert_on_page(
+        KICS_PLUGIN,
+        "It is listed as not scanned, with its path and the reason, and named in one "
+        "warning per run.",
+    )
+    assert_on_page(
+        KICS_PLUGIN,
+        "The interpreter link of a virtual environment, a Nix `result` link and a "
+        "Bazel `bazel-*` link are described plainly there: they are not what KICS "
+        "scans, and nothing needs to change.",
+    )
+    assert_on_page(KICS_PLUGIN, "Leaving a link out does not change kics's status.")
+    assert_on_page(
+        KICS_PLUGIN,
+        "The copy is removed when the run ends, however it ends, and a later run "
+        "removes the copy a killed run left.",
+    )
+    assert_on_page(
+        KICS_PLUGIN,
+        "A link that stays inside the directory is not copied either: the file or "
+        "directory it leads to is copied at its own path, so KICS scans it there and "
+        "not under the link's name.",
+    )
+    assert_on_page(
+        KICS_PLUGIN,
+        "If the temporary directory is inside the scanned directory or the output "
+        "directory, kics is `ERROR` and the error says to set `TMPDIR` to a "
+        "directory outside both.",
+    )
+    assert_on_page(
+        KICS_PLUGIN,
+        "A copy that cannot be written, a full disk for one, is `ERROR` too: ASH "
+        "does not run KICS on part of the tree.",
+    )
+    assert_on_page(KICS_PLUGIN, "The list names the file, not the value.")
+    assert_on_page(
+        KICS_PLUGIN,
+        "A value written as an absolute path is joined under the file's directory, as "
+        "KICS joins it, so it stays inside the directory and is no reason to leave a "
+        "file out.",
+    )
+    assert_on_page(
+        KICS_PLUGIN,
+        "A file ASH cannot parse is copied as it is, and a file over 16 MiB is not "
+        "read: it is left out and listed as one ASH did not check.",
+    )
+    assert_on_page(
+        KICS_PLUGIN,
+        "KICS is run from inside the copy, so the paths in its reports are relative "
+        "to the directory's root, and no temporary-directory path appears in a report "
+        "or a finding.",
+    )
+    from automated_security_helper.plugin_modules.ash_kics_plugins import (
+        kics_scanner,
+    )
+
+    # The names and the limit the page gives are the module's.
+    assert kics_scanner._VALUE_SUFFIXES == (".json", ".yaml", ".yml")
+    assert kics_scanner._VALUE_CHECK_LIMIT == 16 * 1024 * 1024
+
+
+@pytest.mark.unit
 def test_the_kingfisher_page_names_the_pin_the_exit_codes_and_that_validation_is_off(
     tmp_path: Path,
 ) -> None:

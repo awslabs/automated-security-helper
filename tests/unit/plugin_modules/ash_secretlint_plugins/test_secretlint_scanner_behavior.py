@@ -320,10 +320,11 @@ class TestLinks:
     """Secretlint drops every link it walks; two reads still go through one.
 
     v14.0.1 never follows a link while it walks (``secretlint/src/search.ts`` L104,
-    ``@secretlint/walker/src/walk.ts`` L355). It reads the scan root's
-    ``.secretlintignore`` with ``readFileSync`` and no file-type check
-    (``ignore-stack.ts`` L123), and it reads a glob that names an existing path as
-    that path (``walk.ts`` L167-169, L436-438).
+    ``@secretlint/walker/src/walk.ts`` L355). It reads the ``.secretlintignore`` of
+    each directory it walks with ``readFileSync`` and no file-type check
+    (``ignore-stack.ts`` L123), so a link of that name that leaves the tree is
+    refused at any depth, and it reads a glob that names an existing path as that
+    path (``walk.ts`` L167-169, L436-438).
     """
 
     @pytest.fixture
@@ -356,8 +357,8 @@ class TestLinks:
             ("creds", "dir"),
             (".venv/bin/python", "secret.txt"),
             ("deep/er/link_dir", "dir"),
-            ("sub/.secretlintignore", "secret.txt"),
             (".secretlintignore.bak", "secret.txt"),
+            ("sub/.secretlintignore.bak", "secret.txt"),
             ("**", "dir"),
         ],
         ids=[
@@ -365,8 +366,8 @@ class TestLinks:
             "directory",
             "virtual environment interpreter",
             "nested directory",
-            "nested ignore file",
             "root ignore file with a suffix",
+            "nested ignore file with a suffix",
             "a link named ** with no * in it",
         ],
     )
@@ -400,6 +401,86 @@ class TestLinks:
         text = str(refused.value)
         assert "'.secretlintignore': link leaves the scanned tree" in text, text
         assert "as ignore rules" in text
+        assert fake.calls == []
+
+    @pytest.mark.parametrize(
+        "rel",
+        [
+            "sub/.secretlintignore",
+            "deep/er/.secretlintignore",
+            "sub/.SecretLintIgnore",
+        ],
+        ids=["one directory down", "two directories down", "another case"],
+    )
+    @pytest.mark.parametrize(
+        "leads_to",
+        ["secret.txt", "dir", "missing"],
+        ids=["file", "directory", "dangling"],
+    )
+    def test_a_nested_ignore_file_that_is_a_link_leaving_the_tree_is_refused(
+        self, tree, tmp_path, outside, on_path, monkeypatch, rel, leads_to
+    ):
+        """Secretlint reads the ``.secretlintignore`` of each directory it walks, so a
+        link of that name at any depth is read as ignore rules, whatever the case of
+        the name (the refusal names the nested file, not the root's)."""
+        self._link(tree, rel, outside / leads_to)
+        fake = FakeSecretlint()
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        text = str(refused.value)
+        assert f"'{rel}': link leaves the scanned tree" in text, text
+        assert "as ignore rules" in text
+        assert fake.calls == []
+
+    def test_the_first_nested_ignore_link_in_path_order_is_the_one_named(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        self._link(tree, "b/.secretlintignore", outside / "secret.txt")
+        self._link(tree, "a/deep/.secretlintignore", outside / "secret.txt")
+        fake = FakeSecretlint()
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        text = str(refused.value)
+        assert "'a/deep/.secretlintignore'" in text, text
+        assert "b/.secretlintignore" not in text
+
+    def test_a_nested_ignore_file_that_is_a_link_inside_the_tree_is_run_on(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        (tree / "sub").mkdir()
+        (tree / "sub" / "rules.txt").write_text("secrets/\n", encoding="utf-8")
+        (tree / "sub" / ".secretlintignore").symlink_to(tree / "sub" / "rules.txt")
+        fake = FakeSecretlint()
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert links_leaving_target(tree) == []
+        assert _findings(report) == POSITIVE_EXPECTED
+        assert len(fake.calls) == 1
+
+    def test_a_converted_targets_nested_ignore_link_is_refused(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        converted = self._converted(tmp_path)
+        self._link(converted, "pkg/.secretlintignore", outside / "secret.txt")
+        fake = FakeSecretlint()
+
+        with pytest.raises(ScannerError) as refused:
+            _run(
+                _scanner(tree, tmp_path),
+                fake,
+                monkeypatch,
+                target=converted,
+                target_type="converted",
+            )
+
+        assert "'pkg/.secretlintignore': link leaves the scanned tree" in str(
+            refused.value
+        )
         assert fake.calls == []
 
     def test_a_root_ignore_file_that_is_a_link_inside_the_tree_is_run_on(

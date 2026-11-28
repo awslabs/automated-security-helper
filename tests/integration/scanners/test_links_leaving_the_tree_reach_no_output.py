@@ -503,8 +503,8 @@ class Control:
 #: bandit 1.9.4, checkov 3.3.26, detect-secrets, semgrep 1.180.0, opengrep 1.30.2,
 #: cfn-nag, cdk-nag, grype 0.120.1, trivy 0.75.0 and syft 1.54.1; ferret-scan's,
 #: actionlint's, cfn-lint's, cfn-guard's, gitleaks's, trivy's, zizmor's, hadolint's,
-#: guarddog's, credsweeper's, gosec's, kingfisher's and secretlint's have not been
-#: measured in this scan. The first six of those read the findings their own
+#: guarddog's, credsweeper's, gosec's, kics's, kingfisher's and secretlint's have not
+#: been measured in this scan. The first six of those read the findings their own
 #: integration tests record on the same fixtures
 #: (tests/integration/scanners/test_actionlint_real_binary.py,
 #: test_cfn_lint_and_cfn_guard_real.py, test_gitleaks_real_binary.py and
@@ -514,7 +514,8 @@ class Control:
 #: ``.mcp.json`` copied from MCP_CONFIG_FIXTURE, which its own tests pin. gosec reads
 #: the Go module copied from its own positive fixture, whose captured report names
 #: pkg/util.go. credsweeper, kingfisher and secretlint are held to any finding at a
-#: path in the tree. kics and polaris refuse this tree for the links it holds.
+#: path in the tree. polaris refuses this tree for the links it holds; kics runs on a
+#: copy of it that holds none, and is held to the in-tree finding in ``real.tf``.
 #: dependency-check and ggshield do not run in an offline scan.
 CONTROLS = {
     "bandit": Control(commands=("bandit",), in_tree="real.py"),
@@ -577,11 +578,7 @@ CONTROLS = {
         "which an offline scan does not reach"
     ),
     "gosec": Control(commands=("gosec", "go"), in_tree="go-module/pkg/util.go"),
-    "kics": Control(
-        commands=("kics",),
-        refuses="this tree holds links that leave it, and kics refuses a target "
-        "holding any link",
-    ),
+    "kics": Control(commands=("kics",), in_tree="real.tf"),
     "kingfisher": Control(commands=("kingfisher",)),
     "polaris": Control(
         commands=("polaris",),
@@ -752,6 +749,29 @@ def test_npm_audit_finds_the_package_whose_manifest_links_out(scan):
     assert _statuses(results).get("npm-audit") == "MISSING"
     assert [row["path"] for row in rows] == ["pkg/package-lock.json"]
     assert "offline" in rows[0]["reason"]
+
+
+def test_kics_lists_each_link_leaving_the_tree_as_not_scanned(scan, uv_runnable):
+    """kics runs on a copy of the tree that holds no link, and lists each link it left out.
+
+    Skipped where kics did not take part. The links are listed by their paths below the
+    tree, and nothing behind one is read: the other tests of this module hold that.
+    """
+    _, results, _ = scan
+    reason = _why_it_cannot_run(CONTROLS["kics"], uv_runnable)
+    if reason is not None:
+        pytest.skip(
+            f"kics did not take part ({_statuses(results).get('kics')}): {reason}"
+        )
+    reports = (results.get("additional_reports") or {}).get("kics") or {}
+    paths = {
+        row["path"]
+        for report in reports.values()
+        if isinstance(report, dict)
+        for row in report.get("inputs_not_scanned") or []
+    }
+
+    assert paths >= set(LINKS_OUT), paths
 
 
 def test_an_in_tree_link_is_still_scanned_by_bandit(scan):
