@@ -30,7 +30,11 @@ import pytest
 from automated_security_helper.base.plugin_context import PluginContext
 from automated_security_helper.config.ash_config import AshConfig
 from automated_security_helper.config.default_config import get_default_config
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    ReasonCode,
+    ScannerError,
+    reason_of,
+)
 from automated_security_helper.plugin_modules.ash_ferret_plugins import ferret_scanner
 from automated_security_helper.plugin_modules.ash_ferret_plugins.ferret_scanner import (
     FerretScannerConfig,
@@ -993,14 +997,20 @@ def test_a_document_that_the_repair_left_with_no_run_is_refused_not_graded_clean
 
 
 @pytest.mark.parametrize(("fixture", "scan", "chained"), _NO_HADOLINT)
-def test_a_document_that_names_no_run_and_needed_no_repair_is_still_returned(
+def test_a_document_that_names_no_run_and_needed_no_repair_is_refused_as_no_run(
     request, monkeypatch, fixture, scan, chained
 ):
-    """The refusal is for what the repair emptied. A report the tool wrote with an
-    empty ``runs`` list is its own statement and is read as it was."""
+    """A report the tool wrote with an empty ``runs`` list needed no repair, so none
+    is recorded, and it holds no run all the same: as the template reads such a
+    file, the row says ``results_no_run``, where the returned report was filed by
+    the scan phase as ``result_ungradable``. The refusal's words are the plain
+    ones, with nothing about parts set aside."""
     scanner = request.getfixturevalue(fixture)
 
-    report = scan(scanner, monkeypatch, _encoded({"version": "2.1.0", "runs": []}))
+    with pytest.raises(
+        ScannerError, match="holds no SARIF run, so there is nothing to grade"
+    ) as raised:
+        scan(scanner, monkeypatch, _encoded({"version": "2.1.0", "runs": []}))
 
-    assert not report.runs
+    assert reason_of(raised.value).code == ReasonCode.RESULTS_NO_RUN
     assert scanner.output_ingest_record is None
