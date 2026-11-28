@@ -23102,7 +23102,18 @@ def test_the_dependency_check_page_names_the_release_the_cvss_bands_and_the_exit
     is rated by it, and one with neither is MEDIUM with level ``warning``. Only an
     exit code of 0 is a finished run.
     """
-    assert_on_page(DEPENDENCY_CHECK_PLUGIN, "ASH pins release v13.0.0.")
+    from automated_security_helper.plugin_modules.ash_dependency_check_plugins.dependency_check_scanner import (
+        DEPENDENCY_CHECK_VERSION,
+        DependencyCheckScanner,
+        rate_rule,
+        severity_for_score,
+    )
+
+    # DEPENDENCY_CHECK_VERSION, the pinned release. The page is held to what the module
+    # gives, so the release is written once, in the module, and this test holds no copy.
+    assert_on_page(
+        DEPENDENCY_CHECK_PLUGIN, f"ASH pins release v{DEPENDENCY_CHECK_VERSION}."
+    )
     assert_on_page(
         DEPENDENCY_CHECK_PLUGIN,
         "| 9.0 to 10.0 | CRITICAL | error | | 7.0 to 8.9 | HIGH | error | "
@@ -23121,15 +23132,6 @@ def test_the_dependency_check_page_names_the_release_the_cvss_bands_and_the_exit
         "an analyzer did not finish, so the report may be partial, and 11 to 13 are "
         "database, report and fatal analysis errors.",
     )
-    from automated_security_helper.plugin_modules.ash_dependency_check_plugins.dependency_check_scanner import (
-        DEPENDENCY_CHECK_VERSION,
-        DependencyCheckScanner,
-        rate_rule,
-        severity_for_score,
-    )
-
-    # DEPENDENCY_CHECK_VERSION, the pinned release.
-    assert DEPENDENCY_CHECK_VERSION == "13.0.0"
     # severity_for_score, the band each edge of the table falls in.
     bands = {
         10.0: ("CRITICAL", "error"),
@@ -23246,9 +23248,11 @@ def test_the_dependency_check_page_names_the_opt_outs_the_msbuild_flag_and_the_s
         "The plugin has no options of its own.",
     )
     assert "Maven Central" in stays_on, stays_on
-    assert "yarn" not in stays_on and "pnpm" not in stays_on, stays_on
+    # In any case: a list that wrote YARN or Pnpm would name a lookup the page says is off.
+    lowered = stays_on.lower()
+    assert "yarn" not in lowered and "pnpm" not in lowered, stays_on
     # What the RetireJS analyzer fetches was not read, so the page names no lookup there.
-    assert "RetireJS" not in stays_on, stays_on
+    assert "retire" not in lowered, stays_on
     # The page and the module's text name the same two endpoints.
     text = " ".join((module.__doc__ or "").split())
     for endpoint in (
@@ -23485,7 +23489,20 @@ def test_the_ggshield_page_names_the_release_the_off_switch_the_key_gate_and_the
     unset or blank the module gives a reason that names it, and with a value it gives
     none. ggshield's exit codes 0 and 1 are both a finished run.
     """
-    assert_on_page(GGSHIELD_PLUGIN, "ASH pins ggshield 1.56.1.")
+    from automated_security_helper.plugin_modules.ash_ggshield_plugins.ggshield_scanner import (
+        API_KEY_ENV,
+        GGSHIELD_DEFAULT_VERSION_CONSTRAINT,
+        GgshieldScanner,
+        GgshieldScannerConfig,
+    )
+
+    # GGSHIELD_DEFAULT_VERSION_CONSTRAINT, the pinned release, an exact ``==`` pin. The
+    # page is held to what the module gives, so the release is written once, in the
+    # module, and this test holds no copy.
+    assert_on_page(
+        GGSHIELD_PLUGIN,
+        f"ASH pins ggshield {GGSHIELD_DEFAULT_VERSION_CONSTRAINT.removeprefix('==')}.",
+    )
     assert_on_page(
         GGSHIELD_PLUGIN,
         "It stays off until you enable it, and it does not run without an API key.",
@@ -23496,15 +23513,6 @@ def test_the_ggshield_page_names_the_release_the_off_switch_the_key_gate_and_the
         "ggshield exits 0 when it finds nothing and 1 when it finds secrets; ASH "
         "accepts both.",
     )
-    from automated_security_helper.plugin_modules.ash_ggshield_plugins.ggshield_scanner import (
-        API_KEY_ENV,
-        GGSHIELD_DEFAULT_VERSION_CONSTRAINT,
-        GgshieldScanner,
-        GgshieldScannerConfig,
-    )
-
-    # GGSHIELD_DEFAULT_VERSION_CONSTRAINT, the pinned release.
-    assert GGSHIELD_DEFAULT_VERSION_CONSTRAINT == "==1.56.1"
     # GgshieldScannerConfig.enabled, off until the operator turns it on.
     assert GgshieldScannerConfig().enabled is False
     # API_KEY_ENV and _api_key_missing_reason, the reason a missing key gives, and the
@@ -23800,9 +23808,15 @@ def test_the_kingfisher_page_names_the_pin_the_exit_codes_and_that_validation_is
     is off by default, which is a run with ``--no-validate``, and an offline scan
     never validates whatever the option says.
     """
+    from automated_security_helper.utils.tool_downloads import TOOL_VERSIONS
+
+    # TOOL_VERSIONS, in utils/tool_downloads.py, the pinned release. The page is held to
+    # what the table gives, so the release is written once, in the table, and this test
+    # holds no copy.
     assert_on_page(
         KINGFISHER_PLUGIN,
-        "ASH pins Kingfisher v2.19.1 in `utils/tool_downloads.py`",
+        f"ASH pins Kingfisher {TOOL_VERSIONS['kingfisher']} in "
+        "`utils/tool_downloads.py`",
     )
     assert_on_page(
         KINGFISHER_PLUGIN,
@@ -23852,7 +23866,6 @@ def test_the_kingfisher_page_names_the_pin_the_exit_codes_and_that_validation_is
         KingfisherScanner,
         KingfisherScannerConfigOptions,
     )
-    from automated_security_helper.utils.tool_downloads import TOOL_VERSIONS
 
     # ALWAYS_DENIED_PATHS: the whole section is denied to every client, whatever
     # denied_paths a profile writes, because ASH adds these entries to every list.
@@ -23860,8 +23873,6 @@ def test_the_kingfisher_page_names_the_pin_the_exit_codes_and_that_validation_is
     # setting is refused before the scanner reads it.
     assert "/scanners/kingfisher/**" in ALWAYS_DENIED_PATHS
 
-    # TOOL_VERSIONS, in utils/tool_downloads.py, the pinned release.
-    assert TOOL_VERSIONS["kingfisher"] == "v2.19.1"
     # NOTHING_FOUND_EXIT_CODE, FINDINGS_EXIT_CODE, VALIDATED_EXIT_CODE and
     # KingfisherScanner.success_exit_codes, the exit codes of a finished run.
     assert KingfisherScanner.success_exit_codes == {0, 200, 205}
@@ -23896,9 +23907,20 @@ def test_the_polaris_page_names_the_pin_the_ratings_and_that_the_tree_sets_no_co
     HIGH and ``warning`` MEDIUM. The plugin has no option of its own, passes no
     Polaris config file, and turns exemptions off.
     """
+    from automated_security_helper.plugin_modules.ash_polaris_plugins.polaris_install import (
+        ARCHIVE_SHA256,
+        ASSETS,
+        MEMBER_SHA256,
+        POLARIS_VERSION,
+        pinned_asset,
+    )
+
+    # POLARIS_VERSION, in polaris_install.py, the pinned release. The page is held to
+    # what the module gives, so the release is written once, in the module, and this
+    # test holds no copy.
     assert_on_page(
         POLARIS_PLUGIN,
-        "ASH pins Polaris v10.2.6 in the plugin's own install module "
+        f"ASH pins Polaris {POLARIS_VERSION} in the plugin's own install module "
         "(`ash_polaris_plugins/polaris_install.py`: the version, one release asset "
         "per platform, a SHA256 for each archive and for the executable inside it, "
         "taken from the release's `checksums.txt`).",
@@ -23915,22 +23937,14 @@ def test_the_polaris_page_names_the_pin_the_ratings_and_that_the_tree_sets_no_co
         "config file,",
     )
     from automated_security_helper.base.options import ScannerOptionsBase
-    from automated_security_helper.plugin_modules.ash_polaris_plugins.polaris_install import (
-        ARCHIVE_SHA256,
-        ASSETS,
-        MEMBER_SHA256,
-        POLARIS_VERSION,
-        pinned_asset,
-    )
     from automated_security_helper.plugin_modules.ash_polaris_plugins.polaris_scanner import (
         POLARIS_SEVERITY_MAP,
         PolarisScanner,
         PolarisScannerConfigOptions,
     )
 
-    # POLARIS_VERSION, ASSETS, ARCHIVE_SHA256 and MEMBER_SHA256, in polaris_install.py:
-    # the release, and a digest of both kinds per asset.
-    assert POLARIS_VERSION == "v10.2.6"
+    # ASSETS, ARCHIVE_SHA256 and MEMBER_SHA256, in polaris_install.py: a digest of both
+    # kinds per asset.
     assert ASSETS, "the install module pins no asset"
     assert set(ARCHIVE_SHA256) == set(MEMBER_SHA256) == set(ASSETS.values())
     for (platform_name, arch), filename in sorted(ASSETS.items()):
@@ -23976,7 +23990,16 @@ def test_the_secretlint_page_names_the_pin_the_rating_table_and_the_exit_rule(
     rated CRITICAL. ASH always passes ``--output``, with which only 0 is a finished
     run.
     """
-    assert_on_page(SECRETLINT_PLUGIN, "ASH pins version 14.0.1.")
+    from automated_security_helper.plugin_modules.ash_secretlint_plugins.secretlint_scanner import (
+        SECRETLINT_VERSION,
+        SEVERITY_MAP,
+        UNKNOWN_LEVEL_RATING,
+        SecretlintScanner,
+    )
+
+    # SECRETLINT_VERSION, the pinned release. The page is held to what the module gives,
+    # so the release is written once, in the module, and this test holds no copy.
+    assert_on_page(SECRETLINT_PLUGIN, f"ASH pins version {SECRETLINT_VERSION}.")
     assert_on_page(
         SECRETLINT_PLUGIN,
         "| `error` | CRITICAL | | `warning` | MEDIUM | | `note` | LOW |",
@@ -23990,15 +24013,6 @@ def test_the_secretlint_page_names_the_pin_the_rating_table_and_the_exit_rule(
         "ASH always passes `--output`, so only 0 is a successful run, and any other "
         "code fails the scan even if a report is on disk.",
     )
-    from automated_security_helper.plugin_modules.ash_secretlint_plugins.secretlint_scanner import (
-        SECRETLINT_VERSION,
-        SEVERITY_MAP,
-        UNKNOWN_LEVEL_RATING,
-        SecretlintScanner,
-    )
-
-    # SECRETLINT_VERSION, the pinned release.
-    assert SECRETLINT_VERSION == "14.0.1"
     # SEVERITY_MAP and UNKNOWN_LEVEL_RATING, the rating of each level, and of one the
     # table does not name.
     rated = {
