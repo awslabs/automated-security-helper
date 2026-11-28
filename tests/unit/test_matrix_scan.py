@@ -1120,13 +1120,57 @@ def test_a_user_installed_cli_that_declares_install_commands_has_a_route():
     assert cell == s.ROUTE_WORDS["declared_commands"]
 
 
-def test_a_scanner_is_managed_when_its_plugin_declares_install_commands():
+def test_a_scanner_is_managed_when_its_route_is_a_release_or_declared_commands():
     s = scan()
     regs = live_registers()
     for name in ("trivy", "cfn-nag"):
         assert s.read_install_facts(manifest_named(regs, name), regs).managed, name
     for name in ("bandit", "cdk-nag", "npm-audit"):
         assert not s.read_install_facts(manifest_named(regs, name), regs).managed, name
+
+
+def test_the_managed_routes_are_the_two_the_dependencies_install_command_sets_up():
+    s = scan()
+    assert s.MANAGED_ROUTES == frozenset({"release_asset", "declared_commands"})
+    assert s.MANAGED_ROUTES <= set(s.ROUTE_WORDS)
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_a_planted_route_decides_the_managed_fact(monkeypatch, route):
+    s, r = scan(), routes()
+    real = r.route_for
+
+    def route_for(name, regs=None, **kwargs):
+        return dataclasses.replace(real(name, regs, **kwargs), route=r.Route(route))
+
+    monkeypatch.setattr(r, "route_for", route_for)
+    regs = live_registers()
+    facts = s.read_install_facts(manifest_named(regs, "bandit"), regs)
+    assert facts.route == route
+    assert facts.managed == (route in ("release_asset", "declared_commands"))
+
+
+def test_the_managed_cells_of_the_built_in_scanners_are_the_set_the_ci_guides_install():
+    pinned = set(_script("verify_docs_freshness").MANAGED_TOOLS_PINNED)
+    not_managed = set(_script("generate_plugin_data_partial").NOT_MANAGED)
+    rows = rows_by_key(collected()["scanners"])
+    built_in = {name for name, row in rows.items() if row.cells["loads"] == "yes"}
+    managed = {name for name in built_in if rows[name].cells["managed"] == "yes"}
+    assert managed == pinned
+    assert built_in - managed == not_managed
+
+
+def test_a_scanner_is_managed_exactly_when_its_plugin_declares_a_custom_install_table():
+    r = routes()
+    rows = rows_by_key(collected()["scanners"])
+    for manifest in live_registers().manifests:
+        with r.described_scanner(manifest) as instance:
+            table = getattr(instance, "custom_install_commands", None) or {}
+        declares = any(
+            commands for per_arch in table.values() for commands in per_arch.values()
+        )
+        cell = rows[manifest.name].cells["managed"]
+        assert cell == ("yes" if declares else "no"), manifest.name
 
 
 # --- package managers, programs and prerequisites -------------------------------

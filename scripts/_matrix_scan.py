@@ -28,9 +28,12 @@ What each cell of the scanners matrix is read from
   scanner whose plugin declares install commands has one whatever kind of runtime it
   has. This module takes the route from the route reader alone and never reads or
   classifies by the runtime kind.
-* "Managed by dependencies install": whether the plugin declares install commands for at
-  least one operating system and CPU, read through the route reader's own account of
-  what a plugin declares, which does not depend on the machine that renders the page.
+* "Managed by dependencies install": whether the route is one the dependencies install
+  command sets up before a scan (``MANAGED_ROUTES``: the pinned release ASH downloads and
+  the install commands a plugin declares). It is read from the route and not from a built
+  scanner, so it does not depend on the machine that renders the page. The set is the one
+  the CI guides' install lines name, and a unit test holds it to the freshness checks'
+  pinned list and to what each plugin's own install table declares.
 * Homebrew and Nix: the install package register. A row for the tool is ``yes``, a row
   marked as a hint is ``hint only``, a tool the register lists with no row for that
   package manager is ``no``, and a tool the register does not list is ``not declared``.
@@ -113,6 +116,7 @@ from _support_model import (
     Row,
     SecondSource,
     platform_refusal,
+    state_problem,
 )
 
 MATRIX_NAME = "scanners"
@@ -140,6 +144,16 @@ ROUTE_WORDS = {
     "in_process": "built into ASH",
     "none": "you install it yourself",
 }
+
+#: The routes whose tool the dependencies install command sets up before a scan: the
+#: pinned release ASH downloads, and the install commands a plugin declares. Every other
+#: tool comes another way: ASH runs a Python tool with uv, a package sits in ASH's own
+#: environment, the scanner is part of ASH, or the user installs it. This is the set the
+#: CI guides' install lines name (``MANAGED_TOOLS_PINNED`` in the freshness checks, and
+#: ``MANAGED_TOOL_EXTRAS`` and ``NOT_MANAGED`` in the plugin data generator), read from
+#: the route so that it is the same on every machine; a unit test holds the three to each
+#: other and to the install table each plugin declares.
+MANAGED_ROUTES = frozenset({"release_asset", "declared_commands"})
 
 #: What a scanner needs the scanned project to hold or the host to provide, by
 #: ``Prerequisite`` value.
@@ -384,9 +398,9 @@ COLUMNS = (
         views=_DOCS_ONLY,
         kind=STATE,
         source=(
-            "Whether the scanner's plugin declares install commands for at least one "
-            "operating system and CPU, which is what the dependencies install command "
-            "runs for its tool."
+            "Whether the dependencies install command sets up the scanner's tool: the "
+            "route is a pinned release ASH downloads, or install commands the plugin "
+            "declares. A tool that comes another way says no."
         ),
     ),
     Column(
@@ -487,13 +501,15 @@ INTRO = (
 _PHRASE_NOTES = {
     YES: (
         "the fact in the column heading holds: the scanner's module loads on every "
-        "scan, its plugin declares install commands, or the install package register "
-        "has a package for its tool in that package manager."
+        "scan, the dependencies install command sets up its tool, or the install "
+        "package register has a package for its tool in that package manager."
     ),
     NO: (
-        "the fact in the column heading does not hold. In a package manager column, "
-        "the install package register lists the tool and declares no package for that "
-        "package manager."
+        "the fact in the column heading does not hold. A scanner whose tool comes "
+        "another way (run with uv, a package in ASH's own environment, part of ASH, or "
+        "yours to install) is not managed by the dependencies install command. In a "
+        "package manager column, the install package register lists the tool and "
+        "declares no package for that package manager."
     ),
     LOADS_WHEN_LISTED: (
         "the scanner is opt-in: a scan loads its module only when "
@@ -711,14 +727,14 @@ OFFLINE_NOTES = (
 class InstallFacts:
     """How a scanner's tool is installed and where it is offered, read once.
 
-    ``route`` is a ``Route`` value of the route reader. ``managed`` is whether the
-    plugin declares install commands. ``homebrew`` and ``nix`` are phrases of the closed
-    vocabulary, read from the install package register. ``image_reason`` is None when
-    the container image carries the scanner, and the reason the image row gives when it
-    does not. ``programs`` are the external programs the runtime row names and
-    ``prerequisites`` the ``Prerequisite`` values of the prerequisites row. ``linkage``
-    holds the linkage word read for each Linux pair the facets say ASH downloads, keyed
-    by ``os/arch``.
+    ``route`` is a ``Route`` value of the route reader. ``managed`` is whether that route
+    is one the dependencies install command sets up (``MANAGED_ROUTES``). ``homebrew``
+    and ``nix`` are phrases of the closed vocabulary, read from the install package
+    register. ``image_reason`` is None when the container image carries the scanner, and
+    the reason the image row gives when it does not. ``programs`` are the external
+    programs the runtime row names and ``prerequisites`` the ``Prerequisite`` values of
+    the prerequisites row. ``linkage`` holds the linkage word read for each Linux pair
+    the facets say ASH downloads, keyed by ``os/arch``.
     """
 
     route: str
@@ -1139,7 +1155,15 @@ def _notes(
     ``_PHRASE_NOTES`` has for it.
     """
     state_keys = [column.key for column in columns if column.kind == STATE]
-    used = {_phrase(row.cells[key]) for row in rows for key in state_keys}
+    # A cell the model refuses is left for the matrix to refuse by its row and column,
+    # which names it better than a missing note would; only a cell the model accepts
+    # needs a sentence here.
+    used = {
+        _phrase(row.cells[key])
+        for row in rows
+        for key in state_keys
+        if state_problem(row.cells[key]) is None
+    }
     notes = {**_PHRASE_NOTES, **(overrides or {})}
     unexplained = sorted(used - set(notes))
     if unexplained:
@@ -1403,24 +1427,12 @@ def read_registers(manifests: Sequence[Any], facets: Mapping[str, Any]) -> Any:
     The reader reads everything but the manifests and their facets (the release pins, the
     pin tables, what a plugin declares to install) from the package. The manifests and
     facets come from the caller, who read them from the live registry, so a manifest
-    added to the registry is answered for like any other. What a plugin declares to
-    install is read once for each manifest, because the route, the managed column and the
-    doctest plan all ask for it.
+    added to the registry is answered for like any other.
     """
-    base = _routes_module().Registers.read()
-    declared: dict[str, tuple[str, ...]] = {}
-    read = base.declared_on
-
-    def declared_on(manifest) -> tuple[str, ...]:
-        if manifest.name not in declared:
-            declared[manifest.name] = tuple(read(manifest))
-        return declared[manifest.name]
-
     return dataclasses.replace(
-        base,
+        _routes_module().Registers.read(),
         manifests=tuple(manifests),
         facets=dict(facets),
-        declared_on=declared_on,
     )
 
 
@@ -1480,6 +1492,8 @@ def read_install_facts(manifest: Any, regs: Any) -> InstallFacts:
 
     The route is the route reader's answer for the manifest, never derived here, so a
     scanner whose plugin declares install commands has a route whatever its runtime.
+    Whether the dependencies install command manages the tool is a fact about that route
+    (``MANAGED_ROUTES``), so no scanner is built to answer it.
     """
     from automated_security_helper.base import scanner_operational_facets as opsf
     from automated_security_helper.base.install_package_facets import (
@@ -1495,18 +1509,11 @@ def read_install_facts(manifest: Any, regs: Any) -> InstallFacts:
         raise ModelError(
             f"scanner {name!r}: its install route cannot be read ({error})"
         ) from error
-    try:
-        declared = tuple(regs.declared_on(manifest))
-    except Exception as error:
-        raise ModelError(
-            f"scanner {name!r}: what its plugin declares to install could not be read "
-            f"({type(error).__name__}: {error})"
-        ) from error
     package = install_package_facet(facet.runtime.tool_versions_key or name)
     image = facet.image
     return InstallFacts(
         route=row.route.value,
-        managed=bool(declared),
+        managed=row.route.value in MANAGED_ROUTES,
         homebrew=package_state(package, "brew"),
         nix=package_state(package, "nix"),
         image_reason=image.reason
