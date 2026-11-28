@@ -2354,8 +2354,9 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         run once the parts the model does not define are dropped is not a scan
         that found nothing: the repair is what left it empty. Returned, it would
         be graded as a clean scan and the repair would only be logged. A report
-        that needed no repair is the tool's own statement, and is left to the
-        scanner as before.
+        that needed no repair is the tool's own statement, and is not refused
+        here: ``_refuse_a_report_with_no_run`` refuses one with no run, in plainer
+        words.
         """
         if report.runs or self._ingest_record.is_empty:
             return
