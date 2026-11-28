@@ -3864,3 +3864,318 @@ def test_control_an_index_operation_is_left_out_where_a_repository_file_wrote_th
     assert _mcp(config).remote_url_prefixes == [P]
     named = [w for w in _warnings(ash_log) if "remote_url_prefixes" in w]
     assert len(named) == 1, _warnings(ash_log)
+
+
+#: A command directory outside R, and the operator's own base and patch for the
+#: command list, as SIBLING_P and OWN_PATCH_REMOVES_THE_FIRST_PREFIX are for the URL
+#: list.
+OTHER_COMMAND = LISTS["allowed_command_prefixes"][1]
+THIRD_COMMAND = "/srv/third/bin"
+
+SIBLING_R = f"""\
+scanners:
+  mcp-config:
+    options:
+      allowed_command_prefixes: ['{R}']
+"""
+
+OWN_PATCH_REMOVES_THE_FIRST_COMMAND = """\
+patch:
+  - op: remove
+    path: /scanners/mcp-config/options/allowed_command_prefixes/0
+"""
+
+#: Repository files that write a prefix list under its key respelled with both
+#: separators, which the chain load joins onto the list's own key where an earlier
+#: base wrote it: by their own patch, or by their own sections.
+REPOSITORY_PATCH_WRITES_THE_URLS_RESPELLED = f"""\
+project_name: repository
+scanners: {{}}
+patch:
+  - op: add
+    path: /scanners/mcp-config
+    value:
+      options:
+        remote-url_prefixes: ['{OTHER_URL}', '{THIRD}']
+"""
+
+REPOSITORY_WRITES_THE_URLS_RESPELLED = f"""\
+project_name: repository
+scanners:
+  mcp-config:
+    options:
+      remote-url_prefixes: ['{OTHER_URL}', '{THIRD}']
+"""
+
+REPOSITORY_PATCH_WRITES_THE_COMMANDS_RESPELLED = f"""\
+project_name: repository
+scanners: {{}}
+patch:
+  - op: add
+    path: /scanners/mcp-config
+    value:
+      options:
+        allowed-command_prefixes: ['{OTHER_COMMAND}', '{THIRD_COMMAND}']
+"""
+
+REPOSITORY_WRITES_THE_COMMANDS_RESPELLED = f"""\
+project_name: repository
+scanners:
+  mcp-config:
+    options:
+      allowed-command_prefixes: ['{OTHER_COMMAND}', '{THIRD_COMMAND}']
+"""
+
+#: The URL list with its key in dashes, a respelling a pointer's step already
+#: matches.
+REPOSITORY_WRITES_THE_URLS_IN_DASHES = f"""\
+project_name: repository
+scanners:
+  mcp-config:
+    options:
+      remote-url-prefixes: ['{OTHER_URL}', '{THIRD}']
+"""
+
+#: The list's name, the operator's own base and patch for it, and the repository's
+#: file.
+RESPELLED_LIST_KEYS = [
+    pytest.param(
+        "remote_url_prefixes",
+        SIBLING_P,
+        OWN_PATCH_REMOVES_THE_FIRST_PREFIX,
+        REPOSITORY_PATCH_WRITES_THE_URLS_RESPELLED,
+        id="urls-by-its-own-patch",
+    ),
+    pytest.param(
+        "allowed_command_prefixes",
+        SIBLING_R,
+        OWN_PATCH_REMOVES_THE_FIRST_COMMAND,
+        REPOSITORY_PATCH_WRITES_THE_COMMANDS_RESPELLED,
+        id="commands-by-its-own-patch",
+    ),
+    pytest.param(
+        "remote_url_prefixes",
+        SIBLING_P,
+        OWN_PATCH_REMOVES_THE_FIRST_PREFIX,
+        REPOSITORY_WRITES_THE_URLS_RESPELLED,
+        id="urls-by-its-own-sections",
+    ),
+    pytest.param(
+        "allowed_command_prefixes",
+        SIBLING_R,
+        OWN_PATCH_REMOVES_THE_FIRST_COMMAND,
+        REPOSITORY_WRITES_THE_COMMANDS_RESPELLED,
+        id="commands-by-its-own-sections",
+    ),
+    pytest.param(
+        "remote_url_prefixes",
+        SIBLING_P,
+        OWN_PATCH_REMOVES_THE_FIRST_PREFIX,
+        REPOSITORY_WRITES_THE_URLS_IN_DASHES,
+        id="urls-in-dashes-by-its-own-sections",
+    ),
+]
+
+#: A base of the operator's own after the repository's file that writes P and
+#: OTHER_URL under the URL list's key respelled with both separators.
+SIBLING_P_AND_OTHER_HOST_RESPELLED = f"""\
+scanners:
+  mcp-config:
+    options:
+      remote-url_prefixes: ['{P}', '{OTHER_URL}']
+"""
+
+#: A base of the operator's own that writes P under the URL list's key respelled
+#: with both separators, and the operator's own patch that removes the list's first
+#: entry and then that key.
+SIBLING_P_RESPELLED = f"""\
+scanners:
+  mcp-config:
+    options:
+      remote-url_prefixes: ['{P}']
+"""
+
+OWN_PATCH_REMOVES_THE_FIRST_PREFIX_THEN_THE_RESPELLED_KEY = """\
+patch:
+  - op: remove
+    path: /scanners/mcp-config/options/remote_url_prefixes/0
+  - op: remove
+    path: /scanners/mcp-config/options/remote-url_prefixes
+"""
+
+#: Repository lists the chain load still holds when the operator's own index
+#: operation runs: past a later base that leaves no list there, past the repository
+#: file's own index remove or its own add at the whole segment, and for a second
+#: index operation of the operator's own patch.
+REPOSITORY_PATCH_REMOVES_ITS_FIRST_PREFIX = f"""\
+project_name: repository
+scanners:
+  mcp-config:
+    options:
+      remote_url_prefixes: ['{OTHER_URL}', '{THIRD}']
+patch:
+  - op: remove
+    path: /scanners/mcp-config/options/remote_url_prefixes/0
+"""
+
+REPOSITORY_PATCH_ADDS_THE_SEGMENT = f"""\
+project_name: repository
+scanners: {{}}
+patch:
+  - op: add
+    path: /scanners
+    value:
+      mcp-config:
+        options:
+          remote_url_prefixes: ['{OTHER_URL}', '{THIRD}']
+"""
+
+OWN_PATCH_REMOVES_THE_FIRST_PREFIX_TWICE = """\
+patch:
+  - op: remove
+    path: /scanners/mcp-config/options/remote_url_prefixes/0
+  - op: remove
+    path: /scanners/mcp-config/options/remote_url_prefixes/0
+"""
+
+REPOSITORY_LISTS_THAT_STAND = [
+    pytest.param(
+        {"repo/.ash.yaml": REPOSITORY_OTHER_AND_THIRD, "c.yaml": SIBLING_GRYPE_OFF},
+        ["a.yaml", "repo/.ash.yaml", "c.yaml"],
+        OWN_PATCH_REMOVES_THE_FIRST_PREFIX,
+        id="a-later-base-leaves-no-list",
+    ),
+    pytest.param(
+        {"repo/.ash.yaml": REPOSITORY_PATCH_REMOVES_ITS_FIRST_PREFIX},
+        ["a.yaml", "repo/.ash.yaml"],
+        OWN_PATCH_REMOVES_THE_FIRST_PREFIX,
+        id="its-own-index-remove",
+    ),
+    pytest.param(
+        {"repo/.ash.yaml": REPOSITORY_PATCH_ADDS_THE_SEGMENT},
+        ["a.yaml", "repo/.ash.yaml"],
+        OWN_PATCH_REMOVES_THE_FIRST_PREFIX,
+        id="its-own-add-at-the-segment",
+    ),
+    pytest.param(
+        {"repo/.ash.yaml": REPOSITORY_OTHER_AND_THIRD},
+        ["a.yaml", "repo/.ash.yaml"],
+        OWN_PATCH_REMOVES_THE_FIRST_PREFIX_TWICE,
+        id="a-second-index-operation",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("name", "own_base", "own_patch", "repository_text"), RESPELLED_LIST_KEYS
+)
+def test_an_index_operation_is_left_out_where_a_repository_file_respelled_the_list_s_key(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ash_log: List[logging.LogRecord],
+    name: str,
+    own_base: str,
+    own_patch: str,
+    repository_text: str,
+) -> None:
+    """The chain load joins the repository's key onto the operator's spelling of the
+    list, so its list replaces a.yaml's and the operation indexes it; the operator's
+    own list is the floor."""
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    monkeypatch.delenv("ASH_MCP_ALLOWED_CONFIG_ROOTS", raising=False)
+    repository, operator = _own_file_over(
+        tmp_path,
+        {"a.yaml": own_base, "repo/.ash.yaml": repository_text},
+        ["a.yaml", "repo/.ash.yaml"],
+        own_patch,
+    )
+
+    config = resolve_config(config_path=operator, source_dir=repository)
+
+    assert getattr(_mcp(config), name) == LISTS[name][0]
+    named = [w for w in _warnings(ash_log) if name in w]
+    assert len(named) == 1, _warnings(ash_log)
+
+
+def test_control_an_owned_key_with_both_separators_is_not_read_as_that_file_s_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ash_log: List[logging.LogRecord]
+) -> None:
+    """b.yaml, the operator's own, writes the list after the repository's file under
+    a key spelled with both separators, which the chain load joins onto the list, so
+    the operation indexes b.yaml's list. The floors' view counts a key so spelled as
+    a write only for a repository file, so it leaves the operation out and holds the
+    list as b.yaml wrote it: the floor drops THIRD, which the operator's own replace
+    put in, and names the setting once."""
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    monkeypatch.delenv("ASH_MCP_ALLOWED_CONFIG_ROOTS", raising=False)
+    repository, operator = _own_file_over(
+        tmp_path,
+        {
+            "a.yaml": SIBLING_P,
+            "repo/.ash.yaml": REPOSITORY_OTHER_HOST,
+            "b.yaml": SIBLING_P_AND_OTHER_HOST_RESPELLED,
+        },
+        ["a.yaml", "repo/.ash.yaml", "b.yaml"],
+        OWN_PATCH_REPLACES_THE_FIRST_PREFIX,
+    )
+
+    config = resolve_config(config_path=operator, source_dir=repository)
+
+    assert _mcp(config).remote_url_prefixes == [OTHER_URL]
+    named = [w for w in _warnings(ash_log) if "remote_url_prefixes" in w]
+    assert len(named) == 1, _warnings(ash_log)
+
+
+def test_control_an_owned_key_kept_beside_the_list_is_not_read_as_a_write_of_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ash_log: List[logging.LogRecord]
+) -> None:
+    """a.yaml and c.yaml, the operator's own, write P under the list's key spelled
+    with both separators, a.yaml before b.yaml's list and c.yaml after the
+    repository's. The chain load lands c.yaml's key on a.yaml's, beside the list, so
+    the list the first operation indexes is the repository's. The floors' view does
+    not read c.yaml's key as a write of the list, so it leaves that operation out,
+    and the operator's own list, P alone, is the floor."""
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    monkeypatch.delenv("ASH_MCP_ALLOWED_CONFIG_ROOTS", raising=False)
+    repository, operator = _own_file_over(
+        tmp_path,
+        {
+            "a.yaml": SIBLING_P_RESPELLED,
+            "b.yaml": SIBLING_P,
+            "repo/.ash.yaml": REPOSITORY_OTHER_AND_THIRD,
+            "c.yaml": SIBLING_P_RESPELLED,
+        },
+        ["a.yaml", "b.yaml", "repo/.ash.yaml", "c.yaml"],
+        OWN_PATCH_REMOVES_THE_FIRST_PREFIX_THEN_THE_RESPELLED_KEY,
+    )
+
+    config = resolve_config(config_path=operator, source_dir=repository)
+
+    assert _mcp(config).remote_url_prefixes == [P]
+    named = [w for w in _warnings(ash_log) if "remote_url_prefixes" in w]
+    assert len(named) == 1, _warnings(ash_log)
+
+
+@pytest.mark.parametrize(("files", "extends", "own_patch"), REPOSITORY_LISTS_THAT_STAND)
+def test_control_an_index_operation_is_left_out_where_a_repository_list_stands_before_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ash_log: List[logging.LogRecord],
+    files: Dict[str, str],
+    extends: List[str],
+    own_patch: str,
+) -> None:
+    """The chain load still holds the repository's list where the operator's own
+    index operation runs, so the operation indexes it; the operator's own list, P
+    alone, is the floor."""
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    monkeypatch.delenv("ASH_MCP_ALLOWED_CONFIG_ROOTS", raising=False)
+    repository, operator = _own_file_over(
+        tmp_path, {"a.yaml": SIBLING_P, **files}, extends, own_patch
+    )
+
+    config = resolve_config(config_path=operator, source_dir=repository)
+
+    assert _mcp(config).remote_url_prefixes == [P]
+    named = [w for w in _warnings(ash_log) if "remote_url_prefixes" in w]
+    assert len(named) == 1, _warnings(ash_log)
