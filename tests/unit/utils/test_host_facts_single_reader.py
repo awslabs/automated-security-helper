@@ -39,12 +39,14 @@ from pathlib import Path
 
 import pytest
 
-import automated_security_helper
 from automated_security_helper.utils import host_facts
 
 pytestmark = pytest.mark.unit
 
-PACKAGE_ROOT = Path(inspect.getfile(automated_security_helper)).resolve().parent
+# Spelled from this file's own location, as the other package walks in this directory
+# are, so the scratch-tree walk guard can resolve the root: a path read from an
+# imported module (``inspect.getfile``) is one it cannot resolve.
+PACKAGE_ROOT = Path(__file__).resolve().parents[3] / "automated_security_helper"
 READER = Path(inspect.getfile(host_facts)).resolve()
 
 #: Spelled as strings: a path or a sysctl name.
