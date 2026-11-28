@@ -189,6 +189,29 @@ def test_a_missing_count_object_reads_as_nothing_recorded(tmp_path, capture):
     assert_no_ash_warning(capture)
 
 
+@pytest.mark.parametrize(
+    "status",
+    [
+        pytest.param("ERROR", id="an-error-status"),
+        pytest.param("MISSING", id="a-missing-status"),
+    ],
+)
+def test_a_status_and_no_count_never_reads_as_clean(tmp_path, capture, status):
+    # The document records how the scanner ended and no count at all: neither a
+    # severity_counts nor a finding_count.
+    document = with_member(
+        without_member(MONITOR_DOCUMENTS["semgrep"], "/severity_counts"),
+        "",
+        "status",
+        status,
+    )
+    ctx, _files = run_monitor(tmp_path, semgrep_only(document))
+    messages = progress_messages(ctx)
+    assert len(messages) == len(CONTROL)
+    assert_siblings_unchanged(messages)
+    assert not any("No issues found" in message for message in messages), messages
+
+
 def test_a_count_object_that_is_empty_text_is_named(tmp_path, capture):
     mutated = with_value_at(MONITOR_DOCUMENTS["semgrep"], "/severity_counts", "")
     ctx, _files = run_monitor(tmp_path, semgrep_only(mutated))
