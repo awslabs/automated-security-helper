@@ -26,6 +26,7 @@ starts.
 
 from __future__ import annotations
 
+import importlib
 import re
 from dataclasses import replace
 
@@ -95,6 +96,15 @@ def notices():
     from automated_security_helper.core import support_notices
 
     return support_notices
+
+
+@pytest.fixture(autouse=True)
+def _the_app_has_handed_over_its_declarations():
+    """The notices build the commands they print from what ``cli.main`` registers when
+    it is imported, and nothing else in this module loads it. Each case imports it
+    first, as the CLI does before any run, so this file run alone sees what a full run
+    sees."""
+    importlib.import_module("automated_security_helper.cli.main")
 
 
 def cpu_evaluation() -> sr.Evaluation:
