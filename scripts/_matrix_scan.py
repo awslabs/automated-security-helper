@@ -43,7 +43,8 @@ What each cell of the scanners matrix is read from
   the operational facets.
 * "Docs-examples install": the alpha doctest install plan, which says for each alpha
   scanner whether the docs job installs it, exempts it with a reason, holds it for a
-  maintainer decision or has nothing to install. Every other scanner is not in the plan.
+  maintainer decision or has nothing to install. Every other scanner reads ``not in the
+  install plan``.
 * The six platform columns, one per ``PLATFORMS_ALL`` pair, hold the first reading that
   applies (see ``os_state``): the scanner's own refusal of that operating system, then
   whether the facets name a download for that pair, then the scanner's ``enabled``
@@ -266,7 +267,7 @@ DOCTEST_INSTALLED = "installed in docs-examples"
 DOCTEST_EXEMPT = "exempt: "
 DOCTEST_HELD = "held for a maintainer decision"
 DOCTEST_NOTHING = "nothing to install"
-DOCTEST_NOT_PLANNED = "not in the alpha plan"
+DOCTEST_NOT_PLANNED = "not in the install plan"
 
 _BOTH = frozenset({README, DOCS})
 _DOCS_ONLY = frozenset({DOCS})
@@ -465,7 +466,7 @@ COLUMNS = (
             "The alpha doctest install plan: whether the docs job installs the "
             "scanner, exempts it with a reason, holds it for a maintainer decision or "
             "has nothing to install. The plan covers alpha scanners only, so every "
-            "other row says it is not in the plan."
+            "other row says it is not in the install plan."
         ),
     ),
     *(
