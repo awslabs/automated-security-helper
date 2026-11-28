@@ -223,6 +223,71 @@ def test_the_documented_image_scan_prints_no_subject_less_line(no_scope_variable
     assert _deprecation_lines(result.output) == [], result.output
 
 
+@pytest.mark.parametrize(
+    "named",
+    [
+        pytest.param(["--image-archive", "app.tar"], id="image-archive"),
+        pytest.param(["--image-layout", "./app-layout/"], id="image-layout"),
+        pytest.param(
+            [
+                "--image",
+                "registry.example.com/team/app:1.2.3",
+                "--image",
+                "registry.example.com/team/db:4.5",
+            ],
+            id="image-repeated",
+        ),
+        pytest.param(
+            [
+                "--image",
+                "registry.example.com/team/app:1.2.3,registry.example.com/team/db:4.5",
+            ],
+            id="image-comma-list",
+        ),
+        pytest.param(
+            ["--source-git", "https://example.com/team/repo.git"], id="source-git"
+        ),
+    ],
+)
+def test_an_image_or_a_clone_with_no_subject_prints_no_subject_less_line(
+    named, no_scope_variables
+):
+    """The other image forms the image page gives, and a scan of a remote repository,
+    which is a subject of its own too (``scan_group.OTHER_SUBJECT_OPTIONS``)."""
+    result = _invoke(["scan", *named, *FAILS_FAST])
+
+    assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
+    assert SHARD_REFUSAL in result.output, result.output
+    assert _deprecation_lines(result.output) == [], result.output
+
+
+@pytest.mark.parametrize(
+    ("args", "line"),
+    [
+        pytest.param(
+            [*DOCUMENTED_IMAGE_SCAN[1:], *FAILS_FAST],
+            BARE_LINE,
+            id="bare-ash-with-an-image",
+        ),
+        pytest.param(
+            ["scan", "--git-ref", "main", *FAILS_FAST],
+            NO_SUBJECT_LINE,
+            id="git-ref-alone-names-no-clone",
+        ),
+    ],
+)
+def test_the_lines_an_image_or_a_clone_does_not_silence(args, line, no_scope_variables):
+    """Controls. Bare ``ash`` with an image option still prints its own line, which
+    the exception for ``ash scan`` leaves as it is. ``--git-ref`` alone names no clone
+    (the engine refuses it without ``--source-git``), so that scan is the directory
+    scan with no subject and is told so."""
+    result = _invoke(args)
+
+    assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
+    (printed,) = _deprecation_lines(result.stderr)
+    assert line in printed, result.stderr
+
+
 def test_a_subject_may_follow_options():
     # `3` is the value of --shard-index; the first word that is not an option or a
     # value is the subject, so this is `scan fs`, not the subject-less form.
