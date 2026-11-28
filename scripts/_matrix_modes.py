@@ -2616,8 +2616,8 @@ class ModesCollector:
         """The sources whose matrix a page of the registry renders.
 
         The freshness gate fails a source whose matrix no page renders, so a family
-        that no destination holds yet offers none, and offers its source as soon as a
-        publish unit registers the section.
+        that no page of the registry holds yet offers none, and offers its source as
+        soon as a page lists the family as a section.
         """
         rendered = _rendered_matrices(self._registry_directory)
         return [

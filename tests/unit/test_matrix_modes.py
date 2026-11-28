@@ -1156,9 +1156,9 @@ def test_collecting_twice_gives_the_same_rows():
 # ---------------------------------------------------------------------------
 #
 # A reader that met a shape it does not know and rendered a row anyway would publish a
-# wrong table. The tests above plant the shapes the plan names. These plant the rest,
-# one for each refusal a reader makes, so that a refusal that is deleted, or one whose
-# message cannot be built, fails a test and not a reader of the page.
+# wrong table. The tests above plant the main shapes a reader must refuse. These plant
+# the rest, one for each refusal a reader makes, so that a refusal that is deleted, or
+# one whose message cannot be built, fails a test and not a reader of the page.
 
 RUN_HOOKS_TEMPLATE = (
     "${{ matrix.python-version == '3.12' && contains(fromJSON('LABELS'), matrix.os) }}"
