@@ -1133,9 +1133,9 @@ class _OutputClaim:
 
     ``record`` is the record the row keeps, or None. ``unusable`` is True when the
     plugin claimed that results were left out and no record can hold the claim (the
-    count is not a count, or is more than the count read): the row is graded like
-    one whose record left results out, with the code's default sentence, and keeps
-    no record. A claim that left nothing out, or none, has neither.
+    count is not a count): the row is graded like one whose record left results
+    out, with the code's default sentence, and keeps no record. A claim that left
+    nothing out, or none, has neither.
     """
 
     record: OutputLeftOut | None = None
@@ -1234,20 +1234,21 @@ def _kept_elements(value: object) -> Tuple[List[Dict[str, Any]], int]:
     return kept, unlisted
 
 
-def _record_of_the_count(value: Dict[str, Any], left_out: int) -> OutputLeftOut | None:
+def _record_of_the_count(value: Dict[str, Any], left_out: int) -> OutputLeftOut:
     """The record kept for a claim of *left_out* results whose record does not validate.
 
     The count, and the count of results read when the plugin gave one, with nothing
-    else; None when that does not validate either (more left out than read).
+    else. *left_out* is a count (the caller checked it) and so is the count read
+    when it is used (``_is_a_record_count``). A count is all the model asks of
+    either, and every other field takes its default, so this does not raise. A
+    count left out above the count read is a record like any other: a scanner may
+    count the two in different units.
     """
     parts: Dict[str, Any] = {"left_out": left_out}
     read = value.get("results_read")
     if _is_a_record_count(read):
         parts["results_read"] = read
-    try:
-        return OutputLeftOut.model_validate(parts)
-    except Exception:
-        return None
+    return OutputLeftOut.model_validate(parts)
 
 
 def _output_ingest_record(obj: Any) -> _OutputClaim:
@@ -1262,9 +1263,10 @@ def _output_ingest_record(obj: Any) -> _OutputClaim:
     negative number) is a claim no record can hold: the claim is ``unusable`` and
     there is no record. A positive count whose record does not validate is kept as
     a record of that count, with the count of results read when that is a count, and
-    without changes or elements; when that does not validate either, because more
-    were left out than read, the claim is ``unusable``. A record that leaves
-    nothing out and does not validate is no claim.
+    without changes or elements. A count left out above the count read is no reason
+    to refuse a record: a scanner may count the two in different units, and the
+    sentence totals the larger. A record that leaves nothing out and does not
+    validate is no claim.
 
     A record keeps only what ``IngestRecord.from_summary`` would read from it, and
     only the pointers it writes (``_kept_changes``, ``_kept_elements``), so no
@@ -1297,13 +1299,6 @@ def _output_ingest_record(obj: Any) -> _OutputClaim:
         if left_out == 0:
             return _OutputClaim()
         record = _record_of_the_count(value, left_out)
-        if record is None:
-            ASH_LOGGER.warning(
-                f"Scanner plugin {type(obj).__name__} reported an output record "
-                "that leaves out more results than it reports having read, so its "
-                "row is graded as one that left results out."
-            )
-            return _OutputClaim(unusable=True)
     record.elements_not_listed += unlisted
     if len(record.elements) > _OUTPUT_ELEMENTS_NAMED:
         record.elements_not_listed += len(record.elements) - _OUTPUT_ELEMENTS_NAMED

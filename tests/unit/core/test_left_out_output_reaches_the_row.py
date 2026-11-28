@@ -16,10 +16,13 @@ an unevaluated target:
 A claim that results were left out is never read as no claim because of what sits
 beside it. The count is read before the rest of the record is validated: a record
 that does not validate keeps the count (and the count read, when it is one), without
-its changes and elements, and a count that is not a count, or is more than the count
-read, grades the row the same way with the code's default sentence and keeps no
-record. The record keeps only the actions, codes, pointers and rule ids ASH writes,
-so no string the plugin chose reaches the row or its dump.
+its changes and elements, and a count that is not a count grades the row the same
+way with the code's default sentence and keeps no record. A record may leave out
+more results than it read (cdk-nag counts the results it read by violation and
+those it left out by construct): it is kept like any other, and where its changes
+say what was left out, its sentence counts the larger of the two as what the tool
+reported. The record keeps only the actions, codes, pointers and rule ids ASH
+writes, so no string the plugin chose reaches the row or its dump.
 
 The text, Markdown and HTML reports list one line per scanner, whatever its
 status, under "Scanner output ASH could not read". Repairs are not listed.
@@ -459,21 +462,39 @@ NO_CLAIM = {
     },
 }
 
-# More left out than read, or no count of what was read to set it against.
+# More left out than read, or no count of what was read to set it against: the
+# plain record, what the record the row keeps holds as (left_out, results_read),
+# and the sentence that record builds. The sentence is counted from the record's
+# left-out changes alone (``IngestRecord.from_summary``) and gives the larger of
+# the two counts as what the tool reported; a record that keeps no such change is
+# told by the code's default sentence. A count of results read that is not a count
+# fails the whole record, so the record of the count alone is kept, with none read.
 MORE_THAN_READ = {
-    "no-count-of-results-read": {"left_out": 1},
-    "fewer-read-than-left-out": {"results_read": 2, "left_out": 3},
-    "fewer-read-than-its-changes-say": {
-        "results_read": 2,
-        "left_out": 3,
-        "changes": [
-            {"action": "left_out", "code": "result_unreadable:missing", "count": 3}
-        ],
-    },
-    "a-count-of-results-read-that-is-not-a-count": {
-        "results_read": "5",
-        "left_out": 1,
-    },
+    "no-count-of-results-read": ({"left_out": 1}, (1, 0), DEFAULT_SENTENCE),
+    "fewer-read-than-left-out": (
+        {"results_read": 2, "left_out": 3},
+        (3, 2),
+        DEFAULT_SENTENCE,
+    ),
+    "fewer-read-than-its-changes-say": (
+        {
+            "results_read": 2,
+            "left_out": 3,
+            "changes": [
+                {"action": "left_out", "code": "result_unreadable:missing", "count": 3}
+            ],
+        },
+        (3, 2),
+        (
+            "ASH left out 3 of the 3 results its tool reported, which it could not "
+            "read (a required field missing)."
+        ),
+    ),
+    "a-count-of-results-read-that-is-not-a-count": (
+        {"results_read": "5", "left_out": 1},
+        (1, 0),
+        DEFAULT_SENTENCE,
+    ),
 }
 
 
@@ -755,29 +776,38 @@ class TestARowNothingWasEvaluatedFor:
         assert row.output_left_out is None
 
 
-class TestARecordNeverLeavesOutMoreThanItRead:
+class TestARecordThatLeavesOutMoreThanItReadIsKept:
     """A record that leaves out more results than it says it read, or says nothing
-    of what it read, is a claim the row is graded on and no record can hold."""
+    of what it read, is kept, and the row is graded on it: where the record's
+    changes say what was left out, its sentence counts the larger of the two as
+    what the tool reported."""
 
     @pytest.mark.parametrize(
-        "plain", list(MORE_THAN_READ.values()), ids=list(MORE_THAN_READ)
+        ("plain", "counts", "sentence"),
+        list(MORE_THAN_READ.values()),
+        ids=list(MORE_THAN_READ),
     )
-    def test_the_row_is_graded_and_keeps_no_record(self, tmp_path, monkeypatch, plain):
+    def test_the_record_is_kept_and_the_row_is_graded_on_it(
+        self, tmp_path, monkeypatch, plain, counts, sentence
+    ):
         row = _row(tmp_path, monkeypatch, CLEAN, plain_record=plain)
 
         assert row.status == ScannerStatus.ERROR, (row.status, row.errors)
         assert row.error_reason_code == ReasonCode.OUTPUT_LEFT_OUT
-        assert row.error_reason == DEFAULT_SENTENCE
-        assert row.output_left_out is None
+        record = row.output_left_out
+        assert record is not None
+        assert (record.left_out, record.results_read) == counts
+        assert row.error_reason == sentence
+        assert record.sentence == sentence
 
-    def test_a_violation_read_once_with_two_constructs_left_out_keeps_no_record(
+    def test_a_violation_read_once_with_two_constructs_left_out_is_kept(
         self, tmp_path, monkeypatch
     ):
         """cdk-nag counts a violation once among the results it read and each
         construct it cites that cannot be placed once among those left out, so one
-        violation citing two such constructs leaves out more than was read. The row
-        is graded like any other that left results out, with the code's default
-        sentence, and holds no record of it."""
+        violation citing two such constructs leaves out more than was read. The
+        record is kept, and its sentence gives the two left out as all the tool
+        reported: the larger count is the total."""
         record = IngestRecord()
         record.results_read = 1
         for index in range(2):
@@ -793,8 +823,14 @@ class TestARecordNeverLeavesOutMoreThanItRead:
 
         assert row.status == ScannerStatus.ERROR, (row.status, row.errors)
         assert row.error_reason_code == ReasonCode.OUTPUT_LEFT_OUT
-        assert row.error_reason == DEFAULT_SENTENCE
-        assert row.output_left_out is None
+        kept = row.output_left_out
+        assert kept is not None
+        assert (kept.left_out, kept.results_read) == (2, 1)
+        assert row.error_reason == (
+            "ASH left out 2 of the 2 results its tool reported, which it could not "
+            "read (a required field missing)."
+        )
+        assert kept.sentence == row.error_reason
 
     def test_control_as_many_left_out_as_read_is_a_record(self, tmp_path, monkeypatch):
         plain = {
@@ -947,22 +983,57 @@ class TestTheCodeAndTheField:
         assert container.output_left_out is None
 
 
-class TestAnOutputRecordNeverLeavesOutMoreThanItRead:
-    def test_a_record_that_leaves_out_more_than_it_read_does_not_validate(self):
-        with pytest.raises(ValidationError):
-            OutputLeftOut.model_validate({"results_read": 2, "left_out": 3})
+class TestAnOutputRecordMayLeaveOutMoreThanItRead:
+    """The model holds a record whose count left out is above its count of results
+    read, so the executor's reader can keep cdk-nag's. A count that is not a count
+    still does not validate: the reader then keeps only the count it could read, or
+    no record."""
 
-    def test_a_record_that_leaves_out_a_result_with_none_read_does_not_validate(self):
-        with pytest.raises(ValidationError):
-            OutputLeftOut.model_validate({"left_out": 1})
+    def test_a_record_that_leaves_out_more_than_it_read_validates(self):
+        record = OutputLeftOut.model_validate({"results_read": 2, "left_out": 3})
 
-    def test_a_container_cannot_hold_such_a_record(self):
+        assert (record.results_read, record.left_out) == (2, 3)
+
+    def test_a_record_that_leaves_out_a_result_with_none_read_validates(self):
+        record = OutputLeftOut.model_validate({"left_out": 1})
+
+        assert (record.results_read, record.left_out) == (0, 1)
+
+    def test_a_container_holds_such_a_record(self):
+        container = ScanResultsContainer.model_validate(
+            {
+                "scanner_name": "x",
+                "output_left_out": {"results_read": 2, "left_out": 3},
+            }
+        )
+
+        record = container.output_left_out
+        assert record is not None
+        assert (record.results_read, record.left_out) == (2, 3)
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("left_out", "3"),
+            ("left_out", 1.0),
+            ("left_out", -1),
+            ("results_read", "5"),
+        ],
+        ids=[
+            "a-left-out-that-is-a-string",
+            "a-left-out-that-is-a-float",
+            "a-negative-left-out",
+            "a-results-read-that-is-a-string",
+        ],
+    )
+    def test_control_a_count_that_is_not_a_count_still_does_not_validate(
+        self, field, value
+    ):
+        """The row cell for a count of results read that is not a count rests on
+        this: the whole record fails, so the record of the count alone is kept."""
         with pytest.raises(ValidationError):
-            ScanResultsContainer.model_validate(
-                {
-                    "scanner_name": "x",
-                    "output_left_out": {"results_read": 2, "left_out": 3},
-                }
+            OutputLeftOut.model_validate(
+                {"results_read": 5, "left_out": 1, field: value}
             )
 
     def test_control_as_many_left_out_as_read_validates(self):

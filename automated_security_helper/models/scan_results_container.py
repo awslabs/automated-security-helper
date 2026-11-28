@@ -64,9 +64,11 @@ class OutputLeftOut(RecordModel):
 
     ``repaired`` counts parts dropped or rewritten with their finding kept;
     ``left_out`` counts whole results ASH could not read, which the report does
-    not hold, and is never more than ``results_read``, the results the report
-    held. ``sentence`` is the one line the reports show when ``left_out`` is
-    above zero, with no value or path in it.
+    not hold. A scanner can count ``results_read`` and ``left_out`` in different
+    units (a converter that counts violations and leaves out the constructs of
+    one), so ``left_out`` can be above ``results_read``. ``sentence`` is the one
+    line the reports show when ``left_out`` is above zero, with no value or path
+    in it; it gives the larger of the two counts as the total its tool reported.
     """
 
     model_config = ConfigDict(hide_input_in_errors=True)
@@ -84,20 +86,6 @@ class OutputLeftOut(RecordModel):
     # components of a bill of materials where it counts results of a report.
     format_name: Literal["SARIF", "CycloneDX"] = "SARIF"
     sentence: str | None = None
-
-    @model_validator(mode="after")
-    def _no_more_left_out_than_was_read(self) -> "OutputLeftOut":
-        """Refuse a record that leaves out more results than it says it read.
-
-        The line the reports show tells how many results were left out of how
-        many the tool reported, and a count left out above the count read gives
-        it no total to tell them against. The executor's reader does not keep
-        such a record: it grades the row as one that left results out and stores
-        none.
-        """
-        if self.left_out > self.results_read:
-            raise ValueError("a record cannot leave out more results than it read")
-        return self
 
 
 def _is_text(value: object) -> bool:
@@ -291,8 +279,8 @@ class ScanResultsContainer(BaseModel):
     # reports as "Scanner output ASH could not read" when ``left_out`` is above
     # zero (unified_metrics.output_left_out). Unset for a scanner whose claim of
     # results left out is no record the model can hold (a count that is not a
-    # count, or more left out than read): the row is graded as one that left
-    # results out, with the code's default sentence, and keeps no record
+    # count): the row is graded as one that left results out, with the code's
+    # default sentence, and keeps no record
     # (``core.phases.scanner_executor._output_ingest_record``).
     output_left_out: OutputLeftOut | None = None
 
