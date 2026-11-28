@@ -202,7 +202,10 @@
 │                                                              with --source-dir, --workspace,    │
 │                                                              the image options, --staged,       │
 │                                                              --use-existing and                 │
-│                                                              --changed-files-only.              │
+│                                                              --changed-files-only. The output   │
+│                                                              directory defaults to              │
+│                                                              .ash/ash_output in the working     │
+│                                                              directory.                         │
 │ --git-ref                   REF                              Branch, tag or commit of           │
 │                                                              --source-git to scan. Default: the │
 │                                                              remote's default branch.           │
