@@ -2148,6 +2148,24 @@ class TestAFileThatNamesAPathOutside:
         path.parent.mkdir(exist_ok=True)
         path.write_bytes(data if isinstance(data, bytes) else data.encode("utf-8"))
 
+    @staticmethod
+    def _stream(count: int, last: str | None = None, depth: int = 30) -> str:
+        """``count`` YAML documents of one shape, each with values of its own.
+
+        Document ``n`` is a flow sequence nested ``depth`` deep that holds ``doc-n``,
+        ``first-n`` and ``second-n``; ``last``, when given, takes the place of the last
+        document's ``second``. A value is read only if every node above it is, so the
+        deeper it is nested the less a node skipped by mistake can go unnoticed.
+        """
+        documents = []
+        for index in range(count):
+            second = f"second-{index}"
+            if last is not None and index == count - 1:
+                second = last
+            values = f"doc-{index}, first-{index}, {second}"
+            documents.append(f"---\n{'[' * depth}{values}{']' * depth}\n")
+        return "".join(documents)
+
     @pytest.mark.parametrize(
         "name, data",
         [
@@ -2203,6 +2221,53 @@ class TestAFileThatNamesAPathOutside:
         assert _listed(scanner) == {f"deploy/{name}": self.REASON}
         (warning,) = _warnings(caplog)
         assert f"'deploy/{name}'" in warning
+        assert "outside/notes.txt" not in warning, "the warning names the file only"
+
+    def test_every_value_of_every_document_of_a_long_stream_is_read(self):
+        """Each document is read on its own, whatever came before it.
+
+        A node is known by its id, and only objects alive at the same time have ids of
+        their own. The composer lets go of a document once it has yielded it, so a
+        later document is composed in the memory an earlier one has left, and its nodes
+        can be given the ids of the earlier ones. A set of ids kept from one document
+        to the next would take such a node for one already read and skip it with
+        everything below it. The third document is the first that can be given the ids
+        of another, so this stream holds many.
+        """
+        count = 300
+        expected = [
+            value
+            for index in range(count)
+            for value in (f"doc-{index}", f"first-{index}", f"second-{index}")
+        ]
+
+        read = list(ks._yaml_strings(self._stream(count).encode("utf-8")))
+
+        missing = set(expected) - set(read)
+        assert not missing, f"{len(missing)} of {len(expected)} values were not read"
+        assert sorted(read) == sorted(expected)
+
+    def test_a_late_document_naming_a_path_outside_leaves_its_file_out_and_listed(
+        self, tree, tmp_path, outside, kics_install, monkeypatch, caplog
+    ):
+        """Only the last of many documents names a path outside the tree.
+
+        The documents before it hold values of their own, none of which climbs, so the
+        file is left out only if the last document is read as the first would be.
+        """
+        self._plant(tree, "t.yaml", self._stream(300, last="../../outside/notes.txt"))
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeKics()
+
+        with caplog.at_level(logging.WARNING):
+            _run(scanner, fake, monkeypatch)
+
+        copy = _the_copy(fake)
+        assert list(copy["files"]) == ["main.tf"]
+        assert _sentinels(copy) == 0
+        assert _listed(scanner) == {"deploy/t.yaml": self.REASON}
+        (warning,) = _warnings(caplog)
+        assert "'deploy/t.yaml'" in warning
         assert "outside/notes.txt" not in warning, "the warning names the file only"
 
     def test_a_file_at_the_top_of_the_tree_is_judged_from_there(
