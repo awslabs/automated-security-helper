@@ -1147,7 +1147,7 @@ class TestTheHiddenMarkerOnTheCommandLine:
         )
 
     def test_a_mismatch_exits_3_and_names_the_selection(self, clean_cli_env, tmp_path):
-        config = _operator_config(tmp_path, "project_name: t\n")
+        config = _operator_config(tmp_path)
 
         result = self._invoke(
             clean_cli_env, tmp_path, config, '{"add": [], "only": ["bandit"]}'
@@ -1155,6 +1155,23 @@ class TestTheHiddenMarkerOnTheCommandLine:
 
         assert result.exit_code == 3, result.output
         assert "default_scanners" in " ".join(result.output.split())
+
+    def test_a_config_that_writes_a_key_twice_exits_3_and_names_the_key(
+        self, clean_cli_env, tmp_path
+    ):
+        # The helper writes project_name itself, so this selection text writes it
+        # a second time: the scan refuses the file when it reads it, before the
+        # selection is checked.
+        config = _operator_config(tmp_path, "project_name: t\n")
+
+        result = self._invoke(
+            clean_cli_env, tmp_path, config, '{"add": [], "only": ["bandit"]}'
+        )
+
+        assert result.exit_code == 3, result.output
+        printed = " ".join(result.output.split())
+        assert "project_name" in printed
+        assert "more than once" in printed
 
     def test_the_option_is_not_in_the_help(self, clean_cli_env):
         from automated_security_helper.cli.main import app

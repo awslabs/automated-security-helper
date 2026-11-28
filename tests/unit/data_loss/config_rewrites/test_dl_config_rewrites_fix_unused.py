@@ -278,18 +278,6 @@ _ENTRY_LINES = "    - rule_id: B102\n      path: src/two.py\n      reason: r\n"
             "tag",
             id="tag-on-the-list",
         ),
-        pytest.param(
-            "project_name: demo\nglobal_settings:\n  severity_threshold: LOW\n"
-            "global_settings:\n  suppressions:\n" + _ENTRY_LINES,
-            "'global_settings' is written more than once",
-            id="repeated-global-settings",
-        ),
-        pytest.param(
-            "project_name: demo\nglobal_settings:\n  suppressions: []\n"
-            "  suppressions:\n" + _ENTRY_LINES,
-            "'global_settings.suppressions' is written more than once",
-            id="repeated-suppressions",
-        ),
     ],
 )
 def test_a_list_the_text_edit_cannot_edit_safely_is_refused_by_name(
@@ -301,6 +289,48 @@ def test_a_list_the_text_edit_cannot_edit_safely_is_refused_by_name(
     _write_report(report_path, _report_dict([ENTRY_B102]))
     with pytest.raises(UnusedSuppressionsNotEditable, match=reason):
         _fix(path)
+    assert path.read_bytes() == before
+
+
+# A key written twice is refused when the config is read, before the text edit has
+# a list to look at, so the edit's own refusal above is never reached for it: lint
+# reports an error that blocks a scan and names the key, the fix returns no content
+# and no issue, and the file keeps every byte.
+@pytest.mark.parametrize(
+    ("config_text", "key"),
+    [
+        pytest.param(
+            "project_name: demo\nglobal_settings:\n  severity_threshold: LOW\n"
+            "global_settings:\n  suppressions:\n" + _ENTRY_LINES,
+            "global_settings",
+            id="repeated-global-settings",
+        ),
+        pytest.param(
+            "project_name: demo\nglobal_settings:\n  suppressions: []\n"
+            "  suppressions:\n" + _ENTRY_LINES,
+            "suppressions",
+            id="repeated-suppressions",
+        ),
+    ],
+)
+def test_a_config_that_writes_a_key_twice_is_refused_when_read_and_left_as_written(
+    tmp_path, report_path, config_text, key
+):
+    path = tmp_path / ".ash.yaml"
+    write_text(path, config_text)
+    before = path.read_bytes()
+    _write_report(report_path, _report_dict([ENTRY_B102]))
+
+    result = ConfigLinter.lint(path, check_unused=True)
+    refusals = [i for i in result.issues if i.category == LintCategory.SYNTAX_ERROR]
+    assert len(refusals) == 1, [i.message for i in result.issues]
+    assert refusals[0].severity == LintSeverity.ERROR
+    assert refusals[0].blocks_scan is True
+    assert f"key '{key}' appears more than once" in refusals[0].message
+
+    content, fixed, _ = _fix(path)
+    assert content is None
+    assert fixed == []
     assert path.read_bytes() == before
 
 
