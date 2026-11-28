@@ -477,7 +477,7 @@ def test_a_linkage_word_outside_the_vocabulary_is_refused_naming_the_column():
         ("exempt", "two   spaces\nand a break", "exempt: two spaces and a break"),
         ("held", "a private reason", "held for a maintainer decision"),
         ("nothing", "it runs inside ASH", "nothing to install"),
-        ("none", "", "not in the alpha plan"),
+        ("none", "", "not in the install plan"),
     ],
 )
 def test_the_doctest_cell_is_the_plan_status_in_its_words(status, reason, expected):
@@ -1376,7 +1376,7 @@ def test_the_doctest_cell_of_every_scanner_is_the_alpha_install_plan():
         cell = rows[manifest.name].cells["doctest"]
         row = plan.get(manifest.name)
         if row is None:
-            assert cell == "not in the alpha plan", manifest.name
+            assert cell == "not in the install plan", manifest.name
         elif row.status == "install":
             assert cell == "installed in docs-examples", manifest.name
         elif row.status == "exempt":
@@ -1393,7 +1393,27 @@ def test_snyk_code_reads_exempt_and_the_installed_alpha_scanners_read_installed(
     assert rows["snyk-code"].cells["doctest"].startswith("exempt: ")
     for name in ("betterleaks", "hadolint", "trivy-repo", "guarddog", "ferret-scan"):
         assert rows[name].cells["doctest"] == "installed in docs-examples", name
-    assert rows["bandit"].cells["doctest"] == "not in the alpha plan"
+    assert rows["bandit"].cells["doctest"] == "not in the install plan"
+
+
+def test_a_supported_scanner_the_plan_does_not_cover_is_never_called_alpha():
+    matrix = scan().scanner_matrix([scanner("a", doctest=doctest_facts("none"))])
+    cells = rows_by_key(matrix)["a"].cells
+    assert cells["tier"] == "supported"
+    assert not [cell for cell in cells.values() if "alpha" in cell.lower()]
+
+
+def test_no_cell_of_a_scanner_that_is_not_alpha_says_alpha():
+    rows = collected()["scanners"].rows
+    outside = [row for row in rows if row.cells["tier"] != "alpha"]
+    assert outside
+    said = {
+        (row.key, key): cell
+        for row in outside
+        for key, cell in row.cells.items()
+        if "alpha" in cell.lower()
+    }
+    assert not said, said
 
 
 def test_a_planted_exempt_row_changes_the_cell(monkeypatch):
@@ -1588,4 +1608,4 @@ def test_a_manifest_added_to_the_registry_appears_in_the_scanner_and_offline_fam
     rows = rows_by_key(matrices["scanners"])
     for key in ("install", "managed", "image", "programs", "prerequisites"):
         assert rows["planted-scanner"].cells[key] == rows["bandit"].cells[key], key
-    assert rows["planted-scanner"].cells["doctest"] == "not in the alpha plan"
+    assert rows["planted-scanner"].cells["doctest"] == "not in the install plan"
