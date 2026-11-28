@@ -1358,7 +1358,7 @@ def test_the_readers_find_nothing_to_run_on_a_path_of_stubs(lab, monkeypatch, tm
 
 
 # ---------------------------------------------------------------------------
-# The scanner cells are DI-U1's answer, never a copy of its rules
+# The scanner cells are the install routes' answer, never a copy of their rules
 # ---------------------------------------------------------------------------
 
 
