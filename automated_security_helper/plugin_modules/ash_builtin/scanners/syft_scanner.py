@@ -65,6 +65,15 @@ from automated_security_helper.utils.suppression_matcher import active_ignore_pa
 #: ``schemas/cyclonedx_bom_1_6_schema``.
 CYCLONEDX_SPEC_VERSION = "1.6"
 
+#: The sentence of the ``results_unreadable`` reason for the file syft writes, which
+#: is CycloneDX: the code's own sentence says SARIF.
+SBOM_UNREADABLE_SENTENCE = (
+    "its results file is not CycloneDX ASH can read, so its SBOM could not be recorded"
+)
+
+#: The mark a text file may start with. Spelled by name: the character is invisible.
+_BYTE_ORDER_MARK = "\N{ZERO WIDTH NO-BREAK SPACE}"
+
 
 class SdistHarvestOptions(RedactedSection):
     """Options for the cross-toolchain sdist lockfile harvest.
@@ -645,6 +654,36 @@ class SyftScanner(ScannerPluginBase[SyftScannerConfig]):
             f"{self.__class__.__name__} overrides scan() directly."
         )
 
+    def _read_sbom(self, results_file: Path) -> Any:
+        """The document syft wrote, parsed, or the refusal that says why it is not one.
+
+        The read is the one this scanner always made: strict UTF-8, strict JSON, no
+        size bound, and a link at the name followed. Only what a read that fails is
+        called changed. Each of these reached the catch-all as the decoder's own
+        error with no reason on it. A file that holds nothing (no bytes, a
+        byte-order mark, or white space) is ``results_empty``. Text that is not
+        valid UTF-8 or JSON, and a document nested deeper than the decoder reads,
+        are ``results_unreadable``, in the words the refusal of a document that is
+        not CycloneDX uses. The error's text is the decoder's, as it was: it names
+        a position and quotes no part of the file.
+        """
+        text = None
+        try:
+            with open(results_file, mode="r", encoding="utf-8") as f:
+                text = f.read()
+            return json.loads(text)
+        except (json.JSONDecodeError, UnicodeDecodeError, RecursionError) as error:
+            if text is not None and not text.removeprefix(_BYTE_ORDER_MARK).strip():
+                raise ScannerError(
+                    str(error), reason=FailureReason(ReasonCode.RESULTS_EMPTY)
+                ) from error
+            raise ScannerError(
+                str(error),
+                reason=FailureReason(
+                    ReasonCode.RESULTS_UNREADABLE, SBOM_UNREADABLE_SENTENCE
+                ),
+            ) from error
+
     def scan(
         self,
         target: Path,
@@ -814,9 +853,10 @@ class SyftScanner(ScannerPluginBase[SyftScannerConfig]):
             self._record_target_exit_code(response)
             self._refuse_rejected_exit_code(results_file)
 
-            syft_results = {}
-            with open(results_file, mode="r", encoding="utf-8") as f:
-                syft_results = json.load(f)
+            # The run was not refused above: the tool ran and its code is accepted,
+            # so a file that is not there was never written.
+            self._refuse_a_results_file_the_tool_never_wrote(results_file)
+            syft_results = self._read_sbom(results_file)
             try:
                 # A part the 1.6 model does not define (a key a newer syft writes,
                 # an external-reference type added after 1.6, a number where it
@@ -837,9 +877,7 @@ class SyftScanner(ScannerPluginBase[SyftScannerConfig]):
                     f"CycloneDX ASH can read ({e.error_count()} validation "
                     "error(s)), so its SBOM could not be recorded",
                     reason=FailureReason(
-                        ReasonCode.RESULTS_UNREADABLE,
-                        "its results file is not CycloneDX ASH can read, so its "
-                        "SBOM could not be recorded",
+                        ReasonCode.RESULTS_UNREADABLE, SBOM_UNREADABLE_SENTENCE
                     ),
                 )
             self._say_what_the_ingest_repaired(target_type)
@@ -1089,8 +1127,8 @@ class SyftScanner(ScannerPluginBase[SyftScannerConfig]):
             self._record_target_exit_code(response)
             self._refuse_rejected_exit_code(results_file)
 
-            with open(results_file, mode="r", encoding="utf-8") as f:
-                syft_results = json.load(f)
+            self._refuse_a_results_file_the_tool_never_wrote(results_file)
+            syft_results = self._read_sbom(results_file)
             try:
                 sbom_report = ingest_cyclonedx(
                     syft_results, self._ingest_record, isolate=True
@@ -1101,9 +1139,7 @@ class SyftScanner(ScannerPluginBase[SyftScannerConfig]):
                     f"CycloneDX ASH can read ({e.error_count()} validation "
                     "error(s)), so its SBOM could not be recorded",
                     reason=FailureReason(
-                        ReasonCode.RESULTS_UNREADABLE,
-                        "its results file is not CycloneDX ASH can read, so its "
-                        "SBOM could not be recorded",
+                        ReasonCode.RESULTS_UNREADABLE, SBOM_UNREADABLE_SENTENCE
                     ),
                 )
             self._say_what_the_ingest_repaired(image_target_type)
