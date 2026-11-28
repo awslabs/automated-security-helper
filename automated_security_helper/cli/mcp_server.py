@@ -1743,9 +1743,14 @@ async def get_scan_progress(ctx: Context, scan_id: str) -> Dict[str, Any]:
                             if isinstance(file_counts, dict):
                                 unreadable = []
                                 summary_keys = []
-                                # Each summary key's largest readable value, under
-                                # its lower-cased name.
-                                declared_counts: Dict[str, int] = {}
+                                # What the file declares: the largest readable
+                                # value among its summary keys, `total` and
+                                # `actionable` alike, or None when none of them
+                                # reads as a count. The values are never added,
+                                # and one never outranks another: a total of zero
+                                # beside an actionable count must not hide those
+                                # findings.
+                                declared: Optional[int] = None
                                 counted = False
                                 # What the buckets add up to, the suppressed bucket
                                 # left out: ASH's own total is the sum of the
@@ -1769,10 +1774,7 @@ async def get_scan_progress(ctx: Context, scan_id: str) -> Dict[str, Any]:
                                     if summary_name in _SEVERITY_SUMMARY_KEYS:
                                         summary_keys.append(repr(str(severity)))
                                         if readable:
-                                            declared_counts[summary_name] = max(
-                                                count,
-                                                declared_counts.get(summary_name, 0),
-                                            )
+                                            declared = max(declared or 0, count)
                                         continue
                                     if not readable:
                                         unreadable.append(repr(str(severity)))
@@ -1796,12 +1798,6 @@ async def get_scan_progress(ctx: Context, scan_id: str) -> Dict[str, Any]:
                                         "non-negative whole numbers and are not "
                                         "counted"
                                     )
-                                # What the file declares: its largest readable
-                                # total, else its largest readable actionable
-                                # count. The two are never added.
-                                declared = declared_counts.get(
-                                    "total", declared_counts.get("actionable")
-                                )
                                 if declared is None:
                                     if summary_keys and not counted and not unreadable:
                                         # Every key is a summary key and none

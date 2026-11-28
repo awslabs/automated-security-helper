@@ -212,7 +212,7 @@ def test_a_total_beside_the_buckets_is_no_bucket(tmp_path, monkeypatch, capture)
     ("counts", "named", "unknown"),
     [
         pytest.param({"total": 3}, ["'total'"], 3, id="a-total"),
-        # The total is read, the actionable count beside it is not added to it.
+        # The larger of the two is read, and the other is not added to it.
         pytest.param(
             {"TOTAL": 3, "actionable": 2},
             ["'TOTAL'", "'actionable'"],
@@ -220,6 +220,20 @@ def test_a_total_beside_the_buckets_is_no_bucket(tmp_path, monkeypatch, capture)
             id="a-total-and-an-actionable-count",
         ),
         pytest.param({"actionable": 2}, ["'actionable'"], 2, id="an-actionable-count"),
+        # A total of zero does not hide the actionable count beside it, and an
+        # actionable count above the total is the one that is read.
+        pytest.param(
+            {"total": 0, "actionable": 2},
+            ["'total'", "'actionable'"],
+            2,
+            id="a-total-of-zero-and-an-actionable-count",
+        ),
+        pytest.param(
+            {"total": 2, "actionable": 3},
+            ["'total'", "'actionable'"],
+            3,
+            id="an-actionable-count-above-the-total",
+        ),
         # Of two totals the larger is read.
         pytest.param(
             {"total": 2, "TOTAL": 3},
@@ -322,6 +336,13 @@ def test_a_total_beside_a_bucket_counts_what_the_buckets_leave_out(
             {"total": 2, "high": 2, "suppressed": 5},
             expected_counts(high=4, medium=1, low=1, suppressed=5),
             id="a-total-that-leaves-the-suppressed-bucket-out",
+        ),
+        # Counts of zero declare nothing beyond the buckets, whichever keys
+        # hold them.
+        pytest.param(
+            {"total": 0, "actionable": 0},
+            expected_counts(high=2, medium=1, low=1),
+            id="a-total-and-an-actionable-count-of-zero",
         ),
     ],
 )

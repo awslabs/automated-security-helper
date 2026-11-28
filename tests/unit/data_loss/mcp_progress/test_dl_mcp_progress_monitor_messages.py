@@ -352,7 +352,7 @@ def test_a_total_beside_the_buckets_is_no_bucket(tmp_path, capture):
     ("counts", "words", "named", "beyond"),
     [
         pytest.param({"total": 3}, "3 unknown", ["'total'"], 3, id="a-total"),
-        # The total is read, the actionable count beside it is not added to it.
+        # The larger of the two is read, and the other is not added to it.
         pytest.param(
             {"TOTAL": 3, "actionable": 2},
             "3 unknown",
@@ -366,6 +366,22 @@ def test_a_total_beside_the_buckets_is_no_bucket(tmp_path, capture):
             ["'actionable'"],
             2,
             id="an-actionable-count",
+        ),
+        # A total of zero does not hide the actionable count beside it, and an
+        # actionable count above the total is the one that is read.
+        pytest.param(
+            {"total": 0, "actionable": 2},
+            "2 unknown",
+            ["'total'", "'actionable'"],
+            2,
+            id="a-total-of-zero-and-an-actionable-count",
+        ),
+        pytest.param(
+            {"total": 2, "actionable": 3},
+            "3 unknown",
+            ["'total'", "'actionable'"],
+            3,
+            id="an-actionable-count-above-the-total",
         ),
         # Three declared, one in the high bucket: the other two are findings the
         # buckets do not hold.
@@ -459,6 +475,13 @@ def test_a_total_below_the_buckets_counts_the_buckets_and_names_the_file(
             "2 high, 5 suppressed",
             id="a-total-that-leaves-the-suppressed-bucket-out",
         ),
+        # Counts of zero declare nothing beyond the buckets, whichever keys
+        # hold them, and the scan reads as clean.
+        pytest.param(
+            {"total": 0, "actionable": 0},
+            "No issues found",
+            id="a-total-and-an-actionable-count-of-zero",
+        ),
     ],
 )
 def test_a_total_that_matches_the_buckets_says_nothing(
@@ -505,21 +528,52 @@ def test_a_total_beside_the_buckets_of_a_completion_reply_is_no_bucket(
 
 
 @pytest.mark.parametrize(
-    ("counts", "words", "beyond"),
+    ("counts", "words", "named", "beyond"),
     [
-        pytest.param({"total": 3}, "3 findings: 3 unknown", 3, id="a-total"),
+        pytest.param(
+            {"total": 3},
+            "3 findings: 3 unknown",
+            ["'total'"],
+            3,
+            id="a-total",
+        ),
+        # The larger of the two is read, and the other is not added to it.
+        pytest.param(
+            {"TOTAL": 3, "actionable": 2},
+            "3 findings: 3 unknown",
+            ["'TOTAL'", "'actionable'"],
+            3,
+            id="a-total-and-an-actionable-count",
+        ),
+        # A total of zero does not hide the actionable count beside it, and an
+        # actionable count above the total is the one that is read.
+        pytest.param(
+            {"total": 0, "actionable": 2},
+            "2 findings: 2 unknown",
+            ["'total'", "'actionable'"],
+            2,
+            id="a-total-of-zero-and-an-actionable-count",
+        ),
+        pytest.param(
+            {"total": 2, "actionable": 3},
+            "3 findings: 3 unknown",
+            ["'total'", "'actionable'"],
+            3,
+            id="an-actionable-count-above-the-total",
+        ),
         # Three declared, one in the critical bucket: the other two are findings
         # the buckets do not hold.
         pytest.param(
             {"critical": 1, "total": 3},
             "3 findings: 1 critical, 2 unknown",
+            ["'total'"],
             2,
             id="a-total-beside-a-bucket",
         ),
     ],
 )
 def test_a_completion_total_beyond_the_buckets_is_counted_as_unknown_severity(
-    monkeypatch, tmp_path, capture, counts, words, beyond
+    monkeypatch, tmp_path, capture, counts, words, named, beyond
 ):
     reply = {
         "success": True,
@@ -530,9 +584,7 @@ def test_a_completion_total_beyond_the_buckets_is_counted_as_unknown_severity(
     assert_no_summary_bucket(client_texts(ctx, "info")[0])
     # Said on its own: these counts were read, so the text is not one of the
     # counts that could not be.
-    assert_said_once(
-        capture, ctx, *residual_needles("summary_stats", ["'total'"], beyond)
-    )
+    assert_said_once(capture, ctx, *residual_needles("summary_stats", named, beyond))
     assert_nothing_else_said(capture, ctx, 1)
     assert not said(client_texts(ctx, "warning"), "could not be read")
     assert_nothing_echoed(capture, ctx)
@@ -578,6 +630,25 @@ def test_a_completion_total_that_is_text_is_named_as_unreadable_as_before(
     assert any("'total'" in text for text in client_texts(ctx, "warning"))
     assert_ash_warning_naming(capture, "'total'", "summary_stats")
     assert_nothing_else_said(capture, ctx, 1)
+    assert_nothing_echoed(capture, ctx)
+
+
+def test_a_completion_total_and_actionable_count_of_zero_say_nothing(
+    monkeypatch, tmp_path, capture
+):
+    reply = {
+        "success": True,
+        "summary_stats": {
+            "severity_counts": {"total": 0, "actionable": 0},
+            "note": CANARY,
+        },
+    }
+    ctx = complete(monkeypatch, tmp_path, reply)
+    # Counts of zero declare nothing beyond the buckets, so the scan reads as
+    # clean and nothing is said about the keys.
+    assert client_texts(ctx, "info") == ["Scan completed with no findings."]
+    assert client_texts(ctx, "warning") == []
+    assert_no_ash_warning(capture)
     assert_nothing_echoed(capture, ctx)
 
 

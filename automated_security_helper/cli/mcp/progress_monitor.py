@@ -446,22 +446,27 @@ def _readable_counts(
     never its value) rather than summed.
 
     A ``total`` or ``actionable`` key is no bucket, and is never worded as one.
-    What it declares is its largest readable ``total``, else its largest
-    readable ``actionable`` (the two are never added). ASH's own total is the sum
-    of the severity counts that are not suppressed, so a total above that sum
-    declares findings the buckets do not hold: the difference is counted as
-    unknown severity (added to an unknown bucket the object already holds), so a
-    merged or hand-written file that records only a total keeps its findings.
-    The third item then names the summary keys and the number. A total below
-    the sum counts the buckets alone and the third item says so; a total equal
-    to it says nothing. With no readable summary value, an object that holds
-    only summary keys is named among the unreadable counts: it never reads as a
-    clean scan.
+    What the keys declare is the largest readable value among them, ``total``
+    and ``actionable`` alike (the values are never added), so a total of zero
+    beside a positive actionable count does not hide those findings. ASH's own
+    total is the sum of the severity counts that are not suppressed, so a
+    declared count above that sum declares findings the buckets do not hold: the
+    difference is counted as unknown severity (added to an unknown bucket the
+    object already holds), so a merged or hand-written file that records only a
+    total keeps its findings. The third item then names the summary keys and the
+    number. A declared count below the sum counts the buckets alone and the
+    third item says so; one equal to it says nothing. With no readable summary
+    value, an object that holds only summary keys is named among the unreadable
+    counts: it never reads as a clean scan.
     """
     readable: Dict[str, int] = {}
     unreadable: List[str] = []
     totals: List[str] = []
-    declared_counts: Dict[str, int] = {}
+    # What the object declares: the largest readable value among its summary
+    # keys, `total` and `actionable` alike, or None when none of them reads as
+    # a count. The values are never added, and one never outranks another: a
+    # total of zero beside an actionable count must not hide those findings.
+    declared: Optional[int] = None
     for key, count in severity_counts.items():
         is_count = isinstance(count, int) and not isinstance(count, bool) and count >= 0
         summary_name = str(key).lower()
@@ -471,14 +476,11 @@ def _readable_counts(
             # readable value for what it declares.
             totals.append(repr(str(key)))
             if is_count:
-                declared_counts[summary_name] = max(
-                    count, declared_counts.get(summary_name, 0)
-                )
+                declared = max(declared or 0, count)
         elif isinstance(key, str) and is_count:
             readable[key] = count
         else:
             unreadable.append(repr(str(key)))
-    declared = declared_counts.get("total", declared_counts.get("actionable"))
     if declared is None:
         if totals and not readable:
             # Counts that are only totals record no bucket: never a clean scan.
