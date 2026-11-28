@@ -3142,9 +3142,12 @@ def respelled_from(config: Any) -> Callable[[Tuple[Any, ...], Any, str], bool]:
     """A test for a place a reference names in ``config``: whether ``text``, the
     string the place holds, is what ``config``'s own model makes of ``resolved``,
     the reference's text, at ``path`` (a validator that respells what it reads:
-    unused-suppressions' ``output_format`` lowercases it, and ``tool_version``
-    takes the canonical form of a specifier set, or the option's default for one
-    it refuses).
+    unused-suppressions' ``output_format`` lowercases it, and a ``tool_version``
+    takes the option's default constraint for a text that is no specifier set).
+    The load refuses, at the field, a reference whose text a ``tool_version``
+    would hold in another spelling of a specifier set, or leave without a value
+    where the option has no default constraint (the reference guard,
+    utils/redacted_model), so no place holds either.
 
     Always against ``config``'s own dump, never a caller's document: a dump keyed
     by field names is one the rebuilt model cannot be followed through, and a
@@ -3302,9 +3305,11 @@ def record_of_config(
     (ScannerPluginBase._config_as_written). So is a string there that
     ``config``'s own model makes of the value, with or without ``mark``: a field
     whose validator respells what it reads (a reporter's ``output_format``
-    lowercases it, a ``tool_version`` takes the canonical form of a specifier
-    set, or the option's default for one it refuses) holds a text that is
-    neither the value nor contains it (``respelled_from``). A rewrite whose last
+    lowercases it, and a ``tool_version`` takes the option's default constraint
+    for a text that is no specifier set) holds a text that is neither the value
+    nor contains it (``respelled_from``). A ``tool_version`` the field would hold
+    in another spelling of a specifier set, or leave without a value, is refused
+    at load (the reference guard, utils/redacted_model). A rewrite whose last
     path segment is the unknown index (``environment_record.UNKNOWN_INDEX``)
     names a set's members, or the entries of a list at an unknown position
     (``_record_unknown_position``): each one that is the resolved value as a

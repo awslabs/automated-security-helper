@@ -861,3 +861,70 @@ def test_a_tool_version_the_field_refuses_shows_the_reference_not_the_default(
     shown = result["scanners"]["bandit"]["options"]["tool_version"]
     assert shown == "<from ${ASH_TEST_TOOL_RANGE}>", shown
     assert "not-a-constraint" not in json.dumps(result, default=str)
+
+
+@_ROUTES
+@pytest.mark.parametrize("section", ["checkov", "semgrep"])
+def test_a_tool_version_with_no_default_constraint_is_refused_by_name_for_a_text_it_refuses(
+    tmp_path, monkeypatch, answer, section
+):
+    """checkov's and semgrep's ``tool_version`` has no default constraint of its
+    own, so a text the field refuses (``not-a-constraint``) would leave it None,
+    which no answer could show by the reference: ``null`` there, and the
+    reference where the variable holds a specifier set, would tell the two
+    apart. The load refuses the reference at the field instead, naming the field
+    and the variable, as it refuses another spelling of a specifier set, so the
+    answer holds no configuration and not the text."""
+    monkeypatch.setenv("ASH_TEST_TOOL_RANGE", "not-a-constraint")
+
+    result = answer(
+        tmp_path,
+        monkeypatch,
+        _operators_tool_version(section, "${ASH_TEST_TOOL_RANGE}"),
+    )
+
+    assert result.get("success") is False, sorted(result)
+    assert "scanners" not in result
+    error = str(result.get("error", ""))
+    assert "ASH_TEST_TOOL_RANGE" in error, error
+    assert "tool_version" in error, error
+    assert "not-a-constraint" not in json.dumps(result, default=str)
+
+
+@_ROUTES
+def test_a_tool_version_with_no_default_constraint_in_the_canonical_spelling_is_shown_by_its_reference(
+    tmp_path, monkeypatch, answer
+):
+    """The control: a specifier set the field keeps as the variable gave it loads
+    at checkov's ``tool_version`` too, and the answer shows the reference, so the
+    refusal above is the text's and not the section's."""
+    monkeypatch.setenv("ASH_TEST_TOOL_RANGE", ">=3.2.7,<3.2.98")
+
+    result = answer(
+        tmp_path,
+        monkeypatch,
+        _operators_tool_version("checkov", "${ASH_TEST_TOOL_RANGE}"),
+    )
+
+    shown = result["scanners"]["checkov"]["options"]["tool_version"]
+    assert shown == "<from ${ASH_TEST_TOOL_RANGE}>", shown
+    assert "3.2.98" not in json.dumps(result, default=str)
+
+
+@_ROUTES
+def test_a_tool_version_with_no_default_constraint_from_its_own_default_text_loads(
+    tmp_path, monkeypatch, answer
+):
+    """The control: with the variable unset, the reference reads the default the
+    file wrote, which is the file's own text and no value, so the load keeps the
+    configuration and the field takes its own default, None, as it does for that
+    text written plainly."""
+    monkeypatch.delenv("ASH_TEST_TOOL_RANGE", raising=False)
+
+    result = answer(
+        tmp_path,
+        monkeypatch,
+        _operators_tool_version("checkov", "${ASH_TEST_TOOL_RANGE:not-a-constraint}"),
+    )
+
+    assert result["scanners"]["checkov"]["options"]["tool_version"] is None, result

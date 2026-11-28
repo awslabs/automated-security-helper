@@ -2027,6 +2027,29 @@ def test_a_tool_version_the_trusted_base_gives_a_checkouts_config_is_recorded_as
     assert "1.7.97" not in json.dumps(recorded)
 
 
+def test_a_tool_version_with_no_default_constraint_is_refused_by_name_for_a_text_it_refuses(
+    tmp_path, probe_env
+):
+    """checkov's ``tool_version`` has no default constraint, so a text the field
+    refuses would leave it None, which the results file's record, the payload and
+    the session copies would write as null where a specifier set is written as
+    the reference. The scan's load refuses the reference at the field, naming the
+    field and the variable and never the text, so none of them is written."""
+    from automated_security_helper.config.resolve_config import resolve_config
+    from automated_security_helper.core.exceptions import ASHConfigValidationError
+
+    probe_env.setenv("ASH_PROBE_TOOL_RANGE", "not-a-constraint")
+    path = _operator_config(tmp_path, _operators_tool_version("checkov"))
+
+    with pytest.raises(ASHConfigValidationError) as refused:
+        resolve_config(config_path=path, source_dir=tmp_path / "tree")
+
+    text = str(refused.value)
+    assert "ASH_PROBE_TOOL_RANGE" in text, text
+    assert "tool_version" in text, text
+    assert "not-a-constraint" not in text, "the refusal names the text"
+
+
 def test_ash_config_get_shows_a_choice_the_trusted_base_gives_a_plugin_section_by_its_reference(
     tmp_path, probe_env
 ):
