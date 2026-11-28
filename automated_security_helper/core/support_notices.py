@@ -37,7 +37,16 @@ import logging
 import shlex
 import threading
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Mapping, Protocol
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+    Protocol,
+    cast,
+)
 
 if TYPE_CHECKING:
     from automated_security_helper.base.support_register import (
@@ -611,7 +620,10 @@ class SupportNoticeSink:
         text names a path on this machine, and that refusal is raised here.
         """
         from automated_security_helper.models.asharp_model import (
+            SupportFactNameText,
+            SupportLevelText,
             SupportNotice,
+            SupportRaisedText,
             UpgradePathNotice,
         )
 
@@ -620,18 +632,23 @@ class SupportNoticeSink:
         notices = []
         for entry in entries:
             row = entry.evaluation.row
+            # The model types these as closed lists of words. The register's own enums
+            # and fact names hold the same words (a test holds the two equal), and the
+            # model checks each one again when it builds the record.
             notices.append(
                 SupportNotice(
                     id=row.id,
                     scope=row.scope,
                     dimension=row.dimension,
-                    level=row.level.value,
+                    level=cast(SupportLevelText, row.level.value),
                     behavior=row.behavior.value,
                     message=row.message,
                     polyfill=row.polyfill,
                     found=entry.found,
-                    facts=dict(entry.evaluation.matched),
-                    raised=entry.raised,
+                    facts=cast(
+                        dict[SupportFactNameText, str], dict(entry.evaluation.matched)
+                    ),
+                    raised=cast(SupportRaisedText, entry.raised),
                     docs=row.docs,
                     paths=[
                         UpgradePathNotice(
