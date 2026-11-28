@@ -262,10 +262,11 @@ class TestSandboxParityLeg:
         assert steps[run]["env"]["ASH_REQUIRE_REAL_SCANNER_TESTS"] == "1"
         # The value is read the way the integration suite's guard reads it
         # (tests/utils/preinstalled_tools.py): names split on commas.
-        env = {name: str(value) for name, value in steps[run]["env"].items()}
-        assert "ggshield" in required_tools(env), (
+        value = str(steps[run]["env"][REQUIRE_PREINSTALLED])
+        tools = required_tools({REQUIRE_PREINSTALLED: value})
+        assert "ggshield" in tools, (
             f"{REQUIRE_PREINSTALLED} on the step that runs the module names "
-            f"{sorted(required_tools(env))}, not ggshield"
+            f"{sorted(tools)}, not ggshield"
         )
         # The job holds no GitGuardian key: the test gives ggshield a dummy one.
         assert "GITGUARDIAN" not in str(steps)
