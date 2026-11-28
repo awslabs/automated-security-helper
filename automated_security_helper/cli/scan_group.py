@@ -44,6 +44,7 @@ from automated_security_helper.cli.json_input import (
     CLI_JSON_INPUT_FLAG,
     CliJsonInputCommand,
 )
+from automated_security_helper.cli.params import from_environment
 from automated_security_helper.cli.scan import _fail_state, run_ash_scan_cli_command
 from automated_security_helper.cli.scan_deprecation import (
     SCAN_FORM_META,
@@ -551,9 +552,12 @@ def _refuse_what_an_archive_replaces(
     name a directory, a clone or an image is refused, and so are the scopes that read a
     git checkout or an earlier run's results, which an archive has none of. Each refusal
     names both options and exits with the usage-error code, before anything is
-    extracted. ``ASH_SOURCE_DIR`` is ambient, so the archive replaces it, as the clone
-    of ``--source-git`` does; *directory_named* is whether ``--source-dir`` was given
-    on the command line or by a ``--cli-json-input`` document.
+    extracted. A scope its variable asked for (``ASH_STAGED``,
+    ``ASH_CHANGED_FILES_ONLY``) is refused naming the variable, as the engine's own
+    refusals of the two options do (cli/scan.py), since the command line names no such
+    option. ``ASH_SOURCE_DIR`` is ambient, so the archive replaces it, as the clone of
+    ``--source-git`` does; *directory_named* is whether ``--source-dir`` was given on
+    the command line or by a ``--cli-json-input`` document.
     """
     for other, given, reason in (
         ("the PATH argument", path is not None, _ARCHIVE_IS_THE_DIRECTORY),
@@ -568,8 +572,24 @@ def _refuse_what_an_archive_replaces(
         ("--use-existing", bool(kwargs.get("use_existing")), _SCANS_NOTHING),
         ("--changed-files-only", bool(kwargs.get("changed_files_only")), _NO_GIT_DIFF),
     ):
-        if given:
-            ctx.fail(f"--archive cannot be combined with {other}: {reason}")
+        if not given:
+            continue
+        variable = _variable_that_set(ctx, other)
+        if variable is not None:
+            ctx.fail(
+                f"{variable} is set, and --archive cannot be combined with {other}: "
+                f"{reason} Unset {variable} to scan the archive."
+            )
+        ctx.fail(f"--archive cannot be combined with {other}: {reason}")
+
+
+def _variable_that_set(ctx: Any, spelling: str) -> str | None:
+    """The environment variable the option *spelling* names took its value from, or
+    None when the value was typed, came from a document or is the default."""
+    for param in ctx.command.params:
+        if spelling in _spellings(param) and isinstance(param.envvar, str):
+            return param.envvar if from_environment(ctx, param.name) else None
+    return None
 
 
 def _extract_archive(ctx: Any, archive: str) -> str:
