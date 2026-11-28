@@ -25,7 +25,8 @@ nobody wrote it:
   ``--scanners``, its deprecation line, the refusal of it beside ``--only-scanners`` and
   the changelog. Only ``--mode precommit`` has a default set: in every other mode the
   scanners named are the whole selection, unless the operator's
-  ``default_scanners.only`` gives a set to add to.
+  ``default_scanners.only`` gives a set to add to. The pages on choosing and configuring
+  scanners said the flag adds to the selection the mode and the config give.
 """
 
 from __future__ import annotations
@@ -161,6 +162,16 @@ _WHAT_ADD_SCANNERS_ADDS_TO = (
 )
 #: The words it replaces, true in ``--mode precommit`` only.
 _THE_MODES_DEFAULT_SET = "the mode's default set"
+#: The pages, written by hand, that say what ``--add-scanners`` adds to.
+_PAGES_THAT_SAY_WHAT_IT_ADDS_TO = (
+    "docs/content/how-to/choose-scanners.md",
+    "docs/content/how-to/configure.md",
+)
+#: What those pages said instead, true only where there is a set to add to.
+_WHAT_THE_PAGES_SAID = (
+    "adds names to the selection the mode and the config give",
+    "--add-scanners and the deprecated --scanners add to it",
+)
 
 
 def _the_fold_adds_where_the_texts_say() -> None:
@@ -283,6 +294,20 @@ class TestTheAddScannersWording:
         plain = _plain(_unreleased_changelog().replace("`", "")).casefold()
         assert _WHAT_ADD_SCANNERS_ADDS_TO.casefold() in plain
         assert "--add-scanners adds to " + _THE_MODES_DEFAULT_SET not in plain
+
+    @pytest.mark.parametrize("page", _PAGES_THAT_SAY_WHAT_IT_ADDS_TO)
+    def test_the_docs_pages(self, page):
+        """Red before: choose-scanners.md said the flag adds to the selection the mode
+        and the config give, and configure.md that it adds to what the mode's default,
+        default_scanners and the precommit keys give. In a mode that runs every scanner,
+        with no default_scanners.only, the scanners it names are the whole selection."""
+        _the_fold_adds_where_the_texts_say()
+        text = (REPO_ROOT / page).read_text(encoding="utf-8")
+        plain = _plain(text.replace("`", "")).casefold()
+        assert _WHAT_ADD_SCANNERS_ADDS_TO.casefold() in plain, page
+        for said in _WHAT_THE_PAGES_SAID:
+            assert said.casefold() not in plain, (page, said)
+        assert _THE_MODES_DEFAULT_SET not in plain, page
 
 
 class TestReportPathsAreRelativeToTheWorkingDirectory:

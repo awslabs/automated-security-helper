@@ -204,7 +204,7 @@ def test_both_lists_at_once_are_refused() -> None:
         "Naming both is refused with exit 3.",
         "A `default_scanners` in a config inside the scanned tree, or from an MCP client, is ignored with a warning",
         "Selecting a scanner does not enable it or install its tool",
-        "`--only-scanners` replaces it; `--add-scanners` and the deprecated `--scanners` add to it; `--exclude-scanners` applies last",
+        "`--only-scanners` replaces it. `--add-scanners` adds scanners to the default set of `--mode precommit`, or to the operator's `default_scanners.only`; with neither, the scanners it names are the whole selection. The deprecated `--scanners` does the same. `--exclude-scanners` applies last",
         "Without a `default_scanners`, nothing changes.",
         "every project runs the same selection, plus every scanner the workspace policy requires",
         "A nonempty `scanners` argument of the MCP workspace tool limits every project to those scanners and does not add to the default.",
