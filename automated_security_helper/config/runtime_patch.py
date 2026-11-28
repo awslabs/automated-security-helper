@@ -2533,18 +2533,29 @@ def apply_runtime_override(
     the profile read a key or a value from the environment, the base holds the
     reference its file wrote, and a list a field made of one reference's text
     (``output_formats: ${VAR}``) holds that reference in place of the names.
-    The override's text at that place is therefore an op whatever it is,
-    unless it is the reference itself, so an override holding the value is
-    answered as one holding any other text. Compared as the names, an override
-    holding the variable's names made no op and bound the profile, and one
-    holding others made a ``replace`` the allowlist could refuse.
+    The override is recorded the same way. One that keeps the base's record (the
+    workspace tools' copy with a client's ``config_overrides`` applied, which
+    ``apply_config_overrides`` gives the base's references, less those under a
+    place an override replaced) holds the same reference wherever the client
+    changed nothing, so such a place makes no op. Recorded on the base's side
+    alone, every place the profile read from the environment differed from the
+    copy's value, and an override of an unrelated key was refused naming that
+    place. An override with no record of its own (``select_profile``'s
+    ``override_yaml``, validated afresh) is its text, so the override's text at
+    such a place is an op whatever it is, unless it is the reference itself, and
+    an override holding the value is answered as one holding any other text.
+    Compared as the names, an override holding the variable's names made no op
+    and bound the profile, and one holding others made a ``replace`` the
+    allowlist could refuse.
     """
     from automated_security_helper.config.config_validator import record_of_config
 
     base_doc = record_of_config(
         base, base.model_dump(mode="json", by_alias=False), for_results=True
     )
-    override_doc = override.model_dump(mode="json", by_alias=False)
+    override_doc = record_of_config(
+        override, override.model_dump(mode="json", by_alias=False), for_results=True
+    )
     patch_ops = json_patch_between(base_doc, override_doc)
     patched = apply_runtime_patch(base, patch_ops, allowlist=allowlist)
     _, dropped = _without_turn_offs(patch_ops, base, warn=False)

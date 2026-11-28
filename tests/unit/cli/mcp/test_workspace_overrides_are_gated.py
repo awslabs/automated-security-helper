@@ -224,6 +224,140 @@ async def test_an_override_on_an_allowed_key_is_accepted(
     assert result["success"] is True, result
 
 
+#: The values a profile reads from the environment in the cells below.
+_ENV_PROJECT = "probe-pn-7c1d"
+_ENV_FORMATS = "sarif,html"
+
+
+def _with_profile_reading(tmp_path: Path, body: str, allowed_paths) -> None:
+    """Register and bind a profile whose settings are ``body``, which can read a
+    value from the environment, and whose runtime overrides allow ``allowed_paths``."""
+    profile = tmp_path / "profile.yaml"
+    profile.write_text(
+        body + "global_settings:\n"
+        "  mcp:\n"
+        "    runtime_overrides:\n"
+        "      enabled: true\n"
+        f"      allowed_paths: {json.dumps(list(allowed_paths))}\n"
+    )
+    _register_and_bind(profile)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body, variable, held",
+    [
+        pytest.param(
+            "project_name: ${ASH_PROBE_WS_PN}\n",
+            "ASH_PROBE_WS_PN",
+            _ENV_PROJECT,
+            id="a-text-read-from-the-environment",
+        ),
+        pytest.param(
+            f"project_name: {_ENV_PROJECT}\n",
+            None,
+            None,
+            id="the-text-written-control",
+        ),
+        pytest.param(
+            "project_name: operator\noutput_formats: ${ASH_PROBE_WS_FMT}\n",
+            "ASH_PROBE_WS_FMT",
+            _ENV_FORMATS,
+            id="a-list-read-from-the-environment",
+        ),
+        pytest.param(
+            "project_name: operator\noutput_formats: [sarif, html]\n",
+            None,
+            None,
+            id="the-list-written-control",
+        ),
+    ],
+)
+async def test_an_allowed_override_is_applied_on_a_session_that_reads_the_environment(
+    tmp_path, monkeypatch, body, variable, held
+):
+    """The profile reads ``project_name`` (a text) or ``output_formats`` (a list the
+    field makes of one string) from a variable, and allows ``/scanners/**``. An
+    override of ``scanners.bandit.enabled`` changes nothing the profile read, so it
+    is accepted, as it is on the same profile written as text (the controls). The
+    gate compares the session config with the overridden copy as their files wrote
+    them, both sides: with the session config's side alone recorded, each place
+    read from the environment differed from the copy's value, and the call was
+    refused naming that place."""
+    if variable is not None:
+        monkeypatch.setenv(variable, held)
+    _with_profile_reading(tmp_path, body, ["/scanners/**"])
+
+    result = await _resolve(tmp_path, ["scanners.bandit.enabled=false"])
+
+    # Booleans, so a failure does not print the answer.
+    accepted = result.get("success") is True
+    assert accepted, "the allowed override was refused"
+    if variable == "ASH_PROBE_WS_PN":
+        leaked = held in json.dumps(result, default=str)
+        assert not leaked, "the answer holds the variable's value"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body, overrides, refused",
+    [
+        pytest.param(
+            "project_name: operator\noutput_formats: ${ASH_PROBE_WS_FMT}\n",
+            ["output_formats+=[csv]"],
+            True,
+            id="a-list-made-of-one-value-read-from-the-environment",
+        ),
+        pytest.param(
+            "project_name: operator\noutput_formats: [sarif, html]\n",
+            ["output_formats+=[csv]"],
+            False,
+            id="the-list-written-control",
+        ),
+        pytest.param(
+            "project_name: operator\noutput_formats: ${ASH_PROBE_WS_FMT}\n",
+            ["output_formats=[sarif]", "output_formats+=[csv]"],
+            False,
+            id="the-list-replaced-first-control",
+        ),
+    ],
+)
+async def test_an_appending_override_of_a_list_made_of_one_value_read_from_the_environment_is_refused(
+    tmp_path, monkeypatch, body, overrides, refused
+):
+    """The profile reads ``output_formats`` from a variable that holds ``sarif,html``,
+    so the field makes the list of that one string, and allows the list and its
+    entries. An override that appends to it is refused by its key, with the refusal
+    a patch's ``add`` at the list's end gets: every entry is part of the value, so
+    the list can only be replaced or removed whole. The refusal names the op and the
+    path, and no value. The controls are the same list written in the profile, and
+    the list replaced by an earlier override of the same call, which makes it the
+    client's: the append is accepted in both, as the same ops in a patch are."""
+    from automated_security_helper.config.runtime_patch import (
+        LIST_READ_FROM_THE_ENVIRONMENT_REFUSAL,
+    )
+
+    monkeypatch.setenv("ASH_PROBE_WS_FMT", _ENV_FORMATS)
+    _with_profile_reading(
+        tmp_path, body, ["/scanners/**", "/output_formats", "/output_formats/**"]
+    )
+
+    result = await _resolve(tmp_path, overrides)
+
+    if refused:
+        assert result.get("success") is False, "the append was accepted"
+        error = str(result.get("error", ""))
+        # Booleans, so a failure does not print the answer.
+        named = "Patch op 'add' at '/output_formats/-' denied by rule: " in error
+        assert named, "the refusal does not name the append's op and path"
+        ruled = LIST_READ_FROM_THE_ENVIRONMENT_REFUSAL in error
+        assert ruled, "the refusal is not the one a patch's append gets"
+        leaked = _ENV_FORMATS in json.dumps(result, default=str)
+        assert not leaked, "the answer holds the variable's value"
+    else:
+        assert result.get("success") is True, "the control: the append was refused"
+
+
 _POLICY = "workspace:\n  ignore_paths:\n    - path: app\n      reason: stand-in\n"
 
 

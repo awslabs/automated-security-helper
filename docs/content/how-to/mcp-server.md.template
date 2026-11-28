@@ -777,8 +777,10 @@ A client cannot add a profile.
   equals what the profile read. A value the profile read keeps its reference wherever the ops
   move its list entry. A list that a field makes of one such value, as
   `output_formats: ${VAR}` does, is written only whole: an op at one of its entries is
-  refused, since each entry is part of the value, and every `override_yaml` writes the list,
-  so one is refused unless the profile's `runtime_overrides` section allows the list. A
+  refused, since each entry is part of the value, and so is a `config_overrides` entry
+  that appends to it, such as `output_formats+=[csv]`, unless an earlier entry of the call
+  replaced the list. Every `override_yaml` writes the list, so one is refused unless the
+  profile's `runtime_overrides` section allows the list. A
   profile in which such a value is part of a longer string, such as a
   relative path that ASH takes from the profile's directory (`${VAR}/bandit.yaml`), can't be
   written to a session with its reference, so `select_profile`, and a workspace scan's
