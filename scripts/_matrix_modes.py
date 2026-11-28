@@ -57,7 +57,10 @@ copies to plant a defect without writing the checkout.
 Limits
 ------
 * The local mode's scanner set is counted for a Linux x86-64 machine with every tool, the
-  cdk extra, Node.js, npm and Ruby installed, which is the most a local scan can run.
+  cdk extra, Node.js, npm and Ruby installed, which is the most a local scan can run. The
+  cell says so, as does the cell of any mode whose built-in scanner set differs from one
+  machine to another: the shared reader is asked about every operating system and CPU it
+  knows, and a count that differs ends with the machine it is for.
 * A workflow that is reached only through ``workflow_call`` has no event of its own, so
   it gives no evidence and its legs read as untested.
 * No workflow runs the helper under Windows PowerShell 5.1, so that row is declared and
@@ -76,7 +79,7 @@ import json
 import re
 import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -140,7 +143,13 @@ _README_ONLY = frozenset({README})
 #: A cell of prose or code spans: the model has already refused anything that is not
 #: one plain line, so the pattern only has to say the cell is not empty.
 _TEXT = r"\S.*"
-_SET_PATTERN = r"all built-in|[0-9]+ of [0-9]+ built-in|[0-9]+ \(the precommit set\)"
+#: The machine a count is for, said when the count differs from one machine to another:
+#: ``on Linux x86-64 with every tool, the cdk extra and Node.js installed``.
+_HOST_PATTERN = r" on [A-Za-z]+ [A-Za-z0-9-]+(?: with [A-Za-z0-9., -]+ installed)?"
+_SET_PATTERN = (
+    r"(?:all built-in|[0-9]+ of [0-9]+ built-in|[0-9]+ \(the precommit set\))"
+    rf"(?:{_HOST_PATTERN})?"
+)
 _NAME_ITEM = r"`[a-z0-9][a-z0-9-]*`(?: \([^()]*\))?"
 _NAMES_PATTERN = rf"{_NAME_ITEM}(?:, {_NAME_ITEM})*"
 _SELECTED_PATTERN = r"`--mode [a-z][a-z0-9-]*`"
@@ -520,6 +529,10 @@ _ARCH_FACTS = (
 
 _PLATFORM_WORDS = {"linux": "Linux", "darwin": "macOS", "windows": "Windows"}
 _ARCH_WORDS = {"x86_64": "x86-64", "aarch64": "arm64", "arm64": "arm64"}
+#: The words for the CPUs and runtimes the shared reader spells, which spell them as
+#: ``amd64`` and ``node``. A name with no word here is said as the reader spells it.
+_HOST_ARCH_WORDS = {"amd64": "x86-64", "arm64": "arm64"}
+_RUNTIME_WORDS = {"node": "Node.js", "npm": "npm", "ruby": "Ruby"}
 _SANDBOX_OFF = ("off", "auto")
 
 
@@ -1065,6 +1078,60 @@ def mode_environment(mode: Any) -> Any | None:
         )
 
 
+def host_clause(env: Any) -> str:
+    """The machine ``env`` stands for, in the words a cell of a count says it in.
+
+    ``on Linux x86-64 with every tool, the cdk extra, Node.js, npm and Ruby installed``:
+    the operating system and CPU, then what the environment's provision says is
+    installed there. The words follow the provision, so a recipe that installs less
+    says less, and a provision that installs nothing says only the machine.
+    """
+    with _scripts_on_path():
+        routes = _routes()
+    provision = env.provision
+    installed = (
+        ["every tool"]
+        if isinstance(provision.tools, routes.AllTools)
+        else sorted(provision.tools)
+    )
+    installed += [f"the {extra} extra" for extra in sorted(provision.extras)]
+    installed += [_RUNTIME_WORDS.get(name, name) for name in sorted(provision.runtimes)]
+    system = _PLATFORM_WORDS.get(env.os, env.os)
+    cpu = _HOST_ARCH_WORDS.get(env.arch, env.arch)
+    clause = f"on {system} {cpu}"
+    return f"{clause} with {_join(installed)} installed" if installed else clause
+
+
+def _builtin_available(routes: Any, availability: Any) -> frozenset[str]:
+    """The built-in scanners the shared reader says an environment runs."""
+    return frozenset(
+        row.scanner
+        for row in availability.rows
+        if row.builtin and row.status is routes.Status.AVAILABLE
+    )
+
+
+def _differs_by_machine(
+    routes: Any, env: Any, availability: Any, registers: Any
+) -> bool:
+    """Whether the shared reader gives another built-in scanner set on another machine.
+
+    The reader is asked about every operating system and CPU it knows, with the same
+    provision, so this module keeps no rule about which scanner runs where.
+    """
+    from automated_security_helper.base.scanner_operational_facets import PLATFORMS_ALL
+
+    here = _builtin_available(routes, availability)
+    for pair in PLATFORMS_ALL:
+        os_name, arch = pair.split("/")
+        if (os_name, arch) == (env.os, env.arch):
+            continue
+        other = routes.scanners_for(replace(env, os=os_name, arch=arch), registers)
+        if _builtin_available(routes, other) != here:
+            return True
+    return False
+
+
 def _oci_runners(root: Path) -> tuple[str, ...]:
     """The container runtimes the code tries, in its order, read without importing it."""
     value = _literal_assignment(root / RUN_CONTAINER_PY, "_OCI_RUNNER_CANDIDATES")
@@ -1101,6 +1168,8 @@ def _scanner_cells(value: str, registers: Any) -> tuple[str, str, Any]:
         availability = routes.scanners_for(env, registers)
         cell = routes.scanner_set_cell(availability)
         names = routes.scanner_names(availability)
+        if _differs_by_machine(routes, env, availability, registers):
+            cell = f"{cell} {host_clause(env)}"
     except routes.RouteError as error:
         raise ModelError(f"run mode {value!r}: {error}") from error
     items = [*names.builtin, *(_alpha_item(item) for item in names.alpha)]
@@ -1221,7 +1290,9 @@ RUN_MODES_COLUMNS = (
         source=(
             "The shared scanner-availability reader's answer for the mode, counted "
             "over the built-in scanners. The precommit set is read from the constant "
-            "that holds it."
+            "that holds it. When the reader's answer differs from one machine to "
+            "another, the cell ends with the machine it counts and what is installed "
+            "on it."
         ),
     ),
     Column(
@@ -1248,7 +1319,9 @@ RUN_MODES_NOTES = (
     (
         "`all built-in` means every built-in scanner is available in the mode, "
         "`N of M built-in` means N of the M are, and `N (the precommit set)` is the "
-        "size of the fixed set the precommit mode runs."
+        "size of the fixed set the precommit mode runs. A count that differs from one "
+        "machine to another ends with the machine it counts and what is installed on "
+        "it."
     ),
     (
         "A local scan is counted on a Linux x86-64 machine with every tool, the cdk "

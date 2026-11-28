@@ -351,7 +351,8 @@ def test_the_scanner_set_cell_of_each_mode_is_the_shared_renderers_answer(mode_v
     assert env is not None
     availability = shared.scanners_for(env)
     cells = column(real_matrices()["run-modes"], "scanner_set")
-    assert cells[mode_value] == shared.scanner_set_cell(availability)
+    # The count is the renderer's; a count that depends on the machine then says which.
+    assert cells[mode_value].split(" on ")[0] == shared.scanner_set_cell(availability)
 
 
 def test_the_precommit_row_scanner_set_reads_the_precommit_constant_when_asked():
@@ -465,6 +466,64 @@ def test_a_count_that_differs_by_machine_names_the_machine(mode_value):
         assert " on Linux x86-64" in cell, (mode_value, answers, cell)
     else:
         assert " on " not in cell, (mode_value, cell)
+
+
+HOST_WORDS = {
+    "darwin/amd64": "on macOS x86-64",
+    "darwin/arm64": "on macOS arm64",
+    "linux/amd64": "on Linux x86-64",
+    "linux/arm64": "on Linux arm64",
+    "windows/amd64": "on Windows x86-64",
+    "windows/arm64": "on Windows arm64",
+}
+
+
+def test_every_machine_the_reader_knows_has_words_in_the_cell():
+    from automated_security_helper.base.scanner_operational_facets import PLATFORMS_ALL
+
+    m = modes()
+    env = m.mode_environment("local")
+    assert set(HOST_WORDS) == set(PLATFORMS_ALL)
+    for pair, words in HOST_WORDS.items():
+        os_name, arch = pair.split("/")
+        clause = m.host_clause(dataclasses.replace(env, os=os_name, arch=arch))
+        assert clause.startswith(f"{words} with "), (pair, clause)
+
+
+def test_every_runtime_the_reader_judges_has_a_word():
+    assert set(modes()._RUNTIME_WORDS) == set(routes().HOST_RUNTIMES)
+
+
+def test_the_words_for_a_machine_follow_what_the_provision_installs():
+    m = modes()
+    shared = routes()
+    base = m.mode_environment("local")
+    lean = dataclasses.replace(
+        base,
+        provision=shared.Provision(kind="host", tools=frozenset({"bandit", "semgrep"})),
+    )
+    assert m.host_clause(lean) == "on Linux x86-64 with bandit and semgrep installed"
+    bare = dataclasses.replace(base, provision=shared.Provision(kind="host"))
+    assert m.host_clause(bare) == "on Linux x86-64"
+
+
+def test_the_scanner_set_grammar_takes_a_count_with_the_machine_it_is_for():
+    m = modes()
+    first = m.read_mode_inputs(REPO_ROOT)[0]
+
+    def planted(cell):
+        item = dataclasses.replace(first, value="remote", scanner_set=cell)
+        return m.run_modes_matrix([item])
+
+    cell = "13 of 17 built-in on Windows arm64 with every tool installed"
+    assert column(planted(cell), "scanner_set")["remote"] == cell
+    for refused in (
+        "all built-in on",
+        "all built-in on Windows",
+        "all built-in with every tool installed",
+    ):
+        with pytest.raises(model().ModelError):
+            planted(refused)
 
 
 # ---------------------------------------------------------------------------
