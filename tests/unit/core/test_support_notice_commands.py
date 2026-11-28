@@ -1,0 +1,299 @@
+"""The commands an upgrade path prints are read from the CLI's own declarations.
+
+Why this exists
+---------------
+Some upgrade paths of the support register name a ``command_builder``. The CLI builds
+the command at run time and prints it; the results and the log files never carry one,
+because a command can name the interpreter by its path under the user's home. A
+builder that spelled a command in a string would fall behind the day the CLI renames
+an option or moves a command, and the notice would then tell a user to type a line
+the CLI refuses.
+
+So each builder reads the command's path and its option spellings from the Typer app,
+and this file holds each command it prints to the app's parser. The control is a
+planted rename: a command line with an option the app no longer has is refused by the
+parser used here, so a builder that kept the old spelling would fail the case.
+"""
+
+from __future__ import annotations
+
+import importlib
+import shlex
+from dataclasses import replace
+
+import click
+import pytest
+
+from automated_security_helper.base import support_register as sr
+
+pytestmark = pytest.mark.unit
+
+ASH = "ash"
+
+
+def notices():
+    return importlib.import_module("automated_security_helper.core.support_notices")
+
+
+def the_root():
+    """A fresh click root of the real Typer app: nothing here changes the shared one."""
+    import typer.main
+
+    from automated_security_helper.cli.main import app
+
+    return typer.main.get_command(app)
+
+
+def parse(root: click.Command, line: str) -> None:
+    """Parse *line*, a command as the notice prints it, against *root*, as ASH's CLI
+    would, and run nothing. A command or an option the app does not have raises."""
+    tokens = shlex.split(line)
+    assert tokens[0] == ASH, tokens
+    args = tokens[1:]
+    context = click.Context(root, info_name=ASH)
+    command, info = root, ASH
+    while isinstance(command, click.Group) and args and not args[0].startswith("-"):
+        info = args.pop(0)
+        child = command.get_command(context, info)
+        if child is None:
+            raise click.UsageError(f"{info!r} is not a command of {command.name!r}")
+        if isinstance(child, click.Group):
+            context = click.Context(child, info_name=info, parent=context)
+        command = child
+    command.make_context(info, args, parent=context)
+
+
+@pytest.fixture(autouse=True)
+def _no_ash_variables_steer_the_parse(monkeypatch):
+    import os
+
+    for name in list(os.environ):
+        if name.startswith("ASH_"):
+            monkeypatch.delenv(name)
+
+
+def facts_for_path(path: sr.UpgradePath) -> sr.HostFacts:
+    """Facts on which *path* is offered: the first token of each fact it needs."""
+    needs = {name: tokens[0] for name, tokens in path.available_when.constraints()}
+    return sr.settle(replace(sr.REFERENCE_FACTS, **needs))
+
+
+def paths_with_a_builder() -> list[sr.UpgradePath]:
+    return [path for path in sr.REGISTER.paths if path.command_builder]
+
+
+class TestEveryBuilder:
+    def test_the_register_and_the_builders_name_the_same_ids(self):
+        declared = {path.command_builder for path in paths_with_a_builder()}
+
+        assert declared == set(notices().COMMAND_BUILDERS)
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            path
+            for path in paths_with_a_builder()
+            if path.command_builder != "polars-compat-runtime"
+        ],
+        ids=lambda path: path.id,
+    )
+    def test_each_ash_command_parses_against_the_typer_app(self, path):
+        n = notices()
+        lines = n.command_lines(path, facts_for_path(path))
+
+        assert lines, path.id
+        root = the_root()
+        for line in lines:
+            parse(root, line)
+
+    def test_the_commands_name_the_modes_the_register_names(self):
+        n = notices()
+        by_builder = {
+            path.command_builder: n.command_lines(path, facts_for_path(path))
+            for path in paths_with_a_builder()
+            if path.command_builder != "polars-compat-runtime"
+        }
+
+        assert [line.split()[1:] for line in by_builder["container-image"]] == [
+            ["scan", "--mode", "container"]
+        ]
+        assert [line.split()[1:] for line in by_builder["mode-local"]] == [
+            ["scan", "--mode", "local"]
+        ]
+        assert [line.split()[1:] for line in by_builder["mode-local-sandboxed"]] == [
+            ["scan", "--mode", "local", "--sandbox", "auto"]
+        ]
+        assert [line.split()[1:] for line in by_builder["native-image"]] == [
+            ["container", "build"]
+        ]
+
+
+class TestTheParserUsedHereCanFail:
+    """The control: the check above fails for a command the app does not have."""
+
+    def test_an_option_the_app_does_not_have_is_refused(self):
+        with pytest.raises(click.UsageError):
+            parse(the_root(), "ash scan --mode local --sandbox-mode auto")
+
+    def test_a_command_the_app_does_not_have_is_refused(self):
+        with pytest.raises(click.UsageError):
+            parse(the_root(), "ash scann --mode local")
+
+    def test_a_value_the_option_does_not_take_is_refused(self):
+        with pytest.raises(click.UsageError):
+            parse(the_root(), "ash scan --mode orbital")
+
+
+class TestTheBuildersReadTheApp:
+    def test_a_renamed_option_is_followed_and_the_old_spelling_is_refused(
+        self, monkeypatch
+    ):
+        n = notices()
+        planted = the_root()
+        scan = planted.commands.get("scan")
+        (sandbox,) = [param for param in scan.params if param.name == "sandbox"]
+        sandbox.opts = ["--sandbox-mode"]
+        monkeypatch.setattr(n, "_cli_root", lambda: planted)
+        path = sr.REGISTER.path("mode-local-sandboxed")
+
+        (line,) = n.command_lines(path, facts_for_path(path))
+
+        assert "--sandbox-mode auto" in line
+        assert "--sandbox auto" not in line
+        parse(planted, line)
+        with pytest.raises(click.UsageError):
+            parse(planted, "ash scan --mode local --sandbox auto")
+
+    def test_a_renamed_command_is_followed(self, monkeypatch):
+        n = notices()
+        planted = the_root()
+        scan = planted.commands.pop("scan")
+        planted.commands["inspect-scan"] = scan
+        monkeypatch.setattr(n, "_cli_root", lambda: planted)
+        path = sr.REGISTER.path("mode-local")
+
+        (line,) = n.command_lines(path, facts_for_path(path))
+
+        assert line.split()[:2] == ["ash", "inspect-scan"]
+        parse(planted, line)
+
+    def test_an_option_the_app_lost_gives_no_command(self, monkeypatch):
+        n = notices()
+        planted = the_root()
+        scan = planted.commands.get("scan")
+        scan.params = [param for param in scan.params if param.name != "sandbox"]
+        monkeypatch.setattr(n, "_cli_root", lambda: planted)
+        path = sr.REGISTER.path("mode-local-sandboxed")
+
+        assert n.command_lines(path, facts_for_path(path)) == ()
+
+    def test_the_root_commands_name_is_read_from_the_app(self, monkeypatch):
+        n = notices()
+        planted = the_root()
+        planted.name = "ash-renamed"
+        monkeypatch.setattr(n, "_cli_root", lambda: planted)
+        path = sr.REGISTER.path("mode-local")
+
+        (line,) = n.command_lines(path, facts_for_path(path))
+
+        assert line.startswith("ash-renamed scan ")
+
+
+class TestThePolarsCompatibilityRuntime:
+    def test_it_is_ashs_own_install_hint_with_the_extra_at_the_installed_version(
+        self, monkeypatch
+    ):
+        from automated_security_helper.utils.ash_install import install_command
+
+        n = notices()
+        monkeypatch.setattr(
+            n, "installed_version", lambda name: "9.8.7" if name == "polars" else None
+        )
+        path = sr.REGISTER.path("polars-compat-runtime")
+
+        lines = n.command_lines(path, facts_for_path(path))
+
+        assert lines == (install_command("polars[rtcompat]==9.8.7"),)
+        assert "-m uv pip install --no-config --python" in lines[0]
+
+    def test_without_an_installed_polars_there_is_no_command(self, monkeypatch):
+        n = notices()
+        monkeypatch.setattr(n, "installed_version", lambda name: None)
+        path = sr.REGISTER.path("polars-compat-runtime")
+
+        assert n.command_lines(path, facts_for_path(path)) == ()
+
+    def test_a_path_with_no_builder_gives_no_command(self):
+        n = notices()
+        path = sr.REGISTER.path("ci-runner")
+
+        assert path.command_builder is None
+        assert n.command_lines(path, facts_for_path(path)) == ()
+
+    @pytest.mark.parametrize("channel", ["brew", "nix", "image"])
+    def test_it_is_not_offered_where_ash_must_not_change_the_environment(
+        self, channel, monkeypatch
+    ):
+        n = notices()
+        monkeypatch.setattr(n, "installed_version", lambda name: "9.8.7")
+        host = sr.settle(
+            replace(
+                sr.REFERENCE_FACTS, cpu_level="compat-only", install_channel=channel
+            )
+        )
+        (evaluation,) = [
+            item
+            for item in sr.REGISTER.evaluate(host, "ash", notify=sr.Notify.START)
+            if item.row.id == "host.cpu.below-polars-runtime"
+        ]
+
+        assert "polars-compat-runtime" not in [path.id for path in evaluation.paths]
+        assert "rtcompat" not in n.render_cli(evaluation)
+        sink = n.SupportNoticeSink(emitter=_Silent())
+        sink.raise_notices([evaluation], raised="start")
+        assert "polars-compat-runtime" not in [
+            path.id for record in sink.records() for path in record.paths
+        ]
+
+    @pytest.mark.parametrize("channel", ["uv-tool", "uvx", "pipx", "pip", "source"])
+    def test_it_is_offered_in_an_environment_the_user_owns(self, channel, monkeypatch):
+        n = notices()
+        monkeypatch.setattr(n, "installed_version", lambda name: "9.8.7")
+        host = sr.settle(
+            replace(
+                sr.REFERENCE_FACTS, cpu_level="compat-only", install_channel=channel
+            )
+        )
+        (evaluation,) = [
+            item
+            for item in sr.REGISTER.evaluate(host, "ash", notify=sr.Notify.START)
+            if item.row.id == "host.cpu.below-polars-runtime"
+        ]
+
+        assert "polars-compat-runtime" in [path.id for path in evaluation.paths]
+        assert "polars[rtcompat]==9.8.7" in n.render_cli(evaluation)
+
+
+class _Silent:
+    def stderr(self, text: str) -> None:
+        pass
+
+    def log(self, level: int, text: str) -> None:
+        pass
+
+    def log_file(self, level: int, text: str) -> None:
+        pass
+
+
+class TestTheInstalledVersion:
+    def test_it_is_the_metadata_of_the_installed_distribution(self):
+        from importlib.metadata import version
+
+        n = notices()
+
+        assert n.installed_version("packaging") == version("packaging")
+
+    def test_a_distribution_that_is_not_installed_has_none(self):
+        n = notices()
+
+        assert n.installed_version("a-distribution-nobody-installed") is None

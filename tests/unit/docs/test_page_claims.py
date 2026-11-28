@@ -4964,9 +4964,11 @@ def test_container_mode_runs_the_scan_inside_unsandboxed_and_says_so(
     assert_on_page(
         RUN_IN_A_CONTAINER,
         "The scan inside the container gets `sandbox.mode=off` as its last override, and "
-        "`ash scan --mode container` logs a warning that names the mode, such as `The "
-        "scanner sandbox (bwrap, from sandbox.mode in a config file, --config-overrides or "
-        "the operator's config) is not applied in container mode`.",
+        "`ash scan --mode container` prints a notice on stderr that names the mode, such "
+        "as `The per-scanner sandbox is not applied in container mode, so the container "
+        "is the only boundary around the scanners.` followed by `Found: the scanner "
+        "sandbox was asked for (bwrap, from sandbox.mode in a config file, "
+        "--config-overrides or the operator's config)`.",
     )
     assert_on_page(
         RUN_IN_A_CONTAINER,
@@ -4987,12 +4989,17 @@ def test_container_mode_runs_the_scan_inside_unsandboxed_and_says_so(
     ]
     assert overrides and overrides[-1] == "sandbox.mode=off", inner
     warning = (
-        "The scanner sandbox (bwrap, from sandbox.mode in a config file, "
-        "--config-overrides or the operator's config) is not applied in container mode"
+        "The per-scanner sandbox is not applied in container mode, so the container is "
+        "the only boundary around the scanners."
+    )
+    asked_for = (
+        "Found: the scanner sandbox was asked for (bwrap, from sandbox.mode in a config "
+        "file, --config-overrides or the operator's config)"
     )
     # The log wraps long lines; whitespace is collapsed before matching.
     output = _normalize(result.stdout + result.stderr)
     assert (warning in output) is warned, _output_tail(result)
+    assert (asked_for in output) is warned, _output_tail(result)
     assert ("is not applied in container mode" in output) is warned, _output_tail(
         result
     )
