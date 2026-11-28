@@ -691,6 +691,22 @@
   directory. The second run that fills `layer_digest` needs a saved archive or layout,
   or a reference that carries its digest, even when an engine is detected, and a time
   budget it cannot work out no longer fails the scan.
+- A scan option given before a command that does not take it is now refused with a hint
+  naming a scan that takes it without a deprecation line: `--scanners` as
+  `--only-scanners` or `--add-scanners`, `--source-dir` as the PATH of `ash scan fs`,
+  and the workspace options on `ash scan workspace <file>`. When no scan takes them all,
+  the refusal names none.
+- `ash scan --archive FILE fs` and `ash --quiet scan --archive FILE fs` now scan the
+  archive, as `ash scan fs --archive FILE` does.
+- `ash scan fs --archive` names `ASH_STAGED` or `ASH_CHANGED_FILES_ONLY` when the scope
+  it refuses came from that variable, and says to unset it.
+- Invoke-ASH's warning about an option a command does not take now names the command as
+  typed, such as `ash results diff` or `ash container build`.
+- The AI-DLC plugin says the older scan spelling needs ASH 3.0 or later, checks
+  `ash scan fs --help` on a 3.8.0, and holds Build and Test until the scan exits 0.
+- Docs: a page pinned to a release before 3.9 now writes `./ash` container-wrapper
+  commands in that release's spelling. The container page told 3.8.0 readers to run
+  `./ash scan fs --offline`, which 3.8.0 refuses; it now says `./ash scan --offline`.
 
 ## v3.8.0 (2026-11-12)
 
