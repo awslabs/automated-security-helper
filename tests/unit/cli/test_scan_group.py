@@ -12,10 +12,12 @@ What is pinned here:
   stdout, with the exit code unchanged: bare ``ash [options]``, ``ash scan
   [options]`` with no subject, and ``--source-dir`` on ``fs``. A workspace scan with
   no subject prints its own line, which the file named above pins.
-* ``ash scan`` with no subject and an option that names an image or a clone
-  (``--image``, ``--image-archive``, ``--image-layout``, ``--source-git``), the form
-  the image page gives, prints no line: such a scan is a subject of its own, and the
-  line would send it to ``ash scan fs``. Bare ``ash`` with one still prints its line.
+* A scan with no subject, ``ash scan [options]`` or bare ``ash [options]``, and an
+  option that names an image or a clone (``--image``, ``--image-archive``,
+  ``--image-layout``, ``--source-git``) prints no line: such a scan is a subject of
+  its own, and the line would send it to ``ash scan fs``. ``ash scan --image REF`` is
+  the form the image page gives, and it still hands the engine the image and no
+  directory.
 * A subject may follow options, as ``ash --output-dir out scan fs .`` hands the
   root's option on in front of it.
 * Two different directories, one as the argument and one with ``--source-dir``,
@@ -24,12 +26,16 @@ What is pinned here:
 
 Every case that reaches the engine passes ``--shard-index 3`` without
 ``--shard-count``, which the engine refuses with ASH's usage-error code right after
-the deprecation line would print, so no case scans anything.
+the deprecation line would print, so no case scans anything. The one exception is the
+documented image scan, which replaces run_ash_scan instead and reads what the engine
+hands it.
 """
 
 from __future__ import annotations
 
 import json
+import os
+from unittest.mock import patch
 
 import pytest
 import typer
@@ -183,41 +189,90 @@ def test_scan_without_subject_and_with_source_dir_prints_one_line_not_two():
     assert len(_deprecation_lines(result.stderr)) == 1, result.stderr
 
 
-#: The first image scan the image page gives
-#: (docs/content/how-to/scan-container-images.md).
-DOCUMENTED_IMAGE_SCAN = ["scan", "--image", "registry.example.com/team/app:1.2.3"]
+#: The image the image page scans first (docs/content/how-to/scan-container-images.md).
+IMAGE_REF = "registry.example.com/team/app:1.2.3"
+#: The first image scan the image page gives.
+DOCUMENTED_IMAGE_SCAN = ["scan", "--image", IMAGE_REF]
 #: What the engine prints for ``FAILS_FAST``, after the place the line prints.
 SHARD_REFUSAL = "--shard-index requires --shard-count"
+#: The binding the engine calls the scan through, the seam cli/scan.py documents for a
+#: test's patch.
+RUN_ASH_SCAN = "automated_security_helper.cli.scan.run_ash_scan"
 
 
 @pytest.fixture
-def no_scope_variables(monkeypatch):
-    """A scope variable of the host is refused beside an image before the shard check,
-    and a row would then stop short of the place the line prints."""
-    for name in (
-        "ASH_SOURCE_DIR",
-        "ASH_STAGED",
-        "ASH_CHANGED_FILES_ONLY",
-        "ASH_BASELINE",
-    ):
-        monkeypatch.delenv(name, raising=False)
+def no_ash_variables(monkeypatch):
+    """Every ASH_* variable of the host is removed. A scope variable is refused beside
+    an image before the shard check, which would stop a row short of the place the line
+    prints, and any of them could turn the pass-through row's exit from 0."""
+    for name in list(os.environ):
+        if name.startswith("ASH_"):
+            monkeypatch.delenv(name, raising=False)
 
 
-def test_the_documented_image_scan_prints_no_subject_less_line(no_scope_variables):
+def test_the_documented_image_scan_prints_no_subject_less_line(
+    no_ash_variables, tmp_path, monkeypatch
+):
     """``ash scan --image REF`` is how the image page scans an image. An image is a
     subject of its own, which ``ash scan`` has no name for yet, so the subject-less
     line, whose advice (``ash scan fs <path>``) would turn the scan into a directory
     scan, is not printed for it.
 
-    The control is the subject-less directory scan, which still prints the line, so
-    the empty answer is not the line having stopped printing. Both run the real engine
-    to its shard check, which comes after the place the line prints."""
+    The image scan runs the real engine up to run_ash_scan, which is replaced, and the
+    row reads what it is handed: the reference as the image and no directory, as
+    ``ash scan fs --image`` hands it
+    (tests/unit/cli/test_image_options_name_one_subject.py). The control is the
+    subject-less directory scan, which still prints the line, so the empty answer is
+    not the line having stopped printing."""
+    monkeypatch.chdir(tmp_path)
     control = _invoke(["scan", *FAILS_FAST])
-    result = _invoke([*DOCUMENTED_IMAGE_SCAN, *FAILS_FAST])
+    with patch(RUN_ASH_SCAN) as run:
+        result = _invoke(DOCUMENTED_IMAGE_SCAN)
 
     assert control.exit_code == ASH_EXIT_USAGE_ERROR, control.output
     (line,) = _deprecation_lines(control.stderr)
     assert NO_SUBJECT_LINE in line, control.stderr
+    assert result.exit_code == 0, result.output
+    assert run.call_count == 1
+    kwargs = run.call_args.kwargs
+    assert kwargs["image"] == IMAGE_REF
+    assert kwargs["image_archive"] is None
+    assert kwargs["image_layout"] is None
+    assert kwargs["source_dir"] is None
+    assert _deprecation_lines(result.output) == [], result.output
+
+
+def test_bare_ash_with_an_image_prints_no_line(no_ash_variables, tmp_path):
+    """Bare ``ash`` runs the same scan, and an image names its subject there as well,
+    so the bare line, whose advice is ``ash scan fs <path>`` too, is not printed. The
+    control is the bare directory scan, which still prints it."""
+    control = _invoke(["--source-dir", str(tmp_path), *FAILS_FAST])
+    result = _invoke([*DOCUMENTED_IMAGE_SCAN[1:], *FAILS_FAST])
+
+    assert control.exit_code == ASH_EXIT_USAGE_ERROR, control.output
+    (line,) = _deprecation_lines(control.stderr)
+    assert BARE_LINE in line, control.stderr
+    assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
+    assert SHARD_REFUSAL in result.output, result.output
+    assert _deprecation_lines(result.output) == [], result.output
+
+
+@pytest.mark.parametrize(
+    "named",
+    [
+        pytest.param(["--image-archive", "app.tar"], id="image-archive"),
+        pytest.param(["--image-layout", "./app-layout/"], id="image-layout"),
+        pytest.param(
+            ["--source-git", "https://example.com/team/repo.git"], id="source-git"
+        ),
+    ],
+)
+def test_bare_ash_with_another_image_option_or_a_clone_prints_no_line(
+    named, no_ash_variables
+):
+    """The same for the other options that name an image, and for a clone."""
+    result = _invoke([*named, *FAILS_FAST])
+
     assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
     assert SHARD_REFUSAL in result.output, result.output
     assert _deprecation_lines(result.output) == [], result.output
@@ -250,7 +305,7 @@ def test_the_documented_image_scan_prints_no_subject_less_line(no_scope_variable
     ],
 )
 def test_an_image_or_a_clone_with_no_subject_prints_no_subject_less_line(
-    named, no_scope_variables
+    named, no_ash_variables
 ):
     """The other image forms the image page gives, and a scan of a remote repository,
     which is a subject of its own too (``scan_group.OTHER_SUBJECT_OPTIONS``)."""
@@ -265,22 +320,21 @@ def test_an_image_or_a_clone_with_no_subject_prints_no_subject_less_line(
     ("args", "line"),
     [
         pytest.param(
-            [*DOCUMENTED_IMAGE_SCAN[1:], *FAILS_FAST],
-            BARE_LINE,
-            id="bare-ash-with-an-image",
-        ),
-        pytest.param(
             ["scan", "--git-ref", "main", *FAILS_FAST],
             NO_SUBJECT_LINE,
             id="git-ref-alone-names-no-clone",
         ),
+        pytest.param(
+            ["--git-ref", "main", *FAILS_FAST],
+            BARE_LINE,
+            id="bare-git-ref-alone-names-no-clone",
+        ),
     ],
 )
-def test_the_lines_an_image_or_a_clone_does_not_silence(args, line, no_scope_variables):
-    """Controls. Bare ``ash`` with an image option still prints its own line, which
-    the exception for ``ash scan`` leaves as it is. ``--git-ref`` alone names no clone
-    (the engine refuses it without ``--source-git``), so that scan is the directory
-    scan with no subject and is told so."""
+def test_the_lines_an_image_or_a_clone_does_not_silence(args, line, no_ash_variables):
+    """Controls. ``--git-ref`` alone names no clone (the engine refuses it without
+    ``--source-git``), so that scan is the directory scan with no subject and is told
+    so, by ``ash scan`` and by bare ``ash``."""
     result = _invoke(args)
 
     assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
