@@ -97,7 +97,16 @@ def assert_siblings_survive(
     with ``same(expected[bad_index], it)``, so ``expected[bad_index]`` must be
     the bad element as the input wrote it (the mutated value), not the control
     one. The elements of *expected* are taken to be distinct by ``same()``.
+
+    A ``bad_index`` that is not a position of *expected* (negative, or past its
+    end) is refused with a ValueError that names it, since it would take a
+    survivor for the bad element or no element for it.
     """
+    if bad_index is not None and not 0 <= bad_index < len(expected):
+        raise ValueError(
+            f"bad_index {bad_index} is not a position of expected "
+            f"(0 to {len(expected) - 1})"
+        )
     problems: list[str] = []
     wanted = [
         (index, element) for index, element in enumerate(expected) if index != bad_index

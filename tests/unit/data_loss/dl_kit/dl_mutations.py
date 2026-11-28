@@ -84,19 +84,36 @@ def _escape(token: str) -> str:
     return token.replace("~", "~0").replace("/", "~1")
 
 
+def _fresh_copy(value: Any) -> Any:
+    """A copy of *value* in which no object stands at two places.
+
+    ``copy.deepcopy`` keeps one object that the input uses twice as one object,
+    so a builder that changed it at one place would change it at the other, and
+    YAML text of it would write an anchor and an alias. Here a dict becomes a new
+    dict of fresh copies in the same key order, a list a new list and a tuple a
+    new tuple; anything else is copied with ``copy.deepcopy``."""
+    if isinstance(value, dict):
+        return {key: _fresh_copy(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_fresh_copy(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_fresh_copy(item) for item in value)
+    return copy.deepcopy(value)
+
+
 def with_value_at(document: Any, pointer: str, value: Any) -> Any:
     """A deep copy of *document* with the value at *pointer* replaced. The
     target must exist."""
     if pointer == "":
-        return copy.deepcopy(value)
-    result = copy.deepcopy(document)
+        return _fresh_copy(value)
+    result = _fresh_copy(document)
     parent, last = _parent_and_last(result, pointer)
     if isinstance(parent, dict):
         if last not in parent:
             raise KeyError(last)
-        parent[last] = copy.deepcopy(value)
+        parent[last] = _fresh_copy(value)
     elif isinstance(parent, list):
-        parent[_list_index(last, len(parent))] = copy.deepcopy(value)
+        parent[_list_index(last, len(parent))] = _fresh_copy(value)
     else:
         raise TypeError(f"cannot set inside {type(parent).__name__}")
     return result
@@ -104,7 +121,7 @@ def with_value_at(document: Any, pointer: str, value: Any) -> Any:
 
 def without_member(document: Any, pointer: str) -> Any:
     """A deep copy of *document* with the key or list item at *pointer* removed."""
-    result = copy.deepcopy(document)
+    result = _fresh_copy(document)
     parent, last = _parent_and_last(result, pointer)
     if isinstance(parent, dict):
         if last not in parent:
@@ -120,13 +137,13 @@ def without_member(document: Any, pointer: str) -> Any:
 def with_member(document: Any, object_pointer: str, key: str, value: Any) -> Any:
     """A deep copy of *document* with *key* added to the object at
     *object_pointer*. The key must be new."""
-    result = copy.deepcopy(document)
+    result = _fresh_copy(document)
     target = get_at(result, object_pointer)
     if not isinstance(target, dict):
         raise TypeError(f"{object_pointer!r} is not an object")
     if key in target:
         raise ValueError(f"key {key!r} already exists at {object_pointer!r}")
-    target[key] = copy.deepcopy(value)
+    target[key] = _fresh_copy(value)
     return result
 
 
@@ -135,15 +152,15 @@ def with_item(
 ) -> Any:
     """A deep copy of *document* with *value* inserted into the list at
     *list_pointer* before position *index*; ``"-"`` appends."""
-    result = copy.deepcopy(document)
+    result = _fresh_copy(document)
     target = get_at(result, list_pointer)
     if not isinstance(target, list):
         raise TypeError(f"{list_pointer!r} is not a list")
     if index == "-":
-        target.append(copy.deepcopy(value))
+        target.append(_fresh_copy(value))
     else:
         target.insert(
-            _list_index(str(index), len(target), allow_end=True), copy.deepcopy(value)
+            _list_index(str(index), len(target), allow_end=True), _fresh_copy(value)
         )
     return result
 
@@ -216,12 +233,17 @@ def json_text_with_lone_surrogate_at(document: Any, pointer: str) -> str:
 
 def yaml_text(document: Any) -> str:
     return yaml.safe_dump(
-        document, sort_keys=False, default_flow_style=False, allow_unicode=False
+        _fresh_copy(document),
+        sort_keys=False,
+        default_flow_style=False,
+        allow_unicode=False,
     )
 
 
 def _represented(document: Any) -> yaml.Node:
-    return yaml.representer.SafeRepresenter(sort_keys=False).represent_data(document)
+    return yaml.representer.SafeRepresenter(sort_keys=False).represent_data(
+        _fresh_copy(document)
+    )
 
 
 def _node_child(node: yaml.Node, token: str) -> yaml.Node:
