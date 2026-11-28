@@ -8,13 +8,15 @@ The count is never lower than it was before the report's elements were named:
 
 * a result that is not an object is read as a result with no level, as it
   always was, and is named;
-* a result that cannot be judged counts as one finding, and the count is never
-  below the model's;
-* a `results` that is not a list (an object, a string, a boolean or a number)
-  cannot be walked as results: it counts as one finding too, and --min-severity
-  is still answered by the model's own results when the report has no counted
-  result at or above it; a null is named and never lowers the count, but adds
-  no finding;
+* a result whose suppression cannot be read counts as one finding, judged at
+  its own severity where that can be read and at MEDIUM where it cannot, and the
+  count is never below the model's;
+* a `results` that is not a list (a non-empty object, a non-empty string, a
+  boolean or a number) cannot be walked as results: it counts as one finding
+  too, and --min-severity is still answered by the model's own results when the
+  report has no counted result at or above it; a null, an empty object and an
+  empty string state nothing: each is named and never lowers the count, but
+  adds no finding;
 * a report that cannot be read as a whole keeps the model's count, and says why;
 * a key the report writes twice is read as its last copy, as it always was, is
   named, and the count is never below the scan's own.
@@ -217,8 +219,9 @@ ELEMENT_ROWS = {
     ),
     # A `results` that is not a list cannot be walked as results, whatever it
     # is: the count never falls below the model's (1), where an object or a
-    # string read as holding nothing counted 0. A null states nothing, so it
-    # adds no finding of its own (see the clean-scan row below).
+    # string read as holding nothing counted 0. A null, an empty object and an
+    # empty string state nothing, so each adds no finding of its own (see the
+    # clean-scan rows below); the other values each count as one finding.
     "results-a-number": (
         lambda doc: with_value_at(doc, "/runs/0/results", 7),
         "runs[0].results",
@@ -267,7 +270,9 @@ def test_an_element_that_is_not_a_valid_result_is_named_and_still_counted(
 
 # With the model's own SARIF empty, the model's count is zeroed by the
 # --min-severity check, so a count that is still above 0 shows the report's
-# elements were counted and not set aside.
+# elements were counted and not set aside. A null, an empty object and an empty
+# string state nothing and add no finding, so they are not here (see the
+# clean-scan rows below).
 @pytest.mark.parametrize(
     "mutate, locator, expected",
     [
@@ -275,8 +280,6 @@ def test_an_element_that_is_not_a_valid_result_is_named_and_still_counted(
         ELEMENT_ROWS["result-that-cannot-be-judged"],
         ELEMENT_ROWS["run-not-an-object"],
         ELEMENT_ROWS["results-a-number"],
-        ELEMENT_ROWS["results-an-empty-object"],
-        ELEMENT_ROWS["results-an-empty-string"],
         ELEMENT_ROWS["results-a-string"],
         ELEMENT_ROWS["results-true"],
     ],
@@ -285,8 +288,6 @@ def test_an_element_that_is_not_a_valid_result_is_named_and_still_counted(
         "result-that-cannot-be-judged",
         "run-not-an-object",
         "results-a-number",
-        "results-an-empty-object",
-        "results-an-empty-string",
         "results-a-string",
         "results-true",
     ],
@@ -339,6 +340,48 @@ def test_a_null_results_adds_no_finding_to_a_scan_the_model_counts_as_clean(
     assert_ash_warning_naming(capture, "ash.sarif", "runs[0].results")
 
 
+def test_the_warning_for_a_null_results_says_it_holds_none(
+    tmp_path, monkeypatch, capture
+):
+    """The warning says what each kind of element counts as, and a null
+    `results` counts as none: the scan the model counts as clean stays at 0, and
+    the line that names the field does not say a finding was counted for it."""
+    results, _ = _setup(
+        tmp_path,
+        monkeypatch,
+        with_value_at(_report_document(), "/runs/0/results", None),
+        model_has_a_finding=False,
+        model_actionable=0,
+    )
+
+    assert _count(tmp_path, results) == 0
+    assert_ash_warning_naming(capture, "ash.sarif", "runs[0].results", "holds none")
+
+
+@pytest.mark.parametrize(
+    "empty",
+    [{}, ""],
+    ids=["an-empty-object", "an-empty-string"],
+)
+def test_an_empty_results_object_or_string_adds_no_finding_to_a_scan_the_model_counts_as_clean(
+    tmp_path, monkeypatch, capture, empty
+):
+    """An empty object and an empty string state nothing, as a null does: each
+    is named, and the count is never below the model's, but neither is a
+    finding. A scan whose own count is 0 stays at 0, where each was counted as
+    one finding and a clean scan exited as if it had one."""
+    results, _ = _setup(
+        tmp_path,
+        monkeypatch,
+        with_value_at(_report_document(), "/runs/0/results", empty),
+        model_has_a_finding=False,
+        model_actionable=0,
+    )
+
+    assert _count(tmp_path, results) == 0
+    assert_ash_warning_naming(capture, "ash.sarif", "runs[0].results")
+
+
 @pytest.mark.parametrize(
     "bad_results", [{}, "", "findings", True, 7, None], ids=lambda v: repr(v)
 )
@@ -366,6 +409,198 @@ def test_an_unreadable_results_still_meets_the_minimum_severity(
     )
 
     assert _count(tmp_path, results, min_severity) == expected
+
+
+def _one_result_with_an_unreadable_suppression(
+    severity: str, level: str = "error"
+) -> dict:
+    """A report holding ONE result that states *severity* and writes a
+    `suppressions` that is the number 7, where a list is written. Whether the
+    result is suppressed cannot be read; its own severity can."""
+    document = _report_document()
+    document["runs"][0]["results"] = [_finding(0, severity, level)]
+    return with_member(document, "/runs/0/results/0", "suppressions", 7)
+
+
+@pytest.mark.parametrize(
+    "severity, min_severity",
+    [("CRITICAL", "high"), ("CRITICAL", "critical"), ("HIGH", "high")],
+    ids=["critical-at-high", "critical-at-critical", "high-at-high"],
+)
+def test_a_result_whose_suppression_cannot_be_read_is_judged_by_the_severity_it_states(
+    tmp_path, monkeypatch, capture, severity, min_severity
+):
+    """The result states a severity at or above the minimum, and its scanner's
+    threshold (LOW) fails it: only its suppression cannot be read. The model's
+    own results hold nothing, so a count of 0 would show the result was read as
+    a MEDIUM one, which a minimum of high or critical sets aside, and the scan
+    would exit 0 over a finding the report holds."""
+    results, _ = _setup(
+        tmp_path,
+        monkeypatch,
+        _one_result_with_an_unreadable_suppression(severity),
+        model_has_a_finding=False,
+        model_actionable=0,
+    )
+
+    assert _count(tmp_path, results, min_severity) == 1
+    assert_ash_warning_naming(capture, "ash.sarif", "runs[0].results[0]")
+
+
+@pytest.mark.parametrize(
+    "severity, level, min_severity, expected",
+    [
+        # Its own severity reads LOW, below the minimum, and nothing else in the
+        # report or the model qualifies: the minimum still applies.
+        ("LOW", "note", "high", 0),
+        # A minimum it meets, as it did before.
+        ("CRITICAL", "error", "low", 1),
+    ],
+    ids=["low-note-at-high", "critical-at-low"],
+)
+def test_a_result_whose_suppression_cannot_be_read_keeps_the_count_it_had(
+    tmp_path, monkeypatch, severity, level, min_severity, expected
+):
+    results, _ = _setup(
+        tmp_path,
+        monkeypatch,
+        _one_result_with_an_unreadable_suppression(severity, level),
+        model_has_a_finding=False,
+        model_actionable=0,
+    )
+
+    assert _count(tmp_path, results, min_severity) == expected
+
+
+@pytest.mark.parametrize(
+    "severity, level, scanner_threshold",
+    [
+        # Its own severity reads LOW, below a minimum of medium.
+        ("LOW", "note", None),
+        # Its severity meets the minimum, but its scanner's threshold is
+        # CRITICAL, which a HIGH result does not fail.
+        ("HIGH", "error", "CRITICAL"),
+    ],
+    ids=["low-note-below-the-minimum", "high-under-a-critical-threshold"],
+)
+def test_a_result_whose_severity_can_be_read_is_not_read_at_medium_when_it_does_not_qualify(
+    tmp_path, monkeypatch, capture, severity, level, scanner_threshold
+):
+    """Only the suppression cannot be read; the severity can, so the result is
+    judged by it alone and is not read at MEDIUM, which a minimum of medium
+    accepts. It counts as one finding and is named, but it does not qualify: its
+    severity reads LOW, below the minimum, or its scanner's threshold lets a
+    HIGH result through. The model's own results (none here) then answer the
+    minimum, so the count is 0, where a count of 1 would show the result was
+    read at MEDIUM."""
+    from automated_security_helper.config.ash_config import AshConfig
+
+    results, _ = _setup(
+        tmp_path,
+        monkeypatch,
+        _one_result_with_an_unreadable_suppression(severity, level),
+        model_has_a_finding=False,
+        model_actionable=0,
+    )
+    if scanner_threshold is not None:
+        results.ash_config = AshConfig.model_validate(
+            {
+                "project_name": "gating",
+                "global_settings": {"severity_threshold": scanner_threshold},
+            }
+        )
+
+    assert _count(tmp_path, results, "medium") == 0
+    assert_ash_warning_naming(capture, "ash.sarif", "runs[0].results[0]")
+
+
+def test_a_result_whose_severity_cannot_be_read_is_still_read_at_medium(
+    tmp_path, monkeypatch, capture
+):
+    """Neither the suppression nor the severity of the result can be read, so it
+    counts as one finding read at MEDIUM, which a minimum of medium accepts. The
+    result states LOW on purpose: were its severity read, it would fall below the
+    minimum and the count would be 0, so a count of 1 shows the severity could
+    not be read and the reading at MEDIUM stood."""
+    results, _ = _setup(
+        tmp_path,
+        monkeypatch,
+        _one_result_with_an_unreadable_suppression("LOW", "note"),
+        model_has_a_finding=False,
+        model_actionable=0,
+    )
+
+    def cannot_read(result):
+        raise TypeError("the severity cannot be read")
+
+    monkeypatch.setattr(ras, "_resolve_result_severity", cannot_read)
+
+    assert _count(tmp_path, results, "medium") == 1
+    assert_ash_warning_naming(capture, "ash.sarif", "runs[0].results[0]")
+
+
+def test_a_result_whose_suppression_cannot_be_read_still_has_to_fail_its_scanners_threshold(
+    tmp_path, monkeypatch
+):
+    """The result states HIGH, which meets a minimum of high, but its scanner's
+    threshold is CRITICAL, which a HIGH result does not fail. It is not a
+    qualifying result, so the model's own results (none) answer and the count is
+    0, as for any result its scanner's threshold lets through."""
+    from automated_security_helper.config.ash_config import AshConfig
+
+    results, _ = _setup(
+        tmp_path,
+        monkeypatch,
+        _one_result_with_an_unreadable_suppression("HIGH"),
+        model_has_a_finding=False,
+        model_actionable=0,
+    )
+    results.ash_config = AshConfig.model_validate(
+        {
+            "project_name": "gating",
+            "global_settings": {"severity_threshold": "CRITICAL"},
+        }
+    )
+
+    assert _count(tmp_path, results, "high") == 0
+
+
+def _a_lookup_that_cannot_read_a_threshold(results):
+    """Stands in for ``_scanner_threshold_lookup``: the lookup it returns fails
+    for every scanner, with an error the count does not name."""
+
+    def threshold_for(scanner_name):
+        raise RuntimeError("the threshold cannot be read")
+
+    return threshold_for
+
+
+@pytest.mark.parametrize(
+    "min_severity", ["high", "low"], ids=["critical-at-high", "critical-at-low"]
+)
+def test_a_result_whose_threshold_cannot_be_read_is_still_counted_as_failing_it(
+    tmp_path, monkeypatch, capture, min_severity
+):
+    """The result's suppression cannot be read, and the lookup of its scanner's
+    threshold fails with an error the count does not name. The element is still
+    named and counted as one finding, and a threshold that cannot be read counts
+    as failing it, so a result that states CRITICAL meets a minimum of high on
+    its own: the error does not hand the count back to the model's own results
+    (none here), which would give 0. At a minimum of low the reading at MEDIUM
+    accepts the element as well, so that row is a control."""
+    results, _ = _setup(
+        tmp_path,
+        monkeypatch,
+        _one_result_with_an_unreadable_suppression("CRITICAL"),
+        model_has_a_finding=False,
+        model_actionable=0,
+    )
+    monkeypatch.setattr(
+        ras, "_scanner_threshold_lookup", _a_lookup_that_cannot_read_a_threshold
+    )
+
+    assert _count(tmp_path, results, min_severity) == 1
+    assert_ash_warning_naming(capture, "ash.sarif", "runs[0].results[0]")
 
 
 WHOLE_FILE_ROWS = {
@@ -420,6 +655,22 @@ def test_a_key_the_report_writes_twice_counts_its_last_copy_and_is_named(
     assert _count(tmp_path, results) == 3
     assert_ash_warning_naming(capture, "ash.sarif", "key 'results'")
     assert_not_echoed(ash_messages(capture))
+
+
+def test_a_key_the_report_writes_twice_still_counts_its_last_copy_at_a_high_minimum(
+    tmp_path, monkeypatch
+):
+    """The same report, read at a minimum of high: the last copy holds three HIGH
+    results that meet it and fail their scanner's threshold, so the count is
+    theirs (3), not the model's (1)."""
+    text = json_text_with_repeated_member(
+        with_value_at(_report_document(), "/runs/0/results", []),
+        "/runs/0/results",
+        _findings_with_the_canary(),
+    )
+    results, _ = _setup(tmp_path, monkeypatch, text)
+
+    assert _count(tmp_path, results, "high") == 3
 
 
 @pytest.mark.parametrize(

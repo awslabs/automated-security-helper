@@ -86,7 +86,7 @@ def _assert_every_sibling_reported(yaml_text: str) -> dict:
     assert [
         result["ruleId"]
         for run in document["sarif"]["runs"]
-        for result in run["results"] or []
+        for result in run.get("results") or []
     ] == RULES
     assert [
         record["path"]
@@ -118,7 +118,9 @@ def _counts_of_report(document: dict) -> dict:
     timing left out, which is this run's own)."""
     stats = document["metadata"]["summary_stats"]
     return {
-        "results": sum(len(run["results"] or []) for run in document["sarif"]["runs"]),
+        "results": sum(
+            len(run.get("results") or []) for run in document["sarif"]["runs"]
+        ),
         "rows": len(document["scanner_results"]),
         "refused": len(document["converter_results"]["archive"]["refused_inputs"]),
         "summary": {
