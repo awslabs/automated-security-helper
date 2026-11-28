@@ -447,6 +447,24 @@ class _SummaryNote(NamedTuple):
     unknown: int
 
 
+def _count_of(value: Any) -> Optional[int]:
+    """The count *value* reads as, or None.
+
+    A whole number of zero or more is a count, and so is a float that is one:
+    ``2.0`` names the 2 that the final-report calculator reads it as, and the
+    count is the integer, so every text prints ``2``. A boolean, a fraction, a
+    negative number, an infinity, a NaN and anything that is not a number are
+    not counts.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, float) and value.is_integer() and value >= 0:
+        return int(value)
+    return None
+
+
 def _readable_counts(
     severity_counts: dict,
 ) -> Tuple[Dict[str, int], List[str], Optional[_SummaryNote]]:
@@ -455,7 +473,8 @@ def _readable_counts(
 
     A negative bucket would cancel a positive one and a boolean or a fraction
     would be shown as a count, so each is left out and named (through ``repr``,
-    never its value) rather than summed.
+    never its value) rather than summed. A float that is a whole number is read
+    as that number (``_count_of``).
 
     A ``total`` or ``actionable`` key is no bucket, and is never worded as one.
     What the keys declare is the largest readable value among them, ``total``
@@ -479,17 +498,17 @@ def _readable_counts(
     # a count. The values are never added, and one never outranks another: a
     # total of zero beside an actionable count must not hide those findings.
     declared: Optional[int] = None
-    for key, count in severity_counts.items():
-        is_count = isinstance(count, int) and not isinstance(count, bool) and count >= 0
+    for key, value in severity_counts.items():
+        count = _count_of(value)
         summary_name = str(key).lower()
         if summary_name in _SEVERITY_SUMMARY_KEYS:
             # A total beside the buckets is no bucket: counted, it would add
             # findings that do not exist. Its name is kept for the texts, and a
             # readable value for what it declares.
             totals.append(repr(str(key)))
-            if is_count:
+            if count is not None:
                 declared = max(declared or 0, count)
-        elif isinstance(key, str) and is_count:
+        elif isinstance(key, str) and count is not None:
             readable[key] = count
         else:
             unreadable.append(repr(str(key)))

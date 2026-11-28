@@ -118,7 +118,10 @@ from automated_security_helper.config.session_profiles import (
 )
 from automated_security_helper.cli.mcp.error_types import McpErrorType
 from automated_security_helper.cli.mcp.sessions import SessionWorkspaceBusyError
-from automated_security_helper.cli.mcp.progress_monitor import monitor_scan_progress
+from automated_security_helper.cli.mcp.progress_monitor import (
+    _count_of,
+    monitor_scan_progress,
+)
 from automated_security_helper.config.mcp_sandbox import (
     caller_is_remote,
     check_config_input,
@@ -1756,16 +1759,13 @@ async def get_scan_progress(ctx: Context, scan_id: str) -> Dict[str, Any]:
                                 # left out: ASH's own total is the sum of the
                                 # severity counts that are not suppressed.
                                 bucket_sum = 0
-                                for severity, count in file_counts.items():
-                                    # A count is a whole number of zero or more;
+                                for severity, value in file_counts.items():
+                                    # A count is a whole number of zero or more (a
+                                    # float that is one reads as that number);
                                     # anything else is named and left out, so it
                                     # cannot cancel another file's count or stop
                                     # this file's later buckets from being summed.
-                                    readable = (
-                                        isinstance(count, int)
-                                        and not isinstance(count, bool)
-                                        and count >= 0
-                                    )
+                                    count = _count_of(value)
                                     # A total beside the buckets is no bucket;
                                     # the progress views leave it out the same way.
                                     # Its name is kept for the texts below, and a
@@ -1773,10 +1773,10 @@ async def get_scan_progress(ctx: Context, scan_id: str) -> Dict[str, Any]:
                                     summary_name = str(severity).lower()
                                     if summary_name in _SEVERITY_SUMMARY_KEYS:
                                         summary_keys.append(repr(str(severity)))
-                                        if readable:
+                                        if count is not None:
                                             declared = max(declared or 0, count)
                                         continue
-                                    if not readable:
+                                    if count is None:
                                         unreadable.append(repr(str(severity)))
                                         continue
                                     # A count under a key off the ladder is a
