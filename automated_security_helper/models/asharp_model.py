@@ -1038,19 +1038,26 @@ class ReportMetadata(StrippedRecordModel):
     # Built as plugin_load_errors is (set where the scan builds its results, carried
     # by `ash merge` and by the workspace results, written to a results file and read
     # back), and written only when there is something to record, as
-    # `suppressions_ignored` is: a scan whose config named no module ASH dropped
-    # writes the keys it always has.
+    # `suppressions_ignored` is: a scan that dropped no module and left out no
+    # off-host class writes the keys it always has.
     dropped_plugin_modules: Annotated[
         Dict[str, str],
         Field(
             default_factory=dict,
             exclude_if=lambda value: not value,
             description=(
-                "Plugin modules that a config file in the scanned tree or a git "
-                "checkout named and ASH dropped, each mapped to why it was not "
-                "loaded. The key is the module as the file wrote it (an entry the "
-                "file read from the environment is shown as `<value>`). Non-empty "
-                "means the run is missing the plugins of those modules, and with "
+                "Plugin modules ASH dropped or left out of the scan, each mapped to "
+                "why. A key is either a plugin module that a config file in the "
+                "scanned tree or a git checkout named and ASH dropped (the module as "
+                "the file wrote it), or the module that defines a plugin class ASH "
+                "left out because the class, or a class it derives from, is from a "
+                "package that sends data off the host and no module the operator "
+                "names loads it (the reason says what that package sends). An entry "
+                "the file read from the environment, and a module inside one, is "
+                "shown as `<value>`. A module the operator also names with "
+                "`--ash-plugin-modules` or `ASH_PLUGIN_MODULES` is not recorded, "
+                "because the scan imports it as the operator's and its plugins ran. "
+                "Non-empty means the run is missing plugins, and with "
                 "`fail_on_incomplete_scanners` on the scan reads as incomplete. "
                 "Absent when nothing was dropped. `ash merge` records every shard's "
                 "drops, each module once."

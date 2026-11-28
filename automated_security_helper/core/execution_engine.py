@@ -66,7 +66,9 @@ from automated_security_helper.config.ash_config import (
 )
 from automated_security_helper.config.plugin_module_trust import (
     drop_untrusted_off_host_plugins,
+    forget_dropped_plugin_modules_the_operator_loads,
     plugin_modules_by_trust,
+    record_dropped_off_host_plugins,
 )
 from automated_security_helper.config.reporter_trust import (
     confine_declared_reporter_destinations,
@@ -277,6 +279,15 @@ class ScanExecutionEngine:
         # load one of them is not offered the classes its import registered.
         operator_plugin_modules, untrusted_plugin_modules = plugin_modules_by_trust(
             self._context.config, ash_plugin_modules
+        )
+        # A module this scan imports as the operator's is no drop, whatever the
+        # config's own entry for it said: confine_plugin_modules builds its trusted
+        # list from the operator's files and --config-overrides, so it dropped and
+        # recorded a tree's entry for a package --ash-plugin-modules also names. The
+        # scan phase copies the record into the results, so leave it out of the
+        # record before then, or the scan reads incomplete over plugins that ran.
+        forget_dropped_plugin_modules_the_operator_loads(
+            self._context.config, operator_plugin_modules
         )
         # Both lists are split on commas, stripped and de-duplicated in order
         # (plugin_module_trust.split_plugin_modules), so the refusal, the imports
@@ -541,8 +552,18 @@ class ScanExecutionEngine:
         # scan's trusted modules load it: not when only an in-tree or delivered
         # config's module brought it in, nor when an earlier scan in this process
         # did. Without a config the defaults name no module.
+        offered = self.plugins
         self.plugins = drop_untrusted_off_host_plugins(
-            self._context.config, self.plugins, ash_plugin_modules
+            self._context.config, offered, ash_plugin_modules
+        )
+        # The filter above kept only the classes this scan's own modules bring in,
+        # so each class that step left out is a class this scan lost. Recorded on the
+        # config beside the entries confine_plugin_modules dropped, which is what the
+        # scan phase copies into the results, so the loss reaches the completeness
+        # verdict and not only a log line. Only here: `ash plugin list` and
+        # `ash report` call the function alone.
+        record_dropped_off_host_plugins(
+            self._context.config, offered, self.plugins, shown
         )
 
         # The plugin modules are loaded, so every reporter's declared destination

@@ -24470,8 +24470,11 @@ _DROPPED_MODULE_AMONG_THE_CAUSES = [
     pytest.param(
         OUTPUT_FILES,
         "`dropped_plugin_modules` (the plugin modules that a config file in the "
-        "scanned tree or a git checkout named and ASH dropped, each with the reason; "
-        "written only when there is one)",
+        "scanned tree or a git checkout named and ASH dropped, and the modules that "
+        "define a plugin class ASH left out because the class, or a class it "
+        "derives from, is from a package that sends data off the host and no module "
+        "the operator names loads it, each with the reason; a module the operator "
+        "also names is not listed; written only when there is one)",
         id="output-files-metadata",
     ),
 ]

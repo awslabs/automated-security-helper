@@ -51,7 +51,10 @@ inside one, is kept only when the trusted list names it or its package.
 Each level of a dotted name is located without importing its parent packages
 (``_spec_without_importing``), so checking a name runs no code.
 ``--ash-plugin-modules`` and ``ASH_PLUGIN_MODULES`` are the operator's and are not
-filtered here.
+filtered here. They are not in the trusted list this module builds either, so an
+entry of a config in the tree that one of them also names is dropped and recorded
+here although the scan imports that module as the operator's; the engine takes it
+out of the record again (``forget_dropped_plugin_modules_the_operator_loads``).
 
 ``ash merge`` holds the config a shard recorded in its results to these rules with
 ``UntrustedSource.named_modules_only`` (``config/untrusted_source.py``): the
@@ -74,7 +77,11 @@ names that module or a package around it, or names a module that lists the
 class. A class another package defines as a subclass of one of those classes
 sends what its base sends, so the check walks ``cls.__mro__``: such a class is
 also kept when a trusted entry names the base's module or a package around it.
-One warning names each dropped class and its package. A config with no
+One warning names each dropped class and its package, and ``ScanExecutionEngine``
+records each of them on the config as well (``record_dropped_off_host_plugins``),
+under the module that defines it, so the results and the completeness verdict name
+it as they name a dropped entry; ``ash plugin list`` and ``ash report`` call the
+function alone and record nothing. A config with no
 trusted list recorded is built only from the operator's files, so its own
 ``ash_plugin_modules`` are the trusted entries. The check runs for every config,
 because a scan is offered every class registered in the process so far: under
@@ -955,14 +962,18 @@ def confine_plugin_modules(
     listed = split_plugin_modules(getattr(config, "ash_plugin_modules", []))
     kept: List[str] = list(listed) if rootless_checked else []
     # What the warning names, as ``'<module>' (<reason>)``, and the same entries as
-    # (module, reason) pairs for the config to keep (``AshConfig._dropped_plugin_modules``).
+    # (module, reason) pairs for the config to keep (``AshConfig._dropped_plugin_modules``),
+    # with the names the file really wrote behind each pair, which the config keeps
+    # privately: a pair shows an entry the file read from the environment as ``<value>``.
     refused: List[str] = []
     dropped: List[Tuple[str, str]] = []
+    real_names: Dict[Tuple[str, str], List[str]] = {}
 
     def refuse(name: str, reason: str) -> None:
         label = shown.get(name, name)
         refused.append(f"'{label}' ({reason})")
         dropped.append((label, reason))
+        real_names.setdefault((label, reason), []).append(name)
 
     # Once for the whole list: every name below is judged against the same
     # import state, and the lookup of each would drop the caches again.
@@ -1066,7 +1077,7 @@ def confine_plugin_modules(
         if planned_references is not None:
             _apply_carried_module_references(config, planned_references)
     # After the swap, so a refusal above leaves the config as it was, record and all.
-    _record_dropped_plugin_modules(config, dropped)
+    _record_dropped_plugin_modules(config, dropped, real_names)
     if not refused:
         return
     # The names and paths are the repository's: the whole message is shown, once
@@ -1172,7 +1183,9 @@ def confine_plugin_modules(
 
 
 def _record_dropped_plugin_modules(
-    config: "AshConfig", dropped: Sequence[Tuple[str, str]]
+    config: "AshConfig",
+    dropped: Sequence[Tuple[str, str]],
+    real_names: Optional[Mapping[Tuple[str, str], Sequence[str]]] = None,
 ) -> None:
     """Keep each (module, reason) of ``dropped`` on ``config``, once, in the order given.
 
@@ -1182,6 +1195,12 @@ def _record_dropped_plugin_modules(
     ``resolve_config`` followed by ``confine_to_trusted_base`` does, records an entry
     once, so the scan names it once. A config that is no ``AshConfig`` (a test's
     stand-in) gets the list set on it.
+
+    ``real_names`` holds, by pair, the modules the pair stands for as they are really
+    spelled. The pair of an entry a file read from the environment shows ``<value>``,
+    which no module name matches, so the config keeps the names beside the pairs
+    (``AshConfig._dropped_plugin_module_real_names``) for
+    :func:`forget_dropped_plugin_modules_the_operator_loads`. Nothing prints them.
     """
     if not dropped:
         return
@@ -1192,6 +1211,17 @@ def _record_dropped_plugin_modules(
     for pair in dropped:
         if pair not in recorded:
             recorded.append(pair)
+    if not real_names:
+        return
+    kept = getattr(config, "_dropped_plugin_module_real_names", None)
+    if kept is None:
+        kept = {}
+        config._dropped_plugin_module_real_names = kept
+    for pair, names in real_names.items():
+        known = kept.setdefault(pair, [])
+        for name in names:
+            if name not in known:
+                known.append(name)
 
 
 def dropped_plugin_modules_of(config: object) -> Dict[str, str]:
@@ -1209,6 +1239,53 @@ def dropped_plugin_modules_of(config: object) -> Dict[str, str]:
         if reason not in seen:
             seen.append(reason)
     return {module: "; ".join(seen) for module, seen in reasons.items()}
+
+
+def forget_dropped_plugin_modules_the_operator_loads(
+    config: object, operator_modules: Iterable[object]
+) -> None:
+    """Leave out of ``config``'s record each drop of a module the operator loads.
+
+    ``operator_modules`` are the modules ``ScanExecutionEngine`` imports as the
+    operator's (``plugin_modules_by_trust``): ``--ash-plugin-modules``,
+    ``ASH_PLUGIN_MODULES`` and the config's own trusted entries.
+    ``confine_plugin_modules`` cannot see the first two, because it builds its
+    trusted list from the operator's config files and ``--config-overrides`` only, so
+    an entry of a config in the scanned tree that one of them also names was dropped
+    and recorded although the scan imports the module and its plugins run. Left in
+    the record, it would make the scan read incomplete and tell the operator to pass
+    the option they had passed.
+
+    A drop is matched by the module's real name, never by the name the record shows:
+    an entry a file read from the environment is ``<value>`` there, so several drops
+    can share one pair, and the pair goes only when every name behind it is one of
+    ``operator_modules``. A pair with no real name recorded stays.
+
+    Exact names only, and this errs one way. The loader imports each module as it is
+    named (``load_additional_plugin_modules``, a plain ``importlib.import_module``),
+    and whether a package's ``__init__`` brings in the plugins of a submodule is not
+    known here, so a dropped submodule of a package the operator names stays a drop.
+    An exact match never removes a drop whose plugins did not run; a package that
+    re-exports a dropped submodule's plugins can still read the scan as incomplete.
+    """
+    operator = set(split_plugin_modules(list(operator_modules or ())))
+    real_names = getattr(config, "_dropped_plugin_module_real_names", None)
+    recorded = getattr(config, "_dropped_plugin_modules", None)
+    if (
+        not operator
+        or not isinstance(real_names, dict)
+        or not isinstance(recorded, list)
+    ):
+        return
+    covered = [
+        pair
+        for pair, names in real_names.items()
+        if names and all(name in operator for name in names)
+    ]
+    for pair in covered:
+        del real_names[pair]
+    if covered:
+        recorded[:] = [pair for pair in recorded if pair not in covered]
 
 
 def _carried_module_references(
@@ -2023,3 +2100,60 @@ def drop_untrusted_off_host_plugins(
             "--config-overrides or a config file outside the tree."
         )
     return selected
+
+
+def _shown_module(module: str, shown: Optional[Mapping[str, str]]) -> str:
+    """``module`` as a run that names its plugin modules by ``shown`` writes it.
+
+    A module that an entry read from the environment is, or lies inside, is that
+    entry's label (``<value>``) alone: a value read from the environment is not
+    printed, and neither is the rest of a module name that starts with it.
+    """
+    for name, label in (shown or {}).items():
+        if label != name and _within(module, name):
+            return label
+    return module
+
+
+def record_dropped_off_host_plugins(
+    config: Optional["AshConfig"],
+    offered: Mapping[str, Sequence[type]],
+    selected: Mapping[str, Sequence[type]],
+    shown: Optional[Mapping[str, str]] = None,
+) -> None:
+    """Keep on ``config`` each class ``drop_untrusted_off_host_plugins`` left out.
+
+    ``offered`` is what the function was given and ``selected`` what it returned, by
+    plugin type: a class in the first and not in the second was dropped.
+    ``ScanExecutionEngine`` calls this right after the function, so a scan that loses
+    a class reads as incomplete: the scan phase copies the config's record into the
+    results, where the completeness verdict reads it. ``ash plugin list`` and
+    ``ash report`` call the function alone and record nothing, and with no config
+    there is nothing to record on.
+
+    A class is recorded as (the module that defines it, the sends of each off-host
+    package the class or one of its bases comes from, joined with ``"; "``), the
+    reason ``confine_plugin_modules`` gives an entry that names the same package.
+    ``shown`` is how the run names its plugin modules (``merged_module_names``): a
+    module an entry read from the environment is, or lies inside, is shown as that
+    entry's label, as the record of a dropped entry shows it, and the config keeps
+    the real name beside the record.
+    """
+    if config is None:
+        return
+    dropped: List[Tuple[str, str]] = []
+    real_names: Dict[Tuple[str, str], List[str]] = {}
+    for kind, classes in offered.items():
+        left_in = selected.get(kind, ())
+        for cls in classes:
+            packages = _off_host_bases(cls)
+            if cls in left_in or not packages:
+                continue
+            module = getattr(cls, "__module__", "") or ""
+            pair = (
+                _shown_module(module, shown),
+                "; ".join(OFF_HOST_PLUGIN_SENDS[package] for package in packages),
+            )
+            dropped.append(pair)
+            real_names.setdefault(pair, []).append(module)
+    _record_dropped_plugin_modules(config, dropped, real_names)

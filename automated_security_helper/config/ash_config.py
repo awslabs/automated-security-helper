@@ -2581,12 +2581,25 @@ class AshConfig(RedactedSection):
     _resolution_warnings: List[str] = PrivateAttr(default_factory=list)
     # The ``ash_plugin_modules`` entries ``confine_plugin_modules`` dropped from this
     # config, each as (the module as the file wrote it, an entry the file read from
-    # the environment shown as ``<value>``; the reason the warning gives). The warning
-    # is all the drop used to leave: the scan phase copies this record into the
-    # results' metadata (``dropped_plugin_modules``), where the completeness verdict
-    # reads it, so a scan that lost a package's plugins no longer reads as complete.
-    # Not serialized, and no config file can set it.
+    # the environment shown as ``<value>``; the reason the warning gives), and the
+    # off-host plugin classes the scan's engine left out of its selection
+    # (``record_dropped_off_host_plugins``), each as (the module that defines the
+    # class, shown as the run shows its modules; what the off-host package sends).
+    # The warning is all a drop used to leave: the scan phase copies this record into
+    # the results' metadata (``dropped_plugin_modules``), where the completeness
+    # verdict reads it, so a scan that lost a package's plugins no longer reads as
+    # complete. Not serialized, and no config file can set it.
     _dropped_plugin_modules: List[Tuple[str, str]] = PrivateAttr(default_factory=list)
+    # The module names behind the pairs above, by pair, as they are really spelled.
+    # A pair shows an entry the file read from the environment as ``<value>``, so the
+    # engine matches the modules the operator names against these names and not
+    # against the pair (``forget_dropped_plugin_modules_the_operator_loads``).
+    # Private on purpose: nothing prints it, so a value read from the environment
+    # reaches the results, the summary and the logs no more than the pairs show it.
+    # Not serialized, and no config file can set it.
+    _dropped_plugin_module_real_names: Dict[Tuple[str, str], List[str]] = PrivateAttr(
+        default_factory=dict
+    )
     # The sections of one plugin name this config has already said a lookup
     # reads one of (get_plugin_config), so a lookup repeated for each use of a
     # section warns once.

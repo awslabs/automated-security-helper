@@ -712,12 +712,16 @@ class WorkspaceProjectResult(RecordModel):
         Field(
             default_factory=dict,
             description=(
-                "Plugin modules that a config file in this project's tree or a git "
-                "checkout named and ASH dropped, each mapped to why it was not "
-                "loaded, as the project's own results record them in "
-                "metadata.dropped_plugin_modules. The project's plugins from those "
-                "modules did not run. Populated whether or not the completeness gate "
-                "is on, for the same reason incomplete_scanners is: with "
+                "Plugin modules ASH dropped or left out of this project's scan, each "
+                "mapped to why, as the project's own results record them in "
+                "metadata.dropped_plugin_modules: a plugin module that a config file "
+                "in this project's tree or a git checkout named and ASH dropped, or "
+                "the module that defines a plugin class ASH left out because the "
+                "class, or a class it derives from, is from a package that sends data "
+                "off the host and no module the operator names loads it. A module "
+                "the operator also names is not recorded. The plugins left out did "
+                "not run. Populated whether or not the completeness gate is on, for "
+                "the same reason incomplete_scanners is: with "
                 "fail_on_incomplete_scanners on, such a module fails the project "
                 "(scan_incomplete), as `ash --source-dir P` exits 1 on it. Empty in "
                 "a workspace file written before the field existed."
