@@ -86,9 +86,12 @@ def _context(tmp_path_factory):
 # ---------------------------------------------------------------------------
 
 
-def test_the_build_engine_enum_names_only_the_runner_beside_the_build_target() -> None:
-    assert [member.name for member in enums.BuildEngine] == ["RUNNER"]
+def test_the_build_engine_enum_names_the_runner_and_buildah_beside_the_build_target() -> (
+    None
+):
+    assert [member.name for member in enums.BuildEngine] == ["RUNNER", "BUILDAH"]
     assert enums.BuildEngine.RUNNER.value == "runner"
+    assert enums.BuildEngine.BUILDAH.value == "buildah"
     assert issubclass(enums.BuildEngine, str)
     source = inspect.getsource(enums)
     assert (
