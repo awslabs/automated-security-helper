@@ -681,45 +681,146 @@ def test_checkov_a_report_with_no_results_needs_no_repair(tmp_path):
     assert record.is_empty
 
 
+def _a_valid_sarif_log(results: Any, **run: Any) -> dict[str, Any]:
+    """A SARIF log the model accepts around *results* and any other run field, so
+    that what the model refuses of it is what a test damaged and nothing else."""
+    return {
+        "version": "2.1.0",
+        "runs": [{"tool": {"driver": {"name": "Checkov"}}, "results": results, **run}],
+    }
+
+
+def _a_valid_result() -> dict[str, Any]:
+    """A result the model accepts that names no place, which the rewrite leaves be."""
+    return {"ruleId": "CKV_AWS_21", "message": {"text": "m"}}
+
+
+def _a_valid_location(uri: str) -> dict[str, Any]:
+    return {
+        "physicalLocation": {
+            "artifactLocation": {"uri": uri},
+            "region": {"startLine": 1, "endLine": 2},
+        }
+    }
+
+
+def _refused_exactly_at(error: ValidationError, damaged: list[tuple]) -> None:
+    """Every place the test damaged has an error under it, and every error lies
+    under a place the test damaged."""
+    places = [tuple(item["loc"]) for item in error.errors(include_input=False)]
+    for place in damaged:
+        assert any(loc[: len(place)] == place for loc in places), f"no error at {place}"
+    for loc in places:
+        assert any(loc[: len(place)] == place for place in damaged), (
+            f"an error at {loc}, which the test did not damage"
+        )
+
+
 def test_checkov_a_sarif_part_that_is_not_an_object_is_left_for_the_validation(
     tmp_path,
 ):
-    sarif = {
-        "runs": [
+    uri = (tmp_path / "a.tf").as_posix().lstrip("/")
+    readable = {**_a_valid_result(), "locations": [_a_valid_location(uri)]}
+    # The control: with nothing damaged the log is read as it is, so what is refused
+    # below is what the test damaged.
+    ingest_sarif(_a_valid_sarif_log([copy.deepcopy(readable)]), IngestRecord())
+    sarif = _a_valid_sarif_log(
+        [
+            5,
+            "text",
+            None,
             {
-                "results": [
-                    5,
-                    "text",
-                    None,
-                    {
-                        "locations": [
-                            5,
-                            {"physicalLocation": 5},
-                            {"physicalLocation": {"artifactLocation": {"uri": "a.tf"}}},
-                        ],
-                        "relatedLocations": "x",
-                    },
-                ],
-                "artifacts": [7, {"location": 3}],
+                **_a_valid_result(),
+                "locations": [5, {"physicalLocation": 5}, _a_valid_location(uri)],
             },
-            7,
-            {"results": 5},
         ]
-    }
+    )
 
     _rewrite(sarif, tmp_path)
 
+    results = sarif["runs"][0]["results"]
     # The parts it could not read are as they were, and the one it could is a text.
-    assert sarif["runs"][0]["results"][:3] == [5, "text", None]
+    assert results[:3] == [5, "text", None]
+    assert results[3]["locations"][:2] == [5, {"physicalLocation": 5}]
     assert isinstance(
-        sarif["runs"][0]["results"][3]["locations"][2]["physicalLocation"][
-            "artifactLocation"
-        ]["uri"],
+        results[3]["locations"][2]["physicalLocation"]["artifactLocation"]["uri"],
         str,
     )
-    # The validation then refuses it in its own words, not as an attribute error.
-    with pytest.raises(ValidationError):
+    record = IngestRecord()
+    # The validation then refuses the log in its own words, not as an attribute
+    # error. None of these parts has a repair, so the refusal names each of them
+    # where it is, and not the location beside them that it could read.
+    with pytest.raises(ValidationError) as refused:
+        ingest_sarif(sarif, record)
+    _refused_exactly_at(
+        refused.value,
+        [
+            ("runs", 0, "results", 0),
+            ("runs", 0, "results", 1),
+            ("runs", 0, "results", 2),
+            ("runs", 0, "results", 3, "locations", 0),
+            ("runs", 0, "results", 3, "locations", 1, "physicalLocation"),
+        ],
+    )
+    assert record.is_empty
+
+
+@pytest.mark.parametrize(
+    ("damaged", "place"),
+    [
+        pytest.param(
+            lambda: _a_valid_sarif_log(5),
+            ("runs", 0, "results"),
+            id="results that is a number",
+        ),
+        pytest.param(
+            lambda: _a_valid_sarif_log([], artifacts=[7]),
+            ("runs", 0, "artifacts", 0),
+            id="an artifact that is a number",
+        ),
+        pytest.param(
+            lambda: _a_valid_sarif_log([], artifacts=[{"location": 3}]),
+            ("runs", 0, "artifacts", 0, "location"),
+            id="an artifact location that is a number",
+        ),
+        pytest.param(
+            lambda: {
+                "version": "2.1.0",
+                "runs": [_a_valid_sarif_log([])["runs"][0], 7],
+            },
+            ("runs", 1),
+            id="a run that is a number",
+        ),
+    ],
+)
+def test_checkov_a_run_part_that_is_not_an_object_is_refused_where_it_is(
+    tmp_path, damaged, place
+):
+    sarif = damaged()
+    before = copy.deepcopy(sarif)
+
+    _rewrite(sarif, tmp_path)
+
+    assert sarif == before, "the rewrite changed a part it could not read"
+    with pytest.raises(ValidationError) as refused:
         ingest_sarif(sarif, IngestRecord())
+    _refused_exactly_at(refused.value, [place])
+
+
+def test_checkov_related_locations_that_are_text_are_dropped_and_the_result_kept(
+    tmp_path,
+):
+    """The one damaged part of those above that has a repair: the result stays,
+    without its related locations, and the record says so."""
+    sarif = _a_valid_sarif_log([{**_a_valid_result(), "relatedLocations": "x"}])
+
+    _rewrite(sarif, tmp_path)
+    record = IngestRecord()
+    report = ingest_sarif(sarif, record)
+
+    assert len(report.runs[0].results) == 1
+    assert _changes(record) == {("dropped", "relatedLocations_unreadable"): 1}
+    assert _pointers(record) == ["runs/0/results/0/relatedLocations"]
 
 
 def test_checkov_a_runs_entry_that_is_not_a_list_does_not_stop_the_rewrite(tmp_path):

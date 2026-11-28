@@ -714,6 +714,16 @@ _REPAIRS = [
 ]
 
 
+def _fields_set_of(report: Any) -> Any:
+    """What a report set, as JSON: the part of a model that ``==`` leaves out.
+
+    Two models are equal when their values are, so a repair that wrote a field's
+    default back (``rank`` as -1.0) equals the minimal repair that deleted the
+    field and let the model read its default. What each of them set differs.
+    """
+    return json.loads(report.model_dump_json(exclude_unset=True))
+
+
 def check_repair_case(
     case: Case, ingest: Callable[[Any, IngestRecord], SarifReport] = ingest_sarif
 ) -> IngestRecord:
@@ -744,6 +754,9 @@ def check_repair_case(
         if index not in touched:
             assert kept == original, f"result {index} changed"
     assert report == owed, "the report differs from the minimal repair"
+    assert _fields_set_of(report) == _fields_set_of(owed), (
+        "the report sets other fields than the minimal repair"
+    )
     if case.check is not None:
         case.check(report)
     assert record.results_read == len(want_results), "the results read differ"
@@ -995,12 +1008,19 @@ _FIXTURES_THE_MODEL_ACCEPTS = 46
 _FIXTURES_THE_MODEL_REFUSES = ["results_sarif.sarif"]
 
 
-def test_every_sarif_file_of_the_test_data_reads_as_before():
-    """The files the model accepts at main give no note and the model's own report;
-    the reduced fixture it refuses is refused here too."""
+def _read_every_sarif_file_under(directory: Path) -> tuple[int, list[str]]:
+    """Read each ``.sarif`` file under *directory* the way a scanner's report is read.
+
+    Returns how many files the model accepts and the names of those it refuses. A
+    file the model accepts gives no note: neither the tolerant reader that parses
+    its bytes nor the ingest step that validates it changes anything. The reader's
+    record is kept and checked as well, since a file that needed a byte-order mark
+    taken off is one the model reads only after the reader repaired it.
+    """
     kept, refused = 0, []
-    for path in sorted(_DATA.rglob("*.sarif")):
-        raw = read_json_tolerant(path.read_bytes(), IngestRecord())
+    for path in sorted(directory.rglob("*.sarif")):
+        reading = IngestRecord()
+        raw = read_json_tolerant(path.read_bytes(), reading)
         try:
             plain = SarifReport.model_validate(raw)
         except ValidationError:
@@ -1008,10 +1028,18 @@ def test_every_sarif_file_of_the_test_data_reads_as_before():
                 ingest_sarif(raw, IngestRecord())
             refused.append(path.name)
             continue
+        assert reading.is_empty, f"{path.name}: reading its bytes repaired it"
         record = IngestRecord()
         assert ingest_sarif(raw, record) == plain, path.name
         assert record.is_empty, path.name
         kept += 1
+    return kept, refused
+
+
+def test_every_sarif_file_of_the_test_data_reads_as_before():
+    """The files the model accepts at main give no note and the model's own report;
+    the reduced fixture it refuses is refused here too."""
+    kept, refused = _read_every_sarif_file_under(_DATA)
     assert refused == _FIXTURES_THE_MODEL_REFUSES, (
         "a fixture the model refuses was added or taken away: name it in "
         "_FIXTURES_THE_MODEL_REFUSES"
@@ -1020,6 +1048,22 @@ def test_every_sarif_file_of_the_test_data_reads_as_before():
         f"{kept} files read, not {_FIXTURES_THE_MODEL_ACCEPTS}: a fixture was added "
         "or taken away"
     )
+
+
+def test_a_file_that_needed_its_bytes_repaired_is_named_by_the_check_above(tmp_path):
+    """The check above fails for a file the model accepts only after the tolerant
+    reader took a byte-order mark off it, and names the file; the same bytes with no
+    mark read clean."""
+    accepted = (_DATA / "scanners" / "gitleaks" / "gitleaks-8.30.1.sarif").read_bytes()
+    plain_dir, marked_dir = tmp_path / "plain", tmp_path / "marked"
+    plain_dir.mkdir()
+    marked_dir.mkdir()
+    (plain_dir / "report.sarif").write_bytes(accepted)
+    (marked_dir / "report-with-a-mark.sarif").write_bytes(b"\xef\xbb\xbf" + accepted)
+
+    assert _read_every_sarif_file_under(plain_dir) == (1, [])
+    with pytest.raises(AssertionError, match="report-with-a-mark.sarif"):
+        _read_every_sarif_file_under(marked_dir)
 
 
 def test_the_sentence_names_kinds_and_counts_and_nothing_else():
@@ -1676,6 +1720,9 @@ def check_cdx_repair_case(
         if index not in touched:
             assert kept == original, f"component {index} changed"
     assert report == owed, "the report differs from the minimal repair"
+    assert _fields_set_of(report) == _fields_set_of(owed), (
+        "the report sets other fields than the minimal repair"
+    )
     assert record.results_read == len(want_components), "the components read differ"
     assert record.format_name == "CycloneDX"
     assert "CycloneDX does not allow" in record.sentence("syft")
@@ -1738,6 +1785,16 @@ def test_a_valid_sbom_is_read_as_the_model_reads_it():
 
 def _case_named(name: str) -> Case:
     return next(p.values[0] for p in _REPAIRS if p.id == name)
+
+
+def _cdx_case_named(name: str) -> CdxCase:
+    """The CycloneDX case ``_CDX_REPAIRS`` lists under *name*, and an error when it
+    lists none. A control that took its case by position moved to another case when
+    one was listed above it, and went on passing."""
+    for param in _CDX_REPAIRS:
+        if param.id == name:
+            return param.values[0]
+    raise LookupError(f"no CycloneDX repair case is named {name!r}")
 
 
 @pytest.mark.parametrize("case", _REPAIRS)
@@ -1834,7 +1891,7 @@ def test_control_a_cyclonedx_repair_that_changes_another_component_fails_that_ch
         report.components[1].name = "changed-by-the-control"
         return report
 
-    case = _CDX_REPAIRS[2].values[0]
+    case = _cdx_case_named("purl that is a number")
     with pytest.raises(AssertionError, match="component 1 changed"):
         check_cdx_repair_case(case, ingest=changes_a_component)
 
@@ -1845,11 +1902,54 @@ def test_control_a_cyclonedx_repair_that_drops_the_purl_it_should_rewrite_fails_
         report.components[0].purl = None
         return report
 
-    case = _CDX_REPAIRS[2].values[0]
+    case = _cdx_case_named("purl that is a number")
     with pytest.raises(
         AssertionError, match="the report differs from the minimal repair"
     ):
         check_cdx_repair_case(case, ingest=drops_the_purl)
+
+
+def test_control_a_repair_that_writes_a_default_back_fails_the_set_fields_check():
+    """The minimal repair of a rank out of range deletes it and the model reads its
+    default, -1.0. A repair that wrote -1.0 back equals that report as a model
+    and sets a field it did not, which only the dump of the set fields shows."""
+
+    def writes_the_default_back(raw, record):
+        report = ingest_sarif(raw, record)
+        report.runs[0].results[0].rank = -1.0
+        return report
+
+    with pytest.raises(AssertionError, match="sets other fields"):
+        check_repair_case(
+            _case_named("result rank 101"), ingest=writes_the_default_back
+        )
+
+
+def test_control_a_cyclonedx_repair_that_writes_a_default_back_fails_the_set_fields_check():
+    def writes_the_default_back(raw, record):
+        report = ingest_cyclonedx(raw, record)
+        report.components[0].purl = None
+        return report
+
+    with pytest.raises(AssertionError, match="sets other fields"):
+        check_cdx_repair_case(
+            _cdx_case_named("purl that is a list"), ingest=writes_the_default_back
+        )
+
+
+def test_a_control_finds_its_cyclonedx_case_by_name_wherever_it_is_listed(
+    monkeypatch,
+):
+    case = _cdx_case_named("purl that is a number")
+    monkeypatch.setitem(
+        globals(),
+        "_CDX_REPAIRS",
+        [_cdx_case("a case listed above it", lambda doc: None), *_CDX_REPAIRS],
+    )
+
+    assert _cdx_case_named("purl that is a number") == case
+    with pytest.raises(LookupError, match="no CycloneDX repair case"):
+        _cdx_case_named("a case no list holds")
 
 
 # --------------------------------------------------------------------------- #
