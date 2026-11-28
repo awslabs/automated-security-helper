@@ -756,10 +756,17 @@ def _yaml_strings(data: bytes) -> Iterator[str]:
 
     The documents are composed, not constructed: a tag such as CloudFormation's
     ``!Ref`` does not stop the read, and an alias leads to the node it names, which is
-    read once however many times it is named.
+    read once however many times it is named in its document.
+
+    Each document is read on its own. A node is known by its id, and only objects alive
+    at the same time have ids of their own. The composer lets go of a document once it
+    has yielded it, so a later document can be given the ids of an earlier one's
+    nodes, and ids kept from one document to the next would take such a node for one
+    already read and skip it with everything below it. ``root`` holds the document
+    being read, and every node of it, until the next document replaces it.
     """
-    seen: Set[int] = set()
     for root in yaml.compose_all(data, Loader=yaml.SafeLoader):
+        seen: Set[int] = set()
         stack: List[Any] = [root]
         while stack:
             node = stack.pop()
