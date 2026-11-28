@@ -312,15 +312,19 @@
   not grade, a content database that is absent, targets no rule was evaluated against, a
   scanner that could not be built), and bandit, betterleaks, opengrep, semgrep, trivy and
   zizmor, with the content database update, name the failures of their own checks, such
-  as a config file that does not exist. Each ERROR row in `ash_aggregated_results.json`
-  and `ash.flat.json` carries it as `error_reason`, one sentence with no path in it, and
-  `error_reason_code`, its kind as a short code. Where none was recorded, the report
-  lists the first sentence of the scanner's recorded failure, as before. The paths,
-  stderr and details that follow that sentence are left out; they stay in `ash.log` and
-  in the `errors` of the scanner's entries in `ash_aggregated_results.json`. A reason or
-  sentence that would show a path or is longer than 200 characters is not listed, and a
-  scanner in ERROR only for a stale content database stays under its own heading. The
-  compact Markdown report lists ERROR scanners too.
+  as a config file that does not exist. When a tool's results file is the problem, the
+  reason says which way (`results_too_large`, `results_empty`, `results_no_run`,
+  `results_unreadable` or `results_not_written`), for every scanner that reads one; the
+  results page names the few that give fewer of them. Each ERROR row in
+  `ash_aggregated_results.json` and `ash.flat.json` carries it as `error_reason`, one
+  sentence with no path in it, and `error_reason_code`, its kind as a short code. Where
+  none was recorded, the report lists the first sentence of the scanner's recorded
+  failure, as before. The paths, stderr and details that follow that sentence are left
+  out; they stay in `ash.log` and in the `errors` of the scanner's entries in
+  `ash_aggregated_results.json`. A reason or sentence that would show a path or is longer
+  than 200 characters is not listed, and a scanner in ERROR only for a stale content
+  database stays under its own heading. The compact Markdown report lists ERROR scanners
+  too.
 
 - **Symbol suppressions are bound to their file's content hash in `.ash.lock`.**
   A symbol-scoped suppression the lock does not record is refused when the config is
