@@ -364,9 +364,12 @@ def keep_operator_floors(
     section or option it leaves out reads as the plugin's default and is held to the
     floor like a value it writes: it takes the operator's value where the default
     would loosen it, and keeps the default where that is already narrower
-    (guarddog's ``verify`` left out stays off). One warning names each setting the
-    config wrote that this step replaced, never its value; an omission is not the
-    config's choice and is not named.
+    (guarddog's ``verify`` left out stays off). trivy-repo's ``scanners`` list is
+    held member by member (``KEPT_OUT``): left out, it is the plugin's default less
+    each member the floor names that the operator's list lacks, so an operator's
+    ``[vuln, secret]`` gives ``[vuln, secret, license]``. One warning names each
+    setting the config wrote that this step replaced, never its value; an omission
+    is not the config's choice and is not named.
 
     Args:
         config: The resolved AshConfig, changed in place.
