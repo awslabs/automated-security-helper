@@ -250,7 +250,7 @@ class ListEdit:
         if section is None:
             return cls()
 
-        def read(key: str) -> Tuple[str, ...]:
+        def listed(key: str) -> Tuple[str, ...]:
             if isinstance(section, Mapping):
                 value = section.get(key)
             else:
@@ -259,8 +259,8 @@ class ListEdit:
                 value = [value]
             return tuple(value or ())
 
-        only = read("only")
-        return cls(only=only or None, add=read("add"), exclude=read("exclude"))
+        only = listed("only")
+        return cls(only=only or None, add=listed("add"), exclude=listed("exclude"))
 
 
 @dataclass(frozen=True)
