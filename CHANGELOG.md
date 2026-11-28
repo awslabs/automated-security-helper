@@ -148,7 +148,10 @@
   image note names no scanner, so its earlier finding stays active. A result of such a
   kind that does report a problem is a finding, graded as before: by its `issue_severity`
   when that names an ASH severity, otherwise by its level. At the default threshold,
-  `MEDIUM`, the exit code does not change. JUnit grades each result by its level, as
+  `MEDIUM`, the exit code changes for one input: a result of these kinds that sets its
+  level to `null` and declares no `issue_severity` that names an ASH severity. It states
+  no finding, yet its severity reads `MEDIUM`, so it failed that threshold unless it was
+  suppressed, and it no longer does. JUnit grades each result by its level, as
   before, so it differs from the exit code for a result of these kinds at level `note`,
   for one at level `none` whose `issue_severity` is above INFO, and for a `notApplicable`
   result at any level, which it writes as a skipped case.

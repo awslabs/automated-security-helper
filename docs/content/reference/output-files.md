@@ -477,8 +477,11 @@ version), `scanner_metrics` (one row per scanner with its counts, `status`, `exc
 `result_kind`. A record whose kind is `pass`, `notApplicable` or `informational` states
 no finding only when its result states no level, or level `none`, and no
 `issue_severity` above `INFO`; such a record is counted in no total. One of those kinds
-graded above `INFO` reports a problem, and counts as a finding, and so does one whose
-result states the level `note`, `warning` or `error`, even when its `severity` is `INFO`.
+graded above `INFO` reports a problem, and counts as a finding, unless its result sets
+its level to `null` and declares no `issue_severity` above `INFO`: such a record states
+no finding, yet its `severity` reads `MEDIUM`. One whose result states the level `note`,
+`warning` or `error` reports a problem too, and counts as a finding, even when its
+`severity` is `INFO`.
 A record has no field for the level or for whether it states a finding, so `result_kind`
 and `severity` alone cannot tell such a finding from a record that states none; its
 `raw_data` holds the result as SARIF JSON, and the `level` in it can. A finding's `id` is

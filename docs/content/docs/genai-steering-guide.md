@@ -1591,8 +1591,11 @@ JSON encoded as strings. A record whose `result_kind` is `pass`, `notApplicable`
 `informational` states no finding only when its result states no level, or level `none`,
 and no `issue_severity` above `INFO` (the `ASH-container-image-not-scanned` note is one):
 read it as information. A record of one of those kinds with a `severity` above `INFO`
-reports a problem, and counts as a finding, and so does one whose result states the level
-`note`, `warning` or `error`, even when its `severity` is `INFO`. A record has no field
+reports a problem, and counts as a finding, unless its result sets its level to `null`
+and declares no `issue_severity` above `INFO`: such a record states no finding, yet its
+`severity` reads `MEDIUM`. One whose result states the level `note`, `warning` or `error`
+reports a problem too, and counts as a finding, even when its `severity` is `INFO`.
+A record has no field
 for the level or for whether it states a finding, so `result_kind` and `severity` alone
 cannot tell such a finding from a record that states none: read the `level` in `raw_data`,
 which holds the result as SARIF JSON.
@@ -1619,6 +1622,12 @@ for finding in report["findings"]:
         finding["id"],
     )
 ```
+
+The example prints, as a finding, a record that is not suppressed, whose `result_kind` is
+`pass`, `notApplicable` or `informational`, whose `severity` reads `MEDIUM`, and whose
+result sets its level to `null` and declares no `issue_severity` above `INFO`. Such a
+record states no finding, but the example's second check skips a record only when its
+`severity` is `INFO`.
 
 In `ash_aggregated_results.json`, `metadata.summary_stats` holds the totals:
 

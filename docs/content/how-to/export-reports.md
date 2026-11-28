@@ -224,7 +224,9 @@ when you enable the `spdx` reporter.
   `severity` is `INFO`. The CSV has no column for the level or for whether a row states a
   finding, so `result_kind` and `severity` alone cannot tell such a finding from a row
   that states none; the `raw_data` column holds the result as SARIF JSON, and the `level`
-  in it can.
+  in it can, unless the cell's text holds a CI command form, such as `##vso[`. The CSV
+  breaks each such form in every cell, so such a `raw_data` cell is not valid JSON;
+  `ash.flat.json` writes `raw_data` without the break.
 - `ash.html` is a single page with inline styles, suitable for an artifact viewer.
 - `ash.summary.md` is a Markdown summary for pull request comments. `--compact-report`
   shortens it.
