@@ -3,6 +3,7 @@
 
 """Module containing the SdistLockHarvester converter implementation."""
 
+import hashlib
 import json
 import ntpath
 import os
@@ -92,6 +93,60 @@ _NO_FREE_DIRECTORY = (
 #: The shortest prefix of a pin that names its harvest directory, in hex digits,
 #: when a name and version have more than one pin.
 _PREFIX_MIN = 12
+
+#: The format of the cache index this code writes. An entry whose index names no
+#: format, or another one, was written by a different version of the harvest.
+_CACHE_FORMAT = 2
+
+# What a skip record says, and what a stale-entry warning gives as its cause, for
+# each way a fetch does not complete: one text each, so the two never differ.
+_CAUSE_SIZE_CLAIM = (
+    "its pinned sdist is larger than the configured bound "
+    "(scanners.syft.options.sdist_harvest.max_sdist_mb)"
+)
+_CAUSE_SIZE_ON_THE_WIRE = (
+    "its sdist exceeded the configured bound on the wire "
+    "(scanners.syft.options.sdist_harvest.max_sdist_mb); the transfer was aborted "
+    "at the bound and nothing was extracted"
+)
+_CAUSE_NOT_THE_PIN = (
+    "the fetched sdist did not match the lock's sha256 pin; nothing was extracted"
+)
+_CAUSE_NOT_HTTPS = "its sdist URL is not https, so it was not fetched"
+_CAUSE_OFFLINE_NO_ENTRY = (
+    "offline mode is active and the harvest cache holds no entry for its pinned sdist"
+)
+#: The cause a stale cache entry is served for when the run is offline.
+_CAUSE_OFFLINE = "the run is offline"
+
+
+@dataclass(frozen=True)
+class _Staleness:
+    """Why a cache entry that verifies is not current.
+
+    ``why`` is how the warning words it. ``offline_cause`` is the cause a skip
+    record gives when the run is offline and the entry serves no lockfile: the
+    entry says only what it was written for, not what the sdist ships.
+    """
+
+    why: str
+    offline_cause: str
+
+
+_STALE_FORMAT = _Staleness(
+    why=(
+        "was written by an earlier version of the harvest, which can have read an "
+        "earlier copy of a lockfile that appears more than once in the archive"
+    ),
+    offline_cause=(
+        "offline mode is active and the cached harvest of its pinned sdist was "
+        "written by an earlier version of the harvest"
+    ),
+)
+_OFFLINE_FEWER_LOCKFILES = (
+    "offline mode is active and the cached harvest of its pinned sdist was "
+    "written for fewer lockfiles than this run asks for"
+)
 
 
 def _folded(directory: Path) -> str:
@@ -318,6 +373,77 @@ def _qualified_text(package: FlaggedPackage, pin: str, placement: _Placement) ->
     )
 
 
+def _no_lockfile_cause(ecosystems: List[str]) -> str:
+    """The cause recorded for a harvest that holds none of the lockfiles asked for."""
+    names = sorted(
+        ECOSYSTEM_LOCKFILES[eco] for eco in ecosystems if eco in ECOSYSTEM_LOCKFILES
+    )
+    return f"its sdist ships no recognized embedded lockfile ({', '.join(names)})"
+
+
+@dataclass(frozen=True)
+class _CachedHarvest:
+    """A cache entry that verified, and the lockfiles it serves for this run.
+
+    ``stale`` is None for a current entry. Otherwise the entry was written by a
+    different version of the harvest, or for fewer lockfiles than this run asks
+    for: it is served only when nothing fresher can be had, and then it is named.
+    """
+
+    lockfiles: List[str]
+    stale: Optional[_Staleness] = None
+
+
+@dataclass(frozen=True)
+class _StaleUse:
+    """A stale cache entry that is served as it was cached, and why."""
+
+    staleness: _Staleness
+    cause: str
+
+
+def _staleness_of(index: Dict[str, object], wanted: Set[str]) -> Optional[_Staleness]:
+    """Why a cache entry is not current for a run that asks for *wanted*, or None.
+
+    An entry is current when its index names this code's format and its
+    ``looked_for`` is a list of names that holds every basename the run asks for.
+    Otherwise it was written by a different version of the harvest, or for fewer
+    lockfiles, and is stale. Only basenames of ``ECOSYSTEM_LOCKFILES`` are named.
+    """
+    if index.get("format") != _CACHE_FORMAT:
+        return _STALE_FORMAT
+    looked_for = index.get("looked_for")
+    looked: Set[str] = set()
+    if isinstance(looked_for, list) and all(isinstance(n, str) for n in looked_for):
+        looked = set(looked_for)
+    missing = wanted - looked
+    if not missing:
+        return None
+    written_for = ", ".join(sorted(looked & set(ECOSYSTEM_LOCKFILES.values())))
+    return _Staleness(
+        why=(
+            f"was written for {written_for or 'no recognized lockfile'} and not for "
+            f"{', '.join(sorted(missing))}"
+        ),
+        offline_cause=_OFFLINE_FEWER_LOCKFILES,
+    )
+
+
+def _stale_text(package: FlaggedPackage, use: _StaleUse) -> str:
+    """The warning for a stale cache entry that is served as it was cached.
+
+    Constant text, the name and version that passed ``PACKAGE_IDENTIFIER_RE``, a
+    12-character pin prefix, lockfile basenames from ``ECOSYSTEM_LOCKFILES`` and one
+    of the harvest's own causes: nothing a lock entry or an archive wrote is echoed.
+    """
+    return (
+        f"sdist harvest of {package.name} {package.version}: the cached harvest of "
+        f"its pinned sdist (pin {(package.sdist_sha256 or '')[:12]}...) "
+        f"{use.staleness.why}, and is used as it was cached because {use.cause}; a "
+        "later online run harvests the sdist again"
+    )
+
+
 class SdistLockHarvesterConverterConfig(ConverterPluginConfigBase):
     """Configuration for the sdist lockfile harvester.
 
@@ -359,7 +485,11 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
     visible ``ash-sbom-harvest-skipped`` fact per cause, never a silent gap; a
     cache in the user-level cache directory -- outside the scanned tree, keyed by
     the sdist's sha256, each file re-verified against its recorded digest before
-    it is served -- serves warmed entries without network even offline.
+    it is served -- serves warmed entries without network even offline. An entry
+    that an earlier version of the harvest wrote, or that was written for fewer
+    lockfiles than a run asks for, is harvested again by an online run; offline,
+    or when that does not complete, it is served as it was cached and named in
+    one warning.
     """
 
     display_name = "Sdist lock harvester"
@@ -587,7 +717,7 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
 
     def _cached_lockfiles(
         self, cache_root: Path, package: FlaggedPackage, ecosystems: List[str]
-    ) -> Optional[List[str]]:
+    ) -> Optional[_CachedHarvest]:
         """The cached harvest for a package's pinned sdist, or None on a miss.
 
         The cache key is the lock's sha256, so an entry can never serve a
@@ -600,6 +730,13 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
         so tampered or unverifiable cache bytes never reach the converted
         target. Only the basenames the configured ecosystems name are served,
         so narrowing the option narrows a warmed cache too.
+
+        An entry that verifies is CURRENT when its index names this code's
+        format and lists every basename the run asks for among those it looked
+        for. Otherwise it is STALE: an earlier version of the harvest wrote it,
+        or it was written for fewer lockfiles. The result says so, and the
+        caller decides what a stale entry is worth. A stale entry is never
+        evicted for being stale.
         """
         if package.sdist_sha256 is None:
             return None
@@ -648,7 +785,7 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
                     f"'{name}' does not match the digest recorded when the "
                     "entry was written",
                 )
-        return served
+        return _CachedHarvest(served, _staleness_of(cached, wanted))
 
     def _evict_cache_entry(self, cache_root: Path, entry: Path, why: str) -> None:
         """Remove a cache entry that cannot be served, so the miss is honest.
@@ -693,13 +830,18 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
         basenames only and then deleted; the cache keeps the extracted
         lockfiles, keyed by the pin, beside the sha256 of each written file,
         which every later read re-verifies before serving.
+
+        The archive is read into a directory of the staging area, and the cache
+        entry is written only once that read has returned: each harvested file
+        replaces its path whole, and the index, which names the format and the
+        basenames this run looked for, comes last. So a harvest that raises
+        leaves an existing entry as it was, and for a cold miss the result is
+        the one writing into the entry directly gave.
         """
         if package.sdist_url is None or package.sdist_sha256 is None:
             # _harvest_one skips such a package before calling here; this guard
             # keeps the invariant local instead of trusting the caller.
             raise RuntimeError("a fetch needs the lock's sdist URL and sha256 pin")
-        from automated_security_helper.utils.download_utils import sha256_file
-
         wanted = [
             ECOSYSTEM_LOCKFILES[eco] for eco in ecosystems if eco in ECOSYSTEM_LOCKFILES
         ]
@@ -708,6 +850,7 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
             raise RuntimeError("the cache entry is outside the cache root")
         entry = confined_entry
         entry.mkdir(parents=True, exist_ok=True)
+        digests: Dict[str, str] = {}
         with tempfile.TemporaryDirectory(
             prefix="ash-sdist-harvest-", dir=cache_root
         ) as staging:
@@ -719,7 +862,12 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
                 expected_sha256=package.sdist_sha256,
                 max_bytes=max_sdist_bytes,
             )
-            harvested = harvest_lockfiles_from_sdist(archive, wanted, entry)
+            fresh = Path(staging).joinpath("harvest")
+            harvested = harvest_lockfiles_from_sdist(archive, wanted, fresh)
+            for name in harvested:
+                data = fresh.joinpath(name).read_bytes()
+                write_bytes_atomically(entry.joinpath(name), data, root=entry)
+                digests[name] = hashlib.sha256(data).hexdigest()
         # Replaced whole, so a concurrent scan reading this entry sees the old
         # index or the new one, never a truncated file it would evict as torn.
         write_text_atomically(
@@ -727,16 +875,65 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
             json.dumps(
                 {
                     "sha256": package.sdist_sha256,
+                    "format": _CACHE_FORMAT,
+                    "looked_for": sorted(set(wanted)),
                     "lockfiles": harvested,
-                    "digests": {
-                        name: sha256_file(entry.joinpath(name)) for name in harvested
-                    },
+                    "digests": digests,
                 }
             )
             + "\n",
             encoding="utf-8",
         )
         return harvested
+
+    def _refresh(
+        self,
+        cache_root: Path,
+        package: FlaggedPackage,
+        ecosystems: List[str],
+        max_sdist_bytes: int,
+    ) -> Tuple[Optional[List[str]], str]:
+        """Fetch and harvest the pinned sdist: its lockfiles, or why it did not finish.
+
+        Returns the basenames the harvest holds, an empty list when the sdist
+        ships none of them, with an empty cause. When the fetch does not
+        complete it returns None and the cause, in the words a skip record uses:
+        the size claim is over the bound, the transfer was aborted at the bound,
+        the bytes did not match the pin, the URL is not https, the fetch failed,
+        or the harvest raised (the type of the error only, never its text). A
+        caller that holds a stale cache entry serves it when this does not
+        complete; any other caller records the cause.
+        """
+        if package.sdist_size is not None and package.sdist_size > max_sdist_bytes:
+            return None, _CAUSE_SIZE_CLAIM
+        from automated_security_helper.core.exceptions import (
+            DownloadTooLargeError,
+            ToolDownloadIntegrityError,
+        )
+
+        try:
+            harvested = self._fetch_and_harvest(
+                cache_root, package, ecosystems, max_sdist_bytes
+            )
+        except DownloadTooLargeError:
+            # The size-claim check above reads the LOCK's claim; this one read
+            # the wire. The transfer was aborted at the bound, so a lying claim
+            # cannot buy an unbounded download, and nothing was extracted.
+            return None, _CAUSE_SIZE_ON_THE_WIRE
+        except ToolDownloadIntegrityError:
+            # The lock pins the digest the fetch was verified against; a
+            # mismatch means the index served different bytes than the project
+            # resolved, and nothing was extracted or cached.
+            return None, _CAUSE_NOT_THE_PIN
+        except ValueError:
+            return None, _CAUSE_NOT_HTTPS
+        except OSError as error:
+            return None, f"the fetch failed ({type(error).__name__})"
+        except Exception as error:
+            # The type only: an error's text can quote a URL the configuration
+            # read from the environment.
+            return None, f"the harvest raised {type(error).__name__}"
+        return harvested, ""
 
     # ------------------------------------------------------------------
     # The convert() contract
@@ -932,6 +1129,15 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
         read or fetched for a repeat of a pin whose directory is already written in
         full, and nothing is fetched for an entry whose directory a different pin
         holds.
+
+        A cache entry that is current is the harvest, offline or not. A stale one
+        (see ``_cached_lockfiles``) is harvested again by an online run. Offline it
+        is the only copy there is: it is served as it was cached and named in one
+        warning, or, when it serves no lockfile, the record says what it was
+        written for. When the online refresh does not complete (the size claim, any
+        cause the fetch is skipped for, or an error), a stale entry that still
+        verifies and serves a lockfile is served as it was cached and named with
+        that cause; otherwise the cause is the record.
         """
         if package.rejected_reason is not None:
             skip(package, package.rejected_reason)
@@ -951,93 +1157,57 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
             # A repeat of a pin whose archive is already in this directory in
             # full: there is nothing to read, fetch, record or name.
             return
-        cached = self._cached_lockfiles(cache_root, package, ecosystems)
-        if cached is not None:
-            if not cached:
-                skip(
-                    package,
-                    "its sdist ships no recognized embedded lockfile "
-                    f"({', '.join(sorted(ECOSYSTEM_LOCKFILES[e] for e in ecosystems if e in ECOSYSTEM_LOCKFILES))})",
-                )
-                return
+
+        def serve(lockfiles: List[str], stale_use: Optional[_StaleUse] = None) -> None:
             self._write_harvest(
                 package,
                 pin,
                 placement,
-                cached,
+                lockfiles,
                 cache_root=cache_root,
                 directories=directories,
                 results=results,
                 sources=sources,
+                stale_use=stale_use,
             )
+
+        cached = self._cached_lockfiles(cache_root, package, ecosystems)
+        stale = None if cached is None else cached.stale
+        if cached is not None and stale is None:
+            if cached.lockfiles:
+                serve(cached.lockfiles)
+            else:
+                skip(package, _no_lockfile_cause(ecosystems))
             return
         if offline:
-            skip(
-                package,
-                "offline mode is active and the harvest cache holds no entry "
-                "for its pinned sdist",
-            )
+            if cached is None or stale is None:
+                skip(package, _CAUSE_OFFLINE_NO_ENTRY)
+            elif cached.lockfiles:
+                serve(cached.lockfiles, _StaleUse(stale, _CAUSE_OFFLINE))
+            else:
+                skip(package, stale.offline_cause)
             return
-        if package.sdist_size is not None and package.sdist_size > max_sdist_bytes:
-            skip(
-                package,
-                "its pinned sdist is larger than the configured bound "
-                "(scanners.syft.options.sdist_harvest.max_sdist_mb)",
-            )
-            return
-        from automated_security_helper.core.exceptions import (
-            DownloadTooLargeError,
-            ToolDownloadIntegrityError,
+        harvested, cause = self._refresh(
+            cache_root, package, ecosystems, max_sdist_bytes
         )
-
-        try:
-            harvested = self._fetch_and_harvest(
-                cache_root, package, ecosystems, max_sdist_bytes
-            )
-        except DownloadTooLargeError:
-            # The size-claim check above reads the LOCK's claim; this one read
-            # the wire. The transfer was aborted at the bound, so a lying claim
-            # cannot buy an unbounded download, and nothing was extracted.
-            skip(
-                package,
-                "its sdist exceeded the configured bound on the wire "
-                "(scanners.syft.options.sdist_harvest.max_sdist_mb); the "
-                "transfer was aborted at the bound and nothing was extracted",
-            )
+        if harvested is not None:
+            if harvested:
+                serve(harvested)
+            else:
+                skip(package, _no_lockfile_cause(ecosystems))
             return
-        except ToolDownloadIntegrityError:
-            # The lock pins the digest the fetch was verified against; a
-            # mismatch means the index served different bytes than the project
-            # resolved, and nothing was extracted or cached.
-            skip(
-                package,
-                "the fetched sdist did not match the lock's sha256 pin; "
-                "nothing was extracted",
-            )
-            return
-        except ValueError:
-            skip(package, "its sdist URL is not https, so it was not fetched")
-            return
-        except OSError as error:
-            skip(package, f"the fetch failed ({type(error).__name__})")
-            return
-        if not harvested:
-            skip(
-                package,
-                "its sdist ships no recognized embedded lockfile "
-                f"({', '.join(sorted(ECOSYSTEM_LOCKFILES[e] for e in ecosystems if e in ECOSYSTEM_LOCKFILES))})",
-            )
-            return
-        self._write_harvest(
-            package,
-            pin,
-            placement,
-            harvested,
-            cache_root=cache_root,
-            directories=directories,
-            results=results,
-            sources=sources,
-        )
+        # The refresh did not complete and the entry was not replaced. A stale
+        # entry that still verifies is served as it was cached: a fetch that does
+        # not complete is no reason to harvest less than the cache held.
+        again = None
+        if stale is not None:
+            again = self._cached_lockfiles(cache_root, package, ecosystems)
+        if again is None or not again.lockfiles:
+            skip(package, cause)
+        elif again.stale is None:
+            serve(again.lockfiles)
+        else:
+            serve(again.lockfiles, _StaleUse(again.stale, cause))
 
     def _write_harvest(
         self,
@@ -1050,15 +1220,18 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
         directories: _HarvestDirectories,
         results: List[Path],
         sources: Dict[Path, str],
+        stale_use: Optional[_StaleUse] = None,
     ) -> None:
-        """Write a package's harvest where it was placed, and name a qualified one.
+        """Write a package's harvest where it was placed, and name what needs it.
 
         The directory is held before the first file is written, so a write that
         fails part-way leaves it held, and the error goes on to be recorded for
         this entry. It is marked complete once the manifest, written last, is in
         place. A harvest written into a pin-qualified directory is named in one
         warning once its write has completed, so a write that fails is named by
-        its own skip record alone.
+        its own skip record alone. A harvest served from a stale cache entry
+        (``stale_use``) is named in one warning too, with the cause no fresher
+        harvest was had.
         """
         directory = placement.directory
         entry = self._confined_entry(cache_root, package)
@@ -1070,6 +1243,10 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
             ASH_LOGGER.warning(
                 shown_on_one_line(_qualified_text(package, pin, placement)),
                 extra=NO_MARKUP,
+            )
+        if stale_use is not None:
+            ASH_LOGGER.warning(
+                shown_on_one_line(_stale_text(package, stale_use)), extra=NO_MARKUP
             )
 
     @staticmethod

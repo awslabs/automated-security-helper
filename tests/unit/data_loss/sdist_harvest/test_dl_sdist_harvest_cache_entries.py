@@ -1,0 +1,417 @@
+"""Cached harvests that a different version of the harvest wrote.
+
+A cache entry keeps the lockfiles of one pinned sdist beside an index. The index
+names the format of the harvest that wrote it and the lockfile names that harvest
+looked for. An entry that verifies is current when it names this format and every
+name the run asks for. Any other entry that verifies is stale: an online run
+fetches the sdist again and replaces it, and a run that is offline, or whose fetch
+does not complete, serves it as it was cached and names it in one warning. A stale
+entry is never evicted for being stale, and an entry whose files no longer match
+their digests is evicted as before. Each converter test asserts the exact URLs
+fetched, so a fetch it did not expect fails it.
+"""
+
+import json
+
+import pytest
+
+from automated_security_helper.config.default_config import get_default_config
+from automated_security_helper.plugin_modules.ash_builtin.converters import (
+    sdist_lock_harvester as harvester_module,
+)
+from automated_security_helper.utils.sdist_harvest import HARVEST_MANIFEST_NAME
+from tests.unit.data_loss.dl_kit.dl_mutations import CANARY
+from tests.unit.data_loss.dl_kit.dl_oracle import (
+    ash_messages,
+    ash_warnings,
+    assert_not_echoed,
+)
+from tests.unit.data_loss.sdist_harvest.dl_sdist_fixtures import (
+    EVERY_LOCKFILE,
+    NO_FIELD,
+    ServedSdists,
+    cargo_lock_of,
+    cargo_sdist,
+    expected_manifest,
+    harvest_dir,
+    harvester,
+    lock_entry,
+    manifest_of,
+    regular,
+    sdist_bytes,
+    sdist_for,
+    sdist_url,
+    sha256_of,
+    uv_lock_text,
+    warm_cache_entry,
+)
+
+pytestmark = pytest.mark.unit
+
+FIRST_COPY = cargo_lock_of("first")
+LAST_COPY = cargo_lock_of("last") + b'[[package]]\nname = "more"\nversion = "0.1.0"\n'
+GO_SUM = b"example.test/mod v1.0.0 h1:abc=\n"
+#: An sdist that ships its root Cargo.lock twice. The harvest reads the last copy.
+TWICE = sdist_bytes(
+    [
+        regular("samepkg-1.0.0/Cargo.lock", FIRST_COPY),
+        regular("samepkg-1.0.0/Cargo.lock", LAST_COPY),
+    ]
+)
+CARGO_AND_GO = sdist_bytes(
+    [
+        regular("samepkg-1.0.0/Cargo.lock", cargo_lock_of("CG")),
+        regular("samepkg-1.0.0/go.sum", GO_SUM),
+    ]
+)
+CARGO_ONLY = cargo_sdist("samepkg", "1.0.0", "S")
+URL = sdist_url("samepkg", "1.0.0")
+PIN = sha256_of(TWICE)
+EARLIER_VERSION = (
+    "was written by an earlier version of the harvest, which can have read an "
+    "earlier copy of a lockfile that appears more than once in the archive"
+)
+NOT_THE_PIN = (
+    "the fetched sdist did not match the lock's sha256 pin; nothing was extracted"
+)
+#: Index fields that make an entry stale, each given to ``warm_cache_entry``.
+NOT_CURRENT = {
+    "no-format": {"index_format": NO_FIELD},
+    "older-format": {"index_format": 1},
+    "newer-format": {"index_format": 3},
+    "format-as-text": {"index_format": "2"},
+    "no-looked-for": {"looked_for": NO_FIELD},
+    "looked-for-as-text": {"looked_for": "Cargo.lock"},
+    "looked-for-with-a-number": {"looked_for": ["Cargo.lock", 7]},
+    "looked-for-empty": {"looked_for": []},
+}
+
+
+def _build(
+    tmp_path, monkeypatch, payload, *, served_bytes=None, offline=False, **claimed
+):
+    """A converter whose lock pins *payload* for samepkg 1.0.0, and what it is served.
+
+    The sdist is served at URL as *payload*, or as *served_bytes* when a row serves
+    other bytes. *claimed* overrides a field of the lock's sdist table.
+    """
+    served = ServedSdists({URL: payload if served_bytes is None else served_bytes})
+    sdist = {**sdist_for("samepkg", "1.0.0", payload), **claimed}
+    entry = lock_entry("samepkg", "1.0.0", sdist=sdist)
+    lockfiles = {"uv.lock": uv_lock_text([entry])}
+    converter = harvester(
+        tmp_path, monkeypatch, lockfiles, served=served, offline=offline
+    )
+    return converter, served
+
+
+def _earlier_entry(tmp_path, pin, files):
+    """The entry an earlier version of the harvest wrote: no format, no looked_for."""
+    return warm_cache_entry(
+        tmp_path, pin, files, index_format=NO_FIELD, looked_for=NO_FIELD
+    )
+
+
+def _index_of(entry):
+    """The index of a cache entry, as the harvest reads it."""
+    index = entry.joinpath("cached-lockfiles.json")
+    return json.loads(index.read_text(encoding="utf-8"))
+
+
+def _named(why, cause, pin):
+    """The warning for a stale entry that is served as it was cached."""
+    return (
+        "sdist harvest of samepkg 1.0.0: the cached harvest of its pinned sdist "
+        f"(pin {pin[:12]}...) {why}, and is used as it was cached because {cause}; "
+        "a later online run harvests the sdist again"
+    )
+
+
+def _stale_warnings(capture):
+    """The warnings that name a cache entry served as it was cached."""
+    texts = [record.getMessage() for record in ash_warnings(capture)]
+    return [text for text in texts if "the cached harvest of its pinned sdist" in text]
+
+
+def _record_text(cause, pin):
+    """The record a skip leaves for samepkg 1.0.0, whose lock pins *pin*."""
+    return (
+        f"ash-sbom-harvest-skipped: {cause}; the SBOM does not cover the embedded "
+        f"lockfiles of: samepkg 1.0.0 ({pin[:12]}...)"
+    )
+
+
+def test_an_entry_from_an_earlier_harvest_is_fetched_again_online(
+    tmp_path, monkeypatch, capture
+):
+    entry = _earlier_entry(tmp_path, PIN, {"Cargo.lock": FIRST_COPY})
+    converter, served = _build(tmp_path, monkeypatch, TWICE)
+
+    converter.convert()
+
+    assert served.calls == [URL]
+    harvested = harvest_dir(converter, "samepkg", "1.0.0")
+    assert harvested.joinpath("Cargo.lock").read_bytes() == LAST_COPY
+    assert manifest_of(converter, "samepkg", "1.0.0") == expected_manifest(
+        "samepkg", "1.0.0", URL, TWICE
+    )
+    assert entry.joinpath("Cargo.lock").read_bytes() == LAST_COPY
+    index = _index_of(entry)
+    assert index["format"] == 2
+    assert index["looked_for"] == list(EVERY_LOCKFILE)
+    assert index["lockfiles"] == ["Cargo.lock"]
+    assert converter.refused_inputs == []
+    assert not _stale_warnings(capture)
+
+
+def test_an_entry_from_an_earlier_harvest_is_served_offline_and_named(
+    tmp_path, monkeypatch, capture
+):
+    _earlier_entry(tmp_path, PIN, {"Cargo.lock": FIRST_COPY})
+    converter, served = _build(tmp_path, monkeypatch, TWICE, offline=True)
+
+    converter.convert()
+
+    assert served.calls == []
+    harvested = harvest_dir(converter, "samepkg", "1.0.0")
+    assert harvested.joinpath("Cargo.lock").read_bytes() == FIRST_COPY
+    assert converter.refused_inputs == []
+    assert _stale_warnings(capture) == [
+        _named(EARLIER_VERSION, "the run is offline", PIN)
+    ]
+
+
+def test_a_fetch_that_does_not_match_the_pin_leaves_the_earlier_entry_served(
+    tmp_path, monkeypatch, capture
+):
+    entry = _earlier_entry(tmp_path, PIN, {"Cargo.lock": FIRST_COPY})
+    tampered = bytes([TWICE[0] ^ 1]) + TWICE[1:]
+    converter, served = _build(tmp_path, monkeypatch, TWICE, served_bytes=tampered)
+
+    converter.convert()
+
+    assert served.calls == [URL]
+    harvested = harvest_dir(converter, "samepkg", "1.0.0")
+    assert harvested.joinpath("Cargo.lock").read_bytes() == FIRST_COPY
+    assert converter.refused_inputs == []
+    assert _stale_warnings(capture) == [_named(EARLIER_VERSION, NOT_THE_PIN, PIN)]
+    assert "format" not in _index_of(entry)
+
+
+def test_an_entry_written_for_fewer_lockfiles_is_fetched_again_online(
+    tmp_path, monkeypatch, capture
+):
+    pin = sha256_of(CARGO_AND_GO)
+    entry = warm_cache_entry(
+        tmp_path, pin, {"Cargo.lock": cargo_lock_of("CG")}, looked_for=["Cargo.lock"]
+    )
+    converter, served = _build(tmp_path, monkeypatch, CARGO_AND_GO)
+
+    converter.convert()
+
+    assert served.calls == [URL]
+    both = ["Cargo.lock", "go.sum"]
+    harvested = harvest_dir(converter, "samepkg", "1.0.0")
+    assert sorted(path.name for path in harvested.iterdir()) == sorted(
+        [*both, HARVEST_MANIFEST_NAME]
+    )
+    assert manifest_of(converter, "samepkg", "1.0.0") == expected_manifest(
+        "samepkg", "1.0.0", URL, CARGO_AND_GO, lockfiles=both
+    )
+    index = _index_of(entry)
+    assert index["lockfiles"] == both
+    assert index["looked_for"] == list(EVERY_LOCKFILE)
+    assert converter.refused_inputs == []
+    assert not _stale_warnings(capture)
+
+
+def test_an_entry_written_for_other_lockfiles_is_not_an_empty_answer_offline(
+    tmp_path, monkeypatch, capture
+):
+    pin = sha256_of(CARGO_ONLY)
+    warm_cache_entry(tmp_path, pin, {}, looked_for=["package-lock.json"])
+    converter, served = _build(tmp_path, monkeypatch, CARGO_ONLY, offline=True)
+
+    results = converter.convert()
+
+    assert results == []
+    assert served.calls == []
+    (record,) = converter.refused_inputs
+    assert record.reason == _record_text(
+        "offline mode is active and the cached harvest of its pinned sdist was "
+        "written for fewer lockfiles than this run asks for",
+        pin,
+    )
+    assert "ships no recognized embedded lockfile" not in record.reason
+    assert not _stale_warnings(capture)
+
+
+def test_an_entry_the_harvest_wrote_is_current_on_the_next_run(
+    tmp_path, monkeypatch, capture
+):
+    first, served = _build(tmp_path, monkeypatch, TWICE)
+    first.convert()
+    assert served.calls == [URL]
+    second, served_again = _build(tmp_path, monkeypatch, TWICE)
+
+    second.convert()
+
+    assert served_again.calls == []
+    harvested = harvest_dir(second, "samepkg", "1.0.0")
+    assert harvested.joinpath("Cargo.lock").read_bytes() == LAST_COPY
+    assert second.refused_inputs == []
+    assert not _stale_warnings(capture)
+
+
+def test_a_stale_entry_whose_bytes_do_not_match_is_still_evicted(
+    tmp_path, monkeypatch, capture
+):
+    entry = _earlier_entry(tmp_path, PIN, {"Cargo.lock": FIRST_COPY})
+    entry.joinpath("Cargo.lock").write_bytes(b"not what was cached\n")
+    converter, served = _build(tmp_path, monkeypatch, TWICE, offline=True)
+
+    results = converter.convert()
+
+    assert results == []
+    assert served.calls == []
+    assert not entry.exists()
+    assert not harvest_dir(converter, "samepkg", "1.0.0").exists()
+    (record,) = converter.refused_inputs
+    assert record.reason == _record_text(
+        "offline mode is active and the harvest cache holds no entry for its "
+        "pinned sdist",
+        PIN,
+    )
+    assert not _stale_warnings(capture)
+
+
+def test_an_entry_written_for_fewer_lockfiles_is_served_offline_and_named(
+    tmp_path, monkeypatch, capture
+):
+    pin = sha256_of(CARGO_AND_GO)
+    warm_cache_entry(
+        tmp_path,
+        pin,
+        {"Cargo.lock": cargo_lock_of("CG")},
+        looked_for=["Cargo.lock", CANARY],
+    )
+    converter, served = _build(tmp_path, monkeypatch, CARGO_AND_GO, offline=True)
+
+    converter.convert()
+
+    assert served.calls == []
+    harvested = harvest_dir(converter, "samepkg", "1.0.0")
+    assert sorted(path.name for path in harvested.iterdir()) == [
+        "Cargo.lock",
+        HARVEST_MANIFEST_NAME,
+    ]
+    assert converter.refused_inputs == []
+    assert _stale_warnings(capture) == [
+        _named(
+            "was written for Cargo.lock and not for go.sum, package-lock.json",
+            "the run is offline",
+            pin,
+        )
+    ]
+    assert_not_echoed(ash_messages(capture))
+
+
+def test_a_harvest_that_raises_leaves_the_earlier_entry_served_and_unchanged(
+    tmp_path, monkeypatch, capture
+):
+    entry = _earlier_entry(tmp_path, PIN, {"Cargo.lock": FIRST_COPY})
+    before = {path.name: path.read_bytes() for path in entry.iterdir()}
+
+    def raising(*_args, **_kwargs):
+        raise RuntimeError(CANARY)
+
+    converter, served = _build(tmp_path, monkeypatch, TWICE)
+    monkeypatch.setattr(harvester_module, "harvest_lockfiles_from_sdist", raising)
+
+    converter.convert()
+
+    assert served.calls == [URL]
+    harvested = harvest_dir(converter, "samepkg", "1.0.0")
+    assert harvested.joinpath("Cargo.lock").read_bytes() == FIRST_COPY
+    assert converter.refused_inputs == []
+    assert _stale_warnings(capture) == [
+        _named(EARLIER_VERSION, "the harvest raised RuntimeError", PIN)
+    ]
+    assert {path.name: path.read_bytes() for path in entry.iterdir()} == before
+    assert_not_echoed(ash_messages(capture))
+
+
+def test_a_size_claim_over_the_bound_leaves_the_earlier_entry_served(
+    tmp_path, monkeypatch, capture
+):
+    limit_mb = get_default_config().scanners.syft.options.sdist_harvest.max_sdist_mb
+    _earlier_entry(tmp_path, PIN, {"Cargo.lock": FIRST_COPY})
+    converter, served = _build(
+        tmp_path, monkeypatch, TWICE, size=limit_mb * 1024 * 1024 + 1
+    )
+
+    converter.convert()
+
+    assert served.calls == []
+    harvested = harvest_dir(converter, "samepkg", "1.0.0")
+    assert harvested.joinpath("Cargo.lock").read_bytes() == FIRST_COPY
+    assert converter.refused_inputs == []
+    assert _stale_warnings(capture) == [
+        _named(
+            EARLIER_VERSION,
+            "its pinned sdist is larger than the configured bound "
+            "(scanners.syft.options.sdist_harvest.max_sdist_mb)",
+            PIN,
+        )
+    ]
+
+
+def test_a_cold_miss_whose_fetch_fails_is_still_a_record_and_names_no_entry(
+    tmp_path, monkeypatch, capture
+):
+    tampered = bytes([TWICE[0] ^ 1]) + TWICE[1:]
+    converter, served = _build(tmp_path, monkeypatch, TWICE, served_bytes=tampered)
+
+    results = converter.convert()
+
+    assert results == []
+    assert served.calls == [URL]
+    (record,) = converter.refused_inputs
+    assert record.reason == _record_text(NOT_THE_PIN, PIN)
+    assert not _stale_warnings(capture)
+    cache = tmp_path.joinpath("xdg-cache")
+    assert not list(cache.glob("**/cached-lockfiles.json"))
+
+
+@pytest.mark.parametrize("kind", sorted(NOT_CURRENT))
+def test_an_entry_whose_index_is_not_current_is_fetched_again_online(
+    tmp_path, monkeypatch, kind
+):
+    warm_cache_entry(tmp_path, PIN, {"Cargo.lock": FIRST_COPY}, **NOT_CURRENT[kind])
+    converter, served = _build(tmp_path, monkeypatch, TWICE)
+
+    converter.convert()
+
+    assert served.calls == [URL]
+    harvested = harvest_dir(converter, "samepkg", "1.0.0")
+    assert harvested.joinpath("Cargo.lock").read_bytes() == LAST_COPY
+
+
+def test_an_entry_looked_for_at_least_what_the_run_asks_is_current(
+    tmp_path, monkeypatch, capture
+):
+    warm_cache_entry(
+        tmp_path,
+        PIN,
+        {"Cargo.lock": FIRST_COPY},
+        looked_for=[*EVERY_LOCKFILE, "yarn.lock"],
+    )
+    converter, served = _build(tmp_path, monkeypatch, TWICE)
+
+    converter.convert()
+
+    assert served.calls == []
+    harvested = harvest_dir(converter, "samepkg", "1.0.0")
+    assert harvested.joinpath("Cargo.lock").read_bytes() == FIRST_COPY
+    assert converter.refused_inputs == []
+    assert not _stale_warnings(capture)
