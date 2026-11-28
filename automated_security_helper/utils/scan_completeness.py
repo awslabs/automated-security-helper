@@ -1054,6 +1054,11 @@ def scanners_that_could_not_stop(
     not a stop that failed. One reason per scanner: they all name the same
     ending, and the exit-code arm prints each row once.
 
+    A scanner's entry holds its per-target reports as an object. An entry that
+    is null, or a list (the scanner's own list-form report of findings, which
+    the results model reads as it stands), holds none and is passed over
+    without a line. Any other value that is not an object is named.
+
     Every report of a scanner is read, so a record that is no reason is named
     whatever its place among the reports. The row's reason is the first record
     that is text. A record that is neither text nor ``None`` (a boolean, a
@@ -1074,6 +1079,13 @@ def scanners_that_could_not_stop(
     if not isinstance(reports_by_scanner, dict):
         return rows
     for scanner, reports in reports_by_scanner.items():
+        if reports is None or isinstance(reports, list):
+            # The two shapes the results model reads as they stand
+            # (AshAggregatedResults.to_flat_vulnerabilities): a null entry is
+            # skipped, and a list is a list-form report of findings. Neither
+            # holds a per-target stop record, so there is nothing here to read
+            # and nothing to say.
+            continue
         if not isinstance(reports, dict):
             ASH_LOGGER.warning(
                 f"additional_reports[{scanner!r}] is a {type(reports).__name__}, "
