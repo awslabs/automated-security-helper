@@ -1,10 +1,11 @@
 """How the provenance stamp reads harvest manifests, as it reads them today.
 
 These cases record the current rules so a later change to them is visible: where
-manifests are read from, which fields are checked, and what happens to a
-manifest that cannot be read. One manifest of three is rewritten in each case.
-A manifest that cannot be read is skipped with a debug line, the others are
-kept, and the components of the skipped one stay in the SBOM.
+manifests are read from, which directory names a manifest is keyed by, which
+fields are checked, and what happens to a manifest that cannot be read. One
+manifest of three is rewritten in each case. A manifest that cannot be read is
+skipped with a debug line, the others are kept, and the components of the
+skipped one stay in the SBOM.
 """
 
 import json
@@ -13,12 +14,18 @@ from dataclasses import asdict
 
 import pytest
 
+from automated_security_helper.schemas.cyclonedx_bom_1_6_schema import CycloneDXReport
 from automated_security_helper.utils.log import ASH_LOGGER
 from automated_security_helper.utils.sdist_harvest import (
     HARVEST_DIR_NAME,
     HARVEST_MANIFEST_NAME,
+    PROPERTY_PARENT_PURL,
+    PROPERTY_SDIST_SHA256,
+    PROPERTY_SOURCE_URL,
     HarvestManifest,
+    _harvest_owner_of,
     harvest_manifests_under,
+    stamp_harvested_components,
 )
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     LONE_SURROGATE,
@@ -160,6 +167,43 @@ def test_a_manifest_one_level_too_shallow_is_not_read(work, capture):
     assert_no_ash_warning(capture)
 
 
+def test_manifests_with_the_same_package_and_version_in_two_directories_are_both_read(
+    work, capture
+):
+    later_directory = "2.0.0-0123456789ab"
+    later = HarvestManifest(
+        package="betapkg",
+        version="2.0.0",
+        parent_purl="pkg:pypi/betapkg@2.0.0",
+        sdist_url="https://mirror.test.invalid/betapkg-2.0.0.tar.gz",
+        sdist_sha256=sha256_of("betapkg-later"),
+        lockfiles=["go.sum"],
+    )
+    path = _manifest_path(work, "betapkg", later_directory)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_text(path, later.to_json() + "\n")
+
+    found = harvest_manifests_under(work)
+
+    expected = _view(GOOD)
+    expected[f"betapkg/{later_directory}"] = asdict(later)
+    assert _view(found) == expected
+    assert_no_ash_warning(capture)
+
+
+def test_a_manifest_is_keyed_by_the_directory_that_holds_it(work, capture):
+    document = _bad_document()
+    document.update(package="gammapkg", version="9.9.9")
+    write_text(_manifest_path(work, "alphapkg", "1.0.0"), json.dumps(document))
+
+    found = harvest_manifests_under(work)
+
+    expected = _view(GOOD)
+    expected["alphapkg/1.0.0"] = document
+    assert _view(found) == expected
+    assert_no_ash_warning(capture)
+
+
 def _kept(work, capture, edit):
     document = _bad_document()
     edit(document)
@@ -225,4 +269,71 @@ def test_the_unmodified_manifests_are_all_read_without_a_report(work, capture):
     found = harvest_manifests_under(work)
 
     assert _view(found) == _view(GOOD)
+    assert_no_ash_warning(capture)
+
+
+def _report_with_a_package_at(location):
+    """An SBOM model with one npm package, located where syft lists it."""
+    return CycloneDXReport.model_validate(
+        {
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "version": 1,
+            "components": [
+                {
+                    "type": "library",
+                    "bom-ref": "pkg:npm/left-pad@1.1.3",
+                    "name": "left-pad",
+                    "version": "1.1.3",
+                    "purl": "pkg:npm/left-pad@1.1.3",
+                    "properties": [
+                        {"name": "syft:location:0:path", "value": location},
+                    ],
+                }
+            ],
+        }
+    )
+
+
+def test_a_manifest_in_an_overflow_directory_is_not_read_and_stamps_nothing(
+    tmp_path, capture
+):
+    work = tmp_path / "work"
+    overflow = work / "sdist-lock-harvester" / HARVEST_DIR_NAME / "p" / "1.0"
+    overflow = overflow / "overflow-1"
+    overflow.mkdir(parents=True)
+    write_text(overflow / HARVEST_MANIFEST_NAME, _good("p", "1.0").to_json() + "\n")
+    write_text(overflow / "package-lock.json", "{}\n")
+    location = "/" + (overflow / "package-lock.json").relative_to(work).as_posix()
+
+    assert harvest_manifests_under(work) == {}
+    report = _report_with_a_package_at(location)
+
+    assert stamp_harvested_components(report, work) == 0
+    (component,) = report.components
+    assert not [
+        prop for prop in component.properties if prop.name == PROPERTY_SDIST_SHA256
+    ]
+    assert_no_ash_warning(capture)
+
+
+def test_an_overflow_lockfile_belongs_to_the_directory_that_holds_its_manifest(
+    work, capture
+):
+    overflow = _manifest_path(work, *BAD).parent / "overflow-1" / "package-lock.json"
+    overflow.parent.mkdir()
+    write_text(overflow, "{}\n")
+    location = "/" + overflow.relative_to(work).as_posix()
+
+    found = harvest_manifests_under(work)
+
+    assert _view(found) == _view(GOOD)
+    assert _harvest_owner_of(location) == BAD
+    report = _report_with_a_package_at(location)
+    assert stamp_harvested_components(report, work) == 1
+    (component,) = report.components
+    stamped = {prop.name: prop.value for prop in component.properties}
+    assert stamped[PROPERTY_SDIST_SHA256] == GOOD[BAD].sdist_sha256
+    assert stamped[PROPERTY_PARENT_PURL] == GOOD[BAD].parent_purl
+    assert stamped[PROPERTY_SOURCE_URL] == GOOD[BAD].sdist_url
     assert_no_ash_warning(capture)

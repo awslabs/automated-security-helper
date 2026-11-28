@@ -132,10 +132,11 @@ def test_a_resources_block_written_twice_with_a_list_last_is_named_twice(
     model = get_model_from_template_text(text, tmp_path / "src" / "stack.yaml")
 
     assert model is None
-    assert_ash_warning_naming(
+    repeated = assert_ash_warning_naming(
         capture, "key 'Resources' appears more than once at the top level"
     )
-    assert_ash_warning_naming(capture, "stack.yaml", NOT_A_MAPPING)
+    not_a_mapping = assert_ash_warning_naming(capture, "stack.yaml", NOT_A_MAPPING)
+    assert repeated is not not_a_mapping
     assert_not_echoed(ash_messages(capture))
 
 

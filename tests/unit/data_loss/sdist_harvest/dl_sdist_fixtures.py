@@ -13,7 +13,7 @@ import json
 import tarfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
 
 import pytest
 
@@ -95,11 +95,35 @@ def sdist_for(
     }
 
 
+def _toml_string(value: str) -> str:
+    """A TOML basic string holding *value*, in ASCII.
+
+    The quote and the backslash are escaped, and so is every control character
+    and every character outside ASCII. A character above U+FFFF is written as an
+    8-digit escape; a lone surrogate keeps the 4-digit escape, which TOML
+    refuses, so a row that plants one tests the refusal of the whole lockfile.
+    """
+    backslash = chr(92)
+    pieces = ['"']
+    for character in value:
+        code = ord(character)
+        if character in ('"', backslash):
+            pieces.append(backslash + character)
+        elif code < 0x20 or 0x7F <= code <= 0xFFFF:
+            pieces.append(f"{backslash}u{code:04x}")
+        elif code > 0xFFFF:
+            pieces.append(f"{backslash}U{code:08x}")
+        else:
+            pieces.append(character)
+    pieces.append('"')
+    return "".join(pieces)
+
+
 def _toml_value(value: Any) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, str):
-        return json.dumps(value)
+        return _toml_string(value)
     if isinstance(value, (int, float)):
         return repr(value)
     if isinstance(value, list):
@@ -276,6 +300,51 @@ class ServedSdists:
         return io.BytesIO(self.payloads[url])
 
 
+ANY_COMPONENT = "*"
+"""A name in a ``fail_one_write`` tail that matches any one path component."""
+
+
+def fail_one_write(
+    monkeypatch: pytest.MonkeyPatch, tail: Sequence[str], error: BaseException
+) -> List[Path]:
+    """Make the harvester's first write of one file raise *error*.
+
+    The two helpers the harvester writes with, one for a lockfile's bytes and one
+    for a manifest's text, are wrapped: the first call whose target path ends in
+    the names of *tail* raises *error* before anything is written, and every
+    other call is the real one. A name in *tail* that is ``*`` matches any one path
+    component, so a write is named by its file and the package directory above it
+    whatever the version directory is called; such a tail never matches a write
+    into the cache entry, whose path holds no package directory. The list it
+    returns holds the target of the call that failed, so a row can check that
+    the failure was injected.
+    """
+    wanted = tuple(tail)
+    failed: List[Path] = []
+
+    def ends_with_tail(target: Path) -> bool:
+        parts = target.parts[-len(wanted) :]
+        return len(parts) == len(wanted) and all(
+            name in (ANY_COMPONENT, part) for name, part in zip(wanted, parts)
+        )
+
+    def failing(real: Callable[..., Any]) -> Callable[..., Any]:
+        def write(path: Path, *args: Any, **kwargs: Any) -> Any:
+            target = Path(path)
+            if not failed and ends_with_tail(target):
+                failed.append(target)
+                raise error
+            return real(path, *args, **kwargs)
+
+        return write
+
+    for helper in ("write_bytes_atomically", "write_text_atomically"):
+        monkeypatch.setattr(
+            harvester_module, helper, failing(getattr(harvester_module, helper))
+        )
+    return failed
+
+
 def harvester(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -324,12 +393,74 @@ def manifest_of(converter: SdistLockHarvester, name: str, version: str) -> dict:
     )
 
 
-def expected_manifest(name: str, version: str, url: str, payload: bytes) -> dict:
+def expected_manifest_for_pin(
+    name: str,
+    version: str,
+    url: str,
+    pin: str,
+    lockfiles: Sequence[str] = ("Cargo.lock",),
+) -> dict:
+    """The manifest of a harvest of the sdist pinned by *pin* (a sha256)."""
     return {
         "package": name,
         "version": version,
         "parent_purl": f"pkg:pypi/{name}@{version}",
         "sdist_url": url,
-        "sdist_sha256": sha256_of(payload),
-        "lockfiles": ["Cargo.lock"],
+        "sdist_sha256": pin,
+        "lockfiles": list(lockfiles),
     }
+
+
+def expected_manifest(
+    name: str,
+    version: str,
+    url: str,
+    payload: bytes,
+    lockfiles: Sequence[str] = ("Cargo.lock",),
+) -> dict:
+    return expected_manifest_for_pin(name, version, url, sha256_of(payload), lockfiles)
+
+
+EVERY_LOCKFILE = ("Cargo.lock", "go.sum", "package-lock.json")
+"""The lockfile names the harvest looks for when every ecosystem is on."""
+
+NO_FIELD = object()
+"""A value that makes ``warm_cache_entry`` leave a field out of the index."""
+
+
+def warm_cache_entry(
+    tmp_path: Path,
+    pin: str,
+    files: Dict[str, bytes],
+    *,
+    index_format: Any = harvester_module._CACHE_FORMAT,
+    looked_for: Any = EVERY_LOCKFILE,
+) -> Path:
+    """Write the cache entry a harvest of the sdist pinned by *pin* leaves behind.
+
+    The entry is where the harvester reads it (under the ``XDG_CACHE_HOME`` the
+    ``harvester`` fixture sets): *files*, a name-to-bytes mapping, beside an index
+    that lists them with the real digest of each. ``index_format`` and
+    ``looked_for`` are the index fields a current entry carries, by default;
+    ``NO_FIELD`` leaves either one out, as an entry written before they existed
+    has none, and any other value is written as given. A pin whose entry is warm
+    needs no fetch, so the sdist behind it is never served. Returns the entry's
+    directory.
+    """
+    entry = tmp_path / "xdg-cache" / "ash" / "sdist-harvest" / pin
+    entry.mkdir(parents=True, exist_ok=True)
+    for name, data in files.items():
+        (entry / name).write_bytes(data)
+    index: Dict[str, Any] = {
+        "sha256": pin,
+        "lockfiles": sorted(files),
+        "digests": {name: sha256_of(data) for name, data in files.items()},
+    }
+    if index_format is not NO_FIELD:
+        index["format"] = index_format
+    if looked_for is not NO_FIELD:
+        index["looked_for"] = looked_for
+    (entry / "cached-lockfiles.json").write_text(
+        json.dumps(index) + "\n", encoding="utf-8"
+    )
+    return entry
