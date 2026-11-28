@@ -204,6 +204,26 @@ def test_the_changelog_gives_no_severity_only_to_the_human_listings():
     )
 
 
+def test_the_changelog_names_the_one_input_whose_exit_code_changes():
+    """At the default threshold the exit code changes for one input, a result of
+    these kinds with an explicit null level and no ``issue_severity`` that names a
+    severity; the entry says so and no longer says the exit code does not change."""
+    changelog = " ".join(
+        (Path(__file__).resolve().parents[3] / "CHANGELOG.md")
+        .read_text(encoding="utf-8")
+        .split()
+    )
+
+    assert "`MEDIUM`, the exit code does not change." not in changelog
+    assert (
+        "At the default threshold, `MEDIUM`, the exit code changes for one input: a "
+        "result of these kinds that sets its level to `null` and declares no "
+        "`issue_severity` that names an ASH severity. It states no finding, yet its "
+        "severity reads `MEDIUM`, so it failed that threshold unless it was "
+        "suppressed, and it no longer does." in changelog
+    )
+
+
 # --- the emitter ----------------------------------------------------------------
 
 
