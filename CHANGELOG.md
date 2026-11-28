@@ -565,6 +565,148 @@
   install command cut off in the middle of its tag, so it failed on this branch. It
   passes now, and the journey test still fails when the README's install line names no
   release tag.
+- A scanner's refusal of an operating system now comes from the support register.
+  `ScannerPluginBase.unsupported_platform_reason()` keeps its signature, and its default
+  asks `platform_skip_reason` in
+  `automated_security_helper/base/scanner_operational_facets.py` for the first row, worst
+  level first, whose behavior skips the scanner and whose facts match the system that
+  `read_host_facts()` reports. The hook no longer reads `platform.system`. A failure to
+  read the register or the host is logged at debug level and answers that nothing is
+  refused, so the question never stops a scan, and an override in a scanner package
+  still wins. The semgrep and GuardDog overrides are gone. Their skip text is word for
+  word what they returned, and it comes from the rows `scanner.semgrep.windows` and
+  `scanner.guarddog.windows`. `scanner_support_register` builds the register that a
+  decision reads. It holds the rows a scanner declares on the new
+  `PlatformsFacet.support` field and the rows derived from what each scanner already
+  declares: a no-build row for each system and CPU pair that a pinned binary leaves out,
+  a pinned-runtime row with its polyfill for a scanner whose pin asks for another Python,
+  and a shim row with its polyfill for each polyfill row.
+  `ScannerPluginBase.support_facts()` returns no facts by default, and GuardDog's reports
+  which sandbox ran its scan (`tool_sandbox`: `own`, `replaced` or `unavailable`). The
+  register and the host reader stay unloaded until a decision reads them, which tests
+  that import in a fresh process pin. `scripts/_support_model.py` reads a refusal through
+  `platform_refusal(scanner, os_name)` in place of patching `platform.system`, and the
+  closed vocabulary of a matrix cell accepts `polyfill:`, `degraded:` and `unsupported:`
+  phrases. `scripts/_install_routes.py` asks the register about a scanner that keeps the
+  default hook. No generated page changes with it. `tests/utils/planted_host.py` plants
+  the host for a test. `tests/unit/plugin_modules/test_scanner_support_rows.py`,
+  `tests/unit/base/test_support_register.py`,
+  `tests/unit/core/phases/test_scanner_platform_support.py`,
+  `tests/unit/test_support_matrices.py` and `tests/unit/test_install_routes.py` cover it.
+- The support matrix's scanner table reads more of what each scanner declares. In
+  `docs/content/reference/support-matrix.md` it now has a column for the install route
+  (a word from the route reader, never a command), one for which of the dependencies
+  install command, Homebrew and Nix manage the tool, one for whether the tool is in the
+  container image (`in image`, or `not in image` with the reason), one each for the
+  external programs it needs and its prerequisites, one for how the docs examples install
+  it, and two for the C library that each pinned Linux download links against, on x86-64
+  and on arm64. A scanner that the install plan does not cover reads
+  `not in the install plan`. The new columns are in the docs view only. The README view
+  keeps its four columns, and its install methods cell now holds the route word.
+  `scripts/_matrix_scan.py` also builds two new families, `target-kinds` (a row for each
+  target kind, listing the scanners that claim it or the reason none does) and
+  `offline-behavior` (a row for each scanner manifest: its outcome offline, its network
+  use, fetches, prefetch, the sandbox's network and the content databases with their age
+  bound). Each has a README view and a docs view, and `scripts/_matrix_destinations.py`
+  lists no page for either yet. A cell comes from a register or from the install plan and
+  never from a built scanner's install text, every state cell is a phrase of the closed
+  list, a held scanner's reason is not printed, and a bad cell is refused by the name of
+  its column. `tests/unit/test_matrix_scan.py` and `tests/unit/test_support_matrices.py`
+  cover it.
+- Docs examples run in the environment that provides what they need. A `run` marker
+  takes a `needs=<capability>[,<capability>]` key. `DOC_CAPABILITIES` in
+  `scripts/docs_checks.py` closes the list of seven capabilities, and `DOC_LANES` closes
+  the list of seven environments that run examples, called lanes in the guide and the
+  code. A block with no `needs` runs in `docs-examples`. Any other block goes to the
+  smallest environment that provides every capability it names, where size is the number
+  of capabilities an environment provides. The markers check reports an unknown, empty or
+  repeated name, a set that no environment provides and a set that two environments of
+  one size provide. A session runs in one environment, so a new session starts at each
+  change of environment whether or not the block says `fresh`, and the markers check
+  reports the line of a block that changes environment without `fresh`. A run picks its
+  environment with `--docs-lane` or `ASH_DOCS_LANE`, the option first. With neither it
+  runs `docs-examples`, so the job that runs today runs what it ran before, and a name
+  that is empty or not registered stops the run and lists the registered names. Each
+  environment names the commands its sessions need on the session `PATH`, and a run ends
+  with exit 4 naming any that are missing. The examples test has one case for each page
+  and session of the selected environment, with ids of the form `<page>#session-<n>`. A
+  new test, `tests/unit/docs/test_docs_lanes.py`, reads every workflow through
+  `scripts/_ci_matrix.py`. It fails on a job that names an unknown environment, sets one
+  for a whole workflow, names one in a command line or uses a matrix it cannot read. A
+  registered environment that no workflow runs is inactive. The corpus census counts its
+  blocks as not run and reports counts for each environment that add up to the total. The
+  contributing guide to the docs checks has the tables of capabilities and environments,
+  the routing and session rules, the selection options, how a workflow job names its
+  environment and the rule for an inactive one. `tests/unit/test_docs_checks_can_fail.py`,
+  `tests/unit/test_docs_corpus_census.py`,
+  `tests/integration/docs/test_docs_runner_can_fail.py` and
+  `tests/integration/docs/test_docs_examples.py` cover the rest.
+- ASH's own container image can be built with buildah. `BuildEngine.BUILDAH` in
+  `automated_security_helper/core/enums.py` names it, and `run_ash_container` takes it as
+  `build_engine`. Nothing picks it unless the caller names it, and it is in neither
+  `ContainerEngine` nor the runner candidates. A call that builds looks buildah up first,
+  and a host without it exits 1 with a message that adds, on macOS and Windows, that
+  buildah runs on Linux only. buildah builds with `--layers` right after `build`, and a
+  custom containerfile adds `--pull=missing` because it starts from the image the first
+  build wrote. ASH adds no `--format`, `--isolation`, `--storage-driver` or `--root`, and
+  `OCI_RUNNER_WRAPPER` prefixes the buildah and podman calls alike. buildah runs nothing,
+  so podman runs the scan. A call that builds and runs and names no runner tries podman
+  first, and a run engine other than podman, named or found, is refused with exit 3
+  before anything is built. After the build ASH asks podman whether it holds the image
+  that the run will take (`podman image exists`), and when it does not, ASH exits 1 with a
+  message that names another user, another `storage.conf` and a wrapper on one side only.
+  `--no-run` builds with buildah alone and looks up no run engine. `.ash.lock` holds the
+  refreshed entry for `automated_security_helper/interactions/run_ash_container.py`.
+  `tests/unit/interactions/test_buildah_engine.py`,
+  `tests/unit/characterization/test_build_engine_cells.py`,
+  `tests/unit/interactions/test_build_engine_seam.py` and
+  `tests/unit/base/test_register_bindings.py` cover it, and none of them starts a real
+  buildah, podman or Docker.
+- Added `tests/unit/plugin_manifests/test_alpha_pages.py`, which fails when an alpha
+  scanner's manifest does not own exactly one plugin page in
+  `docs/content/docs/plugins/alpha`, or when `scanner_page()` in
+  `scripts/generate_scanner_reference.py` resolves the scanner to another page. A
+  manifest owns a page when its `file_ownership` names it. A scanner's page is
+  `<scanner name>-plugin.md` or `<module>-plugin.md`, with the module name read without
+  its `ash_` and `_plugins`, and a `-setup` companion page (Snyk Code has one) does not
+  count as a second page. A page named any other way gets no link in the scanner
+  reference or the support matrix, and nothing else notices. The test reads the scanners
+  from `MANIFESTS` in `automated_security_helper/plugin_manifests/alpha.py`, so an alpha
+  scanner admitted later gets its own case with no edit here. Planted manifests in a
+  temporary docs root show it refusing a page named by neither form, a page the tree does
+  not have, a second page, no page, a lone companion and a page that a page of the other
+  form shadows, and each of those has twins that pass.
+- Added a collector for the environment matrices, `scripts/_matrix_env.py`, with
+  `tests/unit/test_matrix_env.py`. `COLLECTOR` (named `environments`) returns five typed
+  matrices, each with a README view and a docs view. `ash-platforms` has a row for each of
+  the seven platforms the install page names (Linux on x86-64, arm64 and musl, macOS on
+  Apple silicon and on Intel, Windows on x86-64 and on arm64). `python-versions` has a row
+  for every minor version that `requires-python` admits, with the interpreter each
+  install route brings and the scanners pinned to another interpreter.
+  `ash-install-channels` has the nine rows of the install page's method table. `extras`
+  has a row for each extra of `[project.optional-dependencies]`, with the platform caveat
+  read from the platform wheels record. `ash-version-upgrades` has a row for each arm of
+  the upgrade-path workflow. The declared columns are transcribed once from
+  `docs/content/how-to/install.md.template`, and a test binds each to the page text or to
+  what it describes. The evidence columns (tested in CI, runner images, CI Python) are
+  read only through `scripts/_ci_matrix.py`, and a platform or method that no workflow
+  runs reads `not tested`. A matrix is refused with a named `ModelError` when an install
+  method has no channel row, an extra has no purpose row or a purpose row names no extra,
+  a runner label is not in the runner table, a Linux image has no recorded C library, an
+  evidence job has a job-level `if`, a `container` or a reusable workflow, an evidence
+  pattern matches no job, or `requires-python` has a shape the reader does not know. No
+  support policy changes, and nothing renders these matrices into a page yet: the checks
+  of the Python rows against `requires-python`, of the extras against `pyproject.toml`
+  and of the upgrade arms against the workflow turn on when a page registers one of the
+  five.
+- The vocabulary drift test, `tests/unit/vocab/test_facets_vocab_drift.py`, lets
+  `automated_security_helper/models/asharp_model.py` spell `"polyfill"` as a field name.
+  `SupportNotice` has a field called `polyfill`, the id of the stand-in that a polyfilled
+  notice names, and the validator that holds its text fields to no local path lists them
+  by name. The test read that string as a spelling of `CompatResolution.POLYFILL` and
+  failed on this branch. The registry entry for `CompatResolution` now has an allowlist
+  entry for that file with its reason, so a spelling of the value in any other file still
+  fails.
 
 ### Deprecations
 
