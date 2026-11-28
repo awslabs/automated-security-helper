@@ -19,6 +19,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.utils.preinstalled_tools import REQUIRE_PREINSTALLED, required_tools
+
 pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -225,6 +227,16 @@ class TestSandboxParityLeg:
         Its tests skip without unshare, ggshield or the pinned version, and fail
         instead where ASH_REQUIRE_REAL_SCANNER_TESTS is set. Without these steps
         every job would skip them and nothing would run them.
+
+        The three steps come after the step that compares every scanner with and
+        without the sandbox. The unshare probe can lift the AppArmor userns
+        restriction for the whole runner, and after the comparison that lift cannot
+        change what the comparison's bwrap ran under.
+
+        The step that runs the module also names ggshield in
+        ASH_REQUIRE_PREINSTALLED_TOOLS, which the integration suite's guard reads. A
+        ggshield the install did not leave on PATH then fails the run, where it would
+        have been installed again into each test's own home.
         """
         job = yaml.safe_load(UNIFIED.read_text())["jobs"]["sandbox-scanner-parity"]
         steps = job["steps"]
@@ -238,14 +250,22 @@ class TestSandboxParityLeg:
             assert len(found) == 1, (needles, found)
             return found[0]
 
+        compare = only("python scripts/verify_sandbox_scanner_parity.py")
         probe = only("unshare -rn", "apparmor_restrict_unprivileged_userns")
         install = only("ash dependencies install --tool ggshield", GGSHIELD_MODULE)
         run = only(GGSHIELD_TEST, "--run-integration")
-        assert probe < install < run
+        assert compare < probe < install < run
         for index in (probe, install, run):
             assert steps[index].get("if") == "runner.os == 'Linux'", steps[index]
         for option in ("--no-cov", "-p no:randomly", "-n 0"):
             assert option in steps[run]["run"], option
         assert steps[run]["env"]["ASH_REQUIRE_REAL_SCANNER_TESTS"] == "1"
+        # The value is read the way the integration suite's guard reads it
+        # (tests/utils/preinstalled_tools.py): names split on commas.
+        env = {name: str(value) for name, value in steps[run]["env"].items()}
+        assert "ggshield" in required_tools(env), (
+            f"{REQUIRE_PREINSTALLED} on the step that runs the module names "
+            f"{sorted(required_tools(env))}, not ggshield"
+        )
         # The job holds no GitGuardian key: the test gives ggshield a dummy one.
         assert "GITGUARDIAN" not in str(steps)

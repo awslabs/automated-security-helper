@@ -2018,18 +2018,6 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
             bwrap --unshare-all --ro-bind / / --proc /proc --dev /dev true
           fi
-      # The ggshield offline test further down runs ggshield under `unshare -rn`. The
-      # check above probes bwrap, and lifts the restriction only when bwrap is refused,
-      # so unshare gets a probe of its own. A second refusal fails this step, because
-      # that test must run in this job, not skip.
-      - name: Check unshare can create a user and network namespace
-        if: runner.os == 'Linux'
-        run: |
-          if ! unshare -rn true; then
-            echo "::notice::unshare -rn refused; lifting the AppArmor userns restriction for this runner"
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-            unshare -rn true
-          fi
       - name: Install ASH with the cdk extra, and every scanner
         env:
           BETTERLEAKS: ${{ matrix.betterleaks }}
@@ -2102,36 +2090,6 @@ jobs:
             tests/unit/plugin_modules/test_offline_go_toolchain.py \
             tests/unit/plugin_modules/test_offline_trivy_terraform_modules.py \
             --no-cov -p no:randomly -n 0
-      # ggshield is a plugin scanner, so ASH knows its name only once its module is
-      # loaded, and the install loads it with an override, as trivy-repo's does. The
-      # pinned release lands in uv's tool bin directory, which the next step puts on
-      # its PATH. This job holds no GitGuardian key or other secret for ggshield: the
-      # test gives it a dummy key and runs it with no network.
-      - name: Install ggshield
-        if: runner.os == 'Linux'
-        run: |
-          ash dependencies install --tool ggshield \
-            --config-overrides "ash_plugin_modules+=[automated_security_helper.plugin_modules.ash_ggshield_plugins]"
-      # tests/integration/scanners/test_ggshield_walk_and_config_offline.py measures the
-      # pinned ggshield in a network namespace with no route out, so nothing is sent.
-      # Its tests skip where unshare or the pinned ggshield is missing, and
-      # ASH_REQUIRE_REAL_SCANNER_TESTS turns each of those skips into a failure, so a
-      # change to the steps above cannot let them skip here (the pattern of the
-      # real-scanner tests above). The macOS leg does not run it: the module is Linux
-      # only. Every test has a home of its own (tests/conftest.py), where uv's tool
-      # directory is empty, so the installed program is found through PATH, which gains
-      # the real tool bin directory for this step only.
-      - name: Run the ggshield offline test
-        if: runner.os == 'Linux'
-        env:
-          TMPDIR: ${{ runner.temp }}
-          ASH_REQUIRE_REAL_SCANNER_TESTS: "1"
-        run: |
-          export PATH="$HOME/.local/bin:$PATH"
-          uv sync --frozen --extra cdk
-          uv run --frozen pytest \
-            tests/integration/scanners/test_ggshield_walk_and_config_offline.py \
-            --run-integration --no-cov -p no:randomly -n 0
       # Every scanner runs twice over one fixture, with --sandbox off and under the
       # backend, offline and online, and status plus findings must match per scanner.
       # --require names the scanners that must actually have run, so a scanner that
@@ -2159,6 +2117,56 @@ jobs:
             --require "$required" \
             --require-offline trivy-repo \
             --report "$PARITY_REPORT"
+      # The ggshield offline test below runs ggshield under `unshare -rn`. The bwrap
+      # check at the top of this job lifts the AppArmor userns restriction only when
+      # bwrap is refused, so unshare gets a probe of its own. It comes after the
+      # comparison above, so that lifting the restriction cannot change the conditions
+      # the comparison ran under. A second refusal fails this step, because the test
+      # must run in this job, not skip.
+      - name: Check unshare can create a user and network namespace
+        if: runner.os == 'Linux'
+        run: |
+          if ! unshare -rn true; then
+            echo "::notice::unshare -rn refused; lifting the AppArmor userns restriction for this runner"
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            unshare -rn true
+          fi
+      # ggshield is a plugin scanner, so ASH knows its name only once its module is
+      # loaded, and the install loads it with an override, as trivy-repo's does. The
+      # pinned release lands in uv's tool bin directory, which the next step puts on
+      # its PATH. This job holds no GitGuardian key or other secret for ggshield: the
+      # test gives it a dummy key and runs it with no network.
+      - name: Install ggshield
+        if: runner.os == 'Linux'
+        run: |
+          ash dependencies install --tool ggshield \
+            --config-overrides "ash_plugin_modules+=[automated_security_helper.plugin_modules.ash_ggshield_plugins]"
+      # tests/integration/scanners/test_ggshield_walk_and_config_offline.py measures the
+      # pinned ggshield in a network namespace with no route out, so nothing is sent.
+      # Its tests skip where unshare or the pinned ggshield is missing, and
+      # ASH_REQUIRE_REAL_SCANNER_TESTS turns each of those skips into a failure, so a
+      # change to the two steps above cannot let them skip here (the pattern of the
+      # real-scanner tests earlier in this job). The macOS leg does not run it: the
+      # module is Linux only. Every test has a home of its own (tests/conftest.py),
+      # where uv's tool directory is empty, so the installed program is found through
+      # PATH, which gains the real tool bin directory for this step only.
+      # ASH_REQUIRE_PREINSTALLED_TOOLS names ggshield for the integration suite's own
+      # guard (tests/integration/conftest.py): the run fails at its start if ggshield
+      # is found neither by `uv tool list` nor on PATH, and a test fails if it
+      # `uv tool install`s it, so an install that stops reaching the tests shows up
+      # instead of each test installing a copy into its own home.
+      - name: Run the ggshield offline test
+        if: runner.os == 'Linux'
+        env:
+          TMPDIR: ${{ runner.temp }}
+          ASH_REQUIRE_REAL_SCANNER_TESTS: "1"
+          ASH_REQUIRE_PREINSTALLED_TOOLS: ggshield
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          uv sync --frozen --extra cdk
+          uv run --frozen pytest \
+            tests/integration/scanners/test_ggshield_walk_and_config_offline.py \
+            --run-integration --no-cov -p no:randomly -n 0
       # What a sandboxed scanner was refused, from the unified log, and the end of
       # each sandboxed scanner's stderr. System daemons log their own sandbox
       # denials too, so only the processes the scanners run are kept.

@@ -29,11 +29,14 @@ Where it runs. In CI it runs on the Linux (bwrap) leg of the ``sandbox-scanner-p
 job in ash-unified-ci.yml, in the step "Run the ggshield offline test". That leg makes
 sure ``unshare -rn`` works, installs the pinned ggshield with ``ash dependencies
 install --tool ggshield``, and sets ASH_REQUIRE_REAL_SCANNER_TESTS=1, so there a skip
-is a failure: no ``unshare``, ``unshare -rn`` refused, ggshield not installed or not
-found, and a ggshield that is not the pinned version each fail with the reason the
-skip would have given. The macOS leg of that job does not run the module, which is
-Linux only. Everywhere else, the ``integration-test`` job included, the same cases skip
-with their reason.
+is a failure: no ``unshare``, ``unshare -rn`` refused, and a ggshield that is not the
+pinned version each fail with the reason the skip would have given. It sets
+ASH_REQUIRE_PREINSTALLED_TOOLS=ggshield too (tests/integration/conftest.py), so a
+ggshield that is not installed or not found fails the run at its start, and the
+scanner's own install fails the test, where it would have put a copy in the test's
+home. The macOS leg of that job does not run the module, which is Linux only.
+Everywhere else, the ``integration-test`` job included, the same cases skip with their
+reason.
 """
 
 from __future__ import annotations
@@ -403,10 +406,13 @@ def _rejects(route: str) -> bool:
 def _routes_leading_out(run: _Run) -> List[str]:
     """The listed routes that could send traffic somewhere: none, in an offline namespace.
 
-    The IPv4 table of a fresh namespace holds no entry: the kernel may print only the
-    header line, or nothing at all. Its IPv6 table holds the kernel's own entries that
-    reject every lookup (flags 00200200, one for each of its two tables), so a line
-    there leads nowhere when its flags carry RTF_REJECT.
+    On Linux 6.12 a fresh ``unshare -n`` namespace has an empty ``/proc/net/route``,
+    with no header line, because its main table does not exist yet, and its
+    ``/proc/net/ipv6_route`` holds two entries flagged RTF_REJECT (flags 00200200).
+    A check for the IPv4 header alone, for an empty IPv6 table, or for an interface
+    list of exactly ``lo`` (the kernel can add fallback tunnel devices) fails in a
+    namespace that is offline. So this asserts the property itself: no IPv4 entry
+    (a header line is not one), and every IPv6 entry rejects.
     """
     routes = [
         line for line in run.routes if line.strip() and not line.startswith("Iface")
