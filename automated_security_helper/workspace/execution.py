@@ -930,47 +930,100 @@ def workspace_reporter_classes(
         return _reporter_classes_of_run(plan, settings)
 
 
+def _first_project_config(plan: WorkspacePlan, settings: ProjectScanSettings) -> Any:
+    """The first active project's config (:func:`_project_config_with_policy`), or None.
+
+    The run reads two things from it for every project: the operator's
+    ``default_scanners``, and the scanner sections that give a scanner another
+    name. None when no project is active.
+    """
+    active = plan.active_projects
+    if not active:
+        return None
+    return _project_config_with_policy(active[0], settings)
+
+
 def workspace_default_scanners(
-    plan: WorkspacePlan, settings: ProjectScanSettings
+    plan: WorkspacePlan, settings: ProjectScanSettings, config: Any = None
 ) -> ListEdit:
     """The operator's ``default_scanners`` edit, read from the first active project.
 
     ``default_scanners`` is operator-only: a project's own copy is reset to the
     operator's (config/default_scanners_trust.py), so every project resolves the
-    same edit, and the first one's is the run's.
+    same edit, and the first one's is the run's. *config* is that project's config
+    when the caller has resolved it already (:func:`_first_project_config`).
     """
-    active = plan.active_projects
-    if not active:
+    if config is None:
+        config = _first_project_config(plan, settings)
+    if config is None:
         return ListEdit()
-    return ListEdit.from_section(
-        _project_config_with_policy(active[0], settings).default_scanners
-    )
+    return ListEdit.from_section(config.default_scanners)
 
 
-def workspace_scanner_universe(
+def _workspace_scanner_classes(
     plan: WorkspacePlan, settings: ProjectScanSettings
-) -> List[str]:
-    """The declared names of the scanners this workspace's projects can run.
+) -> List[type]:
+    """The scanner classes this workspace's projects can run.
 
-    The fold's universe: ASH's built-in scanners plus those of
-    :func:`workspace_plugin_modules`, read through the scope each project's
-    engine resolves with, as :func:`refuse_unresolvable_scanner_selection` reads
-    them. Read after :func:`prewarm_plugin_registry`, as every caller orders it
-    (the run, the dry run and the MCP workspace tool all prewarm before they
-    settle the selection): a cold registry would answer with no names, and the
-    selection would then stand as given. A class that declares no name is left
-    out: its name is known only to its project's built config.
+    ASH's built-in scanners plus those of :func:`workspace_plugin_modules`, read
+    through the scope each project's engine resolves with.
     """
-    from automated_security_helper.base.plugin_config import declared_plugin_name
     from automated_security_helper.plugins import ash_plugin_manager
     from automated_security_helper.plugins.loader import plugins_of
 
     scope = plugins_of(workspace_plugin_modules(plan, settings))
     with _masked_modules_of_run(plan):
-        scanner_classes = ash_plugin_manager.plugin_modules(
-            "scanner", filter_callback=scope
+        return list(ash_plugin_manager.plugin_modules("scanner", filter_callback=scope))
+
+
+def _selectable_scanner_names(
+    scanner_classes: List[type], config: Any
+) -> List[Optional[str]]:
+    """The name each of *scanner_classes* is selected by; None for a class with none.
+
+    A project's engine selects a scanner by its configured section's ``name``, else
+    by the name its class declares (``base.plugin_config.selectable_plugin_name``,
+    the engine's own rule). Read here from *config*, the first active project's
+    config: a project whose own config renames a scanner otherwise selects it by
+    that project's name, which the workspace's one fold does not see.
+    """
+    from automated_security_helper.base.plugin_config import (
+        read_plugin_section,
+        selectable_plugin_name,
+    )
+
+    return [
+        selectable_plugin_name(
+            plugin_class, read_plugin_section(config, "scanner", plugin_class)[0]
         )
-    names = (declared_plugin_name(plugin_class) for plugin_class in scanner_classes)
+        for plugin_class in scanner_classes
+    ]
+
+
+def workspace_scanner_universe(
+    plan: WorkspacePlan, settings: ProjectScanSettings, config: Any = None
+) -> List[str]:
+    """The names this workspace's projects select their scanners by.
+
+    The fold's universe: ASH's built-in scanners plus those of
+    :func:`workspace_plugin_modules`, read through the scope each project's
+    engine resolves with, as :func:`refuse_unresolvable_scanner_selection` reads
+    them, each under the name the projects' engines select it by
+    (:func:`_selectable_scanner_names`). Folded over the declared names instead,
+    the list handed to every project named a scanner its configuration renames by
+    a name no project's engine matches, and every project left it out. Read after
+    :func:`prewarm_plugin_registry`, as every caller orders it (the run, the dry
+    run and the MCP workspace tool all prewarm before they settle the selection):
+    a cold registry would answer with no names, and the selection would then stand
+    as given. A class with neither a declared nor a configured name is left out:
+    no project's engine can select it by name either. *config* is the first active
+    project's config when the caller has resolved it already.
+    """
+    if config is None:
+        config = _first_project_config(plan, settings)
+    names = _selectable_scanner_names(
+        _workspace_scanner_classes(plan, settings), config
+    )
     return [name for name in names if name is not None]
 
 
@@ -983,7 +1036,8 @@ def settled_scanner_selection(
     check judges is what each project runs: the layers the command line (or the
     MCP tool) gave, the operator's ``default_scanners``
     (:func:`workspace_default_scanners`) and the policy's required scanners,
-    over the workspace's registered scanners (:func:`workspace_scanner_universe`).
+    over the names the projects select the workspace's registered scanners by
+    (:func:`workspace_scanner_universe`).
     A fold that names every one of them is no narrowing, and each project then
     runs every scanner its config enables, the required ones included. The
     command line's exclusions stay in ``excluded_scanners``, where the
@@ -995,7 +1049,10 @@ def settled_scanner_selection(
     layers = settings.selection_layers
     if layers is None:
         return settings
-    operator = workspace_default_scanners(plan, settings)
+    # One read of the first active project's config serves both: the operator's
+    # default_scanners and the names the projects select their scanners by.
+    config = _first_project_config(plan, settings)
+    operator = workspace_default_scanners(plan, settings, config)
     if settings.required_scanner_selection is not None:
         refuse_unmet_selection_marker(
             settings.required_scanner_selection,
@@ -1003,7 +1060,7 @@ def settled_scanner_selection(
             operator.add,
             operator.exclude,
         )
-    universe = workspace_scanner_universe(plan, settings)
+    universe = workspace_scanner_universe(plan, settings, config)
     folded = replace(layers, workspace_required=tuple(plan.required_scanners)).fold(
         universe, operator
     )
@@ -1060,9 +1117,11 @@ def refuse_unresolvable_scanner_selection(
     project's config may narrow further, never widen, so this scope refuses
     nothing a project would run.
 
-    Refused only when the names are certain. A scanner class that declares no
-    name is configured under a name only its built config carries, which this
-    check cannot read, so a selection that matches nothing is deferred to each
+    Judged by the names each project's engine selects by: a scanner section's
+    configured ``name`` where it sets one, else the declared name, read from the
+    first active project's config. Refused only when the names are certain: a
+    scanner class with neither name is known only by the name its constructed
+    instance carries, so a selection that matches nothing is deferred to each
     project's scan phase instead of refused. Every scanner ASH ships declares
     its name, so for stock ASH the deferral never happens.
 
@@ -1070,16 +1129,11 @@ def refuse_unresolvable_scanner_selection(
         ScannerSelectionError: For either case; the CLI exits with the usage-error
             code for it.
     """
-    from automated_security_helper.base.plugin_config import (
-        declared_plugin_name,
-        split_plugin_names,
-    )
+    from automated_security_helper.base.plugin_config import split_plugin_names
     from automated_security_helper.core.scanner_selection import (
         refuse_selection_matching_no_scanner,
     )
-    from automated_security_helper.plugins import ash_plugin_manager
     from automated_security_helper.plugins.enablement import unloaded_opt_in_refusal
-    from automated_security_helper.plugins.loader import plugins_of
 
     settings = settled_scanner_selection(plan, settings)
     # Split as the engine splits, so `--scanners bandit,semgrep` is two names here
@@ -1094,28 +1148,25 @@ def refuse_unresolvable_scanner_selection(
         split_plugin_names(settings.excluded_scanners),
         settings.selection_origin,
     )
-    scope = plugins_of(workspace_plugin_modules(plan, settings))
-    declared_names = []
-    with _masked_modules_of_run(plan):
-        scanner_classes = ash_plugin_manager.plugin_modules(
-            "scanner", filter_callback=scope
-        )
-    for plugin_class in scanner_classes:
-        declared = declared_plugin_name(plugin_class)
-        if declared is None:
-            return
-        declared_names.append(declared)
+    scanner_classes = _workspace_scanner_classes(plan, settings)
+    # Judged by the names each project's engine selects by, as the engine's own
+    # check judges them: judged by the declared names, a configured name every
+    # project runs was refused as matching no scanner.
+    selectable = _selectable_scanner_names(
+        scanner_classes, _first_project_config(plan, settings)
+    )
+    names = [name for name in selectable if name is not None]
+    if len(names) != len(selectable):
+        return
     # A selection that resolves to nothing and names a scanner ASH ships whose
     # module this run did not load is refused naming the module to add (and
     # any misspelled name beside it), in the one text the engine and the scan
     # phase raise; read as spelling advice alone, it sent the operator to fix
     # a name that was right.
-    refusal = unloaded_opt_in_refusal(remaining, declared_names, scanner_classes)
+    refusal = unloaded_opt_in_refusal(remaining, names, scanner_classes)
     if refusal:
         raise ScannerSelectionError(refusal)
-    refuse_selection_matching_no_scanner(
-        remaining, declared_names, settings.selection_origin
-    )
+    refuse_selection_matching_no_scanner(remaining, names, settings.selection_origin)
 
 
 def _project_output_dir(settings: ProjectScanSettings, project: ProjectPlan) -> Path:

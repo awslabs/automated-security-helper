@@ -21,9 +21,10 @@ from typing import (
 
 
 from automated_security_helper.base.plugin_config import (
-    declared_plugin_name,
     plugin_config_key,
+    read_plugin_section,
     section_enabled,
+    selectable_plugin_name,
     split_plugin_names,
 )
 from automated_security_helper.base.plugin_context import PluginContext
@@ -772,18 +773,7 @@ class ScanExecutionEngine:
         None, so a caller can tell the two apart without reading again: a second
         read can answer differently from the first.
         """
-        config = self._context.config
-        if config is None:
-            return None, None
-        try:
-            return (
-                config.get_plugin_config(
-                    plugin_type="scanner", plugin_name=plugin_config_key(plugin_class)
-                ),
-                None,
-            )
-        except Exception as error:  # noqa: BLE001 -- a section that cannot be read names nothing
-            return None, error
+        return read_plugin_section(self._context.config, "scanner", plugin_class)
 
     def _selectable_scanner_name(
         self, plugin_class: type, section: Any = _UNREAD
@@ -797,20 +787,13 @@ class ScanExecutionEngine:
         first (a dict section as well as a model) and the declared name is the
         fallback; a class that declares none answers None, which defers the
         refusal to the phase (see ensure_initialized). *section* is the
-        configured section when the caller has read it already.
+        configured section when the caller has read it already. The rule is
+        ``base.plugin_config.selectable_plugin_name``, which a workspace's fold
+        reads too, so a workspace selects by the names each project's engine does.
         """
-        declared = declared_plugin_name(plugin_class)
         if section is _UNREAD:
             section = self._scanner_section(plugin_class)
-        if section is None:
-            return declared
-        if isinstance(section, dict):
-            name = section.get("name")
-        else:
-            name = getattr(section, "name", None)
-        if isinstance(name, str) and name:
-            return name
-        return declared
+        return selectable_plugin_name(plugin_class, section)
 
     def ensure_initialized(self, config: Optional[AshConfig] = None) -> None:
         """Ensure scanner factory and scanners are properly initialized.
