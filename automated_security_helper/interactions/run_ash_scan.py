@@ -725,10 +725,9 @@ def print_incompleteness_message(
         # when nothing ungated fails the run too. The module is the repository's
         # config text and the reason is ASH's, so both are escaped for the console.
         print(
-            "\n[bold red]ERROR (1) Exiting because "
-            f"{len(dropped_plugin_modules)} plugin module(s) named in a config the "
-            "operator did not write were not loaded, so the plugins in them did not "
-            "run[/bold red]"
+            "\n[bold red]ERROR (1) Exiting because ASH left plugins of "
+            f"{len(dropped_plugin_modules)} plugin module(s) out of the scan, so "
+            "those plugins did not run[/bold red]"
         )
         for _module, _reason in dropped_plugin_modules:
             print(f"  [red]{escape_markup(_module)}: {escape_markup(_reason)}[/red]")
@@ -6745,9 +6744,8 @@ def _compute_exit_code(
         if dropped_modules:
             ASH_LOGGER.error(
                 shown_on_one_line(
-                    f"Scan incomplete: {len(dropped_modules)} plugin module(s) named "
-                    "in a config the operator did not write were not loaded, so the "
-                    "plugins in them did not run: "
+                    f"Scan incomplete: ASH left plugins of {len(dropped_modules)} "
+                    "plugin module(s) out of the scan, so those plugins did not run: "
                     + ", ".join(
                         f"{module} ({reason})" for module, reason in dropped_modules
                     )
@@ -7186,11 +7184,10 @@ def _print_summary(
             _print_text(
                 (
                     (
-                        f"Note: {len(dropped_plugin_modules)} plugin module(s) named "
-                        "in a config the operator did not write were not loaded, so "
-                        "the plugins in them did not run. "
-                        "fail_on_incomplete_scanners is off, so this does not fail "
-                        "the scan:"
+                        f"Note: ASH left plugins of {len(dropped_plugin_modules)} "
+                        "plugin module(s) out of the scan, so those plugins did not "
+                        "run. fail_on_incomplete_scanners is off, so this does not "
+                        "fail the scan:"
                     ),
                     "yellow",
                 )

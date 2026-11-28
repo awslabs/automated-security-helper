@@ -67,7 +67,7 @@ When the ASH MCP server is connected, a scan takes three steps:
 | Final status | Meaning | What to do |
 |--------------|---------|------------|
 | `completed` | Every selected scanner ran. | Read the results. |
-| `incomplete` | The scan finished and its results are readable, but a selected scanner did not run or did not finish, a plugin module that a config in the scanned tree named was dropped, or a content database was too old. | Read the results, report `incomplete_scanners`, `dropped_plugin_modules` (when present) and `stale_content_databases`, and say the coverage is partial. |
+| `incomplete` | The scan finished and its results are readable, but a selected scanner did not run or did not finish, ASH left plugins of a plugin module out of the scan, or a content database was too old. | Read the results, report `incomplete_scanners`, `dropped_plugin_modules` (when present) and `stale_content_databases`, and say the coverage is partial. |
 | `failed` | The scan crashed, left no readable results, or ran longer than the server allows. | Report `error_message`. |
 | `cancelled` | The scan was canceled. | Say so. |
 

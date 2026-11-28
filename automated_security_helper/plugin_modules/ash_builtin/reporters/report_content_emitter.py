@@ -733,9 +733,8 @@ class ReportContentEmitter:
                 # The count only: the module is the repository's config text, and
                 # the console and the logs name it.
                 sentences.append(
-                    f"{len(dropped_modules)} plugin module(s) named in a config the "
-                    "operator did not write were not loaded, so the plugins in "
-                    "them did not run."
+                    f"ASH left plugins of {len(dropped_modules)} plugin module(s) "
+                    "out of the scan, so those plugins did not run."
                 )
             description = (
                 f"{actionable} actionable {finding_label}. {' '.join(sentences)}"

@@ -71,7 +71,7 @@ except SystemExit as stopped:
     results = None
 ```
 
-When bandit is not installed, this prints `incomplete: (('bandit', 'MISSING'),)`. `incompleteness.scanners` lists `(name, status)` pairs; `incompleteness.converters` lists `(name, reason)` pairs; `incompleteness.dropped_plugin_modules` lists `(module, reason)` pairs for the plugin modules that a config in the scanned tree or a git checkout named and ASH dropped; `incompleteness.stale_content_databases` lists the databases past their age bound; `incompleteness.unevaluated_rules` lists the rules that could not be evaluated; and `incompleteness.no_scanner_ran` is `True` when no scanner reached a verdict, as when every scanner was skipped. ASH also prints its incomplete-scan message, even with `quiet=True`.
+When bandit is not installed, this prints `incomplete: (('bandit', 'MISSING'),)`. `incompleteness.scanners` lists `(name, status)` pairs; `incompleteness.converters` lists `(name, reason)` pairs; `incompleteness.dropped_plugin_modules` lists `(module, reason)` pairs for the plugin modules that have plugins ASH left out of the scan, so those plugins did not run; `incompleteness.stale_content_databases` lists the databases past their age bound; `incompleteness.unevaluated_rules` lists the rules that could not be evaluated; and `incompleteness.no_scanner_ran` is `True` when no scanner reached a verdict, as when every scanner was skipped. ASH also prints its incomplete-scan message, even with `quiet=True`.
 
 A scanner name that matches no scanner stops the call before any scanner runs, so a misspelled name is never reported as a clean scan:
 
