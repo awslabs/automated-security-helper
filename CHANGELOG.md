@@ -188,16 +188,22 @@
   `ash scan fs` as written.
 - **A `--source-dir DIR` in the `extraScanArguments` of the CDK `ASHScanStep` names the
   directory scanned on ASH 3.9 as well**, as `ash scan fs DIR`; the build failed with a
-  usage error before. The step reads DIR as the shell does, with its quotes and backslashes
-  taken out, and refuses these at synth and says what to write instead: a `--source-dir`
-  with no directory or followed by an option (`--verbose`, `"--verbose"` or `\--verbose`),
-  one mixed with other options in a single element, a single element of three or more
-  words, a one-element directory that holds a quote, `$`, backtick, backslash or leading
-  dash, a directory that holds a second `--source-dir`, a directory written like a long
-  option, and a directory that ends in a backslash. Write `['--source-dir', 'DIR']` and each
-  other option as its own element; a directory whose name starts with a dash (`-x`, `"-x"`
-  or `\-x`) is written `./NAME`. The one-element `'--source-dir DIR'` is accepted when DIR is
-  one plain word.
+  usage error before. The step reads DIR as the shell does, with its line continuations
+  removed and its quotes and backslashes taken out, and refuses these at synth and says
+  what to write instead: a `--source-dir` with no directory or followed by an option
+  (`--verbose`, `"--verbose"`, `\--verbose`, or `-\` and a line break before
+  `-verbose`), a single element that holds `--source-dir` with other words unless it
+  starts with `--source-dir=` or is `--source-dir` and one plain word (no quote, `$`,
+  backtick, backslash or leading dash), a directory that holds a second `--source-dir`,
+  a directory that leaves a quote or a backtick open (`"svc`, `'svc`, `\"svc"`) or holds
+  `$'` outside quotes, and a directory that ends in an odd number of backslashes. The
+  command line writes the directory, and the other extra arguments, once for each ASH
+  spelling, so a quote left open would close in the second copy and, on an ASH older
+  than 3.9, the step would pass without scanning; extra arguments that leave a quote or
+  a backtick open, or hold `$'` outside quotes, are refused at synth for the same reason.
+  Write `['--source-dir', 'DIR']` and each other option as its own element; a directory
+  whose name starts with a dash (`-x`, `"-x"` or `\-x`) is written `./NAME`. The
+  one-element `'--source-dir DIR'` is accepted when DIR is one plain word.
 - **MCP zip uploads are read by the rules `ash scan fs --archive` uses, and those refuse
   more archives.** Besides the absolute, backslash, `..` and symlink members they already
   refused, `set_source_zip_finalize` now refuses a member whose name holds a NUL or a `.`
@@ -692,10 +698,13 @@
   or a reference that carries its digest, even when an engine is detected, and a time
   budget it cannot work out no longer fails the scan.
 - A scan option given before a command that does not take it is now refused with a hint
-  naming a scan that takes it without a deprecation line: `--scanners` as
-  `--only-scanners` or `--add-scanners`, `--source-dir` as the PATH of `ash scan fs`,
-  and the workspace options on `ash scan workspace <file>`. When no scan takes them all,
-  the refusal names none.
+  naming a scan that takes it without a deprecation line, with what that scan needs
+  beside it: `--scanners` as `--only-scanners` or `--add-scanners`, `--source-dir` as
+  the PATH of `ash scan fs`, the workspace options on `ash scan workspace <file>`,
+  `--staged` on `ash scan fs --mode precommit`, `--git-ref` and `--git-depth` on
+  `ash scan fs --source-git <url>`, and each shard option with the other. When no scan
+  takes them all, or one of them is an option container mode passes to the scan inside
+  the container, the refusal names none.
 - `ash scan --archive FILE fs` and `ash --quiet scan --archive FILE fs` now scan the
   archive, as `ash scan fs --archive FILE` does.
 - `ash scan fs --archive` names `ASH_STAGED` or `ASH_CHANGED_FILES_ONLY` when the scope
