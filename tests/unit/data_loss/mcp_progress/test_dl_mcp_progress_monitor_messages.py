@@ -180,12 +180,67 @@ def test_counts_that_are_not_an_object_never_read_as_clean(tmp_path, capture):
 
 def test_a_missing_count_object_reads_as_nothing_recorded(tmp_path, capture):
     mutated = without_member(MONITOR_DOCUMENTS["semgrep"], "/severity_counts")
-    ctx, _files = run_monitor(tmp_path, semgrep_only(mutated))
+    ctx, files = run_monitor(tmp_path, semgrep_only(mutated))
+    # The document records neither a count object nor a finding count, so the
+    # line says its counts could not be read, as a completed scan's does.
+    assert progress_messages(ctx) == [
+        CONTROL[0],
+        "semgrep completed source scan: its finding counts could not be read",
+        CONTROL[2],
+    ]
+    assert_said_once(
+        capture,
+        ctx,
+        str(files["semgrep"]),
+        "records neither severity_counts nor finding_count",
+    )
+    assert_nothing_else_said(capture, ctx, 1)
+
+
+def test_an_empty_count_object_reads_as_nothing_recorded(tmp_path, capture):
+    mutated = with_value_at(MONITOR_DOCUMENTS["semgrep"], "/severity_counts", {})
+    ctx, files = run_monitor(tmp_path, semgrep_only(mutated))
+    messages = progress_messages(ctx)
+    assert messages[1] == (
+        "semgrep completed source scan: its finding counts could not be read"
+    )
+    assert_siblings_unchanged(messages)
+    assert_said_once(
+        capture,
+        ctx,
+        str(files["semgrep"]),
+        "records neither severity_counts nor finding_count",
+    )
+    assert_nothing_else_said(capture, ctx, 1)
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        pytest.param(
+            {"scanner_name": "semgrep", "severity_counts": {"critical": 0}},
+            id="a-bucket-of-zero",
+        ),
+        pytest.param(
+            {"scanner_name": "semgrep", "finding_count": 0},
+            id="a-finding-count-of-zero",
+        ),
+        pytest.param(
+            {"scanner_name": "semgrep", "severity_counts": {}, "finding_count": 0},
+            id="an-empty-count-object-and-a-finding-count-of-zero",
+        ),
+    ],
+)
+def test_a_recorded_count_of_zero_is_a_clean_scanner(tmp_path, capture, document):
+    # A count that is recorded and reads zero is a clean scan, whichever of the
+    # buckets or the finding count records it.
+    ctx, _files = run_monitor(tmp_path, semgrep_only(document))
     assert progress_messages(ctx) == [
         CONTROL[0],
         "semgrep completed source scan: No issues found",
         CONTROL[2],
     ]
+    assert client_texts(ctx, "warning") == []
     assert_no_ash_warning(capture)
 
 
@@ -839,6 +894,27 @@ def test_a_reply_that_records_no_count_is_never_announced_as_clean(
         capture, "Scan completed, but its finding counts could not be read"
     )
     assert len(ash_warnings(capture)) == 1
+
+
+def test_a_reply_with_an_empty_count_object_and_no_total_is_never_clean(
+    monkeypatch, tmp_path, capture
+):
+    # The reply holds a count object with no bucket in it and no total: it
+    # records no count at all, so it is named and never announced as clean.
+    reply = {
+        "success": True,
+        "summary_stats": {"severity_counts": {}, "note": CANARY},
+    }
+    ctx = complete(monkeypatch, tmp_path, reply)
+    assert client_texts(ctx, "info") == []
+    assert_said_once(
+        capture,
+        ctx,
+        "Scan completed, but its finding counts could not be read",
+        "summary_stats records an empty severity_counts and no total",
+    )
+    assert_nothing_else_said(capture, ctx, 1)
+    assert_nothing_echoed(capture, ctx)
 
 
 def test_a_recorded_total_of_zero_is_still_a_clean_scan(monkeypatch, tmp_path, capture):
