@@ -210,7 +210,8 @@ cache, for example), or that the tool was found only inside the scanned director
 `skipped_reason` on a `SKIPPED` row names the option
 that left the scanner out, or what it had nothing to scan, as in
 `no CloudFormation template in the scanned files`. `error_reason` on an `ERROR` row gives
-the cause in one short sentence that names no path, and `error_reason_code` gives its
+the cause in one short sentence that names no path (it is `null` in the two cases
+described below), and `error_reason_code` gives its
 kind as a short code, such as `timed_out`, `could_not_start`, `exit_code_rejected`,
 `no_result` or `config_file_missing`. The row's `exit_code` is the tool's
 exit code, the highest over its targets, the start-failure code 127 for a tool that
@@ -241,13 +242,17 @@ in `it failed on 2 of its 3 target(s)`. A scan that crashed is not one of those:
 counts it kept before it stopped say nothing of why, so with no sentence to show its
 reason is `its run failed`.
 
-An `ERROR` row has a `null` `error_reason` when nothing recorded a reason, as in a
-results file written before ASH recorded them, or when a scanner's error gave none. The
-report then lists the first sentence of the scanner's recorded failure instead, and that
-sentence is listed over one made from the scanner's counts: how many targets failed does
-not say what failed them. A scanner with neither is not listed. A reason or sentence
-that would show a path, or is longer than 200 characters, is not listed. A scanner in `ERROR` only because its content
-database is stale is reported under its own heading.
+An `ERROR` row has a `null` `error_reason` and `error_reason_code` in two cases. In the
+first, the scanner's recorded failure already opens with a sentence the report can show,
+as the failure of a scan that raised with no reason of its own does, or one in a results
+file written before ASH recorded reasons. The report lists the first sentence of that
+failure, the row keeps no copy of it, and no sentence made from the scanner's counts
+takes its place: how many targets failed does not say what failed them. In the second,
+nothing says why: no reason was recorded, no recorded error has a sentence to show, and
+the counts and statuses the row was graded from say nothing either. The scanner is not
+listed. A reason or sentence that would show a path, or is longer than 200 characters,
+is not listed. A scanner in `ERROR` only because its content database is stale is
+reported under its own heading.
 
 To read the results from a script:
 

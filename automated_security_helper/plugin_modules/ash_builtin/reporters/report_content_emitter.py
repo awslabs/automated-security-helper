@@ -488,10 +488,11 @@ class ReportContentEmitter:
                     "skipped_reason": metrics.skipped_reason,
                     # Why an ERROR scanner failed and the kind of failure it was, the
                     # same two strings as its scanner_results row in
-                    # ash_aggregated_results.json. None for every other status, and
-                    # for an ERROR row whose cause nothing recorded. The reports for
-                    # people show the sentence only after get_scanners_not_run has
-                    # checked it again.
+                    # ash_aggregated_results.json. None for every other status, for an
+                    # ERROR row whose recorded error already gives a sentence
+                    # get_scanners_not_run lists, and for an ERROR row whose cause
+                    # nothing recorded. The reports for people show the sentence only
+                    # after get_scanners_not_run has checked it again.
                     "error_reason": reason_fit_to_copy[0],
                     "error_reason_code": reason_fit_to_copy[1],
                     # Seconds the scanner took; None, in a report for people, when

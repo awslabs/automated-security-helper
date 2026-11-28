@@ -6,7 +6,9 @@ A SKIPPED or MISSING scanner's row carries the reason (``skipped_reason``,
 reason (``record_error_reason``), the ``scanner_results`` row has ``error_reason``
 and ``error_reason_code`` beside the other two, and the unified metrics fill them
 for an ERROR scanner from the row, then the per-target reports, else from the counts
-and statuses the scanner was graded ERROR from.
+and statuses the scanner was graded ERROR from. They stay null for a scanner whose
+recorded error already opens with a sentence the reports can show (the reports list
+that sentence, and the row keeps no copy of it), and for one nothing says why.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from __future__ import annotations
 import pytest
 
 from automated_security_helper.config.ash_config import AshConfig
+from automated_security_helper.config.default_config import get_default_config
 from automated_security_helper.core import unified_metrics
 from automated_security_helper.core.enums import ScannerStatus
 from automated_security_helper.core.exceptions import DEFAULT_SENTENCES, ReasonCode
@@ -33,6 +36,9 @@ from automated_security_helper.models.scan_results_container import (
 )
 from automated_security_helper.models.scanner_validation import (
     ScannerValidationManager,
+)
+from automated_security_helper.plugin_modules.ash_builtin.reporters.report_content_emitter import (
+    ReportContentEmitter,
 )
 
 pytestmark = pytest.mark.unit
@@ -103,6 +109,28 @@ def _metrics(results: AshAggregatedResults) -> ScannerMetrics:
 
 def _row(results: AshAggregatedResults) -> ScannerTargetStatusInfo:
     return populate_metrics_from_unified_source(results).scanner_results["example-tool"]
+
+
+def _error_row(report: dict) -> AshAggregatedResults:
+    """A scan whose ERROR row records no reason, beside the one report holding *report*.
+
+    The model carries the default configuration, which the report emitter reads.
+    """
+    results = _model(
+        {"source": report}, ScannerTargetStatusInfo(status=ScannerStatus.ERROR)
+    )
+    results.ash_config = get_default_config()
+    results._flat_cache = None
+    return results
+
+
+def _listed(results: AshAggregatedResults) -> dict:
+    """The (status, reason) the reports list for each scanner that did not run."""
+    return {
+        name: (entry["status"], entry["reason"])
+        for entry in ReportContentEmitter(results).get_scanners_not_run()
+        for name in entry["scanners"]
+    }
 
 
 class TestTheContainerKeepsTheFirstReason:
@@ -501,6 +529,89 @@ class TestASentenceThatSaysWhyOutranksTheCounts:
         metrics = _metrics(_model({"source": report}))
 
         assert metrics.error_reason_code == ReasonCode.TARGETS_FAILED
+
+
+class TestAnErrorRowWhoseRecordedErrorSaysWhyKeepsNoReason:
+    """An ERROR row records no reason where the recorded error already gives one.
+
+    The reports list the first sentence of the error a scanner recorded: the scan
+    phase's own message for a scan() that raised, cut where the sentence ends, with no
+    path in it. An ERROR row nobody gave a reason, whose recorded error opens with such
+    a sentence, does not copy it, and no sentence made from the counts is recorded in
+    its place. ``error_reason`` and ``error_reason_code`` stay null on the metrics and
+    on the rebuilt row, so the row and the reports cannot name different causes. They
+    are null too when no error has a sentence to show and the counts and statuses say
+    nothing either; the reports then list nothing for the scanner.
+    """
+
+    @pytest.mark.parametrize("home", ["raw_results", "errors"])
+    @pytest.mark.parametrize(
+        "counts",
+        [
+            pytest.param({}, id="no counts"),
+            pytest.param(
+                {"targets_attempted": 3, "targets_failed": 1},
+                id="one of three targets failed",
+            ),
+        ],
+    )
+    def test_the_metrics_record_none_and_the_reports_list_the_sentence(
+        self, home, counts
+    ):
+        results = _error_row(_raised_report(home, **counts))
+
+        metrics = _metrics(results)
+
+        assert metrics.status == "ERROR"
+        assert metrics.error_reason is None
+        assert metrics.error_reason_code is None
+        assert _listed(results) == {"example-tool": ("ERROR", RAISED_SENTENCE)}
+
+    @pytest.mark.parametrize("home", ["raw_results", "errors"])
+    def test_the_rebuilt_row_records_none_and_the_reports_list_the_sentence(self, home):
+        results = _error_row(_raised_report(home))
+        listed = _listed(results)
+
+        row = _row(results)
+
+        assert row.status == ScannerStatus.ERROR
+        assert row.error_reason is None
+        assert row.error_reason_code is None
+        assert listed == {"example-tool": ("ERROR", RAISED_SENTENCE)}
+
+    def test_control_a_recorded_reason_is_the_rows_and_is_listed_for_it(self):
+        """The sentence is what the reports list only because no reason was recorded."""
+        results = _error_row(_raised_report(reason=TIMED_OUT))
+
+        metrics = _metrics(results)
+
+        assert (metrics.error_reason_code, metrics.error_reason) == TIMED_OUT
+        assert _listed(results) == {"example-tool": ("ERROR", TIMED_OUT[1])}
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(
+                "templates/x.yaml: could not be read", id="not the scan phase's text"
+            ),
+            pytest.param(
+                "Failed to execute example-tool scanner on source: could not read "
+                "/home/someone/x.yaml",
+                id="a sentence that names a path",
+            ),
+        ],
+    )
+    def test_control_when_nothing_says_why_the_row_has_none_and_nothing_is_listed(
+        self, error
+    ):
+        results = _error_row(_report(ScannerStatus.ERROR, errors=[error]))
+
+        metrics = _metrics(results)
+
+        assert metrics.status == "ERROR"
+        assert metrics.error_reason is None
+        assert metrics.error_reason_code is None
+        assert _listed(results) == {}
 
 
 class TestTheRebuiltRow:

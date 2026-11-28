@@ -1,10 +1,12 @@
-"""Every way the scan phase grades a scanner ERROR records a short reason for it.
+"""Every way the scan phase grades a scanner ERROR files the reason it has for it.
 
 A scanner's row said ERROR and left the cause to the first sentence of an error
 line, which is whatever the scanner's own exception said: a results file it could
 not read, a path, a traceback's last line. The executor and the scan phase now file
 a reason on the container (``record_error_reason``: a code and one sentence with no
-path in it) at each place they grade or record an ERROR, and the reports show it.
+path in it) at each place they grade or record an ERROR whose cause they know, and
+the reports show it. Where nothing says why, none is filed, and the row keeps no
+reason either while the recorded error already gives a sentence the reports list.
 
 The cases below drive one path each through the real executor with a scripted
 scanner, and the scan phase through its own recorders:

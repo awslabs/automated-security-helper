@@ -145,12 +145,13 @@ class ScannerMetrics(ScannerSeverityCount):
     exit_code: Optional[int] = None
 
     # Why an ERROR scanner failed: one short sentence that names no path, and the code
-    # of its kind. Both are None on every other status, and on an ERROR row whose
-    # cause nothing recorded. Read from the scanner's row, then its per-target reports
-    # (the code and the sentence from one of them), else derived from the counts and
-    # statuses the row itself was graded from, else the completeness pass's guess
-    # that it never completed; see ``recorded_error_reason`` and
-    # ``queued_not_completed_reason``.
+    # of its kind. Both are None on every other status, on an ERROR row whose recorded
+    # error already gives a sentence the reports list (the row keeps no copy of it),
+    # and on an ERROR row whose cause nothing recorded. Read from the scanner's row,
+    # then its per-target reports (the code and the sentence from one of them), else
+    # derived from the counts and statuses the row itself was graded from, else the
+    # completeness pass's guess that it never completed; see ``recorded_error_reason``,
+    # ``recorded_error_sentence`` and ``queued_not_completed_reason``.
     error_reason: Optional[str] = None
     error_reason_code: Optional[str] = None
 
@@ -1587,8 +1588,9 @@ def _populate_scanner_results_from_unified_metrics(
         # The reason of an ERROR row follows the metrics the same way: written when
         # the row is ERROR and the metrics have one (read off this row first, so a
         # rebuild of a rebuilt row gives the answer it already holds), dropped on
-        # every other row, and on an ERROR row nothing recorded a cause for. A status
-        # the rebuild could not read is its own cause.
+        # every other row, on an ERROR row whose recorded error already gives a
+        # sentence the reports list, and on an ERROR row nothing recorded a cause for.
+        # A status the rebuild could not read is its own cause.
         error_reason_code = metrics.error_reason_code
         error_reason = metrics.error_reason
         if status_unrecognized:
