@@ -220,7 +220,7 @@ Windows for a file nobody edited.
 | `buildImage` | `IBuildImage` | `LinuxBuildImage.STANDARD_7_0` | |
 | `computeType` | `ComputeType` | `SMALL` | |
 | `environmentVariables` | `map<string, string>` | none | |
-| `extraScanArguments` | `string[]` | none | verdict and shard flags rejected; `--source-dir DIR` (two elements, `--source-dir=DIR`, or one element when `DIR` is a single plain word) names the directory scanned, relative to the input, and a `DIR` that starts with a dash is written `./DIR`; a `--source-dir` with no directory, or with a second `--source-dir` in it, is refused; an option ASH does not accept fails the scan with exit 5 (ASH releases after 3.7.1) |
+| `extraScanArguments` | `string[]` | none | verdict and shard flags rejected; `--source-dir DIR` names the directory scanned, relative to the input, written as two elements, as `--source-dir=DIR`, or as one element when `DIR` is one plain word (no quote, `$`, backtick or backslash, and no leading dash); `DIR` is read as the shell reads it, with its quotes and backslashes taken out, and one that then starts with a dash (`-x`, `"-x"`, `\-x`) is written `./DIR`; refused at synthesis: a `--source-dir` with no directory, a `DIR` that holds a second `--source-dir`, a `DIR` that reads as a long option or `--` (`--verbose`, `--log-level=INFO`, `"--verbose"`, `\--verbose`), a `DIR` that ends in a backslash, and a single element that holds `--source-dir` with anything but one plain word; an option ASH does not accept fails the scan with exit 5 (ASH releases after 3.7.1) |
 | `rolePolicyStatements` | `PolicyStatement[]` | none | added to each project role |
 
 `CRITICAL` and `HIGH` are equivalent: SARIF does not distinguish the two levels,
@@ -265,6 +265,17 @@ an argument that starts with `-` as an option. A literal `version` that breaks t
 rule fails synthesis. A `version` of `$NAME` is read from that build environment
 variable, so the install phase checks its value first and stops the build on one
 that breaks the rule, before pip or uvx runs.
+
+The ASH a step runs can be older than 3.9 (`version` may name an older ref, and a
+`PREINSTALLED` image may hold one), so each scan and merge action asks it first, by
+reading its help for `ash scan fs` or `ash results merge`, and runs the older
+spelling (`ash scan --source-dir DIR`, `ash merge`) only when the answer comes from an
+older ASH: a help that does not name the command, or the usage error that refuses
+`fs` or `results`. A probe that fails any other way (a crash, an import error, a
+`uvx` that could not fetch ASH) ends the action with exit status 70 and the last 20
+lines of what the probe printed, and neither spelling runs; 70 is not one of ASH's
+own exit statuses, so it says no scan or merge ran. Every run says on stderr which
+spelling it chose and why.
 
 ## How ASH gets installed
 
