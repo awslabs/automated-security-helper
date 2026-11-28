@@ -657,15 +657,21 @@ def clone_source(
 #: The option that makes a scan whose selected scanners did not all run exit 1.
 COMPLETENESS_FLAG = "--fail-on-incomplete-scanners"
 
-#: Whether this image's ``ash scan`` offers COMPLETENESS_FLAG, once known. Asked once
-#: per execution environment, because the image cannot change under a warm one.
+#: The option run_scan passes so that the scanned tree's own .gitignore and .ignore
+#: files do not choose what is scanned.
+IGNORE_FILES_FLAG = "--no-honor-ignore-files"
+
+#: Whether this image's ``ash scan`` offers COMPLETENESS_FLAG and IGNORE_FILES_FLAG,
+#: once known. Asked once per execution environment, because the image cannot
+#: change under a warm one.
 _completeness_flag_found: bool | None = None
+_ignore_files_flag_found: bool | None = None
 
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def check_completeness_flag(env: dict[str, str]) -> None:
-    """Refuse to scan with an ASH whose ``ash scan`` cannot fail an incomplete scan.
+    """Refuse to scan with an ASH whose ``ash scan`` lacks an option the gate needs.
 
     ``run_scan`` passes COMPLETENESS_FLAG, and the gate's fail-closed property rests
     on it: without it a run where no scanner completed exits 0, which is outcome
@@ -674,13 +680,20 @@ def check_completeness_flag(env: dict[str, str]) -> None:
     no effect there. Measured on v3.7.0: bandit and grype both MISSING, the flag
     passed, exit 0.
 
-    So ``ash scan --help`` is asked once whether the option exists. The probe runs
+    ``run_scan`` also passes IGNORE_FILES_FLAG. Every release that has
+    COMPLETENESS_FLAG has IGNORE_FILES_FLAG too, but ``ash_version`` can name a
+    commit, and the commits that have the first and not yet the second still collect
+    unknown options: there the flag is dropped without an error, and the pull
+    request's own ignore files choose what ASH scans. The change that added
+    IGNORE_FILES_FLAG also made ``ash scan`` refuse an option it does not know.
+
+    So ``ash scan --help`` is asked once whether both options exist. The probe runs
     with colour off and a wide terminal, and ANSI codes are stripped before the
     match, because rich styles each dash of an option name apart when colour is
     forced and the plain name would then not appear. A probe that fails refuses too
     and is asked again next time, rather than being read as either answer.
     """
-    global _completeness_flag_found
+    global _completeness_flag_found, _ignore_files_flag_found
     if _completeness_flag_found is None:
         probe_env = dict(env, COLUMNS="200", NO_COLOR="1")
         probe_env.pop("FORCE_COLOR", None)
@@ -688,16 +701,25 @@ def check_completeness_flag(env: dict[str, str]) -> None:
         if probe.returncode != 0:
             raise RuntimeError(
                 f"'ash scan --help' exited {probe.returncode}, so this image's ASH could "
-                f"not be checked for {COMPLETENESS_FLAG}. Refusing to scan."
+                f"not be checked for {COMPLETENESS_FLAG} and {IGNORE_FILES_FLAG}. "
+                "Refusing to scan."
             )
         help_text = _ANSI_ESCAPE.sub("", probe.stdout or "")
         _completeness_flag_found = COMPLETENESS_FLAG in help_text
+        _ignore_files_flag_found = IGNORE_FILES_FLAG in help_text
     if not _completeness_flag_found:
         raise RuntimeError(
             f"The ASH in this image has no {COMPLETENESS_FLAG} option, so a scan whose "
             "scanners never ran would be reported as a pass. Refusing to scan. Build "
             f"the gate's base image from an ash_version whose `ash scan` accepts "
             f"{COMPLETENESS_FLAG}."
+        )
+    if not _ignore_files_flag_found:
+        raise RuntimeError(
+            f"The ASH in this image has no {IGNORE_FILES_FLAG} option, so the pull "
+            "request's own .gitignore and .ignore files would still choose which of "
+            "its files are scanned. Refusing to scan. Build the gate's base image from "
+            f"an ash_version whose `ash scan` accepts {IGNORE_FILES_FLAG}."
         )
 
 

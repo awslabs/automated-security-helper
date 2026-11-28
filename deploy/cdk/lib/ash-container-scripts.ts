@@ -795,16 +795,20 @@ exec "$@"
  * an operator's base config says about `fail_on_incomplete_scanners`. Releases up to
  * v3.7.1, including the default `AshVersion`, have no such option, and their
  * `ash scan` collects unknown options instead of refusing them, so there the flag
- * has no effect and a scan with every scanner MISSING exits 0. So
- * `_check_completeness_flag` asks `ash scan --help`
- * once per execution environment whether the option exists, and when it does not
+ * has no effect and a scan with every scanner MISSING exits 0. The same holds for
+ * `--no-honor-ignore-files`, which the argv also passes: every release that has the
+ * first option has the second, but an `AshVersion` can name a commit, and the
+ * commits that have the first and not yet the second collect unknown options too,
+ * so there the pull request's own ignore files would still choose what is scanned.
+ * So `_check_completeness_flag` asks `ash scan --help`
+ * once per execution environment whether both options exist, and when one does not
  * the scan is refused through the same comment-and-REVOKE path as the offline
  * refusal below. The probe runs with colour off and a wide terminal, and ANSI codes
  * are stripped before the match, because rich styles each dash of an option name
  * separately when colour is forced.
  *
  * WHAT THIS COSTS: with the default `AshVersion` (v3.7.0) the gate refuses every pull
- * request until it is deployed with an `AshVersion` whose `ash scan` has the option.
+ * request until it is deployed with an `AshVersion` whose `ash scan` has both options.
  *
  * THE SCAN RUNS WITHOUT THE FUNCTION ROLE'S CREDENTIALS
  * -----------------------------------------------------
@@ -999,27 +1003,38 @@ def _verdict(exit_code):
 # ash-container-scripts.ts.
 COMMIT_ID = re.compile(r"[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?")
 
-# Whether this image's ash scan has the option, asked once per execution
+# Whether this image's ash scan has each option, asked once per execution
 # environment; see ash-container-scripts.ts.
 COMPLETENESS_FLAG = "--fail-on-incomplete-scanners"
+IGNORE_FILES_FLAG = "--no-honor-ignore-files"
 _completeness_flag_found = None
+_ignore_files_flag_found = None
 
 
 def _check_completeness_flag(scan_env):
-    global _completeness_flag_found
+    global _completeness_flag_found, _ignore_files_flag_found
     if _completeness_flag_found is None:
         env = dict(scan_env, COLUMNS="200", NO_COLOR="1")
         env.pop("FORCE_COLOR", None)
         probe = _run(["ash", "scan", "--help"], env=env)
         if probe.returncode != 0:
             raise RuntimeError("'ash scan --help' exited %d, so this image's ASH could not be "
-                               "checked for %s. Refusing to scan." % (probe.returncode, COMPLETENESS_FLAG))
-        _completeness_flag_found = COMPLETENESS_FLAG in re.sub(r"\\x1b\\[[0-9;]*m", "", probe.stdout or "")
+                               "checked for %s and %s. Refusing to scan."
+                               % (probe.returncode, COMPLETENESS_FLAG, IGNORE_FILES_FLAG))
+        help_text = re.sub(r"\\x1b\\[[0-9;]*m", "", probe.stdout or "")
+        _completeness_flag_found = COMPLETENESS_FLAG in help_text
+        _ignore_files_flag_found = IGNORE_FILES_FLAG in help_text
     if not _completeness_flag_found:
         raise RuntimeError(
             "The ASH in this image has no %s option, so a scan whose scanners never ran "
             "would be reported as passing. Refusing to scan. Deploy an AshVersion whose "
             "'ash scan' accepts %s." % (COMPLETENESS_FLAG, COMPLETENESS_FLAG))
+    if not _ignore_files_flag_found:
+        raise RuntimeError(
+            "The ASH in this image has no %s option, so the pull request's own .gitignore "
+            "and .ignore files would still choose which of its files are scanned. Refusing "
+            "to scan. Deploy an AshVersion whose 'ash scan' accepts %s."
+            % (IGNORE_FILES_FLAG, IGNORE_FILES_FLAG))
 
 
 def _scan_config(workdir):
