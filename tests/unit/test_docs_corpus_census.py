@@ -386,27 +386,44 @@ class _Config:
 
 
 class _Metafunc:
-    """What pytest hands test_docs_examples.pytest_generate_tests, for the page fixture."""
+    """What pytest hands test_docs_examples.pytest_generate_tests, for its two fixtures."""
 
-    fixturenames = ["page"]
+    fixturenames = ["page", "session"]
     config = _Config()
 
     def __init__(self):
         self.parametrized = None
 
-    def parametrize(self, argname, values, ids=None):
-        assert argname == "page"
+    def parametrize(self, argnames, values, ids=None):
+        assert tuple(argnames) == ("page", "session"), argnames
         self.parametrized = (list(values), list(ids or []))
 
 
 @pytest.fixture(scope="module")
-def runner_pages():
-    """The pages test_docs_examples.py turns into tests, from its own hook."""
+def runner_cases():
+    """The (page, session) cases the examples test makes of the base lane, from its hook.
+
+    ASH_DOCS_LANE is cleared for the call: a count of the corpus must not depend on the
+    lane that the shell running it happens to name.
+    """
     metafunc = _Metafunc()
-    examples.pytest_generate_tests(metafunc)
+    with pytest.MonkeyPatch.context() as patched:
+        patched.delenv("ASH_DOCS_LANE", raising=False)
+        examples.pytest_generate_tests(metafunc)
     assert metafunc.parametrized is not None, "the hook parametrized nothing"
-    pages, ids = metafunc.parametrized
-    assert ids == [page.rel for page in pages]
+    cases, ids = metafunc.parametrized
+    assert ids == [f"{page.rel}#session-{number}" for page, number in cases]
+    assert len(set(ids)) == len(ids), "two cases share an id"
+    return cases
+
+
+@pytest.fixture(scope="module")
+def runner_pages(runner_cases):
+    """The pages of those cases, each once, in page order."""
+    pages = []
+    for page, _number in runner_cases:
+        if not pages or pages[-1] is not page:
+            pages.append(page)
     return pages
 
 
@@ -616,9 +633,22 @@ def executed_blocks_problems(
     ]
 
 
+def executed_blocks(pages, active) -> int:
+    """How many blocks the runner executes: those in a lane that a workflow runs.
+
+    A block in a lane with no leg is unrun, however it is marked. Nothing starts that
+    lane, so counting its blocks would raise the floor for blocks that never ran.
+    """
+    return sum(
+        len(runner.runnable_blocks(page, lane))
+        for page in pages
+        for lane in sorted(active)
+    )
+
+
 @pytest.mark.integration
 def test_the_runner_runs_no_fewer_examples_than_it_did(runner_pages):
-    executed = sum(len(runner.runnable_blocks(page)) for page in runner_pages)
+    executed = executed_blocks(runner_pages, checks.active_docs_lanes(REPO_ROOT))
     assert len(runner_pages) >= RUNNABLE_PAGES_FLOOR, (
         f"{len(runner_pages)} pages have a runnable example, down from "
         f"{RUNNABLE_PAGES_FLOOR}. If that is deliberate, lower RUNNABLE_PAGES_FLOOR in "
@@ -626,6 +656,161 @@ def test_the_runner_runs_no_fewer_examples_than_it_did(runner_pages):
     )
     problems = executed_blocks_problems(executed, seed_lines_on_run_pages())
     assert not problems, problems
+
+
+# ---------------------------------------------------------------------------
+# Lanes: each block runs in one lane, and a lane no workflow runs runs nothing
+# ---------------------------------------------------------------------------
+
+
+def _lane_of(block: dict) -> str | None:
+    """The lane a block of the corpus runs in, from its marker's needs= and the registry.
+
+    None is a needs= that no single lane serves. The page is read as text here, not
+    through the docs parser, so a block the parser loses is lost on one side only.
+    """
+    marker = block["marker"]
+    needs = None if marker is None else marker[1].get("needs")
+    if needs is None:
+        return checks.DOC_BASE_LANE
+    return checks.lane_for_needs(item.strip() for item in needs.split(","))
+
+
+def _lane_counts(pages) -> dict[str | None, int]:
+    """The runnable blocks of ``pages`` by lane, counted from the text of each page."""
+    counts: dict[str | None, int] = {}
+    for page in pages:
+        for block in _blocks(_read(page.rel)):
+            if _runs(block):
+                lane = _lane_of(block)
+                counts[lane] = counts.get(lane, 0) + 1
+    return counts
+
+
+@pytest.mark.integration
+def test_every_block_the_runner_runs_is_in_exactly_one_lane(runner_pages):
+    """The per-lane counts add up to the total: no block is in two lanes or in none."""
+    counted = _lane_counts(runner_pages)
+    total = sum(len(runner.runnable_blocks(page)) for page in runner_pages)
+    assert total > 100, f"{total} runnable blocks; nothing to compare"
+    assert None not in counted, f"{counted.get(None)} blocks that no lane serves"
+    assert sum(counted.values()) == total
+    for lane in checks.DOC_LANES:
+        per_page = [len(runner.runnable_blocks(page, lane)) for page in runner_pages]
+        assert counted.get(lane, 0) == sum(per_page), lane
+
+
+def _session_count(blocks: list[dict]) -> int:
+    """How many sessions a page's examples run in, counted from the page's blocks.
+
+    A session starts at the first block the runner runs or saves, at a block marked
+    fresh, and at a block on another fixture than the session in use. That is the rule
+    the runner had before lanes, restated here. A change of lane is one more start, and
+    no page of the corpus has one.
+    """
+    compared = set(_compared(blocks))
+    count, fixture = 0, None
+    for block in blocks:
+        if block["line"] in compared or not (_runs(block) or _saves(block)):
+            continue
+        marker = block["marker"]
+        keys = {} if marker is None else marker[1]
+        block_fixture = keys.get("fixture", checks.DEFAULT_FIXTURE)
+        if fixture is None or "fresh" in keys or block_fixture != fixture:
+            count += 1
+            fixture = block_fixture
+    return count
+
+
+@pytest.mark.integration
+def test_the_collected_sessions_cover_every_session_the_per_page_run_had(
+    runner_cases, runner_pages
+):
+    """The examples test is one case for each session of a page, not one for each page.
+    In the base lane, which holds every block today, the cases of a page are its
+    sessions as the per-page run had them, from the first to the last."""
+    collected: dict[str, list[int]] = {}
+    for page, number in runner_cases:
+        collected.setdefault(page.rel, []).append(number)
+    assert sorted(collected) == sorted(page.rel for page in runner_pages)
+    for page in runner_pages:
+        expected = _session_count(_blocks(_read(page.rel)))
+        assert expected > 0, page.rel
+        assert collected[page.rel] == list(range(1, expected + 1)), page.rel
+    assert len(runner_cases) > len(runner_pages), "no page has more than one session"
+
+
+LANES_PAGE = """\
+```bash
+echo base one
+```
+
+<!-- doctest: run needs=network fresh -->
+```bash
+echo online one
+```
+
+<!-- doctest: run fresh -->
+```bash
+echo base two
+```
+"""
+
+LANES_WORKFLOW = """\
+name: planted
+on: [push]
+jobs:
+  docs-examples:
+    runs-on: ubuntu-latest
+    steps:
+      - run: uv run pytest tests/integration/docs --run-integration
+"""
+
+ONLINE_JOB = """\
+  online:
+    runs-on: ubuntu-latest
+    env:
+      ASH_DOCS_LANE: docs-examples-online
+    steps:
+      - run: uv run pytest tests/integration/docs --run-integration
+"""
+
+
+def _planted_lanes(root: Path, *, online_leg: bool):
+    """A page whose middle block needs the network, under a root that has the workflows
+    of a checkout: the base lane's leg, and the online lane's too with ``online_leg``."""
+    workflows = root / ".github" / "workflows"
+    workflows.mkdir(parents=True)
+    text = LANES_WORKFLOW + (ONLINE_JOB if online_leg else "")
+    (workflows / "ci.yml").write_text(text, encoding="utf-8")
+    path = root / "page.md"
+    path.write_text(LANES_PAGE, encoding="utf-8")
+    return checks.parse_page(path, root)
+
+
+@pytest.mark.unit
+def test_a_block_that_needs_the_network_counts_in_the_online_lane(tmp_path):
+    page = _planted_lanes(tmp_path, online_leg=False)
+    counts = {
+        lane: len(runner.runnable_blocks(page, lane)) for lane in checks.DOC_LANES
+    }
+    assert counts[checks.DOC_BASE_LANE] == 2
+    assert counts["docs-examples-online"] == 1
+    assert sum(counts.values()) == len(runner.runnable_blocks(page)) == 3
+
+
+@pytest.mark.unit
+def test_a_lane_with_no_leg_counts_its_blocks_as_unrun(tmp_path):
+    page = _planted_lanes(tmp_path, online_leg=False)
+    active = checks.active_docs_lanes(tmp_path)
+    assert active == frozenset({checks.DOC_BASE_LANE})
+    assert executed_blocks([page], active) == 2
+
+    other = tmp_path / "with-a-leg"
+    page = _planted_lanes(other, online_leg=True)
+    active = checks.active_docs_lanes(other)
+    assert active == frozenset({checks.DOC_BASE_LANE, "docs-examples-online"})
+    assert executed_blocks([page], active) == 3
 
 
 @pytest.mark.unit

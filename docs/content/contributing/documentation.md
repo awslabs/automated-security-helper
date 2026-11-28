@@ -13,8 +13,8 @@ There are three layers:
   ASH reads, the navigation, and the link targets. They also check the docs URLs and
   paths that ASH's own source names. They run in about ten seconds.
 - The docs-example runner, in the `docs-examples` job. It runs every runnable
-  shell and Python block, page by page, and fails when a block exits with the wrong
-  code.
+  shell and Python block, one session at a time, and fails when a block exits with the
+  wrong code.
 - The site build, in the `build-docs` job. It runs `mkdocs build --strict` with link
   and anchor validation, then publishes the site as versions to a throwaway branch with
   the network blocked, and checks what readers of each version would see (see
@@ -74,6 +74,7 @@ Values with spaces go in double quotes. Unknown modes and keys are errors.
 | `<!-- doctest: run env="ASH_OFFLINE=YES,LANG=C" -->` | set these variables for this block only |
 | `<!-- doctest: run fixture=empty -->` | start a new session in another fixture project |
 | `<!-- doctest: run fresh -->` | start a new session in the default fixture |
+| `<!-- doctest: run needs=network fresh -->` | run the block in the lane that provides the network, in a new session (see [Capabilities and lanes](#capabilities-and-lanes)) |
 | `<!-- doctest: illustrative reason="needs AWS credentials" -->` | do not run the block; the marker is closed to new blocks (see [The illustrative ratchet](#the-illustrative-ratchet)) |
 
 A new `illustrative` marker is refused: write the example so that it runs, or as prose.
@@ -83,7 +84,8 @@ The markers that remain need a reason a reader would accept, such as "needs Dock
 "example" or "illustrative example only". An illustrative block is still checked
 statically: its `ash` lines must parse, and a Python block must still parse and import.
 
-The runner treats a page as one session, the way a reader follows a tutorial:
+The runner treats a page as one session, the way a reader follows a tutorial, until a
+block starts another with `fresh`, a `fixture=`, or a lane of its own:
 
 - Blocks run in order, in one copy of a fixture project. The default fixture is
   `sample-project`, a small git repository with a hardcoded password that
@@ -97,7 +99,9 @@ The runner treats a page as one session, the way a reader follows a tutorial:
 - `HOME` is private to the session, `ash` is the one in the project's virtual
   environment, and downloads fail at once: every proxy variable points at a port that
   refuses connections, and uv, pip, and npm run offline. A block that needs the network
-  cannot run: show the command in prose, or point the block at a fixture that works
+  does not run in this session: mark it `needs=network` for the lane that has the
+  network (see [Capabilities and lanes](#capabilities-and-lanes), which says when a
+  lane runs), show the command in prose, or point the block at a fixture that works
   offline. This is not a sandbox: a program that ignores the proxy variables can still
   connect, and blocks run as you, so run the examples only on docs you trust.
 
@@ -107,6 +111,77 @@ This block runs in CI. The default fixture has one finding, so the scan exits wi
 ```bash
 ash --source-dir . --scanners detect-secrets --offline --no-progress
 ```
+
+### Capabilities and lanes
+
+Blocks run in the offline session described above. A block that needs something that
+session lacks says so with `needs=`, a comma-separated list of capabilities, and runs in
+the lane that provides them. A lane is one environment the examples run in, which is one
+leg of a CI workflow.
+
+| Capability | Lane | What the lane provides |
+|------------|------|------------------------|
+| none | `docs-examples` | the offline session described above |
+| `aws-local` | `docs-examples` | a local AWS endpoint, with fake credentials |
+| `network` | `docs-examples-online` | the same session, with the network |
+| `container` | `docs-examples-container` | a container engine, and the ASH image built from the checkout |
+| `secret:SNYK_TOKEN` | `docs-examples-secrets` | the Snyk token, on events of the base repository only |
+| `os:windows` | `docs-examples-windows` | Windows, with `pwsh` |
+| `os:macos` | `docs-examples-macos` | macOS |
+| `nix` | `docs-examples-nix` | the Nix setup of the `validate-nix` action |
+
+The tables are `DOC_CAPABILITIES` and `DOC_LANES` in `scripts/docs_checks.py`, and they
+are closed: a name that is not in them is a `markers` finding.
+
+A block's lane follows from what it names:
+
+- A block with no `needs=` runs in `docs-examples`.
+- A block that names capabilities runs in the smallest lane that provides all of them,
+  the one that provides the fewest in all. Every lane except `docs-examples` provides
+  `network`, so `needs=network` runs in the online lane and not in a lane that carries
+  more, and `needs=os:macos,network` runs in the macOS lane.
+- A set that no lane provides, such as `needs=container,os:windows`, is refused. Split
+  the block into blocks that each need what one lane provides.
+
+A session runs in one lane. Files, the working directory, and variables carry from block
+to block, and a lane is an environment of its own, so a block that runs in another lane
+than the block before it starts a new session with `fresh`. The `markers` check reports
+the line of one that does not. The runner starts the new session anyway, so a page that
+forgets `fresh` is reported and still never runs a block in another lane's session. A new
+session holds only the runner's environment: a variable set before the change is empty
+after it, and the `session` check reports a block that reads one.
+
+````markdown
+<!-- doctest: run needs=network fresh -->
+```bash
+echo "runs in the online lane, in a session of its own"
+```
+````
+
+One run covers one lane. Name it with `ASH_DOCS_LANE`, or with `pytest --docs-lane=<lane>`,
+which wins when both are set. With neither, the run is `docs-examples`, the lane of the
+required job. A name that is not registered stops the run and lists the ones that are.
+The examples test makes one case of each session of the lane, named
+`<page>#session-<n>`, so the sessions of a long page can run in parallel and a failure
+names its session. A lane also names the commands its sessions need on `PATH` (the
+`commands` of its entry). The run checks them once, before its first session, and stops
+naming the ones that are missing.
+
+A workflow runs a lane when a job runs `tests/integration/docs` and names the lane in
+`ASH_DOCS_LANE`, set in the `env:` of the job or of one of its steps, as the lane's name
+or as `${{ matrix.<key> }}` for one key of the job's matrix. A job that runs the examples
+and names no lane is a leg of `docs-examples`, as the `docs-examples` job of the Unified
+CI workflow is. `tests/unit/docs/test_docs_lanes.py` reads every workflow under
+`.github/workflows`. It fails when a capability has no lane, when a leg names a lane that
+is not registered, and when a leg's lane is set where the test cannot read it: for the
+whole workflow, or in a command line.
+
+Every lane is registered, and only `docs-examples` has a leg. A lane with no leg is
+inactive: nothing starts it, so the corpus census (`tests/unit/test_docs_corpus_census.py`)
+counts its blocks as unrun, and converting an `illustrative` block into one that needs an
+inactive lane fails the census until the lane has a leg. The change that adds a lane's
+leg adds the lane's environment and its first blocks with it. Until then a session in
+any lane is built as the offline session described above.
 
 ### The illustrative ratchet
 
@@ -583,6 +658,10 @@ uv run python scripts/verify_docs_freshness.py
 # The examples of one page, through the runner
 uv run pytest tests/integration/docs/test_docs_examples.py --run-integration -n 0 -k getting-started
 
+# The examples of one lane (docs-examples when none is named)
+ASH_DOCS_LANE=docs-examples-online uv run pytest tests/integration/docs/test_docs_examples.py --run-integration -n 0
+uv run pytest tests/integration/docs/test_docs_examples.py --run-integration -n 0 --docs-lane docs-examples-online
+
 # The site, as the docs job builds it
 uv run mkdocs build --clean --strict
 ```
@@ -941,6 +1020,9 @@ sample line the output lacks, as `'<line>' is not in the output of the block at 
 | is not a relative path, leaves the page's project | give `save-as` a path inside the project, without `..` |
 | never saves it | drop `illustrative` to save the block without running it, or drop `save-as` |
 | may only carry save-as | name a mode for the other keys |
+| is not a capability, names an empty capability, twice | name each capability once, from the table in [Capabilities and lanes](#capabilities-and-lanes) |
+| is served by no single lane, is served equally by | a block runs in one lane: split it into blocks that each need what one lane provides |
+| a session runs in one lane | mark the block `fresh`, so it starts a session of its own |
 | never closed | close the fence; everything after it was read as code |
 | marked output but follows no run block | put the sample directly after the block whose output it shows, or drop the marker |
 | expect-exit=any checks nothing about the block | give the exit code the block ends with, or put an output sample directly after it |

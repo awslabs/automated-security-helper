@@ -3836,3 +3836,160 @@ def test_toml_blocks_parse_the_same_without_tomllib(monkeypatch):
         document, problem = dc.parse_config_text("title = \n", "toml")
     assert document is None
     assert problem.startswith("does not parse as toml: ")
+
+
+# ---------------------------------------------------------------------------
+# Capabilities and lanes
+# ---------------------------------------------------------------------------
+#
+# ``run needs=<capability>`` sends a block to the lane that provides it. The registry of
+# capabilities and lanes, and the census of the workflows' legs, are the cases of
+# tests/unit/docs/test_docs_lanes.py. These are the marker check's own rules: which
+# needs= it refuses, and that a session holds one lane.
+
+LANE_MESSAGE = "a session runs in one lane"
+
+
+def _lane_page(*blocks: str) -> str:
+    return "# Page\n\n" + "\n".join(blocks)
+
+
+def _echo(marker: str = "", body: str = "echo hi") -> str:
+    head = f"<!-- doctest: {marker} -->\n" if marker else ""
+    return f"{head}{FENCE}bash\n{body}\n{FENCE}\n"
+
+
+def _line_of(text: str, needle: str) -> int:
+    return next(n for n, line in enumerate(text.split("\n"), 1) if needle in line)
+
+
+def _lanes(root: Path, *blocks: str):
+    """The text of a page of ``blocks``, and what the marker check says of it."""
+    text = _lane_page(*blocks)
+    page = _write(root, "docs/page.md", text)
+    return text, dc.check_markers([page], root)
+
+
+NEEDS_DEFECTS = [
+    ("unknown capability", "needs=gpu", "'gpu' is not a capability"),
+    ("empty needs", "needs=", "names an empty capability"),
+    ("trailing comma", "needs=network,", "names an empty capability"),
+    ("repeated capability", "needs=network,network", "names network twice"),
+    ("two lanes", "needs=container,os:windows", "served by no single lane"),
+    ("aws and network", "needs=aws-local,network", "served by no single lane"),
+]
+
+
+@pytest.mark.unit
+def test_needs_is_a_key_of_run():
+    assert "needs" in dc.RUN_KEYS
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "case,needs,expected", NEEDS_DEFECTS, ids=[c[0] for c in NEEDS_DEFECTS]
+)
+def test_a_needs_no_lane_serves_is_refused(fixture_root, case, needs, expected):
+    _text, findings = _lanes(fixture_root, _echo(f"run {needs}"))
+    _assert_reports(findings, expected, line=3)
+
+
+@pytest.mark.unit
+def test_a_set_no_lane_serves_names_the_lane_of_each_capability(fixture_root):
+    _text, findings = _lanes(fixture_root, _echo("run needs=container,os:windows"))
+    messages = [f.message for f in findings]
+    (message,) = [m for m in messages if "served by no single lane" in m]
+    assert "docs-examples-container" in message
+    assert "docs-examples-windows" in message
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "needs",
+    [
+        "aws-local",
+        "network",
+        "container",
+        "container,network",
+        "os:macos,network",
+        "secret:SNYK_TOKEN",
+        "nix",
+        "os:windows",
+    ],
+)
+def test_a_set_of_capabilities_one_lane_serves_passes(fixture_root, needs):
+    _text, findings = _lanes(fixture_root, _echo(f"run needs={needs}"))
+    assert findings == []
+
+
+@pytest.mark.unit
+def test_the_lane_of_a_block_is_the_one_its_needs_name(fixture_root):
+    text = _lane_page(_echo(), _echo("run needs=network"), _echo("run needs=gpu"))
+    page = dc.parse_page(_write(fixture_root, "docs/page.md", text), fixture_root)
+    assert [dc.block_lane(block) for block in page.blocks] == [
+        dc.DOC_BASE_LANE,
+        "docs-examples-online",
+        None,
+    ]
+
+
+@pytest.mark.unit
+def test_a_block_that_changes_the_lane_without_fresh_is_refused(fixture_root):
+    text, findings = _lanes(fixture_root, _echo(), _echo("run needs=network"))
+    _assert_reports(findings, LANE_MESSAGE, _line_of(text, "needs=network"))
+    message = next(f.message for f in findings if LANE_MESSAGE in f.message)
+    assert "docs-examples-online" in message
+    assert "needs=network" in message
+
+
+@pytest.mark.unit
+def test_a_block_that_returns_to_the_base_lane_without_fresh_is_refused(fixture_root):
+    text, findings = _lanes(
+        fixture_root, _echo("run needs=network"), _echo(body="echo back")
+    )
+    # The block has no marker, so its finding is at its fence, the line above its body.
+    _assert_reports(findings, LANE_MESSAGE, _line_of(text, "echo back") - 1)
+
+
+@pytest.mark.unit
+def test_a_lane_change_that_starts_a_fresh_session_passes(fixture_root):
+    _text, findings = _lanes(
+        fixture_root,
+        _echo(),
+        _echo("run needs=network fresh"),
+        _echo("run needs=network"),
+        _echo("run fresh", "echo base again"),
+    )
+    assert findings == []
+
+
+@pytest.mark.unit
+def test_the_sessions_are_the_runners_for_lanes_too(fixture_root, monkeypatch):
+    """The check reads the sessions from the runner. With a runner that holds the whole
+    page in one session, the block of another lane is a block its session cannot run."""
+    text = _lane_page(_echo(), _echo("run needs=network fresh"))
+    page = _write(fixture_root, "docs/page.md", text)
+    assert dc.check_markers([page], fixture_root) == []
+
+    runner = dc._docs_runner()
+    monkeypatch.setattr(
+        runner,
+        "page_sessions",
+        lambda parsed: [(1, "sample-project", block) for block in parsed.blocks],
+    )
+    findings = dc.check_markers([page], fixture_root)
+    line = _line_of(text, "needs=network")
+    _assert_reports(findings, "its session runs in lane", line)
+
+
+@pytest.mark.unit
+def test_a_variable_read_after_a_change_of_lane_names_the_lane(fixture_root):
+    """The session a change of lane starts holds only the runner's environment, so a
+    variable the block before it set is empty there, and the finding says why."""
+    text = _lane_page(
+        _echo(body="GREETING=hi"), _echo("run needs=network", 'echo "$GREETING"')
+    )
+    page = _write(fixture_root, "docs/page.md", text)
+    findings = dc.check_session_variables([page], fixture_root)
+    line = _line_of(text, 'echo "$GREETING"')
+    _assert_reports(findings, "because the lane changes", line)

@@ -282,7 +282,9 @@ CI_EVENTS = {
 #: one could only run as a pipeline the page does not show; they take no extends=.
 CI_MERGE_KINDS = frozenset({"github-actions", "gitlab-ci"})
 
-RUN_KEYS = frozenset({"expect-exit", "fixture", "env", "timeout", "fresh", "save-as"})
+RUN_KEYS = frozenset(
+    {"expect-exit", "fixture", "env", "timeout", "fresh", "save-as", "needs"}
+)
 #: ``<!-- doctest: output -->`` marks a block (text and the like) as the output of the
 #: block directly above it, which the runner must run (output_samples). The runner
 #: compares the two, and the CLI check does not read the sample's ``ash`` lines as
@@ -297,6 +299,94 @@ SAVE_AS = "save-as"
 BARE_KEYS = frozenset({"fresh", "complete"})
 DEFAULT_TIMEOUT_S = 60
 MAX_TIMEOUT_S = 900
+
+# ---------------------------------------------------------------------------
+# Capabilities and lanes: the tables
+# ---------------------------------------------------------------------------
+#
+# ``run needs=<capability>[,<capability>]`` says what a block needs of the machine it runs
+# on. A lane is one environment the docs examples run in, which is one leg of a workflow,
+# and it provides a set of capabilities. A block goes to the smallest lane that provides
+# everything it needs, and a block that needs nothing runs in the base lane. Every lane is
+# registered here whether or not a workflow runs it yet. A lane with no leg is inactive,
+# and the corpus census counts its blocks as unrun, so the unit that adds a lane's leg
+# adds its environment and its blocks together and never a registry entry. The functions
+# that read these tables are in the section "Capabilities and lanes" below check_markers.
+
+#: The marker key of ``run`` that names the capabilities a block needs.
+NEEDS_KEY = "needs"
+
+#: The lane a block with no needs= runs in, and the lane a workflow leg runs when it names
+#: none: the offline session the docs runner has always built.
+DOC_BASE_LANE = "docs-examples"
+
+#: Every capability a block may need, and what it stands for. The set is closed: a name
+#: outside it is refused, so a misspelling cannot ask for something no lane provides.
+DOC_CAPABILITIES = {
+    "aws-local": "a local AWS endpoint, with fake credentials",
+    "network": "the network, with no refusing proxy",
+    "container": "a container engine, and the ASH image built from the checkout",
+    "secret:SNYK_TOKEN": "the Snyk token, on events of the base repository only",
+    "os:windows": "Windows, with pwsh",
+    "os:macos": "macOS",
+    "nix": "the Nix setup of the validate-nix action",
+}
+
+
+@dataclass(frozen=True)
+class DocLane:
+    """One environment the docs examples run in, and what a session there needs."""
+
+    #: The capabilities the lane provides. A block goes to the smallest lane that
+    #: provides everything it needs.
+    provides: frozenset[str]
+    #: The commands a session in the lane needs on its PATH. A run checks them once,
+    #: before its first session (lane_prerequisite_problem in the runner).
+    commands: tuple[str, ...]
+    #: What the lane is, in the words the contributor page and a refusal use.
+    summary: str
+
+
+#: Every lane, in the order the contributor page lists them. Every lane but the base one
+#: provides ``network``: the base lane is the only offline one, since its session refuses
+#: every connection. A lane's own environment is what the unit that adds its leg builds.
+DOC_LANES = {
+    DOC_BASE_LANE: DocLane(
+        provides=frozenset({"aws-local"}),
+        commands=("bash", "git"),
+        summary="the offline session: blocks that need nothing, and aws-local",
+    ),
+    "docs-examples-online": DocLane(
+        provides=frozenset({"network"}),
+        commands=("bash", "git", "curl"),
+        summary="the same session, with the network",
+    ),
+    "docs-examples-container": DocLane(
+        provides=frozenset({"container", "network"}),
+        commands=("bash", "git", "docker"),
+        summary="a container engine, with the network",
+    ),
+    "docs-examples-secrets": DocLane(
+        provides=frozenset({"secret:SNYK_TOKEN", "network"}),
+        commands=("bash", "git"),
+        summary="the Snyk token, on events of the base repository, with the network",
+    ),
+    "docs-examples-windows": DocLane(
+        provides=frozenset({"os:windows", "network"}),
+        commands=("pwsh", "git"),
+        summary="Windows with pwsh, with the network",
+    ),
+    "docs-examples-macos": DocLane(
+        provides=frozenset({"os:macos", "network"}),
+        commands=("bash", "git", "brew"),
+        summary="macOS with Homebrew, with the network",
+    ),
+    "docs-examples-nix": DocLane(
+        provides=frozenset({"nix", "network"}),
+        commands=("bash", "git", "nix"),
+        summary="the Nix setup, with the network",
+    ),
+}
 
 #: Reasons that say nothing. Compared after lowercasing and stripping punctuation.
 PLACEHOLDER_REASONS = frozenset(
@@ -819,6 +909,8 @@ def _run_key_problems(marker: Marker, root: Path) -> list[str]:
                 name, sep, _ = pair.strip().partition("=")
                 if not sep or not _ENV_NAME.match(name):
                     problems.append(f"env entry {pair!r} must be NAME=value")
+        if key == NEEDS_KEY:
+            problems += needs_problems(value)
     return problems
 
 
@@ -1359,10 +1451,385 @@ def check_markers(files: Iterable[Path], root: Path = REPO_ROOT) -> list[Finding
         findings += unchecked_exit_problems(page)
         findings += ci_extends_problems(page)
         findings += ci_event_problems(page)
+        findings += lane_session_problems(page)
     findings += illustrative_seed_problems(pages, root)
     findings += unexecuted_command_problems(pages, root)
     findings += generated_block_problems(pages, root)
     return findings
+
+
+# ---------------------------------------------------------------------------
+# Capabilities and lanes
+# ---------------------------------------------------------------------------
+#
+# The tables are above, beside RUN_KEYS (DOC_CAPABILITIES, DOC_LANES, DOC_BASE_LANE).
+# This section reads them.
+#
+# WHICH LANE A BLOCK RUNS IN. A block with no needs= runs in the base lane. Any other
+# block goes to the smallest lane that provides every capability it names, the one that
+# provides the fewest capabilities in all, so ``needs=network`` is the online lane and
+# not the container lane, which provides the network too. A set no lane provides
+# (``needs=container,os:windows``) is refused, and so is a set that two lanes of one size
+# provide, which tests/unit/docs/test_docs_lanes.py proves the registry never makes.
+#
+# ONE LANE TO A SESSION. A session carries files, the working directory and variables
+# from block to block, and a lane is an environment of its own, so every block of a
+# session runs in one lane. A block whose lane is not the lane before it starts a new
+# session with ``fresh``, and lane_session_problems reports the line that does not. The
+# sessions it reads are the runner's own (page_sessions), the ones a run makes, which
+# also start a session at every change of lane, so a page that forgets ``fresh`` is
+# reported and still never runs a lane's block in another lane's session.
+#
+# WHICH LANES RUN. Each leg of a workflow that runs the docs examples names its lane in
+# ASH_DOCS_LANE, set in the ``env:`` of its job or one of its steps, from a literal or
+# one key of the job's matrix. A job that runs the examples and names none runs the base
+# lane. docs_lane_legs reads every workflow under .github/workflows for them, so the
+# later lanes' legs may sit in a workflow of their own. A registered lane with no leg is
+# inactive (active_docs_lanes), and tests/unit/test_docs_corpus_census.py counts its
+# blocks as unrun. A leg that names a lane the registry lacks is a finding
+# (docs_lane_problems), and so is a lane the reader cannot read.
+
+
+def needs_capabilities(value: Any) -> list[str]:
+    """The names a needs= value holds: split at the commas, the blanks around each cut.
+
+    An empty name stays in the list, so that ``needs=`` and ``needs=network,`` are seen
+    to hold one.
+    """
+    return [item.strip() for item in str(value).split(",")]
+
+
+def lanes_serving(capabilities: Iterable[str]) -> list[str]:
+    """The lanes of the smallest size that provide every capability, in registry order.
+
+    The smallest lane is the one that provides the fewest capabilities in all, so a
+    lane that is only what a block asks for beats one that carries more. No capability
+    is the base lane. One name is a decision and several are an ambiguity, which the
+    registry test refuses to let exist.
+    """
+    needed = set(capabilities)
+    if not needed:
+        return [DOC_BASE_LANE]
+    fits = {name: lane for name, lane in DOC_LANES.items() if needed <= lane.provides}
+    if not fits:
+        return []
+    size = min(len(lane.provides) for lane in fits.values())
+    return [name for name, lane in fits.items() if len(lane.provides) == size]
+
+
+def lane_for_needs(capabilities: Iterable[str]) -> str | None:
+    """The one lane a set of capabilities runs in; None when no single lane serves it.
+
+    None is a name no capability has, a set no lane provides, or a set that two lanes of
+    one size provide. The base lane is the answer for no capability at all.
+    """
+    lanes = lanes_serving(capabilities)
+    return lanes[0] if len(lanes) == 1 else None
+
+
+def needs_problems(value: Any) -> list[str]:
+    """Everything wrong with a needs= value: a name that is no capability, an empty or a
+    repeated name, and a set that no single lane serves."""
+    if not isinstance(value, str):
+        return ["needs must name capabilities, for example needs=network"]
+    problems: list[str] = []
+    names = needs_capabilities(value)
+    named = list(dict.fromkeys(name for name in names if name))
+    if "" in names:
+        problems.append(
+            f"needs={value} names an empty capability; write "
+            "needs=<capability>[,<capability>]"
+        )
+    for name in named:
+        if names.count(name) > 1:
+            problems.append(f"needs={value} names {name} twice")
+        if name not in DOC_CAPABILITIES:
+            problems.append(
+                f"needs={value}: '{name}' is not a capability; known: "
+                f"{', '.join(sorted(DOC_CAPABILITIES))}"
+            )
+    if problems:
+        return problems
+    lanes = lanes_serving(named)
+    if not lanes:
+        parts = ", ".join(
+            f"{name} comes from {lane_for_needs([name])}" for name in named
+        )
+        problems.append(
+            f"needs={value} is served by no single lane ({parts}); a block runs in "
+            "one lane, so split it into blocks that each need what one lane provides"
+        )
+    elif len(lanes) > 1:
+        problems.append(
+            f"needs={value} is served equally by {', '.join(lanes)}; the lane "
+            "registry has to decide between them"
+        )
+    return problems
+
+
+def block_needs(block: Block) -> tuple[str, ...]:
+    """The capabilities a block's needs= names; none for a block with no needs=."""
+    if block.marker is None or NEEDS_KEY not in block.marker.keys:
+        return ()
+    return tuple(needs_capabilities(block.marker.keys[NEEDS_KEY]))
+
+
+def block_lane(block: Block) -> str | None:
+    """The lane a block runs in, or None when no single lane serves what it needs."""
+    return lane_for_needs(block_needs(block))
+
+
+def lane_session_problems(page: Page) -> list[Finding]:
+    """A block that runs in another lane than the session it is in, or than the block
+    before it, without starting a session of its own with ``fresh``.
+
+    The sessions are the runner's (page_sessions), so the static view and the run agree.
+    The runner starts a session at every change of lane, so the second case is a block
+    the run would split from the one before it, and the first holds only for a runner
+    that did not. A block whose needs= names no lane is left to needs_problems.
+    """
+    if not any(
+        block.marker is not None and NEEDS_KEY in block.marker.keys
+        for block in page.blocks
+    ):
+        return []
+    findings: list[Finding] = []
+    session_lane: dict[int, str | None] = {}
+    last: str | None = None
+    for number, _fixture, block in _docs_runner().page_sessions(page):
+        lane = block_lane(block)
+        fresh = block.marker is not None and bool(block.marker.keys.get("fresh"))
+        in_session = session_lane.setdefault(number, lane)
+        why = ""
+        if lane is not None and in_session not in (None, lane):
+            why = f"its session runs in lane {in_session}"
+        elif lane is not None and last not in (None, lane) and not fresh:
+            why = f"the session before it runs in lane {last}"
+        last = lane
+        if not why:
+            continue
+        needs = block.marker.keys.get(NEEDS_KEY) if block.marker else None
+        described = "no needs=" if needs is None else f"needs={needs}"
+        findings.append(
+            Finding(
+                "markers",
+                page.rel,
+                block.marker.line if block.marker else block.fence_line,
+                f"this block runs in lane {lane} ({described}), but {why}: a session "
+                "runs in one lane, so mark the block fresh to start a new session",
+            )
+        )
+    return findings
+
+
+# -- The legs of the lanes ----------------------------------------------------------
+
+#: The variable that names the lane a run of the docs examples selects, and the pytest
+#: option that does the same. A workflow leg sets the variable in an ``env:``; the option
+#: is for a person at a keyboard, and a workflow that spells either in a command line is
+#: refused, because the census would not see the lane there.
+DOC_LANE_ENV = "ASH_DOCS_LANE"
+DOC_LANE_OPTION = "--docs-lane"
+DOC_WORKFLOWS_DIR = ".github/workflows"
+#: The words of a command line that make it a run of the docs examples: the directory,
+#: with or without its slash, and the test file in it. A word that only holds one of them
+#: (``--ignore=tests/integration/docs``) is no run of them.
+DOC_EXAMPLE_TESTS = frozenset(
+    {
+        "tests/integration/docs",
+        "tests/integration/docs/",
+        "tests/integration/docs/test_docs_examples.py",
+    }
+)
+_MATRIX_LANE = re.compile(r"^\$\{\{\s*matrix\.([A-Za-z_][A-Za-z0-9_-]*)\s*\}\}$")
+
+
+@dataclass(frozen=True)
+class DocLaneLeg:
+    """A job of a workflow that runs the docs examples in one lane."""
+
+    #: The workflow's path below the repository root, with forward slashes.
+    workflow: str
+    #: The job's key under ``jobs:``.
+    job: str
+    lane: str
+    #: The line of the job in the workflow, or 1 when it is not found.
+    line: int
+
+
+def _ci_matrix_reader() -> Any:
+    """scripts/_ci_matrix.py, the one expansion of a workflow's matrices, loaded by path
+    under the name the tests that read it use, so one module serves both."""
+    name = "_ash_ci_matrix"
+    module = sys.modules.get(name)
+    if module is None:
+        try:
+            module = _load_by_path(name, REPO_ROOT / "scripts" / "_ci_matrix.py")
+        except BaseException:
+            sys.modules.pop(name, None)
+            raise
+    return module
+
+
+def _first_line(text: str, needle: str) -> int:
+    for number, line in enumerate(text.split("\n"), 1):
+        if needle in line:
+            return number
+    return 1
+
+
+def _job_line(text: str, job: str) -> int:
+    pattern = re.compile(rf"^ {{1,4}}['\"]?{re.escape(job)}['\"]?:\s*(?:#.*)?$")
+    for number, line in enumerate(text.split("\n"), 1):
+        if pattern.match(line):
+            return number
+    return 1
+
+
+def _lanes_named(
+    value: Any, job: Mapping[str, Any], reader: Any
+) -> tuple[list[str], str | None]:
+    """The lanes one ASH_DOCS_LANE value stands for in a job: the name itself, or each
+    value of the matrix key it reads. The second part is why it cannot be read."""
+    if not isinstance(value, str):
+        return [], f"cannot read {DOC_LANE_ENV}: {value!r} is not a lane name"
+    wrapped = _MATRIX_LANE.match(value.strip())
+    if wrapped is None:
+        if "${{" in value:
+            return [], (
+                f"cannot read {DOC_LANE_ENV}: {value!r}; name a lane, or read it from "
+                "one key of the job's matrix as ${{ matrix.<key> }}"
+            )
+        return [value.strip()], None
+    key = wrapped.group(1)
+    try:
+        names = reader.matrix_values(job, key)
+    except reader.CiMatrixError as exc:
+        return [], f"cannot read the matrix behind {DOC_LANE_ENV}: {exc}"
+    if not names:
+        return [], f"{DOC_LANE_ENV} reads matrix.{key}, which the job's matrix lacks"
+    if not all(isinstance(name, str) for name in names):
+        return [], f"cannot read {DOC_LANE_ENV}: matrix.{key} holds {names!r}"
+    return [name.strip() for name in names], None
+
+
+def docs_lane_legs(root: Path = REPO_ROOT) -> tuple[list[DocLaneLeg], list[Finding]]:
+    """Every job of every workflow under ``root`` that runs the docs examples, with the
+    lane it runs, and a finding for each place where the lane cannot be read.
+
+    A job that sets ASH_DOCS_LANE in the ``env:`` of the job or of a step is a leg of
+    each lane the value stands for. A job that runs tests/integration/docs, as a word of
+    a command line, and sets none is a leg of the base lane. A workflow that sets the
+    variable for the whole workflow, a command line that spells the variable or the
+    option, a value the matrix reader cannot expand, and a workflow that does not parse
+    while it names the variable are refused, each with a finding, and make no leg.
+    """
+    reader = _ci_matrix_reader()
+    legs: list[DocLaneLeg] = []
+    refused: list[Finding] = []
+    directory = root / DOC_WORKFLOWS_DIR
+    for path in sorted([*directory.glob("*.yml"), *directory.glob("*.yaml")]):
+        rel = path.relative_to(root).as_posix()
+        text = path.read_text(encoding="utf-8")
+        names_lane = DOC_LANE_ENV in text or DOC_LANE_OPTION in text
+        if not names_lane and "tests/integration/docs" not in text:
+            continue
+        try:
+            workflow = reader.parse_workflow(text, rel)
+        except reader.CiMatrixError as exc:
+            if names_lane:
+                refused.append(
+                    Finding(
+                        "lanes",
+                        rel,
+                        _first_line(text, DOC_LANE_ENV),
+                        f"{exc}; it names the docs lane, so its legs cannot be read",
+                    )
+                )
+            continue
+        top_env = workflow.get("env")
+        if isinstance(top_env, dict) and DOC_LANE_ENV in top_env:
+            refused.append(
+                Finding(
+                    "lanes",
+                    rel,
+                    _first_line(text, DOC_LANE_ENV),
+                    f"{DOC_LANE_ENV} is set for the whole workflow, so every job in it "
+                    "would run that lane; set it in the env: of the job that runs the "
+                    "docs examples",
+                )
+            )
+        for job_id, job in workflow["jobs"].items():
+            if not isinstance(job, dict):
+                continue
+            where = _job_line(text, str(job_id))
+            steps = [step for step in job.get("steps") or [] if isinstance(step, dict)]
+            commands = [
+                step["run"] for step in steps if isinstance(step.get("run"), str)
+            ]
+            if any(
+                DOC_LANE_ENV in command or DOC_LANE_OPTION in command
+                for command in commands
+            ):
+                refused.append(
+                    Finding(
+                        "lanes",
+                        rel,
+                        where,
+                        f"job {job_id} names the docs lane in a command line; set "
+                        f"{DOC_LANE_ENV} in the env: of the job or of the step, where "
+                        "the census reads it",
+                    )
+                )
+                continue
+            values = [
+                env[DOC_LANE_ENV]
+                for env in [job.get("env"), *(step.get("env") for step in steps)]
+                if isinstance(env, dict) and DOC_LANE_ENV in env
+            ]
+            if not values:
+                if any(
+                    word in DOC_EXAMPLE_TESTS
+                    for command in commands
+                    for word in command.split()
+                ):
+                    legs.append(DocLaneLeg(rel, str(job_id), DOC_BASE_LANE, where))
+                continue
+            for value in values:
+                lanes, problem = _lanes_named(value, job, reader)
+                if problem:
+                    refused.append(
+                        Finding("lanes", rel, where, f"job {job_id}: {problem}")
+                    )
+                legs += [DocLaneLeg(rel, str(job_id), lane, where) for lane in lanes]
+    return legs, refused
+
+
+def docs_lane_problems(root: Path = REPO_ROOT) -> list[Finding]:
+    """A leg that names a lane the registry lacks, and every lane that cannot be read."""
+    legs, findings = docs_lane_legs(root)
+    for leg in legs:
+        if leg.lane not in DOC_LANES:
+            findings.append(
+                Finding(
+                    "lanes",
+                    leg.workflow,
+                    leg.line,
+                    f"job {leg.job} runs the docs examples in lane '{leg.lane}', which "
+                    f"is not a registered lane; registered: {', '.join(DOC_LANES)}",
+                )
+            )
+    return findings
+
+
+def active_docs_lanes(root: Path = REPO_ROOT) -> frozenset[str]:
+    """The registered lanes some workflow runs.
+
+    A registered lane with no leg is inactive: nothing starts it, so the corpus census
+    counts its blocks as unrun, whatever their markers say.
+    """
+    legs, _refused = docs_lane_legs(root)
+    return frozenset(leg.lane for leg in legs if leg.lane in DOC_LANES)
 
 
 # ---------------------------------------------------------------------------
@@ -2650,15 +3117,19 @@ def check_session_variables(
     for page in load_pages(files, root):
         known: dict[int, set[str]] = {}
         setters: dict[str, tuple[int, str, int]] = {}
-        started: dict[int, tuple[int, bool]] = {}
+        started: dict[int, tuple[int, str]] = {}
+        last_lane: str | None = None
         for number, fixture, block in runner.page_sessions(page):
-            started.setdefault(
-                number,
-                (
-                    block.fence_line,
-                    block.marker is not None and bool(block.marker.keys.get("fresh")),
-                ),
-            )
+            lane = block_lane(block)
+            if number not in started:
+                if block.marker is not None and block.marker.keys.get("fresh"):
+                    why = "it is marked fresh"
+                elif number > 1 and lane != last_lane:
+                    why = "the lane changes"
+                else:
+                    why = "the fixture changes"
+                started[number] = (block.fence_line, why)
+            last_lane = lane
             if block.family != "shell" or not runner_runs(block):
                 continue
             script = (
@@ -2682,8 +3153,7 @@ def check_session_variables(
                 ):
                     continue
                 reported.add((offset, name))
-                start_line, fresh = started[number]
-                why = "it is marked fresh" if fresh else "the fixture changes"
+                start_line, why = started[number]
                 findings.append(
                     Finding(
                         "session",
