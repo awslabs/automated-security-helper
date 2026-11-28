@@ -13,11 +13,17 @@ code that a real run of that kind leaves.
 
 A scanner whose tool writes a results file takes the bytes it is to leave there
 (``written``), or None for a tool that exits without writing one.
+
+detect-secrets runs no tool of its own: it starts a worker through the process runner
+and reads the file the worker writes. Its builder stands in for that call instead of
+``_run_subprocess``, and the worker's file is the one ``written`` names.
 """
 
 from __future__ import annotations
 
+import io
 import shutil
+import tarfile
 import tempfile
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -30,6 +36,7 @@ import pytest
 from automated_security_helper.base.plugin_context import PluginContext
 from automated_security_helper.config.ash_config import AshConfig
 from automated_security_helper.config.default_config import get_default_config
+from automated_security_helper.core.asset import Asset, ImageLocator
 from automated_security_helper.core.constants import ASH_WORK_DIR_NAME
 from automated_security_helper.core.exceptions import (
     DEFAULT_SENTENCES,
@@ -46,6 +53,15 @@ from automated_security_helper.plugin_modules.ash_builtin.scanners.actionlint_sc
     ActionlintScanner,
     ActionlintScannerConfig,
     ActionlintScannerConfigOptions,
+)
+from automated_security_helper.plugin_modules.ash_builtin.scanners.detect_secrets_scanner import (
+    WORKER_OUTPUT_FILE_NAME,
+    DetectSecretsScanner,
+    DetectSecretsScannerConfig,
+)
+from automated_security_helper.plugin_modules.ash_builtin.scanners.syft_scanner import (
+    SyftScanner,
+    SyftScannerConfig,
 )
 from automated_security_helper.plugin_modules.ash_ferret_plugins.ferret_scanner import (
     FerretScannerConfig,
@@ -72,6 +88,7 @@ from automated_security_helper.plugin_modules.ash_trivy_plugins.trivy_repo_scann
     TrivyRepoScannerConfig,
     TrivyRepoScannerConfigOptions,
 )
+from automated_security_helper.utils import subprocess_utils
 from automated_security_helper.utils.config_trust import record_provenance
 
 #: The workflow files the actionlint tests lint, in the tests' own data directory.
@@ -143,11 +160,18 @@ def recorded(scanner: Any, response: Dict[str, Any]) -> Dict[str, Any]:
     return answered
 
 
-def row_of(scanner: Any, source: Path, name: str, monkeypatch: pytest.MonkeyPatch):
+def row_of(
+    scanner: Any,
+    source: Path,
+    name: str,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str = "source",
+):
     """The row ``ScannerExecutor`` builds for ``scanner`` over ``source``.
 
     The executor is the real one. Its content-database check is set aside: it runs a
-    scanner's own binary, which a unit leg never starts.
+    scanner's own binary, which a unit leg never starts. ``kind`` is the target's
+    type: ``"image"`` runs the scanner's ``scan_image()`` over the context's asset.
     """
     executor = ScannerExecutor(
         plugin_context=scanner.context,
@@ -157,9 +181,7 @@ def row_of(scanner: Any, source: Path, name: str, monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(
         executor, "_assess_content_databases", lambda *args, **kwargs: None
     )
-    (row,) = executor._execute_scanner(
-        name, scanner, [{"path": source, "type": "source"}]
-    )
+    (row,) = executor._execute_scanner(name, scanner, [{"path": source, "type": kind}])
     return row
 
 
@@ -396,6 +418,101 @@ def build_trivy_repo(
 
     def post_scan(**kwargs):
         # What the base's ``_post_scan`` records, which the invocation below reads.
+        scanner.end_time = datetime.now(timezone.utc)
+
+    monkeypatch.setattr(scanner, "_pre_scan", lambda **kwargs: True)
+    monkeypatch.setattr(scanner, "_post_scan", post_scan)
+    monkeypatch.setattr(scanner, "_run_subprocess", run)
+    return scanner, context.source_dir
+
+
+def build_detect_secrets(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    response: Dict[str, Any],
+    written: Optional[bytes] = None,
+) -> Tuple[DetectSecretsScanner, Path]:
+    """A detect-secrets scanner over a tree holding one Python file, and that directory.
+
+    Built as ``test_detect_secrets_baseline_entries_are_known.py`` builds one: a real
+    context, the working directory at ``tmp_path`` (the baseline lookup reads it) and
+    no baseline. The stand-in replaces the start of the worker, as that file's tests
+    do. It writes ``written`` where the worker is told to write, which is the last
+    word of its command, and answers with ``response``.
+    """
+    monkeypatch.chdir(tmp_path)
+    context = PluginContext(
+        source_dir=tmp_path / "src",
+        output_dir=tmp_path / "out",
+        work_dir=tmp_path / "out" / "converted",
+        config=get_default_config(),
+    )
+    context.source_dir.mkdir(parents=True)
+    context.output_dir.mkdir(parents=True)
+    (context.source_dir / "app.py").write_text("x = 1\n", encoding="utf-8")
+    scanner = DetectSecretsScanner(context=context, config=DetectSecretsScannerConfig())
+
+    def run(*, command, **kwargs):
+        output = Path(command[-1])
+        assert output.name == WORKER_OUTPUT_FILE_NAME, command
+        if written is not None:
+            output.write_bytes(written)
+        return dict(response)
+
+    monkeypatch.setattr(subprocess_utils, "run_command_with_output_handling", run)
+    return scanner, context.source_dir
+
+
+def build_syft(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    response: Dict[str, Any],
+    written: Optional[bytes] = None,
+    image: bool = False,
+) -> Tuple[SyftScanner, Path]:
+    """A syft scanner over a tree holding one requirements file, and that directory.
+
+    Built as ``test_syft_scan_paths_and_failures.py`` builds one: offline, a real
+    context, and the seams before and after the run set aside. The stand-in writes
+    ``written`` where syft is told to write its SBOM (the ``cyclonedx-json@`` output).
+    With ``image`` the context holds an image asset, an OCI archive as in
+    ``test_syft_repairs_its_sbom.py``, and the row is built with ``kind="image"``.
+    """
+    monkeypatch.setenv("ASH_OFFLINE", "YES")
+    extra: Dict[str, Any] = {}
+    if image:
+        archive = tmp_path / "image.tar"
+        with tarfile.open(archive, "w") as handle:
+            info = tarfile.TarInfo(name="manifest.json")
+            info.size = 2
+            handle.addfile(info, io.BytesIO(b"[]"))
+        extra["asset"] = Asset(
+            kind="container_image", image=ImageLocator(oci_archive=archive)
+        )
+    context = PluginContext(
+        source_dir=tmp_path / "src",
+        output_dir=tmp_path / "out",
+        work_dir=tmp_path / "out" / "converted",
+        config=get_default_config(),
+        **extra,
+    )
+    for path in (context.source_dir, context.output_dir, context.work_dir):
+        path.mkdir(parents=True, exist_ok=True)
+    (context.source_dir / "requirements.txt").write_text(
+        "requests==2.19.0\n", encoding="utf-8"
+    )
+    scanner = SyftScanner(context=context, config=SyftScannerConfig())
+    scanner.dependencies_satisfied = True
+
+    def run(command, **kwargs):
+        if written is not None:
+            (value,) = [a for a in command if str(a).startswith("cyclonedx-json@")]
+            destination = Path(str(value).split("=", 1)[1])
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(written)
+        return recorded(scanner, response)
+
+    def post_scan(**kwargs):
         scanner.end_time = datetime.now(timezone.utc)
 
     monkeypatch.setattr(scanner, "_pre_scan", lambda **kwargs: True)
