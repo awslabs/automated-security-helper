@@ -2610,7 +2610,7 @@ class ActionlintScanner(ScannerPluginBase[ActionlintScannerConfig]):
                         f"actionlint exited {self.exit_code} (2 is a bad command "
                         "line, 3 a fatal error such as an unreadable file or "
                         "invalid config)",
-                        reason=self._rejected_exit_code_reason(),
+                        reason=self._exit_code_refusal_reason(),
                     )
 
                 stdout = (response or {}).get("stdout") or ""

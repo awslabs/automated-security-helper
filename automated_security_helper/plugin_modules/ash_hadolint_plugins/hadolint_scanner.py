@@ -962,7 +962,7 @@ class HadolintScanner(ScannerPluginBase[HadolintScannerConfig]):
             raise ScannerError(
                 f"hadolint exited {self.exit_code}, which with --no-fail means "
                 "it did not complete",
-                reason=self._rejected_exit_code_reason(),
+                reason=self._exit_code_refusal_reason(),
             )
 
     @staticmethod

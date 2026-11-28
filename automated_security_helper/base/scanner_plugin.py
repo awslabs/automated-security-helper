@@ -2010,6 +2010,26 @@ class ScannerPluginBase(PluginBase, Generic[T]):
             "as a completed run, so its results file is not graded",
         )
 
+    def _exit_code_refusal_reason(self) -> FailureReason:
+        """The reason a scanner's own refusal of the tool's exit code records.
+
+        For a scanner that overrides ``scan()`` and raises where the exit code is
+        outside its accepted set, as ``_refuse_rejected_exit_code`` does for the
+        template. It reads the run the way that refusal and the scan phase read
+        it: by the flag the run kept (cancelled, a rejected result, a tool ended
+        by a signal ASH did not send) when it kept one, and by the exit code when
+        it kept none (``_rejected_run_reason``).
+
+        The code alone is the wrong cause for a flagged run. ASH chose the code
+        (130, 125, or 128 plus the signal's number) and the tool never returned
+        it, so a reason that says the tool exited with it names a cause that did
+        not happen. A reason a raise site records outranks the scan phase's own
+        reading of the flag, so a site that gave the code's reason would replace
+        the flag's.
+        """
+        kept = self.scan_kept_flag
+        return self._rejected_run_reason(kept[0] if kept is not None else "")
+
     def _launch_clause(self) -> str:
         """The refused run's launch as a parenthetical clause, or "".
 

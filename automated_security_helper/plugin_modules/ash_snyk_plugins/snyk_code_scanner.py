@@ -1174,7 +1174,7 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
             if not self._exit_code_accepted():
                 raise ScannerError(
                     f"Snyk scan failed with exit code {self.exit_code}: {self.errors}",
-                    reason=self._rejected_exit_code_reason(),
+                    reason=self._exit_code_refusal_reason(),
                 )
 
             # SARIF mode - parse SARIF results
