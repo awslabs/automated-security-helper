@@ -23,7 +23,9 @@ and the innermost one the drop-in made in the other, with the same text.
 Presence at every raise site is checked in
 ``tests/unit/core/test_every_scanner_error_names_a_reason.py``; here the values are:
 the code, and a sentence that names a count or an option and holds none of what the
-failure's own message quotes.
+failure's own message quotes. A case that lists such text also checks that the
+message of the error it got holds it, so the detail the sentence leaves out is shown
+to be kept in the message.
 
 Two shapes get a case of their own:
 
@@ -232,7 +234,12 @@ def _reason(
     holds: tuple[str, ...] = (),
     never: tuple[str, ...] = (),
 ) -> FailureReason:
-    """The reason ``error`` carries, checked: its code, a fit sentence, what it says."""
+    """The reason ``error`` carries, checked: its code, a fit sentence, what it says.
+
+    Each ``never`` text is left out of the sentence and kept in the error's own
+    message. A text the message lacks too would pass the first half with nothing
+    shown about where the detail went.
+    """
     reason = reason_of(error)
     assert reason is not None, f"{type(error).__name__} carries no reason"
     assert reason.code == code, (reason.code, reason.sentence)
@@ -241,6 +248,10 @@ def _reason(
         assert text in reason.sentence, (text, reason.sentence)
     for text in never:
         assert text not in reason.sentence, (text, reason.sentence)
+        assert text in str(error), (
+            f"the message lacks what the sentence leaves out: {text!r} is not in "
+            f"{str(error)!r}"
+        )
     return reason
 
 
@@ -306,11 +317,6 @@ def _links(error: BaseException) -> Iterator[BaseException]:
             )
             if other is not None
         )
-
-
-def _message_holds(error: BaseException, text: str) -> bool:
-    """Whether the text of ``error``, or of what it was raised from, holds ``text``."""
-    return any(text in str(link) for link in _links(error))
 
 
 def _came_from_a_dropped_site(error: BaseException) -> bool:
@@ -1683,10 +1689,6 @@ def test_the_failure_names_its_reason(case, tmp_path, monkeypatch):
     error = case.scenario(tmp_path, monkeypatch)
 
     _reason(error, case.code, holds=case.holds, never=case.never)
-    # A string the sentence must not hold protects nothing unless the error's own
-    # text holds it: the case then shows what the sentence leaves out.
-    for text in case.never:
-        assert _message_holds(error, text), (text, str(error))
 
 
 @pytest.mark.parametrize("case", CASES, ids=[case.name for case in CASES])
@@ -1753,25 +1755,47 @@ class TestTheCheckCanFail:
             _reason(error, ReasonCode.TIMED_OUT, holds=("killed after",))
 
     def test_a_sentence_with_what_it_must_not_say_fails_it(self):
+        # The message holds the text too, so only the sentence can fail the check.
         error = ScannerError(
-            "x", reason=FailureReason(ReasonCode.TIMED_OUT, "it timed out after 5 s")
+            "it timed out after 5 s",
+            reason=FailureReason(ReasonCode.TIMED_OUT, "it timed out after 5 s"),
         )
         with pytest.raises(AssertionError):
             _reason(error, ReasonCode.TIMED_OUT, never=("5 s",))
 
-    def test_a_string_the_message_lacks_is_not_held_by_it(self):
+    def test_a_message_without_what_the_sentence_leaves_out_fails_it(self):
+        error = ScannerError(
+            "it timed out", reason=FailureReason(ReasonCode.TIMED_OUT, "it timed out")
+        )
+        with pytest.raises(AssertionError, match="the message lacks"):
+            _reason(error, ReasonCode.TIMED_OUT, never=("5 s",))
+
+    def test_a_message_with_what_the_sentence_leaves_out_passes_it(self):
+        error = ScannerError(
+            "it timed out after 5 s",
+            reason=FailureReason(ReasonCode.TIMED_OUT, "it timed out"),
+        )
+
+        reason = _reason(error, ReasonCode.TIMED_OUT, never=("5 s",))
+
+        assert reason.sentence == "it timed out"
+
+    def test_what_only_the_cause_says_is_not_the_message(self):
         inner = ScannerError("the path /a/b was refused")
         try:
             try:
                 raise inner
             except ScannerError:
-                raise ScannerError("wrapper")
+                raise ScannerError(
+                    "wrapper",
+                    reason=FailureReason(ReasonCode.TIMED_OUT, "it timed out"),
+                )
         except ScannerError as outer:
             error = outer
 
-        assert _message_holds(error, "wrapper")
-        assert _message_holds(error, "/a/b")
-        assert not _message_holds(error, "/c/d")
+        assert error.__context__ is inner
+        with pytest.raises(AssertionError, match="the message lacks"):
+            _reason(error, ReasonCode.TIMED_OUT, never=("/a/b",))
 
     def test_the_dropped_error_keeps_no_reason_whatever_it_is_given(self):
         error = _DropsTheReason(
