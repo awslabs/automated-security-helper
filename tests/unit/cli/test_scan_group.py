@@ -28,6 +28,7 @@ from __future__ import annotations
 import json
 
 import pytest
+import typer
 from typer.testing import CliRunner
 
 from automated_security_helper.cli import scan_group
@@ -112,14 +113,17 @@ def test_fs_help_takes_a_path_argument_and_every_option_of_a_directory_scan():
     assert "--mode" in result.output
     assert "--shard-index" in result.output
     # The options of a workspace scan are the workspace subject's, and its help says
-    # where they went.
+    # where they went. The declared options are checked, not the help text: the
+    # --source-git help names --workspace among the options it excludes.
+    fs = typer.main.get_command(app).commands["scan"].commands["fs"]
+    offered = {opt for param in fs.params for opt in param.opts + param.secondary_opts}
     for option in (
         "--workspace",
         "--workspace-config",
         "--allow-missing-projects",
         "--dry-run",
     ):
-        assert option not in result.output, option
+        assert option not in offered, option
     assert "ash scan workspace" in _one_line(result.output)
 
 
