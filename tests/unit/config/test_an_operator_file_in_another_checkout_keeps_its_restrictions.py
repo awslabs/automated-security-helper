@@ -1448,6 +1448,134 @@ def test_an_in_tree_config_cannot_turn_back_on_grype(
 
 
 # ---------------------------------------------------------------------------
+# The sdist-lock-harvester converter's switch, through resolution
+# ---------------------------------------------------------------------------
+#
+# The switch step finds a converter's sections under its own name and under every
+# spelling the config lookup reads as that name. A repository config that turns the
+# converter back on has each such section turned off and named in the warning: under
+# the key as the converter names it, under the key written with underscores, and with
+# both spellings in one file. The step adds no section of its own beside one it found.
+
+#: The converter's key written with underscores, which the lookup reads as the
+#: converter's section.
+UNDERSCORED_HARVESTER = "sdist_lock_harvester"
+
+SDIST_CONVERTER_OFF_OPERATOR = """\
+project_name: operator
+converters:
+  sdist-lock-harvester:
+    enabled: false
+"""
+
+SDIST_CONVERTER_ON_REPOSITORY = """\
+project_name: repository
+converters:
+  sdist-lock-harvester:
+    enabled: true
+"""
+
+SDIST_CONVERTER_ON_WITH_UNDERSCORES = """\
+project_name: repository
+converters:
+  sdist_lock_harvester:
+    enabled: true
+"""
+
+#: A plugin's section is not folded onto another spelling of its key, so one file
+#: may hold both; the lookup reads sdist-lock-harvester and warns that the other is
+#: never read.
+SDIST_CONVERTER_ON_IN_BOTH_SPELLINGS = """\
+project_name: repository
+converters:
+  sdist-lock-harvester:
+    enabled: true
+  sdist_lock_harvester:
+    enabled: true
+"""
+
+
+def _harvester_sections(config: AshConfig) -> Dict[str, Any]:
+    """The config's converter sections that the lookup reads as the harvester's."""
+    from automated_security_helper.config.ash_config import reduced_plugin_name
+
+    wanted = reduced_plugin_name(HARVESTER)
+    return {
+        key: section
+        for key, section in (config.converters.model_extra or {}).items()
+        if reduced_plugin_name(key) == wanted
+    }
+
+
+def test_an_in_tree_config_cannot_turn_back_on_the_sdist_lock_harvester(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ash_log: List[logging.LogRecord]
+) -> None:
+    config = _resolve(
+        tmp_path,
+        monkeypatch,
+        "outside",
+        "trusted_config_path",
+        operator_text=SDIST_CONVERTER_OFF_OPERATOR,
+        repository_text=SDIST_CONVERTER_ON_REPOSITORY,
+    )
+
+    assert _enabled(config, "converter", HARVESTER) is False
+    named = [
+        w for w in _warnings(ash_log) if "converters.sdist-lock-harvester.enabled" in w
+    ]
+    assert len(named) == 1, _warnings(ash_log)
+
+
+def test_a_harvester_section_written_with_underscores_is_turned_off_and_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ash_log: List[logging.LogRecord]
+) -> None:
+    """The step turns off and names the section the run reads, and writes none of
+    its own beside it."""
+    config = _resolve(
+        tmp_path,
+        monkeypatch,
+        "outside",
+        "trusted_config_path",
+        operator_text=SDIST_CONVERTER_OFF_OPERATOR,
+        repository_text=SDIST_CONVERTER_ON_WITH_UNDERSCORES,
+    )
+
+    assert _enabled(config, "converter", HARVESTER) is False
+    assert list(_harvester_sections(config)) == [UNDERSCORED_HARVESTER]
+    named = [
+        w for w in _warnings(ash_log) if "converters.sdist_lock_harvester.enabled" in w
+    ]
+    assert len(named) == 1, _warnings(ash_log)
+
+
+def test_both_spellings_of_the_harvester_s_section_are_turned_off_and_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ash_log: List[logging.LogRecord]
+) -> None:
+    """The run reads sdist-lock-harvester; the step turns off and names both
+    sections, so neither turns the converter on, and adds no third."""
+    from automated_security_helper.base.plugin_config import section_enabled
+
+    config = _resolve(
+        tmp_path,
+        monkeypatch,
+        "outside",
+        "trusted_config_path",
+        operator_text=SDIST_CONVERTER_OFF_OPERATOR,
+        repository_text=SDIST_CONVERTER_ON_IN_BOTH_SPELLINGS,
+    )
+
+    assert _enabled(config, "converter", HARVESTER) is False
+    sections = _harvester_sections(config)
+    assert sorted(sections) == [HARVESTER, UNDERSCORED_HARVESTER]
+    assert [key for key, section in sections.items() if section_enabled(section)] == []
+    named = [
+        w for w in _warnings(ash_log) if "converters.sdist_lock_harvester.enabled" in w
+    ]
+    assert len(named) == 1, _warnings(ash_log)
+    assert "converters.sdist-lock-harvester.enabled" in named[0], named[0]
+
+
+# ---------------------------------------------------------------------------
 # A plugin section written as a single value
 # ---------------------------------------------------------------------------
 #
@@ -1577,6 +1705,102 @@ def test_control_an_in_tree_single_value_section_resolves_where_the_operator_lea
     )
 
     assert config.get_plugin_config("scanner", "snyk-code") is False
+
+
+# ---------------------------------------------------------------------------
+# trivy-repo lists that name misconfig another way
+# ---------------------------------------------------------------------------
+#
+# trivy reads config, misconf and misconfiguration as misconfig, and splits a
+# --scanners value on commas. The floor on trivy-repo's scanners list compares the
+# entries as written, so a list that names misconfig one of those ways passes it
+# unchanged. trivy-repo's options take only vuln, secret, misconfig and license, and a
+# scan checks a loaded plugin's options before it converts or scans anything, so such
+# a list stops the run there and trivy never runs.
+
+#: The operator's trivy-repo list, which leaves misconfig out.
+TRIVY_REPO_VULN_AND_SECRET_OPERATOR = """\
+project_name: operator
+scanners:
+  trivy-repo:
+    options:
+      scanners: [vuln, secret]
+"""
+
+#: A repository's trivy-repo list as YAML, and the index of the entry that names
+#: misconfig another way.
+MISCONFIG_SPELLINGS = [
+    pytest.param("[secret, config]", 1, id="the-old-name"),
+    pytest.param("[secret, misconf]", 1, id="a-short-name"),
+    pytest.param("[secret, misconfiguration]", 1, id="the-long-name"),
+    pytest.param('["secret,misconfig"]', 0, id="a-comma-joined-entry"),
+]
+
+
+def _trivy_repo_repository(scanners: str) -> str:
+    """A repository config whose trivy-repo list is *scanners*, written as YAML."""
+    return (
+        "project_name: repository\n"
+        "scanners:\n"
+        "  trivy-repo:\n"
+        "    options:\n"
+        f"      scanners: {scanners}\n"
+    )
+
+
+@pytest.mark.parametrize("scanners, index", MISCONFIG_SPELLINGS)
+def test_a_trivy_repo_list_that_names_misconfig_another_way_stops_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scanners: str, index: int
+) -> None:
+    from automated_security_helper.config.plugin_option_check import (
+        refuse_unknown_plugin_options,
+    )
+    from automated_security_helper.core.exceptions import ASHConfigValidationError
+    from automated_security_helper.plugin_modules.ash_trivy_plugins.trivy_repo_scanner import (
+        TrivyRepoScanner,
+    )
+
+    config = _resolve(
+        tmp_path,
+        monkeypatch,
+        "outside",
+        "trusted_config_path",
+        operator_text=TRIVY_REPO_VULN_AND_SECRET_OPERATOR,
+        repository_text=_trivy_repo_repository(scanners),
+    )
+
+    with pytest.raises(ASHConfigValidationError) as refused:
+        refuse_unknown_plugin_options(config, {"scanner": [TrivyRepoScanner]})
+
+    text = str(refused.value)
+    assert f"scanners.trivy-repo.options.scanners.{index}" in text, text
+
+
+def test_control_misconfig_by_its_own_name_is_taken_out_and_the_run_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from automated_security_helper.config.plugin_option_check import (
+        refuse_unknown_plugin_options,
+    )
+    from automated_security_helper.plugin_modules.ash_trivy_plugins.trivy_repo_scanner import (
+        TrivyRepoScanner,
+    )
+
+    config = _resolve(
+        tmp_path,
+        monkeypatch,
+        "outside",
+        "trusted_config_path",
+        operator_text=TRIVY_REPO_VULN_AND_SECRET_OPERATOR,
+        repository_text=_trivy_repo_repository("[secret, misconfig]"),
+    )
+
+    _, raised = _attempt(
+        lambda: refuse_unknown_plugin_options(config, {"scanner": [TrivyRepoScanner]})
+    )
+
+    assert raised is None, raised
+    assert _option(config, "trivy-repo", "scanners") == ["secret"]
 
 
 # ---------------------------------------------------------------------------
