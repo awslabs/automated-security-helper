@@ -6,6 +6,8 @@ probe is a function answering with the case's text; nothing is started.
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 
 from automated_security_helper.utils import content_databases as cdb
@@ -46,6 +48,11 @@ _GRYPE_MIDDLE = ["trivy-db", "grype-db", "semgrep-offline-rules"]
 _TRIVY_MIDDLE = ["grype-db", "trivy-db", "semgrep-offline-rules"]
 _RULES_MIDDLE = ["grype-db", "semgrep-offline-rules", "trivy-db"]
 
+# The repeated member's second value in the cases below: a time inside every
+# bound that no database in the scene carries (each healthy one is built at
+# fresh()), so a message that holds it took it from the answer that repeats it.
+_REPEATED_SECOND = fresh() + timedelta(minutes=30)
+
 
 def _siblings_unchanged(records: dict, bad: str) -> None:
     """Every database but *bad* is read as its fixture says: fresh, built as given."""
@@ -85,7 +92,7 @@ def test_a_repeated_build_time_in_grypes_answer_is_named_not_resolved(
 ):
     ctx, db_file = build_scene(tmp_path)
     status = with_value_at(grype_status(db_file), "/built", ts(stale("grype-db")))
-    text = json_text_with_repeated_member(status, "/built", ts(fresh()))
+    text = json_text_with_repeated_member(status, "/built", ts(_REPEATED_SECOND))
     _, probe = probe_answering(text, json_text(TRIVY_VERSION))
 
     records = assess(ctx, _GRYPE_MIDDLE, monkeypatch, probe)
@@ -102,7 +109,7 @@ def test_a_repeated_build_time_in_grypes_answer_is_named_not_resolved(
     )
     messages = ash_messages(capture)
     assert_not_echoed(messages, ts(stale("grype-db")))
-    assert_not_echoed(messages, ts(fresh()))
+    assert_not_echoed(messages, ts(_REPEATED_SECOND))
 
 
 def test_a_repeated_build_time_in_trivys_answer_is_named_not_resolved(
@@ -113,7 +120,7 @@ def test_a_repeated_build_time_in_trivys_answer_is_named_not_resolved(
         TRIVY_VERSION, "/VulnerabilityDB/UpdatedAt", ts(stale("trivy-db"))
     )
     text = json_text_with_repeated_member(
-        version, "/VulnerabilityDB/UpdatedAt", ts(fresh())
+        version, "/VulnerabilityDB/UpdatedAt", ts(_REPEATED_SECOND)
     )
     _, probe = probe_answering(json_text(grype_status(db_file)), text)
 
@@ -134,7 +141,39 @@ def test_a_repeated_build_time_in_trivys_answer_is_named_not_resolved(
     )
     messages = ash_messages(capture)
     assert_not_echoed(messages, ts(stale("trivy-db")))
-    assert_not_echoed(messages, ts(fresh()))
+    assert_not_echoed(messages, ts(_REPEATED_SECOND))
+
+
+def test_control_grypes_status_line_at_the_planted_time_is_flagged(
+    tmp_path, monkeypatch, capture
+):
+    ctx, db_file = build_scene(tmp_path)
+    status = with_value_at(grype_status(db_file), "/built", ts(_REPEATED_SECOND))
+    _, probe = probe_answering(json_text(status), json_text(TRIVY_VERSION))
+
+    records = assess(ctx, _GRYPE_MIDDLE, monkeypatch, probe)
+
+    assert records["grype-db"].stale is False
+    assert ts(records["grype-db"].built) == ts(_REPEATED_SECOND)
+    with pytest.raises(AssertionError, match="is echoed"):
+        assert_not_echoed(ash_messages(capture), ts(_REPEATED_SECOND))
+
+
+def test_control_trivys_status_line_at_the_planted_time_is_flagged(
+    tmp_path, monkeypatch, capture
+):
+    ctx, db_file = build_scene(tmp_path)
+    version = with_value_at(
+        TRIVY_VERSION, "/VulnerabilityDB/UpdatedAt", ts(_REPEATED_SECOND)
+    )
+    _, probe = probe_answering(json_text(grype_status(db_file)), json_text(version))
+
+    records = assess(ctx, _TRIVY_MIDDLE, monkeypatch, probe)
+
+    assert records["trivy-db"].stale is False
+    assert ts(records["trivy-db"].built) == ts(_REPEATED_SECOND)
+    with pytest.raises(AssertionError, match="is echoed"):
+        assert_not_echoed(ash_messages(capture), ts(_REPEATED_SECOND))
 
 
 # ------------------------------------------------ answers that were refused already
