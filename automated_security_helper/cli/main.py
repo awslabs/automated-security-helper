@@ -546,7 +546,12 @@ class AshTyperGroup(TyperGroup):
         if isinstance(command, ScanTyperGroup):
             # `scan` takes the scan's options on its subject (`fs`), or on the
             # subject-less form, which runs as `fs`; the group parses them again.
+            # The refusal below names the subject they are judged against, as the
+            # leaf lookup above does when the subject comes first.
+            legacy = command.legacy_command()
             command = command.forwarding_target(ctx, ctx.args)
+            if command is not legacy:
+                name = f"{name} {command.name}"
         subcommand_params = [
             param for param in command.get_params(ctx) if param.name is not None
         ]
@@ -600,16 +605,29 @@ class AshTyperGroup(TyperGroup):
             root_params = list(self.get_params(ctx))
             clauses = []
             if not_taken:
-                spellings = ", ".join(
+                spellings = [
                     _typed_spelling(param, before, root_params) for param in not_taken
-                )
+                ]
                 them = "it" if len(not_taken) == 1 else "them"
-                clauses.append(
-                    f"'ash {name}' does not take {spellings}, given before it (see "
-                    f"'ash {name} --help'). Options given before a subcommand are "
-                    f"passed to it only when it takes them: drop {them}, give {them} "
-                    f"after a subcommand that takes {them}, or run 'ash scan fs' with "
+                # Only a scan that takes every one of them, in a spelling that prints
+                # no deprecation line, is named (ScanTyperGroup.command_taking).
+                scan = self.get_command(ctx, "scan")
+                run = (
+                    scan.command_taking(ctx, not_taken, spellings, refused_by=command)
+                    if isinstance(scan, ScanTyperGroup)
+                    else None
+                )
+                where = (
+                    f"drop {them}, give {them} after a subcommand that takes {them}, "
+                    f"or run {run}."
+                    if run is not None
+                    else f"drop {them} or give {them} after a subcommand that takes "
                     f"{them}."
+                )
+                clauses.append(
+                    f"'ash {name}' does not take {', '.join(spellings)}, given before "
+                    f"it (see 'ash {name} --help'). Options given before a subcommand "
+                    f"are passed to it only when it takes them: {where}"
                 )
             for param, target in taken_differently:
                 typed = _typed_spelling(param, before, root_params)

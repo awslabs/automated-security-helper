@@ -119,6 +119,16 @@ OTHER_SUBJECT_OPTIONS = (
 #: deprecated too and is no key of either subject: ``fs`` takes none of the workspace
 #: options, and the FILE argument of ``workspace`` is named ``file``.
 DEPRECATED_KEYS = frozenset({"source_dir", "scanners"})
+#: The root options a subject's own argument takes the place of: the directory of
+#: ``fs`` and the workspace file of ``workspace``. A refusal that sends one of them to
+#: its subject names the argument, not the option.
+_ARGUMENT_IN_PLACE = {
+    "source_dir": DEFAULT_SUBJECT,
+    WORKSPACE_FILE_OPTION: WORKSPACE_SUBJECT,
+}
+#: The deprecated options a refusal names the replacements of, as their deprecation
+#: line does (cli/scan.py, the --scanners line).
+_OPTIONS_IN_PLACE = {"scanners": ("only_scanners", "add_scanners")}
 
 #: The name the subject-less form's command is registered under. It is not a subject,
 #: so ``ScanTyperGroup`` takes it out of its commands as the group is built.
@@ -188,6 +198,26 @@ _EPILOG = (
 
 def _spellings(param: Any) -> set[str]:
     return {*param.opts, *param.secondary_opts}
+
+
+def _long_spelling(param: Any) -> str:
+    return next(opt for opt in param.opts if opt.startswith("--"))
+
+
+def _takes(ctx: Any, command: Any, param: Any) -> bool:
+    """Whether *command* takes the root's *param*, as the root decides it (cli/main.py,
+    ``_options_for_subcommand``): by name, or by a spelling they share."""
+    return any(
+        own.name == param.name or _spellings(own) & _spellings(param)
+        for own in command.get_params(ctx)
+    )
+
+
+def _listed(items: list[str]) -> str:
+    """*items* as a sentence lists them: ``a``, ``a and b``, ``a, b and c``."""
+    if len(items) < 3:
+        return " and ".join(items)
+    return f"{', '.join(items[:-1])} and {items[-1]}"
 
 
 def _read_tokens(args: list[str], params: list[Any]) -> tuple[int | None, bool]:
@@ -287,6 +317,64 @@ class ScanTyperGroup(TyperGroup):
         subject reads its options here.
         """
         return self.fs_command() if self._legacy is None else self._legacy
+
+    def command_taking(
+        self, ctx: Any, params: list[Any], typed: list[str], *, refused_by: Any
+    ) -> str | None:
+        """The scan to run with the root options *params*, quoted, or None.
+
+        The first subject other than *refused_by*, the command that refused them, that
+        takes every one of them; *typed* is each as it was typed. An option the
+        subject's argument takes the place of is named as that argument, and a
+        deprecated one by the spellings that replace it, so the command named takes
+        them all and prints no deprecation line. None when no subject takes them all.
+        """
+        for name, subject in self.commands.items():
+            if subject is refused_by:
+                continue
+            declared = {own.name: own for own in subject.get_params(ctx)}
+            kept: list[str] = []
+            # Each replacement ends the sentence it is in ("..., which replace
+            # --scanners"), so they are listed after the options kept as typed.
+            renames: list[str] = []
+            as_argument = False
+            for param, spelling in zip(params, typed):
+                if _ARGUMENT_IN_PLACE.get(param.name) == name:
+                    as_argument = True
+                    continue
+                instead = [
+                    declared[other]
+                    for other in _OPTIONS_IN_PLACE.get(param.name, ())
+                    if other in declared
+                ]
+                if instead:
+                    verb = "replaces" if len(instead) == 1 else "replace"
+                    renames.append(
+                        " or ".join(_long_spelling(own) for own in instead)
+                        + f", which {verb} {spelling}"
+                    )
+                elif _takes(ctx, subject, param):
+                    kept.append(spelling)
+                else:
+                    break
+            else:
+                argument = next(
+                    (
+                        own
+                        for own in declared.values()
+                        if own.param_type_name == "argument"
+                    ),
+                    None,
+                )
+                words = ["ash", "scan", name]
+                if argument is not None and (as_argument or argument.required):
+                    words.append(f"<{argument.name}>")
+                command = "'" + " ".join(words) + "'"
+                if not (as_argument or renames):
+                    return f"{command} with {'it' if len(params) == 1 else 'them'}"
+                given = [*kept, *renames]
+                return f"{command} with {_listed(given)}" if given else command
+        return None
 
     def forwarding_target(self, ctx: Any, args: list[str]) -> Any:
         """The command that owns the options in *args*.
