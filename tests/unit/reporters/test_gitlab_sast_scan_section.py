@@ -296,6 +296,22 @@ def _answering(facts: run_ash_scan.ScanIncompleteness):
     return fake
 
 
+#: The two kinds of key ``dropped_plugin_modules`` holds: a plugin module a config
+#: the operator did not write named and ASH dropped, and the module that defines a
+#: plugin class ASH left out of the scan. The record carries a module and a reason
+#: either way, so the report says only what holds of both.
+_NAMED_MODULE = ("zz_off_host_plugins", "its plugins send data off the host")
+_LEFT_OUT_CLASS_MODULE = (
+    "acme_ash_plugins.s3_variant",
+    "its reporters send findings off the host",
+)
+_BOTH_KINDS_OF_KEY = pytest.mark.parametrize(
+    "row",
+    [_NAMED_MODULE, _LEFT_OUT_CLASS_MODULE],
+    ids=["named-module", "left-out-class"],
+)
+
+
 class TestScanStatusReportsEveryArmOfTheExitCode:
     """``scan.status`` read two of the exit code's arms (incomplete scanners and
     no scanner having run), so a scan that exited 1 because a rule was not
@@ -354,27 +370,28 @@ class TestScanStatusReportsEveryArmOfTheExitCode:
         assert report["scan"]["messages"] == [{"level": "warn", "value": expected}]
 
     @staticmethod
-    def _a_dropped_plugin_module():
-        """One ``ScanIncompleteness`` whose only cause is a plugin module a config the
-        operator did not write named and ASH dropped, with the message the report
-        gives it. Built in the test, not in ``_OTHER_ARMS``, so a tree that does not
-        have the field fails this cell and not the import of the whole file."""
-        facts = run_ash_scan.ScanIncompleteness(
-            dropped_plugin_modules=(
-                ("zz_off_host_plugins", "its plugins send data off the host"),
-            )
-        )
+    def _a_dropped_plugin_module(row):
+        """One ``ScanIncompleteness`` whose only cause is *row*, a (module, reason)
+        pair of ``dropped_plugin_modules`` (a plugin module a config the operator did
+        not write named and ASH dropped, or the module that defines a plugin class ASH
+        left out of the scan), with the message the report gives it. Built in the
+        test, not in ``_OTHER_ARMS``, so a tree that does not have the field fails
+        this cell and not the import of the whole file."""
+        module, reason = row
+        facts = run_ash_scan.ScanIncompleteness(dropped_plugin_modules=(row,))
         expected = (
-            "Plugin module zz_off_host_plugins was not loaded (its plugins send "
-            "data off the host); the plugins in it did not run, so what they would "
-            "have found is absent from this report."
+            f"ASH left plugins of plugin module {module} out of the scan ({reason}); "
+            "those plugins did not run, so what they would have found is absent "
+            "from this report."
         )
         return facts, expected
 
+    @_BOTH_KINDS_OF_KEY
     def test_a_dropped_plugin_module_is_a_failure_with_its_own_message(
-        self, reporter, monkeypatch
+        self, reporter, monkeypatch, row
     ):
-        facts, expected = self._a_dropped_plugin_module()
+        """Red until the wording change: the message says the module was not loaded."""
+        facts, expected = self._a_dropped_plugin_module(row)
         monkeypatch.setattr(run_ash_scan, "scan_incompleteness", _answering(facts))
         model = _model(_result("B105", "x = 's'"))
         model.ash_config = AshConfig(project_name="scan-status-test")
@@ -385,12 +402,14 @@ class TestScanStatusReportsEveryArmOfTheExitCode:
         assert report["scan"]["status"] == "failure"
         assert report["scan"]["messages"] == [{"level": "warn", "value": expected}]
 
+    @_BOTH_KINDS_OF_KEY
     def test_a_dropped_plugin_module_behind_the_gate_keeps_success_with_the_gate_off(
-        self, reporter, monkeypatch
+        self, reporter, monkeypatch, row
     ):
         """It is a gated arm, as a scanner that did not run is: the status follows
-        the gate, and the message is still there to say what the report lacks."""
-        facts, expected = self._a_dropped_plugin_module()
+        the gate, and the message is still there to say what the report lacks.
+        Red until the wording change: the message says the module was not loaded."""
+        facts, expected = self._a_dropped_plugin_module(row)
         monkeypatch.setattr(run_ash_scan, "scan_incompleteness", _answering(facts))
         model = _model()
         model.ash_config = AshConfig(

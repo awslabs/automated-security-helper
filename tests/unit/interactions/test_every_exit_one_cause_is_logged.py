@@ -30,14 +30,26 @@ _CONVERTERS = [("jupyter", "the converter crashed")]
 _RULES = ["CDK-1", "CDK-2"]
 _STALE = [SimpleNamespace(name="grype-db", message=lambda: "grype-db is 40 days old")]
 _DROPPED = [("zz_off_host_plugins", "its plugins send data off the host")]
+#: The module that defines a plugin class ASH left out of the scan is recorded in the
+#: same field, with a reason, so the arm logs the same sentence for it.
+_LEFT_OUT = [
+    ("acme_ash_plugins.s3_variant", "its reporters send findings off the host"),
+]
 
 #: Each arm's error lines, as _compute_exit_code logs them.
 _LINES = {
     "dropped": [
         (
-            "Scan incomplete: 1 plugin module(s) named in a config the operator did "
-            "not write were not loaded, so the plugins in them did not run: "
-            "zz_off_host_plugins (its plugins send data off the host)"
+            "Scan incomplete: ASH left plugins of 1 plugin module(s) out of the scan, "
+            "so those plugins did not run: zz_off_host_plugins (its plugins send "
+            "data off the host)"
+        )
+    ],
+    "left out": [
+        (
+            "Scan incomplete: ASH left plugins of 1 plugin module(s) out of the scan, "
+            "so those plugins did not run: acme_ash_plugins.s3_variant (its "
+            "reporters send findings off the host)"
         )
     ],
     "stop": [
@@ -141,24 +153,33 @@ def test_every_arm_that_fires_is_logged_in_arm_order(monkeypatch):
     assert lines == expected, lines
 
 
-def test_a_dropped_plugin_module_alone_fails_the_run_and_is_logged(monkeypatch):
+@pytest.mark.parametrize(
+    "dropped, line",
+    [(_DROPPED, "dropped"), (_LEFT_OUT, "left out")],
+    ids=["named-module", "left-out-class"],
+)
+def test_a_dropped_plugin_module_alone_fails_the_run_and_is_logged(
+    monkeypatch, dropped, line
+):
     """A plugin module the repository's config named and ASH dropped is the only
-    cause, so it is the only line. Red at the base: the arm did not exist, so the
-    run did not fail for it and logged nothing about a scan that had lost a
-    package's plugins."""
+    cause, so it is the only line, and so is the module of a class ASH left out of
+    the scan. Red at the base: the arm did not exist, so the run did not fail for it
+    and logged nothing about a scan that had lost a package's plugins.
+    Red until the wording change: the line says the module was not loaded."""
     code, lines = _exit_code_and_error_lines(
-        monkeypatch, _incompleteness(dropped_plugin_modules=_DROPPED)
+        monkeypatch, _incompleteness(dropped_plugin_modules=dropped)
     )
 
     assert code == 1, code
-    assert lines == _LINES["dropped"], lines
+    assert lines == _LINES[line], lines
 
 
 def test_the_dropped_plugin_module_arm_follows_the_gated_arms_and_precedes_the_rest(
     monkeypatch,
 ):
     """It is a gated arm, so it is logged after the incomplete-scanner and
-    conversion arms it sits beside, and before the rule arm, which is not gated."""
+    conversion arms it sits beside, and before the rule arm, which is not gated.
+    Red until the wording change: its line says the module was not loaded."""
     code, lines = _exit_code_and_error_lines(
         monkeypatch,
         _incompleteness(

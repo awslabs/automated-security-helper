@@ -103,6 +103,17 @@ class TestAToolThatCouldNotBeStoppedIsNamed:
         assert ReportContentEmitter(model).get_scan_summary()["could_not_stop"] == []
 
 
+#: The two kinds of key ``dropped_plugin_modules`` holds: a plugin module a config
+#: the operator did not write named and ASH dropped, and the module that defines a
+#: plugin class ASH left out of the scan. The record carries a module and a reason
+#: either way, so the summary says only what holds of both.
+_NAMED_MODULE = ("zz_off_host_plugins", "its plugins send data off the host")
+_LEFT_OUT_CLASS_MODULE = (
+    "acme_ash_plugins.s3_variant",
+    "its reporters send findings off the host",
+)
+
+
 class TestADroppedPluginModuleIsNotACleanPass:
     """A plugin module a config the operator did not write named, and ASH dropped, is
     a gap in the scan the exit code fails on (``scan_incompleteness``). The summary
@@ -110,7 +121,7 @@ class TestADroppedPluginModuleIsNotACleanPass:
     text reports read "No actionable findings" for a run that exits 1."""
 
     @staticmethod
-    def _scan(dropped: bool) -> AshAggregatedResults:
+    def _scan(dropped: bool, row=_NAMED_MODULE) -> AshAggregatedResults:
         model = _model(
             {
                 "bandit": {
@@ -123,26 +134,36 @@ class TestADroppedPluginModuleIsNotACleanPass:
             }
         )
         if dropped:
-            model.metadata.dropped_plugin_modules = {
-                "zz_off_host_plugins": "its plugins send data off the host"
-            }
+            model.metadata.dropped_plugin_modules = {row[0]: row[1]}
         return model
 
-    def test_the_summary_is_incomplete_and_names_the_gap(self):
-        summary = ReportContentEmitter(self._scan(True)).get_scan_summary()
+    @pytest.mark.parametrize(
+        "row",
+        [_NAMED_MODULE, _LEFT_OUT_CLASS_MODULE],
+        ids=["named-module", "left-out-class"],
+    )
+    def test_the_summary_is_incomplete_and_names_the_gap(self, row):
+        """Red until the wording change: the summary says the module was not loaded."""
+        summary = ReportContentEmitter(self._scan(True, row)).get_scan_summary()
 
+        said = (
+            "ASH left plugins of 1 plugin module(s) out of the scan, so those "
+            "plugins did not run."
+        )
         assert summary["title"] == "Scan incomplete", summary
-        assert "plugin module" in summary["description"], summary
-        assert "not loaded" in summary["description"], summary
+        assert said in summary["description"], summary
+        assert "not loaded" not in summary["description"], summary
         # The module is the only gap, so the sentence about scanners is not said.
         assert "were not evaluated" not in summary["description"], summary
 
     def test_a_run_that_dropped_nothing_is_not_incomplete(self):
-        """Control, green at the base: the same scan without the record."""
+        """Control, green at the base and after the change: the same scan without the
+        record, which says nothing about plugin modules in either wording."""
         summary = ReportContentEmitter(self._scan(False)).get_scan_summary()
 
         assert summary["title"] != "Scan incomplete", summary
         assert "not loaded" not in summary["description"], summary
+        assert "plugin module" not in summary["description"], summary
 
 
 class TestAPartialLossErrorScannerCountsAsRun:

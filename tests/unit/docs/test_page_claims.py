@@ -24433,16 +24433,16 @@ _DROPPED_MODULE_AMONG_THE_CAUSES = [
     pytest.param(
         PYTHON_API,
         "`incompleteness.dropped_plugin_modules` lists `(module, reason)` pairs for "
-        "the plugin modules that a config in the scanned tree or a git checkout named "
-        "and ASH dropped;",
+        "the plugin modules that have plugins ASH left out of the scan, so those "
+        "plugins did not run;",
         id="python-api-attribute",
     ),
     pytest.param(
         STEERING_GUIDE,
         "| `incomplete` | The scan finished and its results are readable, but a "
-        "selected scanner did not run or did not finish, a plugin module that a "
-        "config in the scanned tree named was dropped, or a content database was too "
-        "old. | Read the results, report `incomplete_scanners`, "
+        "selected scanner did not run or did not finish, ASH left plugins of a "
+        "plugin module out of the scan, or a content database was too old. | Read "
+        "the results, report `incomplete_scanners`, "
         "`dropped_plugin_modules` (when present) and `stale_content_databases`, and "
         "say the coverage is partial. |",
         id="steering-guide-status",
@@ -24459,12 +24459,12 @@ _DROPPED_MODULE_AMONG_THE_CAUSES = [
         MCP_TOOLS,
         "The run finished and its results are readable, but a selected scanner was "
         "`MISSING` or `ERROR` (or lost targets), no scanner reached a verdict, a "
-        "converter did not run or could not convert some of its inputs, a plugin "
-        "module that a config in the scanned tree or a git checkout named was "
-        "dropped, a rule could not be evaluated, or a content database was past its "
-        "declared age bound. `incomplete_scanners` names each scanner and why, "
-        "`dropped_plugin_modules` (present only when one was dropped) each module and "
-        "why, and `stale_content_databases` each stale database.",
+        "converter did not run or could not convert some of its inputs, ASH left "
+        "plugins of a plugin module out of the scan, a rule could not be evaluated, "
+        "or a content database was past its declared age bound. "
+        "`incomplete_scanners` names each scanner and why, `dropped_plugin_modules` "
+        "(present only when ASH left plugins out of the scan) each module and why, "
+        "and `stale_content_databases` each stale database.",
         id="mcp-tools-incomplete",
     ),
     pytest.param(
@@ -24493,6 +24493,7 @@ def test_the_pages_that_list_what_makes_a_scan_incomplete_name_a_dropped_plugin_
     output-files.md (the fields of ``metadata``).
 
     Red at the base: none of the places names the cause. The code half is the next test.
+    Three cells are red until the wording change: the pages name only a config's drop.
     """
     assert_on_page(page, sentence)
 

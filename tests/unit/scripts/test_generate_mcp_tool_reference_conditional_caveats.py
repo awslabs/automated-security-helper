@@ -110,3 +110,37 @@ def test_the_incomplete_paragraph_survives_a_missing_key_without_naming_it(
     assert text is not None
     assert "do not report the target as clean" in text
     assert f"`{missing}`" not in text
+
+
+# A key of ``dropped_plugin_modules`` is a plugin module a config named and ASH
+# dropped, or the module that defines a plugin class ASH left out of the scan, and
+# the response does not say which. The paragraph says what holds of both.
+
+_CAUSE = "ASH left plugins of a plugin module out of the scan"
+_KEY = "`dropped_plugin_modules` (present only when ASH left plugins out of the scan)"
+
+
+def test_the_incomplete_paragraph_says_what_holds_of_both_kinds_of_dropped_module(
+    conditional_caveat, incomplete_caveat
+):
+    """Red until the wording change: it says a config named the module."""
+    text = conditional_caveat(incomplete_caveat, set(incomplete_caveat["needs"]), None)
+
+    assert text is not None
+    assert f"{_CAUSE}, a rule could not be evaluated" in text, text
+    assert f"{_KEY} each module and why" in text, text
+    assert "named was dropped" not in text, text
+    assert "when one was dropped" not in text, text
+
+
+def test_the_incomplete_paragraph_kept_without_a_key_says_it_too(
+    conditional_caveat, incomplete_caveat
+):
+    """Red until the wording change: it says a config named the module."""
+    have = set(incomplete_caveat["needs"]) - {"coverage_complete"}
+
+    text = conditional_caveat(incomplete_caveat, have, None)
+
+    assert text is not None
+    assert f"{_CAUSE}, a rule could not be evaluated" in text, text
+    assert "named was dropped" not in text, text
