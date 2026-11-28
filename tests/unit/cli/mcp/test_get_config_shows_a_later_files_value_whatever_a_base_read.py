@@ -248,3 +248,45 @@ def test_a_later_file_that_spells_a_plugin_section_two_ways_is_shown_as_written_
     assert section["options"]["ruleset"] == "team-prod", result
     if hidden is not None:
         assert hidden not in json.dumps(result, default=str)
+
+
+@_ROUTES
+@pytest.mark.parametrize(
+    "later, merged_key",
+    [
+        pytest.param(
+            "  MyScanner:\n    options:\n      ruleset: team-prod\n"
+            "  my_scanner:\n    enabled: true\n",
+            "my_scanner",
+            id="twin-last",
+        ),
+        pytest.param(
+            "  my_scanner:\n    enabled: true\n"
+            "  MyScanner:\n    options:\n      ruleset: team-prod\n",
+            "MyScanner",
+            id="twin-first",
+        ),
+    ],
+)
+def test_a_bases_reference_a_later_file_leaves_alone_under_a_section_it_spells_two_ways_is_shown_by_its_marker(
+    tmp_path, monkeypatch, answer, later, merged_key
+):
+    """The control for the place the later file leaves alone: the base also reads
+    ``limit`` under ``my-scanner``, which neither of the later file's spellings
+    writes, so the answer shows the marker there, under the section's merged
+    spelling, in either order of the later file's spellings, and never the value."""
+    monkeypatch.setenv("ASH_TEST_RULE", "other-4e1a")
+    monkeypatch.setenv("ASH_TEST_LIMIT", "limit-5b2c")
+
+    result = answer(
+        tmp_path,
+        monkeypatch,
+        "scanners:\n  my-scanner:\n    options:\n"
+        "      ruleset: ${ASH_TEST_RULE}\n      limit: ${ASH_TEST_LIMIT}\n",
+        "extends: base.yaml\nscanners:\n" + later,
+    )
+
+    options = result["scanners"][merged_key]["options"]
+    assert options["limit"] == "<from ${ASH_TEST_LIMIT}>", result
+    assert options["ruleset"] == "team-prod", result
+    assert "limit-5b2c" not in json.dumps(result, default=str)

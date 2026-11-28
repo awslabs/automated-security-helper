@@ -2991,7 +2991,8 @@ class ResolvedConfigDocument:
     #: masks a value the chain read wherever it appears.
     environment_references: List[EnvironmentReference] = field(default_factory=list)
     #: The references of ``environment_references`` the merged ``data`` still
-    #: shows at their places (``_still_describes``): the ones a view of the
+    #: shows at their places (``_still_describes``), each under a plugin section
+    #: at the spelling ``data`` holds that section by: the ones a view of the
     #: merged configuration writes back as the file wrote them (`ash config
     #: get`, the MCP get_config tool). A base's reference under a later
     #: document's value describes a file of the chain, not the configuration:
@@ -4533,8 +4534,11 @@ def _merged_key(
     return None
 
 
-def _still_describes(document: Any, reference: EnvironmentReference) -> bool:
-    """Whether the merged ``document`` still holds ``reference`` at its place.
+def _still_describes(
+    document: Any, reference: EnvironmentReference
+) -> Optional[EnvironmentReference]:
+    """``reference`` as the merged ``document`` still holds it at its place, or
+    None where the document no longer does.
 
     A later source of an ``extends`` chain can write a literal over a place an
     earlier one read from the environment; the earlier reference then
@@ -4552,41 +4556,63 @@ def _still_describes(document: Any, reference: EnvironmentReference) -> bool:
     resolved to or the text its anchoring recorded (a relative path the load
     anchored, or where a patch operation's value landed:
     ``EnvironmentReference.anchored``).
+
+    The place is found as the merge and the record find it (``_merged_key``):
+    a key as the reference's file wrote it, else its ``-``/``_`` twin, and,
+    directly under a plugin segment, the section the merge joined it into,
+    which ends under the last file's spelling (``MyScanner`` over a base's
+    ``my-scanner``). That section's key is put in the reference's path: a view
+    walks the configuration by its merged keys (environment_record._Index), and
+    nothing in that walk reads ``my-scanner`` as ``MyScanner``. Below a plugin's
+    section, and anywhere else, the merge joins no plugin names, so neither
+    does this.
     """
     if reference.written_over:
-        return False
+        return None
     node = document
-    for segment in reference.path:
+    path = tuple(reference.path)
+    model: Optional[type[BaseModel]] = AshConfig
+    for depth, segment in enumerate(reference.path):
         if not isinstance(node, (dict, list)):
             # The place is gone: a later file wrote a scalar where the
             # reference's mapping or list was. Indexing a string with the
             # reference's list index would read one character of it, and a
             # character equal to the value read would keep the reference.
-            return False
-        try:
-            node = typing.cast(Any, node)[segment]
-        except (TypeError, KeyError, IndexError):
-            # The merge folds a section spelled with "-" into one spelled
-            # with "_" and the other way around, so the reference's spelling
-            # can differ from the merged document's.
-            twins = (
-                (segment.replace("-", "_"), segment.replace("_", "-"))
-                if isinstance(segment, str) and isinstance(node, dict)
-                else ()
-            )
-            for twin in twins:
-                if twin != segment and twin in node:
-                    node = node[twin]
-                    break
-            else:
-                return False
-    if reference.key:
-        return isinstance(node, dict) and reference.resolved in node
-    if not isinstance(node, str):
-        return False
-    return node == reference.resolved or (
-        reference.anchored is not None and node == reference.anchored[0]
+            return None
+        if isinstance(node, list):
+            try:
+                node = node[segment]
+            except (TypeError, IndexError):
+                return None
+            model = None
+            continue
+        # The merge folds a section spelled with "-" into one spelled with "_"
+        # and the other way around, and joins every spelling of a plugin's
+        # section, so the reference's spelling can differ from the merged
+        # document's.
+        settings = _settings_of(model) if model is not None else {}
+        plugin_segment = model is not None and issubclass(model, _PluginConfigSegment)
+        key = _merged_key(node, segment, settings if plugin_segment else None)
+        if key is None:
+            return None
+        if plugin_segment and key != segment:
+            path = (*path[:depth], key, *path[depth + 1 :])
+        setting = settings.get(key)
+        model = setting.model if setting is not None else None
+        node = node[key]
+    described = (
+        reference if path == tuple(reference.path) else replace(reference, path=path)
     )
+    if reference.key:
+        held = isinstance(node, dict) and reference.resolved in node
+        return described if held else None
+    if not isinstance(node, str):
+        return None
+    if node == reference.resolved or (
+        reference.anchored is not None and node == reference.anchored[0]
+    ):
+        return described
+    return None
 
 
 def _writes_over(
@@ -5836,13 +5862,15 @@ def resolve_config_document(
         # The merge decided each place; a reference the merged document no
         # longer shows (a base's, under an overlay's literal or an overlay's
         # own reference) describes a file of the chain, not the configuration,
-        # and is left out of the displayed view (_still_describes). The literal
-        # entries of a file whose own path the environment chose join it: they
-        # are read by no other consumer.
+        # and is left out of the displayed view (_still_describes). One under a
+        # plugin section the merge joined under another spelling is given at
+        # that spelling. The literal entries of a file whose own path the
+        # environment chose join it: they are read by no other consumer.
         displayed_environment_references=[
-            reference
+            described
             for reference in [*state.references, *state.literals]
-            if _still_describes(data, reference)
+            for described in (_still_describes(data, reference),)
+            if described is not None
         ],
         environment_paths=frozenset(state.environment_paths),
         # The references carry the anchored form; the reads do not. So do the

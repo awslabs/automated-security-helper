@@ -1199,14 +1199,15 @@ def test_a_bases_reference_under_a_plugin_section_a_later_file_spells_two_ways_i
         assert "${ASH_PROBE_RULE}" not in json.dumps(dump, default=str), dump
 
 
+@_TWO_SPELLINGS
 def test_a_bases_reference_a_later_file_leaves_alone_under_a_section_it_spells_two_ways_is_recorded(
-    tmp_path, probe_env
+    tmp_path, probe_env, later, merged_key
 ):
     """The control: the base also reads ``limit`` there, which neither of the later
     file's spellings writes, so that place keeps the base's value and the record
-    holds the base's reference for it, under the section's merged spelling. A
-    rule that marked every place under a section a later file spells would write
-    the value there instead."""
+    holds the base's reference for it, under the section's merged spelling, in
+    either order of the later file's spellings. A rule that marked every place
+    under a section a later file spells would write the value there instead."""
     from automated_security_helper.config.resolve_config import resolve_config
 
     probe_env.setenv("ASH_PROBE_RULE", "other-4e1a")
@@ -1217,20 +1218,49 @@ def test_a_bases_reference_a_later_file_leaves_alone_under_a_section_it_spells_t
         "      ruleset: ${ASH_PROBE_RULE}\n      limit: ${ASH_PROBE_LIMIT}\n",
         "base.yaml",
     )
-    path = _operator_config(
-        tmp_path,
-        "extends: base.yaml\nscanners:\n"
-        "  MyScanner:\n    options:\n      ruleset: team-prod\n"
-        "  my_scanner:\n    enabled: true\n",
-    )
+    path = _operator_config(tmp_path, later)
 
     config = resolve_config(config_path=path, source_dir=tmp_path / "tree")
 
     recorded = _recorded(config)
-    options = recorded["scanners"]["my_scanner"]["options"]
+    options = recorded["scanners"][merged_key]["options"]
     assert options["limit"] == "${ASH_PROBE_LIMIT}", recorded
     assert options["ruleset"] == "team-prod", recorded
     assert "limit-5b2c" not in json.dumps(recorded, default=str)
+
+
+@_TWO_SPELLINGS
+def test_ash_config_get_shows_a_bases_reference_a_later_file_leaves_alone_under_a_section_it_spells_two_ways(
+    tmp_path, probe_env, later, merged_key
+):
+    """``ash config get`` for the chain of the control above, in both orders of the
+    later file's two spellings: the base also reads ``limit``, which neither
+    spelling writes, so that place keeps the base's value under the section's
+    merged spelling, and the printed config holds the base's reference there and
+    never the value. Where the later file writes ``my_scanner`` first
+    (``twin-first``), the section ends under ``MyScanner``, which no ``-``/``_``
+    replacement of the base's ``my-scanner`` spells."""
+    probe_env.setenv("ASH_PROBE_RULE", "other-4e1a")
+    probe_env.setenv("ASH_PROBE_LIMIT", "limit-5b2c")
+    _operator_config(
+        tmp_path,
+        "scanners:\n  my-scanner:\n    options:\n"
+        "      ruleset: ${ASH_PROBE_RULE}\n      limit: ${ASH_PROBE_LIMIT}\n",
+        "base.yaml",
+    )
+    path = _operator_config(tmp_path, later)
+
+    result = CliRunner().invoke(
+        app, ["config", "get", str(path)], env={"COLUMNS": "300"}
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "limit-5b2c" not in result.output
+    assert "other-4e1a" not in result.output
+    printed = " ".join(result.output.split())
+    assert f"{merged_key}:" in printed, result.output
+    assert "limit: ${ASH_PROBE_LIMIT}" in printed, result.output
+    assert "ruleset: team-prod" in printed, result.output
 
 
 @pytest.mark.parametrize(
