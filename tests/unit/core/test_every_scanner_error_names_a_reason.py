@@ -25,19 +25,23 @@ vocabulary):
   time. An f-string is read with each substitution as a single digit.
 
 ``EXEMPT_FILES`` build ``ScannerError`` for something that is not a scanner, and
-``PENDING_FILES`` are the scanner files another change still owns. A pending file
-must still hold a construction without a reason: a ratchet fails when one no longer
-does, so the list only shrinks.
+``PENDING_FILES`` are the scanner files another change still owns, each with the
+number of constructions in it that carry no reason. A pending file must hold exactly
+that many. The ratchet fails when a count rises, because a new raise without a reason
+is not let in by the file being pending, and when a count falls, so the entry is
+lowered in the change that gives a construction its reason. A file with none left
+fails as a stale entry and leaves the list.
 
 The controls build planted sources and check the analysis flags what it must and
-leaves alone what it must, and that the ratchet fails on a stale entry. A scan that
-finds nothing is not a pass, so the real tree is also checked for a floor of
-constructions found.
+leaves alone what it must, and that the ratchet fails on a stale entry, on a count
+that rose and on one that fell. A scan that finds nothing is not a pass, so the real
+tree is also checked for a floor of constructions found.
 """
 
 from __future__ import annotations
 
 import ast
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Mapping, NamedTuple, Optional
@@ -69,24 +73,26 @@ EXEMPT_FILES = {
     "base/reporter_plugin.py": "a reporter has no scanner row to show a reason on",
 }
 
-#: Scanner files another change still owns, relative to the package. Their
-#: constructions get reasons there, and the list is emptied in the same change.
-PENDING_FILES = {
-    "base/scanner_plugin.py",
-    "plugin_modules/ash_builtin/scanners/gitleaks_scanner.py",
-    "plugin_modules/ash_builtin/scanners/checkov_scanner.py",
-    "plugin_modules/ash_builtin/scanners/actionlint_scanner.py",
-    "plugin_modules/ash_builtin/scanners/cfn_guard_scanner.py",
-    "plugin_modules/ash_builtin/scanners/cfn_lint_scanner.py",
-    "plugin_modules/ash_builtin/scanners/cfn_nag_scanner.py",
-    "plugin_modules/ash_builtin/scanners/detect_secrets_scanner.py",
-    "plugin_modules/ash_builtin/scanners/npm_audit_scanner.py",
-    "plugin_modules/ash_builtin/scanners/syft_scanner.py",
-    "plugin_modules/ash_ferret_plugins/ferret_scanner.py",
-    "plugin_modules/ash_guarddog_plugins/guarddog_scanner.py",
-    "plugin_modules/ash_hadolint_plugins/hadolint_scanner.py",
-    "plugin_modules/ash_snyk_plugins/snyk_code_scanner.py",
-    "plugin_modules/ash_trivy_plugins/trivy_repo_scanner.py",
+#: Scanner files another change still owns, relative to the package, each with the
+#: number of constructions in it that carry no reason today. Their constructions get
+#: reasons there, and each count is lowered in the same change; a file with none left
+#: is removed. A count that rises lets a new raise without a reason in, so it fails.
+PENDING_FILES: dict[str, int] = {
+    "base/scanner_plugin.py": 19,
+    "plugin_modules/ash_builtin/scanners/gitleaks_scanner.py": 15,
+    "plugin_modules/ash_builtin/scanners/checkov_scanner.py": 4,
+    "plugin_modules/ash_builtin/scanners/actionlint_scanner.py": 20,
+    "plugin_modules/ash_builtin/scanners/cfn_guard_scanner.py": 6,
+    "plugin_modules/ash_builtin/scanners/cfn_lint_scanner.py": 11,
+    "plugin_modules/ash_builtin/scanners/cfn_nag_scanner.py": 2,
+    "plugin_modules/ash_builtin/scanners/detect_secrets_scanner.py": 9,
+    "plugin_modules/ash_builtin/scanners/npm_audit_scanner.py": 4,
+    "plugin_modules/ash_builtin/scanners/syft_scanner.py": 4,
+    "plugin_modules/ash_ferret_plugins/ferret_scanner.py": 6,
+    "plugin_modules/ash_guarddog_plugins/guarddog_scanner.py": 2,
+    "plugin_modules/ash_hadolint_plugins/hadolint_scanner.py": 8,
+    "plugin_modules/ash_snyk_plugins/snyk_code_scanner.py": 12,
+    "plugin_modules/ash_trivy_plugins/trivy_repo_scanner.py": 2,
 }
 
 #: A tree that builds fewer than this many has been read wrongly, not found clean.
@@ -334,6 +340,45 @@ def stale_pending(pending: Iterable[str], unreasoned: Iterable[Site]) -> list[st
     return sorted(path for path in pending if path not in still)
 
 
+class Miscount(NamedTuple):
+    """A pending file that holds a number of unreasoned sites other than its entry."""
+
+    path: str
+    found: int
+    listed: int
+
+
+def miscounted_pending(
+    pending: Mapping[str, int], unreasoned: Iterable[Site]
+) -> list[Miscount]:
+    """The pending files whose sites without a reason are not as many as listed.
+
+    A count that rose is a new raise without a reason in a file that is allowed
+    some. A count that fell is a construction that has its reason now, and its entry
+    is lowered with it. A file with none left is not named here: ``stale_pending``
+    names it.
+    """
+    found = Counter(site.path for site in unreasoned)
+    return sorted(
+        Miscount(path, found[path], listed)
+        for path, listed in pending.items()
+        if found[path] and found[path] != listed
+    )
+
+
+def _advice(miscount: Miscount) -> str:
+    if miscount.found > miscount.listed:
+        return "a raise without a reason was added: give it one"
+    return f"a construction has its reason now: lower the entry to {miscount.found}"
+
+
+def _miscount_lines(miscounts: Iterable[Miscount]) -> str:
+    return "\n".join(
+        f"  {m.path}: {m.found} without a reason, listed with {m.listed}; {_advice(m)}"
+        for m in miscounts
+    )
+
+
 def _lines(sites: Iterable[Site]) -> str:
     return "\n".join(f"  {s.path}:{s.line} {s.problem}" for s in sites)
 
@@ -383,6 +428,17 @@ def test_every_pending_file_still_builds_an_error_without_a_reason(package):
     assert not stale, (
         "these files have no ScannerError without a reason left; remove them from "
         f"PENDING_FILES: {stale}"
+    )
+
+
+def test_every_pending_file_holds_the_count_it_is_listed_with(package):
+    miscounts = miscounted_pending(PENDING_FILES, package.unreasoned)
+
+    assert not miscounts, (
+        "PENDING_FILES lists a file with a count other than what it holds. A count "
+        "that rose lets a new raise without a reason in; one that fell is lowered "
+        "in the change that gave a construction its reason:\n"
+        + _miscount_lines(miscounts)
     )
 
 
@@ -445,6 +501,21 @@ REASONED = "ScannerError('x', reason=FailureReason(ReasonCode.RUN_FAILED))"
 
 def _flagged(sources: Mapping[str, str]) -> list[tuple[str, int]]:
     return [(site.path, site.line) for site in analyse(sources).unreasoned]
+
+
+def _pending_source(bare: int, reasoned: int = 0) -> str:
+    """A file with *bare* raises of ``ScannerError`` that carry no reason.
+
+    It holds *reasoned* raises that carry one as well.
+    """
+    raises = [
+        f"    if a == {number}:\n        raise ScannerError('x')\n"
+        for number in range(bare)
+    ] + [
+        f"    if a == {number}:\n        raise {REASONED}\n"
+        for number in range(bare, bare + reasoned)
+    ]
+    return FULL_IMPORT + "\n\ndef f(a):\n" + "".join(raises) + "    return a\n"
 
 
 class TestTheAnalysisFlagsWhatItMust:
@@ -740,6 +811,83 @@ class TestTheRatchet:
         found = analyse({"dirty.py": dirty, "clean.py": clean})
 
         assert stale_pending({"dirty.py", "clean.py"}, found.unreasoned) == ["clean.py"]
+
+
+class TestTheCountOfAPendingFile:
+    """A pending file holds as many sites without a reason as its entry says.
+
+    The planted packages stand for the real one: ``a.py`` is listed with one site,
+    which is what it holds when the check passes.
+    """
+
+    def test_a_pending_file_that_holds_its_count_passes(self):
+        found = analyse({"a.py": _pending_source(bare=1)})
+
+        assert miscounted_pending({"a.py": 1}, found.unreasoned) == []
+
+    def test_a_pending_file_that_gains_a_raise_without_a_reason_fails(self):
+        found = analyse({"a.py": _pending_source(bare=2)})
+
+        assert miscounted_pending({"a.py": 1}, found.unreasoned) == [
+            Miscount("a.py", found=2, listed=1)
+        ]
+
+    def test_a_pending_file_that_loses_one_fails_until_its_entry_is_lowered(self):
+        found = analyse({"a.py": _pending_source(bare=1)})
+
+        assert miscounted_pending({"a.py": 2}, found.unreasoned) == [
+            Miscount("a.py", found=1, listed=2)
+        ]
+        assert miscounted_pending({"a.py": 1}, found.unreasoned) == []
+
+    def test_a_raise_with_a_reason_is_not_counted(self):
+        found = analyse({"a.py": _pending_source(bare=1, reasoned=3)})
+
+        assert miscounted_pending({"a.py": 1}, found.unreasoned) == []
+
+    def test_a_file_with_none_left_is_left_to_the_stale_check(self):
+        found = analyse({"a.py": _pending_source(bare=0, reasoned=1)})
+
+        assert miscounted_pending({"a.py": 1}, found.unreasoned) == []
+        assert stale_pending({"a.py": 1}, found.unreasoned) == ["a.py"]
+
+    def test_a_file_that_is_not_pending_is_not_counted(self):
+        found = analyse({"a.py": _pending_source(bare=2)})
+
+        assert miscounted_pending({}, found.unreasoned) == []
+
+    def test_only_the_files_with_another_count_are_named(self):
+        found = analyse(
+            {
+                "up.py": _pending_source(bare=2),
+                "same.py": _pending_source(bare=1),
+                "down.py": _pending_source(bare=1),
+            }
+        )
+        pending = {"up.py": 1, "same.py": 1, "down.py": 3}
+
+        assert miscounted_pending(pending, found.unreasoned) == [
+            Miscount("down.py", found=1, listed=3),
+            Miscount("up.py", found=2, listed=1),
+        ]
+
+    def test_a_pending_entry_of_zero_for_a_file_with_a_site_fails(self):
+        found = analyse({"a.py": _pending_source(bare=1)})
+
+        assert miscounted_pending({"a.py": 0}, found.unreasoned) == [
+            Miscount("a.py", found=1, listed=0)
+        ]
+
+    def test_each_line_names_the_file_both_counts_and_what_to_do(self):
+        rose = Miscount("a.py", found=2, listed=1)
+        fell = Miscount("b.py", found=1, listed=3)
+
+        first, second = _miscount_lines([rose, fell]).splitlines()
+
+        assert first.startswith("  a.py: 2 without a reason, listed with 1;")
+        assert "give it one" in first
+        assert second.startswith("  b.py: 1 without a reason, listed with 3;")
+        assert "lower the entry to 1" in second
 
 
 class TestTheLinesNameTheFile:
