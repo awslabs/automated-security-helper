@@ -112,13 +112,33 @@ default_scanners:
 
 `only` replaces the mode's default selection, and it does so in every mode: a mode that runs every scanner then runs exactly the names listed. `add` adds names to a mode whose default is a fixed set, which today is the five scanners of [precommit mode](pre-commit.md#scanner-selection); in a mode that runs every scanner unrestricted, `add` has no effect. Empty or missing lists change nothing. Naming both is refused with exit 3. The `precommit` section is a different, narrower setting: only `--mode precommit` reads it.
 
-A `default_scanners` in a config inside the scanned tree, or from an MCP client, is ignored with a warning, and an MCP client's patch to it is refused. The operator's value stays in force. A trusted config that `extends` a file inside a checkout keeps the selection its own files write, and ignores the one that file writes. `ash config lint` warns about a `default_scanners` in a config inside the scanned tree, a key that is not `only` or `add` included, and still exits 0. Selecting a scanner does not enable it or install its tool: a scanner with `enabled: false` stays off, and a selected scanner whose tool is missing is reported as missing.
+`exclude` removes names after `only` and `add`, in every mode, so a trusted config can keep one scanner out of every run while the mode's default selection stands:
 
-The order, later entries winning: the mode's default, `default_scanners`, the `precommit` keys in precommit mode, then the command line. `--only-scanners` replaces it; `--add-scanners` and the deprecated `--scanners` add to it; `--exclude-scanners` applies last, and a selection that exclusions empty, or that names no registered scanner, is refused as before. Without a `default_scanners`, nothing changes.
+<!-- doctest: config kind=ash -->
+```yaml
+project_name: platform
+default_scanners:
+  exclude:
+    - npm-audit
+```
+
+A name the selection does not hold changes nothing, and an `exclude` that leaves the selection empty is refused rather than run, because an empty selection would mean every scanner. A plain list is the `only` list, so this config selects what the first example does, and `default_scanners: []` changes nothing:
+
+<!-- doctest: config kind=ash -->
+```yaml
+project_name: platform
+default_scanners: [bandit, trivy]
+```
+
+A `default_scanners` in a config inside the scanned tree, or from an MCP client, is ignored with a warning, and an MCP client's patch to it is refused. The operator's value stays in force. A trusted config that `extends` a file inside a checkout keeps the selection its own files write, and ignores the one that file writes. `ash config lint` warns about a `default_scanners` in a config inside the scanned tree, a key that is not `only`, `add` or `exclude` included, and still exits 0. Selecting a scanner does not enable it or install its tool: a scanner with `enabled: false` stays off, and a selected scanner whose tool is missing is reported as missing.
+
+The order, later entries winning: the mode's default, `default_scanners`, `precommit.default_scanners` in precommit mode, then the command line. `--only-scanners` replaces it; `--add-scanners` and the deprecated `--scanners` add to it; `--exclude-scanners` applies last, and a selection that exclusions empty, or that names no registered scanner, is refused as before. An addition later in the order brings back a name an earlier `exclude` removed. Without a `default_scanners`, nothing changes.
+
+In a mode that runs every scanner, `--add-scanners` adds to every scanner: a name that already runs adds nothing, so the flag changes the run on top of an `only` list or an `exclude`. With the first example above, `--add-scanners checkov` runs bandit, trivy and checkov. The deprecated `--scanners` keeps its meaning until ASH v4.0: it is the whole selection unless the mode's default or an `only` or `add` list in the config names scanners, and adds to them then. `--scanners` together with `--add-scanners` is refused with exit 5, and so is `--only-scanners`, `--add-scanners` or `--scanners` given with no name.
 
 In a workspace scan, every project runs the same selection, plus every scanner the workspace policy requires, whether or not a project already runs it. `--only-scanners` limits every project to the scanners it names. A nonempty `scanners` argument of the MCP workspace tool limits every project to those scanners and does not add to the default. `ash scan workspace FILE --dry-run` applies the same rule as the scan.
 
-Container mode needs an image built from this ASH release when the selection comes from the config: the command passes the image the lists it read on the host, an older image rejects that option, and the run ends with exit 3 and a request to rebuild before any scanner starts. A selection the host cannot resolve also ends the run with exit 3, before the container starts, unless the image may hold another ASH release and neither `ASH_CONFIG`, the selected config nor `--config-overrides` names a selection. Nix mode runs this installation and forwards `--only-scanners` and `--add-scanners` as they are.
+Container mode needs an image built from this ASH release when the selection comes from the config: the command passes the image the lists it read on the host, an older image rejects that option, and the run ends with exit 3 and a request to rebuild before any scanner starts. A selection the host cannot resolve also ends the run with exit 3, before the container starts, unless the image may hold another ASH release and neither `ASH_CONFIG`, the selected config nor `--config-overrides` names a selection. Nix mode runs this installation. Both modes forward `--only-scanners`, `--add-scanners` and `--exclude-scanners` as they are, and the deprecated `--scanners` as the `--only-scanners` or `--add-scanners` it means on the host.
 
 ## Share settings with `extends` {#extends}
 

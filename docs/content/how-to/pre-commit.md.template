@@ -143,12 +143,15 @@ scanner did not run, and the output says only `Passed`.
 The selection precommit mode runs is resolved in this order, later entries winning:
 
 1. The mode default: the five scanners above.
-2. The operator's `default_scanners`, in a trusted config: `only` replaces the default set and `add` adds to it ([Choose which scanners run by default](configure.md#default-scanners)). Every mode reads it, not only precommit.
-3. The ASH config file: `precommit.only_scanners` replaces the set so far;
-   `precommit.add_scanners` adds to it. Setting both keys is refused.
+2. The operator's `default_scanners`, in a trusted config: `only` replaces the default set and `add` adds to it; `exclude` removes names from the result, and a plain list is read as `only` ([Choose which scanners run by default](configure.md#default-scanners)). Every mode reads it, not only precommit.
+3. The ASH config file's `precommit.default_scanners`, in the same shape: a plain list or
+   `only` replaces the set so far, `add` adds to it, and `exclude` removes names from it.
+   Setting `only` and `add` together is refused, and so is an `exclude` that leaves the
+   selection empty.
 4. The command line: `--only-scanners` replaces everything above, mode default and config
-   keys alike; `--add-scanners`, or the deprecated `--scanners`, adds to whatever stands.
-   `--only-scanners` cannot be combined with either additive flag.
+   keys alike; `--add-scanners`, or the deprecated `--scanners`, adds to whatever stands,
+   including a name an `exclude` above removed. `--only-scanners` cannot be combined with
+   either additive flag, and `--scanners` cannot be combined with `--add-scanners`.
 5. `--exclude-scanners` applies last: an excluded name does not run, whichever source
    included it.
 
@@ -159,14 +162,14 @@ in its ASH config instead of in every clone's hook `args`:
 ```yaml
 project_name: my-project
 precommit:
-  only_scanners:
+  default_scanners:
     - bandit
     - detect-secrets
 ```
 
 A committer can still widen one run with `--add-scanners`, or override the file entirely
-with `--only-scanners`. `--scanners` keeps working with a deprecation warning; it is the
-same additive selection `--add-scanners` now names explicitly.
+with `--only-scanners`. `--scanners` keeps working and prints one `Deprecated:` line to
+stderr; in precommit mode it is the same additive selection `--add-scanners` names.
 
 !!! warning "Upgrading to v3.8.0 with checkov extra formats configured"
     An ASH config that sets `checkov.additional_formats: [cyclonedx_json]` can crash
@@ -273,7 +276,7 @@ both.
 | | Pre-commit hook (`ash`) | CI scan |
 |---|---|---|
 | Mode | `--mode precommit` | `local` by default, or `container` |
-| Scanners | The five in [What the hook runs](#behavior), plus any you add with `--scanners` | Every scanner your configuration enables, including the ones precommit mode leaves out, such as semgrep, opengrep, grype, trivy, and gitleaks |
+| Scanners | The five in [What the hook runs](#behavior), as `precommit.default_scanners` edits them, plus any you add with `--add-scanners` | Every scanner your configuration enables, including the ones precommit mode leaves out, such as semgrep, opengrep, grype, trivy, and gitleaks |
 | Runs | On the developer's machine, per commit or push | On a clean runner, per pull request or push |
 | Output | Simplified, no progress display | The full summary and report files, for upload as artifacts or SARIF |
 | Cost | A few seconds per commit after the first run, growing with the staged set ([What it costs](#cost)) | Installs the scanner tools each build, or uses an image you prepared |

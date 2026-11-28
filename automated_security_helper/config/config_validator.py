@@ -3885,9 +3885,11 @@ class ConfigValidator:
         # internal-only, because an operator scanning a multi-project workspace
         # sets max_parallel_projects and project_timeout by hand.
         "workspace",
-        # Scanner selection for --mode precommit (only_scanners, add_scanners).
+        # Scanner selection for --mode precommit (default_scanners: a plain
+        # list, or only, add and exclude).
         "precommit",
-        # The operator's default scanners, read in every mode (only, add).
+        # The operator's default scanners, read in every mode (a plain list, or
+        # only, add and exclude).
         "default_scanners",
         # Loader directives (#289), resolved before the config is validated.
         EXTENDS_KEY,
