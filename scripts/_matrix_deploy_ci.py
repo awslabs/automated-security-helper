@@ -8,11 +8,12 @@ on a page. The collector reads files and runs no workflow.
 * ``ci-systems``: one row for every member of ``CI_KINDS`` in the docs checks. The local
   runner and the events it emulates come from ``CI_RUNNERS`` and ``CI_EVENTS`` there.
   Whether the docs examples run comes from the docs checks' runner census
-  (``ci_runner_census``) of the guide pages: a pipeline on a runner's leg is run, and
-  one its marker leaves to no runner is read by the static checks only. Whether ASH's
-  own CI tests a runner is read from the Docs CI Runners workflow through the matrix
-  reader (``_ci_matrix.py``): the legs it creates on pull requests. A kind with no local
-  runner reads "static checks only": Azure Pipelines and the YAML Jenkins definition.
+  (``ci_runner_census``) of the guide pages and every page a Docs CI Runners leg names:
+  a pipeline on a runner's leg is run, and one its marker leaves to no runner is read by
+  the static checks only. Whether ASH's own CI tests a runner is read from the Docs CI
+  Runners workflow through the matrix reader (``_ci_matrix.py``): the legs it creates on
+  pull requests. A kind with no local runner reads "static checks only": Azure Pipelines
+  and the YAML Jenkins definition.
 * ``reusable-workflows``: one row for every workflow under .github/workflows whose
   ``on:`` holds ``workflow_call``. Inputs and defaults are read with the docs checks'
   ``github_inputs_section``, the runner label is looked up in the matrix reader's
@@ -34,6 +35,12 @@ Which pipelines run is for the docs checks to say, and this file asks them.
 its marker leaves it to no runner, or finds that its kind has no local runner. The
 recipe's tested cell and the docs examples cell are read from that answer. This file
 does not read a block's runner marker itself and keeps no copy of the census's rules.
+
+The census is read over the guide pages and every page a leg of the Docs CI Runners
+workflow names (``RunnerEvidence.legs``), because a runner runs the pipelines of those
+pages and not only the ones on the guide page of its CI system. This file keeps no list
+of pages: the workflow's legs say which pages the runners run. A recipe's cell reads
+the census record of its own block, so a second page cannot move it.
 
 Where a cell comes from
 -----------------------
@@ -433,8 +440,8 @@ class BlockRun:
 
 @dataclass(frozen=True)
 class DocsRuns:
-    """The docs checks' runner census of the guide pages: one record for each CI block,
-    by its page and its fence line."""
+    """The docs checks' runner census of the pages it was read over: one record for each
+    CI block, by its page and its fence line."""
 
     blocks: Mapping[tuple[str, int], BlockRun]
 
@@ -593,8 +600,9 @@ _SYSTEM_PHRASES = {
         "leg for it on a pull request."
     ),
     NOT_RUN_CELL: (
-        "every pipeline the guide page shows for the CI system is marked as run by no "
-        "runner, so only the static checks read them and nothing in ASH's CI runs them."
+        "every pipeline of the CI system on the guide page and on the pages the Docs CI "
+        "Runners workflow runs is marked as run by no runner, so only the static checks "
+        "read them and nothing in ASH's CI runs them."
     ),
     "not tested": (
         "the CI system has no local runner, so nothing in ASH's CI runs its pipelines."
@@ -708,7 +716,8 @@ def _systems_columns(display: Mapping[str, CiSystem]) -> tuple[Column, ...]:
             source=(
                 "Run by its local runner when CI_RUNNERS lists one for the kind and the "
                 "docs checks' runner census puts one of its pipelines on that runner's "
-                "leg. Otherwise only the static checks read the pipelines."
+                "leg, on the guide pages or on a page a Docs CI Runners leg names. "
+                "Otherwise only the static checks read the pipelines."
             ),
         ),
         Column(
@@ -1378,6 +1387,29 @@ def _read_guides(root: Path, display: Mapping[str, CiSystem]) -> dict[str, Any]:
     }
 
 
+def _read_census_pages(
+    root: Path, guides: Mapping[str, Any], evidence: RunnerEvidence
+) -> list[Any]:
+    """The pages the runner census is read over: the guide pages and every page a leg of
+    the Docs CI Runners workflow names, each parsed once.
+
+    The legs say which pages the runners run, so no list of pages is kept here. A leg
+    that names a page that does not exist is refused: what runs on it cannot be read.
+    """
+    checks = _docs_checks()
+    pages = dict(guides)
+    for _runner, page in sorted(evidence.legs):
+        if page in pages:
+            continue
+        if not (root / page).is_file():
+            raise ModelError(
+                f"a leg of {DOCS_RUNNERS_WORKFLOW} names the page {page}, which does "
+                "not exist"
+            )
+        pages[page] = checks.parse_page(root / page, root)
+    return list(pages.values())
+
+
 def _read_recipes(
     root: Path,
     display: Mapping[str, CiSystem],
@@ -1722,7 +1754,7 @@ def deploy_ci_matrices(
         _check_guides(root, display, workflows)
         evidence = read_runner_evidence(root)
         guides = _read_guides(root, display)
-        docs = read_docs_runs(list(guides.values()))
+        docs = read_docs_runs(_read_census_pages(root, guides, evidence))
         systems = systems_matrix(registries, evidence, docs, display, facts)
         loaded = _load_workflows(ci, root)
         found = _reusable_found(ci, loaded)
