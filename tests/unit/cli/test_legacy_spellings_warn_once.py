@@ -1170,6 +1170,131 @@ def test_a_refusal_names_no_scan_when_no_other_subject_takes_the_options(
     assert "or run 'ash scan" not in text, text
 
 
+@pytest.mark.parametrize(
+    ("args", "hint"),
+    [
+        pytest.param(
+            ["--staged", "results", "report"],
+            "or run 'ash scan fs --mode precommit' with it.",
+            id="staged-needs-the-precommit-mode",
+        ),
+        pytest.param(
+            ["--git-ref", "main", "results", "report"],
+            "or run 'ash scan fs --source-git <url>' with it.",
+            id="git-ref-needs-a-clone",
+        ),
+        pytest.param(
+            ["--git-depth", "5", "results", "report"],
+            "or run 'ash scan fs --source-git <url>' with it.",
+            id="git-depth-needs-a-clone",
+        ),
+        pytest.param(
+            ["--git-ref", "main", "--git-depth", "5", "results", "report"],
+            "or run 'ash scan fs --source-git <url>' with them.",
+            id="both-clone-options-need-one-clone",
+        ),
+        pytest.param(
+            ["--shard-index", "1", "results", "report"],
+            "or run 'ash scan fs --shard-count <count>' with it.",
+            id="shard-index-needs-a-count",
+        ),
+        pytest.param(
+            ["--shard-count", "3", "results", "report"],
+            "or run 'ash scan fs --shard-index <index>' with it.",
+            id="shard-count-needs-an-index",
+        ),
+        pytest.param(
+            ["--staged", "scan", "workspace", "w.code-workspace"],
+            "or run 'ash scan fs --mode precommit' with it.",
+            id="staged-refused-by-scan-workspace",
+        ),
+        pytest.param(
+            ["--source-dir", "src", "--staged", "results", "report"],
+            "or run 'ash scan fs <path> --mode precommit' with --staged.",
+            id="the-path-and-an-option-that-needs-another",
+        ),
+        pytest.param(
+            ["--scanners", "bandit", "--staged", "results", "report"],
+            "or run 'ash scan fs --mode precommit' with --staged and --only-scanners "
+            "or --add-scanners, which replace --scanners.",
+            id="a-replaced-option-and-an-option-that-needs-another",
+        ),
+    ],
+)
+def test_a_refusal_sends_an_option_the_scan_needs_another_for_with_that_one(
+    args, hint, tmp_path, isolated
+):
+    """An option the scan refuses without another is sent to that scan with the other
+    one: ``--staged`` with ``--mode precommit``, ``--git-ref`` and ``--git-depth`` with
+    ``--source-git``, once for the two, and each shard option with the other. The
+    other one goes in the command the refusal names, after the PATH argument, and the
+    options as typed after ``with``."""
+    from automated_security_helper.core.constants import ASH_EXIT_USAGE_ERROR
+
+    result = _invoke(args)
+
+    text = _one_line(result.output)
+    assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
+    assert "does not take" in text, text
+    assert hint in text, text
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        pytest.param(
+            ["--mode", "precommit", "--staged", "results", "report"],
+            id="the-mode-given",
+        ),
+        pytest.param(
+            ["--source-git", _REMOTE_URL, "--git-ref", "main", "results", "report"],
+            id="the-clone-given",
+        ),
+        pytest.param(
+            ["--shard-index", "0", "--shard-count", "2", "results", "report"],
+            id="each-shard-option-given-beside-the-other",
+        ),
+    ],
+)
+def test_a_refusal_adds_no_option_the_reader_gave_beside_the_one_that_needs_it(
+    args, tmp_path, isolated
+):
+    """The option a refusal would add is one the reader gave too, so the scan is named
+    with the options as they were typed and nothing more."""
+    from automated_security_helper.core.constants import ASH_EXIT_USAGE_ERROR
+
+    result = _invoke(args)
+
+    text = _one_line(result.output)
+    assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
+    assert "'ash results report' does not take" in text, text
+    assert "or run 'ash scan fs' with them." in text, text
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        pytest.param(["--staged"], id="staged"),
+        pytest.param(["--git-ref", "main"], id="git-ref"),
+        pytest.param(["--git-depth", "5"], id="git-depth"),
+        pytest.param(["--shard-index", "1"], id="shard-index"),
+        pytest.param(["--shard-count", "3"], id="shard-count"),
+    ],
+)
+def test_the_stand_in_scan_refuses_an_option_given_without_the_one_it_needs(
+    args, tmp_path, isolated, scan_stops_at_its_entry
+):
+    """The scan the rows above run still makes the check that refuses each of these
+    options alone, so a row that runs one passes because the refusal gave the scan
+    what it needs, not because the stand-in skipped the check."""
+    from automated_security_helper.core.constants import ASH_EXIT_USAGE_ERROR
+
+    result = _invoke(["scan", "fs", *args])
+
+    assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
+    assert scan_stops_at_its_entry == []
+
+
 def test_the_merge_warning_about_ignore_paths_names_scan_fs(monkeypatch):
     from automated_security_helper.cli import merge
 
