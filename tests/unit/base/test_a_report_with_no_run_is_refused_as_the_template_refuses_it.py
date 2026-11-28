@@ -6,6 +6,10 @@ of runs is empty both validate, and a run is a scan: a log with none is no scan,
 scan that found nothing. The template raises ``results_no_run`` for such a document.
 An override that returned the report left the scan phase to refuse it as
 ``result_ungradable``, a reason about the result ASH was handed and not about the file.
+
+The code and the sentence are the template's for a document that validates with no run.
+For one that reading the file repaired down to no run, the helper gives the repaired
+wording first, which the template's own check does not: the code is the same.
 """
 
 from __future__ import annotations

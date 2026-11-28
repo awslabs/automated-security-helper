@@ -990,7 +990,10 @@ def test_a_document_that_the_repair_left_with_no_run_is_refused_not_graded_clean
     nothing, and the repair would only be logged."""
     scanner = request.getfixturevalue(fixture)
 
-    with pytest.raises(ScannerError, match="holds no SARIF run") as raised:
+    with pytest.raises(
+        ScannerError,
+        match="holds no SARIF run once the parts ASH could not read were set aside",
+    ) as raised:
         scan(scanner, monkeypatch, _encoded(_NO_RUN_AFTER_A_REPAIR))
 
     assert "tool_note" not in str(raised.value)
