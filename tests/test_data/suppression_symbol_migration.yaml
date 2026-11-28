@@ -684,16 +684,16 @@ kept:
 - config: .ash/.ash_alpha_plugins.yaml
   rule_id: API_KEY_OR_SECRET
   path: Dockerfile
-  line_start: 834
-  line_end: 836
-  remeasured_at: c15148192f4
+  line_start: 840
+  line_end: 842
+  remeasured_at: b6f2c02e4f1
   kept_because: no symbol grammar for this file type
 - config: .ash/.ash_alpha_plugins.yaml
   rule_id: API_KEY_OR_SECRET
   path: automated_security_helper/assets/Dockerfile
-  line_start: 834
-  line_end: 836
-  remeasured_at: c15148192f4
+  line_start: 840
+  line_end: 842
+  remeasured_at: b6f2c02e4f1
   kept_because: no symbol grammar for this file type
 - config: .ash/.ash_alpha_plugins.yaml
   rule_id: API_KEY_OR_SECRET
