@@ -26,8 +26,14 @@ from automated_security_helper.interactions.run_ash_scan import (
     ScanOptions,
     _selection_layers,
 )
-from tests.unit.docs.test_page_claims import CONTENT, assert_on_page
+from tests.unit.docs.test_page_claims import (
+    CONTENT,
+    _normalize,
+    _template_manager,
+    assert_on_page,
+)
 from tests.utils.helpers import mark_git_checkout
+from tests.utils.release_spellings import SUBJECTS_RELEASE, release_tuple
 
 pytestmark = [pytest.mark.unit, pytest.mark.live_tool_probes]
 
@@ -212,15 +218,39 @@ def test_the_configure_page_says(sentence: str) -> None:
     assert_on_page(CONFIGURE, sentence)
 
 
+def _precommit_page_pins_the_selection() -> bool:
+    """Whether the committed pre-commit page pins a release with ``default_scanners``.
+
+    Its template gives the account of the selection to 3.9.0 and later with a release
+    section, so the page pinned to an earlier release does not have it, and the claim is
+    read on the page a render for 3.9.0 writes until the current release is 3.9.
+    """
+    return release_tuple(_template_manager().packaged_release()) >= SUBJECTS_RELEASE
+
+
+def _precommit_page_for_the_selection_release() -> str:
+    manager = _template_manager()
+    template = CONTENT / (PRE_COMMIT + manager.template_suffix)
+    return manager.render(template.read_text(encoding="utf-8"), "3.9.0")
+
+
 def test_the_precommit_page_places_the_operator_selection_in_the_order() -> None:
-    assert_on_page(
-        PRE_COMMIT,
-        "The operator's `default_scanners`, in a trusted config: `only` replaces the default set and `add` adds to it",
+    sentence = (
+        "The operator's `default_scanners`, in a trusted config: `only` replaces the "
+        "default set and `add` adds to it"
     )
+    if _precommit_page_pins_the_selection():
+        assert_on_page(PRE_COMMIT, sentence)
+    else:
+        page = _normalize(_precommit_page_for_the_selection_release())
+        assert _normalize(sentence) in page, sentence
 
 
 def test_the_section_is_linked_from_the_precommit_page() -> None:
-    text = (CONTENT / PRE_COMMIT).read_text(encoding="utf-8")
+    if _precommit_page_pins_the_selection():
+        text = (CONTENT / PRE_COMMIT).read_text(encoding="utf-8")
+    else:
+        text = _precommit_page_for_the_selection_release()
 
     assert "(configure.md#default-scanners)" in text
 

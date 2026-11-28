@@ -8,6 +8,9 @@ test_agent_plugin_scan_spellings.py), and a fifth reads the deprecated ones
 release threshold and the verb list, so a verb added to one copy never reached the
 others. They import this module, and test_version_template_release_spellings.py holds
 it to scripts/version_template_manager.py, which keeps its own list of what to rewrite.
+The spellings 3.9 adds for choosing the scanners (``SELECTION_SPELLINGS_ADDED``) are
+listed here once too, for the check that no page pinned to an earlier release names
+one, in prose or in code.
 
 The patterns read a command the way a shell and a list of arguments write it:
 ``ash scan fs .``; ``ash \\`` with ``scan fs .`` on the next line; and
@@ -75,6 +78,38 @@ NEWER_OPTION = re.compile(r"(?<![\w-])--(?:only|add)-scanners(?![\w-])")
 NEWER_SCANNER_FLAG = re.compile(
     rf"(?<![\w./-])ash(?:v3)?{WORD_GAP}scan(?![\w-])(?:\\\n|[^\n;&|`)\]])*?"
     r"(?<![\w-])--(?:only|add)-scanners(?![\w-])"
+)
+
+#: Every spelling ASH 3.9 adds for choosing the scanners, which 3.8 does not read: the
+#: two options above; the option container mode hands the operator's selection to the
+#: scan inside with; and the config keys, ``precommit.only_scanners`` and
+#: ``precommit.add_scanners`` (a YAML example writes them bare, under ``precommit:``)
+#: and the operator's ``default_scanners``. A page pinned to a release before 3.9 names
+#: none of them: a template gives the text that does to 3.9 and later with a release
+#: section, which a render for an earlier release leaves out
+#: (scripts/version_template_manager.py). Measured at the v3.8.0 tag: ``git grep -c -E``
+#: with these spellings over automated_security_helper finds nothing there, and the
+#: same command for ``exclude_scanners`` finds it in three files.
+#: tests/unit/test_version_template_release_sections.py holds each entry to an option
+#: or a config key of this tree, so the list cannot name what the code does not have.
+SELECTION_SPELLINGS_ADDED = (
+    "--only-scanners",
+    "--add-scanners",
+    "--require-scanner-selection",
+    "precommit.only_scanners",
+    "precommit.add_scanners",
+    "only_scanners",
+    "add_scanners",
+    "default_scanners",
+)
+
+#: Any of them, in prose and in code alike. The longer spellings are tried first, so
+#: ``precommit.only_scanners`` is one match and not two. Not the end or the start of a
+#: longer name (``exclude_scanners``, ``--add-scanners-file``), and not the link anchor
+#: ``#default-scanners``, which is written with a hyphen.
+_ADDED_LONGEST_FIRST = sorted(SELECTION_SPELLINGS_ADDED, key=len, reverse=True)
+NEWER_SELECTION_SPELLING = re.compile(
+    r"(?<![\w.-])(?:" + "|".join(map(re.escape, _ADDED_LONGEST_FIRST)) + r")(?![\w-])"
 )
 
 #: ``ash scan`` with no subject after it: the spelling 3.9 deprecates. The workspace and
