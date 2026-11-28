@@ -1,4 +1,4 @@
-"""The list parameters of the scan engine: one registry, and the one parser of their values.
+"""The list parameters of the scan engine, in one registry.
 
 A list parameter is a command-line option whose value is a list and whose list
 has a default or a configured value that a run changes. Each one is named by a
@@ -16,9 +16,11 @@ variables that are never passed into a container or a nix shell, and the tests
 that hold those lists read :func:`scan_engine_variables`.
 
 The CLI reads each spelling, its help and its variables from here
-(:data:`SCANNERS`, in ``cli/scan.py``), and every value goes through
-:func:`split_values`: split on commas, items stripped, empty items dropped, a
-repeated item kept at its first position. Every list-valued click parameter that
+(:data:`SCANNERS`, in ``cli/scan.py``), and every value goes through the one
+parser, ``split_values`` in ``core/scanner_selection.py``: split on commas, items
+stripped, empty items dropped, a repeated item kept at its first position. The
+parser lives below the CLI so that ``run_ash_scan`` splits a library caller's
+lists with it without importing the CLI. Every list-valued click parameter that
 is not a spelling of a row is in :data:`EXEMPTIONS` with its reason;
 ``tests/unit/cli/test_list_parameter_registry.py`` walks the click tree and holds
 the two together.
@@ -29,8 +31,9 @@ command-spelling table, and ``cli/scan.py`` prints their line through
 ``cli/scan_deprecation.py``.
 
 Imported when the CLI is built, so ``ash --version`` and ``ash scan --help`` pay
-for it: it imports the standard library and nothing of ASH
-(``tests/unit/cli/test_version_startup_budget.py``).
+for it: at import it loads the standard library and nothing of ASH
+(``tests/unit/cli/test_version_startup_budget.py``); :func:`match_closed` reads
+the parser when it is called.
 """
 
 from __future__ import annotations
@@ -521,32 +524,6 @@ class ListValueError(ValueError):
     """A list parameter's value that is not one of its closed domain's members."""
 
 
-def split_values(values: Union[Iterable[Optional[str]], str, None]) -> List[str]:
-    """Every item of a list parameter's values, in order.
-
-    Each value is split on commas and each item stripped; empty items are
-    dropped and a repeated item keeps its first position, so
-    ``--only-scanners bandit,trivy --only-scanners bandit`` is
-    ``["bandit", "trivy"]``. A single string is one value, never a sequence of
-    characters; None, and a None value, count as no items.
-    """
-    if values is None:
-        return []
-    if isinstance(values, str):
-        values = [values]
-    items: List[str] = []
-    seen = set()
-    for value in values:
-        if value is None:
-            continue
-        for item in str(value).split(","):
-            item = item.strip()
-            if item and item not in seen:
-                seen.add(item)
-                items.append(item)
-    return items
-
-
 def match_closed(values: Iterable[Optional[str]], choices: Sequence[str]) -> List[str]:
     """*values* matched case-insensitively to their canonical spelling in *choices*.
 
@@ -557,6 +534,11 @@ def match_closed(values: Iterable[Optional[str]], choices: Sequence[str]) -> Lis
     Raises:
         ListValueError: For the first item that matches no choice.
     """
+    # The one parser lives in core/scanner_selection.py, below the CLI. It is
+    # read here, in the call, so that importing this registry loads no more of
+    # ASH than before (tests/unit/cli/test_version_startup_budget.py).
+    from automated_security_helper.core.scanner_selection import split_values
+
     canonical = {choice.lower(): choice for choice in choices}
     matched: List[str] = []
     for item in split_values(values):

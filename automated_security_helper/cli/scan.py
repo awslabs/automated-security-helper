@@ -51,9 +51,9 @@ from automated_security_helper.core.exceptions import (
     WorkspacePathNotUtf8Error,
 )
 
-# The scanner list options' spellings, help texts and variables, the one parser
-# of their values, and the deprecated spellings' lines. The module imports the
-# standard library only, so the options can read it when the CLI is built;
+# The scanner list options' spellings, help texts and variables, and the
+# deprecated spellings' lines. The module imports the standard library only, so
+# the options can read it when the CLI is built;
 # tests/unit/cli/test_version_startup_budget.py holds that cost.
 from automated_security_helper.cli.list_parameters import (
     ASH_ADD_SCANNERS,
@@ -63,7 +63,6 @@ from automated_security_helper.cli.list_parameters import (
     ASH_SCANNERS,
     SCANNERS,
     deprecated_spelling,
-    split_values,
 )
 from automated_security_helper.cli.params import from_environment as _from_environment
 from automated_security_helper.cli.scan_deprecation import (
@@ -108,7 +107,10 @@ from automated_security_helper.utils.output_dir_links import (
     OUTPUT_RESULT_FILES,
     OUTPUT_WORKING_DIRS,
 )
-from automated_security_helper.core.scanner_selection import SelectionLayers
+from automated_security_helper.core.scanner_selection import (
+    SelectionLayers,
+    split_values,
+)
 from automated_security_helper.utils.terminal_text import shown_on_one_line
 
 if TYPE_CHECKING:
@@ -2355,7 +2357,7 @@ def run_ash_scan_cli_command(
     if add_scanners is None:
         add_scanners = []
     # Every scanner list goes through split_values, the one parser of list
-    # values (cli.list_parameters), whether it came from a flag, its variable
+    # values (core.scanner_selection), whether it came from a flag, its variable
     # or a --cli-json-input document: names joined by commas are several
     # names, each name is stripped, and empty names are dropped. A list that
     # was given and names no scanner is refused below rather than read as "not

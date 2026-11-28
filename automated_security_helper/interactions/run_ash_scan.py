@@ -78,6 +78,7 @@ from automated_security_helper.core.scanner_selection import (
     SelectionOrigin,
     refuse_unmet_selection_marker,
     selection_marker,
+    split_values,
 )
 from automated_security_helper.core.enums import (
     DEFAULT_EXECUTION_PHASES,
@@ -7652,15 +7653,12 @@ def run_ash_scan(
             )
 
     # The scanner lists, split as the command line splits them, by the one parser
-    # both use: a library caller's ["bandit,trivy"] names two scanners here as it
-    # does on the command line, and the selection compares whole names. A list
-    # that was given and splits to nothing is refused rather than read as not
-    # given: only_scanners=[] would otherwise run the configured selection. None
-    # stays None for only_scanners, its "not given". The CLI's parser is imported
-    # in the call: the CLI imports this module, never the other way round at
-    # import time.
-    from automated_security_helper.cli.list_parameters import split_values
-
+    # both use (core.scanner_selection.split_values, imported above): a library
+    # caller's ["bandit,trivy"] names two scanners here as it does on the command
+    # line, and the selection compares whole names. A list that was given and
+    # splits to nothing is refused rather than read as not given: only_scanners=[]
+    # would otherwise run the configured selection. None stays None for
+    # only_scanners, its "not given".
     given_scanners, given_add_scanners = scanners, add_scanners
     scanners = split_values(scanners or [])
     exclude_scanners = split_values(exclude_scanners or [])

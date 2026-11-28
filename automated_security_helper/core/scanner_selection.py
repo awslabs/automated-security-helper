@@ -33,11 +33,13 @@ matches no scanner is not refused, but :func:`exclusions_matching_no_scanner` na
 it so that ``ScanPhase`` can warn.
 
 Also the names a selection's two inputs go by for each origin, which
-``interactions.run_ash_scan`` needs at import time for ``ScanOptions``. This
-module imports nothing that loads the phases or the config models, and that is
-why the names live here and not in ``core.phases.scanner_selection``: importing
-that package loads ``config.ash_config``, and ``run_ash_scan`` has to leave it
-unloaded (see tests/unit/models/test_forward_ref_resolves_in_any_import_order.py).
+``interactions.run_ash_scan`` needs at import time for ``ScanOptions``, and the
+one parser of a list parameter's values, :func:`split_values`, which the CLI
+and ``run_ash_scan`` both call. This module imports nothing that loads the
+phases or the config models, and that is why the names live here and not in
+``core.phases.scanner_selection``: importing that package loads
+``config.ash_config``, and ``run_ash_scan`` has to leave it unloaded (see
+tests/unit/models/test_forward_ref_resolves_in_any_import_order.py).
 """
 
 import json
@@ -53,6 +55,7 @@ from typing import (
     Sequence,
     Set,
     Tuple,
+    Union,
 )
 
 from automated_security_helper.core.exceptions import (
@@ -136,6 +139,38 @@ def _distinct(names: Iterable[str]) -> List[str]:
             seen.add(key)
             kept.append(name.strip())
     return kept
+
+
+def split_values(values: Union[Iterable[Optional[str]], str, None]) -> List[str]:
+    """Every item of a list parameter's values, in order.
+
+    Each value is split on commas and each item stripped; empty items are
+    dropped and a repeated item keeps its first position, so
+    ``--only-scanners bandit,trivy --only-scanners bandit`` is
+    ``["bandit", "trivy"]``. A single string is one value, never a sequence of
+    characters; None, and a None value, count as no items.
+
+    The one parser of list values: the CLI (cli/scan.py) and ``run_ash_scan``
+    both call it, so a library caller's ``["bandit,trivy"]`` names two scanners
+    as the command line does. It lives below the CLI so that the scan engine
+    reaches it without importing the CLI (tests/unit/test_layer_dag_boundaries.py
+    holds that), and the CLI already imports this module to build its help.
+    """
+    if values is None:
+        return []
+    if isinstance(values, str):
+        values = [values]
+    items: List[str] = []
+    seen = set()
+    for value in values:
+        if value is None:
+            continue
+        for item in str(value).split(","):
+            item = item.strip()
+            if item and item not in seen:
+                seen.add(item)
+                items.append(item)
+    return items
 
 
 def _split(
