@@ -113,7 +113,7 @@ _ALLOWED_SIZED_READS = {
     "only the parsed timestamp leaves the reader",
     (
         "utils/sdist_harvest.py",
-        "harvest_lockfiles_from_sdist",
+        "_read_member",
     ): "an embedded lockfile member of a hash-verified sdist, read at "
     "MAX_LOCKFILE_MEMBER_BYTES + 1 and dropped over the cap; the bytes are "
     "written into the converted target for the scanners, never shown",
