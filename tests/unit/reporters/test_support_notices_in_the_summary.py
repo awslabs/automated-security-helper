@@ -184,10 +184,9 @@ class TestTheDocsLink:
                 "how-to/supported-configurations.md",
                 f"{ASH_DOCS_URL}/how-to/supported-configurations/",
             ),
-            ("reference/cli.md#scan", f"{ASH_DOCS_URL}/reference/cli/#scan"),
         ],
     )
-    def test_a_page_and_section_become_the_address_of_the_section(
+    def test_the_page_the_register_names_and_a_section_become_an_address(
         self, reference, link
     ):
         from automated_security_helper.plugin_modules.ash_builtin.reporters.report_content_emitter import (
@@ -212,6 +211,16 @@ class TestTheDocsLink:
             "how-to/x.md#two words",
             "how-to/x.md#one#two",
             "how-to/x.md#y)\n[z](https://example.com",
+            # Only the page the register writes has an address, so another page of the
+            # site does not, and neither does a spelling of that page that is not the
+            # file reference the register writes, or a section name that is not one word.
+            "reference/cli.md#scan",
+            "how-to/supported-configurations#host-cpu",
+            "how-to/supported-configurations.md/../secret.md#x",
+            "how-to/supported-configurations.md#",
+            "how-to/supported-configurations.md#two words",
+            "how-to/supported-configurations.md#one#two",
+            "how-to/supported-configurations.md#y)\n[z](https://example.com",
         ],
     )
     def test_anything_else_has_no_address(self, reference):
