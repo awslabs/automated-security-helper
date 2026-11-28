@@ -60,7 +60,10 @@ Limits
   cdk extra, Node.js, npm and Ruby installed, which is the most a local scan can run. The
   cell says so, as does the cell of any mode whose built-in scanner set differs from one
   machine to another: the shared reader is asked about every operating system and CPU it
-  knows, and a count that differs ends with the machine it is for.
+  knows, and a count that differs ends with the machine it is for. The Scanners column
+  does the same for its list, in the same words: a list whose names or reasons differ
+  from one machine to another starts with the machine it holds for, in parentheses,
+  which the scanner name check drops like any other note.
 * A workflow that is reached only through ``workflow_call`` has no event of its own, so
   it gives no evidence and its legs read as untested.
 * No workflow runs the helper under Windows PowerShell 5.1, so that row is declared and
@@ -151,7 +154,11 @@ _SET_PATTERN = (
     rf"(?:{_HOST_PATTERN})?"
 )
 _NAME_ITEM = r"`[a-z0-9][a-z0-9-]*`(?: \([^()]*\))?"
-_NAMES_PATTERN = rf"{_NAME_ITEM}(?:, {_NAME_ITEM})*"
+#: The machine a list of names holds for, said before the list in parentheses, where the
+#: scanner name check drops it like any other note and reads the names unchanged:
+#: ``(on Linux x86-64 with every tool installed) `bandit`, `cdk-nag```.
+_HOST_NOTE_PATTERN = rf"\({_HOST_PATTERN.lstrip()}\) "
+_NAMES_PATTERN = rf"(?:{_HOST_NOTE_PATTERN})?{_NAME_ITEM}(?:, {_NAME_ITEM})*"
 _SELECTED_PATTERN = r"`--mode [a-z][a-z0-9-]*`"
 _ARCH_PATTERN = r"[a-z0-9-]+(?: and [a-z0-9-]+)*|not declared"
 _PLATFORM_PATTERN = r"(?:Linux|macOS|Windows)(?: and (?:Linux|macOS|Windows))*"
@@ -1132,6 +1139,26 @@ def _differs_by_machine(
     return False
 
 
+def _names_differ_by_machine(routes: Any, env: Any, names: Any, registers: Any) -> bool:
+    """Whether the shared reader names other scanners or reasons on another machine.
+
+    The Scanners column lists the names view, which gives a reason for each built-in
+    scanner the mode cannot run and leaves out each alpha scanner it cannot run, so a
+    list can differ from one machine to another when no count does. The reader is asked
+    about every operating system and CPU it knows, as ``_differs_by_machine`` asks it.
+    """
+    from automated_security_helper.base.scanner_operational_facets import PLATFORMS_ALL
+
+    for pair in PLATFORMS_ALL:
+        os_name, arch = pair.split("/")
+        if (os_name, arch) == (env.os, env.arch):
+            continue
+        other = routes.scanners_for(replace(env, os=os_name, arch=arch), registers)
+        if routes.scanner_names(other) != names:
+            return True
+    return False
+
+
 def _oci_runners(root: Path) -> tuple[str, ...]:
     """The container runtimes the code tries, in its order, read without importing it."""
     value = _literal_assignment(root / RUN_CONTAINER_PY, "_OCI_RUNNER_CANDIDATES")
@@ -1170,12 +1197,16 @@ def _scanner_cells(value: str, registers: Any) -> tuple[str, str, Any]:
         names = routes.scanner_names(availability)
         if _differs_by_machine(routes, env, availability, registers):
             cell = f"{cell} {host_clause(env)}"
+        names_differ = _names_differ_by_machine(routes, env, names, registers)
     except routes.RouteError as error:
         raise ModelError(f"run mode {value!r}: {error}") from error
     items = [*names.builtin, *(_alpha_item(item) for item in names.alpha)]
     if not items:
         raise ModelError(f"run mode {value!r}: the reader names no scanner for it")
-    return cell, ", ".join(items), availability
+    listed = ", ".join(items)
+    if names_differ:
+        listed = f"({host_clause(env)}) {listed}"
+    return cell, listed, availability
 
 
 def _expect_nix_cdk(availability: Any) -> None:
@@ -1304,7 +1335,9 @@ RUN_MODES_COLUMNS = (
         source=(
             "The names behind the count. A built-in scanner the mode cannot run is "
             "named with the reason, and an alpha scanner is named when the mode can "
-            "run it once its module is listed."
+            "run it once its module is listed. When the reader's names or reasons "
+            "differ from one machine to another, the list starts with the machine it "
+            "holds for and what is installed on it, in parentheses."
         ),
     ),
 )
@@ -1321,7 +1354,8 @@ RUN_MODES_NOTES = (
         "`N of M built-in` means N of the M are, and `N (the precommit set)` is the "
         "size of the fixed set the precommit mode runs. A count that differs from one "
         "machine to another ends with the machine it counts and what is installed on "
-        "it."
+        "it, and a list of names that differs starts with the machine it holds for, "
+        "in parentheses, in the same words."
     ),
     (
         "A local scan is counted on a Linux x86-64 machine with every tool, the cdk "
