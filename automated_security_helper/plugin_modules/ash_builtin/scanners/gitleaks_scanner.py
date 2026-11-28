@@ -223,6 +223,9 @@ REDACTED = "REDACTED"
 #: Exit code gitleaks is told to use when it finds leaks. See the module docstring.
 LEAKS_EXIT_CODE = 2
 
+#: The mark a text file may start with. Spelled by name: the character is invisible.
+_BYTE_ORDER_MARK = "\N{ZERO WIDTH NO-BREAK SPACE}"
+
 #: The clock the re-scan deadline reads. A test replaces this name, not
 #: ``time.monotonic``, which every thread in the process reads.
 _monotonic = time.monotonic
@@ -1948,8 +1951,15 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
                     "its tool failed re-scanning the files its ignore file names",
                 ),
             )
-        text = report.read_text(encoding="utf-8")
-        if not text.strip():
+        try:
+            text = report.read_text(encoding="utf-8")
+        except UnicodeDecodeError as error:
+            # Bytes that are not UTF-8 are a report ASH cannot read, as the template
+            # says of the file it reads. The decoder's error went up with no reason.
+            raise self._results_unreadable_error(error) from error
+        # A byte-order mark and nothing after it holds nothing, as the template reads
+        # a file; json refuses the mark, so it was said to be unreadable.
+        if not text.removeprefix(_BYTE_ORDER_MARK).strip():
             raise ScannerError(
                 "gitleaks wrote an empty report re-scanning the files the scanned "
                 f"tree's {IGNORE_FILE_NAME} names, so there is nothing to grade; "
