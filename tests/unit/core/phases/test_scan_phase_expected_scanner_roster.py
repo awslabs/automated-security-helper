@@ -354,16 +354,16 @@ OFF_HOST_MODULE = "automated_security_helper.plugin_modules.ash_kics_plugins"
 def _scan_of_a_tree_whose_config_names(tmp_path, modules):
     """The results of a scan phase run on the config ``resolve_config`` gives a tree.
 
-    The tree's ``.ash/.ash.yaml`` lists *modules* in ``ash_plugin_modules``. The
+    The tree's root ``.ash.yaml`` lists *modules* in ``ash_plugin_modules``. The
     config is the one a scan of that tree resolves, with the drop already made; the
     phase runs over it with a scanner double, which is not what these cells test.
     """
     repo = tmp_path / "repo"
-    (repo / ".ash").mkdir(parents=True)
+    repo.mkdir(parents=True)
     document = {"project_name": "scanned"}
     if modules:
         document["ash_plugin_modules"] = list(modules)
-    (repo / ".ash" / ".ash.yaml").write_text(yaml.safe_dump(document), encoding="utf-8")
+    (repo / ".ash.yaml").write_text(yaml.safe_dump(document), encoding="utf-8")
     config = resolve_config(source_dir=repo)
     assert not set(modules) & set(config.ash_plugin_modules), config.ash_plugin_modules
     return _run_phase(tmp_path / "scan", [_scanner_double("only-mine")], config=config)
@@ -383,7 +383,7 @@ class TestAPluginModuleTheScannedTreesConfigNamedAndAshDropped:
     A config file inside the scanned tree may not load ASH's off-host plugin
     packages, so ``resolve_config`` drops the entry and logs a warning. That was all
     it did: the results, the exit status, the summary and the MCP status read the scan
-    as complete, so a repository whose ``.ash/.ash.yaml`` asked for KICS lost that
+    as complete, so a repository whose ``.ash.yaml`` asked for KICS lost that
     coverage with only a log line to say so.
 
     Each cell starts from a real tree and a real ``resolve_config``, and ends in the
