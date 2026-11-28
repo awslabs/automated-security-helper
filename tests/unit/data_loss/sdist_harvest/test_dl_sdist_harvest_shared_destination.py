@@ -853,6 +853,76 @@ def test_the_manifests_of_both_directories_are_read_under_their_directory_names(
     assert served.calls == [URL_S1, URL_S2]
 
 
+def _lock_listing_x(label):
+    """A Cargo.lock that lists the crate x 0.1.0, and says which archive it is in."""
+    text = f'# {label}\nversion = 3\n\n[[package]]\nname = "x"\nversion = "0.1.0"\n'
+    return text.encode()
+
+
+def _report_with_crate_x_in(*locations):
+    """An SBOM model that lists the crate x 0.1.0 once per location.
+
+    The components share one purl and each has a bom-ref of its own, with the
+    ``package-id`` suffix syft gives a package it finds more than once.
+    """
+    return CycloneDXReport.model_validate(
+        {
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "version": 1,
+            "components": [
+                {
+                    "type": "library",
+                    "bom-ref": f"pkg:cargo/x@0.1.0?package-id={index:016x}",
+                    "name": "x",
+                    "version": "0.1.0",
+                    "purl": "pkg:cargo/x@0.1.0",
+                    "properties": [
+                        {"name": "syft:package:language", "value": "rust"},
+                        {"name": "syft:location:0:path", "value": location},
+                    ],
+                }
+                for index, location in enumerate(locations)
+            ],
+        }
+    )
+
+
+def test_one_crate_in_two_harvest_directories_is_stamped_from_each_own_manifest(
+    tmp_path, monkeypatch
+):
+    first = sdist_bytes([regular("samepkg-1.0.0/Cargo.lock", _lock_listing_x("one"))])
+    second = sdist_bytes([regular("samepkg-1.0.0/Cargo.lock", _lock_listing_x("two"))])
+    lockfiles = {
+        "uv.lock": uv_lock_text([_entry("samepkg", "1.0.0", first, URL_S1)]),
+        "sub/uv.lock": uv_lock_text([_entry("samepkg", "1.0.0", second, URL_S2)]),
+    }
+    served = ServedSdists({URL_S1: first, URL_S2: second})
+    converter = harvester(tmp_path, monkeypatch, lockfiles, served=served)
+
+    converter.convert()
+
+    # Each directory is found from its manifest, never from a computed name.
+    found = harvest_manifests_under(converter.results_dir)
+    assert len(found) == 2
+    keys = {manifest.sdist_sha256: key for key, manifest in found.items()}
+    locations = []
+    for payload in (first, second):
+        package_directory, version_directory = keys[sha256_of(payload)]
+        harvested = converter.results_dir.joinpath(
+            HARVEST_DIR_NAME, package_directory, version_directory, "Cargo.lock"
+        )
+        locations.append(_location(converter, harvested))
+    report = _report_with_crate_x_in(*locations)
+
+    assert stamp_harvested_components(report, converter.results_dir) == 2
+
+    stamped_first, stamped_second = report.components
+    _assert_stamped_as(_properties(stamped_first), first, URL_S1)
+    _assert_stamped_as(_properties(stamped_second), second, URL_S2)
+    assert served.calls == [URL_S1, URL_S2]
+
+
 FIRST_FILE = {"Cargo.lock": cargo_lock_of("CN")}
 BOTH_FILES = {**FIRST_FILE, "package-lock.json": NPM_LOCK}
 #: The write that fails once, by the file it writes, and what the harvest has
