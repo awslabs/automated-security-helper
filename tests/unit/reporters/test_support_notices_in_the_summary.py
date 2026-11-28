@@ -268,6 +268,10 @@ class TestTheOutcomeOfARunOnAnUnsupportedConfiguration:
             pytest.param([sandbox_notice()], id="a-degraded-notice"),
             pytest.param([polyfill_notice()], id="a-polyfilled-notice"),
             pytest.param(
+                [polyfill_notice(scope="ash")],
+                id="a-polyfilled-notice-about-the-whole-run",
+            ),
+            pytest.param(
                 [sandbox_notice(), polyfill_notice()], id="degraded-and-polyfilled"
             ),
         ],
