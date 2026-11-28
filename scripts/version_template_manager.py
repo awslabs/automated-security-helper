@@ -500,7 +500,9 @@ def markdown_for_release(text: str, version: str) -> str:
 # every other section, and it leaves out every marker line, so no page carries one. The
 # prose of a page is never rewritten (markdown_for_release), so a sentence that names an
 # option a release lacks is given to the releases that have it this way. A marker line
-# inside a fenced block is code and stays, as the block's other lines do.
+# inside a fenced block is code and stays, as the block's other lines do. A page holds
+# the text of one release only, so `convert --overwrite` never replaces a template that
+# holds a marker (_release_marker_line).
 _RELEASE_COMMENT = re.compile(r"<!--[ \t]*release\b", re.IGNORECASE)
 _RELEASE_LINE = re.compile(
     r"^[ \t]*<!--[ \t]*release:[ \t]*"
@@ -593,6 +595,33 @@ def sections_for_release(text: str, version: str) -> str:
             "marker inside a fenced block is code, and closes nothing)"
         )
     return "".join(kept)
+
+
+def _release_marker_line(text: str) -> Optional[Tuple[int, str]]:
+    """The first line of ``text`` that sections_for_release reads as a release marker,
+    as its number and the line without the blanks around it; None when no line is one.
+
+    That is a line outside a fenced block that starts an HTML comment with the word
+    ``release``: one of the three markers, or a line sections_for_release refuses. A
+    marker inside a fenced block is code, which a render keeps on the page.
+    """
+    opener = ""  # the mark of the fence that is open, or "" outside one
+    for number, line in enumerate(text.split("\n"), start=1):
+        if opener:
+            closing = _FENCE_CLOSE.match(line)
+            if (
+                closing is not None
+                and closing["mark"][0] == opener[0]
+                and len(closing["mark"]) >= len(opener)
+            ):
+                opener = ""
+            continue
+        if _RELEASE_COMMENT.search(line):
+            return number, line.strip()
+        opening = _FENCE_OPEN.match(line)
+        if opening is not None:
+            opener = opening["ticks"] or opening["tildes"]
+    return None
 
 
 def _ash_pins(text: str) -> List[Tuple[str, str, int]]:
@@ -946,10 +975,17 @@ class VersionTemplateManager:
         that release's spellings, so the template written from it holds them too, and
         loses the newer ones its predecessor had.
 
+        A template that holds a release marker is never replaced: a page holds the
+        text of one release only (sections_for_release), so the template written from
+        it would lose the text of every other release, though it renders back to the
+        page. convert_file names the template and the line of its first marker
+        (_release_marker_line).
+
         Args:
             file_path: Path to the file to convert.
             overwrite: Replace an existing template instead of keeping it, when the
-                template written from the doc renders back to the doc.
+                template written from the doc renders back to the doc and the
+                existing one holds no release marker.
 
         Returns:
             True if conversion was successful and changes were made. False for a skip
@@ -964,9 +1000,10 @@ class VersionTemplateManager:
 
         DONE when a template was written; SKIPPED for a reason that is not an error (a
         template kept, no version reference, no change); FAILED for an error, which it
-        has already printed, a listed page that does not exist included, and a template
-        that ``overwrite`` would have replaced with one that does not render back to
-        the doc (_why_it_does_not_render_back), which is left as it was.
+        has already printed, a listed page that does not exist included, a template
+        that holds a release marker (_release_marker_line), and a template that
+        ``overwrite`` would have replaced with one that does not render back to the doc
+        (_why_it_does_not_render_back). A template it refuses is left as it was.
         """
         if not file_path.exists():
             # A listed target with no page is the convert-side twin of a target with no
@@ -1004,6 +1041,18 @@ class VersionTemplateManager:
                 return FileResult.SKIPPED
 
             if replacing:
+                kept = template_path.read_text(encoding="utf-8")
+                marker = _release_marker_line(kept)
+                if marker is not None:
+                    number, line = marker
+                    print(
+                        f"Error: not replacing {template_path}: line {number} of it "
+                        f"is a release marker ({line}). A page holds the text of one "
+                        "release only, so a template written from "
+                        f"{file_path} would lose the text of every other release. "
+                        "Edit the template instead."
+                    )
+                    return FileResult.FAILED
                 why_not = self._why_it_does_not_render_back(original_content, content)
                 if why_not is not None:
                     print(
@@ -1235,7 +1284,8 @@ def main() -> int:
         action="store_true",
         help=(
             "convert: replace an existing .template instead of keeping it, when the "
-            "template written from the page renders back to the page"
+            "template written from the page renders back to the page and the existing "
+            "template holds no release marker"
         ),
     )
 
