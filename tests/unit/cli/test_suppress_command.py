@@ -155,6 +155,38 @@ class TestAdd:
         assert (repo / ".ash.yaml").read_bytes() == before
         assert not (repo / LOCK_RELATIVE_PATH).exists()
 
+    def test_a_file_outside_the_source_directory_is_refused_by_name(self, repo):
+        # Relative or absolute, a --file that leaves the source directory is
+        # refused where it is resolved, naming the path and the directory,
+        # before any lock key is read and before anything is written.
+        before = (repo / ".ash.yaml").read_bytes()
+        root = repo.resolve().as_posix()
+        for given in ("../outside.py", str(repo.parent / "outside.py")):
+            result = _run(
+                "add", "B602", "--symbol", "risky", "--file", given, "--reason", "r"
+            )
+            output = result.output
+            assert result.exit_code == 1, output
+            said = f"{given} is not inside the source directory {root}"
+            assert said in output, output
+            assert "is not a path inside" not in output, output
+        assert (repo / ".ash.yaml").read_bytes() == before
+        assert not (repo / LOCK_RELATIVE_PATH).exists()
+
+    def test_the_source_directory_itself_is_not_a_lock_key(self, repo):
+        # The directory itself passes the resolve step; the lock key check
+        # then refuses it in its own words, and nothing is written.
+        before = (repo / ".ash.yaml").read_bytes()
+        result = _run(
+            "add", "B602", "--symbol", "risky", "--file", ".", "--reason", "r"
+        )
+        output = result.output
+        assert result.exit_code == 1, output
+        assert ". is not a path inside the source directory" in output, output
+        assert "is not inside the source directory" not in output, output
+        assert (repo / ".ash.yaml").read_bytes() == before
+        assert not (repo / LOCK_RELATIVE_PATH).exists()
+
     def test_a_blank_reason_is_refused(self, repo):
         result = _run(
             "add", "B602", "--symbol", "risky", "--file", "src/app.py", "--reason", " "
