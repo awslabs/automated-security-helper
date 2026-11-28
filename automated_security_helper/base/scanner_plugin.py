@@ -2275,13 +2275,17 @@ class ScannerPluginBase(PluginBase, Generic[T]):
     def _results_unreadable_error(self, error: BaseException) -> ScannerError:
         """The refusal for a results file ASH could not read as SARIF.
 
-        One body for the two places the template can fail on what the file holds:
-        the read, where a document that is not valid JSON raises, and the ingest,
-        where JSON that is not SARIF raises. The row says ``results_unreadable``
-        either way, which is what the results page tells a reader a results file
-        that is the problem looks like. ``error_text`` names the field and the
-        problem and quotes no input, so a value the tool wrote into the file does
-        not reach the row.
+        One body for the places that fail on what a results file holds: the
+        template's read, where a document that is not valid JSON, or is nested
+        deeper than the decoder reads, raises; the template's ingest, where JSON
+        that is not SARIF raises; and the reads of scanners that override
+        ``scan()`` (snyk-code, trivy-repo, ferret-scan's too-deep document and
+        gitleaks' re-scan report). The row says ``results_unreadable`` each time,
+        which is what the results page tells a reader a results file that is the
+        problem looks like. ``error_text`` names the field and the problem and
+        quotes no input value, so a value the tool wrote into the file does not
+        reach the row. The decoder's own text names a position and, for bytes that
+        are not UTF-8, one byte.
         """
         return ScannerError(
             "its results file is not SARIF ASH can read, so its findings could "
@@ -2353,10 +2357,10 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         A document that names SARIF (it has ``runs`` or ``version``) and holds no
         run once the parts the model does not define are dropped is not a scan
         that found nothing: the repair is what left it empty. Returned, it would
-        be graded as a clean scan and the repair would only be logged. A report
-        that needed no repair is the tool's own statement, and is not refused
-        here: ``_refuse_a_report_with_no_run`` refuses one with no run, in plainer
-        words.
+        be refused by the scan phase as ``result_ungradable`` and the repair would
+        only be logged. A report that needed no repair is the tool's own
+        statement, and is not refused here: ``_refuse_a_report_with_no_run``
+        refuses one with no run, in plainer words.
         """
         if report.runs or self._ingest_record.is_empty:
             return
@@ -2374,17 +2378,19 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         """Raise ``results_no_run`` when the SARIF the tool wrote holds no run.
 
         For a scanner that overrides ``scan()`` and reads its own SARIF: call it where
-        the report has been read, as ``_graded_results`` does for the template. Every
-        field of a SARIF log is optional, so ``{}`` and a log whose list of runs is
-        empty validate, and a run is a scan: a log with none is no scan, not a scan
-        that found nothing. Returned as it was, such a report is refused by the scan
-        phase as ``result_ungradable``, a reason about the result ASH was handed,
-        where the results page tells a reader that a results file that holds no SARIF
-        run is ``results_no_run``. The row's status is ERROR either way.
+        the report has been read. It gives the code ``_graded_results`` gives the
+        same document (``results_no_run``). Every field of a SARIF log is optional,
+        so ``{}`` and a log whose list of runs is empty validate, and a run is a
+        scan: a log with none is no scan, not a scan that found nothing. Returned as
+        it was, such a report is refused by the scan phase as ``result_ungradable``,
+        a reason about the result ASH was handed, where the results page tells a
+        reader that a results file that holds no SARIF run is ``results_no_run``. The
+        row's status is ERROR either way.
 
         A report that reading the file left with no run only because parts were set
         aside is refused first, in the words of
-        ``_refuse_a_repaired_report_with_no_run``.
+        ``_refuse_a_repaired_report_with_no_run``, which the template does not use:
+        its own check gives that document the plainer sentence.
         """
         self._refuse_a_repaired_report_with_no_run(report)
         if report.runs:

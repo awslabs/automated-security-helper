@@ -669,7 +669,14 @@ class SyftScanner(ScannerPluginBase[SyftScannerConfig]):
         in the words the refusal of a document that is not CycloneDX uses. Each of
         these reached the catch-all with no reason on it, the last two as the
         decoder's own error. That error's text is the decoder's, as it was: it
-        names a position and quotes no part of the file.
+        names a position and, for bytes that are not UTF-8, one byte, and quotes no
+        other part of the file.
+
+        Three inputs are read as they were. JSON ``null`` parses, and the ingest
+        after this read refuses it as a file that is not CycloneDX ASH can read,
+        not as an empty one. A byte-order mark before a valid document is refused
+        here as ``results_unreadable``, because json does not read the mark (the
+        template's read does). An empty object is an empty SBOM.
         """
         text = None
         try:

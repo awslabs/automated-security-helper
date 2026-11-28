@@ -1954,8 +1954,9 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
         try:
             text = report.read_text(encoding="utf-8")
         except UnicodeDecodeError as error:
-            # Bytes that are not UTF-8 are a report ASH cannot read, as the template
-            # says of the file it reads. The decoder's error went up with no reason.
+            # Bytes that are not UTF-8 are a report this read cannot decode. The main
+            # report's read repairs them and notes it; this one has no repair step.
+            # The decoder's error went up with no reason.
             raise self._results_unreadable_error(error) from error
         # A byte-order mark and nothing after it holds nothing, as the template reads
         # a file; json refuses the mark, so it was said to be unreadable.

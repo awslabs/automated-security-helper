@@ -944,7 +944,10 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
             reason that says which way: ``results_not_written`` for a run that ended
             without writing it, ``results_empty``, ``results_no_run`` for SARIF that
             holds no run, and ``results_unreadable`` for a document that is not valid
-            JSON or not SARIF.
+            JSON or not SARIF. When the run exited 1, which snyk uses for issues
+            found, a file with no result is refused first as
+            ``exit_code_contradicts_output`` (a check that came before these
+            reasons), so ``results_no_run`` is the reason at the other exit codes.
         """
         # No claim until this target's run makes one (exit 3 below), so the count
         # from an earlier target is never read as this one's. The exit code too:
