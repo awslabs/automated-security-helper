@@ -394,7 +394,8 @@ class TestWhatTheGoCommandIsTold:
         env = fake.calls[0]["env"]
         assert env is not None, "an environment of its own, not the parent's"
         assert {name: env[name] for name in self.SET} == self.SET
-        assert "GOPRIVATE" not in env
+        names = set(env)
+        assert "GOPRIVATE" not in names
 
     def test_exit_one_with_no_findings_names_the_remedies(
         self, tree, tmp_path, on_path, monkeypatch

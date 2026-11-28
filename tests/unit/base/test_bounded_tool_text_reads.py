@@ -115,6 +115,15 @@ _ALLOWED_HELPER_CALLS = {
     "over the cap and composed into nodes to index (kind, name) -> "
     "[(namespace, uri, line)]; operator input, not tool output, and no file text "
     "is shown or logged",
+    (
+        "plugin_modules/ash_gosec_plugins/gosec_scanner.py",
+        "_go_mod_holds_a_local_replace",
+    ): "one go.mod of the scanned tree at _GO_MOD_READ_LIMIT + 1, counted as "
+    "holding a local replace when it is over the cap, cannot be read or is not "
+    "UTF-8; otherwise searched line by line, each with its // comment cut off, "
+    "for a replace arrow whose right side is a file path, and answered as a "
+    "boolean; operator input, not tool output, and no file text is shown or "
+    "logged",
 }
 
 # Reviewed sized .read(n) sites. Each reads bytes that are hashed, copied,
