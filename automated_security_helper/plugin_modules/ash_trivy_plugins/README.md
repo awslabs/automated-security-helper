@@ -244,7 +244,7 @@ repos:
 # GitHub Actions example
 - name: Security Scan with Trivy
   run: |
-    uv run ash scan fs --only-scanners trivy-repo --output-format sarif
+    uv run ash scan fs --only-scanners trivy-repo --output-format sarif --fail-on-findings --fail-on-incomplete-scanners --no-allow-stale-content-db
     # Upload SARIF to GitHub Security tab
     gh api repos/${{ github.repository }}/code-scanning/sarifs \
       --method POST --field sarif=@.ash/ash_output/reports/results.sarif

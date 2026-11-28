@@ -383,7 +383,7 @@ jobs:
           ASH_PLUGIN_MODULES: automated_security_helper.plugin_modules.ash_snyk_plugins
         # ASH's output outside the checkout, so snyk-code scans the source.
         run: |
-          uv run ash scan fs --only-scanners snyk-code --output-format sarif --output-dir "${{ runner.temp }}/ash_output"
+          uv run ash scan fs --only-scanners snyk-code --output-format sarif --output-dir "${{ runner.temp }}/ash_output" --fail-on-findings --fail-on-incomplete-scanners --no-allow-stale-content-db
       - name: Upload SARIF results
         # Also when ASH exits non-zero on findings: without a status function
         # GitHub skips this step after any failed step.
@@ -406,7 +406,7 @@ snyk-security-scan:
   script:
     # ASH's output outside the checkout, so snyk-code scans the source; the
     # report is copied back in afterwards, since artifacts come from the checkout.
-    - uv run ash scan fs --only-scanners snyk-code --output-dir /tmp/ash_output
+    - uv run ash scan fs --only-scanners snyk-code --output-dir /tmp/ash_output --fail-on-findings --fail-on-incomplete-scanners --no-allow-stale-content-db
   after_script:
     - cp /tmp/ash_output/reports/ash.sarif ash.sarif
   variables:
