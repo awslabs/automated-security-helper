@@ -212,12 +212,20 @@ def _answer_for_response(
     """The wire form of one wrapper return value. Inverse of :func:`_response_from`."""
     if response is None:
         return {"status": "not-cloudformation"}
+    ingest = response.ingest
     return {
         "status": "response",
         "failure": response.failure,
-        # What reading the report repaired, as the record's own JSON: no value
-        # from the report, no path (see schemas.scanner_output_ingest).
-        "ingest": response.ingest.summary() if response.ingest is not None else None,
+        # What reading the report counted and repaired, as the record's own JSON: no
+        # value from the report, no path (see schemas.scanner_output_ingest). A
+        # record that noted no change has no summary, but it still says how many
+        # results it read, and the scanner adds that count to its own; so it crosses
+        # as a summary with no changes. ``None`` is an answer with no record at all.
+        "ingest": (
+            None
+            if ingest is None
+            else ingest.summary() or {"results_read": ingest.results_read}
+        ),
         "outdir": response.outdir.as_posix() if response.outdir else None,
         "results": None
         if response.results is None
@@ -459,9 +467,11 @@ def _response_from(answer: Dict[str, Any]) -> "CdkNagWrapperResponse":
         results=results,
         outdir=Path(outdir) if outdir else None,
         failure=answer.get("failure"),
-        # Absent from an answer that repaired nothing; a part that is not of the
-        # record's own shape is not read (IngestRecord.from_summary).
-        ingest=IngestRecord.from_summary(ingest) if ingest is not None else None,
+        # Any mapping is a record, read as far as its parts are of the record's own
+        # shape (IngestRecord.from_summary), the counts of a run that repaired
+        # nothing included. Anything else, ``null`` too, names no record: the answer
+        # of a worker that did not send one.
+        ingest=IngestRecord.from_summary(ingest) if isinstance(ingest, dict) else None,
     )
 
 

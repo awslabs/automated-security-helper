@@ -15,10 +15,12 @@ covering every outcome the scanner distinguishes:
 
 For each template it compares the response's failure, its packs in order, and every
 finding three ways (``exclude_unset``, plain, ``by_alias``) together with the nested
-``model_fields_set``. The comparison is that strict because the scanner writes its
-SARIF with ``exclude_unset=True``, so a field that came back set when it had been unset
-would change the report even when its value is the default. Exceptions are compared by
-class name, text, and whether they are a ``YAMLError``.
+``model_fields_set``, and the record of what reading the report counted and repaired
+(the number of results it read, and its summary). The comparison is that strict
+because the scanner writes its SARIF with ``exclude_unset=True``, so a field that came
+back set when it had been unset would change the report even when its value is the
+default. Exceptions are compared by class name, text, and whether they are a
+``YAMLError``.
 
 Runs only with the [cdk] extra, under --run-integration, the same as
 test_cdk_nag_real_pack.py, and fails rather than skips when ASH_REQUIRE_CDK_EXTRA is set.
@@ -93,7 +95,14 @@ def _outcome(fn, template: Path, outdir: Path):
         ]
         for pack, findings in (response.results or {}).items()
     }
-    return ("response", response.failure, list(results), results)
+    # What reading the report counted and repaired: the number of results read, which
+    # a record that noted nothing still carries, and the summary of what it noted.
+    record = (
+        None
+        if response.ingest is None
+        else (response.ingest.results_read, response.ingest.summary())
+    )
+    return ("response", response.failure, list(results), results, record)
 
 
 @pytest.mark.integration
@@ -158,4 +167,9 @@ def test_the_worker_child_answers_what_the_in_process_wrapper_answers(
     assert kinds["broken.yaml"] == "raised" and in_process["broken.yaml"][3] is True
     assert in_process["unmodelable.yaml"][1] is not None
     assert any(findings for findings in in_process["s3.yaml"][3].values())
+    # The record is compared too, so its count has to be one worth comparing: the
+    # insecure template's report holds violations, and the worker carries their count
+    # across although reading them repaired nothing.
+    s3_record = in_process["s3.yaml"][4]
+    assert s3_record is not None and s3_record[0] > 0
     assert not (tmp_path / "b" / ".cdk-nag-worker").exists()

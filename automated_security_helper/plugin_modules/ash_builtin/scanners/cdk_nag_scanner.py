@@ -2003,10 +2003,12 @@ class CdkNagScanner(ScannerPluginBase[CdkNagScannerConfig]):
                         ASH_LOGGER.debug(f"Not a CloudFormation file: {cfn_file}")
                         continue
 
-                    # What reading this template's validation report repaired: the
-                    # wrapper made the record in its own process, and each template
-                    # is named by its number, never its name. A response without one
-                    # (a worker that repaired nothing) adds nothing.
+                    # What reading this template's validation report counted and
+                    # repaired: the wrapper made the record in its own process, and
+                    # each template is named by its number, never its name. A worker
+                    # that repaired nothing still sends the count of what it read, so
+                    # the record's counts add up over every template. A response
+                    # without a record (a worker of another build) adds nothing.
                     repaired = getattr(nag_result_dict, "ingest", None)
                     if isinstance(repaired, IngestRecord):
                         self._ingest_record.absorb(

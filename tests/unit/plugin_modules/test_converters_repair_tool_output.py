@@ -22,9 +22,13 @@ value from it. The repairs, in the order of the cases below:
 * checkov: a side report whose ``results`` is not an object is left as it is and the
   SARIF is kept, and a part of the SARIF that is not an object is left for the
   validation to refuse in its own words.
-* cdk-nag: a rule name or description that is a number is written as its text, a
-  description of any other kind is one fixed sentence, and the record crosses from the
-  worker's process to the scanner's.
+* cdk-nag: a rule name or description that is a number (a zero included) is written
+  as its text, a description of any other kind is one fixed sentence, a rule name of
+  any other kind is one fixed id, and the record, the count of results it read
+  included, crosses from the worker's process to the scanner's.
+
+A value that is falsy is still a value: a zero, an empty list and false are noted like
+any other value that is not text, and only a null or an empty string is absent.
 """
 
 from __future__ import annotations
@@ -1085,12 +1089,16 @@ def test_cdk_nag_a_missing_or_empty_name_or_description_is_absent_and_is_no_repa
 
 
 def test_cdk_nag_a_report_that_needs_no_repair_makes_no_note(tmp_path):
+    """No note, so no summary; but the record still counts the results it read, which
+    is what crosses the worker's boundary for such a report."""
     path = _validation_report(tmp_path, [_violation("AwsSolutions-S1", "fine", "A")])
     record = IngestRecord()
 
     _violations_from_validation_report(path, record=record)
 
     assert record.is_empty
+    assert record.summary() is None
+    assert record.results_read == 1
 
 
 def test_cdk_nag_the_reader_repairs_when_no_record_is_given(tmp_path):
@@ -1102,31 +1110,97 @@ def test_cdk_nag_the_reader_repairs_when_no_record_is_given(tmp_path):
     assert [f.rule_id for f in per_pack["AwsSolutions"]] == ["5"]
 
 
+def _across_the_worker(response: CdkNagWrapperResponse) -> CdkNagWrapperResponse:
+    """What the parent reads of an answer the worker wrote: through JSON, as the
+    pipe carries it."""
+    return cdk_nag_worker._response_from(
+        json.loads(json.dumps(cdk_nag_worker._answer_for_response(response)))
+    )
+
+
 def test_cdk_nag_the_record_crosses_from_the_worker_to_the_scanner(tmp_path):
     record = IngestRecord()
+    record.results_read = 3
     record.note(
         "rewritten", "number_as_text", ("pluginReports", 0, "violations", 1, "ruleName")
     )
     response = CdkNagWrapperResponse(results={}, failure=None, ingest=record)
 
-    wire = json.loads(json.dumps(cdk_nag_worker._answer_for_response(response)))
-    read_back = cdk_nag_worker._response_from(wire)
+    read_back = _across_the_worker(response)
 
     assert read_back.ingest is not None
     assert read_back.ingest.summary() == record.summary()
-    # An answer with no record (a worker of another build, a clean run) has none.
-    assert (
-        cdk_nag_worker._response_from(
-            json.loads(
-                json.dumps(
-                    cdk_nag_worker._answer_for_response(
-                        CdkNagWrapperResponse(results={}, failure=None)
-                    )
-                )
-            )
-        ).ingest
-        is None
-    )
+    assert read_back.ingest.results_read == 3
+
+
+def test_cdk_nag_the_count_of_a_record_that_noted_nothing_crosses_too():
+    """A run that repaired nothing read results all the same, and the scanner adds
+    that count to its own. Its record has no summary (nothing was noted), so the
+    worker sends the count as a summary with no changes."""
+    record = IngestRecord()
+    record.results_read = 3
+    assert record.summary() is None
+    response = CdkNagWrapperResponse(results={}, failure=None, ingest=record)
+
+    read_back = _across_the_worker(response)
+
+    assert read_back.ingest is not None
+    assert read_back.ingest.results_read == 3
+    assert read_back.ingest.is_empty
+    assert read_back.ingest.summary() is None
+
+
+def test_cdk_nag_a_record_that_is_not_sarif_keeps_its_format_across_the_worker():
+    record = IngestRecord()
+    record.format_name = "CycloneDX"
+    record.results_read = 4
+    record.note("rewritten", "number_as_text", ("components", 0, "version"))
+    response = CdkNagWrapperResponse(results={}, failure=None, ingest=record)
+
+    read_back = _across_the_worker(response)
+
+    assert read_back.ingest is not None
+    assert read_back.ingest.format_name == "CycloneDX"
+    assert "CycloneDX does not allow" in (read_back.ingest.sentence("syft") or "")
+
+
+@pytest.mark.parametrize(
+    "ingest",
+    [None, 7, "text", ["a"], True],
+    ids=["null", "int", "text", "list", "bool"],
+)
+def test_cdk_nag_an_answer_that_names_no_record_has_none(ingest):
+    """A worker that sent no record (another build's, or one that sent ``null``) has
+    none; what is not a mapping is no record either, and is not an empty one."""
+    answer = {"status": "response", "failure": None, "results": None, "ingest": ingest}
+
+    assert cdk_nag_worker._response_from(answer).ingest is None
+    without = {key: value for key, value in answer.items() if key != "ingest"}
+    assert cdk_nag_worker._response_from(without).ingest is None
+
+
+@pytest.mark.parametrize(
+    ("ingest", "results_read"),
+    [({}, 0), ({"results_read": 2}, 2)],
+    ids=["empty-mapping", "counts-only"],
+)
+def test_cdk_nag_any_mapping_is_read_back_as_a_record(ingest, results_read):
+    answer = {"status": "response", "failure": None, "results": None, "ingest": ingest}
+
+    read_back = cdk_nag_worker._response_from(answer)
+
+    assert read_back.ingest is not None
+    assert read_back.ingest.results_read == results_read
+    assert read_back.ingest.is_empty
+
+
+def test_cdk_nag_a_response_with_no_record_sends_none_and_reads_none():
+    response = CdkNagWrapperResponse(results={}, failure=None)
+
+    wire = cdk_nag_worker._answer_for_response(response)
+
+    assert wire["ingest"] is None
+    assert _across_the_worker(response).ingest is None
 
 
 @pytest.fixture
@@ -1184,6 +1258,36 @@ def test_cdk_nag_the_scanner_adds_each_templates_record_to_its_own(cdk):
         "template 1: pluginReports/0/violations/1",
         "template 2: pluginReports/0/violations/1",
     ]
+    assert cdk.scanner.output_ingest_record == summary
+
+
+def test_cdk_nag_a_scan_sums_what_every_template_read_though_only_one_noted_a_repair(
+    cdk,
+):
+    """Each answer crosses the worker's wire as it does in a scan. The template whose
+    report needed no repair says how many results it read all the same, so the
+    scanner's count is the sum over both templates and not the one that noted."""
+    (cdk.work / "bucket.yaml").write_text(_TEMPLATE, encoding="utf-8")
+    (cdk.work / "queue.yaml").write_text(_TEMPLATE, encoding="utf-8")
+    noted = IngestRecord()
+    noted.results_read = 3
+    noted.note("rewritten", "number_as_text", ("pluginReports", 0, "violations", 1))
+    clean = IngestRecord()
+    clean.results_read = 2
+    records = iter([noted, clean])
+
+    def answer(**_arguments):
+        return _across_the_worker(
+            CdkNagWrapperResponse(results={}, failure=None, ingest=next(records))
+        )
+
+    cdk.wrapper.side_effect = answer
+
+    report = cdk.scanner.scan(target=cdk.work, target_type="converted")
+
+    summary = _ingest_of(report)
+    assert summary is not None
+    assert (summary["repaired"], summary["results_read"]) == (1, 5)
     assert cdk.scanner.output_ingest_record == summary
 
 

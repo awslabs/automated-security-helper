@@ -86,10 +86,10 @@ class CdkNagWrapperResponse:
     the wrapper's own record of the pack's completed ``validate()`` -- see
     :func:`_build_nag_pack` and :func:`_violations_from_validation_report`.
 
-    ``ingest`` is what reading the validation report repaired (a rule name or
-    description that is not text), when it was read: the record the scanner adds
-    to its own, since the report is read here, in the worker's process, and not
-    where the scanner's record is kept.
+    ``ingest`` is what reading the validation report counted and repaired (the
+    violations it held, and a rule name or description that is not text), when it
+    was read: the record the scanner adds to its own, since the report is read here,
+    in the worker's process, and not where the scanner's record is kept.
     """
 
     def __init__(
