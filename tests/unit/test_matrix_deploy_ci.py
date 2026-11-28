@@ -8,9 +8,9 @@ each kind on its page). A collector that built rows from whatever it found would
 every positive test below, so the tests plant what must change a cell or be refused: a
 fixture page whose GitLab block names another Python, a recipe with one tool taken out, a
 CI kind or a ``workflow_call`` workflow with no row, a cited fact whose needle is gone, a
-``runs-on`` label that the runner-label table does not list. Each plant has a control
-beside it that shows the same tree passing, so a refusal is the plant's and not the
-fixture's.
+``runs-on`` label that the runner-label table does not list, a pipeline marked as run by
+no runner. Each plant has a control beside it that shows the same tree passing, so a
+refusal is the plant's and not the fixture's.
 
 The fixtures are small trees in a temporary directory. The collector is given a small
 registry and display table to read them against, so a fixture holds two CI kinds, not
@@ -137,6 +137,30 @@ def gitlab_page(
         "  script:\n"
         "    - ash scan --mode local --no-progress --fail-on-findings\n"
         "```\n"
+    )
+
+
+#: The phrase for a pipeline the page shows and no runner runs.
+NOT_RUN = "documented, not run in ASH's CI"
+UNRUN_MARKER = (
+    "<!-- doctest: config kind=gitlab-ci runner=none "
+    'reason="installs a released ASH, which the runner cannot swap for the build '
+    'under test" -->\n'
+)
+
+
+def unrun_gitlab_block():
+    """A complete GitLab pipeline its marker leaves to no runner, as the real pages mark
+    the ones that install a released ASH."""
+    return (
+        f"{UNRUN_MARKER}"
+        "```yaml\n"
+        "ash-scan:\n"
+        "  stage: test\n"
+        "  image: python:3.12\n"
+        "  script:\n"
+        "    - ash scan --mode local --no-progress --fail-on-findings\n"
+        "```\n\n"
     )
 
 
@@ -591,6 +615,60 @@ def test_the_tested_cell_is_judged_by_every_runner_of_the_kind(tmp_path):
     assert m.tested_cell((), evidence, page=None) == "not tested"
     assert m.tested_cell(("a",), evidence, page="q.md") == "declared, not tested"
     assert m.tested_cell(("a",), evidence, page="p.md").startswith("tested on")
+
+
+# ---------------------------------------------------------------------------
+# Pipelines the runner census leaves to no runner
+# ---------------------------------------------------------------------------
+
+
+def test_a_recipe_marked_as_run_by_no_runner_reads_documented_not_run(tmp_path):
+    m = collector_module()
+    _s, _w, control = build(m, plant(tmp_path / "control"))
+    page = gitlab_page(before=unrun_gitlab_block())
+
+    _s, _w, planted = build(m, plant(tmp_path / "plant", {GITLAB: page}))
+
+    before = cells_of(control, "gitlab-ci")["tested"]
+    after = cells_of(planted, "gitlab-ci")["tested"]
+    assert before.startswith("tested on pull_request")
+    assert after == NOT_RUN
+    assert any(note.startswith(f"`{NOT_RUN}`") for note in planted.notes)
+
+
+def test_a_system_with_only_unrun_pipelines_is_checked_statically(tmp_path):
+    m = collector_module()
+    page = "# Run ASH in GitLab CI\n\n" + unrun_gitlab_block()
+
+    systems, _w, _r = build(m, plant(tmp_path, {GITLAB: page}))
+    cells = cells_of(systems, "gitlab-ci")
+
+    # The registry still names the runner; the census puts no pipeline on its leg.
+    assert cells["runner"] == "`gitlab-ci-local`"
+    assert cells["docs_examples"] == "static checks only"
+
+
+def test_a_system_with_only_unrun_pipelines_reads_documented_not_run(tmp_path):
+    m = collector_module()
+    page = "# Run ASH in GitLab CI\n\n" + unrun_gitlab_block()
+
+    systems, _w, recipes = build(m, plant(tmp_path, {GITLAB: page}))
+
+    # The workflow still has a leg for the runner on this page: the cell is not its.
+    assert cells_of(systems, "gitlab-ci")["tested"] == NOT_RUN
+    assert cells_of(recipes, "gitlab-ci")["tested"] == NOT_RUN
+    assert any(note.startswith(f"`{NOT_RUN}`") for note in systems.notes)
+
+
+def test_a_system_with_a_run_pipeline_beside_an_unrun_one_is_still_run(tmp_path):
+    m = collector_module()
+    page = gitlab_page(before=unrun_gitlab_block())
+
+    systems, _w, _r = build(m, plant(tmp_path, {GITLAB: page}))
+    cells = cells_of(systems, "gitlab-ci")
+
+    assert cells["docs_examples"] == "run by its local runner"
+    assert cells["tested"].startswith("tested on pull_request in Docs CI Runners")
 
 
 # ---------------------------------------------------------------------------
