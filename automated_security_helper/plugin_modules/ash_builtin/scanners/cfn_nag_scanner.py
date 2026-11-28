@@ -1529,6 +1529,31 @@ class CfnNagScanner(ScannerPluginBase[CfnNagScannerConfig]):
                         self.errors.append(f"{cfn_file}: {reason}")
                         self.record_unevaluated_target(cfn_file)
                         continue
+                    # cfn_nag's report holds a run for every template it rendered, a
+                    # clean one included, so a document with no run says nothing
+                    # about the template. Every field of a SARIF log is optional,
+                    # which makes ``{}`` a valid one: with no result counted
+                    # against it and an exit status of 0 it read as a template that
+                    # was evaluated and clean, and the merge below returns on a
+                    # report with no run. The template is refused as cfn-guard
+                    # refuses the same document. It still counts toward
+                    # parsed_sarif (above): its output was a document, so a sibling
+                    # that printed nothing is one template's failure, not the
+                    # tool's.
+                    if not raised and not file_sarif.runs:
+                        reason = (
+                            f"cfn_nag exited {proc_resp.get('returncode', '?')} with "
+                            "SARIF that holds no run, so the template was not "
+                            "evaluated"
+                        )
+                        ASH_LOGGER.error(
+                            f"CFN Nag did not evaluate {cfn_file}: {reason}"
+                        )
+                        self._ingest_record.rollback(checkpoint)
+                        self.targets_failed += 1
+                        self.errors.append(f"{cfn_file}: {reason}")
+                        self.record_unevaluated_target(cfn_file)
+                        continue
                     # cfn_nag writes its whole rule list into every report, so the
                     # first parsed one supplies the rules the merged results name.
                     # The merge below carries neither driver nor rules, and the
