@@ -8,6 +8,7 @@ from automated_security_helper.config.ash_config import MCPResourceManagementCon
 from automated_security_helper.config.resolve_config import resolve_config
 from tests.unit.data_loss.dl_kit.dl_mutations import write_text
 from tests.unit.data_loss.dl_kit.dl_oracle import (
+    ash_warnings,
     assert_ash_warning_naming,
     assert_no_ash_warning,
 )
@@ -234,3 +235,65 @@ def test_control_two_documents_each_writing_one_spelling_merge_key_by_key(
     assert config.mcp_resource_management.scan_timeout_seconds == 600
     assert config.mcp_resource_management.max_concurrent_scans == KEPT
     assert_no_ash_warning(capture)
+
+
+def _section(spelling, settings):
+    lines = "".join(f"  {key}: {value}\n" for key, value in settings.items())
+    return f"{spelling}:\n{lines}"
+
+
+def _both_spellings_with(left_out, kept):
+    """The two spellings, each holding the settings it is given. The scan reads
+    mcp-resource-management (the alias, which the model reads after the name)
+    and leaves mcp_resource_management out."""
+    left = _section("mcp_resource_management", left_out)
+    read = _section("mcp-resource-management", kept)
+    return left + read
+
+
+@pytest.mark.parametrize("lead", ["patch: []\n", ""], ids=["patch-file", "single-file"])
+def test_repeated_key_a_subset_of_the_kept_spelling_leaves_nothing_out(
+    tmp_path, capture, lead
+):
+    text = _both_spellings_with(
+        {"max_concurrent_scans": KEPT},
+        {"max_concurrent_scans": KEPT, "scan_timeout_seconds": 600},
+    )
+    write_text(tmp_path / ".ash.yaml", lead + text)
+
+    config = resolve_config(source_dir=tmp_path)
+
+    assert config.mcp_resource_management.max_concurrent_scans == KEPT
+    assert config.mcp_resource_management.scan_timeout_seconds == 600
+    assert_no_ash_warning(capture)
+
+
+@pytest.mark.parametrize("lead", ["patch: []\n", ""], ids=["patch-file", "single-file"])
+def test_repeated_key_extra_keys_of_the_left_out_spelling_are_the_ones_named(
+    tmp_path, capture, lead
+):
+    text = _both_spellings_with(
+        {"max_concurrent_scans": KEPT, "scan_timeout_seconds": 600},
+        {"max_concurrent_scans": KEPT},
+    )
+    write_text(tmp_path / ".ash.yaml", lead + text)
+
+    config = resolve_config(source_dir=tmp_path)
+
+    assert config.mcp_resource_management.max_concurrent_scans == KEPT
+    assert config.mcp_resource_management.scan_timeout_seconds == _default(
+        "scan_timeout_seconds"
+    )
+    reports = [
+        record.getMessage()
+        for record in ash_warnings(capture)
+        if "mcp_resource_management" in record.getMessage()
+    ]
+    assert len(reports) == 1, f"expected one report of the left-out spelling: {reports}"
+    report = reports[0]
+    assert "sets (scan_timeout_seconds). Keep one spelling." in report, (
+        f"the report does not name exactly scan_timeout_seconds: {report}"
+    )
+    assert "max_concurrent_scans" not in report, (
+        f"the report names a key the scan reads: {report}"
+    )
