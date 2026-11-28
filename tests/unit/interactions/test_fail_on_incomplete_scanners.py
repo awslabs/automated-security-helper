@@ -8,8 +8,8 @@ Why these tests exist
 ``_compute_exit_code`` derived the verdict from finding counts alone. A run where
 every selected scanner failed to start therefore exited 0 -- the same code as a
 clean scan -- because zero scanners produced zero findings. Measured on this
-tree: ``ash scan fs --add-scanners bandit`` against a one-file fixture reports
-``cdk-nag``, ``cfn-nag``, ``grype`` and ``syft`` as MISSING and still exits 0, and
+tree: ``ash scan --scanners bandit`` against a one-file fixture reported
+``cdk-nag``, ``cfn-nag``, ``grype`` and ``syft`` as MISSING and exited 0, and
 a deployed run with five of ten scanners MISSING or ERROR exited 0 on a
 repository that a working scan flags at HIGH.
 
@@ -242,12 +242,12 @@ class TestAScanThatRanNothingIsNotACleanScan:
 
     Reachable from one word, with no sharding and no unusual config. Measured on this
     tree, whose own ``.ash/.ash.yaml`` sets ``semgrep: enabled: true``:
-    ``ash scan fs --add-scanners semgrep`` on Windows resolves semgrep against the registered
+    ``ash scan --scanners semgrep`` on Windows resolves semgrep against the registered
     names, so ``ScannerSelectionError`` does not fire; semgrep declares the platform
     unsupported and lands on SKIPPED; the other nine are not selected and land there
     too; findings are 0; ``_compute_exit_code`` returned 0. The same results file makes
     ``.github/scripts/assert_scanners_completed.py`` exit 1, which is how CI caught it
-    and a user running ``ash scan fs`` did not.
+    and a user running ``ash scan`` did not.
 
     Driven through ``_compute_exit_code``, deliberately. The all-SKIPPED case was
     already pinned once, by ``test_the_gate_still_fails_when_every_scanner_is_skipped``
@@ -856,7 +856,7 @@ class TestReadsTheAuthoritativeSignals:
         Reproduced locally by a different mechanism -- ``UV_CACHE_DIR`` pointed at
         a path whose parent is not a directory, which fails uv tool installs --
         giving ``bandit=ERROR checkov=ERROR`` with
-        ``passed=0 failed=0 missing=0 skipped=8`` and a default ``ash scan fs`` exit
+        ``passed=0 failed=0 missing=0 skipped=8`` and a default ``ash scan`` exit
         of 0.
 
         So this model sets ``missing`` to 0 deliberately. A gate keyed on
