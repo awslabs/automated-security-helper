@@ -119,7 +119,7 @@ def build_ash_image_cli_command(
     ash_revision_to_install: Annotated[
         str | None,
         typer.Option(
-            help="ASH branch, tag or full commit id to install in the container image for usage during containerized scans",
+            help="ASH branch, tag or full commit id to install in the container image for usage during containerized scans. Without `--no-run` the build also runs a scan, which needs one from this ASH's release line: the scan inside the container is `ash scan fs` or `ash scan workspace`, which an ASH before 3.9 does not have, and a release tag before v3.9.0 is refused before the image is built. With `--no-run` the image is built from such a tag, since no scan runs in it.",
         ),
     ] = None,
     custom_containerfile: Annotated[
