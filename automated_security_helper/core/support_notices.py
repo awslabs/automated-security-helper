@@ -181,14 +181,16 @@ class LogEmitter:
 def docs_url(docs: str) -> str:
     """The link of a row's docs section, from the register's page-and-anchor form.
 
-    ``how-to/supported-configurations.md#host-cpu-below-polars-runtime`` is the page
-    ``<docs site>/how-to/supported-configurations/`` at that anchor.
+    ``how-to/supported-configurations.md#host-cpu-below-polars-runtime`` is the section
+    ``host-cpu-below-polars-runtime`` of the page
+    ``<docs site>/how-to/supported-configurations/``. The register accepts that one page
+    for every row, so the page is written out here, where the docs-links check reads it
+    and reports it when the page moves, and the row supplies the anchor.
     """
     from automated_security_helper.core.constants import ASH_DOCS_URL
 
-    page, _, anchor = docs.partition("#")
-    page = page.removesuffix(".md")
-    url = f"{ASH_DOCS_URL}/{page}/"
+    anchor = docs.partition("#")[2]
+    url = f"{ASH_DOCS_URL}/how-to/supported-configurations/"
     return f"{url}#{anchor}" if anchor else url
 
 

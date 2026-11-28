@@ -244,6 +244,17 @@ class TestTheTextTheCliPrints:
             in n.render_cli(planted_evaluation(row)).splitlines()
         )
 
+    def test_every_rows_link_is_the_registers_page_at_the_rows_own_section(self):
+        # The notice writes the page out as a literal (the docs-links check reads
+        # it there), so this holds that literal to the page the register names.
+        n = notices()
+        page = sr.DOCS_PAGE.removesuffix(".md")
+
+        for row in sr.REGISTER.rows:
+            anchor = row.docs.partition("#")[2]
+            assert anchor, row.id
+            assert n.docs_url(row.docs) == f"{ASH_DOCS_URL}/{page}/#{anchor}", row.id
+
     def test_a_row_that_offers_no_path_says_so_in_place_of_the_groups(self):
         n = notices()
         evaluation = start_evaluations(express_requested="yes", express_available="no")[
