@@ -362,7 +362,7 @@ def test_a_linux_image_with_no_recorded_c_library_is_refused(monkeypatch):
 
 
 @pytest.mark.unit
-def test_a_runs_on_label_missing_from_the_runner_table_fails_through_f2(tmp_path):
+def test_a_runs_on_label_missing_from_the_runner_table_fails_in_the_reader(tmp_path):
     e, m, ci = env(), model(), load_ci_matrix()
     root = planted_tree(
         tmp_path,
