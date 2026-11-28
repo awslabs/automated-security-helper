@@ -381,12 +381,14 @@ def _text_field(
 ) -> str | None:
     """GuardDog's *value* as the text SARIF wants, or *fallback*.
 
-    Text is itself. With *integers* an integer is its decimal text; anything else
-    (a list, an object, a fraction, a boolean, a zero, an empty list) is *fallback*.
-    Each repair is noted on *record* at *pointer*, as dropped when *fallback* is
-    ``None`` and the field is left out. A missing or empty value (``None`` or the
-    empty string) is *fallback* and is no repair. Nothing is filtered by truthiness
-    first: a zero or an empty list is a value that is not text, and is noted.
+    Text is itself. With *integers*, which is the default, an integer is its decimal
+    text, a zero included, and is noted as ``number_as_text``. Anything else (a list,
+    an object, a fraction, a boolean, an empty list) is *fallback*, and so is an
+    integer, a zero included, when *integers* is not set. Each repair is noted on
+    *record* at *pointer*, as dropped when *fallback* is ``None`` and the field is
+    left out. A missing or empty value (``None`` or the empty string) is *fallback*
+    and is no repair. Nothing is filtered by truthiness first: a zero or an empty
+    list is a value, and is noted.
     """
     return record.text_or(value, fallback, pointer, rule_id=rule_id, integers=integers)
 

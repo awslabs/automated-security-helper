@@ -474,13 +474,14 @@ class IngestRecord:
         text. A field the tool left out, ``None`` or the empty string, is absent:
         *fallback*, and no repair, as :meth:`url_or_none` reads one. With
         *integers*, an integer is written as its decimal text and noted as
-        ``number_as_text``; a number with a fraction is not (reading it as a float
-        lost the digits the tool wrote). Anything else, a zero, an empty list and
-        ``false`` included, is a value that is not text: it is replaced by
-        *fallback* and noted under *code*, as ``rewritten``, or as ``dropped``
-        when *fallback* is ``None`` and the field is left out. A caller does not
-        filter a value before asking, since a filter by truthiness empties those
-        values without a note.
+        ``number_as_text``, a zero included; a number with a fraction is not
+        (reading it as a float lost the digits the tool wrote). Anything else, an
+        empty list and ``false`` included, is a value that is not text, and so is an
+        integer, a zero included, when *integers* is not set: it is replaced by
+        *fallback* and noted under *code*, as ``rewritten``, or as ``dropped`` when
+        *fallback* is ``None`` and the field is left out. A caller does not filter a
+        value before asking, since a filter by truthiness empties those values
+        without a note.
         """
         if isinstance(value, str):
             return value or fallback
