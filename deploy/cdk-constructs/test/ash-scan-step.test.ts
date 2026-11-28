@@ -237,6 +237,13 @@ describe('extraScanArguments', () => {
     [['--source-dir', ' -x'], './-x'],
     [['--source-dir', '"-x"'], './"-x"'],
     [['--source-dir', "'-x'"], "./'-x'"],
+    // A backslash is taken out as a quote is: `\-x` and `\-v` are the words `-x` and
+    // `-v`, which `ash scan fs` would read as options (`-v` is --verbose).
+    [['--source-dir', '\\-x'], './\\-x'],
+    [['--source-dir', '\\-v'], './\\-v'],
+    [['--source-dir=\\-x'], './\\-x'],
+    // Two backslashes are one backslash in the name, which escapes nothing after it.
+    [['--source-dir', 'services\\\\'], 'services\\\\'],
     // One element, `--source-dir` and a single plain word.
     [['--source-dir services/api'], 'services/api'],
   ])('names the directory of %j as %s', (extraScanArguments, directory) => {
@@ -256,6 +263,16 @@ describe('extraScanArguments', () => {
     [['--source-dir', '--verbose'], /reads as an option/],
     [['--source-dir', '"--verbose"'], /reads as an option/],
     [['--source-dir', '--'], /reads as an option/],
+    // A backslash is taken out as a quote is: each of these is the word `--verbose`. A
+    // backslash before a line break is a line continuation, which the shell drops.
+    [['--source-dir', '\\--verbose'], /reads as an option/],
+    [['--source-dir=\\--verbose'], /reads as an option/],
+    [['--source-dir', '-\\-verbose'], /reads as an option/],
+    [['--source-dir', '\\\n--verbose'], /reads as an option/],
+    // A backslash at the end would escape the space after the directory and join the
+    // next option to it.
+    [['--source-dir', 'services\\'], /ends in a backslash/],
+    [['--source-dir=services\\'], /ends in a backslash/],
     // The directory's own text holds a second --source-dir, which ASH 3.9 refuses
     // beside the PATH.
     [['--source-dir', 'x --source-dir=y'], /holds another --source-dir/],
