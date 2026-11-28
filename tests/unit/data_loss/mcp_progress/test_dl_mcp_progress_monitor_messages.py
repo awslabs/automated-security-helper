@@ -333,6 +333,40 @@ def test_an_unreadable_bucket_is_named_and_never_reads_as_clean(
     assert_ash_warning_naming(capture, str(files["semgrep"]), "'low'")
 
 
+def test_a_bucket_that_is_a_whole_number_float_is_counted_like_an_integer(
+    tmp_path, capture
+):
+    mutated = with_value_at(MONITOR_DOCUMENTS["semgrep"], "/severity_counts/low", 3.0)
+    ctx, _files = run_monitor(tmp_path, semgrep_only(mutated))
+    assert progress_messages(ctx) == CONTROL
+    assert client_texts(ctx, "warning") == []
+    assert_no_ash_warning(capture)
+
+
+def test_a_total_that_is_a_whole_number_float_is_counted_as_unknown_severity(
+    tmp_path, capture
+):
+    ctx, files = run_monitor(tmp_path, semgrep_only(semgrep_counts({"total": 3.0})))
+    messages = progress_messages(ctx)
+    assert messages[1] == "semgrep completed source scan: 3 unknown"
+    assert_siblings_unchanged(messages)
+    where = str(files["semgrep"])
+    assert_said_once(capture, ctx, *residual_needles(where, ["'total'"], 3))
+    assert_nothing_else_said(capture, ctx, 1)
+
+
+def test_a_negative_float_bucket_is_named_and_never_counted(tmp_path, capture):
+    mutated = with_value_at(MONITOR_DOCUMENTS["semgrep"], "/severity_counts/low", -1.0)
+    ctx, files = run_monitor(tmp_path, semgrep_only(mutated))
+    messages = progress_messages(ctx)
+    assert messages[1] == (
+        "semgrep completed source scan: 1 critical; "
+        "severity count(s) 'low' could not be read"
+    )
+    assert_siblings_unchanged(messages)
+    assert_ash_warning_naming(capture, str(files["semgrep"]), "'low'")
+
+
 COUNTS_REPLY = {
     "success": True,
     "summary_stats": {
@@ -846,6 +880,34 @@ def test_a_text_count_beside_a_total_is_named_and_the_summary_is_kept(
     ctx = complete(monkeypatch, tmp_path, reply)
     assert client_texts(ctx, "info") == ["Scan completed with 4 findings: 1 critical"]
     assert any("'low'" in text for text in client_texts(ctx, "warning"))
+
+
+def test_a_completion_bucket_that_is_a_whole_number_float_is_counted(
+    monkeypatch, tmp_path, capture
+):
+    reply = {
+        "success": True,
+        "summary_stats": {"severity_counts": {"critical": 1, "high": 2.0}},
+    }
+    ctx = complete(monkeypatch, tmp_path, reply)
+    assert client_texts(ctx, "info") == [
+        "Scan completed with 3 findings: 1 critical, 2 high"
+    ]
+    assert client_texts(ctx, "warning") == []
+    assert_no_ash_warning(capture)
+
+
+def test_an_infinite_count_in_a_completion_reply_is_named_and_never_counted(
+    monkeypatch, tmp_path, capture
+):
+    reply = {
+        "success": True,
+        "summary_stats": {"severity_counts": {"critical": 1, "high": float("inf")}},
+    }
+    ctx = complete(monkeypatch, tmp_path, reply)
+    assert client_texts(ctx, "info") == ["Scan completed with 1 findings: 1 critical"]
+    assert any("'high'" in text for text in client_texts(ctx, "warning"))
+    assert_ash_warning_naming(capture, "'high'")
 
 
 def test_a_link_at_a_result_name_is_refused_and_named(tmp_path, capture):

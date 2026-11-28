@@ -428,6 +428,18 @@ def test_a_negative_count_no_longer_cancels_another_files_count(
     assert_ash_warning_naming(capture, str(files["semgrep"]), "'medium'", "not counted")
 
 
+def test_a_bucket_that_is_a_whole_number_float_is_summed_as_that_number(
+    tmp_path, monkeypatch, capture
+):
+    mutated = with_value_at(WALK_DOCUMENTS["semgrep"], "/severity_counts/medium", 2.0)
+    result, ctx, _files = walk(tmp_path, monkeypatch, semgrep_text(mutated))
+    assert result["severity_counts"] == expected_counts()
+    assert isinstance(result["severity_counts"]["medium"], int)
+    assert result["scanners"]["semgrep"]["source"] == mutated
+    assert client_texts(ctx, "warning") == []
+    assert_no_ash_warning(capture)
+
+
 def test_a_large_document_is_kept(tmp_path, monkeypatch, capture):
     mutated = with_member(
         WALK_DOCUMENTS["semgrep"], "", "notes", CANARY + "x" * (1 << 20)
