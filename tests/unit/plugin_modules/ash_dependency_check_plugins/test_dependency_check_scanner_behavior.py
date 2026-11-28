@@ -12,6 +12,7 @@ with Java was available; the integration notes in the plugin README say so.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -42,11 +43,16 @@ from automated_security_helper.plugin_modules.ash_dependency_check_plugins.depen
     severity_for_score,
 )
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
+from automated_security_helper.utils.install_providers import (
+    ForcedBinary,
+    record_forced_binaries,
+)
 from automated_security_helper.utils.link_exclusions import (
     LinkLeavingTree,
     links_leaving_target,
 )
 from automated_security_helper.utils.scanned_tree import TreeInputRefused
+from tests.utils.stand_ins import write_stand_in
 
 pytestmark = pytest.mark.unit
 
@@ -2177,6 +2183,39 @@ class TestMalformedOutput:
 
 
 class TestDependencyCheck:
+    @pytest.fixture
+    def own_home(self, tmp_path, monkeypatch) -> Path:
+        """A home of the test's own, so a record stays out of the real one."""
+        home = tmp_path / "record-home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("USERPROFILE", str(home))
+        return home
+
+    @staticmethod
+    def _record_a_dependency_check(tmp_path: Path) -> Path:
+        """Record a program named dependency-check for ``--binary-path``; its marker.
+
+        The program creates the marker if it is ever started. The record is read and
+        hashed, never run, so a check that honors it leaves the marker absent.
+        """
+        tools = tmp_path / "tools"
+        tools.mkdir()
+        marker = tmp_path / "RECORDED-DEPENDENCY-CHECK-WAS-STARTED"
+        source = f"open({str(marker)!r}, 'w').close()\n"
+        # The file a start names: the script on POSIX, its .bat launcher on Windows.
+        program = write_stand_in(tools, "dependency-check", source).files[-1]
+        record_forced_binaries(
+            [
+                ForcedBinary(
+                    scanner_key="dependency-check",
+                    path=program,
+                    sha256=hashlib.sha256(program.read_bytes()).hexdigest(),
+                )
+            ]
+        )
+        return marker
+
     def test_a_missing_binary_is_reported_as_unsatisfied_dependencies(
         self, tree, tmp_path, monkeypatch
     ):
@@ -2212,6 +2251,23 @@ class TestDependencyCheck:
         scanner = _scanner(tree, tmp_path)
         monkeypatch.setattr(scanner, "_is_offline_mode", lambda: True)
         assert scanner.validate_plugin_dependencies() is False
+
+    def test_offline_a_recorded_binary_does_not_outvote_the_refusal(
+        self, tree, tmp_path, own_home, monkeypatch
+    ):
+        marker = self._record_a_dependency_check(tmp_path)
+        # Nothing is on PATH, so only the record can satisfy the check.
+        monkeypatch.setattr(ds, "find_executable", lambda cmd: None)
+
+        online = _scanner(tree, tmp_path)
+        monkeypatch.setattr(online, "_is_offline_mode", lambda: False)
+        # Control: the record alone satisfies the check online, so the record is valid.
+        assert online.validate_plugin_dependencies() is True
+
+        offline = _scanner(tree, tmp_path)
+        monkeypatch.setattr(offline, "_is_offline_mode", lambda: True)
+        assert offline.validate_plugin_dependencies() is False
+        assert not marker.exists(), "the recorded binary was started"
 
     def test_a_missing_nvd_key_warns_and_does_not_block(
         self, tree, tmp_path, on_path, monkeypatch

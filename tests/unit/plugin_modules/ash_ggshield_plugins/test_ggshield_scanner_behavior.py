@@ -16,6 +16,7 @@ subprocess, so they run on every platform without ggshield, uv or network.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sys
@@ -44,11 +45,16 @@ from automated_security_helper.plugin_modules.ash_ggshield_plugins.ggshield_scan
 )
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
 from automated_security_helper.utils import link_exclusions
+from automated_security_helper.utils.install_providers import (
+    ForcedBinary,
+    record_forced_binaries,
+)
 from automated_security_helper.utils.link_exclusions import (
     LinkLeavingTree,
     links_leaving_target,
 )
 from automated_security_helper.utils.sandbox.policy import SandboxRequirements
+from tests.utils.stand_ins import write_stand_in
 
 pytestmark = pytest.mark.unit
 
@@ -358,6 +364,115 @@ class TestToolAbsent:
         fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
         assert not _run(scanner, fake, monkeypatch)
         assert fake.calls == []
+
+
+class TestOffline:
+    """An offline scan never starts ggshield, whatever binary is recorded.
+
+    ggshield sends every file it reads to the GitGuardian API, so an offline scan must
+    not start it, even with its key set and the tool installed. A path recorded with
+    ``ash dependencies install --binary-path`` satisfies a dependency check before the
+    scanner's own check runs, so the offline refusal and the key check must also hold
+    against a recorded ggshield. None of these tests uses ``deps_ok``: it replaces the
+    check they probe. Each test has a home of its own, where the record is kept.
+    """
+
+    @pytest.fixture(autouse=True)
+    def own_home(self, tmp_path, monkeypatch) -> Path:
+        """A home of the test's own, so a record stays out of the real one."""
+        home = tmp_path / "record-home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("USERPROFILE", str(home))
+        return home
+
+    @staticmethod
+    def _scanner_finding(command, source: Path, tmp_path: Path, monkeypatch):
+        """A scanner for which uv has no ggshield and PATH answers ``command``.
+
+        ``["ggshield"]`` puts the tool on PATH. None leaves a recorded binary as the
+        only way to it.
+        """
+        scanner = _scanner(source, tmp_path)
+        monkeypatch.setattr(scanner, "resolve_deferred_tool_version", lambda: None)
+        monkeypatch.setattr(scanner, "_validate_uv_tool_availability", lambda: False)
+        monkeypatch.setattr(gs, "get_uv_tool_command", lambda *args, **kwargs: command)
+        return scanner
+
+    @staticmethod
+    def _record_a_ggshield(tmp_path: Path) -> Path:
+        """Record a program named ggshield for ``--binary-path``; return its marker.
+
+        The program creates the marker if it is ever started. The record is read and
+        hashed, never run, so a check that honors it leaves the marker absent.
+        """
+        tools = tmp_path / "tools"
+        tools.mkdir()
+        marker = tmp_path / "RECORDED-GGSHIELD-WAS-STARTED"
+        source = f"open({str(marker)!r}, 'w').close()\n"
+        # The file a start names: the script on POSIX, its .bat launcher on Windows.
+        program = write_stand_in(tools, "ggshield", source).files[-1]
+        record_forced_binaries(
+            [
+                ForcedBinary(
+                    scanner_key="ggshield",
+                    path=program,
+                    sha256=hashlib.sha256(program.read_bytes()).hexdigest(),
+                )
+            ]
+        )
+        return marker
+
+    def test_offline_with_the_key_and_the_tool_the_dependency_check_refuses(
+        self, tree, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("ASH_OFFLINE", "YES")
+        scanner = self._scanner_finding(["ggshield"], tree, tmp_path, monkeypatch)
+        assert scanner.validate_plugin_dependencies() is False
+        assert scanner.dependencies_satisfied is False
+        assert "offline" in (scanner.dependency_unavailable_reason or "").lower()
+
+    def test_an_offline_scan_never_starts_the_tool(self, tree, tmp_path, monkeypatch):
+        monkeypatch.setenv("ASH_OFFLINE", "YES")
+        scanner = self._scanner_finding(["ggshield"], tree, tmp_path, monkeypatch)
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+        assert not _run(scanner, fake, monkeypatch)
+        assert fake.calls == []
+
+    def test_online_with_the_tool_present_the_dependency_check_passes(
+        self, tree, tmp_path, monkeypatch
+    ):
+        scanner = self._scanner_finding(["ggshield"], tree, tmp_path, monkeypatch)
+        assert scanner.validate_plugin_dependencies() is True
+
+    def test_offline_a_recorded_binary_does_not_outvote_the_refusal(
+        self, tree, tmp_path, monkeypatch
+    ):
+        marker = self._record_a_ggshield(tmp_path)
+
+        online = self._scanner_finding(None, tree, tmp_path, monkeypatch)
+        # Control: the record alone satisfies the check online, so the record is valid.
+        assert online.validate_plugin_dependencies() is True
+
+        monkeypatch.setenv("ASH_OFFLINE", "YES")
+        offline = self._scanner_finding(None, tree, tmp_path, monkeypatch)
+        assert offline.validate_plugin_dependencies() is False
+        assert not marker.exists(), "the recorded binary was started"
+
+    def test_without_the_key_a_recorded_binary_does_not_outvote_the_key_check(
+        self, tree, tmp_path, monkeypatch
+    ):
+        marker = self._record_a_ggshield(tmp_path)
+
+        with_key = self._scanner_finding(None, tree, tmp_path, monkeypatch)
+        # Control: the record alone satisfies the check with the key, so it is valid.
+        assert with_key.validate_plugin_dependencies() is True
+
+        monkeypatch.delenv(API_KEY_ENV)
+        scanner = self._scanner_finding(None, tree, tmp_path, monkeypatch)
+        assert scanner.validate_plugin_dependencies() is False
+        assert API_KEY_ENV in (scanner.dependency_unavailable_reason or "")
+        assert not marker.exists(), "the recorded binary was started"
 
 
 class TestInvocation:
