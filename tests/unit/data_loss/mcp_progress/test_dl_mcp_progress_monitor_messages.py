@@ -794,6 +794,45 @@ def test_a_negative_total_is_named_and_the_severities_are_summed(
     assert any("total of summary_stats" in t for t in client_texts(ctx, "warning"))
 
 
+def test_a_reply_total_below_its_buckets_is_named_and_the_buckets_are_counted(
+    monkeypatch, tmp_path, capture
+):
+    # The reply's own total is zero while its buckets hold two findings.
+    reply = {
+        "success": True,
+        "summary_stats": {"severity_counts": {"critical": 2}, "total": 0},
+    }
+    ctx = complete(monkeypatch, tmp_path, reply)
+    assert client_texts(ctx, "info") == ["Scan completed with 2 findings: 2 critical"]
+    assert_said_once(
+        capture,
+        ctx,
+        "total of summary_stats (0) is below the 2 finding(s) its severity "
+        "buckets hold; the buckets are counted",
+    )
+    assert_nothing_else_said(capture, ctx, 1)
+
+
+def test_a_reply_total_that_leaves_out_the_suppressed_bucket_says_nothing(
+    monkeypatch, tmp_path, capture
+):
+    # ASH's own total leaves the suppressed bucket out, so one finding beside
+    # four suppressed ones and a total of one agree.
+    reply = {
+        "success": True,
+        "summary_stats": {
+            "severity_counts": {"critical": 1, "suppressed": 4},
+            "total": 1,
+        },
+    }
+    ctx = complete(monkeypatch, tmp_path, reply)
+    assert client_texts(ctx, "info") == [
+        "Scan completed with 1 findings: 1 critical, 4 suppressed"
+    ]
+    assert client_texts(ctx, "warning") == []
+    assert_no_ash_warning(capture)
+
+
 def test_a_text_count_beside_a_total_is_named_and_the_summary_is_kept(
     monkeypatch, tmp_path, capture
 ):
