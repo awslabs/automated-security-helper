@@ -1554,6 +1554,22 @@ def _check_guides(
             raise ModelError(f"the guide page {guide} of {owner!r} does not exist")
 
 
+def _check_fact_keys(
+    facts: Mapping[str, Sequence[Cited]], matrices: Sequence[Matrix]
+) -> None:
+    """Refuse a hand fact filed under a matrix or a row that does not exist, so a fact
+    left behind by a removed row fails the run instead of sitting unread."""
+    known = {matrix.name for matrix in matrices} | {
+        f"{matrix.name}/{row.key}" for matrix in matrices for row in matrix.rows
+    }
+    stale = sorted(set(facts) - known)
+    if stale:
+        raise ModelError(
+            f"hand facts filed under {stale}, which are no matrix or row of the CI "
+            "deploy matrices; move or delete each in scripts/_matrix_deploy_ci.py"
+        )
+
+
 def deploy_ci_matrices(
     root: Path,
     *,
@@ -1598,6 +1614,7 @@ def deploy_ci_matrices(
         recipes = recipes_matrix(
             _read_recipes(root, display, registries, evidence, facts, scanners)
         )
+        _check_fact_keys(facts, (systems, reusable, recipes))
     except ci.CiMatrixError as error:
         raise ModelError(f"a workflow cannot be read: {error}") from error
     except OSError as error:
