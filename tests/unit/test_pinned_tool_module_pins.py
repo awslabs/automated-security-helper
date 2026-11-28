@@ -12,10 +12,14 @@ names, and the weekly run exited 2 before it looked at any pin.
 What is checked
 ---------------
 * The real Polaris pin is a module pin, looked up on the GitHub releases of the
-  repository its module downloads from, and what the script reads out of the module's
+  repository its module downloads from.
+* For every module ``MODULE_PINS`` declares, what the script reads out of the module's
   source is what the module holds when it is imported.
 * Every way the module cannot be read is refused, naming the module and the global,
-  and each refusal has a case that is not refused beside it.
+  and each refusal has a case that is not refused beside it. That includes a global
+  that module-level code binds a second time in any form, changes in place, imports
+  or declares ``global``, and a digest table that is empty, holds a value that is not
+  a SHA256 or is not keyed by exactly the asset file names.
 * A pin that is behind names the module's file and every table in it that a bump
   replaces, and the module's file is not listed as a copy of its own digests.
 
@@ -127,16 +131,6 @@ class TestThePolarisPin:
         ):
             assert name is not None and hasattr(polaris_install, name), name
 
-    def test_what_the_script_reads_is_what_the_module_holds_when_imported(self):
-        """The control for every refusal below: the real file reads, and reads right."""
-        spec = checker.MODULE_PINS["polaris"]
-        values = checker._read_module_pin("polaris", spec, REPO_ROOT / spec.file)
-        assert values.version == polaris_install.POLARIS_VERSION
-        assert values.release_base == polaris_install._RELEASE_BASE
-        assert values.assets == tuple(polaris_install.ASSETS.values())
-        assert values.archive_digests == polaris_install.ARCHIVE_SHA256
-        assert values.executable_digests == polaris_install.MEMBER_SHA256
-
     def test_the_weekly_lookup_asks_github_about_that_repository(self, pins):
         pin = self._pin(pins)
         asked: list[str] = []
@@ -204,6 +198,37 @@ class TestThePolarisPin:
         assert 'THIRD_PARTY_LICENSES["polaris"].version -> v99.0.0' in out
 
 
+def _module_imported(spec: Any) -> Any:
+    """The module ``spec`` names, imported by the dotted name of its file path."""
+    return importlib.import_module(
+        Path(spec.file).with_suffix("").as_posix().replace("/", ".")
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("tool", sorted(checker.MODULE_PINS))
+def test_what_the_script_reads_is_what_the_module_holds_when_imported(tool):
+    """Guard, over every declared module: the real file reads, and reads right.
+
+    The script reads each module's source and never runs it. This imports the same
+    file and compares every global the declaration names, so a module that ends with a
+    value other than the literal the script read, by a form the reader does not
+    refuse, fails here. It passes before and after the reader refuses more forms.
+    """
+    spec = checker.MODULE_PINS[tool]
+    module = _module_imported(spec)
+    assert Path(module.__file__).resolve() == (REPO_ROOT / spec.file).resolve()
+    values = checker._read_module_pin(tool, spec, REPO_ROOT / spec.file)
+    assert values.version == getattr(module, spec.version)
+    assert values.release_base == getattr(module, spec.release_base)
+    assert values.assets == tuple(getattr(module, spec.assets).values())
+    assert values.archive_digests == getattr(module, spec.archive_digests)
+    if spec.executable_digests is None:
+        assert values.executable_digests == {}
+    else:
+        assert values.executable_digests == getattr(module, spec.executable_digests)
+
+
 # ---------------------------------------------------------------------------
 # Planted modules
 # ---------------------------------------------------------------------------
@@ -242,6 +267,11 @@ def _source(**lines: str) -> str:
     }
     parts.update(lines)
     return "\n".join(line for line in parts.values() if line) + "\n"
+
+
+def _digests(table: str) -> "dict[str, str]":
+    """A copy of the planted module's ``archive`` or ``member`` digest table."""
+    return dict(_ARCHIVE if table == "archive" else _MEMBER)
 
 
 Plant = Callable[..., "tuple[Path, Any]"]
@@ -351,6 +381,34 @@ class TestAModulePinIsEnumerated:
         root, pins = plant(_source() + tail)
         assert _fakemod(pins, root).version == "v1.2.3"
 
+    def test_a_read_in_a_function_body_is_not_a_change(self, plant):
+        """Control: the tables are used as the real module uses them, in functions."""
+        tail = (
+            "def asset(key):\n    return ASSETS.get(key)\n\n\n"
+            "def digest(name):\n    return ARCHIVE_SHA256[name]\n\n\n"
+            "def names():\n    return sorted(MEMBER_SHA256)\n"
+        )
+        root, pins = plant(_source() + tail)
+        assert _fakemod(pins, root).version == "v1.2.3"
+
+    def test_a_read_at_module_level_that_changes_nothing_is_not_refused(self, plant):
+        """Control: a method that changes nothing, a copy, and a comprehension
+        variable named like a global are not changes of the global."""
+        tail = (
+            'FIRST = ASSETS.get(("linux", "amd64"))\n'
+            "COUNT = len(ARCHIVE_SHA256)\n"
+            "COPY = dict(MEMBER_SHA256)\n"
+            "SHADOW = [ASSETS for ASSETS in range(2)]\n"
+        )
+        root, pins = plant(_source() + tail)
+        assert _fakemod(pins, root).version == "v1.2.3"
+
+    def test_a_digest_in_upper_case_is_read(self, plant):
+        """Control: a digest is 64 hexadecimal characters of either case."""
+        upper = {name: digest.upper() for name, digest in _digests("archive").items()}
+        root, pins = plant(_source(archive=f"ARCHIVE_SHA256 = {upper!r}"))
+        assert _fakemod(pins, root).kind == checker.MODULE_PIN
+
     def test_an_entry_no_declaration_names_is_refused(self, plant, monkeypatch):
         """Control: the refusal this kind exists to replace, for an entry left out."""
         root, pins = plant()
@@ -360,6 +418,143 @@ class TestAModulePinIsEnumerated:
         assert "fakemod" in str(raised.value)
         assert "MODULE_PINS" in str(raised.value)
         assert "PIN_KINDS" in str(raised.value)
+
+
+# Each way a planted module can end with a pinned global holding something other than
+# the literal of its one plain assignment, as the source to append to the module, with
+# the global it changes and what the refusal says it found. The module is never run,
+# so what a line would do when it ran does not matter, and its names need not exist.
+
+#: The name assigned again, in each block the module-level code runs at once.
+_ASSIGNED_IN_A_BLOCK = {
+    "if": "if True:\n    ASSETS = {}\n",
+    "elif": "if False:\n    pass\nelif True:\n    ASSETS = {}\n",
+    "else": "if False:\n    pass\nelse:\n    ASSETS = {}\n",
+    "try": "try:\n    ASSETS = {}\nexcept Exception:\n    pass\n",
+    "except": "try:\n    pass\nexcept Exception:\n    ASSETS = {}\n",
+    "orelse": "try:\n    pass\nexcept Exception:\n    pass\nelse:\n    ASSETS = {}\n",
+    "finally": "try:\n    pass\nfinally:\n    ASSETS = {}\n",
+    "with": "with open('x'):\n    ASSETS = {}\n",
+    "for": "for _ in ():\n    ASSETS = {}\n",
+    "while": "while False:\n    ASSETS = {}\n",
+    "match": "match 1:\n    case 1:\n        ASSETS = {}\n",
+}
+
+_NONLOCAL = (
+    "def outer():\n    FAKE_VERSION = 'v8.8.8'\n\n    def inner():\n"
+    "        nonlocal FAKE_VERSION\n        FAKE_VERSION = 'v9.9.9'\n"
+)
+_GLOBAL_IN_A_METHOD = (
+    "class C:\n    def rebind(self):\n        global ASSETS\n        ASSETS = {}\n"
+)
+
+#: ``(global, source, form)``: the name bound in a form other than an assignment
+#: statement, imported, or declared by a function.
+_BOUND_ANOTHER_WAY = {
+    "a tuple": ("ASSETS", "ASSETS, OTHER = {}, 1\n", "an unpacking target"),
+    "a list": ("ASSETS", "[ASSETS, OTHER] = {}, 1\n", "an unpacking target"),
+    "a starred target": (
+        "ASSETS",
+        "*ASSETS, OTHER = [1, 2]\n",
+        "an unpacking target",
+    ),
+    "a for target": ("ASSETS", "for ASSETS in ():\n    pass\n", "a for loop target"),
+    "a with target": (
+        "ASSETS",
+        "with open('x') as ASSETS:\n    pass\n",
+        "a with target",
+    ),
+    "an except target": (
+        "ASSETS",
+        "try:\n    pass\nexcept Exception as ASSETS:\n    pass\n",
+        "an except clause",
+    ),
+    "a walrus": ("ASSETS", "(ASSETS := {})\n", "an assignment expression"),
+    "a walrus in a comprehension": (
+        "ASSETS",
+        "[(ASSETS := 1) for _ in ()]\n",
+        "an assignment expression",
+    ),
+    "a del": ("ASSETS", "del ASSETS\n", "a del statement"),
+    "a def": ("ASSETS", "def ASSETS():\n    pass\n", "a def statement"),
+    "a class": ("ASSETS", "class ASSETS:\n    pass\n", "a class statement"),
+    "a match capture": (
+        "ASSETS",
+        "match 1:\n    case ASSETS:\n        pass\n",
+        "a match pattern",
+    ),
+    "another global": (
+        "MEMBER_SHA256",
+        "for MEMBER_SHA256 in ():\n    pass\n",
+        "a for loop target",
+    ),
+    "a global declaration in a function": (
+        "FAKE_VERSION",
+        "def rebind():\n    global FAKE_VERSION\n    FAKE_VERSION = 'v9.9.9'\n",
+        "a global statement",
+    ),
+    "a global declaration in a method": (
+        "ASSETS",
+        _GLOBAL_IN_A_METHOD,
+        "a global statement",
+    ),
+    "a nonlocal declaration": ("FAKE_VERSION", _NONLOCAL, "a nonlocal statement"),
+}
+
+#: ``(global, source, form)``: the object a name is bound to written into or deleted
+#: from, which changes what the module holds without binding the name again.
+_CHANGED_IN_PLACE = {
+    "a subscript store": ("ASSETS", 'ASSETS[("a", "b")] = "x"\n', "a subscript store"),
+    "an augmented subscript store": (
+        "ASSETS",
+        'ASSETS[("a", "b")] += "x"\n',
+        "a subscript store",
+    ),
+    "a subscript delete": (
+        "ASSETS",
+        'del ASSETS[("a", "b")]\n',
+        "a subscript delete",
+    ),
+    "a nested subscript store": (
+        "ASSETS",
+        'ASSETS[("a", "b")]["c"] = 1\n',
+        "a subscript store",
+    ),
+    "a digest table": (
+        "ARCHIVE_SHA256",
+        'ARCHIVE_SHA256["x"] = "y"\n',
+        "a subscript store",
+    ),
+    "an attribute store": ("ASSETS", "ASSETS.extra = 1\n", "an attribute store"),
+    "an attribute delete": ("ASSETS", "del ASSETS.extra\n", "an attribute delete"),
+}
+
+#: The methods that change a dict, list or set where it is, with arguments for each.
+_MUTATING_CALLS = {
+    "update": "{}",
+    "setdefault": '"k", "v"',
+    "pop": '"k", None',
+    "popitem": "",
+    "clear": "",
+    "append": "1",
+    "extend": "[]",
+    "insert": "0, 1",
+    "remove": "1",
+    "sort": "",
+    "reverse": "",
+    "__setitem__": '"k", "v"',
+    "__delitem__": '"k"',
+    "__ior__": "{}",
+}
+
+#: The name bound by an import, whichever way it is spelled.
+_IMPORTS = {
+    "from a module": "from other import ASSETS\n",
+    "from a module as": "from other import thing as ASSETS\n",
+    "a module as": "import other as ASSETS\n",
+    "a module of that name": "import ASSETS\n",
+    "a submodule of that name": "import ASSETS.sub\n",
+}
 
 
 @pytest.mark.unit
@@ -419,6 +614,60 @@ class TestAModulePinThatCannotBeReadIsRefused:
         message = self._refused(plant, _source() + extra)
         assert "ASSETS is not assigned once as a plain literal" in message
 
+    def _refused_for(self, plant, name: str, source: str, form: str) -> str:
+        """The refusal of ``name`` for the planted module with ``source`` appended."""
+        message = self._refused(plant, _source() + source)
+        assert f"{name} is not assigned once as a plain literal" in message
+        assert form in message
+        return message
+
+    @pytest.mark.parametrize(
+        "source", list(_ASSIGNED_IN_A_BLOCK.values()), ids=list(_ASSIGNED_IN_A_BLOCK)
+    )
+    def test_a_global_assigned_again_in_a_block_is_refused(self, plant, source):
+        """The walk enters every block the module-level code runs at once."""
+        self._refused_for(plant, "ASSETS", source, "an assignment inside a block")
+
+    @pytest.mark.parametrize(
+        ("name", "source", "form"),
+        list(_BOUND_ANOTHER_WAY.values()),
+        ids=list(_BOUND_ANOTHER_WAY),
+    )
+    def test_a_global_bound_another_way_is_refused(self, plant, name, source, form):
+        self._refused_for(plant, name, source, form)
+
+    @pytest.mark.parametrize(
+        ("name", "source", "form"),
+        list(_CHANGED_IN_PLACE.values()),
+        ids=list(_CHANGED_IN_PLACE),
+    )
+    def test_a_global_changed_in_place_is_refused(self, plant, name, source, form):
+        self._refused_for(plant, name, source, form)
+
+    @pytest.mark.parametrize(
+        ("method", "arguments"),
+        list(_MUTATING_CALLS.items()),
+        ids=list(_MUTATING_CALLS),
+    )
+    def test_a_global_changed_by_a_call_is_refused(self, plant, method, arguments):
+        source = f"ASSETS.{method}({arguments})\n"
+        self._refused_for(plant, "ASSETS", source, f"a call of .{method}()")
+
+    def test_a_method_called_on_a_part_of_a_global_is_refused(self, plant):
+        source = 'ASSETS[("linux", "amd64")].update({})\n'
+        self._refused_for(plant, "ASSETS", source, "a call of .update()")
+
+    @pytest.mark.parametrize("source", list(_IMPORTS.values()), ids=list(_IMPORTS))
+    def test_a_global_bound_by_an_import_is_refused(self, plant, source):
+        self._refused_for(plant, "ASSETS", source, "an import")
+
+    def test_the_refusal_names_the_line_it_found(self, plant):
+        line = len(_source().splitlines()) + 1
+        message = self._refused_for(
+            plant, "ASSETS", "ASSETS.update({})\n", "a call of .update()"
+        )
+        assert f"line {line}" in message
+
     @pytest.mark.parametrize(
         ("line", "replacement", "wanted"),
         [
@@ -438,6 +687,54 @@ class TestAModulePinThatCannotBeReadIsRefused:
         message = self._refused(plant, _source(**{line: replacement}))
         assert f"{_GLOBALS[line]} is a " in message
         assert f"not {wanted}" in message
+
+    @pytest.mark.parametrize("table", ["archive", "member"])
+    def test_a_digest_table_with_nothing_in_it_is_refused(self, plant, table):
+        message = self._refused(plant, _source(**{table: f"{_GLOBALS[table]} = {{}}"}))
+        assert f"{_GLOBALS[table]} is empty" in message
+        assert _FILE in message
+
+    @pytest.mark.parametrize("table", ["archive", "member"])
+    @pytest.mark.parametrize(
+        "spoil",
+        [
+            lambda digest: digest[:-1],
+            lambda digest: digest + "0",
+            lambda digest: digest[:-1] + "g",
+            lambda digest: "",
+        ],
+        ids=["63 characters", "65 characters", "not hexadecimal", "nothing"],
+    )
+    def test_a_digest_that_is_not_64_hexadecimal_characters_is_refused(
+        self, plant, table, spoil
+    ):
+        digests = _digests(table)
+        spoiled = next(iter(digests))
+        digests[spoiled] = spoil(digests[spoiled])
+        replacement = f"{_GLOBALS[table]} = {digests!r}"
+        message = self._refused(plant, _source(**{table: replacement}))
+        assert f"{_GLOBALS[table]} holds a value that is not 64 hexadecimal" in message
+        assert spoiled in message
+
+    @pytest.mark.parametrize("table", ["archive", "member"])
+    def test_a_digest_table_missing_an_asset_is_refused(self, plant, table):
+        digests = _digests(table)
+        left_out = next(iter(digests))
+        del digests[left_out]
+        replacement = f"{_GLOBALS[table]} = {digests!r}"
+        message = self._refused(plant, _source(**{table: replacement}))
+        assert f"{_GLOBALS[table]} is not keyed by" in message
+        assert f"missing: {left_out}" in message
+
+    @pytest.mark.parametrize("table", ["archive", "member"])
+    def test_a_digest_table_with_an_extra_name_is_refused(self, plant, table):
+        digests = _digests(table)
+        extra = "fakemod_9.9.9_linux_amd64.tar.gz"
+        digests[extra] = hashlib.sha256(b"extra").hexdigest()
+        replacement = f"{_GLOBALS[table]} = {digests!r}"
+        message = self._refused(plant, _source(**{table: replacement}))
+        assert f"{_GLOBALS[table]} is not keyed by" in message
+        assert f"extra: {extra}" in message
 
     def test_a_release_url_off_github_is_refused_naming_the_global(self, plant):
         base = '_RELEASE_BASE = "https://gitlab.example.com/example/fakemod/-/releases"'
@@ -582,7 +879,22 @@ class TestAModulePinsBumpSteps:
             ("linux", "amd64"): "fakemod-v1-linux-amd64.tar.gz",
             ("linux", "arm64"): "fakemod-v1-linux-arm64.tar.gz",
         }
-        root, pins = plant(_source(assets=f"ASSETS = {names!r}"))
+        # Both digest tables are keyed by the asset file names, so they carry these.
+        archive = {
+            name: hashlib.sha256(f"archive {name}".encode()).hexdigest()
+            for name in names.values()
+        }
+        member = {
+            name: hashlib.sha256(f"member {name}".encode()).hexdigest()
+            for name in names.values()
+        }
+        root, pins = plant(
+            _source(
+                assets=f"ASSETS = {names!r}",
+                archive=f"ARCHIVE_SHA256 = {archive!r}",
+                member=f"MEMBER_SHA256 = {member!r}",
+            )
+        )
         steps = "\n".join(_steps(pins, _fakemod(pins, root), "v2.0.0", root))
         assert "the 2 asset file names of fakemod that carry only the major" in steps
         assert "v1 -> v2" in steps

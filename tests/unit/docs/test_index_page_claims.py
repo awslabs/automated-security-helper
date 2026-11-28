@@ -24,7 +24,9 @@ What is pinned, and what is not:
   not kept here), and each entry that names a module (``ash_*_plugins``) names the
   package that holds that scanner, which exists under
   ``automated_security_helper/plugin_modules``; the caution block names the alpha
-  packages of the off-host table in ``plugin_module_trust.py``, exactly. Not pinned: the
+  packages of the off-host table in ``plugin_module_trust.py``, exactly, and the two
+  scanners it says fetch from addresses the repository names are the only alpha
+  scanners outside that table whose register row declares a fetch. Not pinned: the
   submission guidelines, which are policy, and the tools each plugin runs.
 - personas/index.md: the three roles in the table are the three role pages, and every
   link on the page names a page that exists. Not pinned: the argument about pace of
@@ -314,6 +316,83 @@ def test_the_community_caution_names_the_two_fetches_the_repository_addresses() 
         assert fetched in network.fetches, (scanner, network.fetches)
         assert scanner in packages, (scanner, sorted(packages))
         assert packages[scanner] not in table, (scanner, packages[scanner])
+
+
+def _fetching_alpha_scanners() -> set[str]:
+    """The alpha scanners outside the off-host table whose register row names a fetch.
+
+    Each scanner's row is read from its class (``declared_operational_facets``, the
+    declaration ``test_scanner_operational_facets_consistency.py`` holds to the
+    production code), and the alpha scanners are the registry's (``alpha_scanners``),
+    so no list of either is kept here. Every alpha scanner has to be found among the
+    classes: one the walk missed would read as a scanner that fetches nothing.
+    """
+    from automated_security_helper.base import scanner_operational_facets as opsf
+    from automated_security_helper.config.plugin_module_trust import (
+        OFF_HOST_PLUGIN_PACKAGES,
+    )
+    from tests.utils.scanner_enumeration import load_scanner_universe
+
+    classes, still_lost = load_scanner_universe()
+    assert not still_lost, still_lost
+    declared = {}
+    for scanner_class in classes:
+        facets = opsf.declared_operational_facets(scanner_class)
+        assert facets is not None, scanner_class.__qualname__
+        declared[facets.scanner_name] = facets
+    packages = alpha_scanners()
+    assert packages, "the registry names no alpha scanner: the probe found nothing"
+    assert set(packages) <= set(declared), sorted(set(packages) - set(declared))
+    table = {package.rsplit(".", 1)[-1] for package in OFF_HOST_PLUGIN_PACKAGES}
+    return {
+        name
+        for name in packages
+        if packages[name] not in table and declared[name].network.fetches
+    }
+
+
+def test_no_other_alpha_scanner_outside_the_off_host_table_declares_a_fetch() -> None:
+    """Guard: the two fetches the caution block names are the only ones.
+
+    The test above reads the declarations of ``trivy-repo`` and ``guarddog``. This reads
+    every alpha scanner whose package is outside the off-host table and collects those
+    whose register row names something fetched, so a third scanner that starts to fetch
+    makes "Two other plugins" on the page false and fails here until the sentence is
+    changed. It passes while no other alpha scanner declares a fetch (gosec declares
+    none).
+    """
+    assert _fetching_alpha_scanners() == {"trivy-repo", "guarddog"}
+
+
+def test_the_fetch_set_holds_a_third_scanner_once_one_declares_a_fetch(
+    monkeypatch,
+) -> None:
+    """Control: plant a fetch on gosec, and the set the guard above compares is three
+    names, so that comparison fails."""
+    from automated_security_helper.base import scanner_operational_facets as opsf
+    from automated_security_helper.plugin_modules.ash_gosec_plugins.gosec_scanner import (
+        GosecScanner,
+    )
+
+    declared = opsf.declared_operational_facets(GosecScanner)
+    assert declared is not None
+    assert declared.network.fetches == (), "gosec declares no fetch today"
+    network = declared.network.model_copy(
+        update={
+            "fetch_kind": opsf.FetchKind.CONTENT_FETCH,
+            "fetches": (opsf.Fetched.PACKAGE_DOWNLOADS,),
+        }
+    )
+    monkeypatch.setattr(
+        GosecScanner,
+        opsf.OPERATIONAL_FACETS_ATTR,
+        declared.model_copy(update={"network": network}),
+    )
+
+    fetching = _fetching_alpha_scanners()
+
+    assert fetching == {"trivy-repo", "guarddog", "gosec"}
+    assert fetching != {"trivy-repo", "guarddog"}
 
 
 def test_the_community_index_links_resolve() -> None:

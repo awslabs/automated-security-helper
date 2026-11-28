@@ -15,12 +15,14 @@ without gosec or the Go toolchain.
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import pytest
 
+from automated_security_helper.base import scanner_operational_facets as opsf
 from automated_security_helper.base.plugin_base import CustomCommand
 from automated_security_helper.base.plugin_context import PluginContext
 from automated_security_helper.config.default_config import get_default_config
@@ -283,6 +285,151 @@ class TestInvocation:
         assert fake.argv[-2:] == ["--", converted.absolute().as_posix() + "/..."]
 
 
+class TestWhatTheGoCommandIsTold:
+    """gosec loads packages through the go command, and the go command fetches.
+
+    Left to the operator's environment it takes modules from GOPROXY (a public proxy
+    by default, and the hosts the module paths name for a module that GOPRIVATE or
+    GONOPROXY matches), checks them against GOSUMDB, may download a newer toolchain than
+    the one installed (GOTOOLCHAIN), and reads the settings ``go env -w`` saved (GOENV).
+    ASH hands the tool an environment of its own with each of those turned off
+    (``gosec_environment``), as it does for KICS. These tests read that environment
+    where the scan returns it and where it reaches the spawn, and the register row and
+    the error text that say so. None runs gosec or the go command.
+    """
+
+    #: What the operator's environment can hold that lets the go command fetch, a
+    #: module cache that is theirs, and a PATH.
+    PARENT = {
+        "GOPROXY": "https://proxy.example.invalid",
+        "GOSUMDB": "sum.example.invalid",
+        "GOTOOLCHAIN": "auto",
+        "GOENV": "/operator/go/env",
+        "GOPRIVATE": "*.example.invalid",
+        "GONOPROXY": "*.example.invalid",
+        "GOMODCACHE": "/operator/go/pkg/mod",
+        "PATH": "/operator/bin",
+    }
+
+    #: The four values ASH sets, whatever the parent held.
+    SET = {
+        "GOPROXY": "off",
+        "GOSUMDB": "off",
+        "GOTOOLCHAIN": "local",
+        "GOENV": "off",
+    }
+
+    def test_the_environment_sets_the_four_values_whatever_the_parent_held(self):
+        parent = dict(self.PARENT)
+
+        env = gs.gosec_environment(parent)
+
+        assert {name: env[name] for name in self.SET} == self.SET
+        assert parent == self.PARENT, "the mapping it was given is left as it was"
+
+    @pytest.mark.parametrize(
+        "name", ["GOPRIVATE", "GONOPROXY", "goprivate", "GoNoProxy"]
+    )
+    def test_the_two_private_module_lists_are_dropped_in_any_case(self, name):
+        """GONOPROXY, which GOPRIVATE sets by default, sends a module to its version
+        control repository whatever GOPROXY says."""
+        env = gs.gosec_environment({name: "*", "UNRELATED_TEST_SETTING": "kept"})
+
+        assert not [n for n in env if n.upper() in {"GOPRIVATE", "GONOPROXY"}]
+        assert env["UNRELATED_TEST_SETTING"] == "kept"
+
+    @pytest.mark.parametrize(
+        "name", ["goproxy", "GoProxy", "gosumdb", "Gotoolchain", "goenv", "GoEnv"]
+    )
+    def test_names_are_compared_in_upper_case(self, name):
+        """Windows folds the case of a variable's name, so a spelling is the same one."""
+        env = gs.gosec_environment({name: "x", "UNRELATED_TEST_SETTING": "kept"})
+
+        assert name not in env
+        assert env[name.upper()] == self.SET[name.upper()]
+        assert env["UNRELATED_TEST_SETTING"] == "kept"
+
+    def test_the_other_variables_are_kept(self):
+        env = gs.gosec_environment(self.PARENT)
+
+        assert env["GOMODCACHE"] == "/operator/go/pkg/mod"
+        assert env["PATH"] == "/operator/bin"
+
+    def test_a_parent_holding_none_of_them_gets_the_four_values_too(self):
+        assert gs.gosec_environment({}) == self.SET
+
+    def test_the_environment_the_scan_returns_is_that_environment(
+        self, tree, tmp_path, monkeypatch
+    ):
+        for name, value in self.PARENT.items():
+            if name != "PATH":
+                monkeypatch.setenv(name, value)
+        monkeypatch.setenv("PATH", f"/operator/bin{os.pathsep}{os.environ['PATH']}")
+        monkeypatch.setenv("goproxy", "https://lower.example.invalid")
+        monkeypatch.setenv("GoSumDB", "mixed.example.invalid")
+        scanner = _scanner(tree, tmp_path)
+
+        _argv, _report, env = scanner._execute_scan(
+            target=tree, target_type="source", global_ignore_paths=[]
+        )
+
+        assert env is not None, "an environment of its own, not the parent's"
+        # By its names and the values planted here: a failure would print the whole
+        # environment.
+        assert {name: env[name] for name in self.SET} == self.SET
+        assert not [n for n in env if n.upper() in {"GOPRIVATE", "GONOPROXY"}]
+        assert not [n for n in env if n not in self.SET and n.upper() in self.SET]
+        assert env["GOMODCACHE"] == "/operator/go/pkg/mod"
+        assert env["PATH"].startswith("/operator/bin")
+
+    def test_the_scan_starts_the_tool_with_that_environment(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        monkeypatch.setenv("GOPROXY", "https://proxy.example.invalid")
+        monkeypatch.setenv("GOPRIVATE", "*.example.invalid")
+        fake = FakeGosec()
+
+        _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        env = fake.calls[0]["env"]
+        assert env is not None, "an environment of its own, not the parent's"
+        assert {name: env[name] for name in self.SET} == self.SET
+        assert "GOPRIVATE" not in env
+
+    def test_exit_one_with_no_findings_names_the_remedies(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        """Packages that did not load: the run is no clean scan, and the error says what
+        to do about it, since ASH runs the go command with nothing to fetch with."""
+        with pytest.raises(ScannerError) as raised:
+            _run(
+                _scanner(tree, tmp_path),
+                FakeGosec(sarif_text=NEGATIVE, exit_code=1),
+                monkeypatch,
+            )
+
+        text = str(raised.value)
+        for remedy in ("go mod download", "go mod vendor", "GOPROXY=off"):
+            assert remedy in text, text
+        assert "not treated as clean" in text
+
+    def test_the_network_row_says_what_the_environment_is(self):
+        network = vars(GosecScanner)["operational_facets"].network
+
+        assert network.fetch_kind is opsf.FetchKind.NONE
+        assert network.fetches == ()
+        for token in (
+            "gosec_environment",
+            "GOPROXY=off",
+            "GOSUMDB=off",
+            "GOTOOLCHAIN=local",
+            "GOENV=off",
+            "go telemetry on",
+            "no environment variable turns it off",
+        ):
+            assert token in network.source, token
+
+
 class TestLinkRule:
     """Which link leaving the tree gosec's toolchain reads.
 
@@ -477,6 +624,42 @@ class TestLinkRule:
 
         assert gosec_reads_link(LinkLeavingTree("pkg/shared", True), tmp_path)
         assert not gosec_reads_link(LinkLeavingTree("my docs/shared", True), tmp_path)
+
+
+#: What a go.mod holds above the line under test: a module that requires another.
+_GO_MOD = "module example.com/demo\n\ngo 1.22\n\nrequire m v0.0.0\n\n"
+
+#: The ``replace`` text of a go.mod whose right side is a file path, in each spelling of
+#: one. ``x@v1`` is the name of the link the tests below put in the tree: no import
+#: path can spell it, so a link of that name is run on unless something names it.
+_REPLACES_WITH_A_FILE_PATH = {
+    "a relative path": "replace m => ./x@v1\n",
+    "a path above": "replace m => ../x@v1\n",
+    "a version on the left": "replace m v1.0.0 => ./x@v1\n",
+    "a block": "replace (\n\tm => ./x@v1\n)\n",
+    "a block of several": "replace (\n\tn => a.com/n v1.0.0\n\tm => ./x@v1\n)\n",
+    "a quoted path": 'replace m => "./x@v1"\n',
+    "a raw string": "replace m => `./x@v1`\n",
+    "a Windows path": "replace m => .\\x@v1\n",
+    "a Windows path above": "replace m => ..\\x@v1\n",
+    "an absolute path": "replace m => /srv/x@v1\n",
+    "a rooted Windows path": "replace m => \\srv\\x@v1\n",
+    "a drive": "replace m => C:\\srv\\x@v1\n",
+    "after a comment": "// local build\nreplace m => ./x@v1\n",
+    "before a comment": "replace m => ./x@v1 // local build\n",
+}
+
+#: Text with no ``replace`` whose right side is a file path: none at all, a module
+#: path on the right, and the text of a local replace that sits in a comment.
+_REPLACES_WITH_NO_FILE_PATH = {
+    "nothing": "",
+    "a module path": "replace m => example.com/other v1.0.0\n",
+    "a quoted module path": 'replace m => "example.com/other" v1.0.0\n',
+    "a block of module paths": "replace (\n\tm => example.com/other v1.0.0\n)\n",
+    "a commented replace": "// replace m => ./x@v1\n",
+    "a replace in a trailing comment": "require n v1.0.0 // replace m => ./x@v1\n",
+    "an exclusion": "exclude m v0.1.0\n",
+}
 
 
 @pytest.mark.skipif(
@@ -710,6 +893,188 @@ class TestLinks:
 
         assert "'pkg/link.go': link leaves the scanned tree" in str(refused.value)
         assert fake.calls == []
+
+    @staticmethod
+    def _write(root: Path, files: Dict[str, Any]) -> None:
+        """Write ``files`` (a path below ``root`` to its text or bytes) into the tree."""
+        for relative, content in files.items():
+            path = root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(
+                content if isinstance(content, bytes) else content.encode("utf-8")
+            )
+
+    @staticmethod
+    def _refusal(tree, tmp_path, monkeypatch, rel: str) -> str:
+        """Run the scan, which refuses the directory link ``rel`` before gosec starts."""
+        fake = FakeGosec()
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        text = str(refused.value)
+        assert f"'{rel}': link leaves the scanned tree" in text, text
+        assert "names module directories by file path" in text, text
+        assert "--exclude-scanners gosec" in text
+        assert fake.calls == []
+        return text
+
+    @staticmethod
+    def _run_on(tree, tmp_path, monkeypatch, rel: str) -> None:
+        """Run the scan, which goes on past the one link ``rel`` and never names it."""
+        fake = FakeGosec()
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert [link.path for link in links_leaving_target(tree)] == [rel]
+        assert _findings(report) == POSITIVE_EXPECTED
+        assert len(fake.calls) == 1
+        assert not [arg for arg in fake.argv if arg.endswith(rel)]
+
+    @pytest.mark.parametrize(
+        "files, rel",
+        [
+            ({"go.work": "go 1.22\n\nuse .\n"}, "docs/my docs"),
+            ({"go.work": "go 1.22\n"}, "x@v1"),
+            ({"GO.WORK": "go 1.22\n"}, "docs/my docs"),
+            ({"Go.Work": "go 1.22\n"}, "x@v1"),
+            ({"sub/dir/go.work": "go 1.22\n"}, "docs/my docs"),
+            ({"sub/go.mod": _GO_MOD + "replace m => ./y@v1\n"}, "docs/my docs"),
+            ({"go.mod": b"\xff\xfe\x00 not text\n"}, "x@v1"),
+        ],
+        ids=[
+            "go.work at the root",
+            "go.work, a link named x@v1",
+            "GO.WORK in capitals",
+            "Go.Work in mixed case",
+            "go.work below the root",
+            "a go.mod below the root with a local replace",
+            "a go.mod that is not text",
+        ],
+    )
+    def test_a_directory_link_is_refused_beside_a_go_work_or_a_local_replace(
+        self, tree, tmp_path, outside, on_path, monkeypatch, files, rel
+    ):
+        """A ``use`` line in a go.work and the right side of a ``replace`` name module
+        directories by file path, so a link to a directory is read under any name."""
+        self._write(tree, files)
+        self._link(tree, rel, outside / "dir")
+
+        self._refusal(tree, tmp_path, monkeypatch, rel)
+
+    @pytest.mark.parametrize(
+        "text",
+        list(_REPLACES_WITH_A_FILE_PATH.values()),
+        ids=list(_REPLACES_WITH_A_FILE_PATH),
+    )
+    def test_a_directory_link_is_refused_beside_a_replace_with_a_file_path(
+        self, tree, tmp_path, outside, on_path, monkeypatch, text
+    ):
+        self._write(tree, {"go.mod": _GO_MOD + text})
+        self._link(tree, "x@v1", outside / "dir")
+
+        self._refusal(tree, tmp_path, monkeypatch, "x@v1")
+
+    @pytest.mark.parametrize(
+        "text",
+        list(_REPLACES_WITH_NO_FILE_PATH.values()),
+        ids=list(_REPLACES_WITH_NO_FILE_PATH),
+    )
+    def test_a_directory_link_is_run_on_beside_no_replace_with_a_file_path(
+        self, tree, tmp_path, outside, on_path, monkeypatch, text
+    ):
+        """Control: the link of the test above, with a go.mod that names no directory."""
+        self._write(tree, {"go.mod": _GO_MOD + text})
+        self._link(tree, "x@v1", outside / "dir")
+
+        self._run_on(tree, tmp_path, monkeypatch, "x@v1")
+
+    @pytest.mark.parametrize(
+        "files",
+        [
+            {},
+            {"go.work.sum": ""},
+            {"sub/notes.txt": "go.work\n"},
+            {"go.work/keep": ""},
+        ],
+        ids=[
+            "nothing",
+            "only a go.work.sum",
+            "a file that mentions it",
+            "a directory of the name",
+        ],
+    )
+    def test_a_directory_link_is_run_on_when_the_tree_holds_no_go_work(
+        self, tree, tmp_path, outside, on_path, monkeypatch, files
+    ):
+        """Control: the link of the first test above, with nothing that is a go.work."""
+        self._write(tree, files)
+        self._link(tree, "docs/my docs", outside / "dir")
+
+        self._run_on(tree, tmp_path, monkeypatch, "docs/my docs")
+
+    def test_a_link_inside_the_tree_is_run_on_beside_a_go_work(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        """Control: only a link that leaves the tree is refused for it."""
+        self._write(tree, {"go.work": "go 1.22\n"})
+        (tree / "alias").symlink_to(tree / "pkg", target_is_directory=True)
+        fake = FakeGosec()
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert links_leaving_target(tree) == []
+        assert _findings(report) == POSITIVE_EXPECTED
+        assert len(fake.calls) == 1
+
+    def test_a_link_to_a_file_is_judged_by_its_name_beside_a_go_work(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        """Control: only a link to a directory is read under any name."""
+        self._write(tree, {"go.work": "go 1.22\n"})
+        self._link(tree, "pkg/link.txt", outside / "notes.txt")
+
+        self._run_on(tree, tmp_path, monkeypatch, "pkg/link.txt")
+
+    def test_a_go_work_in_ashs_own_output_directory_is_not_read(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        """Control: ASH writes its output under the tree by default, and what is there
+        is not the tree's own. The same go.work anywhere else is read (the first test
+        above)."""
+        scanner = _scanner(tree, tree / ".ash")
+        self._write(tree, {".ash/out/converted/go.work": "go 1.22\n"})
+        self._link(tree, "docs/my docs", outside / "dir")
+        fake = FakeGosec()
+
+        report = _run(scanner, fake, monkeypatch)
+
+        assert _findings(report) == POSITIVE_EXPECTED
+        assert len(fake.calls) == 1
+
+    def test_a_go_mod_over_the_read_limit_is_taken_for_one_with_a_local_replace(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        """ASH reads a bounded part of a go.mod, and refuses rather than guesses."""
+        text = _GO_MOD + "// " + "x" * 100 + "\n"
+        limit = len(text.encode("utf-8")) - 1
+        monkeypatch.setattr(gs, "_GO_MOD_READ_LIMIT", limit, raising=False)
+        self._write(tree, {"go.mod": text})
+        self._link(tree, "x@v1", outside / "dir")
+
+        self._refusal(tree, tmp_path, monkeypatch, "x@v1")
+
+    def test_a_go_mod_of_exactly_the_read_limit_is_read_in_full(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        """Control: the same go.mod, with a limit that holds it."""
+        text = _GO_MOD + "// " + "x" * 100 + "\n"
+        limit = len(text.encode("utf-8"))
+        monkeypatch.setattr(gs, "_GO_MOD_READ_LIMIT", limit, raising=False)
+        self._write(tree, {"go.mod": text})
+        self._link(tree, "x@v1", outside / "dir")
+
+        self._run_on(tree, tmp_path, monkeypatch, "x@v1")
 
 
 @pytest.mark.skipif(

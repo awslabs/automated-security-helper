@@ -23578,6 +23578,97 @@ def test_the_gosec_page_names_the_command_it_runs_and_the_test_files_it_skips(
 
 
 @pytest.mark.unit
+def test_the_gosec_page_says_what_the_go_command_is_told_and_what_it_needs() -> None:
+    """gosec-plugin.md (What is scanned, Offline and air-gapped use).
+
+    gosec loads packages through the go command, which fetches modules, checksums and
+    toolchains unless it is told not to. ASH runs it with the environment
+    ``gosec_environment`` builds, so a scan downloads nothing, and the module
+    dependencies have to be in the module cache or a vendor directory already. The page
+    says so, names the one limit that follows from gosec's own report, and says that a
+    go.work or a local replace makes every link to a directory leaving the tree a
+    refusal. What the scan does when the packages do not load (it fails, naming both
+    remedies) and the refusal of the links are held by the scanner's own tests
+    (test_gosec_scanner_behavior.py), which run the scan.
+    """
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "ASH runs the `go` command that gosec starts with `GOPROXY=off`, "
+        "`GOSUMDB=off`, `GOTOOLCHAIN=local` and `GOENV=off`, and without `GOPRIVATE` "
+        "or `GONOPROXY`, so a gosec scan downloads nothing, online or offline",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "The module dependencies must already be in the local module cache (run "
+        "`go mod download` in the module before the scan) or in a `vendor/` directory "
+        "(`go mod vendor`)",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "ASH fails the scan with a message that names those two remedies; it is "
+        "never reported as a clean scan.",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "`go env -w` settings are not read, so a `GOMODCACHE` set only that way has "
+        "to be set in the environment instead, and a `go` line in `go.mod` that is "
+        "newer than the installed Go needs that Go installed.",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "If only some packages fail to load and gosec still reports findings, ASH "
+        "does not mark the scan incomplete, because gosec's SARIF does not say which "
+        "packages it skipped.",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "gosec itself needs no network, and ASH runs the `go` command with "
+        "`GOPROXY=off` and `GOTOOLCHAIN=local`, so nothing is fetched online or "
+        "offline.",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "Populate the module cache (`go mod download`) or a `vendor/` directory "
+        "(`go mod vendor`) before the scan",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "ASH refuses every link to a directory that leaves the tree, whatever its name",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "A local `replace` whose path leaves the tree with no link at all "
+        "(`replace m => ../elsewhere`) makes the `go` command read outside the tree, "
+        "and no link rule can see it, so ASH does not cover that case.",
+    )
+    from automated_security_helper.plugin_modules.ash_gosec_plugins.gosec_scanner import (
+        gosec_environment,
+    )
+
+    # gosec_environment, the environment the scan hands the tool: the four values, the
+    # two private-module lists gone, and the operator's other variables kept.
+    env = gosec_environment(
+        {
+            "GOPROXY": "https://proxy.example.invalid",
+            "GOSUMDB": "sum.example.invalid",
+            "GOTOOLCHAIN": "auto",
+            "GOENV": "/operator/go/env",
+            "GOPRIVATE": "*.example.invalid",
+            "GONOPROXY": "*.example.invalid",
+            "GOMODCACHE": "/operator/go/pkg/mod",
+        }
+    )
+    assert {name: env[name] for name in ("GOPROXY", "GOSUMDB", "GOENV")} == {
+        "GOPROXY": "off",
+        "GOSUMDB": "off",
+        "GOENV": "off",
+    }
+    assert env["GOTOOLCHAIN"] == "local"
+    assert "GOPRIVATE" not in env and "GONOPROXY" not in env
+    assert env["GOMODCACHE"] == "/operator/go/pkg/mod"
+
+
+@pytest.mark.unit
 def test_the_kics_page_names_the_flags_the_exit_rule_and_the_severity_table(
     tmp_path: Path,
 ) -> None:
