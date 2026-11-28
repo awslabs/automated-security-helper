@@ -217,7 +217,8 @@ def forget_scan_receipts() -> None:
 
 
 class AshLockError(ValueError):
-    """The lock file cannot be used: unreadable, not JSON, or the wrong shape."""
+    """The lock file cannot be used: unreadable, not JSON, nested too deeply to
+    read, or the wrong shape."""
 
 
 @dataclass(frozen=True, order=True)
@@ -363,6 +364,10 @@ class AshLock:
                 f"{shown}: {e}; a lock that repeats a key is not read: merge the "
                 "two entries for that file into one"
             ) from None
+        except RecursionError:
+            # A document nested past the parser's depth cannot be read, so the
+            # lock cannot be used. Nothing the file holds is said.
+            raise AshLockError(f"{shown} nests too deeply to read") from None
         except (UnicodeDecodeError, ValueError):
             raise AshLockError(f"{shown} is not valid JSON") from None
         lock.entries = _entries_of(document, shown)

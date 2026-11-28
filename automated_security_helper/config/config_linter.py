@@ -947,17 +947,23 @@ class ConfigLinter:
 
         Raises ``ValueError`` (``json.JSONDecodeError`` and ``UnicodeDecodeError``
         are subclasses) for a file that is not JSON or not UTF-8, for one
-        whose JSON is not an object, and for one whose ``unused_suppressions``
-        is present and is not a list, and ``OSError`` for one that cannot be
-        read. One reader for the lint check and for ``--fix-unused``, so a
-        report the check tolerates with a warning never crashes the fix, and
-        one the fix refuses never crashes the check.
+        nested too deeply for the parser to read, for one whose JSON is not an
+        object, and for one whose ``unused_suppressions`` is present and is not
+        a list, and ``OSError`` for one that cannot be read. One reader for the
+        lint check and for ``--fix-unused``, so a report the check tolerates
+        with a warning never crashes the fix, and one the fix refuses never
+        crashes the check.
         """
         with open(report_path, "r", encoding="utf-8") as f:
             # A key written twice (``unused_suppressions`` listed twice, say)
             # kept only its last value, and the first list was dropped with no
             # word: it is refused, naming the key (a ValueError, as the rest).
-            report_data = loads_refusing_repeated_keys(f.read())
+            try:
+                report_data = loads_refusing_repeated_keys(f.read())
+            except RecursionError:
+                # Nesting past the parser's depth is a report that cannot be
+                # read, as one that is not JSON is. Nothing it holds is said.
+                raise ValueError(f"{report_path} nests too deeply to read") from None
         if not isinstance(report_data, dict):
             raise ValueError(
                 f"{report_path} does not hold a JSON object "
