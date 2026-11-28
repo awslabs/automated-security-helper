@@ -20,7 +20,7 @@ the places the scan CLI calls the sink from, and what a user sees:
   row 13 once, with the cold run that follows adding nothing.
 
 The child process runs the real CLI. Only the host reader, the local scan and the
-express platform answer are replaced (``tests/utils/planted_host.py``), so no scanner
+express platform answer are replaced (``tests/utils/planted_child_host.py``), so no scanner
 starts.
 """
 
@@ -34,7 +34,7 @@ import pytest
 from automated_security_helper.base import support_register as sr
 from automated_security_helper.core.enums import ExecutionPhase, RunMode
 from automated_security_helper.interactions import run_ash_scan
-from tests.utils.planted_host import (
+from tests.utils.planted_child_host import (
     WINDOWS_READING,
     degraded_row_without_cli,
     host_reading,

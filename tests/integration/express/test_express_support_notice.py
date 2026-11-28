@@ -10,7 +10,7 @@ none of it. A notice that landed in the daemon's log would be read by nobody, an
 that was printed by both sides would be said twice.
 
 The host the notice describes is planted in the daemon and in the scan it forks: the
-``sitecustomize`` of ``tests/utils/planted_host.py`` is on the ``PYTHONPATH`` that the
+``sitecustomize`` of ``tests/utils/planted_child_host.py`` is on the ``PYTHONPATH`` that the
 daemon's start keeps, and no scanner runs (the planted local mode returns no results).
 Every run has a private ``XDG_RUNTIME_DIR``, short enough for a socket path, so no test
 and no other user of the machine shares this daemon.
@@ -32,7 +32,7 @@ import pytest
 
 from automated_security_helper.base import support_register as sr
 from automated_security_helper.express import runtime
-from tests.utils.planted_host import (
+from tests.utils.planted_child_host import (
     reading,
     run_planted,
     scan_arguments,

@@ -33,7 +33,7 @@ from typer.testing import CliRunner
 from automated_security_helper.base import support_register as sr
 from automated_security_helper.cli.main import app
 from automated_security_helper.interactions import run_ash_nix
-from tests.utils.planted_host import WINDOWS_READING, plant_in_process
+from tests.utils.planted_child_host import WINDOWS_READING, plant_in_process
 
 pytestmark = pytest.mark.unit
 

@@ -27,7 +27,7 @@ import pytest
 from automated_security_helper.base import support_register as sr
 from automated_security_helper.core import support_notices
 from automated_security_helper.express import client, runtime
-from tests.utils.planted_host import WINDOWS_READING, plant_in_process
+from tests.utils.planted_child_host import WINDOWS_READING, plant_in_process
 
 pytestmark = pytest.mark.unit
 
