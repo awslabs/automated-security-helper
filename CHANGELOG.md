@@ -290,12 +290,12 @@
   cfn-lint, cfn-nag and hadolint refuse only the one template's or chunk's report they
   could not read, and keep the record of the others. Repairs that keep every finding
   change no status and are not listed in the human reports. A claim that results were
-  left out which ASH cannot record (a count that is not a non-negative whole number, or
-  larger than the number of results the scanner says it read) is graded the same way,
-  with the general sentence and no record, where it used to be ignored and the row kept
-  its status; a scan that read `PASSED` on such a claim now exits 1 under the default
-  `fail_on_incomplete_scanners`. When the scanner's tool also timed out in the same
-  pass, the timeout's reason replaces `output_left_out` on the row.
+  left out which ASH cannot record (a count that is not a non-negative whole number) is
+  graded the same way, with the general sentence and no record, where it used to be
+  ignored and the row kept its status; a scan that read `PASSED` on such a claim now
+  exits 1 under the default `fail_on_incomplete_scanners`. When the scanner's tool
+  also timed out in the same pass, the timeout's reason replaces `output_left_out` on
+  the row.
 
 - **A results file with nothing usable in it no longer reads as a scan that found
   nothing.** These scanners graded `PASSED`, or merged a report with nothing in it, on a
@@ -306,7 +306,9 @@
   document with no results object, and for a `verify` entry whose result has none.
   semgrep and opengrep do it when the list of the files they scanned cannot be read and
   the SARIF holds no result, since an empty report beside such a list does not show that
-  anything was scanned. gitleaks does it when its re-scan report has a non-empty `runs`
+  anything was scanned. A report that holds a result keeps its findings and its status,
+  with one warning in the log, and a list nested deeper than the decoder reads no longer
+  loses the findings. gitleaks does it when its re-scan report has a non-empty `runs`
   that is not a list, a run that is not an object, or a run whose `results` is neither a
   list nor `null`: those were skipped, and the row graded on the first report alone, so a
   row that was `FAILED` on a finding in that report is now `ERROR`. The reason says which

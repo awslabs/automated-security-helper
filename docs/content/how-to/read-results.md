@@ -289,10 +289,10 @@ their own file give fewer of them:
   document with no results object is a failed target (`targets_failed`); neither reads
   as a scan that found nothing.
 - hadolint reads standard output too, one chunk of Dockerfiles at a time. When no chunk
-  can be used it gives `results_empty` if the output is only white space,
-  `results_no_run` if it holds no run, and `results_unreadable` for anything else it
-  cannot read as SARIF: text that is not JSON, a document cut off, `null`, a list, a
-  document nested deeper than ASH reads, or only a byte-order mark. When only some
+  can be used it gives `results_empty` if the output is only white space or a
+  byte-order mark, `results_no_run` if it holds no run, and `results_unreadable` for
+  anything else it cannot read as SARIF: text that is not JSON, a document cut off,
+  `null`, a list, or a document nested deeper than ASH reads. When only some
   chunks cannot be read, their Dockerfiles are targets no rule was evaluated against,
   and the findings of the other chunks are kept.
 
@@ -419,10 +419,9 @@ else was lost. A scanner whose report only needed repairs keeps the status its f
 give.
 
 A claim that results were left out which ASH cannot record is graded the same way. That
-is a count that is not a non-negative whole number, or one larger than the number of
-results the scanner says it read. A `PASSED` or `SKIPPED` row becomes `ERROR` with
-`output_left_out`, its `error_reason` is the general form of that sentence, "ASH left out
-some results its tool reported, which it could not read", and it keeps no
+is a count that is not a non-negative whole number. A `PASSED` or `SKIPPED` row becomes
+`ERROR` with `output_left_out`, its `error_reason` is the general form of that sentence,
+"ASH left out some results its tool reported, which it could not read", and it keeps no
 `output_left_out` record, so the scanner is not listed under "Scanner output ASH could
 not read". A `FAILED` row stays `FAILED`.
 
