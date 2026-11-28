@@ -1016,9 +1016,12 @@ def _json_bytes(document: Dict[str, Any]) -> bytes:
     """*document* as a lockfile file: npm's two-space indent and a final newline.
 
     Non-ASCII characters are escaped, so a lone surrogate from an escape in a
-    copy still encodes.
+    copy still encodes. A number JSON cannot hold raises ``ValueError``: ``1e999``
+    is read as infinity, which would be written as ``Infinity`` and make the whole
+    file unreadable to a strict parser.
     """
-    return (json.dumps(document, indent=2, ensure_ascii=True) + "\n").encode("ascii")
+    text = json.dumps(document, indent=2, ensure_ascii=True, allow_nan=False)
+    return (text + "\n").encode("ascii")
 
 
 def _overflow_package_lock(
@@ -1163,7 +1166,12 @@ def _merged_lockfiles(
         if basename == _CARGO:
             return _merged_cargo_lock(read, later)
         if basename == _NPM:
-            return _merged_package_lock(read, later, keys)
+            try:
+                return _merged_package_lock(read, later, keys)
+            except ValueError:
+                # The one ValueError a package-lock.json merge raises is
+                # _json_bytes refusing a number JSON cannot hold.
+                return _unmerged(basename, read, later, "a number JSON cannot hold")
     except RecursionError:
         return _unmerged(basename, read, later, "RecursionError")
     return _unmerged(basename, read, later, "the harvest merges no other lockfile")

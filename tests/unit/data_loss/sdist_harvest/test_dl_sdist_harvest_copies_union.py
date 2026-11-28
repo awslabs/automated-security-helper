@@ -8,6 +8,11 @@ later copy gives a package-lock.json key another record, the lockfile keeps the
 first copy's record and the other record is written beside it as an overflow
 lockfile, at its own key, so no record is dropped. Each later copy is named, and so
 is each key given more than one record.
+
+A number JSON cannot hold (``1e999``, which every parser reads as infinity) cannot
+be written back. A merge that would write one is not made: the first copy stays as
+it is, so a strict parser still reads it, and each later copy is harvested whole
+beside it.
 """
 
 import json
@@ -65,6 +70,29 @@ NPM_THIRD = {
     "lockfileVersion": 3,
     "packages": {"": ROOT_ENTRY, LEFT_PAD: {"version": "1.2.0"}},
 }
+#: Copies with a ``"@number"`` value, which ``_npm_holding`` replaces by a raw number.
+NPM_HOLDING_FIRST = {
+    "lockfileVersion": 3,
+    "packages": {
+        "": ROOT_ENTRY,
+        LEFT_PAD: {"version": "1.3.0", "weight": "@number"},
+    },
+}
+NPM_ADDING_ONCE = {
+    "lockfileVersion": 3,
+    "packages": {"": ROOT_ENTRY, ONCE: {"version": "1.4.0"}},
+}
+NPM_ADDING_ONCE_HOLDING = {
+    "lockfileVersion": 3,
+    "packages": {"": ROOT_ENTRY, ONCE: {"version": "1.4.0", "weight": "@number"}},
+}
+NPM_OTHER_HOLDING = {
+    "lockfileVersion": 3,
+    "packages": {
+        "": ROOT_ENTRY,
+        LEFT_PAD: {"version": "1.1.3", "weight": "@number"},
+    },
+}
 SUBJECT = "sdist pkg-1.0.0.tar.gz"
 NPM_NAME = "pkg-1.0.0/package-lock.json"
 
@@ -77,6 +105,24 @@ def _npm(document, indent=2):
 def _written_as_json(document):
     """The bytes the harvest writes for a re-written or overflow lockfile."""
     return (json.dumps(document, indent=2, ensure_ascii=True) + "\n").encode("ascii")
+
+
+def _npm_holding(token, document):
+    """A package-lock.json copy in which every ``"@number"`` value is the raw *token*.
+
+    ``json.dumps`` cannot write ``1e999``, so the copy is dumped with a placeholder
+    string and the token is put in its place.
+    """
+    return _npm(document).replace(b'"@number"', token)
+
+
+def _strict(data):
+    """*data* as a strict parser reads it: ``NaN`` and ``Infinity`` are refused."""
+
+    def refuse(name):
+        raise ValueError(f"{name} is not a JSON number")
+
+    return json.loads(data, parse_constant=refuse)
 
 
 def _harvest(tmp_path, basename, *copies):
@@ -406,4 +452,79 @@ def test_cargo_packages_that_do_not_read_back_are_harvested_whole(tmp_path, capt
     assert whole.endswith(
         "is harvested whole in overflow-1/Cargo.lock: its packages could not be "
         "merged into one Cargo.lock that reads back the same"
+    )
+
+
+def _assert_the_first_copy_is_kept_and_the_later_one_is_whole(
+    tmp_path, capture, first, later, why
+):
+    """The lockfile is the first copy as it is, which a strict parser reads and which
+    holds every key the copy has, and the later copy is harvested whole beside it."""
+    written, out = _harvest(tmp_path, "package-lock.json", first, later)
+
+    assert written == ["overflow-1/package-lock.json", "package-lock.json"]
+    lockfile = (out / "package-lock.json").read_bytes()
+    assert lockfile == first
+    assert set(_strict(lockfile)["packages"]) >= set(_strict(first)["packages"])
+    assert (out / "overflow-1" / "package-lock.json").read_bytes() == later
+    (whole,) = _wholes(capture)
+    assert whole.endswith(
+        f"copy 2 is harvested whole in overflow-1/package-lock.json: {why}"
+    )
+    assert len(_duplicates(capture)) == 1
+    assert not _collisions(capture)
+
+
+@pytest.mark.parametrize(
+    ("first", "later"),
+    [
+        pytest.param(
+            _npm_holding(b"1e999", NPM_HOLDING_FIRST),
+            _npm(NPM_ADDING_ONCE),
+            id="in-the-first-copy",
+        ),
+        pytest.param(
+            _npm(NPM_ONE),
+            _npm_holding(b"1e999", NPM_ADDING_ONCE_HOLDING),
+            id="in-a-key-a-later-copy-adds",
+        ),
+        pytest.param(
+            _npm(NPM_ONE),
+            _npm_holding(b"-1e999", NPM_ADDING_ONCE_HOLDING),
+            id="negative-in-a-key-a-later-copy-adds",
+        ),
+        pytest.param(
+            _npm(NPM_ONE),
+            _npm_holding(b"1e999", NPM_OTHER_HOLDING),
+            id="in-a-second-record-of-a-key",
+        ),
+    ],
+)
+def test_a_number_json_cannot_hold_is_never_written_into_the_lockfile(
+    tmp_path, capture, first, later
+):
+    _assert_the_first_copy_is_kept_and_the_later_one_is_whole(
+        tmp_path,
+        capture,
+        first,
+        later,
+        "the copies of package-lock.json at that path could not be merged "
+        "(a number JSON cannot hold)",
+    )
+
+
+@pytest.mark.parametrize(
+    "literal",
+    [b"NaN", b"Infinity", b"-Infinity"],
+    ids=["nan", "infinity", "negative-infinity"],
+)
+def test_a_later_copy_with_nan_or_infinity_written_out_is_harvested_whole(
+    tmp_path, capture, literal
+):
+    _assert_the_first_copy_is_kept_and_the_later_one_is_whole(
+        tmp_path,
+        capture,
+        _npm(NPM_ONE),
+        _npm_holding(literal, NPM_ADDING_ONCE_HOLDING),
+        "it is not a package-lock.json the harvest can read (ValueError)",
     )
