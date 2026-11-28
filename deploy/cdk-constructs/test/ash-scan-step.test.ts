@@ -244,6 +244,23 @@ describe('extraScanArguments', () => {
     [['--source-dir=\\-x'], './\\-x'],
     // Two backslashes are one backslash in the name, which escapes nothing after it.
     [['--source-dir', 'services\\\\'], 'services\\\\'],
+    // The directory is written once for each ASH spelling, so a quote it leaves open
+    // would close in the other copy. These leave none open as the shell reads them: a
+    // quote closed again, a quote a backslash escapes, a backslash inside quotes, a
+    // quote of the other kind inside quotes, and command substitutions whose quotes
+    // close. Each is written as it is.
+    [['--source-dir', '"services/api"'], '"services/api"'],
+    [['--source-dir', '\\"svc'], '\\"svc'],
+    [['--source-dir', '"svc\\\\"'], '"svc\\\\"'],
+    [['--source-dir', "'svc\\'"], "'svc\\'"],
+    [['--source-dir', `"it's"`], `"it's"`],
+    [['--source-dir', `'say "hi"'`], `'say "hi"'`],
+    [['--source-dir', '`echo svc`/api'], '`echo svc`/api'],
+    [['--source-dir', '"$(dirname "a/b")"'], '"$(dirname "a/b")"'],
+    // `$'` is refused only where bash reads it as a quote: outside quotes, and not
+    // after a backslash.
+    [['--source-dir', `"$'svc'"`], `"$'svc'"`],
+    [['--source-dir', "\\$'svc'"], "\\$'svc'"],
     // One element, `--source-dir` and a single plain word.
     [['--source-dir services/api'], 'services/api'],
   ])('names the directory of %j as %s', (extraScanArguments, directory) => {
@@ -273,6 +290,24 @@ describe('extraScanArguments', () => {
     // next option to it.
     [['--source-dir', 'services\\'], /ends in a backslash/],
     [['--source-dir=services\\'], /ends in a backslash/],
+    // A quote left open would close in the other spelling's copy of the directory and
+    // join the two commands into one; on an ASH older than 3.9 the step would then pass
+    // without scanning. A quote is read as the shell reads it: a backslash escapes a
+    // quote outside single quotes and inside double ones, a backslash inside single
+    // quotes is itself, and a backtick inside double quotes opens a command
+    // substitution.
+    [['--source-dir', '"svc'], /leaves a double quote \("\) open/],
+    [['--source-dir', "'svc"], /leaves a single quote \('\) open/],
+    [["--source-dir='svc"], /leaves a single quote \('\) open/],
+    [['--source-dir', '\\"svc"'], /leaves a double quote \("\) open/],
+    [['--source-dir', '"services\\"'], /leaves a double quote \("\) open/],
+    [['--source-dir', "'svc\\'x'"], /leaves a single quote \('\) open/],
+    [['--source-dir', '`svc'], /leaves a backtick \(`\) open/],
+    [['--source-dir', '"svc`'], /leaves a double quote \("\) open/],
+    // bash reads $'...' as one quoted string and an sh without that quote reads a $ and
+    // a single-quoted string, so the directory would depend on the shell.
+    [['--source-dir', "$'svc\\'"], /holds \$' outside quotes/],
+    [['--source-dir', "$'svc'"], /holds \$' outside quotes/],
     // The directory's own text holds a second --source-dir, which ASH 3.9 refuses
     // beside the PATH.
     [['--source-dir', 'x --source-dir=y'], /holds another --source-dir/],

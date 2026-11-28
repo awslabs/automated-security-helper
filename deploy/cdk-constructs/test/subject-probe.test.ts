@@ -260,6 +260,13 @@ describe('a --source-dir among the extra arguments names the directory scanned',
     [['--source-dir', '\\-x'], './-x', ''],
     [['--source-dir', '\\-v'], './-v', ''],
     [['--source-dir=\\-x'], './-x', ''],
+    // A quote the directory closes, or one a backslash escapes, is read the same way in
+    // both copies, so each spelling is given the one directory the shell makes.
+    [['--source-dir', '"services/api"'], 'services/api', ''],
+    [['--source-dir', '\\"svc'], '"svc', ''],
+    [['--source-dir', "'svc\\'"], 'svc\\', ''],
+    [['--source-dir', '`echo svc`/api'], 'svc/api', ''],
+    [['--source-dir', '"$(dirname "a/b")"'], 'a', ''],
     // One element: `--source-dir` and a single plain word.
     [['--source-dir services/api'], 'services/api', ''],
     [['--source-dir services/api', '--log-level', 'INFO'], 'services/api', ' --log-level INFO'],
@@ -307,6 +314,13 @@ describe('a --source-dir among the extra arguments names the directory scanned',
           PIP,
         ),
       ).toThrow(/Refusing to build a shell command/);
+    },
+  );
+
+  test.each<[string[]]>([[['--source-dir', '"svc']], [['--source-dir', "'svc"]]])(
+    'a directory %j that leaves a quote open is refused before any command is rendered',
+    (extraScanArguments) => {
+      expect(() => unsharded(extraScanArguments)).toThrow(/leaves a (double|single) quote/);
     },
   );
 });
@@ -471,6 +485,30 @@ describe('every run prints the spelling it chose and why', () => {
     expect(MERGE).toContain(dispatch);
     expect(UNSHARDED.split(dispatch)[0]).not.toContain('--source-dir');
     expect(MERGE.split(dispatch)[0]).not.toContain('--results');
+  });
+});
+
+describe('how the shell reads the extra arguments a scan writes twice', () => {
+  // Each scan is written once for each ASH spelling, with the extra arguments in both
+  // copies, and the shell pairs a quote with the next one of its kind wherever it is.
+  // These run such a line as written, to show what the refusals at synth prevent.
+  function bothSpellings(directory: string): string {
+    return (
+      `if [ "$ash_spelling" = current ]; then ash scan fs ${directory} --output-dir "out"; ` +
+      `else ash scan --source-dir ${directory} --output-dir "out"; fi`
+    );
+  }
+
+  test('control: a quote closed in each copy gives the older spelling its directory', () => {
+    const ran = run(bothSpellings('"svc"'), '3.8', { env: { ash_spelling: 'older' } });
+    expect(ran.calls).toEqual(['scan --source-dir svc --output-dir out']);
+    expect(ran.status).toBe(0);
+  });
+
+  test('control: a quote left open closes in the second copy, and the older spelling never runs', () => {
+    const ran = run(bothSpellings('"svc'), '3.8', { env: { ash_spelling: 'older' } });
+    expect(ran.calls).toEqual([]);
+    expect(ran.status).toBe(0);
   });
 });
 
