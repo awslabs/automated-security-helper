@@ -4723,7 +4723,11 @@ def _run_container_mode(
     if container_returncode == 2 and not output_file.exists():
         # The scan inside exits 2 for findings only after writing the results file,
         # and for a usage error without one: an image built from an older ASH
-        # rejects an option this ASH passes it, such as the repository mark.
+        # rejects a command or an option this ASH passes it, such as `ash scan fs`,
+        # which an ASH before 3.9 does not have, or the repository mark. A release
+        # tag before v3.9.0 is refused before the build (container_revision_refusal);
+        # a branch or a commit id is not, so the advice names the revision that
+        # built the image.
         passed = [str(arg) for arg in (getattr(container_result, "args", None) or [])]
         marks = [
             flag
@@ -4740,14 +4744,27 @@ def _run_container_mode(
             f"the image was built from an older ASH that does not accept "
             f"{' or '.join(marks)}, which this ASH passes it"
             if marks
-            else "the image may be from an older ASH that does not accept an option "
-            "this ASH passes it"
+            else "the image may be from an older ASH that does not accept a command "
+            "or option this ASH passes it"
         )
+        # Only a build installs the revision, and LOCAL is this ASH's own source
+        # tree, so only a build from another revision names one.
+        pin = opts.ash_revision_to_install if opts.build else None
+        if pin is not None and pin != "LOCAL":
+            remedy = (
+                f"Rebuild the image from this ASH: --ash-revision-to-install {pin} "
+                "built it, so leave the option out, or pin a revision from this "
+                "ASH's release line."
+            )
+        else:
+            remedy = (
+                "Rebuild the image from this ASH (run without --no-build, or rebuild "
+                "the image ASH_IMAGE_NAME names)."
+            )
         logger.error(
             "The scan inside the container exited 2 without writing a results file, "
             f"which is how the ASH command line rejects its arguments: {cause}. "
-            "Rebuild the image from this ASH (run without --no-build, or rebuild the "
-            "image ASH_IMAGE_NAME names)."
+            f"{remedy}"
         )
         sys.exit(AshExitCode.INVALID_CONFIG)
     results = _read_back_inner_results(output_file, logger)
