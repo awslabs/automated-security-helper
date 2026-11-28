@@ -663,6 +663,35 @@ def test_a_backend_without_an_mcp_section_says_no_to_the_mcp_server():
 
 
 @pytest.mark.unit
+def test_a_bundle_that_declares_a_server_entry_point_says_yes_to_the_mcp_server():
+    s = surf()
+    matrix = s.platform_matrix(
+        [
+            backend(
+                "alpha",
+                sections=("MCPB_BUNDLE",),
+                bundle_server_entry_point="uvx",
+            )
+        ],
+        display(alpha="Alpha"),
+    )
+    cells = rows_by_key(matrix)["alpha"]
+    assert cells["mcp"] == "yes"
+    assert cells["adds"] == "bundle"
+
+
+@pytest.mark.unit
+def test_a_bundle_that_declares_no_server_entry_point_says_no_to_the_mcp_server():
+    s = surf()
+    matrix = s.platform_matrix(
+        [backend("alpha", sections=("MCPB_BUNDLE",))], display(alpha="Alpha")
+    )
+    cells = rows_by_key(matrix)["alpha"]
+    assert cells["mcp"] == "no"
+    assert cells["adds"] == "bundle"
+
+
+@pytest.mark.unit
 def test_a_backend_that_adds_nothing_is_refused():
     s, m = surf(), model()
     with pytest.raises(m.ModelError, match="alpha"):
@@ -776,6 +805,25 @@ def test_the_reader_derives_sections_validators_and_kind_from_the_class_vars():
     assert inputs["beta"].skill_release is True
     assert inputs["beta"].anchor == "repository"
     assert inputs["beta"].output_dir == "skills"
+
+
+@pytest.mark.unit
+def test_the_reader_takes_the_server_entry_point_from_the_backends_bundle():
+    s = surf()
+    bundle = types.SimpleNamespace
+    registry = {
+        "alpha": fake_backend_class(
+            "alpha", MCPB_BUNDLE=bundle(server_entry_point="uvx")
+        ),
+        "beta": fake_backend_class("beta", MCPB_BUNDLE=bundle(server_entry_point="")),
+        "gamma": fake_backend_class("gamma", SKILL=object()),
+    }
+    inputs = {i.name: i for i in s.read_backend_inputs(registry=registry)}
+    assert inputs["alpha"].sections == ("MCPB_BUNDLE",)
+    assert inputs["alpha"].bundle_server_entry_point == "uvx"
+    assert inputs["beta"].sections == ("MCPB_BUNDLE",)
+    assert inputs["beta"].bundle_server_entry_point == ""
+    assert inputs["gamma"].bundle_server_entry_point == ""
 
 
 @pytest.mark.unit

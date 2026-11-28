@@ -20,10 +20,12 @@ What each cell is read from
   a tool is keyed with hyphens and the "Call name" column holds the name a client passes.
 * Agent platforms: one row for each backend in the plugin builder's registry. What a
   backend adds is read from its class variables (``MCP``, ``SKILL``, ``COMMANDS`` and the
-  rest of ``SECTION_WORDS``), its validator CLIs from ``CLI_TOOLS``, and whether it is a
-  skill release from its format's ``is_format_only_release``. The display name and the
-  note of a platform are written once, in ``AGENT_DISPLAY``, and a backend with no entry
-  there, or an entry with no backend, is refused.
+  rest of ``SECTION_WORDS``). Whether its output carries an MCP server entry is read
+  from the same variables: an ``MCP`` section does, and so does an ``MCPB_BUNDLE`` that
+  declares a server entry point. Its validator CLIs come from ``CLI_TOOLS``, and
+  whether it is a skill release from its format's ``is_format_only_release``. The
+  display name and the note of a platform are written once, in ``AGENT_DISPLAY``, and a
+  backend with no entry there, or an entry with no backend, is refused.
 * Output formats: the ``ExportFormat`` enum and the reporter registry. Every format needs
   a reporter, except the ones the code says no reporter writes, and every reporter needs
   a format; the reporters of a plugin module are the ones that load only when the
@@ -649,7 +651,12 @@ AGENT_DISPLAY: Mapping[str, AgentDisplay] = MappingProxyType(
 
 @dataclass(frozen=True)
 class BackendInput:
-    """One backend of the plugin builder, as its class variables state it."""
+    """One backend of the plugin builder, as its class variables state it.
+
+    ``bundle_server_entry_point`` is the server entry point the backend's
+    ``MCPB_BUNDLE`` declares. It is empty for a backend with no bundle, and for a bundle
+    that declares none.
+    """
 
     name: str
     output_dir: str
@@ -657,6 +664,7 @@ class BackendInput:
     sections: tuple[str, ...]
     validators: tuple[str, ...]
     skill_release: bool
+    bundle_server_entry_point: str = ""
 
 
 _WORDS = "|".join(re.escape(word) for word in SECTION_WORDS.values())
@@ -729,7 +737,10 @@ PLATFORM_COLUMNS = (
         header="MCP server",
         views=_DOCS_ONLY,
         kind=STATE,
-        source="Whether the backend declares an MCP section.",
+        source=(
+            "Whether the backend's output carries an MCP server entry: it declares an "
+            "MCP section, or a bundle that declares a server entry point."
+        ),
     ),
     Column(
         key="validators",
@@ -803,6 +814,17 @@ def _directory_cell(backend: BackendInput) -> str:
     return f"`{backend.output_dir}/`{words}"
 
 
+def _carries_mcp_server(backend: BackendInput) -> bool:
+    """Whether the backend's output carries an MCP server entry.
+
+    An ``MCP`` section writes the entry into the agent's own MCP configuration. A bundle
+    writes it into its manifest, whose server names an entry point, so a bundle that
+    declares one carries the entry too. Both are read from what the backend declares,
+    never from its name.
+    """
+    return "MCP" in backend.sections or bool(backend.bundle_server_entry_point)
+
+
 def platform_matrix(
     inputs: Sequence[BackendInput],
     display: Mapping[str, AgentDisplay] = AGENT_DISPLAY,
@@ -858,7 +880,7 @@ def platform_matrix(
                     "kind": "skill release" if backend.skill_release else "platform",
                     "directory": _directory_cell(backend),
                     "adds": ", ".join(_adds_words(backend)),
-                    "mcp": _yes_no("MCP" in backend.sections),
+                    "mcp": _yes_no(_carries_mcp_server(backend)),
                     "validators": _spans(backend.validators) or "none",
                     "note": shown.note or "none",
                 },
@@ -899,6 +921,7 @@ def _backend_input(name: str, cls: type) -> BackendInput:
         if getattr(tool, "validate_argv_template", ())
     )
     backend_format = getattr(cls, "FORMAT", None)
+    bundle = getattr(cls, "MCPB_BUNDLE", None)
     return BackendInput(
         name=name,
         output_dir=cls.OUTPUT_DIR,
@@ -906,6 +929,7 @@ def _backend_input(name: str, cls: type) -> BackendInput:
         sections=sections,
         validators=validators,
         skill_release=bool(getattr(backend_format, "is_format_only_release", False)),
+        bundle_server_entry_point=getattr(bundle, "server_entry_point", "") or "",
     )
 
 
