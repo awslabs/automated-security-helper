@@ -57,6 +57,7 @@ import errno
 import functools
 import hashlib
 import inspect
+import locale
 import os
 import re
 import shutil
@@ -1097,10 +1098,12 @@ _GIT_CONFIG = (
 #: The program a delivery runs as git. A tuple so a test can name a stand-in.
 _GIT_ARGV: Tuple[str, ...] = (GIT_PROGRAM,)
 
-#: Seconds each git command of a delivery (the clone, and for a ref the fetch
-#: and the checkout) may run. A command still running then is stopped together
-#: with every process it started, and the delivery fails with
-#: :class:`GitTimeoutError`.
+#: Seconds each git command of a delivery may run: the clone, the check that a
+#: clone without a ref holds a commit, and for a ref the fetch, the checkout and
+#: the listing of what the checkout wrote. A command still running then is
+#: stopped together with every process it started, and the delivery fails with
+#: :class:`GitTimeoutError`, except for the listing: its timeout is logged, and
+#: the paths the volume merged are not named.
 GIT_TIMEOUT_SECONDS = 600
 
 
@@ -1248,7 +1251,7 @@ def _refuse_oversized(grows_in: Optional[Path], *, running: bool = False) -> Non
         )
 
 
-def _stop_process_group(process: "subprocess.Popen[str]") -> None:
+def _stop_process_group(process: "subprocess.Popen[bytes]") -> None:
     """Kill ``process`` and every process in the group it leads."""
 
     # sys.platform rather than os.name: it is the check mypy reads, so the
@@ -1263,6 +1266,68 @@ def _stop_process_group(process: "subprocess.Popen[str]") -> None:
         os.killpg(process.pid, signal.SIGKILL)
 
 
+def _git_message_text(raw: bytes, *, windows: Optional[bool] = None) -> str:
+    """What git wrote to a pipe, as the text of a message.
+
+    git for Windows writes UTF-8 whatever the console's code page is, so on
+    Windows the bytes are read as UTF-8. Elsewhere they are read in the locale's
+    encoding, which is how a pipe opened in text mode reads them. A byte that is
+    not valid in the encoding is kept as its ``\\xNN`` escape instead of raising,
+    so git's exit status decides the result and its message stays readable. Line
+    endings are read as text mode reads them: ``\\r\\n`` and ``\\r`` become ``\\n``.
+
+    Args:
+        raw: The bytes git wrote to stdout or to stderr.
+        windows: Read as on Windows; ``None`` asks the platform.
+    """
+
+    if windows is None:
+        windows = sys.platform == "win32"
+    encoding = "utf-8" if windows else locale.getpreferredencoding(False)
+    text = raw.decode(encoding, "backslashreplace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _git_paths_text(raw: bytes, *, windows: Optional[bool] = None) -> str:
+    """The paths in what ``git ls-files -z`` wrote, decoded as names are.
+
+    On Windows git writes UTF-8, so the bytes are read as UTF-8, with a byte that
+    is not valid UTF-8 kept as a lone surrogate. Elsewhere ``os.fsdecode`` reads
+    them, and encoding a path back gives the bytes git wrote. No line ending is
+    translated: a path keeps every byte git wrote, so ``os.lstat`` finds it.
+
+    Args:
+        raw: The bytes git wrote to stdout.
+        windows: Read as on Windows; ``None`` asks the platform.
+    """
+
+    if windows is None:
+        windows = sys.platform == "win32"
+    if windows:
+        return raw.decode("utf-8", "surrogateescape")
+    return os.fsdecode(raw)
+
+
+class _GitRun(subprocess.CompletedProcess[str]):
+    """A git command of a delivery that has finished, read as text.
+
+    ``stdout`` and ``stderr`` are git's messages as ``_git_message_text`` reads
+    them. ``stdout_bytes`` is stdout as git wrote it, for the one output that is a
+    list of paths and is read by ``_git_paths_text``.
+    """
+
+    def __init__(
+        self,
+        args: List[str],
+        returncode: int,
+        stdout: str,
+        stderr: str,
+        stdout_bytes: bytes,
+    ) -> None:
+        super().__init__(args, returncode, stdout, stderr)
+        self.stdout_bytes = stdout_bytes
+
+
 def _run_git(
     cmd: List[str], *, env: Dict[str, str], grows_in: Optional[Path] = None
 ) -> subprocess.CompletedProcess[str]:
@@ -1271,10 +1336,14 @@ def _run_git(
     git runs in a process group of its own, with no stdin, so that on expiry the
     helpers it started (ssh, ``git-remote-https``) are stopped with it.
 
-    git's output is read as text, and a byte that is not valid in the encoding
-    (a path or a remote's message written in another one) is kept as its
-    ``\\xNN`` escape instead of raising, so git's exit status decides the result
-    and its message stays readable.
+    git's output is read as bytes. The result's ``stdout`` and ``stderr`` are its
+    messages as text (``_git_message_text``): UTF-8 on Windows, where git writes
+    UTF-8 whatever the code page is, and the locale's encoding elsewhere. A byte
+    that is not valid in the encoding (a path or a remote's message written in
+    another one) is kept as its ``\\xNN`` escape instead of raising, so git's exit
+    status decides the result and its message stays readable. stdout's bytes are
+    kept as git wrote them in ``stdout_bytes``, for a listing of paths
+    (``_git_paths_text``).
 
     Raises:
         GitTimeoutError: when the command runs past the timeout.
@@ -1304,26 +1373,35 @@ def _run_git(
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
-        errors="backslashreplace",
         env=env,
         **group,
     )
     _register_group(process)
     deadline = time.monotonic() + GIT_TIMEOUT_SECONDS
     try:
-        return _await_git(cmd, process, deadline, grows_in)
+        finished = _await_git(cmd, process, deadline, grows_in)
     finally:
         _unregister_group(process)
+    return _GitRun(
+        cmd,
+        finished.returncode,
+        _git_message_text(finished.stdout),
+        _git_message_text(finished.stderr),
+        finished.stdout,
+    )
 
 
 def _await_git(
     cmd: List[str],
-    process: "subprocess.Popen[str]",
+    process: "subprocess.Popen[bytes]",
     deadline: float,
     grows_in: Optional[Path],
-) -> subprocess.CompletedProcess[str]:
-    """Wait for ``process``, a git command of a delivery, within its deadline."""
+) -> subprocess.CompletedProcess[bytes]:
+    """Wait for ``process``, a git command of a delivery, within its deadline.
+
+    Returns:
+        The exit status and what git wrote to each pipe, as bytes.
+    """
     try:
         while True:
             remaining = deadline - time.monotonic()
@@ -1345,7 +1423,12 @@ def _await_git(
         with contextlib.suppress(subprocess.TimeoutExpired):
             process.communicate(timeout=10)
         subcommand = next(
-            (part for part in cmd if part in ("clone", "fetch", "checkout")), "command"
+            (
+                part
+                for part in cmd
+                if part in ("clone", "rev-parse", "fetch", "checkout", "ls-files")
+            ),
+            "command",
         )
         raise GitTimeoutError(
             f"git {subcommand} did not finish within {GIT_TIMEOUT_SECONDS} seconds and "
@@ -2221,8 +2304,23 @@ def _with_the_disk_advice(
 _COLLIDED_PATHS_MARKER = "the following paths have collided"
 
 
-#: Most paths one warning about merged paths names; the rest are counted.
+#: Most paths a warning about lost paths, or set_source_git's answer, names; the
+#: rest are counted.
 _MERGED_PATHS_NAMED = 20
+
+
+def _named_lost_paths(paths: List[str]) -> str:
+    """How a warning names the repository paths a volume could not write.
+
+    The first ``_MERGED_PATHS_NAMED`` of ``paths``, each as Python's ``repr``
+    writes it, so a control character in a name the repository chose is written
+    as its escape; then how many more there are, when there are more.
+    """
+
+    shown = ", ".join(repr(path) for path in paths[:_MERGED_PATHS_NAMED])
+    if len(paths) > _MERGED_PATHS_NAMED:
+        shown += f", and {len(paths) - _MERGED_PATHS_NAMED} more"
+    return shown
 
 
 def _unquoted(name: str) -> str:
@@ -2244,13 +2342,15 @@ def _report_collided_paths(stderr: str) -> List[str]:
         The paths git named, in the order it listed them, as plain names (the
         quotes git puts around each are taken off), so the client that asked for
         the delivery can be told which paths its tree lacks. Empty when git
-        reported no collision. The warning names them as git quoted them.
+        reported no collision. The warning names the first twenty
+        (``_MERGED_PATHS_NAMED``), as Python's ``repr`` writes them, and counts
+        the rest.
     """
     _, marker, tail = stderr.partition(_COLLIDED_PATHS_MARKER)
     if not marker:
         return []
     named = [
-        line.strip()
+        _unquoted(line.strip())
         for line in tail.splitlines()
         if line.startswith("  ") and line.strip()
     ]
@@ -2258,9 +2358,9 @@ def _report_collided_paths(stderr: str) -> List[str]:
         "git delivered one file of each group of repository paths that differ "
         "only in case or Unicode normalization on this volume; the delivered "
         "tree lacks the others of: %s",
-        ", ".join(named) or "(git named none)",
+        _named_lost_paths(named) or "(git named none)",
     )
-    return [_unquoted(name) for name in named]
+    return named
 
 
 def _lstat_inside(target: Path, relative: str) -> Optional[os.stat_result]:
@@ -2326,14 +2426,21 @@ def _merged_paths(target: Path, listed: str) -> List[str]:
     On a volume that tells the names apart nothing is found, so a tree the volume
     delivers whole is delivered as before.
 
-    Two limits come with the method. A name that ``_run_git`` does not read back
-    as git wrote it (bytes the locale's encoding cannot decode become ``\\xNN``
-    text, and a carriage return becomes a newline) can read as missing when it
-    shares a group, and its group is then named though the volume merged nothing.
-    A fold the volume applies that ``NFC`` plus ``casefold`` does not (a name that
-    only a trailing dot or space, or a reserved name, distinguishes on some
-    volumes) is not seen. Paths are looked at, never read: no file content is
-    opened.
+    ``listed`` is git's listing as ``_git_paths_text`` decodes it, so on POSIX
+    every path is looked up as git wrote it, a carriage return and a byte that is
+    not valid UTF-8 included. Three limits come with the method:
+
+    - A name git writes on Windows in bytes that are not valid UTF-8 (one holding
+      an unpaired surrogate) is looked up under its escape, and can read as
+      missing when it shares a group, so its group is then named though the
+      volume merged nothing.
+    - Where the file system's encoding is not UTF-8, two spellings that differ
+      only in a letter outside ASCII are not grouped.
+    - A fold the volume applies that ``NFC`` plus ``casefold`` does not (a name
+      that only a trailing dot or space, or a reserved name, distinguishes on
+      some volumes) is not seen.
+
+    Paths are looked at, never read: no file content is opened.
 
     Returns:
         The paths of every merged group, every member of it (the one written and
@@ -2378,7 +2485,15 @@ def _report_merged_paths(
             what="git ls-files",
             error_type=McpErrorType.GIT_CHECKOUT_FAILED.value,
         )
-    except (GitCommandError, GitTimeoutError) as e:
+    except GitTimeoutError as e:
+        _logger.warning(
+            "git ls-files ran past its time limit while looking for repository "
+            "paths this volume merged (%s); the paths it merged, if any, are "
+            "not named",
+            e,
+        )
+        return []
+    except GitCommandError as e:
         _logger.warning(
             "git ls-files could not be run to look for repository paths this "
             "volume merged (%s); the paths it merged, if any, are not named",
@@ -2393,16 +2508,19 @@ def _report_merged_paths(
             listing.stderr.strip() or listing.stdout.strip() or "(no message)",
         )
         return []
-    merged = _merged_paths(target, listing.stdout)
+    # A result that is not _run_git's own carries only text, and it is read as it is.
+    listed = (
+        _git_paths_text(listing.stdout_bytes)
+        if isinstance(listing, _GitRun)
+        else listing.stdout
+    )
+    merged = _merged_paths(target, listed)
     if merged:
-        shown = ", ".join(repr(path) for path in merged[:_MERGED_PATHS_NAMED])
-        if len(merged) > _MERGED_PATHS_NAMED:
-            shown += f", and {len(merged) - _MERGED_PATHS_NAMED} more"
         _logger.warning(
             "git delivered one file of each group of repository paths that differ "
             "only in case or Unicode normalization on this volume; the delivered "
             "tree lacks the others of: %s",
-            shown,
+            _named_lost_paths(merged),
         )
     return merged
 

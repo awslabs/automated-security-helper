@@ -144,6 +144,18 @@
   deprecated `ASH_OCI_RUNNER`), such as `./bin/docker`, is refused with exit 3 instead of
   being run from the working directory, which is usually the repository being scanned.
   The same path given as `-OCIRunner` is used as written, as before.
+- **`set_source_git` names the repository paths the server's volume could not write.**
+  On a volume that folds case or Unicode normalization, as Windows and macOS volumes
+  usually do, git writes one file of each group of repository paths that differ only
+  that way, and the delivery succeeded with no word of the others. The response now
+  names the paths of every such group in `collided_paths` (the first 20, each control
+  character written as its escape) and counts them in `collided_paths_total`, and the
+  server logs one warning. For a ref, whose checkout prints no report of its own, one
+  read-only `git ls-files` follows the checkout; a listing that fails or times out is
+  logged and the delivery still succeeds. git's output is now read as bytes and decoded
+  as UTF-8 on Windows, so a path with a letter outside ASCII is grouped and named as git
+  wrote it whatever the system's code page; outside Windows the listing also keeps a
+  carriage return, or a byte that is not valid UTF-8, in a path as git wrote it.
 
 ### Features
 

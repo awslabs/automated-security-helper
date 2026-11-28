@@ -166,7 +166,7 @@ logger = ASH_LOGGER
 #: Runs ``set_source_git``. A scan or any other ``asyncio.to_thread`` caller shares
 #: the loop's default executor, so a clone that waits on a slow remote would take
 #: a worker a scan needs; clones get their own, bounded. A clone holds a worker for
-#: up to three git commands of 10 minutes each, so this pool is kept apart from
+#: up to four git commands of 10 minutes each, so this pool is kept apart from
 #: the one the quick deliveries use: sessions are cheap to open, and
 #: ``CLONE_MAX_WORKERS`` cloning sessions fill it without delaying a chunk, a
 #: clear or a finalize of any tenant.
@@ -2936,18 +2936,31 @@ async def set_source_git(
     or checkout that fails for want of space returns git's own message, with
     that advice added when the session has a delivered source to free.
 
-    Each git command (the clone, and for a ref the fetch and the checkout) has
-    10 minutes. One that runs longer is stopped, nothing is kept, and the call
-    fails with error_type clone_timed_out. A clone that passes the archive size
-    or entry limits is refused with error_type clone_too_large, which means the
-    limits only: shrink the request (a smaller repository or a lower depth). A
-    clone whose tree cannot be read, while git runs or once it has exited, is
-    refused with error_type clone_tree_unreadable, which is a server-side
-    fault, not a size to reduce. If this call is cancelled, the clone finishes
-    or times out on the server and the session reads busy until then.
+    Each git command (the clone, the check that a clone without a ref holds a
+    commit, and for a ref the fetch and the checkout) has 10 minutes. One that
+    runs longer is stopped, nothing is kept, and the call fails with error_type
+    clone_timed_out. For a ref, one read-only git ls-files then lists the paths
+    the checkout wrote, to find the ones the volume merged; it has 10 minutes of
+    its own, and a listing that fails or runs longer is logged on the server
+    while the delivery succeeds without collided_paths. A clone that passes the
+    archive size or entry limits is refused with error_type clone_too_large,
+    which means the limits only: shrink the request (a smaller repository or a
+    lower depth). A clone whose tree cannot be read, while git runs or once it
+    has exited, is refused with error_type clone_tree_unreadable, which is a
+    server-side fault, not a size to reduce. If this call is cancelled, the
+    clone finishes or times out on the server and the session reads busy until
+    then.
 
     Returns:
-        Dict with success and source_dir, or success=False with error and
+        Dict with success and source_dir. When the server's volume could not
+        write every path of the tree (a volume that folds case or Unicode
+        normalization writes one file of each group of paths that differ only
+        that way), the delivery still succeeds, and the dict also has
+        collided_paths, the paths of every such group (the one written and the
+        ones the tree lacks; the first 20, each control character written as
+        its escape), and collided_paths_total, how many there are in all.
+
+        Otherwise success=False with error and
         error_type: clone_url_not_permitted, clone_ref_not_permitted (a ref
         beginning with '-' or holding a control character or a lone surrogate),
         invalid_clone_depth (below 1 or above 1000), invalid_session_id,

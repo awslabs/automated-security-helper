@@ -104,7 +104,7 @@ class _FakeProcess:
     pid = 4242
 
     def communicate(self, timeout=None):
-        return "", ""
+        return b"", b""
 
     def poll(self):
         return 0
