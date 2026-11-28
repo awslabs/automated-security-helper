@@ -9,8 +9,8 @@ every positive test below, so the tests plant what must change a cell or be refu
 fixture page whose GitLab block names another Python, a recipe with one tool taken out, a
 CI kind or a ``workflow_call`` workflow with no row, a cited fact whose needle is gone, a
 ``runs-on`` label that the runner-label table does not list, a pipeline marked as run by
-no runner. Each plant has a control beside it that shows the same tree passing, so a
-refusal is the plant's and not the fixture's.
+no runner, a page only a Docs CI Runners leg names. Each plant has a control beside it
+that shows the same tree passing, so a refusal is the plant's and not the fixture's.
 
 The fixtures are small trees in a temporary directory. The collector is given a small
 registry and display table to read them against, so a fixture holds two CI kinds, not
@@ -162,6 +162,59 @@ def unrun_gitlab_block():
         "    - ash scan --mode local --no-progress --fail-on-findings\n"
         "```\n\n"
     )
+
+
+#: A page an ``act`` leg names that is no guide page. The real workflow runs the GitHub
+#: Actions pipelines of getting-started/ci.md and scale-large-repos.md as well.
+SECOND = "docs/content/getting-started/ci.md"
+LEGS_WITH_SECOND = (("gitlab-ci-local", GITLAB), ("act", GITHUB), ("act", SECOND))
+LEGS_WITHOUT_SECOND = (("gitlab-ci-local", GITLAB), ("act", GITHUB))
+RUNNABLE_GITHUB_MARKER = "<!-- doctest: config kind=github-actions -->\n"
+UNRUN_GITHUB_MARKER = (
+    "<!-- doctest: config kind=github-actions runner=none "
+    'reason="installs a released ASH, which the runner cannot swap for the build '
+    'under test" -->\n'
+)
+
+
+def github_block(marker=RUNNABLE_GITHUB_MARKER):
+    """A complete GitHub Actions workflow that calls the reusable scan workflow."""
+    return (
+        f"\n{marker}"
+        "```yaml\n"
+        "name: ASH\n"
+        "on:\n"
+        "  pull_request:\n"
+        "jobs:\n"
+        "  ash:\n"
+        "    uses: awslabs/automated-security-helper/.github/workflows/run-ash-security-scan.yml@v3.8.0\n"
+        "    with:\n"
+        "      ash-version: v3.8.0\n"
+        "```\n\n"
+    )
+
+
+def second_page():
+    """A page that is no guide page and holds one runnable GitHub Actions pipeline."""
+    return "# Get started in CI\n" + github_block()
+
+
+def github_actions_args(m):
+    """The fixtures' registry and display table with a GitHub Actions kind added: its
+    local runner is act and its guide page is GITHUB."""
+    args = fixture_args(m)
+    registries, display = args["registries"], args["display"]
+    return {
+        "registries": m.Registries(
+            kinds=registries.kinds | {"github-actions"},
+            runners={**registries.runners, "github-actions": ("act",)},
+            events={**registries.events, "github-actions": ("pull_request", "push")},
+        ),
+        "display": {
+            **display,
+            "github-actions": m.CiSystem("GitHub Actions", GITHUB, False),
+        },
+    }
 
 
 def azure_page(
@@ -669,6 +722,101 @@ def test_a_system_with_a_run_pipeline_beside_an_unrun_one_is_still_run(tmp_path)
 
     assert cells["docs_examples"] == "run by its local runner"
     assert cells["tested"].startswith("tested on pull_request in Docs CI Runners")
+
+
+# ---------------------------------------------------------------------------
+# Pages the Docs CI Runners legs name
+# ---------------------------------------------------------------------------
+
+
+def github_cells(m, root):
+    """The github-actions row of the CI systems matrix for the fixture tree at ``root``."""
+    systems, _w, _r = build(m, root, **github_actions_args(m))
+    return cells_of(systems, "github-actions")
+
+
+def test_a_system_whose_guide_page_pipelines_are_all_unrun_is_run_by_a_leg_page(
+    tmp_path,
+):
+    m = collector_module()
+    files = {
+        GITHUB: guide_page(extra=github_block(UNRUN_GITHUB_MARKER)),
+        SECOND: second_page(),
+        RUNNERS: runners_workflow(legs=LEGS_WITH_SECOND),
+    }
+
+    cells = github_cells(m, plant(tmp_path, files))
+
+    # act still runs the pipeline of the second page on every pull request.
+    assert cells["docs_examples"] == "run by its local runner"
+    assert cells["tested"] == "tested on pull_request in Docs CI Runners, path-filtered"
+
+
+def test_a_system_whose_guide_page_holds_no_pipeline_is_run_by_a_leg_page(tmp_path):
+    m = collector_module()
+    files = {
+        GITHUB: guide_page(),
+        SECOND: second_page(),
+        RUNNERS: runners_workflow(legs=LEGS_WITH_SECOND),
+    }
+
+    cells = github_cells(m, plant(tmp_path, files))
+
+    assert cells["docs_examples"] == "run by its local runner"
+    assert cells["tested"] == "tested on pull_request in Docs CI Runners, path-filtered"
+
+
+def test_a_page_no_leg_names_does_not_decide_the_cells(tmp_path):
+    m = collector_module()
+    files = {
+        GITHUB: guide_page(extra=github_block(UNRUN_GITHUB_MARKER)),
+        SECOND: second_page(),
+        RUNNERS: runners_workflow(legs=LEGS_WITHOUT_SECOND),
+    }
+
+    cells = github_cells(m, plant(tmp_path, files))
+
+    # The second page holds a runnable pipeline, but no leg runs that page.
+    assert cells["docs_examples"] == "static checks only"
+    assert cells["tested"] == NOT_RUN
+
+
+def test_the_recipe_cells_do_not_move_when_a_leg_names_another_page(tmp_path):
+    m = collector_module()
+    files = {GITHUB: guide_page(extra=github_block(UNRUN_GITHUB_MARKER))}
+    named = {
+        **files,
+        SECOND: second_page(),
+        RUNNERS: runners_workflow(legs=LEGS_WITH_SECOND),
+    }
+    unnamed = {
+        **files,
+        SECOND: second_page(),
+        RUNNERS: runners_workflow(legs=LEGS_WITHOUT_SECOND),
+    }
+
+    args = github_actions_args(m)
+    *_, with_leg = build(m, plant(tmp_path / "named", named), **args)
+    *_, without_leg = build(m, plant(tmp_path / "unnamed", unnamed), **args)
+
+    assert [dict(row.cells) for row in with_leg.rows] == [
+        dict(row.cells) for row in without_leg.rows
+    ]
+    assert with_leg.notes == without_leg.notes
+
+
+def test_a_leg_that_names_a_page_that_does_not_exist_is_refused_naming_the_page(
+    tmp_path,
+):
+    m, md = collector_module(), model()
+    gone = "docs/content/gone.md"
+    args = github_actions_args(m)
+    named = {SECOND: second_page(), RUNNERS: runners_workflow(legs=LEGS_WITH_SECOND)}
+    build(m, plant(tmp_path / "control", named), **args)
+
+    missing = runners_workflow(legs=(("gitlab-ci-local", GITLAB), ("act", gone)))
+    with pytest.raises(md.ModelError, match=re.escape(gone)):
+        build(m, plant(tmp_path / "plant", {RUNNERS: missing}), **args)
 
 
 # ---------------------------------------------------------------------------
