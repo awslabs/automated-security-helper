@@ -2155,6 +2155,117 @@ def test_a_record_read_back_from_its_summary_is_the_record_it_described():
     assert read_back.sentence("cdk-nag") == record.sentence("cdk-nag")
 
 
+def _across_a_boundary(record: IngestRecord) -> Any:
+    """The record as the process that made it hands it on: its summary, as JSON."""
+    return json.loads(json.dumps(record.summary()))
+
+
+def test_a_code_with_a_capital_letter_is_read_back():
+    """The part tables build a code from the name of the field they repair, so it
+    keeps that name's capitals. A record that cannot read such a code back reads as
+    if it had noted nothing."""
+    record = IngestRecord()
+    record.note("dropped", "workItemUris_entry_unreadable", (*_R0, "workItemUris", 0))
+
+    read_back = IngestRecord.from_summary(_across_a_boundary(record))
+
+    assert read_back.summary() == record.summary()
+    assert (read_back.repaired, read_back.left_out) == (1, 0)
+
+
+def _codes_the_part_tables_build() -> list[Any]:
+    """Every code the SARIF result table and the CycloneDX component table build
+    from the name of a field, as the builders themselves build it."""
+    built = []
+    for field in sorted(scanner_output_ingest._RESULT_FIELDS):
+        change = scanner_output_ingest._result_change((*_R0, field))
+        assert change is not None, field
+        built.append(pytest.param(change.code, id=f"result {field}"))
+    for field in sorted(scanner_output_ingest._RESULT_LISTS):
+        for tail, what in (((), "list"), ((0,), "entry")):
+            change = scanner_output_ingest._result_change((*_R0, field, *tail))
+            assert change is not None, field
+            built.append(pytest.param(change.code, id=f"result {field} {what}"))
+    for field in sorted(scanner_output_ingest._CDX_COMPONENT_FIELDS):
+        for tail, what in (((), "field"), ((0,), "entry")):
+            change = scanner_output_ingest._component_change(
+                ("components", 0, field, *tail), 2
+            )
+            assert change is not None, field
+            built.append(pytest.param(change.code, id=f"component {field} {what}"))
+    return built
+
+
+@pytest.mark.parametrize("code", _codes_the_part_tables_build())
+def test_every_code_a_part_table_builds_is_read_back(code):
+    record = IngestRecord()
+    record.note("dropped", code, (*_R0, "rank"))
+
+    read_back = IngestRecord.from_summary(_across_a_boundary(record))
+
+    assert read_back.summary() == record.summary(), code
+
+
+def test_what_a_real_sarif_read_noted_is_read_back_whole():
+    """One work item uri that is not a URL is dropped under a code with a capital in
+    it; the record of that read comes back from the wire as it went."""
+    record = check_repair_case(_case_named("one work item uri that is not a URL"))
+
+    read_back = IngestRecord.from_summary(_across_a_boundary(record))
+
+    assert read_back.summary() == record.summary()
+    assert read_back.sentence("gitleaks") == record.sentence("gitleaks")
+
+
+def test_what_a_real_cyclonedx_read_noted_is_read_back_whole():
+    record = check_cdx_repair_case(
+        _cdx_case_named("external reference of a type the spec does not define")
+    )
+
+    read_back = IngestRecord.from_summary(_across_a_boundary(record))
+
+    assert read_back.summary() == record.summary()
+    assert read_back.format_name == "CycloneDX"
+    assert read_back.sentence("syft") == record.sentence("syft")
+
+
+def test_a_record_read_back_from_its_summary_keeps_its_format():
+    """The sentence names the format, so a record that crossed without it said
+    that SARIF does not allow a part of a bill of materials."""
+    record = IngestRecord()
+    record.format_name = "CycloneDX"
+    record.note("rewritten", "number_as_text", ("components", 0, "purl"))
+
+    read_back = IngestRecord.from_summary(_across_a_boundary(record))
+
+    assert read_back.format_name == "CycloneDX"
+    assert "CycloneDX does not allow" in (read_back.sentence("syft") or "")
+    assert read_back.sentence("syft") == record.sentence("syft")
+    assert read_back.summary() == record.summary()
+
+
+def test_the_summary_of_a_sarif_record_does_not_name_a_format():
+    record = IngestRecord()
+    record.note("dropped", "unknown_key", ("runs", 0))
+
+    assert "format_name" not in (record.summary() or {})
+    assert IngestRecord.from_summary(_across_a_boundary(record)).format_name == "SARIF"
+
+
+@pytest.mark.parametrize(
+    "named",
+    ["SPDX", "cyclonedx", "", 5, None, ["CycloneDX"], {"a": 1}],
+    ids=["other-format", "other-case", "empty", "number", "null", "list", "object"],
+)
+def test_a_format_the_module_does_not_name_is_read_as_sarif(named):
+    wire = {
+        "changes": [{"action": "dropped", "code": "a_b", "count": 1}],
+        "format_name": named,
+    }
+
+    assert IngestRecord.from_summary(wire).format_name == "SARIF"
+
+
 @pytest.mark.parametrize(
     "junk",
     [
@@ -2196,10 +2307,28 @@ def test_nothing_is_read_from_what_is_not_a_summary(junk):
         {"action": "dropped", "code": "a_b", "pointer": 3},
         {"action": "dropped", "code": "a_b", "pointer": "x" * 500},
         {"action": "dropped", "code": "a_b", "pointer": "two\nlines"},
-        {"action": ["dropped"], "code": "a_b", "pointer": "x"},
-        {"action": "dropped", "code": "A B", "pointer": "x"},
-        {"action": "dropped", "code": "a_b", "pointer": "x", "rule_id": "has space"},
+        {"action": ["dropped"], "code": "a_b", "pointer": "risks/0"},
+        {"action": "dropped", "code": "A B", "pointer": "risks/0"},
+        {
+            "action": "dropped",
+            "code": "a_b",
+            "pointer": "risks/0",
+            "rule_id": "has space",
+        },
         "text",
+        # A pointer is read only in the shapes this module writes: a path, a name
+        # and a host are none of them, whether or not a scope label comes first.
+        {
+            "action": "dropped",
+            "code": "a_b",
+            "pointer": "template 1: /home/user/prod.yaml",
+        },
+        {"action": "dropped", "code": "a_b", "pointer": "/home/user/prod.yaml"},
+        {"action": "dropped", "code": "a_b", "pointer": "prod.yaml"},
+        {"action": "dropped", "code": "a_b", "pointer": "alice/0"},
+        {"action": "dropped", "code": "a_b", "pointer": "risks//0"},
+        {"action": "dropped", "code": "a_b", "pointer": "template prod: risks/0"},
+        {"action": "dropped", "code": "a_b", "pointer": "template 1: "},
     ],
     ids=[
         "pointer-that-is-a-number",
@@ -2209,6 +2338,13 @@ def test_nothing_is_read_from_what_is_not_a_summary(junk):
         "code-with-a-space",
         "rule-id-that-is-not-an-id",
         "element-that-is-text",
+        "pointer-that-is-a-path-under-a-scope",
+        "pointer-that-is-a-path",
+        "pointer-that-is-a-file-name",
+        "pointer-naming-what-no-model-defines",
+        "pointer-with-an-empty-name",
+        "scope-that-is-a-name",
+        "scope-with-no-pointer",
     ],
 )
 def test_an_element_that_is_not_one_a_record_names_is_not_read(element):
@@ -2222,6 +2358,35 @@ def test_an_element_that_is_not_one_a_record_names_is_not_read(element):
     assert summary is not None
     assert summary["repaired"] == 1
     assert summary["elements"] == []
+
+
+@pytest.mark.parametrize(
+    "pointer",
+    [
+        "(document)",
+        "runs/0/results/3",
+        "runs/0/results/0/*",
+        "results/*/0/message",
+        "pluginReports/0/violations/1/ruleName",
+        "line_number",
+        "template 3: risks/0/threat_code",
+        "input: results",
+        "template 3: template 2: (document)",
+    ],
+)
+def test_a_pointer_in_a_shape_this_module_writes_is_read(pointer):
+    """The control for the cases above: what they refuse is not what is written."""
+    wire = {
+        "changes": [{"action": "dropped", "code": "a_b", "count": 1}],
+        "elements": [
+            {"action": "dropped", "code": "a_b", "pointer": pointer, "rule_id": None}
+        ],
+    }
+
+    summary = IngestRecord.from_summary(wire).summary()
+
+    assert summary is not None
+    assert [element["pointer"] for element in summary["elements"]] == [pointer]
 
 
 def test_the_counts_of_a_record_read_back_are_the_ones_its_parts_add_up_to():

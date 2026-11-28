@@ -98,6 +98,10 @@ _RULE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 #: any looser pattern.
 _SCOPE_LABEL = re.compile(r"^[a-z]+ [0-9]{1,6}(\.[0-9]{1,6})?$")
 
+#: The formats a record says it read, as ``ingest_sarif`` and ``ingest_cyclonedx``
+#: name them. A summary read back from JSON names one of these or none.
+_FORMAT_NAMES = frozenset({"SARIF", "CycloneDX"})
+
 #: The field names of the tool reports the converters read, which a pointer may
 #: write as they are when the SARIF and CycloneDX models do not define them (npm
 #: audit's ``via``, GuardDog's ``risks`` and its ``threat_*`` fields, detect-secrets'
@@ -133,7 +137,10 @@ _Fallback = TypeVar("_Fallback")
 
 #: A record's kinds of change, as ``summary`` writes them.
 _ACTIONS = frozenset({"dropped", "rewritten", "left_out"})
-_CODE = re.compile(r"^[a-z][a-z0-9_:]{0,95}$")
+
+#: What a change's code may look like. The part tables build a code from the name
+#: of the field they repair, and keep its capitals (``workItemUris_entry_unreadable``).
+_CODE = re.compile(r"^[a-z][A-Za-z0-9_:]{0,95}$")
 
 _BOM_BYTES = b"\xef\xbb\xbf"
 _BOM_TEXT = _BOM_BYTES.decode("utf-8")
@@ -228,6 +235,37 @@ def _known_names() -> frozenset[str]:
                         names.add(alias)
     names.discard("root")
     return frozenset(names) | _TOOL_FIELDS
+
+
+#: A list index, as a pointer writes it.
+_INDEX = re.compile(r"[0-9]+")
+
+
+def _is_a_pointer(text: str) -> bool:
+    """Whether *text* is a pointer this module writes.
+
+    :meth:`IngestRecord.note` and :meth:`IngestRecord.absorb` write scope labels
+    (each a word and an ordinal, or ``input``, and then ``: ``) and then
+    ``(document)`` or names joined by ``/``, each a list index, ``*`` or a name the
+    models and the converters define (:func:`_known_names`). A path, a host or a
+    user name is none of these, so a summary that carries one is not one this
+    module wrote.
+    """
+    body = text
+    while True:
+        label, colon, rest = body.partition(": ")
+        if not colon:
+            break
+        if label != "input" and not _SCOPE_LABEL.fullmatch(label):
+            return False
+        body = rest
+    if body == "(document)":
+        return True
+    known = _known_names()
+    return all(
+        _INDEX.fullmatch(token) is not None or token == "*" or token in known
+        for token in body.split("/")
+    )
 
 
 class IngestRecord:
@@ -339,7 +377,7 @@ class IngestRecord:
         """The record as plain JSON, or ``None`` when nothing was noted."""
         if not self._counts:
             return None
-        return {
+        summary: dict[str, Any] = {
             "results_read": self.results_read,
             "repaired": self.repaired,
             "left_out": self.left_out,
@@ -353,6 +391,13 @@ class IngestRecord:
             ],
             "elements_not_listed": self._not_listed,
         }
+        if self.format_name != "SARIF":
+            # Only a document that is not SARIF says what it is, so the summary of
+            # every SARIF reader keeps the shape it had. The sentence names the
+            # format (``sentence``), and a record read back from a summary
+            # (``from_summary``) names it again only if the summary said it.
+            summary["format_name"] = self.format_name
+        return summary
 
     def sentence(self, source: str | None = None) -> str | None:
         """One line for a log or a reason: counts and kinds, no value, no path.
@@ -496,11 +541,15 @@ class IngestRecord:
         For a record that crossed a process boundary. A summary that is not of the
         shape ``summary`` writes, or a part of one that is not, is not read: the
         result holds the parts that are, and the counts it reports are the ones
-        those parts add up to.
+        those parts add up to. A pointer is read only in a form this module writes
+        (:func:`_is_a_pointer`), and a format only when it is one it names.
         """
         record = cls()
         if not isinstance(summary, dict):
             return record
+        named = summary.get("format_name")
+        if isinstance(named, str) and named in _FORMAT_NAMES:
+            record.format_name = named
         read = summary.get("results_read")
         if type(read) is int and read >= 0:
             record.results_read = read
@@ -537,8 +586,8 @@ class IngestRecord:
                 and isinstance(code, str)
                 and _CODE.fullmatch(code)
                 and isinstance(pointer, str)
-                and pointer.isprintable()
                 and len(pointer) <= _MAX_POINTER
+                and _is_a_pointer(pointer)
                 and (
                     rule is None or (isinstance(rule, str) and _RULE_ID.fullmatch(rule))
                 )
