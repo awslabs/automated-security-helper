@@ -205,10 +205,11 @@ def test_incompatible_project_pins_are_ignored_rather_than_refused(
     tmp_path, tmp_path_factory, monkeypatch, semgrep_base
 ):
     """A project's own config does not choose tool_version, so its pin is not
-    recorded and cannot conflict with another project's. Each project enables
-    semgrep in so many words (it is off by default on Windows, which publishes no
-    build), so the absence of a pin is the rule at work on every platform and not
-    a scanner that is off."""
+    recorded and cannot conflict with another project's. Semgrep is off by default
+    on Windows, which publishes no build, and a project's config cannot turn on a
+    scanner the operator's base leaves off, so the operator's override turns it on:
+    the absence of a pin is the rule at work on every platform and not a scanner
+    that is off. The base-off run holds the base at semgrep off everywhere."""
     _semgrep_base(semgrep_base, tmp_path_factory, monkeypatch)
     _project(
         tmp_path,
@@ -224,7 +225,9 @@ def test_incompatible_project_pins_are_ignored_rather_than_refused(
     )
     workspace = _workspace(tmp_path, ["api", "web"])
 
-    plan = resolve_workspace(workspace)
+    plan = resolve_workspace(
+        workspace, config_overrides=("scanners.semgrep.enabled=true",)
+    )
 
     projects = _by_key(plan)
     for key in ("api", "web"):
@@ -238,8 +241,10 @@ def test_the_operators_override_pins_every_project(
     tmp_path, tmp_path_factory, monkeypatch, semgrep_base
 ):
     """The pin is recorded only for a scanner that is on, and semgrep's own default
-    is off on Windows (it publishes no Windows build), so each project enables it
-    in so many words: the override's pin is the subject, not the platform."""
+    is off on Windows (it publishes no Windows build), and a project's own config
+    cannot turn on a scanner the operator's base leaves off, so the operator's
+    override turns it on beside the pin: the override's pin is the subject, not the
+    platform. The base-off run holds the base at semgrep off everywhere."""
     _semgrep_base(semgrep_base, tmp_path_factory, monkeypatch)
     _project(
         tmp_path,
@@ -257,7 +262,10 @@ def test_the_operators_override_pins_every_project(
 
     plan = resolve_workspace(
         workspace,
-        config_overrides=("scanners.semgrep.options.tool_version=>=1.130.0",),
+        config_overrides=(
+            "scanners.semgrep.enabled=true",
+            "scanners.semgrep.options.tool_version=>=1.130.0",
+        ),
     )
 
     projects = _by_key(plan)

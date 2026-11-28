@@ -700,7 +700,10 @@ def test_a_workspace_refuses_a_version_a_pair_may_apply_that_clashes_with_a_pin(
     with pytest.raises(WorkspaceDefinitionError) as refused:
         resolve_workspace(
             workspace,
-            config_overrides=("scanners.semgrep.options.tool_version=>=1.130.0",),
+            config_overrides=(
+                "scanners.semgrep.enabled=true",
+                "scanners.semgrep.options.tool_version=>=1.130.0",
+            ),
         )
 
     text = str(refused.value)
@@ -757,7 +760,10 @@ def test_control_a_workspace_of_one_project_plans_a_pair_whose_versions_differ(
 
     plan = resolve_workspace(
         workspace,
-        config_overrides=("scanners.semgrep.options.tool_version=>=1.130.0",),
+        config_overrides=(
+            "scanners.semgrep.enabled=true",
+            "scanners.semgrep.options.tool_version=>=1.130.0",
+        ),
     )
 
     assert [project.key for project in plan.projects] == ["api"]
@@ -869,8 +875,11 @@ TWIN_FILES = [
 _ONE_SECTION = _THRESHOLD + "scanners:\n  Snyk_Code:\n    enabled: true\n"
 # The pin tests pin semgrep through an override. A pin is recorded only for a
 # scanner that is on, and semgrep's own default is off on Windows (it publishes
-# no Windows build), so the project turns it on in so many words: the override's
-# pin is what the test is about, not the platform.
+# no Windows build), and a project's config cannot turn on a scanner the operator's
+# base leaves off, so the operator's override turns it on beside the pin
+# (``scanners.semgrep.enabled=true``): the override's pin is what the test is about,
+# not the platform. _SEMGREP_ON keeps each project's own semgrep section; it does
+# not decide whether semgrep runs.
 _SEMGREP_ON = _ONE_SECTION + "  semgrep:\n    enabled: true\n"
 
 
