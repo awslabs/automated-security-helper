@@ -1091,10 +1091,10 @@ def run_ash_scan_cli_command(
             rich_help_panel="Scan",
             help=(
                 "Deprecated: use --only-scanners to state the whole selection, or "
-                "--add-scanners to add to the mode's default set. Behavior is "
-                "unchanged: specific scanner names to run (additive to the "
-                "precommit set in --mode precommit; the whole selection "
-                "elsewhere). Cannot be combined with --only-scanners."
+                "--add-scanners, which works as this flag does: it adds scanners to "
+                "the default set of --mode precommit, or to the operator's "
+                "default_scanners.only; with neither, the scanners it names are the "
+                "whole selection. Cannot be combined with --only-scanners."
             ),
             envvar="ASH_SCANNERS",
         ),
@@ -1129,12 +1129,12 @@ def run_ash_scan_cli_command(
             "--add-scanners",
             rich_help_panel="Scan",
             help=(
-                "Scanner names to run in addition to the selection the mode and "
-                "config give: in --mode precommit, the five default scanners "
-                "plus the config's precommit keys; elsewhere the same additive "
-                "meaning as --scanners. Repeatable, comma lists accepted. "
-                "Cannot be combined with --only-scanners. --exclude-scanners "
-                "still applies last."
+                "Adds scanners to the default set of --mode precommit, or to the "
+                "operator's default_scanners.only; with neither, the scanners it "
+                "names are the whole selection. In --mode precommit the operator's "
+                "default_scanners and the config's precommit keys change that set "
+                "first. Repeatable, comma lists accepted. Cannot be combined with "
+                "--only-scanners. --exclude-scanners still applies last."
             ),
         ),
     ] = None,
@@ -2318,8 +2318,10 @@ def run_ash_scan_cli_command(
         _fail_usage(
             f"--only-scanners cannot be combined with {legacy_source}, which is "
             "deprecated: --only-scanners already states the whole scanner "
-            "selection. Put every name in --only-scanners, or use "
-            "--add-scanners to add to the mode's default set."
+            "selection. Put every name in --only-scanners, or drop it and use "
+            "--add-scanners, which adds scanners to the default set of --mode "
+            "precommit, or to the operator's default_scanners.only; with "
+            "neither, the scanners it names are the whole selection."
         )
     if scanners and os.environ.get("ASH_IN_CONTAINER", "NO").upper() not in [
         "YES",
@@ -2332,7 +2334,9 @@ def run_ash_scan_cli_command(
         echo(
             "DeprecationWarning: --scanners (and ASH_SCANNERS) is deprecated. "
             "Use --only-scanners to state the whole scanner selection, or "
-            "--add-scanners to add scanners to the mode's default set. "
+            "--add-scanners, which adds scanners to the default set of --mode "
+            "precommit, or to the operator's default_scanners.only; with "
+            "neither, the scanners it names are the whole selection. "
             "--scanners keeps its current behavior.",
             err=True,
         )
