@@ -834,6 +834,14 @@ def test_the_real_rows_say_which_platforms_have_an_mcp_server():
 
 
 @pytest.mark.unit
+def test_the_mcpb_row_has_an_mcp_server_through_its_bundle():
+    s = surf()
+    rows = rows_by_key(s.platform_matrix(s.read_backend_inputs(), s.AGENT_DISPLAY))
+    assert rows["mcpb"]["adds"] == "bundle"
+    assert rows["mcpb"]["mcp"] == "yes"
+
+
+@pytest.mark.unit
 def test_loading_the_transpiler_leaves_sys_path_as_found():
     s = surf()
     before = list(sys.path)
