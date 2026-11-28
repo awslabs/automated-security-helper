@@ -78,9 +78,13 @@ def test_an_output_directory_whose_path_holds_a_line_break_is_not_passed_to_skip
     tmp_path, caplog
 ):
     source = tmp_path / "src"
-    scanner = _scanner(source, source / "out\nput")
 
+    # The scanner is built under the capture level too. Building it logs the output
+    # directory at TRACE, which caplog keeps when an earlier test on the same worker
+    # left the ``ash`` logger at that level (a module-scoped fixture that runs a scan
+    # does), and that line holds the path whole, line break included.
     with caplog.at_level("WARNING"):
+        scanner = _scanner(source, source / "out\nput")
         final_args, _, _ = scanner._execute_scan(source, "source", [])
 
     assert not any(token.startswith("--skip-dirs") for token in final_args), final_args
