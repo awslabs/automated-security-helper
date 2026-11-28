@@ -36,16 +36,19 @@ they are built, so a collector cannot hand the generator a matrix that breaks a 
 
 Per-platform refusals
 ---------------------
-A scanner states that it cannot run on a platform in ``unsupported_platform_reason()``.
-``platform_refusal`` asks it under ``mock.patch("platform.system", ...)``, so the answer
-for Windows is the same on every host that renders the page. That is only sound while an
-override reads the platform through ``platform.system()`` and nowhere else, so
-``override_platform_reads`` finds every other read (``sys.platform``, ``os.name``,
-``platform.uname()`` and the rest, through an alias or a name imported from those
-modules), and a unit test requires none for every scanner the registry ships.
+A scanner that cannot run on a platform has a row in the support register whose behavior
+is to skip it, shipped in the register or declared on the scanner's platforms facet.
+``platform_refusal`` reads that row for the platform it is given, so the answer for
+Windows is the same on every host that renders the page, and it patches nothing. The
+scanner's own ``unsupported_platform_reason()`` is not asked: no scanner ASH ships
+overrides it, and a unit test requires that. ``override_platform_reads`` stays for a
+reviewer who meets a plugin that still does: it finds every read of the host an override
+makes other than ``platform.system()`` (``sys.platform``, ``os.name``, ``platform.uname()``
+and the rest, through an alias or a name imported from those modules).
 
-This module imports only the standard library, so the generator, the docs checks and a
-unit test can all load it without ASH.
+Loading this module imports only the standard library, so the generator, the docs checks
+and a unit test can load it without ASH. ``platform_refusal`` imports the register when
+it is called.
 """
 
 from __future__ import annotations
@@ -60,7 +63,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Protocol
-from unittest import mock
 
 __all__ = [
     "DOCS",
@@ -112,14 +114,18 @@ class ModelError(ValueError):
 # --- the closed vocabulary --------------------------------------------------------
 
 #: The phrases a state cell may hold, as full-match patterns. A phrase with a hole
-#: (``refused: <reason>``) has a pattern that accepts any plain reason. The list is
-#: closed: a new phrase is an edit here, in the same change that renders it.
+#: (``refused: <reason>``, and the ``polyfill:``, ``degraded:`` and ``unsupported:``
+#: cells the support register writes) has a pattern that accepts any plain reason. The
+#: list is closed: a new phrase is an edit here, in the same change that renders it.
 VOCABULARY: tuple[str, ...] = (
     r"yes",
     r"no",
     r"provisioned",
     r"no asset",
     r"refused: \S.*",
+    r"polyfill: \S.*",
+    r"degraded: \S.*",
+    r"unsupported: \S.*",
     r"off by default",
     r"package-defined \(not declared\)",
     r"not declared",
@@ -559,17 +565,23 @@ def check_readme_budget(
 OS_NAMES = ("Linux", "Darwin", "Windows")
 
 
-def platform_refusal(instance: Any, os_name: str) -> str | None:
-    """Why ``instance`` refuses to run on ``os_name``, or None when it does not.
+def platform_refusal(scanner: Any, os_name: str) -> str | None:
+    """Why the support register skips ``scanner`` on ``os_name``, or None.
 
-    One accessor, so a later change that moves the refusals into declared data changes
-    one function. It patches ``platform.system`` for the call, so the answer is the
-    same on every host.
+    ``scanner`` is a scanner class, an instance of one, or a configuration name, and
+    ``os_name`` one of ``OS_NAMES``. The answer is the reason of a register row, shipped
+    or declared by the scanner's class, so it is the same on every host. A subject that
+    names no scanner is a ``ModelError``: an answer of None for the wrong object would
+    show as a scanner that runs everywhere.
     """
     if os_name not in OS_NAMES:
         raise ModelError(f"{os_name!r} is not one of {list(OS_NAMES)}")
-    with mock.patch("platform.system", return_value=os_name):
-        return instance.unsupported_platform_reason()
+    from automated_security_helper.base import scanner_operational_facets as facets
+
+    try:
+        return facets.platform_skip_reason(scanner, os_name.lower())
+    except ValueError as error:
+        raise ModelError(str(error)) from error
 
 
 _HOST_MODULES = frozenset({"sys", "os", "platform", "sysconfig"})
