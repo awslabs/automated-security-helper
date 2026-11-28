@@ -1033,6 +1033,29 @@ def test_the_distribution_fact_is_cited_and_fails_when_its_source_is_reworded(la
 
 
 @pytest.mark.unit
+def test_the_inline_limit_is_cited_to_the_cdk_readme_and_fails_when_it_changes(lab):
+    m = mod()
+    fact = next(f for f in m.CITED if f.key == "inline-template-limit")
+    assert fact.path == "deploy/cdk/README.md"
+    assert f"{m.INLINE_TEMPLATE_BYTES:,} bytes" in " ".join(fact.needles)
+    edit_text(
+        lab / "deploy" / "cdk" / "README.md", "**51,200 bytes**", "**61,200 bytes**"
+    )
+    with pytest.raises(model().ModelError, match="inline-template-limit"):
+        collect(lab)
+
+
+@pytest.mark.unit
+def test_a_limit_constant_that_disagrees_with_its_cited_sentence_is_refused(
+    monkeypatch,
+):
+    m = mod()
+    monkeypatch.setattr(m, "INLINE_TEMPLATE_BYTES", 51_201)
+    with pytest.raises(model().ModelError, match="inline-template-limit"):
+        collect(REPO_ROOT)
+
+
+@pytest.mark.unit
 def test_the_limits_matrix_lists_each_limit_with_its_targets_and_source():
     matrices = collect(REPO_ROOT)
     rows = rows_of(matrices, "aws-target-limits")
@@ -1100,6 +1123,67 @@ def test_the_construct_properties_show_the_values_the_source_states_when_unset()
     assert rows["compute-type"].cells["value"] == "`codebuild.ComputeType.SMALL`"
     assert rows["shard-count"].cells["property"] == "`shardCount`"
     assert "input" not in rows
+
+
+@pytest.mark.unit
+def test_a_default_the_comment_gives_in_words_reads_as_described_in_words():
+    rows = rows_of(collect(REPO_ROOT), PROPERTIES)
+    for key in (
+        "version",
+        "source-repository",
+        "environment-variables",
+        "extra-scan-arguments",
+        "role-policy-statements",
+    ):
+        assert rows[key].cells["value"] == "described in words", key
+
+
+@pytest.mark.unit
+def test_a_quoted_default_reads_as_its_string_in_a_code_span():
+    source = (DEPLOY / "cdk-constructs" / "src" / "ash-scan-step.ts").read_text(
+        encoding="utf-8"
+    )
+    quoted = re.search(r"@default '([^']+)'", source)
+    assert quoted, "the construct source has no quoted @default left to read"
+    value = rows_of(collect(REPO_ROOT), PROPERTIES)["output-directory"].cells["value"]
+    assert value == f"`{quoted.group(1)}`"
+
+
+@pytest.mark.unit
+def test_a_property_whose_comment_has_no_default_tag_reads_not_declared(lab):
+    path = lab / "deploy" / "cdk-constructs" / "src" / "ash-scan-step.ts"
+    text = path.read_text(encoding="utf-8")
+    changed = re.sub(r"[ \t]*\* @default 1\n", "", text, count=1)
+    assert changed != text
+    path.write_text(changed, encoding="utf-8")
+    assert cell(collect(lab), PROPERTIES, "shard-count", "value") == "not declared"
+
+
+@pytest.mark.unit
+def test_the_construct_properties_are_read_through_the_docs_checks_section_reader(
+    monkeypatch,
+):
+    checks = docs_checks()
+    planted = checks.Section(
+        "planted",
+        {"planted": checks.KeySpec(("planted",), default="42", syntax="text")},
+    )
+    monkeypatch.setattr(checks, "typescript_section", lambda of, code: (planted, None))
+    rows = rows_of(collect(REPO_ROOT), PROPERTIES)
+    assert set(rows) == {"planted"}
+    assert rows["planted"].cells["value"] == "`42`"
+
+
+@pytest.mark.unit
+def test_a_props_interface_the_reader_cannot_read_is_refused_with_its_message(
+    monkeypatch,
+):
+    checks = docs_checks()
+    monkeypatch.setattr(
+        checks, "typescript_section", lambda of, code: (None, "planted reader problem")
+    )
+    with pytest.raises(model().ModelError, match="planted reader problem"):
+        collect(REPO_ROOT)
 
 
 @pytest.mark.unit
