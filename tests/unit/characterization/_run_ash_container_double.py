@@ -3,11 +3,13 @@
 
 """The OCI runtime doubles and the machine the container-mode cells run on.
 
-``test_run_ash_container.py``, ``test_build_image.py`` and the routing cells of
-operator paths import these; this module imports no test file. The runtime double
-knows ASH's packaged Dockerfile and build context by path and never touches them;
-``id`` reports ``HOST_UID`` and ``HOST_GID``; ``_FrozenDatetime`` and ``_Sys`` stand
-in for the container module's ``datetime`` and ``sys`` where a cell freezes them.
+``test_build_engine_cells.py`` imports these; this module imports no test file. The
+runtime double knows ASH's packaged Dockerfile and build context by path and never
+touches them; ``id`` reports ``HOST_UID`` and ``HOST_GID``; ``_FrozenDatetime`` and
+``_Sys`` stand in for the container module's ``datetime`` and ``sys`` where a cell
+freezes them. ``BuildahDouble`` is buildah, which builds an image and runs nothing:
+given the image store of a podman ``RuntimeDouble``, it builds what that podman
+lists and runs.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ import subprocess
 import sys
 import types
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set
 
 from automated_security_helper.interactions import run_ash_container as rac
 from tests.unit.characterization._harness import (
@@ -148,6 +150,12 @@ class RuntimeDouble(ToolDouble):
     in this scenario nor listed in ``images`` with the runtime's own message.
     ``on_run`` may write what the in-container ASH would write, through the launch's
     ``ToolCall.write``.
+
+    The images are one store, ``images``. A ``store`` handed in is used as it is, so
+    a ``BuildahDouble`` given the same set builds into the store this runtime runs
+    from: buildah and podman read one containers/storage. ``image exists``, a podman
+    command the other runtimes do not have, answers from that store, with the exit
+    status podman gives: 0 for an image it holds, 1 for one it does not.
     """
 
     BUILD = ArgvGrammar(
@@ -176,13 +184,15 @@ class RuntimeDouble(ToolDouble):
         run: Outcome = Exit(0, stdout="ASH scan complete\n"),
         buildx: Outcome = Exit(0, stdout="github.com/docker/buildx v0.17.1\n"),
         images: Sequence[str] = (),
+        store: Optional[Set[str]] = None,
         on_run: Optional[OnRun] = None,
     ) -> None:
         self.build = build
         self.custom_build = custom_build
         self.run_outcome = run
         self.buildx = buildx
-        self.images = set(images)
+        self.images: Set[str] = store if store is not None else set()
+        self.images.update(images)
         self.on_run = on_run
 
     def run(self, call: ToolCall) -> Outcome:
@@ -195,9 +205,19 @@ class RuntimeDouble(ToolDouble):
             if not (isinstance(self.buildx, Exit) and self.buildx.returncode == 0):
                 raise call.reject("buildx build on a runtime without buildx")
             return self._build(call, args[2:], buildx=True)
+        if args[:2] == ["image", "exists"]:
+            return self._image_exists(call, args[2:])
         if args[:1] == ["run"]:
             return self._run(call, args[1:])
         raise call.reject("not a runtime command ASH uses")
+
+    def _image_exists(self, call: ToolCall, args: List[str]) -> Outcome:
+        """``podman image exists NAME``: exit 0 when the store holds NAME, else 1."""
+        if call.tool != "podman":
+            raise call.reject("image exists is a podman command")
+        if len(args) != 1 or args[0].startswith("-"):
+            raise call.reject("image exists takes one image name")
+        return Exit(0) if args[0] in self.images else Exit(1)
 
     def _build(self, call: ToolCall, args: List[str], buildx: bool) -> Outcome:
         parsed = self.BUILD.parse(call, args)
@@ -236,7 +256,7 @@ class RuntimeDouble(ToolDouble):
             element = args[index]
             if element in ("--rm", "-t"):
                 index += 1
-            elif element in ("-e", "--mount"):
+            elif element in ("-e", "--mount", "--name"):
                 if index + 1 >= len(args):
                     raise call.reject(f"{element} needs a value")
                 value = args[index + 1]
@@ -245,6 +265,10 @@ class RuntimeDouble(ToolDouble):
                     if not sep:
                         raise call.reject(f"-e {value!r} without =")
                     env[key] = item
+                elif element == "--name":
+                    # The container's name, which a later start finds a leftover by.
+                    if not value or value.startswith("-"):
+                        raise call.reject(f"--name {value!r}")
                 else:
                     fields = _parse_mount(call, value)
                     mounts[fields["destination"]] = call.confined(fields["source"])
@@ -269,6 +293,96 @@ class RuntimeDouble(ToolDouble):
         if self.on_run is not None:
             self.on_run(call, mounts, env)
         return self.run_outcome
+
+
+class BuildahDouble(ToolDouble):
+    """buildah, as far as ASH drives it: ``build``.
+
+    ``build`` checks that ``--file`` and the context exist, as the runtime double
+    does, and records the tag in ``images``. Hand ``images`` to a podman
+    ``RuntimeDouble`` as its ``store`` and what buildah builds is what that podman
+    lists and runs: the two read one containers/storage. A podman with a store of its
+    own is a podman with another ``storage.conf`` or another user.
+
+    The grammar is the flags buildah takes that ASH could pass: ``--layers``,
+    ``--no-cache`` and ``-q``, and a value for ``--build-arg``, ``--tag``,
+    ``--target``, ``--file``, ``--format``, ``--isolation`` and ``--pull``. ASH spells
+    a flag's value glued when the flag is a runtime's optional-value one
+    (``--pull=false`` for the other runtimes), so ``--pull`` is also accepted that way,
+    as ``--pull=missing``, the one policy a file whose ``FROM`` is an image only the
+    local store holds can use. Any other flag, a buildx spelling among them, is
+    refused. What ASH did pass is for the cell to assert: the double accepts a build
+    without ``--layers``.
+    """
+
+    BUILD = ArgvGrammar(
+        value_flags=frozenset(
+            {
+                "--build-arg",
+                "--tag",
+                "--target",
+                "--file",
+                "--format",
+                "--isolation",
+                "--pull",
+            }
+        ),
+        bool_flags=frozenset({"--layers", "--no-cache", "-q"}),
+        glued_flags=frozenset({"--pull"}),
+        min_positionals=1,
+        max_positionals=1,
+    )
+    FORMATS = frozenset({"oci", "docker"})
+    ISOLATIONS = frozenset({"chroot", "oci", "rootless"})
+
+    def __init__(
+        self,
+        *,
+        build: Outcome = Exit(0, stdout="Successfully built\n"),
+        custom_build: Optional[Outcome] = None,
+        store: Optional[Set[str]] = None,
+    ) -> None:
+        self.build = build
+        self.custom_build = custom_build
+        self.images: Set[str] = store if store is not None else set()
+
+    def run(self, call: ToolCall) -> Outcome:
+        if call.args[:1] == ["build"]:
+            return self._build(call, call.args[1:])
+        raise call.reject("not a buildah command ASH uses")
+
+    def _build(self, call: ToolCall, args: List[str]) -> Outcome:
+        parsed = self.BUILD.parse(call, args)
+        for flag in ("--tag", "--file"):
+            if len(parsed.flags.get(flag, [])) != 1:
+                raise call.reject(f"exactly one {flag} expected")
+        dockerfile = parsed.last("--file")
+        packaged = Path(dockerfile) == PACKAGED_DOCKERFILE
+        if not packaged and not call.confined(dockerfile).is_file():
+            raise call.reject(f"--file {dockerfile} is not a file")
+        context = parsed.positionals[0]
+        if packaged and Path(context) != PACKAGED_CONTEXT:
+            raise call.reject(f"the packaged Dockerfile built with context {context}")
+        if not packaged and not call.confined(context).is_dir():
+            raise call.reject(f"build context {context} is not a directory")
+        for value in parsed.flags.get("--build-arg", []):
+            if "=" not in value:
+                raise call.reject(f"--build-arg {value!r} without =")
+        for value in parsed.flags.get("--format", []):
+            if value not in self.FORMATS:
+                raise call.reject(f"--format {value}")
+        for value in parsed.flags.get("--isolation", []):
+            if value not in self.ISOLATIONS:
+                raise call.reject(f"--isolation {value}")
+        for value in parsed.flags.get("--pull", []):
+            if value != "missing":
+                raise call.reject(f"--pull={value}")
+        tag = parsed.last("--tag")
+        custom = tag == "automated-security-helper:custom"
+        outcome = self.custom_build if custom and self.custom_build else self.build
+        if isinstance(outcome, Exit) and outcome.returncode == 0:
+            self.images.add(tag)
+        return outcome
 
 
 class WrapperDouble(ToolDouble):
@@ -331,6 +445,23 @@ def _world(
         char.tool(name, double, on=on)
     char.absent(*[name for name in RUNTIMES if name not in runtimes], *absent)
     return double
+
+
+def _world_of(char, doubles: Mapping[str, ToolDouble], *, id_tool: bool = True) -> None:
+    """``id`` in the system directory and each double under its name on PATH.
+
+    Every container tool not named is declared absent, the runtimes and buildah, so a
+    scenario states which of them a host has. ``_world`` gives every runtime it names
+    one double; here each tool has its own, so two of them read one image store (a
+    ``BuildahDouble`` and a podman ``RuntimeDouble`` given the same ``store``) or two.
+    The terminal size the run forwards comes from COLUMNS and LINES, set here.
+    """
+    char.set_env(COLUMNS="132", LINES="43")
+    if id_tool:
+        char.tool("id", IdDouble(), on="sysbin")
+    for name, double in doubles.items():
+        char.tool(name, double, on="path")
+    char.absent(*[name for name in (*RUNTIMES, "buildah") if name not in doubles])
 
 
 def _summary(result: Any) -> Dict[str, Any]:
