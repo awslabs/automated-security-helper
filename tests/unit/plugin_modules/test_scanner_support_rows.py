@@ -42,6 +42,7 @@ from automated_security_helper.base import support_register as sr
 from automated_security_helper.base.scanner_plugin import ScannerPluginBase
 from automated_security_helper.utils import host_facts
 from tests.utils.helpers import importing_this_checkout
+from tests.utils.planted_host import plant_host, reading_of
 from tests.utils.scanner_enumeration import load_scanner_universe
 from tests.utils.support_gaps import (
     UNALLOWED_GAP,
@@ -54,7 +55,6 @@ from tests.utils.support_gaps import (
 pytestmark = pytest.mark.unit
 
 SYSTEMS = ("linux", "darwin", "windows")
-SYSTEM_NAME = {"linux": "Linux", "darwin": "Darwin", "windows": "Windows"}
 
 #: The text each scanner's own override returned on Windows before the hook read rows,
 #: byte for byte. Nothing else in the tests derives these from the register.
@@ -93,26 +93,6 @@ def _named(name: str) -> Any:
     return types.SimpleNamespace(config=types.SimpleNamespace(name=name))
 
 
-def _reading(os_token: str) -> host_facts.HostReading:
-    """A reading of a supported host of ``os_token``, every other fact as such a host has it."""
-    on_linux = os_token == "linux"
-    return host_facts.HostReading(
-        os=os_token,
-        host_os=os_token,
-        os_release="unknown",
-        arch="amd64",
-        translation="native",
-        cpu_level="full",
-        polars_runtime="runtime-32",
-        libc="glibc" if on_linux else "n/a",
-        python_in_range="yes",
-        python_build="standard",
-        install_channel="uv-tool",
-        wsl="no" if on_linux else "n/a",
-        express_available="yes",
-    )
-
-
 @pytest.fixture
 def host(monkeypatch: pytest.MonkeyPatch) -> Callable[[str], None]:
     """Plant the system the next hook call sees.
@@ -123,9 +103,7 @@ def host(monkeypatch: pytest.MonkeyPatch) -> Callable[[str], None]:
     """
 
     def plant(os_token: str) -> None:
-        reading = _reading(os_token)
-        monkeypatch.setattr(host_facts, "read_host_facts", lambda *a, **k: reading)
-        monkeypatch.setattr(platform, "system", lambda: SYSTEM_NAME[os_token])
+        plant_host(monkeypatch, os_token)
 
     return plant
 
@@ -237,14 +215,14 @@ def test_the_hook_reads_the_system_from_the_host_reader_and_not_from_platform(
 ) -> None:
     semgrep = _class_named("semgrep")
     monkeypatch.setattr(
-        host_facts, "read_host_facts", lambda *a, **k: _reading("windows")
+        host_facts, "read_host_facts", lambda *a, **k: reading_of("windows")
     )
     monkeypatch.setattr(platform, "system", lambda: "Linux")
     assert (
         semgrep.unsupported_platform_reason(_named("semgrep")) == SKIP_TEXT["semgrep"]  # type: ignore[attr-defined]
     )
     monkeypatch.setattr(
-        host_facts, "read_host_facts", lambda *a, **k: _reading("linux")
+        host_facts, "read_host_facts", lambda *a, **k: reading_of("linux")
     )
     monkeypatch.setattr(platform, "system", lambda: "Windows")
     assert semgrep.unsupported_platform_reason(_named("semgrep")) is None  # type: ignore[attr-defined]
@@ -255,7 +233,7 @@ def test_a_host_the_reader_could_not_read_declines_nothing(
 ) -> None:
     """A row never matches ``unknown``, so a failed read raises nothing."""
     unread = host_facts.HostReading(
-        **{**_reading("linux").__dict__, "os": "unknown", "host_os": "unknown"}
+        **{**reading_of("linux").__dict__, "os": "unknown", "host_os": "unknown"}
     )
     monkeypatch.setattr(host_facts, "read_host_facts", lambda *a, **k: unread)
     for name in SKIP_TEXT:
