@@ -153,8 +153,9 @@ def _findings_in(final_results: dict) -> Tuple[int, dict, List[str], List[str]]:
 
     The third item names what could not be read, so a count that is missing
     from the summary is never announced as a clean scan. A reply that records
-    no count at all (no ``summary_stats``, or one holding neither a
-    ``severity_counts`` nor a ``total``) names that among its problems: only a
+    no count at all (no ``summary_stats``, one holding neither a
+    ``severity_counts`` nor a ``total``, or one whose ``severity_counts`` holds
+    no key and that has no ``total``) names that among its problems: only a
     recorded count that reads zero is a clean scan.
 
     The fourth item is the texts for counts that were read and disagree with the
@@ -187,6 +188,10 @@ def _findings_in(final_results: dict) -> Tuple[int, dict, List[str], List[str]]:
             )
         else:
             severity_counts, unreadable, summary = _readable_counts(raw_counts)
+            if not raw_counts and stats.get("total") is None:
+                problems.append(
+                    "summary_stats records an empty severity_counts and no total"
+                )
             if unreadable:
                 problems.append(
                     f"severity count(s) {', '.join(unreadable)} of summary_stats "
@@ -590,13 +595,17 @@ def _format_scanner_message(
     severity_counts: dict,
     unreadable: Sequence[str] = (),
     failed: bool = False,
+    unrecorded: bool = False,
 ) -> str:
     """Build the human-readable progress message for a single completed scanner.
 
     A scanner with a count that could not be read is never "No issues found":
     the message says which counts were left out. Nor is one whose file records a
     status of FAILED and counts no finding: a scanner that failed has findings or
-    has not said what it found, so its counts are named as unread.
+    has not said what it found, so its counts are named as unread. Nor is one
+    whose file records no count at all (*unrecorded*): only a recorded count
+    that reads zero is a clean scan, and the words are those of a completed
+    scan's reply that records none.
     """
     prefix = f"{scanner_name} completed {target_type} scan: "
     finding_count = sum(severity_counts.values())
@@ -608,6 +617,8 @@ def _format_scanner_message(
         return prefix + "; ".join(parts)
     if finding_count > 0:
         return prefix + parts[0]
+    if unrecorded:
+        return f"{prefix}its finding counts could not be read"
     if failed:
         return f"{prefix}its finding counts could not be read (status FAILED)"
     return f"{prefix}No issues found"
@@ -690,11 +701,21 @@ async def _process_scanner_result(
         beyond = _count_beyond_the_buckets(result_path, severity_counts, recorded_count)
         if beyond is not None:
             notes.append(beyond)
-        # A file that says it failed and counts no finding is no clean scan.
+        # A file that holds no bucket, no summary key and no finding count records
+        # no count at all: it is named, and nothing it says is a clean scan.
+        unrecorded = not counts and _count_of(recorded_count) is None
+        if unrecorded:
+            notes.append(
+                f"Result file {result_path} records neither severity_counts nor "
+                "finding_count"
+            )
+        # A file that says it failed and counts no finding is no clean scan. One
+        # that records no count is named above, and its status is not said again.
         failed = (
             isinstance(recorded_status, str)
             and recorded_status.upper() == "FAILED"
             and not unreadable
+            and not unrecorded
             and sum(severity_counts.values()) == 0
         )
         if failed:
@@ -710,7 +731,7 @@ async def _process_scanner_result(
                 "Failed to send warning message",
             )
         message = _format_scanner_message(
-            scanner_name, target_type, severity_counts, unreadable, failed
+            scanner_name, target_type, severity_counts, unreadable, failed, unrecorded
         )
         progress = min(
             len(completed_scanners) / total_scanners_estimate, _PROGRESS_CEILING
