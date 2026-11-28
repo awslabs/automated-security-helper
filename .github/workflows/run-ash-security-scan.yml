@@ -909,11 +909,15 @@ jobs:
           # step passes `--mode "${ASH_MODE}"` and then ash-args, split the same way
           # as here, and --mode is last-value-wins, so the last one given is the
           # mode the scan runs in. The words are read as Run ASH reads them, with
-          # its copy of the options that take a value: the word after one of those
-          # is its value, so a `--mode` there (`--output-dir --mode`) is not the
-          # mode. A bare word, or anything after `--`, is Run ASH's to refuse.
+          # the same list of the options that take a value, which
+          # scripts/generate_wrapper_tables.py writes into both steps from the CLI:
+          # the word after one of those is its value, so a `--mode` there
+          # (`--output-dir --mode`) is not the mode. A bare word, or anything after
+          # `--`, is Run ASH's to refuse.
           read -r -a args <<< "${ASH_ARGS}"
+          # BEGIN generated: yml-resolve-base-value-options (scripts/generate_wrapper_tables.py)
           ASH_VALUE_OPTIONS="--add-scanners --archive --ash-config-from-host --ash-plugin-modules --ash-revision-to-install --baseline --base-ref --build-target --cli-json-input --config --config-file-from-another-checkout --config-file-from-scanned-repository --config-overrides --container-gid --container-uid --custom-build-arg --custom-containerfile --exclude-scanners --format --formats --git-depth --git-ref --image --image-archive --image-layout --log-level --min-severity --mode --oci --oci-runner --offline-semgrep-rulesets --only-scanners --output-dir --output-format --output-formats --phases --require-scanner-selection --runner --sandbox --scanners --shard-count --shard-index --source-dir --source-git --strategy --workspace --workspace-config -c -f -g -o -u"
+          # END generated: yml-resolve-base-value-options
           mode="${ASH_MODE}"
           value_of=""
           for word in ${args[@]+"${args[@]}"}; do
@@ -2217,10 +2221,13 @@ jobs:
           # other word is bare and refused, and so is `--`, after which click
           # reads every word as bare. ASH_VALUE_OPTIONS is the options that take a
           # value of the ash group and of `ash scan fs`, which takes two the group
-          # does not (--archive and --cli-json-input);
-          # tests/unit/test_reusable_workflow_ash_args.py holds it to the CLI's.
-          # The refusals name the word by position, not by value.
+          # does not (--archive and --cli-json-input); it is written between the
+          # markers below from the CLI by scripts/generate_wrapper_tables.py, and the
+          # lint job's check and tests/unit/test_reusable_workflow_ash_args.py hold
+          # it to the CLI's. The refusals name the word by position, not by value.
+          # BEGIN generated: yml-run-ash-value-options (scripts/generate_wrapper_tables.py)
           ASH_VALUE_OPTIONS="--add-scanners --archive --ash-config-from-host --ash-plugin-modules --ash-revision-to-install --baseline --base-ref --build-target --cli-json-input --config --config-file-from-another-checkout --config-file-from-scanned-repository --config-overrides --container-gid --container-uid --custom-build-arg --custom-containerfile --exclude-scanners --format --formats --git-depth --git-ref --image --image-archive --image-layout --log-level --min-severity --mode --oci --oci-runner --offline-semgrep-rulesets --only-scanners --output-dir --output-format --output-formats --phases --require-scanner-selection --runner --sandbox --scanners --shard-count --shard-index --source-dir --source-git --strategy --workspace --workspace-config -c -f -g -o -u"
+          # END generated: yml-run-ash-value-options
           takes_value=""
           position=0
           # The directory to scan, and ash-args without the --source-dir that names
