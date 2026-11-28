@@ -25,6 +25,7 @@ import errno
 import json
 import tarfile
 import tomllib
+import zlib
 
 import pytest
 
@@ -858,3 +859,53 @@ def test_an_error_that_is_not_a_read_error_still_leaves_the_harvest(
 
     assert raised == [2]
     assert _failed_reads(capture) == []
+
+
+def test_a_middle_copy_whose_read_raises_eof_error_is_dropped_and_the_others_merged(
+    tmp_path, capture, monkeypatch
+):
+    """The read of the second of three go.sum copies meets a compressed stream cut
+    before its end: the copy is dropped and named, and the first and the third are
+    merged."""
+    error = EOFError(f"Compressed file ended before the end of the stream {CANARY}")
+    raised = _fail_the_read_of_copy(monkeypatch, GO_NAME, 2, error)
+
+    written, out = _harvest(tmp_path, "go.sum", GO_ONE, GO_UNREAD, GO_OTHER)
+
+    assert raised == [2]
+    assert written == ["go.sum"]
+    assert (out / "go.sum").read_bytes() == GO_ONE + GO_OTHER
+    _assert_the_failed_copy_is_named(capture, GO_NAME, 2, "EOFError")
+
+
+def test_a_middle_copy_whose_read_raises_zlib_error_is_dropped_and_the_others_merged(
+    tmp_path, capture, monkeypatch
+):
+    """The read of the second of three go.sum copies meets corrupt deflate data: the
+    copy is dropped and named, and the first and the third are merged."""
+    error = zlib.error(f"Error -3 while decompressing data {CANARY}")
+    raised = _fail_the_read_of_copy(monkeypatch, GO_NAME, 2, error)
+
+    written, out = _harvest(tmp_path, "go.sum", GO_ONE, GO_UNREAD, GO_OTHER)
+
+    assert raised == [2]
+    assert written == ["go.sum"]
+    assert (out / "go.sum").read_bytes() == GO_ONE + GO_OTHER
+    _assert_the_failed_copy_is_named(capture, GO_NAME, 2, "zlib.error")
+
+
+def test_a_middle_copy_whose_read_raises_lzma_error_is_dropped_and_the_others_merged(
+    tmp_path, capture, monkeypatch
+):
+    """The read of the second of three go.sum copies meets corrupt xz data: the copy
+    is dropped and named, and the first and the third are merged."""
+    lzma = pytest.importorskip("lzma")
+    error = lzma.LZMAError(f"Corrupt input data {CANARY}")
+    raised = _fail_the_read_of_copy(monkeypatch, GO_NAME, 2, error)
+
+    written, out = _harvest(tmp_path, "go.sum", GO_ONE, GO_UNREAD, GO_OTHER)
+
+    assert raised == [2]
+    assert written == ["go.sum"]
+    assert (out / "go.sum").read_bytes() == GO_ONE + GO_OTHER
+    _assert_the_failed_copy_is_named(capture, GO_NAME, 2, "_lzma.LZMAError")
