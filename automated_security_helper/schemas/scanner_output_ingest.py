@@ -468,21 +468,33 @@ class IngestRecord:
         rule_id: object = None,
         integers: bool = False,
     ) -> str | _Fallback:
-        """*value* when it is text, else *fallback*, the change noted as rewritten.
+        """*value* when it is text, else *fallback*, the change noted.
 
         For a converter that reads a field of the tool's JSON its SARIF wants as
-        text. With *integers*, an integer is written as its decimal text and noted
-        as ``number_as_text``; a number with a fraction is not (reading it as a
-        float lost the digits the tool wrote). Anything else, ``None`` included,
-        is replaced by *fallback* and noted under *code*. A caller for which an
-        absent or empty value is no repair filters it out before asking.
+        text. A field the tool left out, ``None`` or the empty string, is absent:
+        *fallback*, and no repair, as :meth:`url_or_none` reads one. With
+        *integers*, an integer is written as its decimal text and noted as
+        ``number_as_text``; a number with a fraction is not (reading it as a float
+        lost the digits the tool wrote). Anything else, a zero, an empty list and
+        ``false`` included, is a value that is not text: it is replaced by
+        *fallback* and noted under *code*, as ``rewritten``, or as ``dropped``
+        when *fallback* is ``None`` and the field is left out. A caller does not
+        filter a value before asking, since a filter by truthiness empties those
+        values without a note.
         """
         if isinstance(value, str):
-            return value
+            return value or fallback
+        if value is None:
+            return fallback
         if integers and isinstance(value, int) and not isinstance(value, bool):
             self.note("rewritten", "number_as_text", pointer, rule_id=rule_id)
             return str(value)
-        self.note("rewritten", code, pointer, rule_id=rule_id)
+        self.note(
+            "rewritten" if fallback is not None else "dropped",
+            code,
+            pointer,
+            rule_id=rule_id,
+        )
         return fallback
 
     def url_or_none(

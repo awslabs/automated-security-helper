@@ -1974,17 +1974,45 @@ def test_text_is_returned_as_it_is_and_nothing_is_noted():
     record = IngestRecord()
 
     assert record.text_or("a title", "fallback", ("via", 0, "title")) == "a title"
-    assert record.text_or("", "fallback", ("via", 0, "title")) == ""
+
+    assert record.is_empty
+
+
+@pytest.mark.parametrize("value", [None, ""], ids=["null", "empty"])
+def test_an_absent_text_is_the_fallback_and_is_no_repair(value):
+    """Only a value the tool left out is absent: ``None`` and the empty string, as
+    for a link. It is the fallback, or ``None`` when the caller has none, and it
+    is not noted."""
+    record = IngestRecord()
+
+    assert record.text_or(value, "fallback", ("via", 0, "title")) == "fallback"
+    assert record.text_or(value, None, ("via", 0, "title")) is None
+    assert record.text_or(value, "fallback", ("via", 0, "title"), integers=True) == (
+        "fallback"
+    )
 
     assert record.is_empty
 
 
 @pytest.mark.parametrize(
     "value",
-    [None, 5, 1.5, True, [], ["a"], {"a": 1}],
-    ids=["null", "int", "float", "bool", "empty-list", "list", "object"],
+    [5, 1.5, True, 0, False, [], ["a"], {}, {"a": 1}],
+    ids=[
+        "int",
+        "float",
+        "bool",
+        "zero",
+        "false",
+        "empty-list",
+        "list",
+        "empty-object",
+        "object",
+    ],
 )
 def test_what_is_not_text_is_replaced_and_noted_where_it_was(value):
+    """A value that is falsy is still a value: a zero, ``false``, an empty list and
+    an empty object are replaced and noted like a number or a list with items in it,
+    not read as absent."""
     record = IngestRecord()
 
     answer = record.text_or(
@@ -2013,20 +2041,41 @@ def test_an_integer_is_written_as_text_only_when_the_caller_asks_for_it():
 
     assert record.text_or(7, "x", ("ruleName",)) == "x"
     assert record.text_or(7, "x", ("ruleName",), integers=True) == "7"
+    # A zero is a number, not an absent value.
+    assert record.text_or(0, "x", ("ruleName",), integers=True) == "0"
     # A number with a fraction lost the digits the tool wrote when it was read as a
     # float, and a boolean is no number.
     assert record.text_or(1.10, "x", ("ruleName",), integers=True) == "x"
     assert record.text_or(True, "x", ("ruleName",), integers=True) == "x"
 
     counts = {(c["code"], c["count"]) for c in _changes(record)}
-    assert counts == {("number_as_text", 1), ("field_not_text", 3)}
+    assert counts == {("number_as_text", 2), ("field_not_text", 3)}
 
 
-def test_a_replacement_of_none_is_a_value_the_caller_can_leave_out():
+@pytest.mark.parametrize(
+    "value",
+    [["x"], [], 0, False, {}, 1.5],
+    ids=["list", "empty-list", "zero", "false", "empty-object", "float"],
+)
+def test_a_replacement_of_none_is_a_value_the_caller_can_leave_out(value):
+    """With no fallback the field is left out, so the record says it was dropped and
+    not rewritten: nothing stands in its place."""
     record = IngestRecord()
 
-    assert record.text_or(["x"], None, ("risks", 0, "threat_code")) is None
+    assert record.text_or(value, None, ("risks", 0, "threat_code")) is None
+    assert _changes(record) == [
+        {"action": "dropped", "code": "field_not_text", "count": 1}
+    ]
     assert _pointers(record) == ["risks/0/threat_code"]
+
+
+def test_a_replacement_that_stands_in_for_the_field_is_rewritten_not_dropped():
+    record = IngestRecord()
+
+    assert record.text_or(["x"], "fallback", ("risks", 0, "threat_code")) == "fallback"
+    assert _changes(record) == [
+        {"action": "rewritten", "code": "field_not_text", "count": 1}
+    ]
 
 
 @pytest.mark.parametrize("value", [None, ""], ids=["null", "empty"])

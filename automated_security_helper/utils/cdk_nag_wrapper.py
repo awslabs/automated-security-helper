@@ -576,6 +576,13 @@ _UNREADABLE_DESCRIPTION = (
     "cdk-nag reported this violation without a description ASH can read."
 )
 
+# What a violation's rule id reads as when the report holds a name that is not text (an
+# object, a list, a fraction) or none: one fixed id, so the finding still has one. An
+# empty id is falsy for everything downstream of it, and the rule list names such a
+# finding's rule "unknown", which no result carries. Every such violation shares it,
+# since nothing of the rule's own can be read from it.
+_UNREADABLE_RULE_ID = "cdk-nag-unreadable-rule-name"
+
 
 def _compliance_for_violation(description: str) -> str:
     """Whether this report row is a violation or a rule that never produced one.
@@ -1164,10 +1171,12 @@ def _violations_from_validation_report(
 
     A violation whose ``ruleName`` or ``description`` is not text used to fail the
     template (an ``AttributeError`` out of the description check, or a rule id the
-    SARIF model refused). An integer is written as its text, and a description of any
-    other kind is the fixed sentence ``_UNREADABLE_DESCRIPTION`` (a rule name of any
-    other kind is empty, as a missing one is); each is noted on *record*, when one is
-    given, with its path in the validation report, and the finding is kept.
+    SARIF model refused). An integer is written as its text (a zero included), and a
+    description of any other kind is the fixed sentence ``_UNREADABLE_DESCRIPTION``
+    (a rule name of any other kind is the fixed id ``_UNREADABLE_RULE_ID``); each is
+    noted on *record*, when one is given, with its path in the validation report,
+    and the finding is kept. A name or description that is missing or empty is read
+    the same way and is no repair, so it is not noted.
 
     The returned shape deliberately matches the fields the downstream mapping already
     consumes, so the resource lookup and template line-number search are reused rather than
@@ -1339,14 +1348,17 @@ def _violations_from_validation_report(
                 "violations",
                 violation_index,
             )
+            # No filter by truthiness before either read: a zero, an empty list and
+            # ``false`` are values that are not text, and are noted; only a missing
+            # or empty one is absent (IngestRecord.text_or).
             rule_id = ingest.text_or(
-                violation.get("ruleName") or "",
-                "",
+                violation.get("ruleName"),
+                _UNREADABLE_RULE_ID,
                 (*violation_place, "ruleName"),
                 integers=True,
             )
             rule_info = ingest.text_or(
-                violation.get("description") or "",
+                violation.get("description"),
                 _UNREADABLE_DESCRIPTION,
                 (*violation_place, "description"),
                 rule_id=rule_id,

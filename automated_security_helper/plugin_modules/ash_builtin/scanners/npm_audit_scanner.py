@@ -2924,9 +2924,11 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
 
                     # Extract vulnerability details
                     vuln_id = advisory_ids[id(via)]
-                    # A title that is not text (null, a number, a list) was refused
-                    # by the rule below and lost every lockfile's findings: the
-                    # advisory is named by its id instead, and the repair is noted.
+                    # A title that is not text (a number, a list) was refused by the
+                    # rule below and lost every lockfile's findings: the advisory is
+                    # named by its id instead, and the repair is noted. A null or
+                    # empty title is absent, named by the id the same way, and is no
+                    # repair.
                     via_place = ("vulnerabilities", "*", "via", via_index)
                     title = (
                         self._ingest_record.text_or(

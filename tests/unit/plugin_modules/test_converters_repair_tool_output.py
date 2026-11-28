@@ -75,6 +75,10 @@ from automated_security_helper.utils import cdk_nag_wrapper, cdk_nag_worker
 from automated_security_helper.utils.cdk_nag_wrapper import (
     CdkNagWrapperResponse,
     _violations_from_validation_report,
+    build_nag_results,
+)
+from automated_security_helper.utils.cfn_template_model import (
+    get_model_from_template_text,
 )
 
 pytestmark = pytest.mark.unit
@@ -149,10 +153,15 @@ def _rule(report: SarifReport, rule_id: str) -> Any:
     return rule
 
 
+#: Values that are not text, each of them a value and not an absent one: the empty and
+#: zero kinds are in the list because they are falsy, and a falsy value used to be
+#: emptied before the conversion saw it.
 _NOT_TEXT = [
-    pytest.param(None, id="null"),
     pytest.param(5, id="int"),
+    pytest.param(0, id="zero"),
+    pytest.param(False, id="false"),
     pytest.param(["a", "list"], id="list"),
+    pytest.param([], id="empty-list"),
 ]
 
 
@@ -179,6 +188,23 @@ def test_npm_an_advisory_whose_title_is_not_text_keeps_every_advisory(tmp_path, 
     ]
     assert summary["elements"][0]["rule_id"] == _ADVISORY_ID
     assert _PACKAGE not in json.dumps(summary), "a package name reached the record"
+
+
+@pytest.mark.parametrize("title", [None, ""], ids=["null", "empty"])
+def test_npm_an_advisory_whose_title_is_null_or_empty_is_named_by_its_id_and_is_no_repair(
+    tmp_path, title
+):
+    """A title that is null or empty is a missing one: the advisory is named by its id
+    as it is for a title that is not text, but nothing was repaired, so nothing is
+    noted."""
+    baseline = NpmAuditScanner.convert_results(_NPM, tmp_path)
+
+    report = NpmAuditScanner.convert_results(_npm_with(title=title), tmp_path)
+
+    assert len(report.runs[0].results) == len(baseline.runs[0].results)
+    assert _rule(report, _ADVISORY_ID).shortDescription.text == _ADVISORY_ID
+    assert _ingest_of(report) is None
+    assert not report.runs[0].invocations[0].toolExecutionNotifications
 
 
 @pytest.mark.parametrize(
@@ -267,7 +293,7 @@ def test_npm_every_lockfile_is_kept_and_a_place_is_named_by_its_lockfile_number(
     tmp_path,
 ):
     scanner = _npm_scanner(tmp_path)
-    first, second = _NPM, _npm_with(title=None, url="N/A")
+    first, second = _NPM, _npm_with(title=5, url="N/A")
     locks = [tmp_path / "a" / "yarn.lock", tmp_path / "b" / "yarn.lock"]
     baseline = _npm_scanner(tmp_path)._convert_per_lockfile(
         list(zip(locks, [first, first])), first, tmp_path
@@ -335,10 +361,13 @@ def test_guarddog_the_capture_converts_without_a_repair():
 
 @pytest.mark.parametrize(
     "threat_code",
-    [["exec", "base64"], {"a": 1}, 1.5, True],
-    ids=["list", "object", "float", "bool"],
+    [["exec", "base64"], {"a": 1}, 1.5, True, [], False],
+    ids=["list", "object", "float", "bool", "empty-list", "false"],
 )
 def test_guarddog_a_code_that_is_not_text_is_left_out_and_the_finding_kept(threat_code):
+    """A code that is not text is left out, so the record says it was dropped, and a
+    falsy one (an empty list, false) is a value that is not text like any other, not
+    an absent one."""
     baseline = _guarddog(_GUARDDOG)
     record = IngestRecord()
 
@@ -349,15 +378,17 @@ def test_guarddog_a_code_that_is_not_text_is_left_out_and_the_finding_kept(threa
     # Nothing of the baseline is lost; a match the risk no longer accounts for may
     # be reported once more as the match it is.
     assert not (_places(baseline) - _places(results))
-    assert _changes(record) == {("rewritten", "field_not_text"): 1}
+    assert _changes(record) == {("dropped", "field_not_text"): 1}
     assert _pointers(record) == ["risks/0/threat_code"]
 
 
-def test_guarddog_an_integer_code_is_written_as_text():
+@pytest.mark.parametrize("number", [7, 0], ids=["seven", "zero"])
+def test_guarddog_an_integer_code_is_written_as_text(number):
+    """A zero is a number to write as text, not an absent value to leave out."""
     record = IngestRecord()
 
     results = _guarddog(
-        _guarddog_with(lambda d: d["risks"][0].update(threat_code=7)), record
+        _guarddog_with(lambda d: d["risks"][0].update(threat_code=number)), record
     )
 
     assert not (_places(_guarddog(_GUARDDOG)) - _places(results))
@@ -367,8 +398,8 @@ def test_guarddog_an_integer_code_is_written_as_text():
 
 @pytest.mark.parametrize(
     "description",
-    [["a"], {"a": 1}, False, 2.5],
-    ids=["list", "object", "false", "float"],
+    [["a"], {"a": 1}, False, 2.5, []],
+    ids=["list", "object", "false", "float", "empty-list"],
 )
 def test_guarddog_a_description_that_is_not_text_is_the_rule_id(description):
     results_before = _guarddog(_GUARDDOG)
@@ -388,16 +419,35 @@ def test_guarddog_a_description_that_is_not_text_is_the_rule_id(description):
     assert len(converted.results) == len(results_before)
     rule_id = _GUARDDOG["risks"][0]["threat_rule"]
     assert converted.rules[rule_id].shortDescription.text == f"GuardDog rule {rule_id}"
-    if description is False:
-        # False is an empty value, which is absent and needs no repair.
-        assert record.is_empty
-    else:
-        assert _changes(record) == {("rewritten", "field_not_text"): 1}
-        assert _pointers(record) == ["risks/0/threat_description"]
+    # The description is left out, so it is dropped; False and [] are falsy but are
+    # values that are not text, so they are noted like the others.
+    assert _changes(record) == {("dropped", "field_not_text"): 1}
+    assert _pointers(record) == ["risks/0/threat_description"]
+
+
+@pytest.mark.parametrize("absent", [None, ""], ids=["null", "empty"])
+def test_guarddog_a_field_that_is_null_or_empty_is_absent_and_is_no_repair(absent):
+    """A null or an empty field is a missing one: the code and the description are
+    left out and the message is the rule id, and none of it is a repair."""
+    record = IngestRecord()
+
+    def damage(document):
+        document["risks"][0].update(threat_code=absent, threat_description=absent)
+        document["results"]["capability-network-lolbas"][0]["message"] = absent
+
+    results = _guarddog(_guarddog_with(damage), record)
+
+    assert len(results) >= len(_guarddog(_GUARDDOG))
+    assert record.is_empty
+    assert any(
+        r.message.root.text.startswith("capability-network-lolbas") for r in results
+    )
 
 
 @pytest.mark.parametrize(
-    "file_path", [5, ["setup.py"], {"a": 1}], ids=["int", "list", "object"]
+    "file_path",
+    [5, ["setup.py"], {"a": 1}, 0, []],
+    ids=["int", "list", "object", "zero", "empty-list"],
 )
 def test_guarddog_a_file_path_that_is_not_text_is_left_out(file_path):
     record = IngestRecord()
@@ -446,11 +496,14 @@ def test_guarddog_two_names_that_differ_only_in_the_bad_byte_are_two_findings():
     assert one[0].partialFingerprints != two[0].partialFingerprints
 
 
-def test_guarddog_a_hit_whose_message_is_not_text_is_the_rule_id():
+@pytest.mark.parametrize(
+    "message", [{"x": 1}, [], False], ids=["object", "empty-list", "false"]
+)
+def test_guarddog_a_hit_whose_message_is_not_text_is_the_rule_id(message):
     record = IngestRecord()
 
     def damage(document):
-        document["results"]["capability-network-lolbas"][0]["message"] = {"x": 1}
+        document["results"]["capability-network-lolbas"][0]["message"] = message
 
     results = _guarddog(_guarddog_with(damage), record)
 
@@ -885,12 +938,16 @@ def test_cdk_nag_a_rule_name_or_description_that_is_not_text_keeps_the_finding(
 
     assert failure is None
     findings = per_pack["AwsSolutions"]
+    # A rule name that is not text is a fixed id, not an empty one: an empty id is
+    # falsy for everything downstream of it, and two such names would share it.
+    placeholder = cdk_nag_wrapper._UNREADABLE_RULE_ID
+    assert placeholder, "the placeholder id must not be empty"
     assert [f.rule_id for f in findings] == [
         "5",
         "AwsSolutions-S1",
         "AwsSolutions-S2",
         "AwsSolutions-S3",
-        "",
+        placeholder,
         "AwsSolutions-S4",
     ]
     unreadable = cdk_nag_wrapper._UNREADABLE_DESCRIPTION
@@ -916,6 +973,115 @@ def test_cdk_nag_a_rule_name_or_description_that_is_not_text_keeps_the_finding(
     ]
     summary = record.summary()
     assert summary is not None and summary["results_read"] == 6
+
+
+def test_cdk_nag_a_zero_rule_name_is_the_text_zero_and_is_noted_once(tmp_path):
+    """A zero is falsy and used to be emptied before the reader saw it: the rule
+    named "0" was an unnamed one, and nothing was noted."""
+    path = _validation_report(tmp_path, [_violation(0, "a rule", "A")])
+    record = IngestRecord()
+
+    per_pack, failure = _violations_from_validation_report(path, record=record)
+
+    assert failure is None
+    assert [f.rule_id for f in per_pack["AwsSolutions"]] == ["0"]
+    assert _changes(record) == {("rewritten", "number_as_text"): 1}
+    assert _pointers(record) == ["pluginReports/0/violations/0/ruleName"]
+
+
+@pytest.mark.parametrize(
+    "description", [[], False, {}], ids=["empty-list", "false", "empty-object"]
+)
+def test_cdk_nag_a_falsy_description_that_is_not_text_is_the_fixed_sentence_and_noted(
+    tmp_path, description
+):
+    """An empty list is a value that is not text, like a list with items in it: the
+    fixed sentence stands in for it and the record says so. It used to be emptied
+    first, and an empty description is absent, which is no repair."""
+    path = _validation_report(
+        tmp_path, [_violation("AwsSolutions-S1", description, "A")]
+    )
+    record = IngestRecord()
+
+    per_pack, failure = _violations_from_validation_report(path, record=record)
+
+    assert failure is None
+    (finding,) = per_pack["AwsSolutions"]
+    assert finding.rule_id == "AwsSolutions-S1"
+    assert finding.rule_info == cdk_nag_wrapper._UNREADABLE_DESCRIPTION
+    assert _changes(record) == {("rewritten", "field_not_text"): 1}
+    assert _pointers(record) == ["pluginReports/0/violations/0/description"]
+
+
+@pytest.mark.parametrize(
+    "rule_name",
+    [False, [], {}, {"a": 1}],
+    ids=["false", "empty-list", "empty-object", "object"],
+)
+def test_cdk_nag_a_rule_name_that_is_not_text_is_a_fixed_id_and_noted_once(
+    tmp_path, rule_name
+):
+    """The id is not empty: an empty one is falsy for everything downstream of it,
+    and the rule list names a finding with one "unknown"."""
+    path = _validation_report(tmp_path, [_violation(rule_name, "a rule", "A")])
+    record = IngestRecord()
+
+    per_pack, failure = _violations_from_validation_report(path, record=record)
+
+    assert failure is None
+    (finding,) = per_pack["AwsSolutions"]
+    assert finding.rule_id == cdk_nag_wrapper._UNREADABLE_RULE_ID
+    assert finding.rule_id
+    assert finding.rule_info == "a rule"
+    assert _changes(record) == {("rewritten", "field_not_text"): 1}
+    assert _pointers(record) == ["pluginReports/0/violations/0/ruleName"]
+
+
+def test_cdk_nag_a_missing_or_empty_name_or_description_is_absent_and_is_no_repair(
+    tmp_path,
+):
+    """Only a missing or an empty value is absent: it is read as the fixed id or
+    sentence the same way, and nothing is noted for it."""
+    no_name = _violation("x", "described", "A")
+    del no_name["ruleName"]
+    no_description = _violation("AwsSolutions-S2", "x", "D")
+    del no_description["description"]
+    path = _validation_report(
+        tmp_path,
+        [
+            no_name,
+            _violation("", "described", "B"),
+            _violation(None, "described", "C"),
+            no_description,
+            _violation("AwsSolutions-S3", "", "E"),
+            _violation("AwsSolutions-S4", None, "F"),
+        ],
+    )
+    record = IngestRecord()
+
+    per_pack, failure = _violations_from_validation_report(path, record=record)
+
+    assert failure is None
+    findings = per_pack["AwsSolutions"]
+    placeholder = cdk_nag_wrapper._UNREADABLE_RULE_ID
+    unreadable = cdk_nag_wrapper._UNREADABLE_DESCRIPTION
+    assert [f.rule_id for f in findings] == [
+        placeholder,
+        placeholder,
+        placeholder,
+        "AwsSolutions-S2",
+        "AwsSolutions-S3",
+        "AwsSolutions-S4",
+    ]
+    assert [f.rule_info for f in findings] == [
+        "described",
+        "described",
+        "described",
+        unreadable,
+        unreadable,
+        unreadable,
+    ]
+    assert record.is_empty
 
 
 def test_cdk_nag_a_report_that_needs_no_repair_makes_no_note(tmp_path):
@@ -1019,6 +1185,45 @@ def test_cdk_nag_the_scanner_adds_each_templates_record_to_its_own(cdk):
         "template 2: pluginReports/0/violations/1",
     ]
     assert cdk.scanner.output_ingest_record == summary
+
+
+def test_cdk_nag_a_finding_with_a_rule_name_that_is_not_text_keeps_its_id_in_the_report(
+    cdk, tmp_path
+):
+    """Through the scanner's scan: a violation whose rule name is an object is read
+    from the report, built into a result and scanned like any other. The result and
+    the rule list both carry the fixed id. An empty one is falsy downstream, and the
+    rule list names a finding whose id is empty "unknown", which no result carries."""
+    template = cdk.work / "bucket.yaml"
+    template.write_text(_TEMPLATE, encoding="utf-8")
+    record = IngestRecord()
+    path = _validation_report(
+        tmp_path, [_violation({"a": 1}, "a rule with no readable name", "MyDataBucket")]
+    )
+    per_pack, failure = _violations_from_validation_report(path, record=record)
+    assert failure is None
+    model = get_model_from_template_text(_TEMPLATE, template)
+    assert model is not None
+    cdk.wrapper.return_value = CdkNagWrapperResponse(
+        results=build_nag_results(per_pack, model, template, _TEMPLATE.splitlines()),
+        failure=None,
+        ingest=record,
+    )
+
+    report = cdk.scanner.scan(target=cdk.work, target_type="converted")
+
+    placeholder = cdk_nag_wrapper._UNREADABLE_RULE_ID
+    assert placeholder
+    assert [r.ruleId for r in report.runs[0].results] == [placeholder]
+    assert [rule.id for rule in report.runs[0].tool.driver.rules] == [placeholder]
+    summary = _ingest_of(report)
+    assert summary is not None
+    assert summary["changes"] == [
+        {"action": "rewritten", "code": "field_not_text", "count": 1}
+    ]
+    assert [e["pointer"] for e in summary["elements"]] == [
+        "template 1: pluginReports/0/violations/0/ruleName"
+    ]
 
 
 def test_cdk_nag_a_second_scan_does_not_carry_the_first_ones_record(cdk):
