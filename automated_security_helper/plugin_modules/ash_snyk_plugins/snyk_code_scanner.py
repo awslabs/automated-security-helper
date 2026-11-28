@@ -82,6 +82,10 @@ from automated_security_helper.utils.subprocess_utils import (
 _POLICY_SUFFIX = ".snyk"
 _IGNORE_SUFFIXES = (".dcignore", ".gitignore")
 _POLICY_SECTIONS = ("code", "global")
+# The tag PyYAML gives a plain ``<<`` key. Its constructor reads such a key as a
+# merge: it folds the mapping the key holds, or each mapping of the list it holds,
+# into the mapping that holds the key (``flatten_mapping``).
+_MERGE_TAG = "tag:yaml.org,2002:merge"
 # A larger exclusion file is not parsed, and counts as excluding.
 _MAX_EXCLUSION_FILE_BYTES = 1024 * 1024
 _REFUSAL_FILES_SHOWN = 10
@@ -97,7 +101,11 @@ def tree_exclusion_files(
     file inside the tree (snyk reads a link's target), cannot be read, cannot be
     parsed, or writes the top-level ``exclude`` key twice, or the ``code`` or
     ``global`` key of its ``exclude`` twice (snyk's reading of that is not
-    known), counts too. A key written twice anywhere else is named in a
+    known), counts too. A key that a YAML merge key (``<<``) brings in counts as
+    written in the mapping that holds the merge key, so a second writing cannot
+    hide in a merge value: the merge keys of the root mapping, of the ``exclude``
+    mapping and of the mappings they bring in are followed, and a merge key
+    anywhere else is not. A key written twice anywhere else is named in a
     warning, and the file is judged by its ``exclude`` sections. ``.git`` is
     walked as well, as snyk's native filter
     walks it. A file named exactly ``.gitignore`` counts only with
@@ -146,17 +154,63 @@ def _shown_repeat(repeat: RepeatedKey) -> str:
     return f"{text[:_SHOWN_REPEAT_LIMIT]}... (cut; {len(text)} characters in all)"
 
 
-def _writings(mapping: yaml.MappingNode, name: str) -> tuple[int, ...]:
-    """The 1-based line of every writing of the scalar key ``name`` in ``mapping``."""
-    return tuple(
-        key.start_mark.line + 1
-        for key, _value in mapping.value
-        if isinstance(key, yaml.ScalarNode) and key.value == name
-    )
+def _writings(
+    mapping: yaml.MappingNode, names: Iterable[str]
+) -> dict[str, list[tuple[int, yaml.Node, bool]]]:
+    """The writings of each scalar key in ``names`` that ``mapping`` holds, by key.
+
+    A writing is the 1-based line of the key, its value node, and whether a merge
+    key brought it in. ``mapping`` holds its own keys, which come first in the
+    order the document gives them, and the keys of the mappings its merge keys
+    (``<<``) hold: one mapping, or each mapping of a list, with their own merge
+    keys followed the same way. That is every key ``yaml.safe_load`` folds into
+    the mapping, repeats included. An alias is the node it names and a node is
+    read once, so a mapping merged twice, or one that merges itself, adds its keys
+    once, and the walk takes one pass over the composed nodes. Keys are compared
+    by their scalar text.
+    """
+    wanted = set(names)
+    found: dict[str, list[tuple[int, yaml.Node, bool]]] = {}
+    seen: set[int] = set()
+    stack: list[tuple[yaml.Node, bool]] = [(mapping, False)]
+    while stack:
+        node, merged = stack.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        if isinstance(node, yaml.SequenceNode):
+            for part in node.value:
+                if isinstance(part, yaml.MappingNode):
+                    stack.append((part, True))
+        elif isinstance(node, yaml.MappingNode):
+            for key, value in node.value:
+                if key.tag == _MERGE_TAG:
+                    stack.append((value, True))
+                if isinstance(key, yaml.ScalarNode) and key.value in wanted:
+                    line = key.start_mark.line + 1
+                    found.setdefault(key.value, []).append((line, value, merged))
+    return found
 
 
-def _counted_repeat(root: Any) -> Optional[RepeatedKey]:
+def _repeat(
+    name: str,
+    pointer: str,
+    writings: list[tuple[int, yaml.Node, bool]],
+    merged: bool,
+) -> tuple[RepeatedKey, bool]:
+    """The repeat that ``writings`` make of ``name``, and whether a merge key brought
+    it in: one of the writings came through a merge key, or ``merged`` says the
+    mapping that holds them did."""
+    lines = tuple(sorted(line for line, _value, _brought in writings))
+    through_merge = merged or any(brought for _line, _value, brought in writings)
+    return RepeatedKey(name, pointer, lines), through_merge
+
+
+def _counted_repeat(root: Any) -> Optional[tuple[RepeatedKey, bool]]:
     """The key a policy file writes twice that makes it count as excluding, or None.
+
+    The result is the repeat and whether a merge key (``<<``) brought any of its
+    writings in, or the section that holds them.
 
     Only the top-level ``exclude`` key, and the ``code`` and ``global`` keys of
     the one ``exclude`` mapping, hold what ``snyk code test`` leaves out, so a
@@ -164,28 +218,26 @@ def _counted_repeat(root: Any) -> Optional[RepeatedKey]:
     found on the composed document itself, not as the one repeat
     ``repeated_yaml_key`` meets first, which can be an unrelated key written
     earlier in the file. Keys are compared by their scalar text, as there.
+
+    A key a merge key brings in counts as written in the mapping that holds the
+    merge key, as ``yaml.safe_load`` folds it in (``_writings``): a second writing
+    in a merge value hides from ``repeated_yaml_key``, which reads each mapping's
+    keys as written, and is counted here. When ``exclude`` is written once, in the
+    root mapping or in a mapping merged into it, its value is the section.
     """
     if not isinstance(root, yaml.MappingNode):
         return None
-    top_level = _writings(root, "exclude")
+    top_level = _writings(root, ("exclude",)).get("exclude", [])
     if len(top_level) > 1:
-        return RepeatedKey("exclude", "", top_level)
-    section = next(
-        (
-            value
-            for key, value in root.value
-            if isinstance(key, yaml.ScalarNode) and key.value == "exclude"
-        ),
-        None,
-    )
+        return _repeat("exclude", "", top_level, False)
+    if not top_level:
+        return None
+    _line, section, section_merged = top_level[0]
     if not isinstance(section, yaml.MappingNode):
         return None
-    names = [
-        key.value for key, _value in section.value if isinstance(key, yaml.ScalarNode)
-    ]
-    for name in names:
-        if name in _POLICY_SECTIONS and names.count(name) > 1:
-            return RepeatedKey(name, "/exclude", _writings(section, name))
+    for name, found in _writings(section, _POLICY_SECTIONS).items():
+        if len(found) > 1:
+            return _repeat(name, "/exclude", found, section_merged)
     return None
 
 
@@ -217,12 +269,19 @@ def _excludes(path: Path, root: Path) -> bool:
         counted = other = None
     if counted is not None:
         # snyk's own reading of a repeated exclude key is not known: it may take
-        # the first writing, the last or both. A file ASH cannot judge counts, as
-        # an unparsable one does above.
+        # the first writing, the last or both. Nor is its reading of a merge key
+        # known, so a writing a merge key brings in counts as one. A file ASH
+        # cannot judge counts, as an unparsable one does above.
+        repeat, through_merge = counted
+        merge_note = (
+            ", counting the keys that its merge key '<<' brings in"
+            if through_merge
+            else ""
+        )
         ASH_LOGGER.warning(
             f"The snyk policy file {relative_display(path, root)}: "
-            f"{_shown_repeat(counted)}. snyk's reading of a repeated key is not "
-            "known, so the file counts as excluding files.",
+            f"{_shown_repeat(repeat)}{merge_note}. snyk's reading of a repeated "
+            "key is not known, so the file counts as excluding files.",
             extra=NO_MARKUP,
         )
         return True
