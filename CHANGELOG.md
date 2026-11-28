@@ -289,7 +289,32 @@
   scan that fails on a report it refuses whole leaves no such record; cfn-guard,
   cfn-lint, cfn-nag and hadolint refuse only the one template's or chunk's report they
   could not read, and keep the record of the others. Repairs that keep every finding
-  change no status and are not listed in the human reports.
+  change no status and are not listed in the human reports. A claim that results were
+  left out which ASH cannot record (a count that is not a non-negative whole number, or
+  larger than the number of results the scanner says it read) is graded the same way,
+  with the general sentence and no record, where it used to be ignored and the row kept
+  its status; a scan that read `PASSED` on such a claim now exits 1 under the default
+  `fail_on_incomplete_scanners`. When the scanner's tool also timed out in the same
+  pass, the timeout's reason replaces `output_left_out` on the row.
+
+- **A results file with nothing usable in it no longer reads as a scan that found
+  nothing.** These scanners graded `PASSED`, or merged a report with nothing in it, on a
+  document that held no result, and now grade `ERROR`. syft does it for a JSON object
+  that names neither `bomFormat` nor `specVersion`, `{}` included. detect-secrets does it
+  for a worker output that is JSON other than a list, such as `{}` or `""`. cfn-lint and
+  cfn-nag do it for a SARIF log with no run, which is no scan. guarddog does it for a
+  document with no results object, and for a `verify` entry whose result has none.
+  semgrep and opengrep do it when the list of the files they scanned cannot be read and
+  the SARIF holds no result, since an empty report beside such a list does not show that
+  anything was scanned. gitleaks does it when its re-scan report has a non-empty `runs`
+  that is not a list, a run that is not an object, or a run whose `results` is neither a
+  list nor `null`: those were skipped, and the row graded on the first report alone, so a
+  row that was `FAILED` on a finding in that report is now `ERROR`. The reason says which
+  way the file was the problem for syft, detect-secrets, cfn-lint and gitleaks, and is
+  `nothing_scanned` for semgrep and opengrep. cfn-nag counts the template as one no rule
+  was evaluated against (`not_evaluated`), and guarddog counts the target as failed
+  (`targets_failed`). Each of these rows is incomplete, so under the default
+  `fail_on_incomplete_scanners` the scan exits 1.
 
 - **`Invoke-ASH` now matches `./ash` and the `ash` CLI on two container-run details.**
   It passes `GITHUB_ACTIONS`, `TF_BUILD` and `TEAMCITY_VERSION` into the container when
@@ -315,16 +340,19 @@
   as a config file that does not exist. When a tool's results file is the problem, the
   reason says which way (`results_too_large`, `results_empty`, `results_no_run`,
   `results_unreadable` or `results_not_written`), for every scanner that reads one; the
-  results page names the few that give fewer of them. Each ERROR row in
-  `ash_aggregated_results.json` and `ash.flat.json` carries it as `error_reason`, one
-  sentence with no path in it, and `error_reason_code`, its kind as a short code. Where
-  none was recorded, the report lists the first sentence of the scanner's recorded
-  failure, as before. The paths, stderr and details that follow that sentence are left
-  out; they stay in `ash.log` and in the `errors` of the scanner's entries in
-  `ash_aggregated_results.json`. A reason or sentence that would show a path or is longer
-  than 200 characters is not listed, and a scanner in ERROR only for a stale content
-  database stays under its own heading. The compact Markdown report lists ERROR scanners
-  too.
+  results page names the few that give fewer of them. cdk-nag and cfn-lint, which read
+  one report for each template or batch of templates, say it for the first report that is
+  the problem, under a sentence that counts the templates no rule was evaluated against.
+  A timeout in the same pass takes the row's reason over from any per-target reason. Each
+  ERROR row in `ash_aggregated_results.json` and `ash.flat.json` carries it as
+  `error_reason`, one sentence with no path in it, and `error_reason_code`, its kind as
+  a short code. Where none was recorded, the report lists the first sentence of the
+  scanner's recorded failure, as before. The paths, stderr and details that follow that
+  sentence are left out; they stay in `ash.log` and in the `errors` of the scanner's
+  entries in `ash_aggregated_results.json`. A reason or sentence that would show a path
+  or is longer than 200 characters is not listed, and a scanner in ERROR only for a stale
+  content database stays under its own heading. The compact Markdown report lists ERROR
+  scanners too.
 
 - **Symbol suppressions are bound to their file's content hash in `.ash.lock`.**
   A symbol-scoped suppression the lock does not record is refused when the config is
