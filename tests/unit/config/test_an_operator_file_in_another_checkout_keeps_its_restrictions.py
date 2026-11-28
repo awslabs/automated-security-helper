@@ -3054,3 +3054,296 @@ def test_control_an_owned_patch_aimed_at_a_repository_list_is_left_to_the_reposi
     assert raised is None, raised
     assert _mcp(config).remote_url_prefixes == [P]
     assert not [w for w in _warnings(ash_log) if "remote_url_prefixes" in w]
+
+
+# ---------------------------------------------------------------------------
+# The operator's own chain with several bases
+# ---------------------------------------------------------------------------
+#
+# The chain load resolves each base of a file by itself, its own patch applied to
+# what it and its own bases wrote, and only then merges the bases left to right. The
+# floors' view resolves the operator's own files the same way, so a later base's own
+# patch reaches nothing an earlier base wrote, and a repository base adds nothing. An
+# index operation in a file's own patch indexes, in the chain load, the list of the
+# last base that writes it; where that is a repository base, the operation is left
+# out of the view and the list the operator's own files wrote stands.
+
+#: A base of the operator's own that turns grype off.
+SIBLING_GRYPE_OFF = """\
+scanners:
+  grype:
+    enabled: false
+"""
+
+#: A later base whose own patch replaces its whole document with one that writes no
+#: scanners section.
+SIBLING_REPLACES_ITS_DOCUMENT = """\
+patch:
+  - op: replace
+    path: ""
+    value:
+      project_name: sibling
+"""
+
+#: A later base that extends shared.yaml (SIBLING_GRYPE_OFF's text) and whose own
+#: patch removes grype's switch from what it extends.
+SIBLING_REMOVES_THE_SWITCH = """\
+extends: shared.yaml
+patch:
+  - op: remove
+    path: /scanners/grype/enabled
+"""
+
+#: A later base whose own patch sets grype's whole section to one that names no
+#: switch.
+SIBLING_ADDS_THE_SECTION = """\
+scanners: {}
+patch:
+  - op: add
+    path: /scanners/grype
+    value:
+      options: {}
+"""
+
+#: The later base's text and the files of its own that it extends, for each way its
+#: own patch drops what an earlier base set.
+LATER_BASES = [
+    pytest.param(SIBLING_REPLACES_ITS_DOCUMENT, {}, id="replaces-its-document"),
+    pytest.param(
+        SIBLING_REMOVES_THE_SWITCH,
+        {"shared.yaml": SIBLING_GRYPE_OFF},
+        id="removes-the-switch",
+    ),
+    pytest.param(SIBLING_ADDS_THE_SECTION, {}, id="adds-the-section"),
+]
+
+#: Prefix lists of the operator's own bases and the repository's.
+SIBLING_P = f"""\
+scanners:
+  mcp-config:
+    options:
+      remote_url_prefixes: ['{P}']
+"""
+
+SIBLING_P_AND_OTHER_HOST = f"""\
+scanners:
+  mcp-config:
+    options:
+      remote_url_prefixes: ['{P}', '{OTHER_URL}']
+"""
+
+SHARED_OTHER_HOST = f"""\
+scanners:
+  mcp-config:
+    options:
+      remote_url_prefixes: ['{OTHER_URL}']
+"""
+
+SIBLING_REMOVES_THE_PREFIX_LIST = """\
+extends: shared.yaml
+patch:
+  - op: remove
+    path: /scanners/mcp-config/options/remote_url_prefixes
+"""
+
+REPOSITORY_OTHER_HOST = f"""\
+project_name: repository
+scanners:
+  mcp-config:
+    options:
+      remote_url_prefixes: ['{OTHER_URL}']
+"""
+
+REPOSITORY_THIRD_HOST = f"""\
+project_name: repository
+scanners:
+  mcp-config:
+    options:
+      remote_url_prefixes: ['{THIRD}']
+"""
+
+REPOSITORY_OTHER_AND_THIRD = f"""\
+project_name: repository
+scanners:
+  mcp-config:
+    options:
+      remote_url_prefixes: ['{OTHER_URL}', '{THIRD}']
+"""
+
+#: The operator's own patch: one removes the first entry of the list by index, one
+#: replaces it with THIRD.
+OWN_PATCH_REMOVES_THE_FIRST_PREFIX = """\
+patch:
+  - op: remove
+    path: /scanners/mcp-config/options/remote_url_prefixes/0
+"""
+
+OWN_PATCH_REPLACES_THE_FIRST_PREFIX = f"""\
+patch:
+  - op: replace
+    path: /scanners/mcp-config/options/remote_url_prefixes/0
+    value: '{THIRD}'
+"""
+
+#: The control's texts: a later base that turns syft on and whose own patch turns it
+#: off, and a repository file that turns both scanners on.
+SIBLING_SYFT_ON_THEN_PATCHED_OFF = """\
+scanners:
+  syft:
+    enabled: true
+patch:
+  - op: replace
+    path: /scanners/syft/enabled
+    value: false
+"""
+
+REPOSITORY_GRYPE_AND_SYFT_ON = """\
+project_name: repository
+scanners:
+  grype:
+    enabled: true
+  syft:
+    enabled: true
+"""
+
+
+def _own_file_over(
+    tmp_path: Path, files: Dict[str, str], extends: List[str], own_text: str = ""
+) -> Tuple[Path, Path]:
+    """The operator's own file, outside every checkout, that extends *extends* in
+    order and holds *own_text*; the repository and the file returned.
+
+    *files* maps a path relative to *tmp_path* to the text written there. A path
+    under ``repo`` is the scanned repository's, since tmp_path/"repo" is a git
+    checkout; every other file is the operator's own. A config base must lie in the
+    directory of the file that extends it, so each entry is relative to that file.
+    """
+    repository = tmp_path / "repo"
+    mark_git_checkout(repository)
+    for relative, text in files.items():
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    operator = tmp_path / "operator.yaml"
+    operator.write_text(
+        f"extends: [{', '.join(extends)}]\n{own_text}", encoding="utf-8"
+    )
+    return repository, operator
+
+
+@pytest.mark.parametrize(("later", "its_bases"), LATER_BASES)
+def test_a_later_base_s_own_patch_cannot_drop_an_earlier_base_s_switch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ash_log: List[logging.LogRecord],
+    later: str,
+    its_bases: Dict[str, str],
+) -> None:
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    monkeypatch.delenv("ASH_MCP_ALLOWED_CONFIG_ROOTS", raising=False)
+    repository, operator = _own_file_over(
+        tmp_path,
+        {
+            "a.yaml": SIBLING_GRYPE_OFF,
+            "b.yaml": later,
+            **its_bases,
+            "repo/.ash.yaml": GRYPE_ON_REPOSITORY,
+        },
+        ["a.yaml", "b.yaml", "repo/.ash.yaml"],
+    )
+
+    config = resolve_config(config_path=operator, source_dir=repository)
+
+    assert _enabled(config, "scanner", "grype") is False
+    named = [w for w in _warnings(ash_log) if "scanners.grype.enabled" in w]
+    assert len(named) == 1, _warnings(ash_log)
+
+
+def test_a_later_base_s_own_patch_cannot_drop_an_earlier_base_s_prefix_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ash_log: List[logging.LogRecord]
+) -> None:
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    monkeypatch.delenv("ASH_MCP_ALLOWED_CONFIG_ROOTS", raising=False)
+    repository, operator = _own_file_over(
+        tmp_path,
+        {
+            "a.yaml": SIBLING_P,
+            "shared.yaml": SHARED_OTHER_HOST,
+            "b.yaml": SIBLING_REMOVES_THE_PREFIX_LIST,
+            "repo/.ash.yaml": REPOSITORY_THIRD_HOST,
+        },
+        ["a.yaml", "b.yaml", "repo/.ash.yaml"],
+    )
+
+    config = resolve_config(config_path=operator, source_dir=repository)
+
+    assert _mcp(config).remote_url_prefixes == [P]
+    named = [w for w in _warnings(ash_log) if "remote_url_prefixes" in w]
+    assert len(named) == 1, _warnings(ash_log)
+
+
+def test_an_index_operation_cannot_empty_an_owned_list_a_later_repository_base_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ash_log: List[logging.LogRecord]
+) -> None:
+    """The chain load removes the repository list's first entry; the operator's own
+    list, P alone, is the floor the rest of that list is held to."""
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    monkeypatch.delenv("ASH_MCP_ALLOWED_CONFIG_ROOTS", raising=False)
+    repository, operator = _own_file_over(
+        tmp_path,
+        {"a.yaml": SIBLING_P, "repo/.ash.yaml": REPOSITORY_OTHER_AND_THIRD},
+        ["a.yaml", "repo/.ash.yaml"],
+        OWN_PATCH_REMOVES_THE_FIRST_PREFIX,
+    )
+
+    config = resolve_config(config_path=operator, source_dir=repository)
+
+    assert _mcp(config).remote_url_prefixes == [P]
+    named = [w for w in _warnings(ash_log) if "remote_url_prefixes" in w]
+    assert len(named) == 1, _warnings(ash_log)
+
+
+def test_control_a_later_base_s_own_patch_still_applies_to_what_it_wrote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ash_log: List[logging.LogRecord]
+) -> None:
+    """The later base's patch touches a section the earlier base never wrote: both
+    floors hold."""
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    monkeypatch.delenv("ASH_MCP_ALLOWED_CONFIG_ROOTS", raising=False)
+    repository, operator = _own_file_over(
+        tmp_path,
+        {
+            "a.yaml": SIBLING_GRYPE_OFF,
+            "b.yaml": SIBLING_SYFT_ON_THEN_PATCHED_OFF,
+            "repo/.ash.yaml": REPOSITORY_GRYPE_AND_SYFT_ON,
+        },
+        ["a.yaml", "b.yaml", "repo/.ash.yaml"],
+    )
+
+    config = resolve_config(config_path=operator, source_dir=repository)
+
+    assert _enabled(config, "scanner", "grype") is False
+    assert _enabled(config, "scanner", "syft") is False
+    for name in ("scanners.grype.enabled", "scanners.syft.enabled"):
+        named = [w for w in _warnings(ash_log) if name in w]
+        assert len(named) == 1, _warnings(ash_log)
+
+
+def test_control_an_index_operation_applies_where_an_owned_base_wrote_the_list_last(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ash_log: List[logging.LogRecord]
+) -> None:
+    """The repository's list comes first and the operator's own base's replaces it,
+    so the operation indexes the operator's own list and its value is the operator's."""
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    monkeypatch.delenv("ASH_MCP_ALLOWED_CONFIG_ROOTS", raising=False)
+    repository, operator = _own_file_over(
+        tmp_path,
+        {"a.yaml": SIBLING_P_AND_OTHER_HOST, "repo/.ash.yaml": REPOSITORY_OTHER_HOST},
+        ["repo/.ash.yaml", "a.yaml"],
+        OWN_PATCH_REPLACES_THE_FIRST_PREFIX,
+    )
+
+    config = resolve_config(config_path=operator, source_dir=repository)
+
+    assert _mcp(config).remote_url_prefixes == [THIRD, OTHER_URL]
+    assert not [w for w in _warnings(ash_log) if "remote_url_prefixes" in w]
