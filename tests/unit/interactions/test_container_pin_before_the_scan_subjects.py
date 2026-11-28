@@ -1,0 +1,290 @@
+"""A container scan pinned to an ASH release before 3.9 is refused before it builds.
+
+The scan inside the container is ``ash scan fs`` (``ash scan workspace`` for a
+workspace scan) whatever spelling started it, and an ASH before 3.9 has neither: its
+command line rejects the subject with a usage error, after the whole image was built
+for it. A ``--ash-revision-to-install`` shaped like a release tag before v3.9.0 tells
+the host so before anything is built, so the scan is refused then, with exit 3 and the
+pin named, and no runner command is started. A build that runs no scan (``--no-run``,
+``ash container build --no-run``) takes any revision, and ``--no-build`` installs
+none, so neither is refused. A branch, a full commit id, ``LOCAL`` and a version
+without the ``v`` of a release tag are not judged: only their build says which ASH
+they hold.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any, Dict, List
+
+import pytest
+from typer.testing import CliRunner
+
+from automated_security_helper.cli.main import app
+from automated_security_helper.core.enums import RunMode
+from automated_security_helper.interactions import run_ash_container as rac
+from automated_security_helper.interactions import run_ash_scan as ras
+from automated_security_helper.utils.subprocess_utils import create_completed_process
+from automated_security_helper.workspace.plan import WorkspacePlan
+
+pytestmark = pytest.mark.unit
+
+COMMIT = "0123456789abcdef0123456789abcdef01234567"
+
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+#: A directory scan in container mode, building the image first.
+_SCAN_FS = (
+    "scan",
+    "fs",
+    "src",
+    "--mode",
+    "container",
+    "--no-progress",
+    "--output-dir",
+    "out",
+)
+
+
+def _words(output: str) -> str:
+    """The console output as plain words: color codes removed and whitespace
+    collapsed, so a message wrapped at a narrow console reads as one line."""
+    return " ".join(_ANSI.sub("", output).split())
+
+
+def _refusal(revision: str) -> str:
+    """What the refusal of ``revision`` says."""
+    return (
+        f"--ash-revision-to-install {revision} installs an ASH older than 3.9, which "
+        "cannot run the command this ASH starts in the container: `ash scan fs`, or "
+        "`ash scan workspace` for a workspace scan. Leave the option out to build the "
+        "image from this ASH, or pin a revision from this ASH's release line."
+    )
+
+
+def _invoke(*argv: str):
+    return CliRunner().invoke(app, list(argv))
+
+
+@pytest.fixture(autouse=True)
+def _no_real_runner(monkeypatch):
+    def refuse(cmd_list, check=True, debug=False, shell=False, env=None):
+        raise AssertionError(f"a real runner command was attempted: {cmd_list}")
+
+    monkeypatch.setattr(rac, "run_cmd_direct", refuse)
+
+
+@pytest.fixture(autouse=True)
+def _a_scan_directory(monkeypatch, tmp_path):
+    """A directory to scan, a runner path that names no program, and none of the
+    host's variables that choose the image, the build stage or the runner."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "src").mkdir()
+    monkeypatch.setattr(
+        rac, "_find_runner", lambda _name: "/nonexistent/ash-test/docker"
+    )
+    monkeypatch.setattr(rac, "_host_is_windows", lambda: False)
+    for name in (
+        "CI",
+        "IsCI",
+        "ISCI",
+        "CODEBUILD_BUILD_ID",
+        "ASH_IMAGE_NAME",
+        "ASH_CONFIG",
+        "ASH_SCANNERS",
+        "ASH_SOURCE_DIR",
+        "OCI_RUNNER",
+        "OCI_RUNNER_WRAPPER",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def container_calls(monkeypatch) -> List[Dict[str, Any]]:
+    """Each call the scan makes into run_ash_container, which does not run.
+
+    The stand-in answers as a refusal before any container does, so a scan that
+    reaches it ends there with that refusal's exit code, 1, having built and run
+    nothing.
+    """
+    calls: List[Dict[str, Any]] = []
+
+    def stand_in(**kwargs):
+        calls.append(kwargs)
+        return rac._not_started(
+            create_completed_process(args=[], returncode=1, stdout="", stderr="")
+        )
+
+    monkeypatch.setattr(ras, "run_ash_container", stand_in)
+    return calls
+
+
+@pytest.fixture
+def commands(monkeypatch, tmp_path) -> List[List[str]]:
+    """Every runner command the real container path starts, recorded and answered
+    with success: the build of a packaged Dockerfile, then the run."""
+    seen: List[List[str]] = []
+
+    def record(cmd_list, check=True, debug=False, shell=False, env=None):
+        cmd = [str(item) for item in cmd_list if item is not None]
+        seen.append(cmd)
+        return create_completed_process(args=cmd, returncode=0, stdout="", stderr="")
+
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / "Dockerfile").write_text("FROM scratch AS non-root\n", encoding="utf-8")
+    monkeypatch.setattr(rac, "ASH_ASSETS_DIR", assets)
+    monkeypatch.setattr(rac, "_runner_supports_buildx", lambda _runner: False)
+    monkeypatch.setattr(rac, "run_cmd_direct", record)
+    return seen
+
+
+@pytest.mark.parametrize(
+    "revision",
+    [
+        pytest.param("v3.7.0", id="v3.7.0"),
+        pytest.param("v3.8.0", id="v3.8.0"),
+        pytest.param("v3.0.0-beta", id="a-pre-release-of-an-older-line"),
+        pytest.param("v2.0.0", id="an-older-major"),
+    ],
+)
+def test_a_scan_pinned_to_a_release_tag_before_3_9_is_refused_before_the_build(
+    revision, container_calls
+):
+    result = _invoke(*_SCAN_FS, "--ash-revision-to-install", revision)
+
+    assert result.exit_code == 3, result.output
+    assert container_calls == [], "the scan went on to build the image and run it"
+    assert _refusal(revision) in _words(result.output)
+
+
+def test_a_scan_pinned_to_v3_8_0_starts_no_runner_command(commands):
+    """The whole path, with no stand-in for the container module: the refusal
+    comes before the build, so neither the build nor the run is started."""
+    result = _invoke(*_SCAN_FS, "--ash-revision-to-install", "v3.8.0")
+
+    assert result.exit_code == 3, result.output
+    assert commands == [], "a runner command was started for a pin that cannot scan"
+    assert _refusal("v3.8.0") in _words(result.output)
+
+
+@pytest.mark.parametrize(
+    "revision",
+    [
+        pytest.param("v3.9.0", id="v3.9.0"),
+        pytest.param("v3.9.0-rc1", id="a-pre-release-of-3.9"),
+        pytest.param("v3.10.0", id="a-later-minor-compared-as-a-number"),
+        pytest.param("v4.0.0", id="a-later-major"),
+        pytest.param("LOCAL", id="LOCAL"),
+        pytest.param("main", id="a-branch"),
+        pytest.param("release/v3.8.0", id="a-branch-whose-name-holds-a-tag"),
+        pytest.param("3.8.0", id="a-version-without-the-v"),
+        pytest.param(COMMIT, id="a-full-commit-id"),
+    ],
+)
+def test_any_other_revision_goes_on_to_the_build(revision, container_calls):
+    """Control: only a release tag before v3.9.0 is judged. A tag is compared as
+    numbers, a pre-release keeps the line of its release, and neither a name that
+    only holds a tag nor a version without the ``v`` of ASH's release tags is one."""
+    result = _invoke(*_SCAN_FS, "--ash-revision-to-install", revision)
+
+    [call] = container_calls
+    assert call["ash_revision_to_install"] == revision
+    assert (call["build"], call["run"]) == (True, True)
+    assert result.exit_code == 1, result.output
+    assert "installs an ASH older than" not in _words(result.output)
+
+
+@pytest.mark.parametrize(
+    ("argv", "build", "run"),
+    [
+        pytest.param((*_SCAN_FS, "--no-run"), True, False, id="scan-fs-no-run"),
+        pytest.param(
+            ("container", "build", "--no-run"),
+            True,
+            False,
+            id="container-build-no-run",
+        ),
+        pytest.param((*_SCAN_FS, "--no-build"), False, True, id="scan-fs-no-build"),
+    ],
+)
+def test_a_pin_before_3_9_is_taken_where_no_scan_runs_the_image_it_builds(
+    argv, build, run, container_calls
+):
+    """Control: a build that runs no scan takes any revision, as the pages that
+    build an image from a pinned release need, and --no-build installs none."""
+    result = _invoke(*argv, "--ash-revision-to-install", "v3.8.0")
+
+    [call] = container_calls
+    assert call["ash_revision_to_install"] == "v3.8.0"
+    assert (call["build"], call["run"]) == (build, run)
+    assert "installs an ASH older than" not in _words(result.output)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        pytest.param(("container", "build"), id="container-build-that-scans"),
+        pytest.param(
+            (
+                "--source-dir",
+                "src",
+                "--mode",
+                "container",
+                "--no-progress",
+                "--output-dir",
+                "out",
+            ),
+            id="bare-ash",
+        ),
+        pytest.param(
+            (
+                "scan",
+                "--source-dir",
+                "src",
+                "--mode",
+                "container",
+                "--no-progress",
+                "--output-dir",
+                "out",
+            ),
+            id="scan-without-a-subject",
+        ),
+    ],
+)
+def test_every_command_that_scans_in_the_image_refuses_the_pin(argv, container_calls):
+    """The container is given ``ash scan fs`` whatever spelling started the scan, so
+    each spelling is refused the same way, and so is ``ash container build`` without
+    --no-run, which scans once it has built."""
+    result = _invoke(*argv, "--ash-revision-to-install", "v3.8.0")
+
+    assert result.exit_code == 3, result.output
+    assert container_calls == [], "the scan went on to build the image and run it"
+    assert _refusal("v3.8.0") in _words(result.output)
+
+
+def test_a_workspace_scan_pinned_before_3_9_is_refused_too(
+    tmp_path, container_calls, capsys
+):
+    """A workspace scan gives the container ``ash scan workspace``, which an ASH
+    before 3.9 lacks as well."""
+    source = tmp_path / "src"
+    plan = WorkspacePlan(
+        workspace_file=(source / "dev.code-workspace").as_posix(),
+        workspace_root=source.as_posix(),
+        projects=[],
+    )
+    opts = ras.ScanOptions(
+        source_dir=source,
+        output_dir=tmp_path / "out",
+        workspace_plan=plan,
+        mode=RunMode.container,
+        ash_revision_to_install="v3.8.0",
+    )
+
+    with pytest.raises(SystemExit) as ended:
+        ras._run_container_mode(opts, logger=ras.logging.getLogger(__name__))
+
+    assert ended.value.code == 3
+    assert container_calls == [], "the scan went on to build the image and run it"
+    assert _refusal("v3.8.0") in _words(capsys.readouterr().out)
