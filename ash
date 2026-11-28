@@ -1647,7 +1647,14 @@ if [[ "${NO_RUN}" = "NO" ]]; then
   elif [[ ! -r "${SOURCE_DIR}" || ! -x "${SOURCE_DIR}" ]] || ! resolve_dir "${SOURCE_DIR}"; then
     refuse_usage "Source directory cannot be entered: $(shown "${SOURCE_DIR}")"
   fi
-  require_mountable --source-dir "${SOURCE_DIR}" "${RESOLVED_DIR}"
+  # The refusal names the directory as it was given: the PATH argument when
+  # `scan <subject> PATH` named it (forward_word, above), and --source-dir
+  # otherwise, the default included, which is resolved like a --source-dir.
+  SOURCE_LABEL="--source-dir"
+  if [[ "${SCAN_PATH_SEEN}" = "YES" ]]; then
+    SOURCE_LABEL="The PATH argument of scan ${SCAN_SUBJECT}"
+  fi
+  require_mountable "${SOURCE_LABEL}" "${SOURCE_DIR}" "${RESOLVED_DIR}"
   SOURCE_DIR="${RESOLVED_DIR}"
   # The source directory's physical path, every symlink resolved: the output-directory
   # protections below compare against it, so a link to the source counts.
