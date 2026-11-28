@@ -2029,6 +2029,37 @@ def _no_ash_config_from_the_shell():
 
 
 @pytest.fixture(autouse=True)
+def _no_scan_variable_from_the_shell(request):
+    """Unset every variable the scan commands read for every unit test; a test that
+    needs one sets it itself.
+
+    The root, ``ash scan fs``, ``ash scan workspace`` and the form with no subject read
+    an environment variable for each option that has one, and a unit test runs those
+    commands in-process, so a value the developer's shell or a CI job exported reaches
+    it: with ``ASH_STAGED`` or ``ASH_CHANGED_FILES_ONLY`` set, ``ash scan fs --archive``
+    is refused; with ``ASH_SOURCE_DIR``, ``ASH_WORKSPACE_CONFIG`` or ``ASH_MODE`` set,
+    rows that pin no deprecation line or a changed-files scope fail
+    (tests/unit/cli/test_scan_rows_read_no_scan_variable_from_the_runner.py). The
+    names are read from the command tree (tests/utils/scan_variables.py), so a
+    variable an option gains is unset with it. Tests that exercise a variable set it
+    with ``monkeypatch.setenv``, which runs after this fixture.
+
+    Unit tests only: the integration and e2e jobs export ``OCI_RUNNER`` on purpose,
+    for their container runs. A private ``MonkeyPatch``, for the reason
+    ``_no_ash_config_from_the_shell`` gives.
+    """
+    if request.node.get_closest_marker("unit") is None:
+        yield
+        return
+    from tests.utils.scan_variables import scan_command_variables
+
+    with pytest.MonkeyPatch.context() as patch:
+        for name in scan_command_variables():
+            patch.delenv(name, raising=False)
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _restore_writable_roots():
     """Give each test the guarded output roots it started with (``fs_guard``).
 

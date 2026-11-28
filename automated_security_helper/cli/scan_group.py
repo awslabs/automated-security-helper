@@ -44,6 +44,7 @@ from automated_security_helper.cli.json_input import (
     CLI_JSON_INPUT_FLAG,
     CliJsonInputCommand,
 )
+from automated_security_helper.cli.params import from_environment
 from automated_security_helper.cli.scan import _fail_state, run_ash_scan_cli_command
 from automated_security_helper.cli.scan_deprecation import (
     SCAN_FORM_META,
@@ -119,6 +120,16 @@ OTHER_SUBJECT_OPTIONS = (
 #: deprecated too and is no key of either subject: ``fs`` takes none of the workspace
 #: options, and the FILE argument of ``workspace`` is named ``file``.
 DEPRECATED_KEYS = frozenset({"source_dir", "scanners"})
+#: The root options a subject's own argument takes the place of: the directory of
+#: ``fs`` and the workspace file of ``workspace``. A refusal that sends one of them to
+#: its subject names the argument, not the option.
+_ARGUMENT_IN_PLACE = {
+    "source_dir": DEFAULT_SUBJECT,
+    WORKSPACE_FILE_OPTION: WORKSPACE_SUBJECT,
+}
+#: The deprecated options a refusal names the replacements of, as their deprecation
+#: line does (cli/scan.py, the --scanners line).
+_OPTIONS_IN_PLACE = {"scanners": ("only_scanners", "add_scanners")}
 
 #: The name the subject-less form's command is registered under. It is not a subject,
 #: so ``ScanTyperGroup`` takes it out of its commands as the group is built.
@@ -188,6 +199,26 @@ _EPILOG = (
 
 def _spellings(param: Any) -> set[str]:
     return {*param.opts, *param.secondary_opts}
+
+
+def _long_spelling(param: Any) -> str:
+    return next(opt for opt in param.opts if opt.startswith("--"))
+
+
+def _takes(ctx: Any, command: Any, param: Any) -> bool:
+    """Whether *command* takes the root's *param*, as the root decides it (cli/main.py,
+    ``_options_for_subcommand``): by name, or by a spelling they share."""
+    return any(
+        own.name == param.name or _spellings(own) & _spellings(param)
+        for own in command.get_params(ctx)
+    )
+
+
+def _listed(items: list[str]) -> str:
+    """*items* as a sentence lists them: ``a``, ``a and b``, ``a, b and c``."""
+    if len(items) < 3:
+        return " and ".join(items)
+    return f"{', '.join(items[:-1])} and {items[-1]}"
 
 
 def _read_tokens(args: list[str], params: list[Any]) -> tuple[int | None, bool]:
@@ -288,16 +319,88 @@ class ScanTyperGroup(TyperGroup):
         """
         return self.fs_command() if self._legacy is None else self._legacy
 
+    def _routing_params(self, ctx: Any) -> list[Any]:
+        """The params the words before the subject are read with: the legacy
+        command's, which are every option of the engine, then each subject's options
+        that no earlier param spells (``--archive``, declared only on ``fs``). The
+        first param a spelling names is the one it is read as."""
+        params = list(self.legacy_command().get_params(ctx))
+        seen = {opt for param in params for opt in _spellings(param)}
+        for command in self.commands.values():
+            for param in command.get_params(ctx):
+                if param.param_type_name == "option" and not _spellings(param) & seen:
+                    params.append(param)
+                    seen |= _spellings(param)
+        return params
+
+    def command_taking(
+        self, ctx: Any, params: list[Any], typed: list[str], *, refused_by: Any
+    ) -> str | None:
+        """The scan to run with the root options *params*, quoted, or None.
+
+        The first subject other than *refused_by*, the command that refused them, that
+        takes every one of them; *typed* is each as it was typed. An option the
+        subject's argument takes the place of is named as that argument, and a
+        deprecated one by the spellings that replace it, so the command named takes
+        them all and prints no deprecation line. None when no subject takes them all.
+        """
+        for name, subject in self.commands.items():
+            if subject is refused_by:
+                continue
+            declared = {own.name: own for own in subject.get_params(ctx)}
+            kept: list[str] = []
+            # Each replacement ends the sentence it is in ("..., which replace
+            # --scanners"), so they are listed after the options kept as typed.
+            renames: list[str] = []
+            as_argument = False
+            for param, spelling in zip(params, typed):
+                if _ARGUMENT_IN_PLACE.get(param.name) == name:
+                    as_argument = True
+                    continue
+                instead = [
+                    declared[other]
+                    for other in _OPTIONS_IN_PLACE.get(param.name, ())
+                    if other in declared
+                ]
+                if instead:
+                    verb = "replaces" if len(instead) == 1 else "replace"
+                    renames.append(
+                        " or ".join(_long_spelling(own) for own in instead)
+                        + f", which {verb} {spelling}"
+                    )
+                elif _takes(ctx, subject, param):
+                    kept.append(spelling)
+                else:
+                    break
+            else:
+                argument = next(
+                    (
+                        own
+                        for own in declared.values()
+                        if own.param_type_name == "argument"
+                    ),
+                    None,
+                )
+                words = ["ash", "scan", name]
+                if argument is not None and (as_argument or argument.required):
+                    words.append(f"<{argument.name}>")
+                command = "'" + " ".join(words) + "'"
+                if not (as_argument or renames):
+                    return f"{command} with {'it' if len(params) == 1 else 'them'}"
+                given = [*kept, *renames]
+                return f"{command} with {_listed(given)}" if given else command
+        return None
+
     def forwarding_target(self, ctx: Any, args: list[str]) -> Any:
         """The command that owns the options in *args*.
 
-        The named subject, else the legacy command the form with no subject runs.
+        The named subject, else the legacy command the form with no subject runs. The
+        words are read as :meth:`parse_args` reads them (:meth:`_routing_params`).
         """
-        command = self.legacy_command()
-        index = first_positional(args, list(command.get_params(ctx)))
+        index = first_positional(args, self._routing_params(ctx))
         if index is not None and args[index] in self.commands:
             return self.commands[args[index]]
-        return command
+        return self.legacy_command()
 
     def parse_args(self, ctx: Any, args: list[str]) -> list[str]:
         if not ctx.resilient_parsing:
@@ -305,11 +408,11 @@ class ScanTyperGroup(TyperGroup):
         return super().parse_args(ctx, args)
 
     def _routed(self, ctx: Any, args: list[str]) -> list[str]:
-        # The tokens are read with the legacy command's options, every one the engine
-        # has, so the value of an option that only a subject takes (``--workspace``,
-        # ``--source-dir``) is never read as the subject.
-        params = list(self.legacy_command().get_params(ctx))
-        index, unknown_option = _read_tokens(args, params)
+        # The tokens are read with every option the engine has and every option a
+        # subject declares (_routing_params), so the value of an option is never read
+        # as the subject, whether the form with no subject takes it (``--workspace``,
+        # ``--source-dir``) or only a subject does (``--archive`` on ``fs``).
+        index, unknown_option = _read_tokens(args, self._routing_params(ctx))
         if index is None or (unknown_option and args[index] not in self.commands):
             # No subject: the arguments run as the legacy command, `--help` included.
             # Tools read `ash scan --help` for the scan's options (the deploy gates
@@ -449,9 +552,12 @@ def _refuse_what_an_archive_replaces(
     name a directory, a clone or an image is refused, and so are the scopes that read a
     git checkout or an earlier run's results, which an archive has none of. Each refusal
     names both options and exits with the usage-error code, before anything is
-    extracted. ``ASH_SOURCE_DIR`` is ambient, so the archive replaces it, as the clone
-    of ``--source-git`` does; *directory_named* is whether ``--source-dir`` was given
-    on the command line or by a ``--cli-json-input`` document.
+    extracted. A scope its variable asked for (``ASH_STAGED``,
+    ``ASH_CHANGED_FILES_ONLY``) is refused naming the variable, as the engine's own
+    refusals of the two options do (cli/scan.py), since the command line names no such
+    option. ``ASH_SOURCE_DIR`` is ambient, so the archive replaces it, as the clone of
+    ``--source-git`` does; *directory_named* is whether ``--source-dir`` was given on
+    the command line or by a ``--cli-json-input`` document.
     """
     for other, given, reason in (
         ("the PATH argument", path is not None, _ARCHIVE_IS_THE_DIRECTORY),
@@ -466,8 +572,24 @@ def _refuse_what_an_archive_replaces(
         ("--use-existing", bool(kwargs.get("use_existing")), _SCANS_NOTHING),
         ("--changed-files-only", bool(kwargs.get("changed_files_only")), _NO_GIT_DIFF),
     ):
-        if given:
-            ctx.fail(f"--archive cannot be combined with {other}: {reason}")
+        if not given:
+            continue
+        variable = _variable_that_set(ctx, other)
+        if variable is not None:
+            ctx.fail(
+                f"{variable} is set, and --archive cannot be combined with {other}: "
+                f"{reason} Unset {variable} to scan the archive."
+            )
+        ctx.fail(f"--archive cannot be combined with {other}: {reason}")
+
+
+def _variable_that_set(ctx: Any, spelling: str) -> str | None:
+    """The environment variable the option *spelling* names took its value from, or
+    None when the value was typed, came from a document or is the default."""
+    for param in ctx.command.params:
+        if spelling in _spellings(param) and isinstance(param.envvar, str):
+            return param.envvar if from_environment(ctx, param.name) else None
+    return None
 
 
 def _extract_archive(ctx: Any, archive: str) -> str:
