@@ -1800,11 +1800,12 @@ def _expiration_day(expiration: Any) -> Optional[str]:
 def _entry_expired(expiration: Any) -> bool:
     """Whether an entry with this ``expiration`` no longer applies, as the scanners read it.
 
-    The one rule of ``utils/suppression_matcher._has_expired``: a YYYY-MM-DD date
-    that has passed, by the host's local date, and a date that does not parse
-    counts as expired too (the entry is then not applied, which scans more).
+    The one rule of ``utils/suppression_matcher._has_expired``: only None is no
+    expiry. A YYYY-MM-DD date that has passed, by the host's local date, is
+    expired, and so is anything that does not parse as a date, an empty string
+    included (the entry is then not applied, which scans more).
     """
-    if not expiration:
+    if expiration is None:
         return False
     from automated_security_helper.models.core import expiration_has_passed
 
