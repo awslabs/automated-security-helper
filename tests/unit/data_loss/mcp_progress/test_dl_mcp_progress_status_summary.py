@@ -2,8 +2,11 @@
 
 The summary lists each scanner ASH considered, with the ones that did not run.
 An entry that is not an object, a flag it cannot read, a reason that is not
-text and a document it cannot read are said once per version of the file, and
-the other scanners' entries are unchanged.
+text, a document that is not an object and a repeated key are said once per
+version of the file, and the other scanners' entries are unchanged. A file it
+cannot read as UTF-8 JSON (bytes that are not UTF-8, text that does not parse),
+a link and a named pipe read as empty here and say nothing of their own: the
+other view of the same file names them.
 """
 
 import os
@@ -28,6 +31,7 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
 )
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     ash_messages,
+    ash_warnings,
     assert_ash_warning_naming,
     assert_mapping_survives,
     assert_no_ash_warning,
@@ -109,6 +113,9 @@ def test_the_control_answers_every_entry(tmp_path, capture):
 
 
 def test_an_entry_that_is_not_an_object_is_left_out_and_named(tmp_path, capture):
+    """Two readings of one file. The summary leaves the one entry out and keeps
+    the others. The progress view refuses the whole document, loudly: the scan
+    reads failed with no scanners and its message names the entry."""
     expected = control(tmp_path)
     capture.clear()
     mutated = with_value_at(SUMMARY_DOCUMENT, "/scanner_results/grype", CANARY)
@@ -132,6 +139,12 @@ def test_an_entry_that_is_not_an_object_is_left_out_and_named(tmp_path, capture)
     assert_not_echoed(ash_messages(capture))
     scan = scan_tracking.create_scan_progress_from_files("scan-1", out)
     assert "scanner_results['grype'] must be an object" in scan.error_message
+    assert scan.status == "failed"
+    assert scan.scanners == {}
+    # The progress view names the entry's type only: its ERROR record, now in the
+    # capture beside the summary's WARNING, and the scan's message hold no value.
+    assert_not_echoed(ash_messages(capture))
+    assert_not_echoed([scan.error_message])
 
 
 def test_an_entry_with_no_status_is_kept_as_written(tmp_path, capture):
@@ -213,6 +226,9 @@ def test_undecodable_bytes_make_the_summary_empty_and_the_other_view_names_them(
         with_undecodable_inside(json_text(SUMMARY_DOCUMENT), "not found"),
     )
     assert scan_tracking.summarize_scanner_statuses(out) == EMPTY
+    # The summary says nothing of its own for a file it cannot read as UTF-8;
+    # the other view names it, so the check comes before that view runs.
+    assert_no_ash_warning(capture)
     scan = scan_tracking.create_scan_progress_from_files("scan-1", out)
     assert scan.status == "failed"
     assert str(path) in scan.error_message and "not valid UTF-8" in scan.error_message
@@ -231,12 +247,36 @@ def test_a_repeated_key_refuses_the_one_document_and_names_it(tmp_path, capture)
     )
 
 
+def test_a_repeated_key_is_said_once_per_version_of_the_file(tmp_path, capture):
+    text = json_text_with_repeated_member(
+        SUMMARY_DOCUMENT, "/scanner_results", {"bandit": {"status": "PASSED"}}
+    )
+    got, path, out = summary_of(tmp_path, text=text)
+    assert got == EMPTY
+    assert scan_tracking.summarize_scanner_statuses(out) == EMPTY
+
+    def said():
+        return [
+            record
+            for record in ash_warnings(capture)
+            if "appears more than once" in record.getMessage()
+        ]
+
+    assert len(said()) == 1
+    write_aggregated_text(out, text + " " * 64)
+    assert scan_tracking.summarize_scanner_statuses(out) == EMPTY
+    assert len(said()) == 2
+    assert all(str(path) in record.getMessage() for record in said())
+
+
 def test_a_truncated_document_is_empty_here_and_named_in_the_other_view(
     tmp_path, capture
 ):
     text = cut_inside(json_text(SUMMARY_DOCUMENT), '"dependencies_satisfied"')
     got, path, out = summary_of(tmp_path, text=text)
     assert got == EMPTY
+    # Text that does not parse may be a file being written: said nothing here.
+    assert_no_ash_warning(capture)
     scan = scan_tracking.create_scan_progress_from_files("scan-1", out)
     assert str(path) in scan.error_message
     assert "Invalid JSON format" in scan.error_message
@@ -318,6 +358,7 @@ def test_a_link_at_the_aggregated_name_is_refused(tmp_path, capture):
     symlink_where_allowed(out / "ash_aggregated_results.json", elsewhere)
     got = scan_tracking.summarize_scanner_statuses(out)
     assert got == EMPTY
+    assert_no_ash_warning(capture)
     assert "bandit" not in got["scanner_statuses"]
     with pytest.raises(MCPResourceError) as refusal:
         scan_tracking.parse_aggregated_results(out)
@@ -335,6 +376,7 @@ def test_a_named_pipe_at_the_aggregated_name_is_refused_without_blocking(
         returns_within(5, lambda: scan_tracking.summarize_scanner_statuses(out))
         == EMPTY
     )
+    assert_no_ash_warning(capture)
     with pytest.raises(MCPResourceError) as refusal:
         returns_within(5, lambda: scan_tracking.parse_aggregated_results(out))
     assert "not a regular file" in str(refusal.value)

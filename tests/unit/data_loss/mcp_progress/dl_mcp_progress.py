@@ -5,6 +5,7 @@ Import by dotted path:
     from tests.unit.data_loss.mcp_progress.dl_mcp_progress import fake_context
 """
 
+import errno
 import threading
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -147,8 +148,26 @@ def returns_within(seconds: float, function):
     return outcome.get("value")
 
 
+#: The answers of a platform that will not make a link: no privilege, or a file
+#: system with no links. Windows answers no privilege with this error code, whose
+#: errno is not one of these. Every other error is a mistake of the test.
+_LINK_REFUSED_ERRNOS = (errno.EPERM, errno.EACCES, errno.ENOTSUP)
+_WINERROR_PRIVILEGE_NOT_HELD = 1314
+
+
 def symlink_where_allowed(link: Path, target: Path, *, directory: bool = False) -> None:
+    """Make *link* point at *target*, or stop the test where the platform refuses
+    links. A link that exists already, or a parent that does not, is a mistake of
+    the test and raises."""
     try:
         link.symlink_to(target, target_is_directory=directory)
-    except (OSError, NotImplementedError):
+    except NotImplementedError:
+        pytest.skip("this platform does not allow a symbolic link here")
+    except OSError as error:
+        refused = (
+            error.errno in _LINK_REFUSED_ERRNOS
+            or getattr(error, "winerror", None) == _WINERROR_PRIVILEGE_NOT_HELD
+        )
+        if not refused:
+            raise
         pytest.skip("this platform does not allow a symbolic link here")

@@ -19,6 +19,7 @@ from automated_security_helper.core.resource_management.result_filters import (
     ResultFilterInputError,
     apply_content_filters,
 )
+from tests.unit.data_loss.dl_kit.dl_oracle import assert_no_ash_warning
 from tests.unit.data_loss.mcp_progress.dl_mcp_progress import (
     client_texts,
     fake_context,
@@ -52,8 +53,9 @@ def test_an_unknown_scanner_is_refused_by_name_with_the_scans_own_names():
         apply_content_filters(copy.deepcopy(RESULTS), "bandit,banditt", None)
     text = str(refusal.value)
     assert "Unknown scanner name(s) banditt" in text
-    for name in ("bandit", "semgrep", "grype"):
-        assert name in text
+    # One phrase, not a name at a time: "bandit" is inside "banditt", so a check
+    # for the name alone passes on the misspelling the refusal is about.
+    assert "the scan's scanners are bandit, grype, semgrep" in text
 
 
 def test_a_filter_of_separators_only_is_no_filter():
@@ -61,8 +63,12 @@ def test_a_filter_of_separators_only_is_no_filter():
     assert scanners_kept(kept) == {"bandit", "semgrep", "grype"}
 
 
-def test_a_document_that_names_no_scanner_cannot_check_a_scanner_filter():
-    apply_content_filters({"raw_results": {}}, "banditt", None)
+def test_a_document_that_names_no_scanner_cannot_check_a_scanner_filter(capture):
+    """The filter is recorded as asked and nothing is said: with no scanner name
+    in the document there is nothing to check it against."""
+    kept = apply_content_filters({"raw_results": {}}, "banditt", None)
+    assert kept == {"raw_results": {}, "_content_filters": {"scanners": ["banditt"]}}
+    assert_no_ash_warning(capture)
 
 
 def call_tool(monkeypatch, **arguments):

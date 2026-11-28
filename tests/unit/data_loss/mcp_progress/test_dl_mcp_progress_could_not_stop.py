@@ -1,9 +1,12 @@
-"""A stop record that is not a reason is named, and the valid ones still count.
+"""A stop record that is not a reason is named, and it fails the run.
 
 A scanner whose tool ASH could not stop records a reason on its report, and that
 record fails the run. A record in a shape that is no reason (a boolean, a number,
-a mapping, empty text) comes from a merged or hand-written results file. It must
-be said, and the other scanners' valid records must still make their rows.
+a mapping, a list) comes from a merged or hand-written results file. It fails the
+run too, with a row that names the kind of record and never its value, while the
+other scanners' valid records still make their rows. Empty text is named and adds
+no row. Every report of a scanner is read, so a record that is no reason is named
+whatever its place among the reports.
 """
 
 import copy
@@ -23,16 +26,17 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
 )
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     ash_messages,
+    ash_warnings,
     assert_ash_warning_naming,
     assert_no_ash_warning,
     assert_not_echoed,
-    assert_siblings_survive,
 )
 from tests.unit.data_loss.mcp_progress.dl_mcp_progress import reports_model
 
 pytestmark = pytest.mark.unit
 
 WHERE = "additional_reports['semgrep']['source']"
+WHERE_OTHER = "additional_reports['semgrep']['container']"
 
 
 def stop_report(scanner, pid):
@@ -57,10 +61,26 @@ CONTROL_ROWS = [
     for name, reports in STOP_REPORTS.items()
 ]
 SIBLING_ROWS = [CONTROL_ROWS[0], CONTROL_ROWS[2]]
+VALID_REASON = CONTROL_ROWS[1][1]
+
+
+def kind_reason(*kinds):
+    """The reason a row carries when no record of its scanner is text."""
+    return f"a stop record that is not a reason (found {', '.join(sorted(kinds))})"
 
 
 def rows_of(reports):
     return scanners_that_could_not_stop(reports_model(copy.deepcopy(reports)))
+
+
+def semgrep_reports(*pairs):
+    """semgrep's reports in the order given, each with the record paired with it."""
+    return {
+        "semgrep": {
+            target: {**stop_report("semgrep", 4242), "could_not_stop": record}
+            for target, record in pairs
+        }
+    }
 
 
 def test_the_control_gives_a_row_to_every_scanner(capture):
@@ -74,23 +94,30 @@ def test_the_control_gives_a_row_to_every_scanner(capture):
 def test_one_valid_record_alone_still_fails_the_run(capture):
     only = {"semgrep": {"source": stop_report("semgrep", 4242)}}
     result = scan_incompleteness(reports_model(only), gate=False)
+    assert list(result.could_not_stop) == [("semgrep", VALID_REASON)]
     assert bool(result) is True
     assert_no_ash_warning(capture)
 
 
-def test_a_record_that_is_a_boolean_is_named(capture):
+def test_the_same_report_without_its_record_is_falsy_and_has_no_row(capture):
+    only = {"semgrep": {"source": stop_report("semgrep", 4242)}}
+    bare = without_member(only, "/semgrep/source/could_not_stop")
+    result = scan_incompleteness(reports_model(bare), gate=False)
+    assert list(result.could_not_stop) == []
+    assert bool(result) is False
+    assert_no_ash_warning(capture)
+
+
+def test_a_record_that_is_a_boolean_gives_the_scanner_a_row_and_is_named(capture):
     mutated = with_value_at(STOP_REPORTS, "/semgrep/source/could_not_stop", True)
     rows = rows_of(mutated)
-    assert_siblings_survive(CONTROL_ROWS, rows, bad_index=1, key=lambda row: row[0])
-    assert rows == SIBLING_ROWS
-    assert_ash_warning_naming(
-        capture,
-        WHERE,
-        "could_not_stop",
-        "is not a reason",
-        "found bool",
-        "does not fail the run",
-    )
+    assert rows == [CONTROL_ROWS[0], ("semgrep", kind_reason("bool")), CONTROL_ROWS[2]]
+    assert [record.getMessage() for record in ash_warnings(capture)] == [
+        (
+            f"The could_not_stop record of {WHERE} is not a reason "
+            "(found bool); it fails the run"
+        )
+    ]
 
 
 def test_a_record_that_is_missing_is_the_shape_of_a_run_that_stopped(capture):
@@ -99,10 +126,24 @@ def test_a_record_that_is_missing_is_the_shape_of_a_run_that_stopped(capture):
     assert_no_ash_warning(capture)
 
 
-def test_a_record_that_is_empty_text_is_named(capture):
+def test_a_record_that_is_empty_text_is_named_and_adds_no_row(capture):
     mutated = with_value_at(STOP_REPORTS, "/semgrep/source/could_not_stop", "")
     assert rows_of(mutated) == SIBLING_ROWS
-    assert_ash_warning_naming(capture, WHERE, "could_not_stop", "found empty text")
+    assert_ash_warning_naming(
+        capture,
+        WHERE,
+        "could_not_stop",
+        "found empty text",
+        "does not by itself fail the run",
+    )
+
+
+def test_a_record_that_is_empty_text_alone_does_not_fail_the_run(capture):
+    only = semgrep_reports(("source", ""))
+    result = scan_incompleteness(reports_model(only), gate=False)
+    assert list(result.could_not_stop) == []
+    assert bool(result) is False
+    assert_ash_warning_naming(capture, WHERE, "found empty text")
 
 
 def test_a_very_long_reason_is_kept_as_written(capture):
@@ -127,20 +168,23 @@ def test_an_unknown_field_on_the_report_is_kept_and_silent(capture):
     assert_no_ash_warning(capture)
 
 
-@pytest.mark.parametrize(
-    ("value", "kind"),
-    [
-        pytest.param(True, "found bool", id="a-boolean"),
-        pytest.param(4242, "found int", id="a-number"),
-        pytest.param({"pid": CANARY}, "found dict", id="a-mapping"),
-        pytest.param([CANARY], "found list", id="a-list"),
-    ],
-)
-def test_a_stop_record_that_is_not_a_reason_is_named(capture, value, kind):
+NOT_A_REASON = [
+    pytest.param(True, "bool", id="a-boolean"),
+    pytest.param(4242, "int", id="a-number"),
+    pytest.param({"pid": CANARY}, "dict", id="a-mapping"),
+    pytest.param([CANARY], "list", id="a-list"),
+]
+
+
+@pytest.mark.parametrize(("value", "kind"), NOT_A_REASON)
+def test_a_stop_record_that_is_not_a_reason_gives_the_scanner_a_row_and_is_named(
+    capture, value, kind
+):
     mutated = with_value_at(STOP_REPORTS, "/semgrep/source/could_not_stop", value)
-    assert rows_of(mutated) == SIBLING_ROWS
-    assert_ash_warning_naming(capture, WHERE, kind)
-    assert_not_echoed(ash_messages(capture))
+    rows = rows_of(mutated)
+    assert rows == [CONTROL_ROWS[0], ("semgrep", kind_reason(kind)), CONTROL_ROWS[2]]
+    assert_ash_warning_naming(capture, WHERE, f"found {kind}", "it fails the run")
+    assert_not_echoed(ash_messages(capture) + [reason for _name, reason in rows])
 
 
 def test_a_record_that_is_explicitly_unset_adds_no_row_and_no_line(capture):
@@ -179,19 +223,66 @@ def test_a_report_shape_the_stop_check_cannot_read_is_named(
     assert_not_echoed(ash_messages(capture))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="not decided: whether a stop record that is not a reason fails the run",
-)
-def test_a_stop_record_that_is_not_a_reason_fails_the_run():
-    model = reports_model(
-        {
-            "semgrep": {
-                "source": {**stop_report("semgrep", 4242), "could_not_stop": True}
-            }
-        }
-    )
+@pytest.mark.parametrize(("value", "kind"), NOT_A_REASON)
+def test_a_stop_record_that_is_not_a_reason_fails_the_run(capture, value, kind):
+    model = reports_model(semgrep_reports(("source", value)))
     result = scan_incompleteness(model, gate=False)
-    assert [name for name, _reason in result.could_not_stop] == ["semgrep"]
+    assert list(result.could_not_stop) == [("semgrep", kind_reason(kind))]
     assert bool(result) is True
+    assert result.to_payload()["could_not_stop"] == [
+        {"scanner": "semgrep", "reason": kind_reason(kind)}
+    ]
+    assert_not_echoed(
+        ash_messages(capture) + [reason for _name, reason in result.could_not_stop]
+    )
+
+
+@pytest.mark.parametrize(
+    "pairs",
+    [
+        pytest.param(
+            [("source", VALID_REASON), ("container", True)],
+            id="the-valid-record-first",
+        ),
+        pytest.param(
+            [("container", True), ("source", VALID_REASON)],
+            id="the-bad-record-first",
+        ),
+    ],
+)
+def test_a_bad_record_is_named_whatever_its_place_among_the_reports(capture, pairs):
+    assert rows_of(semgrep_reports(*pairs)) == [("semgrep", VALID_REASON)]
+    assert_ash_warning_naming(capture, WHERE_OTHER, "found bool", "it fails the run")
+    assert len(ash_warnings(capture)) == 1
+    assert not any("does not fail the run" in text for text in ash_messages(capture))
+
+
+@pytest.mark.parametrize(
+    "records",
+    [
+        pytest.param((True, 4242), id="a-boolean-then-a-number"),
+        pytest.param((4242, True), id="a-number-then-a-boolean"),
+    ],
+)
+def test_two_records_that_are_no_reason_give_one_row_in_either_order(capture, records):
+    pairs = [("source", records[0]), ("container", records[1])]
+    assert rows_of(semgrep_reports(*pairs)) == [("semgrep", kind_reason("bool", "int"))]
+    assert_ash_warning_naming(
+        capture, WHERE, f"found {type(records[0]).__name__}", "it fails the run"
+    )
+    assert_ash_warning_naming(
+        capture, WHERE_OTHER, f"found {type(records[1]).__name__}", "it fails the run"
+    )
+    assert len(ash_warnings(capture)) == 2
+
+
+def test_an_empty_record_after_a_valid_one_is_named_and_the_row_stays(capture):
+    pairs = [("source", VALID_REASON), ("container", "")]
+    assert rows_of(semgrep_reports(*pairs)) == [("semgrep", VALID_REASON)]
+    assert_ash_warning_naming(
+        capture,
+        WHERE_OTHER,
+        "found empty text",
+        "does not by itself fail the run",
+    )
+    assert not any("does not fail the run" in text for text in ash_messages(capture))

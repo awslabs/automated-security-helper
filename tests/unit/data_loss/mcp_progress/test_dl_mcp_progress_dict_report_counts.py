@@ -91,6 +91,10 @@ def assert_other_scanners_unchanged(expected, actual):
 
 def test_the_control_counts_every_report(capture):
     got = counts_of(copy.deepcopy(ADDITIONAL_REPORTS))
+    # bandit has both kinds of result: its two SARIF results (an error and a
+    # warning, so one critical and one medium) and its dict report (3 high and 1
+    # medium). The two add: (suppressed, critical, high, medium, low, info).
+    assert got["bandit"] == (0, 1, 3, 2, 0, 0)
     assert got["semgrep"] == (0, 1, 3, 0, 3, 0)
     assert got["grype"] == (0, 0, 0, 0, 4, 0)
     assert_no_ash_warning(capture)
@@ -177,8 +181,15 @@ def test_an_unknown_field_on_the_report_is_kept_and_silent(capture):
         pytest.param(CANARY, id="a-text"),
         pytest.param(2.5, id="a-fraction"),
         pytest.param(None, id="a-null"),
-        pytest.param({"n": 1}, id="a-mapping"),
+        pytest.param({"pid": CANARY}, id="a-mapping"),
         pytest.param(-3, id="a-negative"),
+        # Read as -3 and left out as negative, or not read as a number and left
+        # out: the bucket is left out and named either way.
+        pytest.param("-3", id="a-negative-text"),
+        # pydantic's conversion table: a float read as an int must be exact, and
+        # "raises error for nan, inf".
+        pytest.param(float("inf"), id="an-infinity"),
+        pytest.param(float("nan"), id="a-nan"),
     ],
 )
 def test_an_unreadable_bucket_costs_only_its_own_count(capture, value):
@@ -197,6 +208,11 @@ def test_an_unreadable_bucket_costs_only_its_own_count(capture, value):
     ("value", "expected_high"),
     [
         pytest.param("2", 3, id="a-numeric-text"),
+        # pydantic's conversion table, for a str read as an int: "Leading and
+        # trailing whitespace, underscores and a zero fractional part ... are
+        # allowed". The semgrep source report adds 1 to each expected count.
+        pytest.param(" 2 ", 3, id="a-padded-numeric-text"),
+        pytest.param("1_000", 1001, id="an-underscored-numeric-text"),
         pytest.param(2.0, 3, id="a-whole-float"),
         pytest.param(10**30, 1 + 10**30, id="a-huge-count"),
     ],

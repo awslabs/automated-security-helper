@@ -6,6 +6,7 @@ named once per version of the file; one document that repeats a key is left out
 whole and named. The other scanners and the other buckets are unchanged.
 """
 
+import json
 import os
 import sys
 
@@ -122,6 +123,23 @@ def assert_other_scanners_unchanged(expected, actual):
     }
 
 
+def assert_scan_state_with_semgrep_left_out(scan):
+    """A refused result file leaves its scanner out of the scan: the scan reads
+    in progress, every scanner it lists is finished, and semgrep is not listed.
+    This is the pinned reading of a refused irregular file (the refusal itself
+    is a security refusal and stays); it is recorded here so a change shows."""
+    assert scan.status == "in_progress"
+    assert not scan.is_complete
+    assert "semgrep" not in scan.scanners
+    assert scan.scanner_status_counts == {
+        "passed": 1,
+        "failed": 1,
+        "skipped": 0,
+        "running": 0,
+        "pending": 0,
+    }
+
+
 def test_the_control_reads_every_scanner_in_both_views(tmp_path, capture):
     out = tmp_path / "ash_output"
     write_targets(out)
@@ -233,7 +251,9 @@ def test_a_file_over_the_bound_is_left_out_and_named(tmp_path, capture):
     )
     files = write_targets(out, {"semgrep": text})
     assert progress_view(out).get("semgrep", (0, {}, []))[2] == []
-    assert "semgrep" not in scan_view(out)[1]
+    scan, statuses = scan_view(out)
+    assert "semgrep" not in statuses
+    assert_scan_state_with_semgrep_left_out(scan)
     assert_ash_warning_naming(capture, str(files["semgrep"]), "larger than")
 
 
@@ -246,21 +266,57 @@ def test_a_status_with_a_lone_surrogate_is_read_as_failed(tmp_path, capture):
     assert_no_ash_warning(capture)
 
 
-def test_an_undecodable_file_reads_as_not_finished(tmp_path, capture):
+def test_an_undecodable_file_reads_as_failed_and_is_named_once(tmp_path, capture):
     expected_progress, expected_scan = control_views(tmp_path)
     capture.clear()
     out = tmp_path / "ash_output"
     write_targets(out)
-    write_target_bytes(
+    path = write_target_bytes(
         out,
         "semgrep",
         with_undecodable_inside(json_text(TARGET_DOCUMENTS["semgrep"]), "semgrep"),
     )
     scan, statuses = scan_view(out)
-    assert scan.scanner_status_counts["running"] == 1
+    assert scan.scanner_status_counts["running"] == 0
+    assert scan.scanner_status_counts["failed"] == 2
+    assert statuses["semgrep"][2] == "failed"
     assert progress_view(out)["semgrep"][2] == []
     assert_other_scanners_unchanged(expected_progress, progress_view(out))
     assert_other_scanners_unchanged(expected_scan, statuses)
+    assert_ash_warning_naming(capture, str(path), "not valid UTF-8")
+    named = [
+        record
+        for record in ash_warnings(capture)
+        if "not valid UTF-8" in record.getMessage()
+    ]
+    assert len(named) == 1
+
+
+def test_a_file_cut_inside_a_character_at_its_end_is_still_being_written(
+    tmp_path, capture
+):
+    out = tmp_path / "ash_output"
+    character = chr(0xE9)
+    # json_text writes every character outside ASCII as an escape, which leaves
+    # no character to cut; ensure_ascii=False writes it as its two UTF-8 bytes.
+    text = json.dumps(
+        with_member(TARGET_DOCUMENTS["semgrep"], "", "note", character),
+        indent=2,
+        ensure_ascii=False,
+    )
+    data = text.encode("utf-8")
+    written = data[: data.index(character.encode("utf-8")) + 1]
+    # The input reaches the arm this case pins: what is written ends inside the
+    # character, which the decoder reports as a sequence cut off at the very end.
+    with pytest.raises(UnicodeDecodeError) as cut_short:
+        written.decode("utf-8")
+    assert cut_short.value.reason == "unexpected end of data"
+    write_targets(out)
+    write_target_bytes(out, "semgrep", written)
+    scan, statuses = scan_view(out)
+    assert statuses["semgrep"][2] == "running"
+    assert scan.scanner_status_counts["running"] == 1
+    assert progress_view(out)["semgrep"][2] == []
     assert_no_ash_warning(capture)
 
 
@@ -275,7 +331,8 @@ def test_a_repeated_key_leaves_out_the_one_document_and_names_it(tmp_path, captu
     progress = progress_view(out)
     scan, statuses = scan_view(out)
     assert progress["semgrep"][2] == []
-    assert scan.scanner_status_counts["running"] == 1
+    assert scan.scanner_status_counts["running"] == 0
+    assert statuses["semgrep"][2] == "failed"
     assert_other_scanners_unchanged(expected_progress, progress)
     assert_other_scanners_unchanged(expected_scan, statuses)
     assert_ash_warning_naming(
@@ -311,6 +368,8 @@ def test_an_unknown_field_is_kept_and_silent(tmp_path, capture):
         pytest.param("3", id="a-text-count"),
         pytest.param(-1, id="a-negative-count"),
         pytest.param(float("nan"), id="a-count-that-is-not-a-number"),
+        pytest.param(True, id="a-boolean-count"),
+        pytest.param(2.5, id="a-fraction-count"),
     ],
 )
 def test_an_unreadable_finding_count_is_named(tmp_path, capture, value):
@@ -318,20 +377,65 @@ def test_an_unreadable_finding_count_is_named(tmp_path, capture, value):
     mutated = with_member(TARGET_DOCUMENTS["semgrep"], "", "finding_count", value)
     files = write_targets(out, {"semgrep": json_text(mutated)})
     assert progress_view(out)["semgrep"][0] == 5
+    assert scan_view(out)[1]["semgrep"][0] == 5
     assert_ash_warning_naming(capture, str(files["semgrep"]), "finding_count in")
+
+
+def test_a_null_finding_count_reads_as_no_count_recorded(tmp_path, capture):
+    out = tmp_path / "ash_output"
+    mutated = with_member(TARGET_DOCUMENTS["semgrep"], "", "finding_count", None)
+    write_targets(out, {"semgrep": json_text(mutated)})
+    assert progress_view(out)["semgrep"][0] == 5
+    assert scan_view(out)[1]["semgrep"][0] == 5
+    assert_no_ash_warning(capture)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param(True, id="a-boolean-bucket"),
+        pytest.param(None, id="a-null-bucket"),
+        pytest.param(2.5, id="a-fraction-bucket"),
+    ],
+)
+def test_a_bucket_that_is_not_a_whole_number_is_left_out_and_named(
+    tmp_path, capture, value
+):
+    expected_progress, expected_scan = control_views(tmp_path)
+    capture.clear()
+    out = tmp_path / "ash_output"
+    mutated = with_value_at(TARGET_DOCUMENTS["semgrep"], "/severity_counts/high", value)
+    files = write_targets(out, {"semgrep": json_text(mutated)})
+    progress = progress_view(out)
+    _scan, statuses = scan_view(out)
+    assert progress["semgrep"][0] == 4
+    assert statuses["semgrep"][0] == 4
+    assert_other_scanners_unchanged(expected_progress, progress)
+    assert_other_scanners_unchanged(expected_scan, statuses)
+    assert_ash_warning_naming(
+        capture, str(files["semgrep"]), "severity count 'high'", "left out"
+    )
 
 
 def test_a_document_that_is_not_an_object_is_named(tmp_path, capture):
     out = tmp_path / "ash_output"
     files = write_targets(out, {"semgrep": json_text(["semgrep"])})
     assert progress_view(out)["semgrep"][2] == []
-    assert scan_view(out)[0].scanner_status_counts["running"] == 1
+    scan, statuses = scan_view(out)
+    assert scan.scanner_status_counts["running"] == 0
+    assert statuses["semgrep"][2] == "failed"
     assert_ash_warning_naming(capture, str(files["semgrep"]), "not an object")
 
 
 @pytest.mark.parametrize(
     "value",
-    [pytest.param("1", id="wrong-type"), pytest.param(-1, id="out-of-range")],
+    [
+        pytest.param("1", id="wrong-type"),
+        pytest.param(-1, id="out-of-range"),
+        pytest.param(True, id="a-boolean"),
+        pytest.param(None, id="a-null"),
+        pytest.param(2.5, id="a-fraction"),
+    ],
 )
 def test_an_unreadable_bucket_in_the_aggregated_file_is_named(tmp_path, capture, value):
     out = tmp_path / "ash_output"
@@ -420,8 +524,9 @@ def test_a_link_at_a_result_name_is_refused_and_named(tmp_path, capture):
     elsewhere.write_text(json_text({"severity_counts": {"critical": 9}}))
     symlink_where_allowed(link, elsewhere)
     progress = progress_view(out)
-    _scan, statuses = scan_view(out)
+    scan, statuses = scan_view(out)
     assert "semgrep" not in statuses
+    assert_scan_state_with_semgrep_left_out(scan)
     assert not progress.get("semgrep", (0, {}, []))[2]
     for view in (progress, statuses):
         assert all(info[1].get("critical", 0) != 9 for info in view.values())
@@ -439,7 +544,8 @@ def test_a_named_pipe_at_a_result_name_is_refused_without_blocking(tmp_path, cap
     pipe.unlink()
     os.mkfifo(pipe)
     progress = returns_within(5, lambda: progress_view(out))
-    statuses = returns_within(5, lambda: scan_view(out))[1]
+    scan, statuses = returns_within(5, lambda: scan_view(out))
     assert not progress.get("semgrep", (0, {}, []))[2]
     assert "semgrep" not in statuses
+    assert_scan_state_with_semgrep_left_out(scan)
     assert_ash_warning_naming(capture, str(pipe), "is not a regular file")

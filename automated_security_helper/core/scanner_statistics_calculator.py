@@ -613,11 +613,19 @@ class ScannerStatisticsCalculator:
         Summed over every per-target report of the scanner (``_recorded_report``'s
         shape) whose ``raw_results`` is a dict that is not a SARIF document: the
         executor read the counts from that dict and the processor left both on the
-        report. A report whose counts do not validate, or whose result was SARIF
-        (``raw_results`` dropped, or kept as a SARIF-shaped dict by a merged or
-        hand-written file: ``_holds_a_dict_result``), adds nothing. All zero when the scanner has no such report. The reports are this
-        scanner's own (``_own_reports``): one naming another scanner adds nothing,
-        one naming none is counted for the key it is filed under.
+        report. A report whose result was SARIF (``raw_results`` dropped, or kept
+        as a SARIF-shaped dict by a merged or hand-written file:
+        ``_holds_a_dict_result``) adds nothing, and neither does one with no
+        ``severity_counts``. One whose ``severity_counts`` is not an object adds
+        nothing either, and is named.
+
+        Each bucket of a report is read alone (``_read_dict_counts``), so one
+        unreadable bucket costs only its own count. A bucket that is not a
+        non-negative whole number is left out and named; a boolean is counted as 1
+        for true and 0 for false, and named; a name that is no severity is named
+        and not counted. All zero when the scanner has no such report. The reports
+        are this scanner's own (``_own_reports``): one naming another scanner adds
+        nothing, one naming none is counted for the key it is filed under.
         """
         total = ScannerSeverityCount()
         reports = ScannerStatisticsCalculator._own_reports(asharp_model, scanner_name)
@@ -718,18 +726,21 @@ class ScannerStatisticsCalculator:
     def dict_counts_unrecorded(
         asharp_model: AshAggregatedResults, scanner_name: str
     ) -> bool:
-        """True when a dict-result target report of *scanner_name* carries no
-        readable severity counts.
+        """True when a dict-result target report of *scanner_name* has counts that
+        cannot be taken as recorded.
 
-        Such a report comes from a results file written before the executor
-        assigned a findings list's counts (incremented on the field's default,
-        they were never marked set and the processor dumped the row without
-        them), or carries counts that do not validate. Its findings sit in
-        ``raw_results`` uncounted, so the finding counts read from the file say
-        nothing about whether the gate failed; the recorded row's status is the
-        only evidence left, and a reading that overrides it must not run. The
-        reports are this scanner's own (``_own_reports``), as ``_dict_result_counts``
-        reads them.
+        That is a report whose ``severity_counts`` is missing or not an object,
+        or one that holds a bucket the reader leaves out (not a non-negative
+        whole number) or a boolean (counted as 1 or 0, and not trusted to say the
+        gate passed): ``_read_dict_counts`` decides which. A report with no
+        object comes from a results file written before the executor assigned a
+        findings list's counts (incremented on the field's default, they were
+        never marked set and the processor dumped the row without them). Its
+        findings sit in ``raw_results`` uncounted, so the finding counts read from
+        the file say nothing about whether the gate failed; the recorded row's
+        status is the only evidence left, and a reading that overrides it must
+        not run. The reports are this scanner's own (``_own_reports``), as
+        ``_dict_result_counts`` reads them.
         """
         reports = ScannerStatisticsCalculator._own_reports(asharp_model, scanner_name)
         for report in reports.values():

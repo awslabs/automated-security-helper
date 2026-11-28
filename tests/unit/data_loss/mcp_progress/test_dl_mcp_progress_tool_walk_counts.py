@@ -2,7 +2,9 @@
 
 With a producer that gives no counts, the tool sums the severity counts of each
 per-target results file it walks. One bad count or one bad file must not stop
-that file's later counts, cancel another file's, or vanish without a line.
+that file's later counts, cancel another file's, or vanish without a line. A
+total a file declares beyond its severity counts is counted as unknown severity
+and named, and a total below its severity counts is named.
 """
 
 import asyncio
@@ -32,6 +34,7 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
 )
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     ash_messages,
+    ash_warnings,
     assert_ash_warning_naming,
     assert_no_ash_warning,
     assert_not_echoed,
@@ -120,6 +123,51 @@ def semgrep_text(document):
     return {"semgrep": json_text(document)}
 
 
+def semgrep_counts(counts):
+    """Semgrep's document with *counts* as its severity counts and CANARY in a
+    member beside them, where no count reads it."""
+    mutated = with_value_at(WALK_DOCUMENTS["semgrep"], "/severity_counts", counts)
+    return with_member(mutated, "", "notes", CANARY)
+
+
+def log_texts(capture):
+    return [record.getMessage() for record in ash_warnings(capture)]
+
+
+def said(texts, *needles):
+    """The texts that hold every needle."""
+    return [text for text in texts if all(needle in text for needle in needles)]
+
+
+def assert_said_once(capture, ctx, *needles):
+    """One WARNING on the ash logger and one client warning hold every needle."""
+    assert len(said(log_texts(capture), *needles)) == 1, log_texts(capture)
+    warnings = client_texts(ctx, "warning")
+    assert len(said(warnings, *needles)) == 1, warnings
+
+
+def assert_nothing_else_said(capture, ctx, count):
+    """The walk said *count* texts to the log and *count* to the client."""
+    assert len(log_texts(capture)) == count, log_texts(capture)
+    assert len(client_texts(ctx, "warning")) == count, client_texts(ctx, "warning")
+
+
+def residual_needles(file, names, beyond):
+    """What the text for a total beyond the buckets holds."""
+    return (
+        str(file),
+        "summary count(s)",
+        *names,
+        "beyond its severity buckets",
+        f"{beyond} finding(s) were counted as unknown severity",
+    )
+
+
+def assert_nothing_echoed(capture, ctx):
+    assert_not_echoed(ash_messages(capture))
+    assert_not_echoed(client_texts(ctx, "warning"))
+
+
 def test_the_control_sums_every_file(tmp_path, monkeypatch, capture):
     result, ctx, _files = walk(tmp_path, monkeypatch)
     assert result["severity_counts"] == expected_counts()
@@ -148,6 +196,208 @@ def test_a_missing_count_object_is_kept_and_silent(tmp_path, monkeypatch, captur
     assert result["severity_counts"] == expected_counts(high=2, medium=1, low=1)
     assert result["scanners"]["semgrep"]["source"] == mutated
     assert_no_ash_warning(capture)
+
+
+def test_a_total_beside_the_buckets_is_no_bucket(tmp_path, monkeypatch, capture):
+    mutated = with_member(WALK_DOCUMENTS["semgrep"], "/severity_counts", "TOTAL", 7)
+    mutated = with_member(mutated, "/severity_counts", "actionable", 7)
+    result, ctx, _files = walk(tmp_path, monkeypatch, semgrep_text(mutated))
+    assert result["severity_counts"] == expected_counts()
+    assert result["severity_counts"]["unknown"] == 0
+    assert client_texts(ctx, "warning") == []
+    assert_no_ash_warning(capture)
+
+
+@pytest.mark.parametrize(
+    ("counts", "named", "unknown"),
+    [
+        pytest.param({"total": 3}, ["'total'"], 3, id="a-total"),
+        # The larger of the two is read, and the other is not added to it.
+        pytest.param(
+            {"TOTAL": 3, "actionable": 2},
+            ["'TOTAL'", "'actionable'"],
+            3,
+            id="a-total-and-an-actionable-count",
+        ),
+        pytest.param({"actionable": 2}, ["'actionable'"], 2, id="an-actionable-count"),
+        # A total of zero does not hide the actionable count beside it, and an
+        # actionable count above the total is the one that is read.
+        pytest.param(
+            {"total": 0, "actionable": 2},
+            ["'total'", "'actionable'"],
+            2,
+            id="a-total-of-zero-and-an-actionable-count",
+        ),
+        pytest.param(
+            {"total": 2, "actionable": 3},
+            ["'total'", "'actionable'"],
+            3,
+            id="an-actionable-count-above-the-total",
+        ),
+        # Of two totals the larger is read.
+        pytest.param(
+            {"total": 2, "TOTAL": 3},
+            ["'total'", "'TOTAL'"],
+            3,
+            id="two-totals-of-different-case",
+        ),
+    ],
+)
+def test_counts_that_are_only_totals_are_counted_as_unknown_severity_and_named(
+    tmp_path, monkeypatch, capture, counts, named, unknown
+):
+    mutated = semgrep_counts(counts)
+    result, ctx, files = walk(tmp_path, monkeypatch, semgrep_text(mutated))
+    # The file declares findings and holds no bucket, so all of them are
+    # findings of unknown severity; the document itself is kept as written.
+    assert result["severity_counts"] == expected_counts(
+        high=2, medium=1, low=1, unknown=unknown
+    )
+    assert result["scanners"]["semgrep"]["source"] == mutated
+    needles = residual_needles(files["semgrep"], named, unknown)
+    assert_said_once(capture, ctx, *needles)
+    assert_nothing_else_said(capture, ctx, 1)
+    # The summary-only text of a file that counts nothing is not this one.
+    for text in (*log_texts(capture), *client_texts(ctx, "warning")):
+        assert "nothing is counted" not in text
+    assert_nothing_echoed(capture, ctx)
+
+
+def test_a_total_that_is_text_is_named_and_not_counted(tmp_path, monkeypatch, capture):
+    mutated = with_value_at(
+        WALK_DOCUMENTS["semgrep"], "/severity_counts", {"total": CANARY}
+    )
+    result, ctx, files = walk(tmp_path, monkeypatch, semgrep_text(mutated))
+    # No readable summary count, so nothing is declared and nothing is added to
+    # any bucket, the catch-all included; the file is named as holding no
+    # severity count.
+    assert result["severity_counts"] == expected_counts(high=2, medium=1, low=1)
+    assert result["severity_counts"]["unknown"] == 0
+    assert result["scanners"]["semgrep"]["source"] == mutated
+    needles = (
+        str(files["semgrep"]),
+        "summary count(s)",
+        "no severity count",
+        "'total'",
+    )
+    assert_ash_warning_naming(capture, *needles)
+    assert len(ash_warnings(capture)) == 1
+    warnings = client_texts(ctx, "warning")
+    assert len(warnings) == 1
+    assert all(needle in warnings[0] for needle in needles)
+    assert_nothing_echoed(capture, ctx)
+
+
+@pytest.mark.parametrize(
+    ("counts", "expected", "beyond"),
+    [
+        # Three declared, one in the high bucket: the other two are findings the
+        # buckets do not hold.
+        pytest.param(
+            {"total": 3, "high": 1},
+            expected_counts(medium=1, low=1, unknown=2),
+            2,
+            id="a-total-beside-a-bucket",
+        ),
+        # A bucket of zero holds nothing, so the whole total is beyond it.
+        pytest.param(
+            {"total": 3, "high": 0},
+            expected_counts(high=2, medium=1, low=1, unknown=3),
+            3,
+            id="a-total-beside-a-bucket-of-zero",
+        ),
+    ],
+)
+def test_a_total_beside_a_bucket_counts_what_the_buckets_leave_out(
+    tmp_path, monkeypatch, capture, counts, expected, beyond
+):
+    mutated = semgrep_counts(counts)
+    result, ctx, files = walk(tmp_path, monkeypatch, semgrep_text(mutated))
+    assert result["severity_counts"] == expected
+    assert result["scanners"]["semgrep"]["source"] == mutated
+    assert_said_once(
+        capture, ctx, *residual_needles(files["semgrep"], ["'total'"], beyond)
+    )
+    assert_nothing_else_said(capture, ctx, 1)
+    assert_nothing_echoed(capture, ctx)
+
+
+@pytest.mark.parametrize(
+    ("counts", "expected"),
+    [
+        pytest.param(
+            {"total": 1, "high": 1},
+            expected_counts(medium=1, low=1),
+            id="a-total-equal-to-a-bucket",
+        ),
+        # ASH's own total leaves the suppressed bucket out, so 2 high findings
+        # and a total of 2 agree, and the 5 suppressed are counted as they were.
+        pytest.param(
+            {"total": 2, "high": 2, "suppressed": 5},
+            expected_counts(high=4, medium=1, low=1, suppressed=5),
+            id="a-total-that-leaves-the-suppressed-bucket-out",
+        ),
+        # Counts of zero declare nothing beyond the buckets, whichever keys
+        # hold them.
+        pytest.param(
+            {"total": 0, "actionable": 0},
+            expected_counts(high=2, medium=1, low=1),
+            id="a-total-and-an-actionable-count-of-zero",
+        ),
+    ],
+)
+def test_a_total_that_matches_the_buckets_is_silent(
+    tmp_path, monkeypatch, capture, counts, expected
+):
+    mutated = semgrep_counts(counts)
+    result, ctx, _files = walk(tmp_path, monkeypatch, semgrep_text(mutated))
+    assert result["severity_counts"] == expected
+    assert result["severity_counts"]["unknown"] == 0
+    assert client_texts(ctx, "warning") == []
+    assert_no_ash_warning(capture)
+    assert_nothing_echoed(capture, ctx)
+
+
+def test_a_total_below_the_buckets_counts_the_buckets_and_names_the_file(
+    tmp_path, monkeypatch, capture
+):
+    mutated = semgrep_counts({"total": 1, "high": 2, "low": 1})
+    result, ctx, files = walk(tmp_path, monkeypatch, semgrep_text(mutated))
+    # The buckets are counted, never fewer, and no finding is added beyond them.
+    assert result["severity_counts"] == expected_counts(high=4, medium=1, low=2)
+    assert result["severity_counts"]["unknown"] == 0
+    assert result["scanners"]["semgrep"]["source"] == mutated
+    assert_said_once(
+        capture,
+        ctx,
+        str(files["semgrep"]),
+        "'total'",
+        "a total below its severity buckets",
+    )
+    assert_nothing_else_said(capture, ctx, 1)
+    for text in (*log_texts(capture), *client_texts(ctx, "warning")):
+        assert "counted as unknown severity" not in text
+    assert_nothing_echoed(capture, ctx)
+
+
+def test_a_total_beside_an_unreadable_bucket_is_counted_and_each_is_named(
+    tmp_path, monkeypatch, capture
+):
+    mutated = semgrep_counts({"total": 3, "high": CANARY})
+    result, ctx, files = walk(tmp_path, monkeypatch, semgrep_text(mutated))
+    # The bucket is left out and the total declares all three findings.
+    assert result["severity_counts"] == expected_counts(
+        high=2, medium=1, low=1, unknown=3
+    )
+    # Two texts, each said once to the log and once to the client: the bucket
+    # that cannot be read, as before, and the total beyond the buckets.
+    assert_said_once(capture, ctx, str(files["semgrep"]), "'high'", "not counted")
+    assert_said_once(capture, ctx, *residual_needles(files["semgrep"], ["'total'"], 3))
+    assert_nothing_else_said(capture, ctx, 2)
+    # Neither text names the other's key.
+    for text in (*log_texts(capture), *client_texts(ctx, "warning")):
+        assert ("'high'" in text) != ("'total'" in text)
+    assert_nothing_echoed(capture, ctx)
 
 
 def test_a_count_object_that_is_empty_text_is_named(tmp_path, monkeypatch, capture):

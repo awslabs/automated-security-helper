@@ -103,29 +103,26 @@ def test_a_spec_that_points_at_a_missing_file_is_refused(tmp_path):
     assert_refused(specs_with(files, f"beta={ghost}"), "points at missing file")
 
 
-def test_a_profile_over_the_size_bound_is_measured(tmp_path):
+def test_a_profile_over_the_size_bound_is_refused_by_name(tmp_path):
+    """The read stops at the bound, so the file's text is never parsed; CANARY
+    sits in the first line to show the refusal does not quote the file."""
     files = profile_files(tmp_path)
     padding = "#" * (ASH_CONFIG_MAX_FILE_BYTES + 1)
-    write_text(files["beta"], "project_name: beta\n" + padding + "\n")
-    try:
-        registry = register_profiles(specs_with(files))
-    except ProfileRegistryError as refusal:
-        assert "'beta'" in str(refusal)
-        assert get_profile_registry() == {}
-    else:
-        assert set(registry) == {"alpha", "beta", "gamma"}
+    write_text(files["beta"], "project_name: beta\n# " + CANARY + "\n" + padding + "\n")
+    assert_refused(
+        specs_with(files),
+        "failed to load",
+        f"is larger than {ASH_CONFIG_MAX_FILE_BYTES} bytes",
+    )
 
 
-def test_a_profile_with_an_escaped_lone_surrogate_is_measured(tmp_path):
+def test_a_profile_with_an_escaped_lone_surrogate_is_refused_by_name(tmp_path):
+    """PyYAML's scanner turns the escape into the lone surrogate itself, and the
+    profile is refused by name; CANARY rides inside the value to show that it is
+    not repeated."""
     files = profile_files(tmp_path)
-    write_text(files["beta"], 'project_name: "beta' + chr(92) + 'ud800"\n')
-    try:
-        registry = register_profiles(specs_with(files))
-    except ProfileRegistryError as refusal:
-        assert "'beta'" in str(refusal)
-        assert get_profile_registry() == {}
-    else:
-        assert set(registry) == {"alpha", "beta", "gamma"}
+    write_text(files["beta"], 'project_name: "beta' + CANARY + chr(92) + 'ud800"\n')
+    assert_refused(specs_with(files))
 
 
 def test_a_profile_that_is_not_utf_8_is_refused_by_file_name(tmp_path):
