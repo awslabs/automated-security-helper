@@ -41,7 +41,7 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, List, Optional, Sequence
 
 import pytest
 
@@ -378,7 +378,8 @@ def _scanner_profile(config_file: str) -> str:
 @pytest.fixture
 def select_for(tmp_path, monkeypatch):
     """``select``, for a profile the cell writes itself: called with the profile's
-    text, it returns the function that sends ops to that profile."""
+    text, it returns the function that sends ops to that profile, or, with ops
+    None, an ``override_yaml``."""
     from automated_security_helper.cli.mcp import profile_registry
     from automated_security_helper.cli.mcp_tools import mcp_select_profile
 
@@ -392,14 +393,21 @@ def select_for(tmp_path, monkeypatch):
         profile = tmp_path / "scanner.ash.yaml"
         profile.write_text(text, encoding="utf-8")
 
-        def _select(ops: List[Dict[str, Any]]) -> Dict[str, Any]:
+        def _select(
+            ops: Optional[List[Dict[str, Any]]], override_yaml: Optional[str] = None
+        ) -> Dict[str, Any]:
             profile_registry.clear_profile_registry()
             profile_registry.clear_all_session_state()
             profile_registry.set_profile_registry(
                 profile_registry.register_profiles([f"op={profile}"])
             )
             try:
-                return mcp_select_profile("op", patch_ops=ops, session_id="session-a")
+                return mcp_select_profile(
+                    "op",
+                    patch_ops=ops,
+                    override_yaml=override_yaml,
+                    session_id="session-a",
+                )
             finally:
                 profile_registry.clear_profile_registry()
                 profile_registry.clear_all_session_state()
@@ -615,6 +623,161 @@ def test_a_test_op_at_a_list_made_of_one_reference_answers_the_same_for_any_gues
             "the control: the right guess did not bind the profile"
         )
         assert select(ops_for(wrong))["success"] is False, (
+            "the control: the wrong guess was not refused"
+        )
+
+
+#: The policy a client's patch of ``output_formats`` needs: the list and below it.
+_FORMATS_ALLOWED = _runtime_overrides_block("/output_formats", "/output_formats/**")
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        pytest.param("${ASH_PROBE_FMT}", id="from-the-environment"),
+        pytest.param("[sarif, html]", id="literal-control"),
+    ],
+)
+def test_a_replace_of_a_list_made_of_one_reference_then_a_test_of_it_answers_the_same_for_any_guess(
+    select_for, monkeypatch, written
+):
+    """A profile reads ``output_formats`` from a variable that holds ``sarif,html``,
+    and a client's patch replaces the whole list and then tests it. Once the
+    ``replace`` wrote it, the list is the client's text, so the ``test`` reads the
+    client's list, and the patch binds the profile alike for the names the variable
+    gave (the right guess) and for others (the wrong one). Read as the reference
+    while the client's list still started with the variable's names, the test
+    refused the right guess and bound the wrong one. The control is the profile
+    that writes the list itself, where the same patch binds for both."""
+    monkeypatch.setenv("ASH_PROBE_FMT", "sarif,html")
+    select = select_for(f"output_formats: {written}\n" + _FORMATS_ALLOWED)
+
+    def ops_for(guess: str) -> List[Dict[str, Any]]:
+        names = guess.split(",")
+        return [
+            {"op": "replace", "path": "/output_formats", "value": names},
+            {"op": "test", "path": "/output_formats", "value": names},
+        ]
+
+    # A boolean, so a failure does not print the value.
+    same = _answers_the_same(select, ops_for, "sarif,html", "sarif,csv")
+    assert same, "the response tells a right guess from a wrong one"
+    for guess in ("sarif,html", "sarif,csv"):
+        result = select(ops_for(guess))
+        assert _is_a_patch_answer(result), "the patch got no patch answer"
+        assert result["success"] is True, "the client's own list did not bind"
+
+
+@pytest.mark.parametrize(
+    "first, at",
+    [
+        pytest.param(
+            {"op": "replace", "path": "/output_formats/0", "value": "csv"},
+            1,
+            id="replace-an-entry",
+        ),
+        pytest.param(
+            {"op": "remove", "path": "/output_formats/0"}, 0, id="remove-an-entry"
+        ),
+        pytest.param(
+            {"op": "add", "path": "/output_formats/0", "value": "csv"},
+            2,
+            id="insert-an-entry",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "written, from_the_environment",
+    [
+        pytest.param("${ASH_PROBE_FMT}", True, id="from-the-environment"),
+        pytest.param("[sarif, html]", False, id="literal-control"),
+    ],
+)
+def test_an_op_at_an_entry_of_a_list_made_of_one_reference_is_refused_for_any_guess(
+    select_for, monkeypatch, written, from_the_environment, first, at
+):
+    """A profile reads ``output_formats`` from a variable that holds ``sarif,html``.
+    Every entry the field made of that text is part of the value, so an op at one of
+    the list's entries is refused before it applies, and a ``test`` of the
+    profile's own ``html`` after it (the right guess) is answered as one of
+    ``markdown`` (the wrong one). Applied, the op left a list that no longer started
+    with the variable's names, which the test then read as the names. The control
+    is the profile that writes the list itself: there the op applies, and the test
+    binds the right guess and refuses the wrong one."""
+    monkeypatch.setenv("ASH_PROBE_FMT", "sarif,html")
+    select = select_for(f"output_formats: {written}\n" + _FORMATS_ALLOWED)
+
+    def ops_for(guess: str) -> List[Dict[str, Any]]:
+        return [first, {"op": "test", "path": f"/output_formats/{at}", "value": guess}]
+
+    # A boolean, so a failure does not print the value.
+    same = _answers_the_same(select, ops_for, "html", "markdown")
+    if from_the_environment:
+        assert same, "the response tells a right guess from a wrong one"
+        from automated_security_helper.config.runtime_patch import (
+            LIST_READ_FROM_THE_ENVIRONMENT_REFUSAL,
+        )
+
+        for guess in ("html", "markdown"):
+            result = select(ops_for(guess))
+            assert _is_a_patch_answer(result), "the op got no patch answer"
+            refused = LIST_READ_FROM_THE_ENVIRONMENT_REFUSAL in result["error"]
+            assert refused, "the op at an entry was not refused by the list's rule"
+    else:
+        assert not same, "the control: the answer does not depend on the guess"
+        assert select(ops_for("html"))["success"] is True, (
+            "the control: the right guess did not bind the profile"
+        )
+        assert select(ops_for("markdown"))["success"] is False, (
+            "the control: the wrong guess was not refused"
+        )
+
+
+@pytest.mark.parametrize(
+    "written, from_the_environment",
+    [
+        pytest.param("${ASH_PROBE_FMT}", True, id="from-the-environment"),
+        pytest.param("[sarif, html]", False, id="literal-control"),
+    ],
+)
+def test_an_override_of_a_list_made_of_one_reference_answers_the_same_for_any_guess(
+    select_for, monkeypatch, written, from_the_environment
+):
+    """A profile reads ``output_formats`` from a variable that holds ``sarif,html``
+    and lets a client change ``project_name`` only. An ``override_yaml`` is the
+    patch that turns the profile into it, computed against the profile as its file
+    wrote it, as a ``test`` op reads it: the list is the reference there, so an
+    override that writes the list is a ``replace`` of it whatever names it holds,
+    and is refused alike for the names the variable gave (the right guess) and for
+    others (the wrong one). Compared as the names, the right guess made no op and
+    bound the profile. The control is the profile that writes the list itself: an
+    override holding its names changes nothing and binds, and one holding others is
+    refused."""
+    monkeypatch.setenv("ASH_PROBE_FMT", "sarif,html")
+    block = _runtime_overrides_block("/project_name")
+    select = select_for(f"output_formats: {written}\n" + block)
+
+    def override_for(guess: str) -> str:
+        return f"output_formats: [{guess.replace(',', ', ')}]\n" + block
+
+    def select_override(text: str) -> Dict[str, Any]:
+        return select(None, override_yaml=text)
+
+    # A boolean, so a failure does not print the value.
+    same = _answers_the_same(select_override, override_for, "sarif,html", "sarif,csv")
+    if from_the_environment:
+        assert same, "the response tells a right guess from a wrong one"
+        for guess in ("sarif,html", "sarif,csv"):
+            result = select_override(override_for(guess))
+            assert result["success"] is False, "the override was not refused"
+            gated = result["error"].startswith("override denied: ")
+            assert gated, "the override was not refused by the gate"
+    else:
+        assert not same, "the control: the answer does not depend on the guess"
+        assert select_override(override_for("sarif,html"))["success"] is True, (
+            "the control: the right guess did not bind the profile"
+        )
+        assert select_override(override_for("sarif,csv"))["success"] is False, (
             "the control: the wrong guess was not refused"
         )
 

@@ -1504,6 +1504,69 @@ def test_a_profile_list_made_of_one_reference_is_written_to_a_session_as_the_ref
         assert _formats(_load_single_config_file(written)) == ["sarif", "html"]
 
 
+#: A profile that reads ``output_formats`` from a variable and lets a client's
+#: patch write the list.
+PATCHABLE_FORMATS_PROFILE = (
+    "output_formats: ${ASH_PROBE_FMT}\n"
+    "global_settings:\n"
+    "  mcp:\n"
+    "    runtime_overrides:\n"
+    "      enabled: true\n"
+    "      allowed_paths:\n"
+    "        - /output_formats\n"
+    "        - /output_formats/**\n"
+    "      denied_paths: []\n"
+    "      replace_default_denied_paths: true\n"
+)
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        pytest.param(["sarif", "html"], id="the-variables-names"),
+        pytest.param(["sarif", "csv"], id="other-names-control"),
+    ],
+)
+def test_a_client_list_over_a_list_made_of_one_reference_is_written_to_a_session_as_the_client_wrote_it(
+    tmp_path, probe_env, names
+):
+    """A registered profile reads ``output_formats`` from a variable that holds
+    ``sarif,html``, and a client's patch replaces the whole list. The list is the
+    client's text from then on, so the client's copy holds it as the client wrote
+    it and no reference, whether it holds the names the variable gave
+    (``the-variables-names``) or others (``other-names-control``). Written as the
+    reference where the list still started with the variable's names, the copy
+    told the client which list was the right guess."""
+    from automated_security_helper.cli.mcp import profile_registry
+    from automated_security_helper.config.runtime_patch import apply_runtime_patch
+
+    probe_env.setenv("ASH_PROBE_FMT", "sarif,html")
+    _in_a_session_workspace(tmp_path, probe_env)
+    profile = _operator_config(tmp_path, PATCHABLE_FORMATS_PROFILE, "profile.ash.yaml")
+    base = profile_registry.register_profiles([f"probe={profile}"])["probe"].config
+    # The control: the load made two names of the variable's text.
+    assert _formats(base) == ["sarif", "html"]
+
+    patched = apply_runtime_patch(
+        base,
+        [{"op": "replace", "path": "/output_formats", "value": names}],
+        allowlist=base.global_settings.mcp.runtime_overrides,
+    )
+    written = Path(
+        profile_registry.materialize_session_config(
+            "session-fmt", patched, client_patched=True
+        )
+    )
+
+    text = written.read_text(encoding="utf-8")
+    assert _formats(patched) == names
+    # Booleans, so a failure does not print the copy.
+    held = _as_written(text)["output_formats"] == names
+    assert held, "the client's copy does not hold the list as the client wrote it"
+    referenced = "${ASH_PROBE_FMT}" in text
+    assert not referenced, "the client's copy holds the profile's reference"
+
+
 def test_a_profile_list_of_one_reference_entry_is_written_to_a_session_as_that_entry(
     tmp_path, probe_env
 ):
