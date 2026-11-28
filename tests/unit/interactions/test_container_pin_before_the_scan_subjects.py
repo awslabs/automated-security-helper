@@ -28,6 +28,7 @@ import typer.main
 from typer.testing import CliRunner
 
 from automated_security_helper.cli.main import app
+from automated_security_helper.cli.scan_group import ScanTyperGroup
 from automated_security_helper.core.enums import RunMode
 from automated_security_helper.interactions import run_ash_container as rac
 from automated_security_helper.interactions import run_ash_scan as ras
@@ -440,10 +441,16 @@ _PIN_HELP = (
 )
 def test_the_pin_help_of_a_scan_names_the_release_line_it_needs(path):
     """Every command that scans takes the option from one definition, so each one's
-    help says which revisions its scan can run."""
+    help says which revisions its scan can run.
+
+    The ``scan`` group takes no options of its own: ``ash scan --help`` is the help of
+    the command the form with no subject runs, which ``resolve_command`` hands it, so
+    the option is read from that command, as that help reads it."""
     command = typer.main.get_command(app)
     for name in path:
         command = command.commands[name]
+    if isinstance(command, ScanTyperGroup):
+        command = command.legacy_command()
     [option] = [
         param for param in command.params if param.name == "ash_revision_to_install"
     ]
