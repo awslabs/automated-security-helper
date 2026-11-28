@@ -1752,8 +1752,8 @@ class PluginBase(UVToolMixin, BaseModel):
         The ``scan()`` the base classes provide sets ``exit_code`` at the start of
         every run, but a scanner that overrides ``scan()`` may not, and its code
         then outlives the target it belongs to: a later target that fails before
-        its tool starts would be read as having exited with it, and the code folds
-        with the largest of the run's (``_folded_exit_code``). It is None and not
+        its tool starts would be read as having exited with it, and a run's code folds
+        into it by the plugin's own ranking (``_folded_exit_code``). It is None and not
         the 0 a plugin is created with, because a 0 is a code a tool returned: the
         scanner's row takes the code of its ERROR targets before any other
         (``tool_exit_code``), so a target whose tool never ran would show a 0 that

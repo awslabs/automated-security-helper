@@ -249,7 +249,11 @@ scanner's recorded failure already opens with a sentence the report can show. An
 `ERROR` row with no recorded reason has a `null` `error_reason` and `error_reason_code`
 in two cases. In the first, that sentence is there: the failure of a scan that raised
 with no reason of its own has one when nothing recorded about its run says why, and so
-does a failure in a results file written before ASH recorded reasons. The report
+does a failure in a results file written before ASH recorded reasons, in either case
+as long as the first sentence that follows ASH's `Failed to execute ... scanner on ...:`
+text (and the `... scan failed:` that can come next), once its parenthetical asides are
+left out, is one printable line of at most 200 characters that names no local path and
+holds no unpaired parenthesis. The report
 lists the first sentence of that failure, the row keeps no copy of it, and no sentence
 made from the scanner's counts takes its place: how many targets failed does not say
 what failed them. In the second, nothing says why: no recorded error has a sentence to

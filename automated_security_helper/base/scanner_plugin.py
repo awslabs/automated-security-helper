@@ -2447,8 +2447,10 @@ class ScannerPluginBase(PluginBase, Generic[T]):
 
         The executor sets ``exit_code`` to None before every ``scan()``, so an
         override that does not set the code itself starts each target at None: it
-        must fold the codes of its runs with ``worse_exit_code``, which takes None,
-        or reset the code itself.
+        must fold the codes of its runs as ASH does, with
+        ``self._worse_exit_code(self.exit_code, code)``, which takes None and ranks a
+        positive code this scanner does not accept above one it does, or reset the
+        code itself.
         """
         if global_ignore_paths is None:
             global_ignore_paths = []

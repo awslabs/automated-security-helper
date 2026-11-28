@@ -113,8 +113,9 @@
   framework does not run, and a framework that runs online gets its token as before.
 - **A `scan()` override starts each target at `exit_code` `None`, not 0.** ASH clears
   the plugin's `exit_code` before every `scan()`. An override that does not set the
-  code itself must fold the codes of its runs with `worse_exit_code`, from
-  `automated_security_helper.base.plugin_base`, which takes `None`, or reset the code
+  code itself must fold the codes of its runs as ASH does, with
+  `self._worse_exit_code(self.exit_code, code)`, which takes `None` and ranks a
+  positive code the scanner does not accept above one it does, or reset the code
   itself: `max(self.exit_code, code)` raises a `TypeError` on the first run.
 
 ### Maintenance
