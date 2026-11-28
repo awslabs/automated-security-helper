@@ -17,6 +17,7 @@ from automated_security_helper.core.resource_management.result_filters import (
     _counts_toward_exit_2,
     filter_actionable_only,
 )
+from automated_security_helper.utils.log import ASH_LOGGER
 from automated_security_helper.utils.sarif_utils import (
     is_result_suppressed,
     suppressions_in_effect,
@@ -56,6 +57,7 @@ MALFORMED = [
     pytest.param([None], NOT_AN_OBJECT, id="none-item"),
     pytest.param(["accepted"], NOT_AN_OBJECT, id="string-item"),
     pytest.param([1], NOT_AN_OBJECT, id="number-item"),
+    pytest.param([CANARY + "-item"], NOT_AN_OBJECT, id="canary-string-item"),
     pytest.param(
         [{"kind": "inSource", "state": "Rejected"}],
         STATE_NOT_DEFINED,
@@ -65,6 +67,11 @@ MALFORMED = [
         [{"kind": "inSource", "state": "pending"}],
         STATE_NOT_DEFINED,
         id="state-unknown",
+    ),
+    pytest.param(
+        [{"kind": "inSource", "state": CANARY}],
+        STATE_NOT_DEFINED,
+        id="canary-state",
     ),
 ]
 
@@ -94,6 +101,7 @@ UNCHANGED = [
         id="unknown-field",
     ),
     pytest.param([], False, id="empty-list"),
+    pytest.param(None, False, id="null"),
     pytest.param([{"kind": "inSource", "state": "rejected"}], False, id="rejected"),
     pytest.param(
         [{"kind": "inSource", "state": "underReview"}], False, id="under-review"
@@ -148,6 +156,21 @@ def _value_warnings(capture):
     return [r for r in ash_warnings(capture) if "suppressions value" in r.getMessage()]
 
 
+def _a_value_that_is_not_a_list_is_named(capture):
+    """Control for a check that a value was read without a word: a value that is
+    not a list is named once, so an empty list of warnings is a reading and not a
+    view that cannot see them."""
+    assert is_result_suppressed(_result("B101", "src/b.py", "accepted")) is False
+    assert len(_value_warnings(capture)) == 1
+
+
+def _an_echo_is_flagged(capture):
+    """Control for the no-echo check: a message that holds the canary is flagged."""
+    ASH_LOGGER.warning("planted: the value was %s", CANARY)
+    with pytest.raises(AssertionError):
+        assert_not_echoed(ash_messages(capture))
+
+
 def test_control_every_result_is_suppressed(capture):
     results = _three([ACCEPTED])
     assert [is_result_suppressed(r) for r in results] == [True, True, True]
@@ -176,6 +199,7 @@ def test_a_malformed_suppressions_value_hides_nothing_and_is_named(
     assert_ash_warning_naming(capture, "B101", "src/b.py", problem, "not suppressed")
     assert_not_echoed(ash_messages(capture))
     assert _kept_by_the_filter(results) == ["src/b.py"]
+    _an_echo_is_flagged(capture)
 
 
 @pytest.mark.parametrize(
@@ -193,9 +217,14 @@ def test_an_accepted_suppression_beside_one_that_is_not_read_still_applies(
     assert suppressions_in_effect(results[1]["suppressions"]) == [ACCEPTED]
     assert is_result_suppressed(results[1]) is True
     assert _counts_toward_exit_2(results[1], "LOW") is False
+    assert _kept_by_the_filter(results) == []
     assert_ash_warning_naming(
         capture, "B101", "src/b.py", problem, "read as suppressed"
     )
+    # Control: the same view keeps the result when its one suppression is not in
+    # effect, so the empty view above is a reading and not a view that keeps nothing.
+    not_in_effect = _three([{"kind": "inSource", "state": "rejected"}])
+    assert _kept_by_the_filter(not_in_effect) == ["src/b.py"]
 
 
 @pytest.mark.parametrize("value,expected", UNCHANGED)
@@ -206,6 +235,7 @@ def test_a_well_formed_suppressions_value_is_read_as_written(capture, value, exp
     assert is_result_suppressed(results[2]) is True
     assert _counts_toward_exit_2(results[1], "LOW") is (not expected)
     assert _value_warnings(capture) == []
+    _a_value_that_is_not_a_list_is_named(capture)
 
 
 def test_a_result_with_no_rule_id_or_location_is_named_by_what_is_absent(capture):
@@ -214,10 +244,12 @@ def test_a_result_with_no_rule_id_or_location_is_named_by_what_is_absent(capture
     assert_ash_warning_naming(capture, "(no rule id)", "(no location)", NOT_A_LIST)
 
 
-def test_a_result_with_no_suppressions_key_is_not_suppressed():
+def test_a_result_with_no_suppressions_key_is_not_suppressed(capture):
     result = _result("B101", "src/b.py", [])
     del result["suppressions"]
     assert is_result_suppressed(result) is False
+    assert _value_warnings(capture) == []
+    _a_value_that_is_not_a_list_is_named(capture)
 
 
 def test_a_malformed_value_is_named_once_in_each_scan(capture):

@@ -4,6 +4,7 @@ import json
 import os
 
 import pytest
+import yaml
 from typer.testing import CliRunner
 
 from automated_security_helper.base.plugin_context import PluginContext
@@ -135,8 +136,18 @@ def test_control_reads_every_entry_and_writes_the_same_bytes(tree, capture):
     lock = AshLock.load(tree)
     assert _loaded(lock) == _expected(document)
     assert all(lock.status(key) == "ok" for key in SCOPES)
-    assert lock.to_text() == (tree / LOCK_RELATIVE_PATH).read_text(encoding="utf-8")
+    before = (tree / LOCK_RELATIVE_PATH).read_bytes()
+    lock.save()
+    assert_bytes_unchanged(tree / LOCK_RELATIVE_PATH, before)
+    assert lock.to_text().encode("utf-8") == before
     assert_no_ash_warning(capture)
+    # Control: a save does write. The same lock laid out another way comes back in
+    # the bytes above, so a save that wrote nothing would fail here.
+    other_layout = json.dumps(document, indent=4, sort_keys=True) + "\n"
+    assert other_layout.encode("utf-8") != before
+    _write_lock(tree, other_layout)
+    AshLock.load(tree).save()
+    assert (tree / LOCK_RELATIVE_PATH).read_bytes() == before
 
 
 def test_a_repeated_file_key_is_refused_not_merged(tree):
@@ -447,7 +458,8 @@ def test_the_unknown_key_refusal_names_the_place_not_the_value(tree):
 
 
 def test_a_lock_this_version_wrote_still_adds_and_refreshes(tree):
-    lock_path = _write_lock(tree, json_text(_document(tree)))
+    original = _document(tree)
+    lock_path = _write_lock(tree, json_text(original))
     added = _run(
         "add",
         "B105",
@@ -468,23 +480,42 @@ def test_a_lock_this_version_wrote_still_adds_and_refreshes(tree):
     # records its new bytes beside every scope the entry already held.
     write_text(tree / "src/b.py", SOURCES["src/b.py"] + "# reviewed\n")
     edited = file_sha256(tree, "src/b.py")
-    assert edited != stored["files"]["src/b.py"]["sha256"]
+    assert edited != original["files"]["src/b.py"]["sha256"]
     refreshed = _run("refresh", "src/b.py", root=tree)
     assert _ended_by_its_own_exit(refreshed), repr(refreshed.exception)
     assert refreshed.exit_code == 0, _output(refreshed)
     assert "refreshed: src/b.py" in _output(refreshed)
     after = json.loads(lock_path.read_text(encoding="utf-8"))
+    # Everything below is read against the lock as it was written before the add,
+    # never against the lock the add left: a change the add made to what it was
+    # not asked to touch would otherwise read as the starting point.
     # No entry is dropped.
-    assert set(after["files"]) == set(stored["files"])
-    # The new digest is stored.
+    assert set(after["files"]) == set(original["files"])
+    # The new digest is stored, and the entry keeps the time it was first locked.
     entry = after["files"]["src/b.py"]
     assert entry["sha256"] == edited
-    # No scope is lost: the one the add wrote, and the one the entry began with.
-    assert {"rule_id": "B105", "symbol": "Handler.check"} in entry["scopes"]
-    assert entry["scopes"] == stored["files"]["src/b.py"]["scopes"]
+    assert entry["created"] == original["files"]["src/b.py"]["created"]
+    # No scope is lost: the one the entry began with and the one the add wrote.
+    assert entry["scopes"] == [
+        {"rule_id": "B101", "symbol": "Handler.check"},
+        {"rule_id": "B105", "symbol": "Handler.check"},
+    ]
     # The other entries are not touched.
     for other in ("src/a.py", "src/c.py"):
-        assert after["files"][other] == stored["files"][other]
+        assert after["files"][other] == original["files"][other]
+    # The config the add wrote still holds the three entries it began with, and
+    # the one the add appended.
+    written = yaml.safe_load((tree / ".ash.yaml").read_text(encoding="utf-8"))
+    began_with = yaml.safe_load(CONFIG)["global_settings"]["suppressions"]
+    assert written["global_settings"]["suppressions"] == [
+        *began_with,
+        {
+            "rule_id": "B105",
+            "path": "src/b.py",
+            "symbol": "Handler.check",
+            "reason": "constant",
+        },
+    ]
 
 
 def test_a_changed_locked_file_is_not_re_locked_by_add(tree):
