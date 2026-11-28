@@ -185,6 +185,11 @@ def _detect_secrets_api():
 #: mounts a fresh tmpfs over /tmp; Landlock refuses the read).
 WORKER_REQUEST_FILE_NAME = "detect-secrets-worker-request.json"
 WORKER_OUTPUT_FILE_NAME = "detect-secrets-worker-output.json"
+#: The sentence of the ``results_unreadable`` reason for the worker's output, which
+#: is not SARIF: the code's own sentence says it is.
+WORKER_OUTPUT_UNREADABLE_SENTENCE = (
+    "its worker's output could not be read, so its findings could not be graded"
+)
 #: The default of the scanner's ``max_worker_output_mib``, the most of the
 #: worker's output file read back. A finding is about 300 bytes of output
 #: (measured: 215,903 findings made 66,203,080 bytes), so 256 MiB holds about
@@ -2259,6 +2264,61 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
             return DEFAULT_WORKER_OUTPUT_MIB
         return value
 
+    @staticmethod
+    def _worker_results(data: bytes) -> List[Tuple[Any, List[Any]]]:
+        """The worker's output as ``(file key, secrets)`` pairs, or the refusal that
+        says why it is not that.
+
+        The worker writes a JSON list of ``[file key, [secret, ...]]`` pairs
+        (``utils/detect_secrets_worker``). Bytes that hold nothing, and JSON
+        ``null``, are an empty results file (``results_empty``). Text that is not
+        valid JSON, and a document that is not such a list, are a results file ASH
+        cannot read (``results_unreadable``). Each of these reached the catch-all as
+        the decoder's or the unpacking's own error, with no reason on it. A list
+        that holds no pair is a scan that found nothing, as it was. No refusal
+        quotes the file, which holds the findings' hashes.
+        """
+        try:
+            scanned = json.loads(data)
+        except (ValueError, RecursionError) as error:
+            # json's own error and the one it raises for bytes that are not UTF-8
+            # are both ValueErrors, and a document nested deeper than the decoder
+            # reads raises RecursionError. Bytes that hold only a byte-order mark
+            # and white space are an empty file, not text that is not JSON.
+            if not data.removeprefix(b"\xef\xbb\xbf").strip():
+                raise ScannerError(
+                    "The detect-secrets worker's output is empty, so there is "
+                    "nothing to grade.",
+                    reason=FailureReason(ReasonCode.RESULTS_EMPTY),
+                ) from error
+            raise ScannerError(
+                "The detect-secrets worker's output is not valid JSON, so none of "
+                f"its findings were read: {error_text(error)}",
+                reason=FailureReason(
+                    ReasonCode.RESULTS_UNREADABLE, WORKER_OUTPUT_UNREADABLE_SENTENCE
+                ),
+            ) from error
+        if scanned is None:
+            raise ScannerError(
+                "The detect-secrets worker's output is JSON null, so there is "
+                "nothing to grade.",
+                reason=FailureReason(ReasonCode.RESULTS_EMPTY),
+            )
+        try:
+            # Each pair's secrets are made a list here, where a pair that is not
+            # one fails with the unpacking: the loop that reads them would iterate
+            # the same items, and fail on a pair it cannot unpack in the same way.
+            return [(key, list(secrets)) for key, secrets in scanned]
+        except (TypeError, ValueError) as error:
+            raise ScannerError(
+                "The detect-secrets worker's output is not the list of files and "
+                f"secrets this scanner reads, so none of its findings were read: "
+                f"{error_text(error)}",
+                reason=FailureReason(
+                    ReasonCode.RESULTS_UNREADABLE, WORKER_OUTPUT_UNREADABLE_SENTENCE
+                ),
+            ) from error
+
     def _scan_in_worker(
         self,
         *,
@@ -2310,7 +2370,10 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
 
         Raises:
             ScannerError: the worker was killed at ``scan_timeout``, failed, or
-                exited 0 without writing results.
+                exited 0 without writing results (``results_not_written``); or its
+                output is larger than ``max_worker_output_mib`` allows
+                (``results_too_large``), is empty (``results_empty``), or is not
+                valid JSON or not the list ASH reads (``results_unreadable``).
         """
         from detect_secrets.core.potential_secret import PotentialSecret
 
@@ -2543,10 +2606,21 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                 )
             if response.get("returncode") != 0 or not output_file.exists():
                 detail = (response.get("stderr") or response.get("error") or "").strip()
+                # A worker that ended with 0 and left nothing at the path wrote no
+                # results file, which the template calls results_not_written under
+                # the same test: the tool ran, its code is accepted, and nothing is
+                # there (a link left at the name is something to look at, so it is
+                # not called a file the tool never wrote). A worker that exited
+                # with another code failed, whatever it left.
+                wrote_none = response.get("returncode") == 0 and not os.path.lexists(
+                    output_file
+                )
                 raise ScannerError(
                     f"detect-secrets worker exited {response.get('returncode')}"
                     + (f": {detail}" if detail else " without writing results"),
-                    reason=FailureReason(
+                    reason=FailureReason(ReasonCode.RESULTS_NOT_WRITTEN)
+                    if wrote_none
+                    else FailureReason(
                         ReasonCode.WORKER_FAILED,
                         "its worker process failed or wrote no results",
                     ),
@@ -2588,7 +2662,7 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                         "max_worker_output_mib option allows",
                     ),
                 )
-            scanned = json.loads(data)
+            scanned = self._worker_results(data)
         finally:
             # Each name on its own, as the start-of-scan cleanup removes them:
             # a refusal at one (a directory a process the worker left behind
