@@ -250,9 +250,10 @@ their own file give fewer of them:
   `results_no_run`. An output that is an empty object or an empty string reads as a scan
   that found nothing.
 - gitleaks reads a second report when the scanned tree's `.gitleaksignore` names files
-  that it scans again. That report is read at any size, a missing one is `rescan_failed`
-  and not `results_not_written`, and one whose `runs` is not a list of runs reads as a
-  scan that found nothing.
+  that it scans again. That report is read at any size, and a missing one is
+  `rescan_failed`, not `results_not_written`. A report that is not a JSON object, or has
+  no `runs` or an empty one, is `results_no_run`. One whose `runs` is not empty and is
+  not a list of runs reads as a scan that found nothing.
 - cdk-nag and cfn-lint give none of these. A template whose result they cannot use is
   reported as a target no rule was evaluated against, and a cfn-lint file that holds no
   SARIF run reads as a scan that found nothing.
