@@ -836,13 +836,13 @@ class HadolintScanner(ScannerPluginBase[HadolintScannerConfig]):
             if unreadable and not reports:
                 first_refusal = unreadable[0][1]
                 if isinstance(first_refusal, ScannerError):
-                    # An empty report or one with no run: it names its own reason.
+                    # An empty report (nothing, white space, or only a byte-order
+                    # mark) or one with no run: it names its own reason.
                     raise first_refusal
                 # Output that is not JSON, JSON that is not an object, JSON nested
-                # deeper than the decoder reads, a document the SARIF model
-                # refuses, or a byte-order mark and nothing else. The decoder's or
-                # the model's error carries no reason, so left as it was the row
-                # said only that the scan failed.
+                # deeper than the decoder reads, or a document the SARIF model
+                # refuses. The decoder's or the model's error carries no reason, so
+                # left as it was the row said only that the scan failed.
                 raise ScannerError(
                     "hadolint wrote a report that could not be read as SARIF: "
                     f"{error_text(first_refusal)}",
@@ -999,7 +999,11 @@ class HadolintScanner(ScannerPluginBase[HadolintScannerConfig]):
         if record is None:
             record = IngestRecord()
         stdout = response.get("stdout") or ""
-        if not stdout.strip():
+        # A byte-order mark is not white space to ``str.strip``, so a report that is
+        # only a mark would get past this check and be refused below as not SARIF.
+        # It holds no report, as an empty file does (the bytes reader answers the
+        # same). A mark in front of a document is the reader's to repair.
+        if not stdout.lstrip(chr(0xFEFF)).strip():
             raise ScannerError(
                 "hadolint exited 0 but wrote no report",
                 reason=FailureReason(

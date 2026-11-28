@@ -5,17 +5,20 @@ Dockerfiles it is handed. The results page says that when the report is the prob
 the row's reason says which way: nothing was printed, the report holds no SARIF run,
 or it is not SARIF ASH can read. hadolint named the first two and never the third.
 Output that is not JSON, JSON that is not an object, JSON nested deeper than the
-decoder reads, a document the SARIF model refuses, and a byte-order mark with nothing
-after it were each refused when no group's report could be read, and the refusal went
-up as the decoder's or the model's own error. That error carries no reason, so the row
-said only that the scan failed.
+decoder reads, and a document the SARIF model refuses were each refused when no
+group's report could be read, and the refusal went up as the decoder's or the model's
+own error. That error carries no reason, so the row said only that the scan failed.
+A byte-order mark with nothing after it, or only white space, holds no report, and
+says ``results_empty`` as a blank report does: the mark is not white space to the
+check for a blank report, so it used to be read as a document and refused.
 
 Each case below runs hadolint's own ``scan()`` through the scan phase's executor over a
 tool that exits 0 and prints the given text. The row is ``ERROR`` before and after:
 only the reason changes. Controls: a valid report still passes, a report with nothing
 in it still says ``results_empty``, and one with no run still says ``results_no_run``.
 A group whose report cannot be read while another group's can is a different branch
-(its Dockerfiles are named as not evaluated) and is pinned in
+(its Dockerfiles are named as not evaluated), and a report that starts with a
+byte-order mark before its document is read and noted as repaired; both are pinned in
 test_alpha_readers_repair_their_sarif.py.
 """
 
@@ -43,11 +46,8 @@ UNREADABLE_SENTENCE = (
 EMPTY_SENTENCE = "its tool exited 0 but wrote no report, so there is nothing to grade"
 NO_RUN_SENTENCE = "its report holds no SARIF run, so there is nothing to grade"
 
-#: What hadolint can print that no report can be read from. The byte-order mark is
-#: written by its code point: it is not white space, so it passes the check for a
-#: blank report and is then refused as a document.
+#: What hadolint can print that no report can be read from.
 UNREADABLE = {
-    "a byte-order mark and nothing after it": chr(0xFEFF),
     "JSON null": "null",
     "plain text": "hadolint could not read the file it was given\n",
     "a document cut off in the middle": (
@@ -56,6 +56,15 @@ UNREADABLE = {
     "a JSON list, as hadolint's JSON format prints one": "[]",
     # The decoder gives up on this one with a RecursionError, not a JSONDecodeError.
     "a document nested deeper than the decoder reads": "[" * 100_000 + "]" * 100_000,
+}
+
+#: A byte-order mark with nothing after it, or only white space: a report with
+#: nothing in it, as a blank one is. The mark is written by its code point so the
+#: case can be seen in the source. It is not white space to ``str.strip``, so it is
+#: pinned on its own and not among the blank controls.
+A_MARK_AND_NOTHING_ELSE = {
+    "a byte-order mark and nothing after it": chr(0xFEFF),
+    "a byte-order mark and white space after it": chr(0xFEFF) + "   \n",
 }
 
 
@@ -104,6 +113,19 @@ def test_the_control_a_report_with_nothing_in_it_still_gives_results_empty(
     text, tmp_path, monkeypatch
 ):
     row = _row(tmp_path, monkeypatch, text)
+
+    assert row.status == ScannerStatus.ERROR, (row.status, row.errors)
+    assert _says(row, ReasonCode.RESULTS_EMPTY, EMPTY_SENTENCE), (
+        row.error_reason_code,
+        row.error_reason,
+    )
+
+
+@pytest.mark.parametrize("kind", sorted(A_MARK_AND_NOTHING_ELSE))
+def test_a_byte_order_mark_with_nothing_else_gives_results_empty(
+    kind, tmp_path, monkeypatch
+):
+    row = _row(tmp_path, monkeypatch, A_MARK_AND_NOTHING_ELSE[kind])
 
     assert row.status == ScannerStatus.ERROR, (row.status, row.errors)
     assert _says(row, ReasonCode.RESULTS_EMPTY, EMPTY_SENTENCE), (
