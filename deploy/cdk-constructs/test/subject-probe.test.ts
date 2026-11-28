@@ -518,6 +518,20 @@ describe('how the shell reads the extra arguments a scan writes twice', () => {
       'scan --source-dir --verbose',
     ]);
   });
+
+  test('extra arguments that leave a quote open are refused before any command is rendered', () => {
+    expect(() =>
+      scanCommands(
+        {
+          sourceDirectory: '.',
+          outputDirectory: '.ash/ash_output',
+          severityThreshold: ASHSeverityThreshold.LOW,
+          extraScanArguments: ['--log-level', '"INFO'],
+        },
+        PIP,
+      ),
+    ).toThrow(/extraScanArguments \[.*\] leave a double quote/);
+  });
 });
 
 describe('the stand-in itself', () => {

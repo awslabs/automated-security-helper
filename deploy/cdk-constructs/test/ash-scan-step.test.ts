@@ -333,6 +333,34 @@ describe('extraScanArguments', () => {
     expect(() => buildStep({ extraScanArguments })).toThrow(message);
     expect(() => buildStep({ extraScanArguments })).toThrow(/^ASHScanStep 'SecurityScan': /);
   });
+
+  test.each<[string[], RegExp]>([
+    // The other arguments are written once for each ASH spelling too, joined with
+    // spaces, so a quote they leave open would close in the other copy as a directory's
+    // would, and a `$'` outside quotes would depend on the shell.
+    [['--log-level', '"INFO'], /extraScanArguments \[.*\] leave a double quote \("\) open/],
+    [['--exclude', "'*.md"], /extraScanArguments \[.*\] leave a single quote \('\) open/],
+    [['--log-level', '`INFO'], /extraScanArguments \[.*\] leave a backtick \(`\) open/],
+    [
+      ['--source-dir', 'services/api', '--log-level', '"INFO'],
+      /extraScanArguments \["--log-level","\\"INFO"\] leave a double quote/,
+    ],
+    [['--exclude', "$'*.md'"], /extraScanArguments \[.*\] hold \$' outside quotes/],
+  ])('refuses the extraScanArguments %j, which leave a quote open or depend on the shell', (extraScanArguments, message) => {
+    expect(() => buildStep({ extraScanArguments })).toThrow(message);
+    expect(() => buildStep({ extraScanArguments })).toThrow(/^ASHScanStep 'SecurityScan': /);
+  });
+
+  test('reads the other arguments as the command line joins them, so a later one may close a quote', () => {
+    // A quote one element opens and the next one closes is one quoted word in the
+    // command line, which names it once in each spelling.
+    const { actions } = synthesizeWithStep({
+      extraScanArguments: ['--exclude', '"a b', 'c"'],
+    });
+    const commands = ashActions(actions)[0].commands.join('\n');
+
+    expect(commands.match(/--fail-on-findings --exclude "a b c"/g)).toHaveLength(2);
+  });
 });
 
 describe('severityThreshold', () => {
