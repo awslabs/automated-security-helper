@@ -4564,48 +4564,78 @@ def _writes_over(
     ``path``, or a list or a scalar at a place on the way, or a mapping where
     ``path`` steps into a list.
 
-    A key is matched as the merge matches it: by ``_resolve_dict_key`` and,
-    directly under a plugin segment (``model`` walks beside the document, from the
-    whole configuration down), an undeclared section also by the plugin names the
-    merge joins it by (``plugin_key_lookup_names``: ``my-scanner`` and
-    ``MyScanner`` are one section, kept under the later document's spelling).
-    Never at any other depth, and never for a declared section, which the load
-    folds before the merge. A place the merge kept must stay unmarked, or its
-    reference would lose its rewrite and the record would hold the value.
+    At each segment every key of ``overlay`` that the merge applies over the
+    document's key there is followed (``_keys_merged_over``), and the value is
+    replaced when any of them writes it: the merge applies each in turn, so a
+    value one of them wrote is not the document's any more. ``model`` walks
+    beside the document, from the whole configuration down. A place the merge
+    kept must stay unmarked, or its reference would lose its rewrite and the
+    record would hold the value.
     """
-    node = overlay
-    for segment in path:
-        if not isinstance(node, dict) or not isinstance(segment, str):
-            return True
-        settings = _settings_of(model) if model is not None else {}
-        key = _resolve_dict_key(node, segment)
-        if (
-            key not in node
-            and model is not None
-            and issubclass(model, _PluginConfigSegment)
-            and segment not in settings
-        ):
-            # deep_merge joins two spellings of a section the segment does not
-            # declare (my-scanner and MyScanner) under the later document's
-            # spelling: the first such key of the later document whose plugin
-            # names overlap the reference's.
-            names = plugin_key_lookup_names(segment)
-            key = next(
-                (
-                    other
-                    for other in node
-                    if isinstance(other, str)
-                    and other not in settings
-                    and plugin_key_lookup_names(other) & names
-                ),
-                key,
-            )
-        if key not in node:
-            return False
-        setting = settings.get(key)
-        model = setting.model if setting is not None else None
-        node = node[key]
-    return True
+    if not path:
+        return True
+    segment = path[0]
+    if not isinstance(overlay, dict) or not isinstance(segment, str):
+        return True
+    settings = _settings_of(model) if model is not None else {}
+    setting = settings.get(segment)
+    # The merge reads every applied key's value as the document's field there.
+    below = setting.model if setting is not None else None
+    return any(
+        _writes_over(overlay[key], path[1:], below)
+        for key in _keys_merged_over(overlay, segment, model, settings)
+    )
+
+
+def _keys_merged_over(
+    overlay: Dict[Any, Any],
+    segment: str,
+    model: Optional[type[BaseModel]],
+    settings: Dict[str, _Setting],
+) -> List[Any]:
+    """The keys of ``overlay`` whose values deep_merge merges over a document's
+    value at ``segment``, the key the document holds it under:
+
+    * for a field ``model`` declares under ``segment``, each of its spellings
+      ``overlay`` holds, folded as the merge folds them (a field read whole
+      takes the last);
+    * directly under a plugin segment, for a section it does not declare, each
+      undeclared key whose plugin names overlap ``segment``'s
+      (``plugin_key_lookup_names``: ``my-scanner``, ``MyScanner`` and
+      ``my_scanner`` are one section, which ends under the last of them);
+    * otherwise ``segment`` itself, and each undeclared key one of whose
+      ``-``/``_`` replacements is ``segment``, read from the later key as the
+      merge reads it (``_resolve_dict_key``), so ``rule_set_v2`` does not reach
+      ``rule-set_v2``.
+
+    The document's own keys are not known here, so a later key the document
+    also holds under that very spelling is still taken as merged over
+    ``segment``.
+    """
+    setting = settings.get(segment)
+    if setting is not None:
+        spelled = [key for key in setting.spellings if key in overlay]
+        if spelled:
+            return spelled[-1:] if setting.whole else spelled
+    elif model is not None and issubclass(model, _PluginConfigSegment):
+        names = plugin_key_lookup_names(segment)
+        return [
+            other
+            for other in overlay
+            if isinstance(other, str)
+            and other not in settings
+            and plugin_key_lookup_names(other) & names
+        ]
+    return [
+        key
+        for key in overlay
+        if key == segment
+        or (
+            isinstance(key, str)
+            and key not in settings
+            and segment in (key.replace("-", "_"), key.replace("_", "-"))
+        )
+    ]
 
 
 def _mark_written_over(

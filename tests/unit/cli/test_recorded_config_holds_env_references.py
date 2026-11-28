@@ -1133,6 +1133,181 @@ def test_a_bases_reference_under_a_respelled_plugin_section_is_not_recorded(
         assert "${ASH_PROBE_RULE}" not in json.dumps(dump, default=str), dump
 
 
+#: A file that extends ``base.yaml`` and writes the plugin section the base spells
+#: ``my-scanner`` two other ways: ``MyScanner`` with the base's option, and
+#: ``my_scanner``, the ``-``/``_`` twin of the base's spelling, with a setting of
+#: its own. The merge joins the three into one section under the later file's
+#: last spelling, and ``MyScanner`` writes over the base's option.
+_TWO_SPELLINGS = pytest.mark.parametrize(
+    "later, merged_key",
+    [
+        pytest.param(
+            "extends: base.yaml\nscanners:\n"
+            "  MyScanner:\n    options:\n      ruleset: team-prod\n"
+            "  my_scanner:\n    enabled: true\n",
+            "my_scanner",
+            id="twin-last",
+        ),
+        pytest.param(
+            "extends: base.yaml\nscanners:\n"
+            "  my_scanner:\n    enabled: true\n"
+            "  MyScanner:\n    options:\n      ruleset: team-prod\n",
+            "MyScanner",
+            id="twin-first",
+        ),
+    ],
+)
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        pytest.param("prod", id="inside"),
+        pytest.param("team-prod", id="equal"),
+        pytest.param("other-4e1a", id="control"),
+    ],
+)
+@_TWO_SPELLINGS
+def test_a_bases_reference_under_a_plugin_section_a_later_file_spells_two_ways_is_not_recorded(
+    tmp_path, probe_env, later, merged_key, held
+):
+    """A base reads ``ruleset`` under ``my-scanner``, and the file extending it
+    writes ``team-prod`` there under ``MyScanner`` and a setting of its own under
+    ``my_scanner``, in either order. The merge joins the three spellings into one
+    section, so the scan runs with the later file's text, and the record and the
+    payload hold it as written and no reference of the base, whatever the
+    variable holds (``inside``: its value is part of the later text; ``equal``: it
+    is that text; ``control``: it is neither)."""
+    from automated_security_helper.config.resolve_config import resolve_config
+    from automated_security_helper.models.asharp_model import AshAggregatedResults
+
+    probe_env.setenv("ASH_PROBE_RULE", held)
+    _operator_config(
+        tmp_path,
+        "scanners:\n  my-scanner:\n    options:\n      ruleset: ${ASH_PROBE_RULE}\n",
+        "base.yaml",
+    )
+    path = _operator_config(tmp_path, later)
+
+    config = resolve_config(config_path=path, source_dir=tmp_path / "tree")
+
+    recorded = _recorded(config)
+    payload = AshAggregatedResults(ash_config=config).to_simple_dict()["ash_config"]
+    for dump in (recorded, payload):
+        section = dump["scanners"][merged_key]
+        assert section["options"]["ruleset"] == "team-prod", dump
+        assert "${ASH_PROBE_RULE}" not in json.dumps(dump, default=str), dump
+
+
+def test_a_bases_reference_a_later_file_leaves_alone_under_a_section_it_spells_two_ways_is_recorded(
+    tmp_path, probe_env
+):
+    """The control: the base also reads ``limit`` there, which neither of the later
+    file's spellings writes, so that place keeps the base's value and the record
+    holds the base's reference for it, under the section's merged spelling. A
+    rule that marked every place under a section a later file spells would write
+    the value there instead."""
+    from automated_security_helper.config.resolve_config import resolve_config
+
+    probe_env.setenv("ASH_PROBE_RULE", "other-4e1a")
+    probe_env.setenv("ASH_PROBE_LIMIT", "limit-5b2c")
+    _operator_config(
+        tmp_path,
+        "scanners:\n  my-scanner:\n    options:\n"
+        "      ruleset: ${ASH_PROBE_RULE}\n      limit: ${ASH_PROBE_LIMIT}\n",
+        "base.yaml",
+    )
+    path = _operator_config(
+        tmp_path,
+        "extends: base.yaml\nscanners:\n"
+        "  MyScanner:\n    options:\n      ruleset: team-prod\n"
+        "  my_scanner:\n    enabled: true\n",
+    )
+
+    config = resolve_config(config_path=path, source_dir=tmp_path / "tree")
+
+    recorded = _recorded(config)
+    options = recorded["scanners"]["my_scanner"]["options"]
+    assert options["limit"] == "${ASH_PROBE_LIMIT}", recorded
+    assert options["ruleset"] == "team-prod", recorded
+    assert "limit-5b2c" not in json.dumps(recorded, default=str)
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        pytest.param("limit-5b2c", id="equal"),
+        pytest.param("other-6a1d", id="control"),
+    ],
+)
+def test_a_bases_reference_a_later_file_writes_under_a_twin_of_its_key_is_not_recorded(
+    tmp_path, probe_env, held
+):
+    """A base reads ``limit`` under a plugin option it spells ``rule-set``, and the
+    file extending it writes ``rule-set`` with another setting and its twin
+    ``rule_set`` with ``limit``. The merge applies both to the base's
+    ``rule-set``, so the twin wrote over the base's ``limit``: the record holds
+    the later text there, whatever the variable holds (``equal``: it is that
+    text; ``control``: it is not)."""
+    from automated_security_helper.config.resolve_config import resolve_config
+
+    probe_env.setenv("ASH_PROBE_LIMIT", held)
+    _operator_config(
+        tmp_path,
+        "scanners:\n  my-scanner:\n    options:\n      rule-set:\n"
+        "        limit: ${ASH_PROBE_LIMIT}\n",
+        "base.yaml",
+    )
+    path = _operator_config(
+        tmp_path,
+        "extends: base.yaml\nscanners:\n  my-scanner:\n    options:\n"
+        "      rule-set:\n        other: 1\n"
+        "      rule_set:\n        limit: limit-5b2c\n",
+    )
+
+    config = resolve_config(config_path=path, source_dir=tmp_path / "tree")
+
+    recorded = _recorded(config)
+    rule_set = recorded["scanners"]["my-scanner"]["options"]["rule-set"]
+    assert rule_set["limit"] == "limit-5b2c", recorded
+    assert "${ASH_PROBE_LIMIT}" not in json.dumps(recorded, default=str), recorded
+
+
+def test_a_bases_reference_beside_a_later_key_the_merge_keeps_apart_is_recorded(
+    tmp_path, probe_env
+):
+    """A base reads ``rule-set_v2`` of a plugin section's options from a variable,
+    and the file extending it writes ``rule_set_v2`` there. The merge takes a
+    later key to a base's key only when replacing all of the later key's ``-``
+    with ``_``, or all of its ``_`` with ``-``, gives the base's, which neither
+    does here (``rule_set_v2``, ``rule-set-v2``), so the section holds both keys
+    and the base's place keeps its value. The record holds the base's reference
+    there, and the later text beside it."""
+    from automated_security_helper.config.resolve_config import resolve_config
+
+    probe_env.setenv("ASH_PROBE_OPT", "opt-9d4f")
+    _operator_config(
+        tmp_path,
+        "scanners:\n  my-scanner:\n    options:\n      rule-set_v2: ${ASH_PROBE_OPT}\n",
+        "base.yaml",
+    )
+    path = _operator_config(
+        tmp_path,
+        "extends: base.yaml\nscanners:\n"
+        "  my-scanner:\n    options:\n      rule_set_v2: later-3b1e\n",
+    )
+
+    config = resolve_config(config_path=path, source_dir=tmp_path / "tree")
+
+    recorded = _recorded(config)
+    options = recorded["scanners"]["my-scanner"]["options"]
+    assert options["rule-set_v2"] == "${ASH_PROBE_OPT}", (
+        "the base's place lost its reference"
+    )
+    assert options["rule_set_v2"] == "later-3b1e", recorded
+    assert "opt-9d4f" not in json.dumps(recorded, default=str)
+
+
 @pytest.mark.parametrize(
     "held",
     [

@@ -208,3 +208,43 @@ def test_a_later_files_respelled_plugin_section_is_shown_as_written_whatever_the
     assert result["scanners"]["MyScanner"]["options"]["ruleset"] == "team-prod", result
     if hidden is not None:
         assert hidden not in json.dumps(result, default=str)
+
+
+@_ROUTES
+@pytest.mark.parametrize(
+    "held, hidden",
+    [
+        pytest.param("prod", None, id="inside"),
+        pytest.param("team-prod", None, id="equal"),
+        pytest.param("other-4e1a", "other-4e1a", id="control"),
+    ],
+)
+def test_a_later_file_that_spells_a_plugin_section_two_ways_is_shown_as_written_whatever_the_base_read(
+    tmp_path, monkeypatch, answer, held, hidden
+):
+    """The base reads ``ruleset`` under ``my-scanner``, and the file extending it
+    writes ``team-prod`` under ``MyScanner`` and a setting of its own under
+    ``my_scanner``, the ``-``/``_`` twin of the base's spelling. The merge joins the
+    three into one section under ``my_scanner``, the later file's last spelling,
+    and ``MyScanner`` wrote over the base's ``ruleset``. The answer is the later
+    file's text there each time, and in the control row it holds no trace of the
+    value."""
+    monkeypatch.setenv("ASH_TEST_RULE", held)
+
+    result = answer(
+        tmp_path,
+        monkeypatch,
+        "scanners:\n  my-scanner:\n    options:\n      ruleset: ${ASH_TEST_RULE}\n",
+        "extends: base.yaml\n"
+        "scanners:\n"
+        "  MyScanner:\n"
+        "    options:\n"
+        "      ruleset: team-prod\n"
+        "  my_scanner:\n"
+        "    enabled: true\n",
+    )
+
+    section = result["scanners"]["my_scanner"]
+    assert section["options"]["ruleset"] == "team-prod", result
+    if hidden is not None:
+        assert hidden not in json.dumps(result, default=str)
