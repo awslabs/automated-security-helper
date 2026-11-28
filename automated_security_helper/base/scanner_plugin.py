@@ -2272,6 +2272,23 @@ class ScannerPluginBase(PluginBase, Generic[T]):
             )
         return read_json_tolerant(data, self._ingest_record)
 
+    def _results_unreadable_error(self, error: BaseException) -> ScannerError:
+        """The refusal for a results file ASH could not read as SARIF.
+
+        One body for the two places the template can fail on what the file holds:
+        the read, where a document that is not valid JSON raises, and the ingest,
+        where JSON that is not SARIF raises. The row says ``results_unreadable``
+        either way, which is what the results page tells a reader a results file
+        that is the problem looks like. ``error_text`` names the field and the
+        problem and quotes no input, so a value the tool wrote into the file does
+        not reach the row.
+        """
+        return ScannerError(
+            "its results file is not SARIF ASH can read, so its findings could "
+            f"not be graded: {error_text(error)}",
+            reason=FailureReason(ReasonCode.RESULTS_UNREADABLE),
+        )
+
     @property
     def output_ingest_record(self) -> Optional[dict]:
         """What reading this target's report repaired, as plain JSON.
@@ -2932,7 +2949,15 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         self._record_target_exit_code(response)
         self._refuse_rejected_exit_code()
 
-        raw = self._read_results_file(results_file)
+        try:
+            raw = self._read_results_file(results_file)
+        except json.JSONDecodeError as e:
+            # What the file holds, not whether it is there: a document that is not
+            # valid JSON is a results file ASH cannot read, and says so the way
+            # the ingest below does. Only this error: a missing file keeps raising
+            # as it is, for _scan_failure_reason, and a file too large to read
+            # raises with a reason of its own.
+            raise self._results_unreadable_error(e) from e
         if raw is None:
             # Empty result file: defer to _handle_empty_results, which raises
             # unless the scanner says an empty file is a clean scan.
@@ -2982,11 +3007,7 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         except Exception as e:
             # Not returned as it is: the executor would grade a dict without a
             # verdict on its zero findings, which is how a clean scan reads.
-            raise ScannerError(
-                f"its results file is not SARIF ASH can read, so its findings "
-                f"could not be graded: {error_text(e)}",
-                reason=FailureReason(ReasonCode.RESULTS_UNREADABLE),
-            ) from e
+            raise self._results_unreadable_error(e) from e
         self._say_what_the_ingest_repaired(target_type)
         if not sarif_report.runs:
             # Every field of a SARIF log is optional, so `{}` validates. No run
