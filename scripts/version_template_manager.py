@@ -208,9 +208,14 @@ ASH_PIN_PATTERNS = {
 # leaves them, so the bump that cuts it moves every page at once.
 SUBJECTS_RELEASE = (3, 9, 0)
 
-# `ash` or `ashv3` as a command word: not the end of a longer name (`dash`, `flash`) and
-# not a path that ends in `ash` (`/usr/local/bin/ash`).
-_ASH_COMMAND = r"(?<![\w./-])(?P<ash>ash|ashv3)"
+# `ash`, `ashv3` or `./ash` as a command word: not the end of a longer name (`dash`,
+# `flash`) and not another path that ends in `ash` (`../ash`, `/usr/local/bin/ash`).
+# `./ash` is the container wrapper at the root of a checkout. It reads its own options
+# and passes the rest of the command to the ASH inside the container, so it takes the
+# spellings of the release it ships with: `./ash scan fs --offline` is `./ash scan
+# --offline` for 3.8. The spelling detectors read the same command words
+# (tests/utils/release_spellings.py).
+_ASH_COMMAND = r"(?<![\w./-])(?P<ash>\./ash|ash|ashv3)"
 # What separates two words of one command: blanks, a backslash that ends a line (the
 # next line goes on with the command, and a blank must still stand between the words:
 # `ash\` and `scan` on the next line are one word), or the quotes and comma between two
@@ -323,8 +328,9 @@ def spellings_for_release(text: str, version: str) -> str:
     ``ash scan --source-dir PATH`` and ``ash scan fs`` with no path ``ash scan``,
     ``ash scan workspace FILE`` becomes ``ash scan --workspace FILE``,
     ``ash results <verb>`` becomes ``ash <verb>`` for ``report``, ``merge`` and
-    ``inspect``, and ``ash container build`` becomes ``ash build-image``; ``ashv3`` is
-    read as ``ash``. ``ash results diff`` and ``ash results trend`` stay as they are:
+    ``inspect``, and ``ash container build`` becomes ``ash build-image``; ``ashv3``
+    and ``./ash``, the container wrapper, are read as ``ash``. ``ash results diff`` and
+    ``ash results trend`` stay as they are:
     that release has neither command, so there is nothing to write them as. Inside an
     ``ash scan`` command, ``--only-scanners`` and ``--add-scanners`` become
     ``--scanners``, the one flag that release has for both. The entries of the hooks in

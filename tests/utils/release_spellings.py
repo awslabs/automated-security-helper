@@ -56,12 +56,23 @@ _SUBJECTS = "|".join(SCAN_SUBJECTS)
 _VERBS = "|".join(RESULTS_VERBS)
 _ADDED_VERBS = "|".join(RESULTS_VERBS_ADDED)
 
+#: How a command names ASH: ``ash``, ``ashv3`` (the name the pre-commit hooks install),
+#: or ``./ash``, the container wrapper at the root of a checkout, which passes the rest
+#: of the command to the ASH inside the container and so takes the spellings of the
+#: release it ships with. Not the end of a longer name (``dash``, ``flash``), and not
+#: another path that ends in ``ash`` (``../ash``, ``/usr/local/bin/ash``). The manager
+#: reads the same words (``_ASH_COMMAND`` in scripts/version_template_manager.py), and
+#: tests/unit/test_version_template_release_spellings.py holds the two together. The
+#: group captures nothing, so ``findall`` on a pattern built with it still returns
+#: whole matches (tests/unit/test_docs_site_release_spellings.py reads one that way).
+_ASH_WORD = r"(?<![\w./-])(?:\./ash|ash(?:v3)?)"
+
 #: A spelling that ASH 3.8 does not read. ``ash diff`` and ``ash trend`` are in it
 #: although no release has them: a page beside a pin before 3.9 that names one gives
 #: its reader a command that is not there, and the older spelling of ``ash results
 #: diff`` that a render could write instead does not exist.
 NEWER_SPELLING = re.compile(
-    rf"(?<![\w./-])ash(?:v3)?{WORD_GAP}(?:"
+    rf"{_ASH_WORD}{WORD_GAP}(?:"
     rf"scan{WORD_GAP}(?:{_SUBJECTS})(?![\w-])"
     rf"|results{WORD_GAP}(?:{_VERBS})(?![\w-])"
     rf"|(?:{_ADDED_VERBS})(?![\w-])"
@@ -76,7 +87,7 @@ NEWER_OPTION = re.compile(r"(?<![\w-])--(?:only|add)-scanners(?![\w-])")
 #: The same two options, inside an ``ash scan`` command: where a sentence that names a
 #: flag says the flag, whatever release the page pins, only a command is a spelling.
 NEWER_SCANNER_FLAG = re.compile(
-    rf"(?<![\w./-])ash(?:v3)?{WORD_GAP}scan(?![\w-])(?:\\\n|[^\n;&|`)\]])*?"
+    rf"{_ASH_WORD}{WORD_GAP}scan(?![\w-])(?:\\\n|[^\n;&|`)\]])*?"
     r"(?<![\w-])--(?:only|add)-scanners(?![\w-])"
 )
 
@@ -121,7 +132,7 @@ NEWER_SELECTION_SPELLING = re.compile(
 #: is not this. 3.8 has no workspace subject, so a text pinned to 3.8 is read with
 #: NEWER_SPELLING instead, which takes ``ash scan --workspace FILE``.
 SUBJECTLESS_SCAN = re.compile(
-    rf"(?<![\w./-])ash(?:v3)?{WORD_GAP}scan(?![\w-])"
+    rf"{_ASH_WORD}{WORD_GAP}scan(?![\w-])"
     rf"(?!{WORD_GAP}(?:{_SUBJECTS})(?![\w-]))"
     r"(?![^\n`]*--(?:image|source-git))"
 )
