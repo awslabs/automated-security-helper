@@ -503,7 +503,7 @@ class TestTheNoticeOfAScanInAChildProcess:
         log = (tmp_path / "out" / "ash.log").read_text(encoding="utf-8")
         assert "unsupported configuration: " in log
         assert sr.REGISTER.row(CPU).message in log
-        assert "rtcompat" not in log and "-m uv" not in log
+        assert "polars[rtcompat]" not in log and "-m uv" not in log
 
     def test_the_compatibility_runtime_is_not_offered_to_a_homebrew_install(
         self, tmp_path

@@ -338,7 +338,9 @@ class TestTheOneLineForm:
         line = n.render_log_line(cpu_evaluation())
 
         assert "\n" not in line
-        for command_text in ("-m uv", "pip install", "rtcompat", "--python"):
+        # The register's own summary names the extra in words ("its rtcompat extra");
+        # what must not reach a log file is the command that installs it.
+        for command_text in ("-m uv", "pip install", "polars[rtcompat]", "--python"):
             assert command_text not in line, line
 
     def test_the_polyfill_line_names_each_stand_in_and_links_each_row(self):
@@ -569,7 +571,7 @@ class TestTheRecordsForTheResults:
         dumped = json.dumps(
             [record.model_dump(mode="json") for record in sink.records()]
         )
-        assert "rtcompat" not in dumped
+        assert "polars[rtcompat]" not in dumped
         assert "uv pip install" not in dumped
         assert sys.executable not in dumped
         assert str(Path.home()) not in dumped
