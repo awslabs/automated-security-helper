@@ -48,8 +48,13 @@ The rules, which a reader of ``ash.cdx.json`` can rely on:
   listed one is kept whole, and every reference to its ``bom-ref`` in the second
   SBOM's ``dependencies`` is redirected to the listed one's, so the two entries
   unite as one. This is the case of a crate that the artifact pass and the harvest
-  pass both read: the ``purl`` agrees and syft's package-id suffix does not. A
-  component without the property keeps the rule above.
+  pass both read: the ``purl`` agrees and syft's package-id suffix does not. The
+  merged SBOM keeps the listed component only, so the sdist sha256, source URL and
+  locations of the folded copy are not in it. The merge logs one warning for each
+  folded component that names its ``purl``, sdist sha256, URL and locations (the
+  first twenty, then how many more), says which of them the copy lacks, and
+  names its ``bom-ref`` and the listed one's. A component without the property
+  keeps the rule above.
 * A component nested inside a second-SBOM component gets the same check as a
   top-level one. A nested component that repeats a package is left out of the
   copy of its parent, one that only shares a ``bom-ref`` gets a new one, and a new
@@ -121,8 +126,12 @@ from automated_security_helper.schemas.cyclonedx_bom_1_6_schema import (
     RefLinkType,
 )
 from automated_security_helper.utils.frame_text import wire
-from automated_security_helper.utils.log import ASH_LOGGER
-from automated_security_helper.utils.sdist_harvest import PROPERTY_SDIST_SHA256
+from automated_security_helper.utils.log import ASH_LOGGER, NO_MARKUP
+from automated_security_helper.utils.sdist_harvest import (
+    PROPERTY_SDIST_SHA256,
+    PROPERTY_SOURCE_URL,
+)
+from automated_security_helper.utils.terminal_text import shown_on_one_line
 
 __all__ = ["component_key", "merge_cyclonedx_reports", "sbom_is_empty"]
 
@@ -136,6 +145,10 @@ _SHARED_REF = "shared-ref"  # a held component has its bom-ref and is another pa
 
 #: How many re-referenced bom-refs the summary warning of a merge names.
 _REFS_NAMED = 3
+
+#: How many locations the warning for one folded component names; the rest are
+#: counted.
+_LOCATIONS_NAMED = 20
 
 
 #: The top-level lists of an SBOM that a merge does not combine: the first SBOM's
@@ -606,6 +619,78 @@ def _warn_dangling(
     )
 
 
+def _provenance_of(component: Component) -> tuple[list[str], list[str], list[str]]:
+    """The sdist sha256, source URL and location values *component* carries.
+
+    Each is a list in the order the properties appear, and a property with no
+    value gives none. The first two are the stamps ``utils/sdist_harvest.py``
+    wrote. The locations are the ``syft:location:<n>:path`` properties, which that
+    module reads the same way to find the harvest directory a component came from.
+    """
+    sha256: list[str] = []
+    urls: list[str] = []
+    locations: list[str] = []
+    for prop in component.properties or []:
+        if not prop.value:
+            continue
+        if prop.name == PROPERTY_SDIST_SHA256:
+            sha256.append(prop.value)
+        elif prop.name == PROPERTY_SOURCE_URL:
+            urls.append(prop.value)
+        elif prop.name.startswith("syft:location:") and prop.name.endswith(":path"):
+            locations.append(prop.value)
+    return sha256, urls, locations
+
+
+def _carried(label: str, values: list[str], more: int = 0) -> str:
+    """One thing a folded copy carried, or the fact that it carried none.
+
+    *label* names the kind. Each of *values* is in single quotes, as
+    ``utils/sdist_harvest.py`` quotes the text it logs, and *more* counts the
+    values the line leaves out.
+    """
+    if not values:
+        return f"no {label} recorded"
+    named = ", ".join(f"'{value}'" for value in values)
+    return f"{label} {named}" + (f", and {more} more" if more else "")
+
+
+def _warn_folded(component: Component, folded_ref: str, listed_ref: str) -> None:
+    """One warning for a harvest-stamped component folded onto the one listed.
+
+    The merged SBOM keeps the listed component only, so what the folded copy
+    carried is not in it: the sdist sha256 and source URL that
+    ``utils/sdist_harvest.py`` stamped on it, and the files syft read it from. The
+    warning names each (the first :data:`_LOCATIONS_NAMED` locations, then how
+    many more), says so when the copy has none, and names the copy's ``bom-ref``
+    and the listed one's.
+
+    The ``purl``, the URL and the locations are text an archive or syft chose, so
+    the whole message, values included, is shown once on one line and logged as
+    text, as ``utils/sdist_harvest.py`` logs its own lines.
+    """
+    sha256, urls, locations = _provenance_of(component)
+    carried = "; ".join(
+        [
+            _carried("sdist sha256", sha256),
+            _carried("source URL", urls),
+            _carried(
+                "location",
+                locations[:_LOCATIONS_NAMED],
+                max(len(locations) - _LOCATIONS_NAMED, 0),
+            ),
+        ]
+    )
+    message = (
+        f"SBOM merge: harvested component '{component.purl}' (bom-ref "
+        f"'{folded_ref}') is already listed as '{listed_ref}'. It is not listed "
+        f"on its own: the second SBOM's dependency entries for '{folded_ref}' now "
+        f"name '{listed_ref}', and what it carried is not in the merged SBOM: "
+        f"{carried}."
+    )
+    ASH_LOGGER.warning(shown_on_one_line(message), extra=NO_MARKUP)
+
+
 class _Walk:
     """What one merge knows while it goes through the second report's components."""
 
@@ -640,7 +725,8 @@ class _Walk:
 
         Only a harvest-stamped component of a ``bom-ref`` that is not the listed
         one's. Its ``bom-ref`` is then renamed to the listed one's, so the
-        dependency entries of the second SBOM follow it.
+        dependency entries of the second SBOM follow it, and one warning names
+        what the dropped copy carried (:func:`_warn_folded`).
         """
         if component.bom_ref is None or not component.purl:
             return False
@@ -653,10 +739,7 @@ class _Walk:
         if old in self.kept_as_is:
             return False
         self.renames.setdefault(old, listed)
-        ASH_LOGGER.debug(
-            f"SBOM merge: harvested component {component.purl!r} is already "
-            f"listed as {listed!r}; folding {old!r} onto it"
-        )
+        _warn_folded(component, old, listed)
         return True
 
     def take(
