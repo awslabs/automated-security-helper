@@ -11,14 +11,15 @@ reason either while the recorded error already gives a sentence the reports list
 The cases below drive one path each through the real executor with a scripted
 scanner, and the scan phase through its own recorders:
 
-- the failure handler, in the order its headline reads the run's recorded facts: a
+- the failure handler, in the order it reads the run's recorded facts for the reason: a
   timeout, a tool that never started, an output ASH could not record (when the run
   kept no flag: a kept flag leads it), the flag of a run a signal ended or that was
   cancelled (when the reason a raise site recorded says the results file is the
   problem: the file is what the ending left behind), the reason a
   raise site recorded (on the error or on what it was raised from), the flag of a
   run that did not finish, an exit code the scanner does not accept, a plugin that
-  called ``sys.exit``; and nothing, when nothing says;
+  called ``sys.exit``; and nothing, when nothing says. Its headline leads with the
+  first three of these and keeps the exception's own text for the rest;
 - the results the executor refuses to grade, the absent and the stale content
   databases, the targets no rule was evaluated against, and a timeout that was
   recorded after ``scan()`` returned;

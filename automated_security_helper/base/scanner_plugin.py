@@ -2444,6 +2444,11 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         start it with the same ``exit_code`` reset as this one, and with
         ``_reset_errors()`` where this one clears the error lines: the record of
         which of them are ASH's own notes is cleared with them.
+
+        The executor sets ``exit_code`` to None before every ``scan()``, so an
+        override that does not set the code itself starts each target at None: it
+        must fold the codes of its runs with ``worse_exit_code``, which takes None,
+        or reset the code itself.
         """
         if global_ignore_paths is None:
             global_ignore_paths = []

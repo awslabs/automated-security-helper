@@ -732,8 +732,8 @@ def _rejected_exit_code(scanner_plugin: Any) -> int | None:
     code), so a scanner whose accepted codes are a band is not told its tool
     failed. Only a real int counts, as for the other plugin attributes read here
     (a plugin is an arbitrary object and a test double answers every attribute),
-    and 0 never does: it is the value the plugin starts with, and a scan that
-    failed before its tool started reads the same.
+    and 0 never does: it is the template's clean-skip value, and the executor's
+    reset gives a scan that sets no code of its own None.
     """
     code = getattr(scanner_plugin, "exit_code", None)
     if isinstance(code, bool) or not isinstance(code, int) or code == 0:
@@ -797,8 +797,10 @@ def _failure_reason(
     The failure handler's headline leads with the run's recorded cause (a
     timeout, a tool that never started, a record step that failed) and not with
     the exception, which is usually what that cause left behind: the results file
-    the killed tool did not write. The reason is read in the same order, so the
-    headline and the reason name one cause:
+    the killed tool did not write. The reason is read in the same order for steps
+    1 to 3, so the headline and the reason name one cause there. The headline has
+    no lead for steps 4 to 8, which shape the reason only, and keeps the
+    exception's own text:
 
     1. a recorded timeout;
     2. a recorded spawn failure;
@@ -2695,9 +2697,10 @@ class ScannerExecutor:
                     # Nor when the scanner says it started no tool, with an exit
                     # code of None (npm-audit with a yarn.lock and no yarn,
                     # cfn-nag with only a template the model rejects), or attempted
-                    # no target and kept the 0 it started with (a scanner that does
-                    # not reset it and had nothing to scan). A tool that did start
-                    # keeps its code, 0 included.
+                    # no target and kept a 0 (the template's clean-skip value; the
+                    # executor's reset gives a scan that sets no code of its own
+                    # None, not 0). A tool that did start keeps its code, 0
+                    # included.
                     plugin_exit_code = getattr(scanner_plugin, "exit_code", 0)
                     # Read once for the whole target: the helper warns about a
                     # negative count, and two reads warned twice per target.

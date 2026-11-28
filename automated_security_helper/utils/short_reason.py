@@ -36,8 +36,8 @@ LOCAL_PATH = re.compile(r"(?:\A|[\s'\"=(\[`<,])(?:/|~/|[A-Za-z]:[\\/]|\\\\)")
 #: "file:/etc/x", "file:///C:/x", "file:C:/x", "file:~/x"), but every path start in
 #: it follows a colon or a slash, which :data:`LOCAL_PATH` leaves alone so that a
 #: web URL passes. The scheme is refused on its own, also after the ``+`` of a
-#: version-control URL ("git+file:///home/me/x"); a word that only ends in "file"
-#: ("profile:/x") is not the scheme.
+#: version-control URL ("git+file:///home/me/x"); a word that ends in "file" after
+#: a letter, digit, dot or hyphen ("profile:/x") is not the scheme.
 FILE_URI = re.compile(
     r"(?<![A-Za-z0-9.\-])file:(?:/|\\|~/|[A-Za-z]:[\\/])", re.IGNORECASE
 )
