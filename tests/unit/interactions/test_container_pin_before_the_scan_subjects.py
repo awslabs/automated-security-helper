@@ -24,6 +24,7 @@ import re
 from typing import Any, Dict, List
 
 import pytest
+import typer.main
 from typer.testing import CliRunner
 
 from automated_security_helper.cli.main import app
@@ -422,3 +423,29 @@ def test_a_pin_that_built_no_image_of_another_ash_is_not_named(argv, usage_error
     words = _words(result.output)
     assert _REBUILD in words
     assert "built it, so leave the option out" not in words
+
+
+#: What the help of a scan's --ash-revision-to-install says about the revision.
+_PIN_HELP = (
+    "A scan needs one from this ASH's release line: the scan inside the container is "
+    "`ash scan fs` or `ash scan workspace`, which an ASH before 3.9 does not have, "
+    "and a release tag before v3.9.0 is refused before the image is built."
+)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [(), ("scan",), ("scan", "fs"), ("scan", "workspace")],
+    ids=["ash", "ash scan", "ash scan fs", "ash scan workspace"],
+)
+def test_the_pin_help_of_a_scan_names_the_release_line_it_needs(path):
+    """Every command that scans takes the option from one definition, so each one's
+    help says which revisions its scan can run."""
+    command = typer.main.get_command(app)
+    for name in path:
+        command = command.commands[name]
+    [option] = [
+        param for param in command.params if param.name == "ash_revision_to_install"
+    ]
+
+    assert _PIN_HELP in " ".join((option.help or "").split())
