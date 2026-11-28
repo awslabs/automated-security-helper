@@ -610,7 +610,8 @@ class AshTyperGroup(TyperGroup):
                 ]
                 them = "it" if len(not_taken) == 1 else "them"
                 # Only a scan that takes every one of them, in a spelling that prints
-                # no deprecation line, is named (ScanTyperGroup.command_taking).
+                # no deprecation line, is named, with any option one of them needs
+                # beside it (ScanTyperGroup.command_taking).
                 scan = self.get_command(ctx, "scan")
                 run = (
                     scan.command_taking(ctx, not_taken, spellings, refused_by=command)

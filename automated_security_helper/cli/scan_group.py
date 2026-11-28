@@ -130,6 +130,19 @@ _ARGUMENT_IN_PLACE = {
 #: The deprecated options a refusal names the replacements of, as their deprecation
 #: line does (cli/scan.py, the --scanners line).
 _OPTIONS_IN_PLACE = {"scanners": ("only_scanners", "add_scanners")}
+#: The options the engine refuses without another beside them (cli/scan.py:
+#: ``_refuse_staged_outside_precommit_mode``, the ``--git-ref`` and ``--git-depth``
+#: check before the clone, and ``_validate_shard_options``), each with the option it
+#: needs and what a refusal writes after that option: the value it must have, or a
+#: placeholder where any value of its type will do. A refusal that sends one of them
+#: to a scan names that scan with what it needs (``ScanTyperGroup.command_taking``).
+_NEEDS = {
+    "staged": ("mode", "precommit"),
+    "git_ref": ("source_git", "<url>"),
+    "git_depth": ("source_git", "<url>"),
+    "shard_index": ("shard_count", "<count>"),
+    "shard_count": ("shard_index", "<index>"),
+}
 
 #: The name the subject-less form's command is registered under. It is not a subject,
 #: so ``ScanTyperGroup`` takes it out of its commands as the group is built.
@@ -342,8 +355,18 @@ class ScanTyperGroup(TyperGroup):
         takes every one of them; *typed* is each as it was typed. An option the
         subject's argument takes the place of is named as that argument, and a
         deprecated one by the spellings that replace it, so the command named takes
-        them all and prints no deprecation line. None when no subject takes them all.
+        them all and prints no deprecation line. An option the engine refuses without
+        another (``_NEEDS``) is sent with that other one, in the command named, unless
+        the reader gave that one too, so the scan named runs. Whether the options may
+        be given together is the engine's to say: a set it refuses together, such as
+        ``--staged`` with ``--source-git``, is still named, and its refusal names the
+        two. None when no subject takes them all, or when one of them is hidden:
+        container mode passes those to the scan inside the container, and their own
+        refusals tell the reader to leave them out.
         """
+        if any(getattr(param, "hidden", False) for param in params):
+            return None
+        named = {param.name for param in params}
         for name, subject in self.commands.items():
             if subject is refused_by:
                 continue
@@ -352,6 +375,9 @@ class ScanTyperGroup(TyperGroup):
             # Each replacement ends the sentence it is in ("..., which replace
             # --scanners"), so they are listed after the options kept as typed.
             renames: list[str] = []
+            # The options the engine refuses one of them without, each once, in the
+            # order of the options that need them.
+            needs: dict[str, str] = {}
             as_argument = False
             for param, spelling in zip(params, typed):
                 if _ARGUMENT_IN_PLACE.get(param.name) == name:
@@ -372,6 +398,12 @@ class ScanTyperGroup(TyperGroup):
                     kept.append(spelling)
                 else:
                     break
+                need = _NEEDS.get(param.name)
+                if need is not None and need[0] not in named:
+                    option, value = need
+                    if option not in declared:
+                        break
+                    needs.setdefault(option, value)
             else:
                 argument = next(
                     (
@@ -384,6 +416,8 @@ class ScanTyperGroup(TyperGroup):
                 words = ["ash", "scan", name]
                 if argument is not None and (as_argument or argument.required):
                     words.append(f"<{argument.name}>")
+                for option, value in needs.items():
+                    words += [_long_spelling(declared[option]), value]
                 command = "'" + " ".join(words) + "'"
                 if not (as_argument or renames):
                     return f"{command} with {'it' if len(params) == 1 else 'them'}"

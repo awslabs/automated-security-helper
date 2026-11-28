@@ -19,23 +19,27 @@ those two rows were added.
 
 The second half pins the hints ASH prints, its help text and the markdown it ships in
 the package: each one names the spelling that does not warn, so following a hint never
-leads to a deprecation line. Each of those rows failed before the hint moved, except
-the rows that run the scan a refused root option is sent to: they cover every option
-of the root, and only those for a deprecated or a workspace option failed. The
-markdown check also refuses a top-level ``ash diff`` or ``ash trend``: both live under
-``ash results`` and never had a top-level spelling, so the CLI answers those words with
-a usage error.
+leads to a deprecation line, and a scan it names runs. Each of those rows failed before
+the hint moved, except the rows that run the scan a refused root option is sent to:
+they cover every option of the root, and only those for a deprecated or a workspace
+option, or for one the scan refuses without another beside it, failed. The markdown
+check also refuses a top-level ``ash diff`` or ``ash trend``: both live under ``ash
+results`` and never had a top-level spelling, so the CLI answers those words with a
+usage error.
 
-Every scan row passes ``--shard-index 3`` without ``--shard-count``, which the engine
-refuses with the usage-error code right after the deprecation line would print, so no
-row scans anything; the image build's scan is replaced by a stand-in that records its
-arguments, so no image is built.
+Every scan row of the first half passes ``--shard-index 3`` without ``--shard-count``,
+which the engine refuses with the usage-error code right after the deprecation line
+would print, so no row scans anything; the rows that run the scan a refusal names reach
+a stand-in for the scan that records its arguments, and so does the image build's scan,
+so no image is built.
 """
 
 from __future__ import annotations
 
+import io
 import json
 import re
+import tarfile
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -748,15 +752,18 @@ def _takes(command, param) -> bool:
     )
 
 
-#: Every option of the root that ``ash results report`` does not take, read from the
-#: CLI, so an option the scan gains has its row. Typer's completion options act when
-#: they are parsed and are no option of the scan.
+#: Every option of the root that ``ash results report`` does not take and the reader
+#: can see, read from the CLI, so an option the scan gains has its row. Typer's
+#: completion options act when they are parsed and are no option of the scan. The
+#: hidden options, which container mode passes to the scan inside the container, have
+#: a row of their own below.
 _REFUSED_BEFORE_REPORT = [
     param
     for param in _ROOT.params
     if param.param_type_name == "option"
     and param.expose_value
     and not param.is_eager
+    and not param.hidden
     and not _takes(_RESULTS_REPORT, param)
 ]
 
@@ -766,14 +773,77 @@ _REFUSED_BEFORE_REPORT = [
 #: type's name nor an ``isinstance`` against the ``click`` package tells a number.
 _NUMBER_TYPES = ("IntParamType", "FloatParamType")
 
+#: A remote repository url the clone request rules accept (cli/mcp/source_delivery.py,
+#: ``validated_remote_clone_request``). Its host is under the reserved ``.invalid``
+#: domain, so it names no machine, and the rows' clone is a stand-in.
+_REMOTE_URL = "https://example.invalid/repository.git"
 
-def _given(param) -> List[str]:
-    """*param* as a command line gives it: its first long spelling, and a value its
-    type takes: a choice its first, a number ``1``, and anything else, a string or a
+
+def _baseline_file(elsewhere: Path) -> str:
+    """The results of an earlier full scan, saved outside the scanned directory, as a
+    ``--baseline`` must be."""
+    from automated_security_helper.models.asharp_model import AshAggregatedResults
+
+    path = elsewhere / "baseline.json"
+    path.write_text(
+        AshAggregatedResults().model_dump_json(by_alias=True), encoding="utf-8"
+    )
+    return str(path)
+
+
+def _image_archive(elsewhere: Path) -> str:
+    """An uncompressed tar with one member, the shape ``--image-archive`` checks before
+    the scan starts (utils/image_payload_refusals.py)."""
+    path = elsewhere / "image.tar"
+    content = b"[]"
+    member = tarfile.TarInfo("manifest.json")
+    member.size = len(content)
+    with tarfile.open(path, "w") as archive:
+        archive.addfile(member, io.BytesIO(content))
+    return str(path)
+
+
+def _image_layout(elsewhere: Path) -> str:
+    """A directory holding the ``oci-layout`` marker file, the shape ``--image-layout``
+    checks before the scan starts."""
+    layout = elsewhere / "layout"
+    layout.mkdir(exist_ok=True)
+    (layout / "oci-layout").write_text(
+        '{"imageLayoutVersion": "1.0.0"}', encoding="utf-8"
+    )
+    return str(layout)
+
+
+def _workspace_policy(elsewhere: Path) -> str:
+    """A workspace policy file that states no policy, which a workspace scan reads."""
+    path = elsewhere / "policy.yaml"
+    path.write_text("{}\n", encoding="utf-8")
+    return str(path)
+
+
+#: The options whose value the scan reads before it starts, each with what makes a
+#: value it takes: the file or directory the option names, or a remote url.
+_VALUE_MADE_FOR = {
+    "baseline": _baseline_file,
+    "image_archive": _image_archive,
+    "image_layout": _image_layout,
+    "source_git": lambda _elsewhere: _REMOTE_URL,
+    "workspace_config": _workspace_policy,
+}
+
+
+def _given(param, elsewhere: Path) -> List[str]:
+    """*param* as a command line gives it: its first long spelling, and a value the
+    scan takes. An option whose value the scan reads before it starts gets the value
+    ``_VALUE_MADE_FOR`` makes, in *elsewhere*, outside the directory the rows scan;
+    any other a choice its first, a number ``1``, and anything else, a string or a
     path, ``src``."""
     spelling = next(opt for opt in param.opts if opt.startswith("--"))
     if param.is_flag:
         return [spelling]
+    made = _VALUE_MADE_FOR.get(param.name)
+    if made is not None:
+        return [spelling, made(elsewhere)]
     choices = getattr(param.type, "choices", None)
     if choices:
         return [spelling, str(getattr(choices[0], "value", choices[0]))]
@@ -783,10 +853,23 @@ def _given(param) -> List[str]:
 
 
 @pytest.fixture
+def elsewhere(tmp_path_factory) -> Path:
+    """A directory outside the one the rows scan, for the files their options name."""
+    return tmp_path_factory.mktemp("given")
+
+
+@pytest.fixture
 def scan_stops_at_its_entry(monkeypatch, tmp_path) -> List[dict]:
     """A scan that makes every check the CLI makes before it scans, then records its
-    arguments instead of scanning. A ``--source-git`` clone is a directory of the test's
-    own, and the variable ``--allow-in-tree-tools`` sets for the process is put back."""
+    arguments instead of scanning, and exits 0.
+
+    What those checks read beyond the command line is there: the results of an earlier
+    scan in the default output directory, which ``--use-existing`` reports. The two
+    reads of a git repository are answered here: the clone of ``--source-git``, which
+    the CLI makes once the request passes its rules, is a directory of the test's own,
+    and ``--staged`` finds one file staged. The variable ``--allow-in-tree-tools`` sets
+    for the process is put back."""
+    from automated_security_helper.models.asharp_model import AshAggregatedResults
     from automated_security_helper.utils.subprocess_utils import (
         ALLOW_IN_TREE_TOOLS_ENV,
     )
@@ -802,6 +885,16 @@ def scan_stops_at_its_entry(monkeypatch, tmp_path) -> List[dict]:
         lambda ctx, url, ref, depth: str(tmp_path / "src"),
         raising=True,
     )
+    monkeypatch.setattr(
+        "automated_security_helper.utils.staged_files.staged_files_for_source",
+        lambda source_dir: ["staged.py"],
+        raising=True,
+    )
+    output = tmp_path / ".ash" / "ash_output"
+    output.mkdir(parents=True, exist_ok=True)
+    (output / "ash_aggregated_results.json").write_text(
+        AshAggregatedResults().model_dump_json(by_alias=True), encoding="utf-8"
+    )
     # Inside the container the scan does not print its --scanners line.
     monkeypatch.delenv("ASH_IN_CONTAINER", raising=False)
     monkeypatch.setenv(ALLOW_IN_TREE_TOOLS_ENV, "0")
@@ -813,8 +906,25 @@ def scan_stops_at_its_entry(monkeypatch, tmp_path) -> List[dict]:
 _RUN_INSTEAD = re.compile(
     r"or run '(?P<command>ash scan [^']+)'(?: with (?P<what>[^.]+))?\."
 )
-#: What the reader types for each placeholder of the command a refusal names.
-_PLACEHOLDERS = {"<path>": "src"}
+#: What the reader types for each placeholder of the command a refusal names, other
+#: than ``<file>`` (``_workspace_file``): a directory for ``<path>``, a remote url for
+#: ``<url>``, and for the shard option a refusal adds beside the other a number that
+#: makes a selection with the ``1`` the rows give that other one
+#: (``0 <= index < count``).
+_PLACEHOLDERS = {
+    "<path>": "src",
+    "<url>": _REMOTE_URL,
+    "<count>": "2",
+    "<index>": "0",
+}
+
+
+def _workspace_file(tmp_path: Path) -> str:
+    """A workspace file whose one folder is the ``src`` directory the ``isolated``
+    fixture makes, so a workspace scan plans it and reaches its entry."""
+    path = tmp_path / "rows.code-workspace"
+    path.write_text(json.dumps({"folders": [{"path": "src"}]}), encoding="utf-8")
+    return str(path)
 
 
 def _named_spellings(what: str) -> List[str]:
@@ -825,16 +935,20 @@ def _named_spellings(what: str) -> List[str]:
     return re.findall(r"--[\w-]+", offered)
 
 
-def _run_instead(text: str, given: List[str], tmp_path: Path) -> List[str]:
+def _run_instead(
+    text: str, given: List[str], tmp_path: Path, elsewhere: Path
+) -> List[str]:
     """The command line the refusal *text* names, as a reader would type it: a
-    directory for ``<path>``, a workspace file for ``<file>`` (one that is not there,
-    which the workspace scan refuses once its options are read), and each option it
-    names given a value its type takes."""
+    workspace file for ``<file>`` that names a directory there, each other placeholder
+    as ``_PLACEHOLDERS`` gives it, and each option it names given a value the scan
+    takes."""
     match = _RUN_INSTEAD.search(text)
     assert match, f"the refusal names no scan to run: {text}"
     words = match["command"].split()[1:]
-    placeholders = {**_PLACEHOLDERS, "<file>": _missing_workspace_file(tmp_path)}
-    argv = [placeholders.get(word, word) for word in words]
+    argv = [
+        _workspace_file(tmp_path) if word == "<file>" else _PLACEHOLDERS.get(word, word)
+        for word in words
+    ]
     what = match["what"]
     if what in ("it", "them"):
         return [*argv, *given]
@@ -842,18 +956,19 @@ def _run_instead(text: str, given: List[str], tmp_path: Path) -> List[str]:
     for spelling in _named_spellings(what or ""):
         owners = [param for param in subject.params if spelling in _spellings(param)]
         assert owners, f"'ash scan {words[1]}' has no {spelling}: {text}"
-        argv += [spelling, *_given(owners[0])[1:]]
+        argv += [spelling, *_given(owners[0], elsewhere)[1:]]
     return argv
 
 
-#: What a command line that names an option its command does not take is told.
-_USAGE_ERRORS_ABOUT_AN_OPTION = (
-    "No such option",
-    "does not take",
-    "only applies in workspace mode",
-    "unexpected extra argument",
-    "Missing argument",
-)
+def _assert_it_runs_without_a_warning(result) -> None:
+    """The scan ran: it refused nothing, by its exit status (the stand-in scan exits 0
+    once every check the CLI makes before it scans has passed), and it printed no
+    deprecation line on either stream."""
+    from automated_security_helper.core.enums import AshExitCode
+
+    assert result.exit_code == AshExitCode.SUCCESS, result.output
+    assert _deprecation_lines(result.stderr) == [], result.stderr
+    assert _deprecation_lines(result.stdout) == [], result.stdout
 
 
 @pytest.mark.parametrize(
@@ -862,16 +977,20 @@ _USAGE_ERRORS_ABOUT_AN_OPTION = (
     ids=[param.name for param in _REFUSED_BEFORE_REPORT],
 )
 def test_the_scan_a_refused_root_option_is_sent_to_takes_it_without_a_warning(
-    param, tmp_path, isolated, scan_stops_at_its_entry
+    param, tmp_path, isolated, elsewhere, scan_stops_at_its_entry
 ):
-    """The rule of this file's second half, for every option of the root: the refusal
-    names a scan to run with the option, and that scan takes it, under a spelling that
-    prints no deprecation line. ``--scanners`` goes as the options that replace it,
-    ``--source-dir`` as the PATH argument of ``ash scan fs``, and the workspace options,
-    which ``ash scan fs`` does not take, to ``ash scan workspace``."""
+    """The rule of this file's second half, for every option of the root the reader
+    can see: the refusal names a scan to run with the option, and that scan runs with
+    it, under a spelling that prints no deprecation line. ``--scanners`` goes as the
+    options that replace it, ``--source-dir`` as the PATH argument of ``ash scan fs``,
+    the workspace options, which ``ash scan fs`` does not take, to ``ash scan
+    workspace``, and an option the scan refuses without another (``--staged``, the
+    clone options of ``--source-git``, either shard option) with that other one. The
+    scan is judged by its exit status: one that refuses the option, or what the refusal
+    gave beside it, fails the row."""
     from automated_security_helper.core.constants import ASH_EXIT_USAGE_ERROR
 
-    given = _given(param)
+    given = _given(param, elsewhere)
 
     refused = _invoke([*given, "results", "report"])
 
@@ -879,13 +998,9 @@ def test_the_scan_a_refused_root_option_is_sent_to_takes_it_without_a_warning(
     assert refused.exit_code == ASH_EXIT_USAGE_ERROR, refused.output
     assert f"'ash results report' does not take {given[0]}" in text, text
 
-    result = _invoke(_run_instead(text, given, tmp_path))
-
-    assert _deprecation_lines(result.stderr) == [], result.stderr
-    assert _deprecation_lines(result.stdout) == [], result.stdout
-    shown = _one_line(result.output)
-    for usage_error in _USAGE_ERRORS_ABOUT_AN_OPTION:
-        assert usage_error not in shown, shown
+    _assert_it_runs_without_a_warning(
+        _invoke(_run_instead(text, given, tmp_path, elsewhere))
+    )
 
 
 #: Every option of the root a scan subject does not take, with the subject, read from
@@ -904,14 +1019,16 @@ _REFUSED_BEFORE_A_SUBJECT = [
 
 @pytest.mark.parametrize(("subject", "param"), _REFUSED_BEFORE_A_SUBJECT)
 def test_a_root_option_a_subject_refuses_is_sent_where_it_runs_without_a_warning(
-    subject, param, tmp_path, isolated, scan_stops_at_its_entry
+    subject, param, tmp_path, isolated, elsewhere, scan_stops_at_its_entry
 ):
     """The same rule when the command that refuses the option is a scan subject: the
-    refusal never names that subject, and the scan it names takes the option without a
-    deprecation line. When no other subject takes it, the refusal names no scan."""
+    refusal never names that subject, and the scan it names runs with the option, and
+    with what the refusal gave beside it, without a deprecation line. Only
+    ``--workspace`` before ``ash scan workspace`` is sent to no scan: the subject that
+    takes its place is the one that refused it."""
     from automated_security_helper.core.constants import ASH_EXIT_USAGE_ERROR
 
-    given = _given(param)
+    given = _given(param, elsewhere)
     target = "src" if subject == "fs" else _missing_workspace_file(tmp_path)
 
     refused = _invoke([*given, "scan", subject, target])
@@ -920,17 +1037,51 @@ def test_a_root_option_a_subject_refuses_is_sent_where_it_runs_without_a_warning
     assert refused.exit_code == ASH_EXIT_USAGE_ERROR, refused.output
     assert f"'ash scan {subject}' does not take {given[0]}" in text, text
     assert f"or run 'ash scan {subject}" not in text, text
-    if "or run 'ash scan" not in text:
+    if (subject, param.name) == ("workspace", "workspace"):
+        assert "or run 'ash scan" not in text, text
         assert "drop it or give it after a subcommand that takes it." in text, text
         return
 
-    result = _invoke(_run_instead(text, given, tmp_path))
+    _assert_it_runs_without_a_warning(
+        _invoke(_run_instead(text, given, tmp_path, elsewhere))
+    )
 
-    assert _deprecation_lines(result.stderr) == [], result.stderr
-    assert _deprecation_lines(result.stdout) == [], result.stdout
-    shown = _one_line(result.output)
-    for usage_error in _USAGE_ERRORS_ABOUT_AN_OPTION:
-        assert usage_error not in shown, shown
+
+#: The hidden options of the root that ``ash results report`` does not take. Container
+#: mode passes each to the scan inside the container, and their own refusals tell the
+#: reader to leave them out.
+_HIDDEN_REFUSED_BEFORE_REPORT = [
+    param
+    for param in _ROOT.params
+    if param.param_type_name == "option"
+    and param.hidden
+    and not _takes(_RESULTS_REPORT, param)
+]
+
+
+@pytest.mark.parametrize(
+    "param",
+    _HIDDEN_REFUSED_BEFORE_REPORT,
+    ids=[param.name for param in _HIDDEN_REFUSED_BEFORE_REPORT],
+)
+def test_a_hidden_root_option_refused_before_a_command_is_sent_to_no_scan(
+    param, tmp_path, isolated, elsewhere
+):
+    """A refusal names no scan to run with a hidden option: it would send the reader to
+    type an option only container mode passes, and the scan refuses some of them alone
+    (``--config-from-scanned-repository`` marks a ``--config`` file the command line
+    does not name)."""
+    from automated_security_helper.core.constants import ASH_EXIT_USAGE_ERROR
+
+    given = _given(param, elsewhere)
+
+    result = _invoke([*given, "results", "report"])
+
+    text = _one_line(result.output)
+    assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
+    assert f"'ash results report' does not take {given[0]}" in text, text
+    assert "drop it or give it after a subcommand that takes it." in text, text
+    assert "or run 'ash scan" not in text, text
 
 
 @pytest.mark.parametrize(
@@ -1017,6 +1168,131 @@ def test_a_refusal_names_no_scan_when_no_other_subject_takes_the_options(
     assert named in text, text
     assert f"drop {them} or give {them} after a subcommand that takes {them}." in text
     assert "or run 'ash scan" not in text, text
+
+
+@pytest.mark.parametrize(
+    ("args", "hint"),
+    [
+        pytest.param(
+            ["--staged", "results", "report"],
+            "or run 'ash scan fs --mode precommit' with it.",
+            id="staged-needs-the-precommit-mode",
+        ),
+        pytest.param(
+            ["--git-ref", "main", "results", "report"],
+            "or run 'ash scan fs --source-git <url>' with it.",
+            id="git-ref-needs-a-clone",
+        ),
+        pytest.param(
+            ["--git-depth", "5", "results", "report"],
+            "or run 'ash scan fs --source-git <url>' with it.",
+            id="git-depth-needs-a-clone",
+        ),
+        pytest.param(
+            ["--git-ref", "main", "--git-depth", "5", "results", "report"],
+            "or run 'ash scan fs --source-git <url>' with them.",
+            id="both-clone-options-need-one-clone",
+        ),
+        pytest.param(
+            ["--shard-index", "1", "results", "report"],
+            "or run 'ash scan fs --shard-count <count>' with it.",
+            id="shard-index-needs-a-count",
+        ),
+        pytest.param(
+            ["--shard-count", "3", "results", "report"],
+            "or run 'ash scan fs --shard-index <index>' with it.",
+            id="shard-count-needs-an-index",
+        ),
+        pytest.param(
+            ["--staged", "scan", "workspace", "w.code-workspace"],
+            "or run 'ash scan fs --mode precommit' with it.",
+            id="staged-refused-by-scan-workspace",
+        ),
+        pytest.param(
+            ["--source-dir", "src", "--staged", "results", "report"],
+            "or run 'ash scan fs <path> --mode precommit' with --staged.",
+            id="the-path-and-an-option-that-needs-another",
+        ),
+        pytest.param(
+            ["--scanners", "bandit", "--staged", "results", "report"],
+            "or run 'ash scan fs --mode precommit' with --staged and --only-scanners "
+            "or --add-scanners, which replace --scanners.",
+            id="a-replaced-option-and-an-option-that-needs-another",
+        ),
+    ],
+)
+def test_a_refusal_sends_an_option_the_scan_needs_another_for_with_that_one(
+    args, hint, tmp_path, isolated
+):
+    """An option the scan refuses without another is sent to that scan with the other
+    one: ``--staged`` with ``--mode precommit``, ``--git-ref`` and ``--git-depth`` with
+    ``--source-git``, once for the two, and each shard option with the other. The
+    other one goes in the command the refusal names, after the PATH argument, and the
+    options as typed after ``with``."""
+    from automated_security_helper.core.constants import ASH_EXIT_USAGE_ERROR
+
+    result = _invoke(args)
+
+    text = _one_line(result.output)
+    assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
+    assert "does not take" in text, text
+    assert hint in text, text
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        pytest.param(
+            ["--mode", "precommit", "--staged", "results", "report"],
+            id="the-mode-given",
+        ),
+        pytest.param(
+            ["--source-git", _REMOTE_URL, "--git-ref", "main", "results", "report"],
+            id="the-clone-given",
+        ),
+        pytest.param(
+            ["--shard-index", "0", "--shard-count", "2", "results", "report"],
+            id="each-shard-option-given-beside-the-other",
+        ),
+    ],
+)
+def test_a_refusal_adds_no_option_the_reader_gave_beside_the_one_that_needs_it(
+    args, tmp_path, isolated
+):
+    """The option a refusal would add is one the reader gave too, so the scan is named
+    with the options as they were typed and nothing more."""
+    from automated_security_helper.core.constants import ASH_EXIT_USAGE_ERROR
+
+    result = _invoke(args)
+
+    text = _one_line(result.output)
+    assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
+    assert "'ash results report' does not take" in text, text
+    assert "or run 'ash scan fs' with them." in text, text
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        pytest.param(["--staged"], id="staged"),
+        pytest.param(["--git-ref", "main"], id="git-ref"),
+        pytest.param(["--git-depth", "5"], id="git-depth"),
+        pytest.param(["--shard-index", "1"], id="shard-index"),
+        pytest.param(["--shard-count", "3"], id="shard-count"),
+    ],
+)
+def test_the_stand_in_scan_refuses_an_option_given_without_the_one_it_needs(
+    args, tmp_path, isolated, scan_stops_at_its_entry
+):
+    """The scan the rows above run still makes the check that refuses each of these
+    options alone, so a row that runs one passes because the refusal gave the scan
+    what it needs, not because the stand-in skipped the check."""
+    from automated_security_helper.core.constants import ASH_EXIT_USAGE_ERROR
+
+    result = _invoke(["scan", "fs", *args])
+
+    assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
+    assert scan_stops_at_its_entry == []
 
 
 def test_the_merge_warning_about_ignore_paths_names_scan_fs(monkeypatch):
