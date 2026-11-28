@@ -139,7 +139,12 @@ from automated_security_helper.schemas.scanner_output_ingest import (
 )
 from automated_security_helper.core.constants import KNOWN_IGNORE_PATHS
 from automated_security_helper.core.enums import OfflineStrategy, ScannerToolType
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
+    ScannerError,
+    reason_of,
+)
 from automated_security_helper.models.core import IgnorePathWithReason, ToolArgs
 from automated_security_helper.plugins.decorators import ash_scanner_plugin
 from automated_security_helper.schemas.sarif_schema_model import (
@@ -1999,7 +2004,9 @@ class GuardDogScanner(ScannerPluginBase[GuardDogScannerConfig]):
         except ScannerError:
             raise
         except Exception as exc:
-            raise ScannerError(f"{self.__class__.__name__} failed: {exc}") from exc
+            raise ScannerError(
+                f"{self.__class__.__name__} failed: {exc}", reason=reason_of(exc)
+            ) from exc
 
     def _scan_target(
         self,
@@ -2234,7 +2241,18 @@ class GuardDogScanner(ScannerPluginBase[GuardDogScannerConfig]):
                     f"GuardDog did not complete {self.targets_failed} of "
                     f"{self.targets_attempted} target(s), so this run is not a clean scan"
                 )
+                failure_reason = FailureReason(
+                    ReasonCode.TARGETS_FAILED,
+                    f"it failed on {self.targets_failed} of its "
+                    f"{self.targets_attempted} targets",
+                )
             else:
                 summary = "GuardDog's configuration is not usable, so this run is not a clean scan"
-            raise ScannerError(f"{summary}: {' | '.join(failures)}")
+                failure_reason = FailureReason(
+                    ReasonCode.OPTION_REFUSED,
+                    "its configuration is not usable, so its run is not a clean scan",
+                )
+            raise ScannerError(
+                f"{summary}: {' | '.join(failures)}", reason=failure_reason
+            )
         return report

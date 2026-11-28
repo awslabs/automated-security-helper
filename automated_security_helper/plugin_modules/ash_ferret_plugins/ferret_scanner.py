@@ -79,7 +79,12 @@ from automated_security_helper.base.scanner_plugin import (
     redacted_command_record,
 )
 from automated_security_helper.core.enums import OfflineStrategy, ScannerToolType
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
+    ScannerError,
+    reason_of,
+)
 from automated_security_helper.plugins.decorators import ash_scanner_plugin
 from automated_security_helper.schemas.sarif_schema_model import (
     ArtifactLocation,
@@ -484,7 +489,12 @@ def _link_exclude_patterns(
             raise ScannerError(
                 f"Not running ferret-scan on {Path(target).as_posix()}: {relative!r}: "
                 f"{REASON_LINK_LEAVES_TREE}, and ferret-scan's --exclude cannot carry "
-                "its path, so ferret-scan might read the file it points at."
+                "its path, so ferret-scan might read the file it points at.",
+                reason=FailureReason(
+                    ReasonCode.EXCLUDE_CANNOT_EXPRESS,
+                    "its --exclude cannot carry the path of a link that leaves the "
+                    "scanned tree, so it was not run",
+                ),
             )
         pattern = escape_for_pattern(full_path, PatternSyntax.GLOB)
         if substring_match and any(
@@ -493,7 +503,12 @@ def _link_exclude_patterns(
             raise ScannerError(
                 f"Not running ferret-scan on {Path(target).as_posix()}: {relative!r}: "
                 f"{REASON_LINK_LEAVES_TREE}, and ferret-scan's --exclude cannot leave "
-                "out that file alone: another file's path holds its path."
+                "out that file alone: another file's path holds its path.",
+                reason=FailureReason(
+                    ReasonCode.EXCLUDE_CANNOT_EXPRESS,
+                    "its --exclude cannot leave out a link that leaves the scanned "
+                    "tree without leaving out another file, so it was not run",
+                ),
             )
         patterns.append(pattern)
         if relative in (directory_links or ()):
@@ -2228,7 +2243,12 @@ class FerretScanScanner(ScannerPluginBase[FerretScannerConfig]):
                     "ASH's output directories and the links leaving the tree), past "
                     f"the {_EXCLUDE_VALUE_BUDGET} bytes one argument may take, so "
                     "ferret-scan could not be started with them all. Narrow "
-                    "exclude_patterns, or remove or ignore the links."
+                    "exclude_patterns, or remove or ignore the links.",
+                    reason=FailureReason(
+                        ReasonCode.EXCLUDE_CANNOT_EXPRESS,
+                        "its --exclude value is past the bytes one argument may "
+                        "take, so it could not be started with them all",
+                    ),
                 )
             ignore_patterns, left_out = _ignore_exclude_patterns(
                 target,
@@ -2314,7 +2334,13 @@ class FerretScanScanner(ScannerPluginBase[FerretScannerConfig]):
                         f"pattern are excluded themselves, past the "
                         f"{_EXCLUDE_VALUE_BUDGET} bytes one argument may take, so "
                         "ferret-scan could not be started with them all. Remove "
-                        "the links, or narrow exclude_patterns."
+                        "the links, or narrow exclude_patterns.",
+                        reason=FailureReason(
+                            ReasonCode.EXCLUDE_CANNOT_EXPRESS,
+                            f"its --exclude value, with the {link_count} links that "
+                            "leave the scanned tree under ignored paths, is past the "
+                            "bytes one argument may take",
+                        ),
                     )
 
             # Temporarily swap in the extended list for argument resolution, and
@@ -2425,12 +2451,18 @@ class FerretScanScanner(ScannerPluginBase[FerretScannerConfig]):
                 # "returned no result", with the cause left in the log line above.
                 raise ScannerError(
                     "ferret-scan's results file is not SARIF ASH can read "
-                    "(it is not valid JSON), so its findings could not be graded"
+                    "(it is not valid JSON), so its findings could not be graded",
+                    reason=FailureReason(
+                        ReasonCode.RESULTS_UNREADABLE,
+                        "its results file is not SARIF ASH can read (it is not "
+                        "valid JSON), so its findings could not be graded",
+                    ),
                 )
 
             if scanner_results is None:
                 raise ScannerError(
-                    "ferret-scan's results file is empty, so there is nothing to grade"
+                    "ferret-scan's results file is empty, so there is nothing to grade",
+                    reason=FailureReason(ReasonCode.RESULTS_EMPTY),
                 )
 
             _resolve_sarif_uri_base_ids(scanner_results)
@@ -2455,7 +2487,8 @@ class FerretScanScanner(ScannerPluginBase[FerretScannerConfig]):
                 raise ScannerError(
                     "ferret-scan's results file is not SARIF ASH can read "
                     f"({e.error_count()} validation error(s)), so its findings "
-                    "could not be graded"
+                    "could not be graded",
+                    reason=FailureReason(ReasonCode.RESULTS_UNREADABLE),
                 )
             self._say_what_the_ingest_repaired(target_type)
             self._refuse_a_repaired_report_with_no_run(sarif_report)
@@ -2520,7 +2553,7 @@ class FerretScanScanner(ScannerPluginBase[FerretScannerConfig]):
             # records end_time, and one left from the previous target would give
             # this one an end before its start.
             self.end_time = datetime.now(timezone.utc)
-            raise ScannerError(f"Ferret scan failed: {e}")
+            raise ScannerError(f"Ferret scan failed: {e}", reason=reason_of(e))
 
 
 # ferret-scan owns its scope.engines blocks (validate_suppression_scope and

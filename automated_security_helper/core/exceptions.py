@@ -41,6 +41,12 @@ class ReasonCode:
     NOT_EVALUATED = "not_evaluated"
     CONTENT_DATABASE_ABSENT = "content_database_absent"
     CONTENT_DATABASE_STALE = "content_database_stale"
+    # What the scanner template finds in the results file its tool wrote, or in the
+    # place the file should be.
+    RESULTS_TOO_LARGE = "results_too_large"
+    RESULTS_EMPTY = "results_empty"
+    RESULTS_NO_RUN = "results_no_run"
+    RESULTS_NOT_WRITTEN = "results_not_written"
     # What stops a scanner before its tool runs.
     SANDBOX_UNAVAILABLE = "sandbox_unavailable"
     SANDBOX_REFUSED = "sandbox_refused"
@@ -52,13 +58,22 @@ class ReasonCode:
     MODULE_IMPORT_FAILED = "module_import_failed"
     NO_PLUGIN_CONTEXT = "no_plugin_context"
     NO_RESULTS_DIRECTORY = "no_results_directory"
+    TARGET_MISSING = "target_missing"
+    TARGET_UNREADABLE = "target_unreadable"
+    IMAGE_SCAN_NOT_IMPLEMENTED = "image_scan_not_implemented"
+    SCAN_NOT_SET_UP = "scan_not_set_up"
     # What a scanner's own checks refuse before its tool runs.
     CONFIG_FILE_MISSING = "config_file_missing"
     CONFIG_FILE_OUTSIDE_TREE = "config_file_outside_tree"
+    CONFIG_FILE_REFUSED = "config_file_refused"
     EXCLUDE_CANNOT_EXPRESS = "exclude_cannot_express"
     TARGET_PATH_REFUSED = "target_path_refused"
     OPTION_REFUSED = "option_refused"
     IGNORE_FILE_IN_TREE = "ignore_file_in_tree"
+    WORK_DIRECTORY_REFUSED = "work_directory_refused"
+    UPLOAD_REFUSED = "upload_refused"
+    SCAN_COPY_FAILED = "scan_copy_failed"
+    RULES_BUNDLE_UNAVAILABLE = "rules_bundle_unavailable"
     TOOL_NOT_USABLE = "tool_not_usable"
     OFFLINE_RULE_CACHE_UNUSABLE = "offline_rule_cache_unusable"
     OFFLINE_NOTHING_TO_RUN = "offline_nothing_to_run"
@@ -69,6 +84,13 @@ class ReasonCode:
     # What a scanner's tool left undone.
     NOTHING_SCANNED = "nothing_scanned"
     FILES_NOT_READ = "files_not_read"
+    # What went wrong while its tool, or a run of it ASH made for the scanner, ran.
+    IGNORE_FILE_CHANGED = "ignore_file_changed"
+    RESCAN_FAILED = "rescan_failed"
+    WORKER_FAILED = "worker_failed"
+    OUTPUT_SHAPE_UNEXPECTED = "output_shape_unexpected"
+    OUTPUT_NOT_JSON = "output_not_json"
+    EXIT_CODE_CONTRADICTS_OUTPUT = "exit_code_contradicts_output"
     # What ASH could not read of the report its tool wrote.
     OUTPUT_LEFT_OUT = "output_left_out"
     # What the statistics decide about a row no scanner reported on.
@@ -112,6 +134,16 @@ DEFAULT_SENTENCES: dict[str, str] = {
     ReasonCode.CONTENT_DATABASE_STALE: (
         "its content database is older than the configured policy allows"
     ),
+    ReasonCode.RESULTS_TOO_LARGE: (
+        "its results file is larger than ASH reads, so it is not graded"
+    ),
+    ReasonCode.RESULTS_EMPTY: "its results file is empty, so there is nothing to grade",
+    ReasonCode.RESULTS_NO_RUN: (
+        "its results file holds no SARIF run, so there is nothing to grade"
+    ),
+    ReasonCode.RESULTS_NOT_WRITTEN: (
+        "its tool ended without writing its results file, so there is nothing to grade"
+    ),
     ReasonCode.SANDBOX_UNAVAILABLE: "its sandbox backend is not available",
     ReasonCode.SANDBOX_REFUSED: "its scanner sandbox was refused",
     ReasonCode.NO_IMAGE_ASSET: "an image scan was queued for it with no image to scan",
@@ -122,9 +154,20 @@ DEFAULT_SENTENCES: dict[str, str] = {
     ReasonCode.MODULE_IMPORT_FAILED: "its plugin module failed to import",
     ReasonCode.NO_PLUGIN_CONTEXT: "it has no plugin context",
     ReasonCode.NO_RESULTS_DIRECTORY: "it has no results directory",
+    ReasonCode.TARGET_MISSING: "the target it was asked to scan does not exist",
+    ReasonCode.TARGET_UNREADABLE: (
+        "its target directory cannot be read, so nothing was checked"
+    ),
+    ReasonCode.IMAGE_SCAN_NOT_IMPLEMENTED: (
+        "it claims container image targets but implements no image scan"
+    ),
+    ReasonCode.SCAN_NOT_SET_UP: "its scan was started before the scanner was set up",
     ReasonCode.CONFIG_FILE_MISSING: "an option of it names a file that does not exist",
     ReasonCode.CONFIG_FILE_OUTSIDE_TREE: (
         "a file an option of it names resolves outside the scanned tree"
+    ),
+    ReasonCode.CONFIG_FILE_REFUSED: (
+        "ASH did not run its tool with the config file it was given"
     ),
     ReasonCode.EXCLUDE_CANNOT_EXPRESS: (
         "its tool cannot be given the exclusions the configuration asks for"
@@ -133,6 +176,18 @@ DEFAULT_SENTENCES: dict[str, str] = {
     ReasonCode.OPTION_REFUSED: "an option of it is refused",
     ReasonCode.IGNORE_FILE_IN_TREE: (
         "the scanned tree holds an ignore file its tool reads whatever ASH passes"
+    ),
+    ReasonCode.WORK_DIRECTORY_REFUSED: (
+        "a directory ASH would run its tool in is one its tool cannot safely use"
+    ),
+    ReasonCode.UPLOAD_REFUSED: (
+        "its tool would upload files the configuration asks it to leave out"
+    ),
+    ReasonCode.SCAN_COPY_FAILED: (
+        "ASH could not make the copy of the scan set its tool runs on"
+    ),
+    ReasonCode.RULES_BUNDLE_UNAVAILABLE: (
+        "its rules bundle is not available, so no rule could be run"
     ),
     ReasonCode.TOOL_NOT_USABLE: (
         "the copy of its tool ASH found cannot be run, so its tool is missing"
@@ -153,6 +208,18 @@ DEFAULT_SENTENCES: dict[str, str] = {
         "its tool scanned no file, so its result says nothing about the files it was given"
     ),
     ReasonCode.FILES_NOT_READ: "its tool did not read some of the files it found",
+    ReasonCode.IGNORE_FILE_CHANGED: (
+        "the scanned tree's ignore file changed while its tool ran"
+    ),
+    ReasonCode.RESCAN_FAILED: (
+        "its re-scan of the files the tree's ignore file names failed"
+    ),
+    ReasonCode.WORKER_FAILED: "its worker process failed or wrote no results",
+    ReasonCode.OUTPUT_SHAPE_UNEXPECTED: "its output is not the shape ASH reads",
+    ReasonCode.OUTPUT_NOT_JSON: "its output is not JSON, so it could not be read",
+    ReasonCode.EXIT_CODE_CONTRADICTS_OUTPUT: (
+        "the exit code of its tool contradicts what it reported"
+    ),
     ReasonCode.OUTPUT_LEFT_OUT: (
         "ASH left out some results its tool reported, which it could not read"
     ),

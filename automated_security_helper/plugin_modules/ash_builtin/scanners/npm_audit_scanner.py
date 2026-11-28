@@ -48,7 +48,12 @@ from automated_security_helper.base.uv_tool_mixin import (
     tool_name,
 )
 from automated_security_helper.plugins.decorators import ash_scanner_plugin
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
+    ScannerError,
+    reason_of,
+)
 from automated_security_helper.schemas.scanner_output_ingest import unreadable_code
 from automated_security_helper.schemas.sarif_schema_model import (
     Level,
@@ -3800,7 +3805,8 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
             nothing_there = not target.exists() or not any(target.iterdir())
         except OSError as exc:
             raise ScannerError(
-                f"Target directory {target} cannot be read: {type(exc).__name__}"
+                f"Target directory {target} cannot be read: {type(exc).__name__}",
+                reason=FailureReason(ReasonCode.TARGET_UNREADABLE),
             ) from exc
         if nothing_there:
             message = (
@@ -4244,7 +4250,14 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
                 # Online and offline alike. Offline never reaches here in a scan,
                 # because validate_plugin_dependencies refuses it first; a caller
                 # that skips that check still gets a failure, not a clean report.
-                raise ScannerError(summary)
+                raise ScannerError(
+                    summary,
+                    reason=FailureReason(
+                        ReasonCode.NOT_EVALUATED,
+                        f"{len(audit_failures)} of its lockfiles could not be "
+                        "audited, so their dependencies were not checked",
+                    ),
+                )
 
             # Convert npm audit results to SARIF
             if all_results:
@@ -4295,7 +4308,7 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
 
         except Exception as e:
             # Check if there are useful error details
-            raise ScannerError(f"NpmAudit scan failed: {str(e)}")
+            raise ScannerError(f"NpmAudit scan failed: {str(e)}", reason=reason_of(e))
 
 
 def _cwe_tags(cwe: Any) -> List[str]:

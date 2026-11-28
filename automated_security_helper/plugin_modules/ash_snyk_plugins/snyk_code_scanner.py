@@ -31,7 +31,12 @@ from automated_security_helper.base.scanner_plugin import (
     redacted_command_record,
 )
 from automated_security_helper.core.enums import OfflineStrategy, ScannerToolType
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
+    ScannerError,
+    reason_of,
+)
 from automated_security_helper.plugins.decorators import ash_scanner_plugin
 from automated_security_helper.schemas.sarif_schema_model import (
     ArtifactLocation,
@@ -787,7 +792,12 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
             "snyk has no option that leaves out a path, so it would upload ASH's own "
             "output: an earlier run's reports and logs, and the converted files. "
             "Pass --output-dir with a directory outside the scanned tree to run "
-            "snyk-code on it (snyk code test was not started)."
+            "snyk-code on it (snyk code test was not started).",
+            reason=FailureReason(
+                ReasonCode.UPLOAD_REFUSED,
+                "ASH's output directory is inside the scanned tree, so its tool "
+                "would upload ASH's own output",
+            ),
         )
 
     def _refuse_ignored_files(self, target: Path, ignore_paths: Any) -> None:
@@ -826,7 +836,12 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
             # run unchecked.
             raise ScannerError(
                 "Not running snyk code test: there is no scan context to match "
-                "global_settings.ignore_paths against (snyk code test was not started)."
+                "global_settings.ignore_paths against (snyk code test was not started).",
+                reason=FailureReason(
+                    ReasonCode.NO_PLUGIN_CONTEXT,
+                    "it has no scan context to match ignore_paths against, so its "
+                    "tool was not run",
+                ),
             )
         files, _ = walked_files(target)
         root = Path(target)
@@ -849,7 +864,11 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
             f"which {first_pattern!r} matches. snyk has no option that leaves out a "
             f"path, so it would upload {'it' if count == 1 else 'them'}. To scan the "
             "rest, narrow ignore_paths, or leave snyk-code out with "
-            "--exclude-scanners snyk-code (snyk code test was not started)."
+            "--exclude-scanners snyk-code (snyk code test was not started).",
+            reason=FailureReason(
+                ReasonCode.UPLOAD_REFUSED,
+                f"its tool would upload {count} file(s) that ignore_paths leaves out",
+            ),
         )
 
     def _refuse_links_leaving(self, target: Path) -> None:
@@ -880,7 +899,12 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
             raise ScannerError(
                 f"Not running snyk code test on {Path(target).as_posix()}: "
                 f"{links[0]!r}: {REASON_LINK_LEAVES_TREE}, and snyk has no option "
-                "that leaves out one path, so it might upload the file it points at."
+                "that leaves out one path, so it might upload the file it points at.",
+                reason=FailureReason(
+                    ReasonCode.UPLOAD_REFUSED,
+                    "its tool might upload the file a link that leaves the scanned "
+                    "tree points at",
+                ),
             )
 
     def _execute_scan(self, target, target_type, global_ignore_paths):  # type: ignore[override]
@@ -999,7 +1023,14 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
                     Path(target), gitignore_excludes=not honor_gitignore
                 )
                 if excluding:
-                    raise ScannerError(self._exclusion_refusal(excluding, Path(target)))
+                    raise ScannerError(
+                        self._exclusion_refusal(excluding, Path(target)),
+                        reason=FailureReason(
+                            ReasonCode.IGNORE_FILE_IN_TREE,
+                            "the scanned tree holds exclusion files its tool reads, "
+                            "and it has no option that stops it",
+                        ),
+                    )
             self._refuse_output_dir_inside(Path(target))
             self._refuse_links_leaving(Path(target))
             self._refuse_ignored_files(Path(target), global_ignore_paths)
@@ -1040,7 +1071,14 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
                     # (when it is not honored, _stage_source leaves it out).
                     excluding = tree_exclusion_files(staged)
                     if excluding:
-                        raise ScannerError(self._exclusion_refusal(excluding, staged))
+                        raise ScannerError(
+                            self._exclusion_refusal(excluding, staged),
+                            reason=FailureReason(
+                                ReasonCode.IGNORE_FILE_IN_TREE,
+                                "the scanned tree holds exclusion files its tool "
+                                "reads, and it has no option that stops it",
+                            ),
+                        )
                 tested = staged
 
             final_args = self._resolve_arguments(
@@ -1135,7 +1173,8 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
 
             if not self._exit_code_accepted():
                 raise ScannerError(
-                    f"Snyk scan failed with exit code {self.exit_code}: {self.errors}"
+                    f"Snyk scan failed with exit code {self.exit_code}: {self.errors}",
+                    reason=self._rejected_exit_code_reason(),
                 )
 
             # SARIF mode - parse SARIF results
@@ -1150,7 +1189,8 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
                     # to be empty, not read as a report that holds no results.
                     raise ScannerError(
                         "snyk-code's results file is empty, so there is nothing "
-                        "to grade"
+                        "to grade",
+                        reason=FailureReason(ReasonCode.RESULTS_EMPTY),
                     )
                 # Only the reading of the document sits in this try: an error raised
                 # after the SARIF validated (attaching the scanner details,
@@ -1170,7 +1210,8 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
                     # the problem and quotes no input.
                     raise ScannerError(
                         "snyk-code's results file is not SARIF ASH can read, so its "
-                        f"findings could not be graded: {error_text(e)}"
+                        f"findings could not be graded: {error_text(e)}",
+                        reason=FailureReason(ReasonCode.RESULTS_UNREADABLE),
                     )
                 # Snyk exits 1 only when it found issues, so a run that exits 1 and
                 # reports none has not shown what it scanned: not a clean scan. A
@@ -1179,7 +1220,12 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
                 if self.exit_code == 1 and not _sarif_result_count(scanner_results):
                     raise ScannerError(
                         "snyk exited with exit code 1, which it uses for issues "
-                        f"found, but its SARIF file holds no results: {results_file}"
+                        f"found, but its SARIF file holds no results: {results_file}",
+                        reason=FailureReason(
+                            ReasonCode.EXIT_CODE_CONTRADICTS_OUTPUT,
+                            "its tool exited 1, which it uses for issues found, but "
+                            "its SARIF file holds no results",
+                        ),
                     )
                 self._say_what_the_ingest_repaired(target_type)
                 self._refuse_a_repaired_report_with_no_run(sarif_report)
@@ -1239,7 +1285,7 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
             # records end_time, and one left from the previous target would give
             # this one an end before its start.
             self.end_time = datetime.now(timezone.utc)
-            raise ScannerError(f"Snyk Code scan failed: {str(e)}")
+            raise ScannerError(f"Snyk Code scan failed: {str(e)}", reason=reason_of(e))
         finally:
             cleanup.close()
 
@@ -1321,7 +1367,12 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
                 raise ScannerError(
                     f"snyk-code makes its copy of the scan set under the temporary "
                     f"directory {temp_root}, which is inside the {name}. Set TMPDIR "
-                    "to a directory outside both."
+                    "to a directory outside both.",
+                    reason=FailureReason(
+                        ReasonCode.WORK_DIRECTORY_REFUSED,
+                        "the temporary directory its copy of the scan set is made "
+                        f"under is inside the {name}",
+                    ),
                 )
         _sweep_abandoned_copies(
             temp_root,
@@ -1429,7 +1480,12 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
                 except OSError as error:
                     raise ScannerError(
                         f"snyk-code could not write its copy of the scan set "
-                        f"({error}), so Snyk was not run on a partial tree"
+                        f"({error}), so Snyk was not run on a partial tree",
+                        reason=FailureReason(
+                            ReasonCode.SCAN_COPY_FAILED,
+                            "ASH could not write its copy of the scan set, so its "
+                            "tool was not run on a partial tree",
+                        ),
                     ) from error
             if unreadable:
                 destination.unlink(missing_ok=True)
@@ -1475,7 +1531,11 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
                 raise ScannerError(
                     f"snyk-code did not run: none of the files it would have sent to "
                     f"Snyk could be copied ({_count(refused, 'file')} refused: "
-                    f"{refused_reasons})"
+                    f"{refused_reasons})",
+                    reason=FailureReason(
+                        ReasonCode.SCAN_COPY_FAILED,
+                        "none of the files its tool would be given could be copied",
+                    ),
                 )
             self._plugin_log(
                 "Every file in the scan set is under an ignore path, so nothing is "

@@ -30,7 +30,12 @@ from automated_security_helper.base.scanner_plugin import (
 from automated_security_helper.plugins.decorators import ash_scanner_plugin
 from automated_security_helper.core.constants import ASH_ASSETS_DIR
 from automated_security_helper.core.enums import OfflineStrategy, ScannerToolType
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
+    ScannerError,
+    reason_of,
+)
 from automated_security_helper.models.core import (
     IgnorePathWithReason,
     ToolArgs,
@@ -1624,7 +1629,12 @@ class CfnNagScanner(ScannerPluginBase[CfnNagScannerConfig]):
                     "cfn_nag_scan produced no output for "
                     f"{len(unrendered)} of {self.targets_attempted} template(s), so "
                     "no rule was evaluated against them and this run is not a clean "
-                    f"scan: {', '.join(unrendered)}"
+                    f"scan: {', '.join(unrendered)}",
+                    reason=FailureReason(
+                        ReasonCode.NOT_EVALUATED,
+                        f"no rule was evaluated against {len(unrendered)} of its "
+                        f"{self.targets_attempted} templates",
+                    ),
                 )
             for cfn_file in unrendered:
                 # Some templates' documents parsed and these produced nothing: a
@@ -1646,4 +1656,6 @@ class CfnNagScanner(ScannerPluginBase[CfnNagScannerConfig]):
             with contextlib.suppress(Exception):
                 self._post_scan(target=target, target_type=target_type)
             # Check if there are useful error details
-            raise ScannerError(f"{self.__class__.__name__} failed: {str(e)}")
+            raise ScannerError(
+                f"{self.__class__.__name__} failed: {str(e)}", reason=reason_of(e)
+            )

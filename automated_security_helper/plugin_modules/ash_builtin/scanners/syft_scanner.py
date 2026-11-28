@@ -31,7 +31,12 @@ from automated_security_helper.base.scanner_plugin import (
 )
 from automated_security_helper.base.uv_tool_mixin import guarded_values_read
 from automated_security_helper.plugins.decorators import ash_scanner_plugin
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
+    ScannerError,
+    reason_of,
+)
 from automated_security_helper.schemas.cyclonedx_bom_1_6_schema import CycloneDXReport
 from automated_security_helper.schemas.scanner_output_ingest import ingest_cyclonedx
 from automated_security_helper.utils.download_utils import (
@@ -710,6 +715,10 @@ class SyftScanner(ScannerPluginBase[SyftScannerConfig]):
         # one guarded read of the values hook, so the handler below re-raises it
         # as it is instead of building a second message from it.
         flagged_refusal: ScannerError | None = None
+        # The reason the error the handler catches carries, read inside the handler:
+        # the error raised after it is built outside the block, and keeps the caught
+        # one as neither its cause nor its context (see the end of this method).
+        caught_reason: FailureReason | None = None
         try:
             # Absolute, because syft runs from outside the source directory
             # (_working_directory), where a relative path names something else.
@@ -826,7 +835,12 @@ class SyftScanner(ScannerPluginBase[SyftScannerConfig]):
                 raise ScannerError(
                     f"{self.__class__.__name__} wrote a results file that is not "
                     f"CycloneDX ASH can read ({e.error_count()} validation "
-                    "error(s)), so its SBOM could not be recorded"
+                    "error(s)), so its SBOM could not be recorded",
+                    reason=FailureReason(
+                        ReasonCode.RESULTS_UNREADABLE,
+                        "its results file is not CycloneDX ASH can read, so its "
+                        "SBOM could not be recorded",
+                    ),
                 )
             self._say_what_the_ingest_repaired(target_type)
 
@@ -865,6 +879,7 @@ class SyftScanner(ScannerPluginBase[SyftScannerConfig]):
             # hook that raises would replace "timed out" with its own failure.
             if e is flagged_refusal:
                 raise
+            caught_reason = reason_of(e)
             # Redacted, as the module's other error paths are: the text can quote
             # a path the configuration read from the environment. Through the one
             # guarded read of the values hook, so a hook that raises does not
@@ -897,8 +912,9 @@ class SyftScanner(ScannerPluginBase[SyftScannerConfig]):
         # Raised outside the except block, so the original exception, whose text
         # is not redacted, is attached to the new one neither as __context__ nor
         # as __cause__: `raise ... from None` would only hide it from the default
-        # traceback while leaving it readable on the object.
-        raise ScannerError(failure)
+        # traceback while leaving it readable on the object. Its reason is carried
+        # over by hand, since reason_of cannot reach it from the new error.
+        raise ScannerError(failure, reason=caught_reason)
 
     def scan_image(
         self,
@@ -960,6 +976,8 @@ class SyftScanner(ScannerPluginBase[SyftScannerConfig]):
             return False
 
         flagged_refusal: ScannerError | None = None
+        # Read inside the handler, as scan() does: see the end of this method.
+        caught_reason: FailureReason | None = None
         try:
             from automated_security_helper.utils.image_tool_targets import (
                 stereoscope_sources,
@@ -1081,7 +1099,12 @@ class SyftScanner(ScannerPluginBase[SyftScannerConfig]):
                 raise ScannerError(
                     f"{self.__class__.__name__} wrote a results file that is not "
                     f"CycloneDX ASH can read ({e.error_count()} validation "
-                    "error(s)), so its SBOM could not be recorded"
+                    "error(s)), so its SBOM could not be recorded",
+                    reason=FailureReason(
+                        ReasonCode.RESULTS_UNREADABLE,
+                        "its results file is not CycloneDX ASH can read, so its "
+                        "SBOM could not be recorded",
+                    ),
                 )
             self._say_what_the_ingest_repaired(image_target_type)
 
@@ -1094,6 +1117,7 @@ class SyftScanner(ScannerPluginBase[SyftScannerConfig]):
             self.end_time = datetime.now(timezone.utc)
             if e is flagged_refusal:
                 raise
+            caught_reason = reason_of(e)
             read = guarded_values_read(self)
             if read.values is None:
                 failure = (
@@ -1116,7 +1140,7 @@ class SyftScanner(ScannerPluginBase[SyftScannerConfig]):
                     "traceback:\n" + traceback_text(e, values=read.values),
                     extra=NO_MARKUP,
                 )
-        raise ScannerError(failure)
+        raise ScannerError(failure, reason=caught_reason)
 
 
 def _demo_main(source_dir: Path, output_dir: Path) -> Path:

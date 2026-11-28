@@ -23,7 +23,12 @@ from automated_security_helper.base.uv_tool_mixin import (
     tool_name,
 )
 from automated_security_helper.core.enums import OfflineStrategy, ScannerToolType
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
+    ScannerError,
+    reason_of,
+)
 from automated_security_helper.models.core import IgnorePathWithReason, ToolArgs
 from automated_security_helper.models.vocab import TargetType
 from automated_security_helper.schemas.cyclonedx_bom_1_6_schema import CycloneDXReport
@@ -503,7 +508,10 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         """
         results_dir: Path | None = self.results_dir
         if results_dir is None:
-            raise ScannerError(f"{self.__class__.__name__} has no results directory")
+            raise ScannerError(
+                f"{self.__class__.__name__} has no results directory",
+                reason=FailureReason(ReasonCode.NO_RESULTS_DIRECTORY),
+            )
         return Path(results_dir)
 
     #: Human-readable target coverage ("Terraform", "Python"), for the docs graphics.
@@ -785,12 +793,19 @@ class ScannerPluginBase(PluginBase, Generic[T]):
     def model_post_init(self, context):
         if self.config is None:
             raise ScannerError(
-                f"Unable to initialize {self.__class__.__name__}! Configuration is empty."
+                f"Unable to initialize {self.__class__.__name__}! Configuration is empty.",
+                reason=FailureReason(
+                    ReasonCode.CONSTRUCTION_FAILED,
+                    "it could not be constructed because its configuration is empty",
+                ),
             )
 
         # Use context if provided, otherwise fall back to instance attributes
         if self.context is None:
-            raise ScannerError(f"No context provided for {self.__class__.__name__}!")
+            raise ScannerError(
+                f"No context provided for {self.__class__.__name__}!",
+                reason=FailureReason(ReasonCode.NO_PLUGIN_CONTEXT),
+            )
         ASH_LOGGER.trace(f"Using provided context for {self.__class__.__name__}")
 
         # Set up results directory based on output directory
@@ -1676,7 +1691,8 @@ class ScannerPluginBase(PluginBase, Generic[T]):
             # Text, not markup: the executor logs this and the scan prints it.
             raise ScannerError(
                 f"({self.config.name or self.__class__.__name__} @ {target_type}) "
-                f"Target {target} does not exist!"
+                f"Target {target} does not exist!",
+                reason=FailureReason(ReasonCode.TARGET_MISSING),
             )
 
         # Ensure all required directories exist
@@ -1922,23 +1938,77 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         # (130, 125), not one the tool returned: saying the tool exited with it
         # would name a code the tool never produced.
         kept = self.scan_kept_flag
+        kept_flag = kept[0] if kept is not None else ""
         ash_judged = {
             "cancelled": "was cancelled while its tool ran",
             "result_rejected": "returned a result ASH rejected",
-        }.get(kept[0] if kept is not None else "")
+        }.get(kept_flag)
         if ash_judged is not None:
             origin = f"its run {ash_judged}, so ASH recorded exit code {self.exit_code}"
         else:
             origin = (
                 f"its tool{self._launch_clause()} exited with code {self.exit_code}"
             )
+        # The reason the scan phase gives the same run: an explicit reason on the
+        # error outranks the phase's own reading of the run's flag, so it says what
+        # that reading would, and the code ASH chose for a cancelled or rejected
+        # run is not the cause the row should name.
+        reason = self._rejected_run_reason(kept_flag)
         rejected = _RejectedResultError(
             f"{origin}, which this scanner "
-            "does not accept as a completed run, so its results file is not graded"
+            "does not accept as a completed run, so its results file is not graded",
+            reason=reason,
         )
         if results_file is None:
             raise rejected
-        raise ScannerError(self._describe_scan_failure(rejected, results_file))
+        raise ScannerError(
+            self._describe_scan_failure(rejected, results_file),
+            reason=reason_of(rejected),
+        )
+
+    def _rejected_run_reason(self, kept_flag: str) -> FailureReason:
+        """The reason a run whose exit code is not accepted is recorded with.
+
+        The scan phase reads a run that kept a flag (cancelled, a rejected result,
+        a tool ended by a signal ASH did not send, a timeout) by the flag, and any
+        other run by its exit code; this gives the same answer for the same run, so
+        the reason a raise site records and the one the phase would derive do not
+        differ. ``kept_flag`` is the first element of ``scan_kept_flag``, or "".
+        """
+        if kept_flag == "cancelled":
+            return FailureReason(ReasonCode.CANCELLED)
+        if kept_flag == "result_rejected":
+            return FailureReason(ReasonCode.RESULT_REJECTED)
+        if kept_flag == "signaled":
+            return FailureReason(
+                ReasonCode.DID_NOT_FINISH,
+                "its tool was ended by a signal ASH did not send",
+            )
+        if kept_flag == "timed_out":
+            return FailureReason(
+                ReasonCode.COULD_NOT_STOP
+                if self.scan_could_not_stop is not None
+                else ReasonCode.TIMED_OUT
+            )
+        return self._rejected_exit_code_reason()
+
+    def _rejected_exit_code_reason(self) -> FailureReason:
+        """The reason a tool's exit code outside the accepted set is recorded with.
+
+        The sentence the scan phase derives from the run's recorded code, so a
+        reason a raise site gives and one the phase derives read alike. The code is
+        the tool's own, an integer and not something the operator set. A run that
+        recorded no usable code gets the reason's default sentence, which says
+        "a code" and no number.
+        """
+        code = self.exit_code
+        if not is_exit_code(code):
+            return FailureReason(ReasonCode.EXIT_CODE_REJECTED)
+        return FailureReason(
+            ReasonCode.EXIT_CODE_REJECTED,
+            f"its tool exited with code {code}, which this scanner does not accept "
+            "as a completed run, so its results file is not graded",
+        )
 
     def _launch_clause(self) -> str:
         """The refused run's launch as a parenthetical clause, or "".
@@ -2177,7 +2247,8 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         if len(data) > _RESULTS_FILE_READ_LIMIT:
             raise ScannerError(
                 f"its results file is larger than {_RESULTS_FILE_READ_LIMIT} bytes, "
-                "the most this scanner reads, so it is not graded"
+                "the most this scanner reads, so it is not graded",
+                reason=FailureReason(ReasonCode.RESULTS_TOO_LARGE),
             )
         return read_json_tolerant(data, self._ingest_record)
 
@@ -2228,7 +2299,12 @@ class ScannerPluginBase(PluginBase, Generic[T]):
             return
         raise ScannerError(
             "its results file holds no SARIF run once the parts ASH could not "
-            "read were set aside, so there is nothing to grade"
+            "read were set aside, so there is nothing to grade",
+            reason=FailureReason(
+                ReasonCode.RESULTS_NO_RUN,
+                "its results file holds no SARIF run once the parts ASH could not "
+                "read were set aside, so there is nothing to grade",
+            ),
         )
 
     def _with_the_ingest_note(self, extras: Dict[str, Any]) -> Dict[str, Any]:
@@ -2294,7 +2370,10 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         call on one report, but a ``_post_process_sarif`` may not. No built-in
         scanner overrides this hook.
         """
-        raise ScannerError("its results file is empty, so there is nothing to grade")
+        raise ScannerError(
+            "its results file is empty, so there is nothing to grade",
+            reason=FailureReason(ReasonCode.RESULTS_EMPTY),
+        )
 
     def _post_process_sarif(
         self,
@@ -2802,7 +2881,8 @@ class ScannerPluginBase(PluginBase, Generic[T]):
             if self.end_time is None:
                 self.end_time = datetime.now(timezone.utc)
             raise ScannerError(
-                self._describe_scan_failure(e, results_file, tool_started=tool_started)
+                self._describe_scan_failure(e, results_file, tool_started=tool_started),
+                reason=self._scan_failure_reason(e, results_file, tool_started),
             )
 
     def _graded_results(
@@ -2865,7 +2945,12 @@ class ScannerPluginBase(PluginBase, Generic[T]):
                 # doing: the scanner's own hook answered with no run.
                 raise ScannerError(
                     "the report its empty-results hook returned holds no "
-                    "SARIF run, so there is nothing to grade"
+                    "SARIF run, so there is nothing to grade",
+                    reason=FailureReason(
+                        ReasonCode.RESULTS_NO_RUN,
+                        "the report its empty-results hook returned holds no "
+                        "SARIF run, so there is nothing to grade",
+                    ),
                 )
             self._inject_invocation(report, final_args, target)
             return self._post_process_sarif(report, final_args, target)
@@ -2879,7 +2964,8 @@ class ScannerPluginBase(PluginBase, Generic[T]):
             # verdict on its zero findings, which is how a clean scan reads.
             raise ScannerError(
                 f"its results file is not SARIF ASH can read, so its findings "
-                f"could not be graded: {error_text(e)}"
+                f"could not be graded: {error_text(e)}",
+                reason=FailureReason(ReasonCode.RESULTS_UNREADABLE),
             ) from e
         self._say_what_the_ingest_repaired(target_type)
         if not sarif_report.runs:
@@ -2887,7 +2973,8 @@ class ScannerPluginBase(PluginBase, Generic[T]):
             # is no scan; see _handle_empty_results. Checked on the report as
             # the tool wrote it, before any scanner adjusts it.
             raise ScannerError(
-                "its results file holds no SARIF run, so there is nothing to grade"
+                "its results file holds no SARIF run, so there is nothing to grade",
+                reason=FailureReason(ReasonCode.RESULTS_NO_RUN),
             )
         # Failures from here on are ASH's or the scanner's own code, and the
         # outer handler reports them as what they are.
@@ -2941,7 +3028,8 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         raise ScannerError(
             f"{self.__class__.__name__} declares container_image targets but "
             "does not implement _execute_image_scan(); the register row and "
-            "the wiring must travel together"
+            "the wiring must travel together",
+            reason=FailureReason(ReasonCode.IMAGE_SCAN_NOT_IMPLEMENTED),
         )
 
     def _unsupported_image_shape_reason(self, image: "ImageLocator") -> Optional[str]:
@@ -3139,7 +3227,8 @@ class ScannerPluginBase(PluginBase, Generic[T]):
             if self.end_time is None:
                 self.end_time = datetime.now(timezone.utc)
             raise ScannerError(
-                self._describe_scan_failure(e, results_file, tool_started=tool_started)
+                self._describe_scan_failure(e, results_file, tool_started=tool_started),
+                reason=self._scan_failure_reason(e, results_file, tool_started),
             )
         finally:
             self._image_scan_in_progress = False
@@ -3193,13 +3282,21 @@ class ScannerPluginBase(PluginBase, Generic[T]):
                 ending = f"{COULD_NOT_STOP_ENDING}. It produced no"
             else:
                 ending = f"{WAS_KILLED_ENDING}, so it produced no"
+            # The code the executor reads the same run as, whichever of the two
+            # endings the message above chose.
+            timed_out_reason = FailureReason(
+                ReasonCode.COULD_NOT_STOP
+                if self.scan_could_not_stop is not None
+                else ReasonCode.TIMED_OUT
+            )
             read = guarded_values_read(self)
             if read.values is None:
                 raise ScannerError(
                     f"{name} timed out{ending} results file. The limit is not "
                     f"shown: the plugin's values hook {read.failure()}. Raise the "
                     "scanner's scan_timeout option if this target legitimately "
-                    "needs longer."
+                    "needs longer.",
+                    reason=timed_out_reason,
                 )
             limit = timeout_limit_token(timeout, read.values)
             raise ScannerError(
@@ -3209,11 +3306,13 @@ class ScannerPluginBase(PluginBase, Generic[T]):
                     ".options.scan_timeout if this target legitimately needs "
                     "longer, or set it to null to leave this scanner unbounded.",
                     read.values,
-                )
+                ),
+                reason=timed_out_reason,
             )
         if response.get("spawn_failed"):
             raise ScannerError(
-                f"{name} could not start its tool, so it produced no results file."
+                f"{name} could not start its tool, so it produced no results file.",
+                reason=FailureReason(ReasonCode.COULD_NOT_START),
             )
         if response.get("post_run_error"):
             raise ScannerError(
@@ -3221,14 +3320,19 @@ class ScannerPluginBase(PluginBase, Generic[T]):
                     f"{name} ran, but ASH could not record the scanner's output: "
                     f"{response.get('error')}",
                     f"{name} ran, but ASH could not record the scanner's output",
-                )
+                ),
+                reason=FailureReason(ReasonCode.OUTPUT_NOT_RECORDED),
             )
         if response.get("signaled"):
             raise ScannerError(
                 self._text_without_hooked_values(
                     f"{name} did not finish: {response.get('error')}",
                     f"{name} did not finish",
-                )
+                ),
+                reason=FailureReason(
+                    ReasonCode.DID_NOT_FINISH,
+                    "its tool was ended by a signal ASH did not send",
+                ),
             )
 
     def _text_without_hooked_values(self, text: str, withheld: str) -> str:
@@ -3300,6 +3404,45 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         # One section; its key is the record's, which a key the file read from
         # the environment renames.
         return next(iter(sections.values()))
+
+    def _scan_failure_reason(
+        self,
+        exc: BaseException,
+        results_file: Optional["Path"],
+        tool_started: bool,
+    ) -> Optional[FailureReason]:
+        """The reason ``scan()`` and ``scan_image()`` give the error they raise, or None.
+
+        A raise site that recorded a reason keeps it, and it is not copied here: the
+        wrapper is raised inside the handler that caught the error, so ``reason_of``
+        finds it on what the wrapper was raised from, and a copy would make the
+        wrapper look like the site that gave the reason. A reason is never invented
+        where the cause was left unsaid, with one exception that is the template's
+        own.
+
+        That exception is the results file's absence after the tool ran. The checks
+        before ``_read_results_file`` (the flagged-response readings and the exit
+        code) have either raised with a reason of their own or passed, so a
+        ``FileNotFoundError`` that arrives from the read of a results file that is
+        still not there says one thing: the tool ended with a code this scanner
+        accepts and wrote no results file. The error's type and text are left as
+        they are (a scanner that overrides ``scan()`` and reads its own results
+        file, and the tests that pin the text, depend on both); only the reason is
+        added. Nothing is claimed for a missing file that is another file than the
+        results file (the results file is then still there to be seen), and
+        nothing for a run whose tool never started, which has no results file to
+        miss.
+        """
+        if reason_of(exc) is not None:
+            return None
+        if (
+            tool_started
+            and results_file is not None
+            and isinstance(exc, FileNotFoundError)
+            and not os.path.lexists(results_file)
+        ):
+            return FailureReason(ReasonCode.RESULTS_NOT_WRITTEN)
+        return None
 
     def _describe_scan_failure_unquoted(
         self,

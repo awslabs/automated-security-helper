@@ -157,7 +157,12 @@ from automated_security_helper.base.scanner_plugin import (
 )
 from automated_security_helper.config.confinement_remedy import SET_BY_THE_OPERATOR
 from automated_security_helper.core.enums import OfflineStrategy, ScannerToolType
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
+    ScannerError,
+    reason_of,
+)
 from automated_security_helper.models.core import IgnorePathWithReason, ToolArgs
 from automated_security_helper.plugins.decorators import ash_scanner_plugin
 from automated_security_helper.schemas.sarif_schema_model import (
@@ -512,7 +517,10 @@ class HadolintScanner(ScannerPluginBase[HadolintScannerConfig]):
     def _ctx(self) -> PluginContext:
         """The plugin context; the base class refuses to construct without one."""
         if self.context is None:  # pragma: no cover - model_post_init raises first
-            raise ScannerError("HadolintScanner has no plugin context")
+            raise ScannerError(
+                "HadolintScanner has no plugin context",
+                reason=FailureReason(ReasonCode.NO_PLUGIN_CONTEXT),
+            )
         return self.context
 
     @property
@@ -550,7 +558,11 @@ class HadolintScanner(ScannerPluginBase[HadolintScannerConfig]):
                     raise ScannerError(
                         f"scanners.hadolint.options.config_file is {configured!s}, "
                         f"which does not exist (looked for {chosen.path.as_posix()}). "
-                        "Fix the path, or unset it to use hadolint's defaults."
+                        "Fix the path, or unset it to use hadolint's defaults.",
+                        reason=FailureReason(
+                            ReasonCode.CONFIG_FILE_MISSING,
+                            "its config_file option names a file that does not exist",
+                        ),
                     )
                 return chosen.path
             self._plugin_log(
@@ -880,7 +892,9 @@ class HadolintScanner(ScannerPluginBase[HadolintScannerConfig]):
             self._inject_invocation(sarif_report, final_args, target)
             return sarif_report
         except Exception as e:
-            raise ScannerError(self._describe_scan_failure(e, results_file))
+            raise ScannerError(
+                self._describe_scan_failure(e, results_file), reason=reason_of(e)
+            )
 
     @staticmethod
     def _format_args(base_args: List[str], fmt: str, chunk: List[str]) -> List[str]:
@@ -924,7 +938,12 @@ class HadolintScanner(ScannerPluginBase[HadolintScannerConfig]):
             raise ScannerError(
                 f"hadolint timed out after {timeout}s and was killed, so it "
                 "produced no report. Raise scanners.hadolint.options.scan_timeout "
-                "if these Dockerfiles legitimately need longer."
+                "if these Dockerfiles legitimately need longer.",
+                reason=FailureReason(
+                    ReasonCode.COULD_NOT_STOP
+                    if self.scan_could_not_stop is not None
+                    else ReasonCode.TIMED_OUT
+                ),
             )
         stderr = response.get("stderr") or ""
         if _CONFIG_PARSE_ERROR_MARKER in stderr:
@@ -932,12 +951,18 @@ class HadolintScanner(ScannerPluginBase[HadolintScannerConfig]):
                 "hadolint could not parse its configuration file "
                 f"({config_file.as_posix()}) and would have run with its defaults "
                 "instead, ignoring any rules and severity overrides it sets. "
-                f"hadolint said: {tool_output_excerpt(stderr.strip(), 500)}"
+                f"hadolint said: {tool_output_excerpt(stderr.strip(), 500)}",
+                reason=FailureReason(
+                    ReasonCode.CONFIG_FILE_REFUSED,
+                    "its config file could not be parsed, so its tool would have "
+                    "run with its defaults",
+                ),
             )
         if self.exit_code not in self.success_exit_codes:
             raise ScannerError(
                 f"hadolint exited {self.exit_code}, which with --no-fail means "
-                "it did not complete"
+                "it did not complete",
+                reason=self._rejected_exit_code_reason(),
             )
 
     @staticmethod
@@ -955,12 +980,25 @@ class HadolintScanner(ScannerPluginBase[HadolintScannerConfig]):
             record = IngestRecord()
         stdout = response.get("stdout") or ""
         if not stdout.strip():
-            raise ScannerError("hadolint exited 0 but wrote no report")
+            raise ScannerError(
+                "hadolint exited 0 but wrote no report",
+                reason=FailureReason(
+                    ReasonCode.RESULTS_EMPTY,
+                    "its tool exited 0 but wrote no report, so there is nothing "
+                    "to grade",
+                ),
+            )
         report = ingest_sarif(
             read_json_text_tolerant(stdout, record), record, isolate=True
         )
         if not report.runs:
-            raise ScannerError("hadolint wrote a SARIF report with no runs")
+            raise ScannerError(
+                "hadolint wrote a SARIF report with no runs",
+                reason=FailureReason(
+                    ReasonCode.RESULTS_NO_RUN,
+                    "its report holds no SARIF run, so there is nothing to grade",
+                ),
+            )
         return report
 
     def _hadolint_levels(

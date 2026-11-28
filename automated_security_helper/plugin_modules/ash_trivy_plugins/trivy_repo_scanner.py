@@ -32,7 +32,12 @@ from automated_security_helper.base.scanner_plugin import (
     redacted_command_record,
 )
 from automated_security_helper.core.enums import OfflineStrategy, ScannerToolType
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
+    ScannerError,
+    reason_of,
+)
 from automated_security_helper.plugins.decorators import ash_scanner_plugin
 from automated_security_helper.schemas.sarif_schema_model import (
     ArtifactLocation,
@@ -424,7 +429,11 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
                     "scanners.trivy-repo.options.module_dir does not name a "
                     "directory: the path it is set to does not exist or is not a "
                     "directory. Fix the path or unset the option; trivy is not run "
-                    "without it."
+                    "without it.",
+                    reason=FailureReason(
+                        ReasonCode.OPTION_REFUSED,
+                        "its module_dir option does not name a directory",
+                    ),
                 )
         if module_dir is None:
             module_dir = empty_tool_directory("trivy-modules", context=self.context)
@@ -538,6 +547,10 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
         # one guarded read of the values hook, so the handler below re-raises it
         # as it is instead of building a second message from it.
         flagged_refusal: Optional[ScannerError] = None
+        # The reason the error the handler catches carries, read inside the handler:
+        # the error raised after it is built outside the block, and keeps the caught
+        # one as neither its cause nor its context (see the end of this method).
+        caught_reason: Optional[FailureReason] = None
         try:
             target_results_dir = self.results_dir.joinpath(target_type)
             results_file = target_results_dir.joinpath("results_sarif.sarif")
@@ -670,7 +683,8 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
                     # An empty file (or a byte-order mark and nothing else) is said
                     # to be empty, not refused as a document that is not SARIF.
                     raise ScannerError(
-                        "trivy's results file is empty, so there is nothing to grade"
+                        "trivy's results file is empty, so there is nothing to grade",
+                        reason=FailureReason(ReasonCode.RESULTS_EMPTY),
                     )
                 # Only the validation sits in this try: an error raised after the
                 # SARIF validated (attaching the package identity, building the
@@ -688,7 +702,8 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
                     # the problem and quotes no input.
                     raise ScannerError(
                         "trivy's results file is not SARIF ASH can read, so its "
-                        f"findings could not be graded: {error_text(e)}"
+                        f"findings could not be graded: {error_text(e)}",
+                        reason=FailureReason(ReasonCode.RESULTS_UNREADABLE),
                     )
                 self._say_what_the_ingest_repaired(target_type)
                 self._refuse_a_repaired_report_with_no_run(sarif_report)
@@ -762,6 +777,7 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
             # generic failed text when the values hook gave no usable answer.
             if e is flagged_refusal:
                 raise
+            caught_reason = reason_of(e)
             # Redacted, as the syft scanner's catch-all is: the text can quote a
             # path the configuration read from the environment (an OSError naming
             # the TRIVY_SECRET_CONFIG or TRIVY_IGNOREFILE file). Through the same
@@ -784,4 +800,6 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
         # traceback while leaving it readable on the object. Every other exit of
         # the try body returns, so this line is reached from the except alone; a
         # future exit that falls through gets the generic text, not an unbound name.
-        raise ScannerError(failure or "Trivy scan failed")
+        # Its reason is carried over by hand, since reason_of cannot reach it from
+        # the new error.
+        raise ScannerError(failure or "Trivy scan failed", reason=caught_reason)

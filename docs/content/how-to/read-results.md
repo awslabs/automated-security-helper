@@ -212,7 +212,7 @@ that left the scanner out, or what it had nothing to scan, as in
 `no CloudFormation template in the scanned files`. `error_reason` on an `ERROR` row gives
 the cause in one short sentence that names no path, and `error_reason_code` gives its
 kind as a short code, such as `timed_out`, `could_not_start`, `exit_code_rejected`,
-`no_result` or `config_file_missing`. The row's `exit_code` is the tool's
+`results_not_written`, `no_result` or `config_file_missing`. The row's `exit_code` is the tool's
 exit code, the highest over its targets, the start-failure code 127 for a tool that
 could not start as asked, or `null` when no tool ran.
 
@@ -232,9 +232,16 @@ ASH records the reason where the failure happens: a timeout, a tool that could n
 started or stopped, output ASH could not record or read, an exit code the scanner does
 not accept, a result it could not grade, a content database that is absent or older than
 the configured policy allows, targets no rule was evaluated against, and a scanner that
-could not be built. Some scanners also name the failures of their own checks, such as a
-config file that does not exist, an ignore file in the scanned tree, an exclusion the
-tool cannot express, or a scan that read none of the files it was given. A sentence built
+could not be built. When a tool's results file is the problem, the reason says which
+way: the file is larger than ASH reads (`results_too_large`), is empty
+(`results_empty`), holds no SARIF run (`results_no_run`), is not SARIF ASH can read
+(`results_unreadable`), or the tool ended without writing it (`results_not_written`).
+Some scanners also name the failures of their own checks, such as a
+config file that does not exist or that ASH will not run the tool with, an ignore file
+in the scanned tree, an exclusion the tool cannot express, a directory the tool cannot
+safely work in, files the tool would upload that the configuration leaves out, output
+that is not the shape the tool writes, or a scan that read none of the files it was
+given. A sentence built
 from a value says the count or the option name and never the path. When the counts
 decide the status and no recorded error has a sentence to show, the sentence says so, as
 in `it failed on 2 of its 3 target(s)`. A scan that crashed is not one of those: the

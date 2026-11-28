@@ -212,7 +212,12 @@ from automated_security_helper.base.scanner_plugin import (
 )
 from automated_security_helper.core.constants import KNOWN_IGNORE_PATHS
 from automated_security_helper.core.enums import OfflineStrategy, ScannerToolType
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
+    ScannerError,
+    reason_of,
+)
 from automated_security_helper.models.core import (
     IgnorePathWithReason,
     ignore_paths_that_skip_scanning,
@@ -1068,21 +1073,39 @@ def build_sarif(
     """
     if not isinstance(payload, dict) or "errors" not in payload:
         raise ScannerError(
-            "actionlint output is not the expected JSON object with an 'errors' key"
+            "actionlint output is not the expected JSON object with an 'errors' key",
+            reason=FailureReason(
+                ReasonCode.OUTPUT_SHAPE_UNEXPECTED,
+                "its output is not the JSON object with an errors key its tool writes",
+            ),
         )
     errors = payload["errors"]
     if errors is None:
         errors = []
     if not isinstance(errors, list):
-        raise ScannerError("actionlint output 'errors' is not a JSON array")
+        raise ScannerError(
+            "actionlint output 'errors' is not a JSON array",
+            reason=FailureReason(
+                ReasonCode.OUTPUT_SHAPE_UNEXPECTED,
+                "the errors of its output are not a JSON array",
+            ),
+        )
     if exit_code == 1 and not errors:
         raise ScannerError(
-            "actionlint exited 1, which means it found problems, but reported none"
+            "actionlint exited 1, which means it found problems, but reported none",
+            reason=FailureReason(
+                ReasonCode.EXIT_CODE_CONTRADICTS_OUTPUT,
+                "its tool exited 1, which means it found problems, but reported none",
+            ),
         )
     if exit_code == 0 and errors:
         raise ScannerError(
             f"actionlint exited 0, which means clean, but reported {len(errors)} "
-            "problem(s)"
+            "problem(s)",
+            reason=FailureReason(
+                ReasonCode.EXIT_CODE_CONTRADICTS_OUTPUT,
+                "its tool exited 0, which means clean, but reported problems",
+            ),
         )
 
     results: List[Dict[str, Any]] = []
@@ -1092,7 +1115,13 @@ def build_sarif(
     for index, error in enumerate(errors):
         if not isinstance(error, dict):
             if record is None:
-                raise ScannerError(f"actionlint error #{index} is not a JSON object")
+                raise ScannerError(
+                    f"actionlint error #{index} is not a JSON object",
+                    reason=FailureReason(
+                        ReasonCode.OUTPUT_SHAPE_UNEXPECTED,
+                        "an entry of its output is not a JSON object",
+                    ),
+                )
             # One entry of the list that cannot be read: left out and counted, and
             # every other error is converted. Nothing of it is quoted.
             record.note("left_out", "result_unreadable:model_type", ("errors", index))
@@ -1123,7 +1152,11 @@ def build_sarif(
             if record is None:
                 raise ScannerError(
                     f"actionlint error #{index} is missing kind, message or "
-                    f"filepath: no text for {', '.join(unreadable)}"
+                    f"filepath: no text for {', '.join(unreadable)}",
+                    reason=FailureReason(
+                        ReasonCode.OUTPUT_SHAPE_UNEXPECTED,
+                        "an entry of its output lacks a kind, a message or a file",
+                    ),
                 )
             # An error with no kind, message or file has no finding to keep: it is
             # left out and counted, by whether a field was absent or of the wrong
@@ -1194,7 +1227,11 @@ def build_sarif(
         if number is None:
             # The kind of value, never the value: it is whatever the tool wrote.
             raise ScannerError(
-                f"actionlint error #{index} has no integer line ({type(line).__name__})"
+                f"actionlint error #{index} has no integer line ({type(line).__name__})",
+                reason=FailureReason(
+                    ReasonCode.OUTPUT_SHAPE_UNEXPECTED,
+                    "an entry of its output has no integer line",
+                ),
             )
         if record is not None:
             if isinstance(line, str):
@@ -1580,12 +1617,18 @@ class ActionlintScanner(ScannerPluginBase[ActionlintScannerConfig]):
 
     def _source_dir(self) -> Path:
         if self.context is None:
-            raise ScannerError("ActionlintScanner has no plugin context")
+            raise ScannerError(
+                "ActionlintScanner has no plugin context",
+                reason=FailureReason(ReasonCode.NO_PLUGIN_CONTEXT),
+            )
         return Path(self.context.source_dir)
 
     def _output_dir(self) -> Path:
         if self.context is None:
-            raise ScannerError("ActionlintScanner has no plugin context")
+            raise ScannerError(
+                "ActionlintScanner has no plugin context",
+                reason=FailureReason(ReasonCode.NO_PLUGIN_CONTEXT),
+            )
         return Path(self.context.output_dir)
 
     @model_validator(mode="after")
@@ -2030,7 +2073,12 @@ class ActionlintScanner(ScannerPluginBase[ActionlintScannerConfig]):
                     f"scanners.actionlint.options.config_file is {configured!r}, a "
                     "path inside the scanned tree that resolves outside it through a "
                     "symbolic link. The scanned repository decides what is at that "
-                    "path, so actionlint is not given it, and actionlint is not run."
+                    "path, so actionlint is not given it, and actionlint is not run.",
+                    reason=FailureReason(
+                        ReasonCode.CONFIG_FILE_OUTSIDE_TREE,
+                        "its config_file option names a path in the scanned tree "
+                        "that resolves outside it through a symbolic link",
+                    ),
                 )
             if chosen.path is None:
                 self._plugin_log(
@@ -2045,7 +2093,11 @@ class ActionlintScanner(ScannerPluginBase[ActionlintScannerConfig]):
             elif not chosen.path.is_file():
                 raise ScannerError(
                     f"scanners.actionlint.options.config_file is {configured!r}, "
-                    f"which does not exist (resolved to {chosen.path.as_posix()})."
+                    f"which does not exist (resolved to {chosen.path.as_posix()}).",
+                    reason=FailureReason(
+                        ReasonCode.CONFIG_FILE_MISSING,
+                        "its config_file option names a file that does not exist",
+                    ),
                 )
             else:
                 return chosen.path
@@ -2103,7 +2155,12 @@ class ActionlintScanner(ScannerPluginBase[ActionlintScannerConfig]):
                 "directory as the project root, read its config and resolve local "
                 "references against it. Set TMPDIR to a directory under no git "
                 "checkout, or fix the scanned tree's actionlint config so the run "
-                "can stay in the tree."
+                "can stay in the tree.",
+                reason=FailureReason(
+                    ReasonCode.WORK_DIRECTORY_REFUSED,
+                    "the directory ASH made for a copy of the workflows lies under "
+                    "a project root its tool would read the config of",
+                ),
             )
         source = Path(target).absolute()
         for rel in workflows:
@@ -2238,7 +2295,10 @@ class ActionlintScanner(ScannerPluginBase[ActionlintScannerConfig]):
 
         self.targets_attempted = len(workflows)
         if self.results_dir is None:
-            raise ScannerError("ActionlintScanner has no results directory")
+            raise ScannerError(
+                "ActionlintScanner has no results directory",
+                reason=FailureReason(ReasonCode.NO_RESULTS_DIRECTORY),
+            )
         results_dir = Path(self.results_dir).joinpath(target_type)
         results_dir.mkdir(parents=True, exist_ok=True)
         post_scanned = False
@@ -2383,7 +2443,12 @@ class ActionlintScanner(ScannerPluginBase[ActionlintScannerConfig]):
                                 "Raise scanners.actionlint.options.scan_timeout if "
                                 "this target legitimately needs longer.",
                                 self._values_to_redact(),
-                            )
+                            ),
+                            reason=FailureReason(
+                                ReasonCode.TIMED_OUT,
+                                "its earlier workflow batches used the whole of its "
+                                "scan_timeout limit before the last could start",
+                            ),
                         )
                 tool_started = True
                 response = self._run_subprocess(
@@ -2484,7 +2549,13 @@ class ActionlintScanner(ScannerPluginBase[ActionlintScannerConfig]):
                                         "scanners.actionlint.options.scan_timeout "
                                         "if this target legitimately needs longer.",
                                         self._values_to_redact(),
-                                    )
+                                    ),
+                                    reason=FailureReason(
+                                        ReasonCode.TIMED_OUT,
+                                        "its workflow run used the whole of its "
+                                        "scan_timeout limit before it could be run "
+                                        "again from a copy outside the tree",
+                                    ),
                                 )
                         response = self._run_subprocess(
                             command=final_args,
@@ -2527,13 +2598,19 @@ class ActionlintScanner(ScannerPluginBase[ActionlintScannerConfig]):
                             "scanners.actionlint.options.scan_timeout if this "
                             "target legitimately needs longer.",
                             self._values_to_redact(),
-                        )
+                        ),
+                        reason=FailureReason(
+                            ReasonCode.COULD_NOT_STOP
+                            if self.scan_could_not_stop is not None
+                            else ReasonCode.TIMED_OUT
+                        ),
                     )
                 if self.exit_code not in self.success_exit_codes:
                     raise ScannerError(
                         f"actionlint exited {self.exit_code} (2 is a bad command "
                         "line, 3 a fatal error such as an unreadable file or "
-                        "invalid config)"
+                        "invalid config)",
+                        reason=self._rejected_exit_code_reason(),
                     )
 
                 stdout = (response or {}).get("stdout") or ""
@@ -2550,7 +2627,11 @@ class ActionlintScanner(ScannerPluginBase[ActionlintScannerConfig]):
                     )
                     raise ScannerError(
                         f"actionlint output is not JSON ({exc}); the output is not "
-                        "kept, since it could not be redacted"
+                        "kept, since it could not be redacted",
+                        reason=FailureReason(
+                            ReasonCode.OUTPUT_NOT_JSON,
+                            "its output is not JSON, so it could not be read",
+                        ),
                     ) from exc
                 # Validated per run: a run that exited 1 with no findings, or 0
                 # with some, is a broken run whatever the other runs reported.
@@ -2646,5 +2727,6 @@ class ActionlintScanner(ScannerPluginBase[ActionlintScannerConfig]):
             raise ScannerError(
                 self._describe_scan_failure(
                     exc, results_dir / "actionlint.json", tool_started=tool_started
-                )
+                ),
+                reason=reason_of(exc),
             ) from exc

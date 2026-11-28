@@ -126,7 +126,12 @@ from automated_security_helper.base.uv_tool_mixin import (
     guarded_values,
 )
 from automated_security_helper.core.enums import OfflineStrategy, ScannerToolType
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
+    ScannerError,
+    reason_of,
+)
 from automated_security_helper.models.core import IgnorePathWithReason
 from automated_security_helper.plugins.decorators import ash_scanner_plugin
 from automated_security_helper.schemas.sarif_schema_model import (
@@ -950,7 +955,11 @@ class CfnLintScanner(ScannerPluginBase[CfnLintScannerConfig]):
         if not isinstance(options, CfnLintScannerConfigOptions):
             raise ScannerError(
                 f"cfn-lint was configured with {type(options).__name__}, not "
-                "CfnLintScannerConfigOptions"
+                "CfnLintScannerConfigOptions",
+                reason=FailureReason(
+                    ReasonCode.OPTION_REFUSED,
+                    "its options are not the kind of options it reads",
+                ),
             )
         return options
 
@@ -1214,7 +1223,12 @@ class CfnLintScanner(ScannerPluginBase[CfnLintScannerConfig]):
                     "the ones ASH passes, so a template could change what is "
                     "reported. Remove merge_configs from it, or set "
                     "scanners.cfn-lint.options.honor_inline_ignores to let "
-                    "templates configure rules."
+                    "templates configure rules.",
+                    reason=FailureReason(
+                        ReasonCode.CONFIG_FILE_REFUSED,
+                        "its config file sets merge_configs, under which a template "
+                        "could change what is reported",
+                    ),
                 )
             for check in self._config_file_ignores(settings, config_file):
                 if check not in ignore_checks:
@@ -1262,7 +1276,11 @@ class CfnLintScanner(ScannerPluginBase[CfnLintScannerConfig]):
                 f"{_OPTION_CHAR_BUDGET} a command line can spare: ignore_checks names "
                 "too many rule ids to pass the rest as mandatory, or the config "
                 "file's configure_rules are too long to pass. Use fewer, shorter "
-                "prefixes, or ASH suppressions."
+                "prefixes, or ASH suppressions.",
+                reason=FailureReason(
+                    ReasonCode.OPTION_REFUSED,
+                    "its options take more characters than a command line can carry",
+                ),
             )
         return args
 
@@ -1347,7 +1365,11 @@ class CfnLintScanner(ScannerPluginBase[CfnLintScannerConfig]):
                 f"(line {line}). ASH checks that file for merge_configs and passes "
                 "its ignore_checks and configure_rules itself, and cfn-lint would "
                 "read the rest of it, so cfn-lint is not run with a file ASH could "
-                "not check."
+                "not check.",
+                reason=FailureReason(
+                    ReasonCode.CONFIG_FILE_REFUSED,
+                    "ASH could not read the config file its config_file option names",
+                ),
             ) from exc
         except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
             # Closed, not open: the file is still handed to cfn-lint whole, so a
@@ -1359,7 +1381,11 @@ class CfnLintScanner(ScannerPluginBase[CfnLintScannerConfig]):
                 f"({type(exc).__name__}). ASH checks that file for merge_configs "
                 "and passes its ignore_checks and configure_rules itself, and "
                 "cfn-lint would read the rest of it, so cfn-lint is not run with a "
-                "file ASH could not check."
+                "file ASH could not check.",
+                reason=FailureReason(
+                    ReasonCode.CONFIG_FILE_REFUSED,
+                    "ASH could not read the config file its config_file option names",
+                ),
             ) from exc
         return parsed if isinstance(parsed, dict) else {}
 
@@ -1504,7 +1530,11 @@ class CfnLintScanner(ScannerPluginBase[CfnLintScannerConfig]):
                 found = "is not a file" if chosen.path.exists() else "does not exist"
                 raise ScannerError(
                     f"scanners.cfn-lint.options.config_file names {chosen.path}, "
-                    f"which {found}"
+                    f"which {found}",
+                    reason=FailureReason(
+                        ReasonCode.CONFIG_FILE_MISSING,
+                        "its config_file option does not name a file",
+                    ),
                 )
             return chosen.path
         reason = chosen.refusal
@@ -1625,7 +1655,10 @@ class CfnLintScanner(ScannerPluginBase[CfnLintScannerConfig]):
 
     def _source_dir(self) -> Path:
         if self.context is None:
-            raise ScannerError("cfn-lint has no plugin context")
+            raise ScannerError(
+                "cfn-lint has no plugin context",
+                reason=FailureReason(ReasonCode.NO_PLUGIN_CONTEXT),
+            )
         return Path(self.context.source_dir)
 
     def _private_cwd(self, results_dir: Path) -> ContextManager[Path]:
@@ -1718,7 +1751,8 @@ class CfnLintScanner(ScannerPluginBase[CfnLintScannerConfig]):
             # reported with no scanner name; named here instead.
             raise ScannerError(
                 f"cfn-lint cannot list the {target_type} target {target}: "
-                f"{exc.strerror or exc}"
+                f"{exc.strerror or exc}",
+                reason=FailureReason(ReasonCode.TARGET_UNREADABLE),
             ) from exc
         if empty:
             self._plugin_log(
@@ -1741,7 +1775,10 @@ class CfnLintScanner(ScannerPluginBase[CfnLintScannerConfig]):
         cleanup = ExitStack()
         try:
             if self.context is None:
-                raise ScannerError("cfn-lint has no plugin context")
+                raise ScannerError(
+                    "cfn-lint has no plugin context",
+                    reason=FailureReason(ReasonCode.NO_PLUGIN_CONTEXT),
+                )
             # Without the files the global ignore paths ignore, as cfn-nag reads them.
             discovery = discover_templates(
                 self.context, target_type, global_ignore_paths
@@ -1806,7 +1843,10 @@ class CfnLintScanner(ScannerPluginBase[CfnLintScannerConfig]):
                 return report
 
             if self.results_dir is None:
-                raise ScannerError("cfn-lint has no results directory")
+                raise ScannerError(
+                    "cfn-lint has no results directory",
+                    reason=FailureReason(ReasonCode.NO_RESULTS_DIRECTORY),
+                )
             results_dir = Path(os.path.abspath(self.results_dir.joinpath(target_type)))
             results_dir.mkdir(parents=True, exist_ok=True)
             # A previous run of this scanner into the same output directory left
@@ -2048,7 +2088,9 @@ class CfnLintScanner(ScannerPluginBase[CfnLintScannerConfig]):
         except ScannerError:
             raise
         except Exception as exc:
-            raise ScannerError(f"{self.__class__.__name__} failed: {exc}") from exc
+            raise ScannerError(
+                f"{self.__class__.__name__} failed: {exc}", reason=reason_of(exc)
+            ) from exc
         finally:
             cleanup.close()
 

@@ -103,7 +103,12 @@ from automated_security_helper.base.scanner_plugin import (
 from automated_security_helper.base.uv_tool_mixin import guarded_values
 from automated_security_helper.core.enums import OfflineStrategy, ScannerToolType
 from automated_security_helper.config.confinement_remedy import SET_BY_THE_OPERATOR
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
+    ScannerError,
+    reason_of,
+)
 from automated_security_helper.models.core import IgnorePathWithReason
 from automated_security_helper.plugins.decorators import ash_scanner_plugin
 from automated_security_helper.schemas.sarif_schema_model import (
@@ -660,13 +665,20 @@ class CfnGuardScanner(ScannerPluginBase[CfnGuardScannerConfig]):
         if not isinstance(options, CfnGuardScannerConfigOptions):
             raise ScannerError(
                 f"cfn-guard was configured with {type(options).__name__}, not "
-                "CfnGuardScannerConfigOptions"
+                "CfnGuardScannerConfigOptions",
+                reason=FailureReason(
+                    ReasonCode.OPTION_REFUSED,
+                    "its options are not the kind of options it reads",
+                ),
             )
         return options
 
     def _source_dir(self) -> Path:
         if self.context is None:
-            raise ScannerError("cfn-guard has no plugin context")
+            raise ScannerError(
+                "cfn-guard has no plugin context",
+                reason=FailureReason(ReasonCode.NO_PLUGIN_CONTEXT),
+            )
         return Path(self.context.source_dir)
 
     def _operator_rules(self, source_dir: Path) -> Tuple[List[_RuleFile], bool]:
@@ -1186,9 +1198,15 @@ class CfnGuardScanner(ScannerPluginBase[CfnGuardScannerConfig]):
             selected = self._selected_rules()
             rules = [rule.path for rule in selected]
             if self.context is None:
-                raise ScannerError("cfn-guard has no plugin context")
+                raise ScannerError(
+                    "cfn-guard has no plugin context",
+                    reason=FailureReason(ReasonCode.NO_PLUGIN_CONTEXT),
+                )
             if self.results_dir is None:
-                raise ScannerError("cfn-guard has no results directory")
+                raise ScannerError(
+                    "cfn-guard has no results directory",
+                    reason=FailureReason(ReasonCode.NO_RESULTS_DIRECTORY),
+                )
             results_dir = self.results_dir.joinpath(target_type)
             results_dir.mkdir(parents=True, exist_ok=True)
             rule_args = self._rules_arguments(selected)
@@ -1391,11 +1409,16 @@ class CfnGuardScanner(ScannerPluginBase[CfnGuardScannerConfig]):
                 )
             return report
         except RulesBundleUnavailable as exc:
-            raise ScannerError(str(exc)) from exc
+            raise ScannerError(
+                str(exc),
+                reason=FailureReason(ReasonCode.RULES_BUNDLE_UNAVAILABLE),
+            ) from exc
         except ScannerError:
             raise
         except Exception as exc:
-            raise ScannerError(f"{self.__class__.__name__} failed: {exc}") from exc
+            raise ScannerError(
+                f"{self.__class__.__name__} failed: {exc}", reason=reason_of(exc)
+            ) from exc
 
     @staticmethod
     def _recorded_rule_args(rules: List[Path], source_dir: Path) -> List[str]:

@@ -179,7 +179,11 @@ from automated_security_helper.config.tool_config_trust import (
     empty_tool_directory,
 )
 from automated_security_helper.core.enums import OfflineStrategy, ScannerToolType
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
+    ScannerError,
+)
 from automated_security_helper.models.core import IgnorePathWithReason, ToolArgs
 from automated_security_helper.plugins.decorators import ash_scanner_plugin
 from automated_security_helper.schemas.sarif_schema_model import (
@@ -908,7 +912,10 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
 
     def _source_dir(self) -> Path:
         if self.context is None:
-            raise ScannerError("GitleaksScanner has no plugin context")
+            raise ScannerError(
+                "GitleaksScanner has no plugin context",
+                reason=FailureReason(ReasonCode.NO_PLUGIN_CONTEXT),
+            )
         return Path(self.context.source_dir)
 
     def nothing_to_scan_reason(self) -> Optional[str]:
@@ -951,7 +958,12 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
                 f"scanners.gitleaks.options.{option} is {str(value)!r}, a path "
                 "inside the scanned tree that resolves outside it through a "
                 "symbolic link. The scanned repository decides what is at that "
-                "path, so gitleaks is not given it, and gitleaks is not run."
+                "path, so gitleaks is not given it, and gitleaks is not run.",
+                reason=FailureReason(
+                    ReasonCode.CONFIG_FILE_OUTSIDE_TREE,
+                    f"its {option} option names a path in the scanned tree that "
+                    "resolves outside it through a symbolic link",
+                ),
             )
         if chosen.path is None:
             self._plugin_log(
@@ -967,7 +979,11 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
             raise ScannerError(
                 f"scanners.gitleaks.options.{option} is {str(value)!r}, which is "
                 f"not a file (resolved to {chosen.path.as_posix()}). Fix the path "
-                f"or unset the option; gitleaks is not run without it."
+                f"or unset the option; gitleaks is not run without it.",
+                reason=FailureReason(
+                    ReasonCode.CONFIG_FILE_MISSING,
+                    f"its {option} option does not name a file",
+                ),
             )
         return chosen.path
 
@@ -1166,7 +1182,10 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
         applied to every scanner's SARIF by ``apply_suppressions_to_sarif``.
         """
         if self.results_dir is None:
-            raise ScannerError("GitleaksScanner has no results directory")
+            raise ScannerError(
+                "GitleaksScanner has no results directory",
+                reason=FailureReason(ReasonCode.NO_RESULTS_DIRECTORY),
+            )
         # ScannerExecutor runs this instance over the source and then the converted
         # target, and the base class keeps the worst exit code across runs. Without
         # this, a source run that failed (1) failed a clean converted run, and one
@@ -1209,7 +1228,8 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
             raise ScannerError(
                 f"gitleaks exited {self.exit_code}; it exits 0 when it finds "
                 f"nothing and {LEAKS_EXIT_CODE} when it finds leaks, so this run "
-                "failed"
+                "failed",
+                reason=self._rejected_exit_code_reason(),
             )
         raw = super()._read_results_file(results_file)
         if raw is not None and pending is not None:
@@ -1223,7 +1243,11 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
                     f"The scanned tree's {IGNORE_FILE_NAME} changed while gitleaks "
                     "ran, so the files it names cannot be re-scanned as gitleaks "
                     "applied them, and the findings it hid may be missing from "
-                    "this report. Run the scan again."
+                    "this report. Run the scan again.",
+                    reason=FailureReason(
+                        ReasonCode.IGNORE_FILE_CHANGED,
+                        "the scanned tree's ignore file changed while its tool ran",
+                    ),
                 )
             self._add_back_gitleaksignore_drops(
                 raw, target, final_args, results_file, ignore_data
@@ -1284,7 +1308,12 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
                 f"The scanned tree's {IGNORE_FILE_NAME} is refused: "
                 f"{refused.reason}. gitleaks reads that file whatever ASH passes "
                 "and logs each line of it that is not a fingerprint, so gitleaks "
-                "is not run. Make it a regular file in the tree, or remove it."
+                "is not run. Make it a regular file in the tree, or remove it.",
+                reason=FailureReason(
+                    ReasonCode.IGNORE_FILE_IN_TREE,
+                    "the scanned tree's ignore file is refused, and its tool reads "
+                    "it whatever ASH passes",
+                ),
             ) from None
         except OSError:
             return b""
@@ -1292,7 +1321,11 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
             raise ScannerError(
                 f"The scanned tree's {IGNORE_FILE_NAME} is larger than "
                 f"{MAX_IGNORE_FILE_BYTES} bytes, so ASH cannot re-scan every file "
-                "it names, and gitleaks is not run."
+                "it names, and gitleaks is not run.",
+                reason=FailureReason(
+                    ReasonCode.IGNORE_FILE_IN_TREE,
+                    "the scanned tree's ignore file is larger than ASH can re-scan",
+                ),
             )
         return data
 
@@ -1521,7 +1554,11 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
         return ScannerError(
             "gitleaks timed out re-scanning the files the scanned "
             f"tree's {IGNORE_FILE_NAME} names: scan_timeout "
-            f"({timeout}s) covers every re-scan run"
+            f"({timeout}s) covers every re-scan run",
+            reason=FailureReason(
+                ReasonCode.TIMED_OUT,
+                "its re-scan of the files its ignore file names timed out",
+            ),
         )
 
     @staticmethod
@@ -1704,7 +1741,12 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
                         "ASH could not copy a file the scanned tree's "
                         f"{IGNORE_FILE_NAME} names for its re-scan "
                         f"({exc.strerror or type(exc).__name__}); without the "
-                        "re-scan the findings the file hides would go unreported"
+                        "re-scan the findings the file hides would go unreported",
+                        reason=FailureReason(
+                            ReasonCode.RESCAN_FAILED,
+                            "ASH could not copy a file its ignore file names for "
+                            "the re-scan",
+                        ),
                     ) from None
             if is_ignore_file:
                 itself_names.append(relative)
@@ -1722,7 +1764,12 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
                 f"as {IGNORE_FILE_NAME} when ASH copies it for the re-scan, because "
                 "the filesystem the copies are made on matches names differently "
                 "from the scanned tree's; without the re-scan the findings the "
-                "file hides would not be reported"
+                "file hides would not be reported",
+                reason=FailureReason(
+                    ReasonCode.RESCAN_FAILED,
+                    "a file its ignore file names would be read as an ignore file "
+                    "in the re-scan copies",
+                ),
             )
 
         batches = []
@@ -1820,7 +1867,12 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
                 "ASH could not make the directory for the re-scan of the files the "
                 f"scanned tree's {IGNORE_FILE_NAME} names "
                 f"({exc.strerror or type(exc).__name__}); without the re-scan the "
-                "findings those files hide would go unreported"
+                "findings those files hide would go unreported",
+                reason=FailureReason(
+                    ReasonCode.RESCAN_FAILED,
+                    "ASH could not make the directory for the re-scan of the "
+                    "files its ignore file names",
+                ),
             ) from None
 
     def _run_rescan(
@@ -1890,14 +1942,22 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
                 "gitleaks failed re-scanning the files the scanned tree's "
                 f"{IGNORE_FILE_NAME} names ({why}); without that run the "
                 "findings the file hides would go unreported. gitleaks' log is "
-                f"not quoted here; see {self._rescan_failure_log.as_posix()}"
+                f"not quoted here; see {self._rescan_failure_log.as_posix()}",
+                reason=FailureReason(
+                    ReasonCode.RESCAN_FAILED,
+                    "its tool failed re-scanning the files its ignore file names",
+                ),
             )
         text = report.read_text(encoding="utf-8")
         if not text.strip():
             raise ScannerError(
                 "gitleaks wrote an empty report re-scanning the files the scanned "
                 f"tree's {IGNORE_FILE_NAME} names, so there is nothing to grade; "
-                "without that run the findings the file hides would go unreported"
+                "without that run the findings the file hides would go unreported",
+                reason=FailureReason(
+                    ReasonCode.RESULTS_EMPTY,
+                    "its re-scan report is empty, so there is nothing to grade",
+                ),
             )
         data = json.loads(text)
         if not isinstance(data, dict) or not data.get("runs"):
@@ -1905,7 +1965,12 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
                 "gitleaks' report of the re-scan of the files the scanned tree's "
                 f"{IGNORE_FILE_NAME} names holds no SARIF run, so there is nothing "
                 "to grade; without that run the findings the file hides would go "
-                "unreported"
+                "unreported",
+                reason=FailureReason(
+                    ReasonCode.RESULTS_NO_RUN,
+                    "its re-scan report holds no SARIF run, so there is nothing "
+                    "to grade",
+                ),
             )
         return data
 

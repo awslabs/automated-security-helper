@@ -27,7 +27,10 @@ vocabulary):
 ``EXEMPT_FILES`` build ``ScannerError`` for something that is not a scanner, and
 ``PENDING_FILES`` are the scanner files another change still owns. A pending file
 must still hold a construction without a reason: a ratchet fails when one no longer
-does, so the list only shrinks.
+does, so the list only shrinks. It is empty now: every scanner file names a reason at
+every construction, the template (``base/scanner_plugin.py``) included. The mechanism
+stays for a file that has to land before its reasons do, and the real-tree control
+below shows it still fails on an entry that is stale.
 
 The controls build planted sources and check the analysis flags what it must and
 leaves alone what it must, and that the ratchet fails on a stale entry. A scan that
@@ -70,8 +73,16 @@ EXEMPT_FILES = {
 }
 
 #: Scanner files another change still owns, relative to the package. Their
-#: constructions get reasons there, and the list is emptied in the same change.
-PENDING_FILES = {
+#: constructions get reasons there, and the list is emptied in the same change. It
+#: is empty: the fifteen files that were on it (the template and fourteen scanners)
+#: are listed in ``FILES_THAT_WERE_PENDING`` below, which the ratchet control reads.
+PENDING_FILES: set[str] = set()
+
+#: The scanner files that carried a construction with no reason until every one of
+#: them was given one. The real-tree control puts each back on the pending list and
+#: checks the ratchet fails on it, so a list that stopped failing on a stale entry
+#: would be seen here and not only on the planted sources.
+FILES_THAT_WERE_PENDING = (
     "base/scanner_plugin.py",
     "plugin_modules/ash_builtin/scanners/gitleaks_scanner.py",
     "plugin_modules/ash_builtin/scanners/checkov_scanner.py",
@@ -87,7 +98,7 @@ PENDING_FILES = {
     "plugin_modules/ash_hadolint_plugins/hadolint_scanner.py",
     "plugin_modules/ash_snyk_plugins/snyk_code_scanner.py",
     "plugin_modules/ash_trivy_plugins/trivy_repo_scanner.py",
-}
+)
 
 #: A tree that builds fewer than this many has been read wrongly, not found clean.
 CONSTRUCTION_FLOOR = 100
@@ -407,15 +418,15 @@ def test_the_read_found_the_constructions_it_is_checking(package):
     with_a_reason = len(package.constructions) - len(package.unreasoned)
 
     assert len(package.constructions) >= CONSTRUCTION_FLOOR
-    assert with_a_reason >= 40, "the scanners that carry reasons were not read"
+    assert with_a_reason >= 150, "the scanners that carry reasons were not read"
     seen = {site.path for site in package.constructions}
     for path in (
         "plugin_modules/ash_builtin/scanners/bandit_scanner.py",
         "plugin_modules/ash_betterleaks_plugins/betterleaks_scanner.py",
         "plugin_modules/ash_builtin/scanners/zizmor_scanner.py",
         "utils/content_db_refresh.py",
-        "base/scanner_plugin.py",
         "base/converter_plugin.py",
+        *FILES_THAT_WERE_PENDING,
     ):
         assert path in seen, path
 
@@ -740,6 +751,16 @@ class TestTheRatchet:
         found = analyse({"dirty.py": dirty, "clean.py": clean})
 
         assert stale_pending({"dirty.py", "clean.py"}, found.unreasoned) == ["clean.py"]
+
+    @pytest.mark.parametrize("path", FILES_THAT_WERE_PENDING)
+    def test_a_file_of_the_real_tree_put_back_on_the_list_fails_it(self, package, path):
+        """The pending list is empty, and a stale entry still fails on the real tree.
+
+        Each of the files that was pending reads a construction in the real tree
+        (the test above that checks the read found them), and none is left without
+        a reason, so listing one again is a stale entry and the ratchet names it.
+        """
+        assert stale_pending({path}, package.unreasoned) == [path]
 
 
 class TestTheLinesNameTheFile:

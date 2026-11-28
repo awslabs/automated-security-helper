@@ -71,7 +71,12 @@ from automated_security_helper.core.constants import (
 )
 from automated_security_helper.core.enums import OfflineStrategy, ScannerToolType
 from automated_security_helper.plugins.decorators import ash_scanner_plugin
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
+    ScannerError,
+    reason_of,
+)
 from automated_security_helper.schemas.scanner_output_ingest import (
     IngestRecord,
     unreadable_code,
@@ -2321,7 +2326,11 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         if self._secrets_collection is None:
             raise ScannerError(
                 "detect-secrets has no secrets collection to scan into; "
-                "the scanner was not set up before the scan."
+                "the scanner was not set up before the scan.",
+                reason=FailureReason(
+                    ReasonCode.SCAN_NOT_SET_UP,
+                    "its scan was started before the scanner was set up",
+                ),
             )
         root = self._secrets_collection.root
         # Absolute, because the worker runs in a different working directory and
@@ -2385,7 +2394,12 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                         "through it. Replace it with a directory to scan."
                         f"{link_refusal}",
                         self._environment_values(),
-                    )
+                    ),
+                    reason=FailureReason(
+                        ReasonCode.WORK_DIRECTORY_REFUSED,
+                        "its worker's directory is a link or not a directory, so "
+                        "nothing was written through it",
+                    ),
                 )
         # The request is written inside the try whose finally removes both
         # exchange files: a json.dump that raises part way (a settings value
@@ -2506,7 +2520,12 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                     f"{timed_out_text}, so the worker was killed and produced no "
                     "results file. Raise scanners.detect-secrets.options.scan_timeout "
                     "if this target legitimately needs longer, or set it to null to "
-                    "leave this scanner unbounded."
+                    "leave this scanner unbounded.",
+                    reason=FailureReason(
+                        ReasonCode.COULD_NOT_STOP
+                        if self.scan_could_not_stop is not None
+                        else ReasonCode.TIMED_OUT
+                    ),
                 )
             if response.get("post_run_error"):
                 # The worker ran, and ASH then failed to record the run (the
@@ -2519,13 +2538,18 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                         "the detect-secrets worker ran, but ASH could not record "
                         f"the run: {response.get('error')}",
                         self._environment_values(),
-                    )
+                    ),
+                    reason=FailureReason(ReasonCode.OUTPUT_NOT_RECORDED),
                 )
             if response.get("returncode") != 0 or not output_file.exists():
                 detail = (response.get("stderr") or response.get("error") or "").strip()
                 raise ScannerError(
                     f"detect-secrets worker exited {response.get('returncode')}"
-                    + (f": {detail}" if detail else " without writing results")
+                    + (f": {detail}" if detail else " without writing results"),
+                    reason=FailureReason(
+                        ReasonCode.WORKER_FAILED,
+                        "its worker process failed or wrote no results",
+                    ),
                 )
             # Read back without following a link at any component below the
             # writable root (read_bytes_at_most), and bounded: a process the
@@ -2542,7 +2566,12 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                         f"{limit_mib} MiB, the most max_worker_output_mib "
                         "allows, so none of its findings were read. Leave the "
                         "files that produce most of the findings out of the "
-                        "scan with ignore_paths."
+                        "scan with ignore_paths.",
+                        reason=FailureReason(
+                            ReasonCode.RESULTS_TOO_LARGE,
+                            "its worker's output is larger than its "
+                            "max_worker_output_mib option allows",
+                        ),
                     )
                 raise ScannerError(
                     "The detect-secrets worker's output is larger than "
@@ -2552,7 +2581,12 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                     f"most {MAX_WORKER_OUTPUT_MIB}) with --config-overrides or a "
                     "config file outside the scanned tree, or leave the files "
                     "that produce most of the findings out of the scan with "
-                    "ignore_paths."
+                    "ignore_paths.",
+                    reason=FailureReason(
+                        ReasonCode.RESULTS_TOO_LARGE,
+                        "its worker's output is larger than its "
+                        "max_worker_output_mib option allows",
+                    ),
                 )
             scanned = json.loads(data)
         finally:
@@ -3435,7 +3469,12 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                     "so the scan could only report clean. Set "
                     "scanners.detect-secrets.options.scan_settings.plugins_used to "
                     "the detectors you want, or leave it unset to get the full "
-                    "default plugin set."
+                    "default plugin set.",
+                    reason=FailureReason(
+                        ReasonCode.OPTION_REFUSED,
+                        "it was configured with no detection plugins, so its scan "
+                        "could only report clean",
+                    ),
                 )
 
             # scan_files() reads each name as os.path.join(self.root, name),
@@ -3673,7 +3712,8 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
             raise ScannerError(
                 text_without_values(
                     f"{self.__class__.__name__} failed: {str(e)}", values
-                )
+                ),
+                reason=reason_of(e),
             )
 
 

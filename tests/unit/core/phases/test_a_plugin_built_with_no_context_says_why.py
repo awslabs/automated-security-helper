@@ -10,8 +10,9 @@ scenario cases of ``test_scanner_own_failures_name_a_reason`` reach the other
 ``no_plugin_context`` raise sites.
 
 The validator is called on a stand-in with no context, since a scanner built through
-its constructor raises earlier, in ``ScannerPluginBase.model_post_init``, from a file
-whose raise sites record no reason yet (the lint's pending list).
+its constructor raises earlier, in ``ScannerPluginBase.model_post_init``. The reason
+that raise records, and the one for an empty configuration, are read in
+``tests/unit/plugin_modules/test_remaining_failures_name_a_reason.py``.
 """
 
 from __future__ import annotations

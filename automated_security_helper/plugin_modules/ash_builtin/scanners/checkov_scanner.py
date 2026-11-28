@@ -57,7 +57,11 @@ from automated_security_helper.models.core import (
 from automated_security_helper.base.scanner_plugin import (
     ScannerPluginBase,
 )
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
+    ScannerError,
+)
 from automated_security_helper.plugins.decorators import ash_scanner_plugin
 from automated_security_helper.schemas.scanner_output_ingest import IngestRecord
 from automated_security_helper.utils.get_scan_set import file_links_leaving_tree
@@ -1914,7 +1918,12 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
                 f"Not running checkov: its results directory "
                 f"{target_results_dir.as_posix()} holds a comma, which checkov "
                 "reads as a separator between per-format output paths. Use an "
-                "--output-dir without a comma."
+                "--output-dir without a comma.",
+                reason=FailureReason(
+                    ReasonCode.WORK_DIRECTORY_REFUSED,
+                    "its results directory holds a comma, which its tool reads as "
+                    "a separator between output paths",
+                ),
             )
         results_file = target_results_dir.joinpath("results_sarif.sarif")
         results_file.parent.mkdir(exist_ok=True, parents=True)
@@ -1948,7 +1957,12 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
                 "scanners.checkov.options.skip_path values, joined as checkov's "
                 "terraform module finder joins them, do not compile as a regular "
                 "expression, so checkov's terraform scan would fail. Balance the "
-                "parentheses and brackets in them."
+                "parentheses and brackets in them.",
+                reason=FailureReason(
+                    ReasonCode.OPTION_REFUSED,
+                    "its skip_path values do not compile together as the regular "
+                    "expression its terraform scan builds",
+                ),
             )
         skips: List[str] = []
         for value in self._output_dir_skip_patterns(target):
@@ -1974,7 +1988,12 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
                 f"{_link_named_in_refusal(target, link_paths)!r}: "
                 f"{REASON_LINK_LEAVES_TREE}, "
                 "and the --skip-path values that would leave such links out fail "
-                "checkov's terraform scan, so checkov would read the file it points at."
+                "checkov's terraform scan, so checkov would read the file it points at.",
+                reason=FailureReason(
+                    ReasonCode.EXCLUDE_CANNOT_EXPRESS,
+                    "its --skip-path values that leave out a link leaving the "
+                    "scanned tree fail its terraform scan, so it was not run",
+                ),
             )
         skips.extend(links)
         offline = self._scanner_offline()
@@ -2248,7 +2267,12 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
                 f"Not running checkov on {Path(target).as_posix()}: {links[0]!r}: "
                 f"{REASON_LINK_LEAVES_TREE}, and checkov's --skip-path cannot leave "
                 "out a single file on this platform, so checkov would read the file "
-                "it points at."
+                "it points at.",
+                reason=FailureReason(
+                    ReasonCode.EXCLUDE_CANNOT_EXPRESS,
+                    "its --skip-path cannot leave out a single file on this "
+                    "platform, so it was not run on a tree with a link that leaves it",
+                ),
             )
         root = _skip_path_root(target)
         # Every dot as "[.]", not "\.": checkov's secrets runner, with
