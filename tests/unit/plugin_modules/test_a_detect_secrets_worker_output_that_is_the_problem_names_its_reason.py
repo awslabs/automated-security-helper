@@ -7,9 +7,12 @@ option allows had one. The others reached the scan's catch-all as the decoder's 
 unpacking's own error, so the row said only that the scan failed:
 
 * an output that holds nothing, or JSON ``null``, is ``results_empty``;
-* an output that is not valid JSON, or is not the list of files and secrets the scanner
-  reads, is ``results_unreadable``. The code's own sentence says SARIF and this file is
-  not SARIF, so the row says "its worker's output could not be read" instead;
+* an output that is not valid JSON, is nested deeper than the decoder reads, or has items
+  that do not unpack into a file key and a list of secrets, is ``results_unreadable``.
+  The code's own sentence says SARIF and this file is not SARIF, so the row says "its
+  worker's output could not be read" instead. What does unpack is not refused and keeps
+  the row it had: an empty object or string reads as a scan that found nothing, and a
+  pair whose secrets are text reads as entries ASH leaves out afterwards;
 * a worker that exited 0 and left nothing at the path is ``results_not_written``. It was
   ``worker_failed``, which is the reason for a worker that failed, and this one did not.
 
@@ -62,10 +65,14 @@ NOT_JSON = {
     "cut off mid-document": b'[["app.py", [{"type": ',
     "plain text": b"Traceback (most recent call last):\n",
     "bytes that are not UTF-8": b'[["app.py", [\x80]]]',
-    "nested deeper than the decoder reads": b"[" * 100_000 + b"]" * 100_000,
 }
 
-#: JSON that is not the list of ``[file key, [secret, ...]]`` pairs the scanner reads.
+#: Valid JSON that the decoder cannot read, because it is nested deeper than it goes.
+TOO_DEEP = b"[" * 100_000 + b"]" * 100_000
+
+#: JSON whose items do not unpack into the ``[file key, [secret, ...]]`` pairs the
+#: scanner reads. (Some shapes that are not that list do unpack, and are not refused;
+#: the module docstring names them.)
 NOT_THE_LIST = {
     "an object": b'{"app.py": 1}',
     "a list of numbers": b"[1, 2]",
@@ -112,6 +119,21 @@ def test_an_output_that_is_not_json_gives_results_unreadable(
         row.error_reason,
     )
     assert any("not valid JSON" in str(e) for e in row.errors), row.errors
+
+
+def test_an_output_nested_deeper_than_the_decoder_reads_gives_results_unreadable(
+    tmp_path, monkeypatch
+):
+    """The document is valid JSON, so the message does not say it is not."""
+    row = _row(tmp_path, monkeypatch, TOO_DEEP)
+
+    assert row.status == ScannerStatus.ERROR, (row.status, row.errors)
+    assert _says(row, ReasonCode.RESULTS_UNREADABLE, UNREADABLE_SENTENCE), (
+        row.error_reason_code,
+        row.error_reason,
+    )
+    assert any("nested deeper than ASH reads" in str(e) for e in row.errors), row.errors
+    assert not any("not valid JSON" in str(e) for e in row.errors), row.errors
 
 
 @pytest.mark.parametrize("kind", sorted(NOT_THE_LIST))

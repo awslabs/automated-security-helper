@@ -2272,11 +2272,20 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         The worker writes a JSON list of ``[file key, [secret, ...]]`` pairs
         (``utils/detect_secrets_worker``). Bytes that hold nothing, and JSON
         ``null``, are an empty results file (``results_empty``). Text that is not
-        valid JSON, and a document that is not such a list, are a results file ASH
-        cannot read (``results_unreadable``). Each of these reached the catch-all as
-        the decoder's or the unpacking's own error, with no reason on it. A list
-        that holds no pair is a scan that found nothing, as it was. No refusal
-        quotes the file, which holds the findings' hashes.
+        valid JSON, and a document whose items cannot be unpacked into a file key
+        and a list of secrets, are a results file ASH cannot read
+        (``results_unreadable``). Each of these reached the catch-all as the
+        decoder's or the unpacking's own error, with no reason on it.
+
+        Only what the unpacking refuses is refused here, and the rows of what it
+        accepts are as they were. A list that holds no pair, an empty object and an
+        empty string unpack into no pair, so they are a scan that found nothing. A
+        pair whose secrets are text or an object, an object whose keys are two
+        characters long, and a list of two-character strings do unpack, into
+        entries that ASH leaves out afterwards (``output_left_out``).
+
+        No refusal quotes the file, which holds the findings' hashes. The decoder's
+        own text names a position and, for bytes that are not UTF-8, one byte.
         """
         try:
             scanned = json.loads(data)
@@ -2291,9 +2300,14 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                     "nothing to grade.",
                     reason=FailureReason(ReasonCode.RESULTS_EMPTY),
                 ) from error
+            what = (
+                "is nested deeper than ASH reads"
+                if isinstance(error, RecursionError)
+                else "is not valid JSON"
+            )
             raise ScannerError(
-                "The detect-secrets worker's output is not valid JSON, so none of "
-                f"its findings were read: {error_text(error)}",
+                f"The detect-secrets worker's output {what}, so none of its "
+                f"findings were read: {error_text(error)}",
                 reason=FailureReason(
                     ReasonCode.RESULTS_UNREADABLE, WORKER_OUTPUT_UNREADABLE_SENTENCE
                 ),
@@ -2373,7 +2387,9 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                 exited 0 without writing results (``results_not_written``); or its
                 output is larger than ``max_worker_output_mib`` allows
                 (``results_too_large``), is empty (``results_empty``), or is not
-                valid JSON or not the list ASH reads (``results_unreadable``).
+                valid JSON or has items that do not unpack into a file key and a
+                list of secrets (``results_unreadable``; see ``_worker_results``
+                for the shapes that unpack and are not refused).
         """
         from detect_secrets.core.potential_secret import PotentialSecret
 

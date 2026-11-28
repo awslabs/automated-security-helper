@@ -2457,6 +2457,11 @@ class FerretScanScanner(ScannerPluginBase[FerretScannerConfig]):
                     level=logging.ERROR,
                     append_to_stream="stderr",
                 )
+                if isinstance(e, RecursionError):
+                    # Valid JSON nested deeper than the decoder reads: the words below
+                    # say the text is not JSON, which it is, so the template's say
+                    # only that ASH cannot read the file.
+                    raise self._results_unreadable_error(e) from e
                 # Refused, not returned as no result: the row would then read only
                 # "returned no result", with the cause left in the log line above.
                 raise ScannerError(

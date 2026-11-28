@@ -13,9 +13,11 @@ were left out:
 * ferret-scan, snyk-code and trivy-repo returned a report that holds no run when the
   tool wrote SARIF with none. The scan phase refuses such a result as
   ``result_ungradable``, a reason about the result ASH was handed, not about the file.
-* all three, as the template did, caught only ``json.JSONDecodeError``. A document
-  nested deeper than the decoder reads raises ``RecursionError``, which went up with no
-  reason on it.
+* none of the handlers for a document that is not valid JSON caught ``RecursionError``:
+  the template's and ferret-scan's caught only ``json.JSONDecodeError``, and snyk-code
+  and trivy-repo had none. A document nested deeper than the decoder reads raises
+  ``RecursionError``, which went up with no reason on it. Its words are not "not valid
+  JSON", which it is.
 
 Each case below runs the scanner's own ``scan()`` through the scan phase's executor over
 a tool that exits 0 and leaves the given bytes where it is told to write its results.
@@ -75,14 +77,6 @@ NO_RUN = {
 #: is not valid JSON did not see it.
 TOO_DEEP = b"[" * 100_000 + b"]" * 100_000
 
-#: The sentence each scanner gives ``results_unreadable``. ferret-scan words its own.
-UNREADABLE_SENTENCE = {
-    "ferret-scan": (
-        "its results file is not SARIF ASH can read (it is not valid JSON), so its "
-        "findings could not be graded"
-    ),
-}
-
 
 def _valid_report(tool: str) -> bytes:
     """A valid SARIF log holding one run and no result, as ``tool`` would write it."""
@@ -126,10 +120,12 @@ def test_a_results_file_nested_deeper_than_the_decoder_reads_gives_results_unrea
 
     assert row.status == ScannerStatus.ERROR, (row.status, row.errors)
     assert row.exit_code == 0, row.exit_code
-    assert _says(row, ReasonCode.RESULTS_UNREADABLE, UNREADABLE_SENTENCE.get(name)), (
+    assert _says(row, ReasonCode.RESULTS_UNREADABLE), (
         row.error_reason_code,
         row.error_reason,
     )
+    assert any("not SARIF ASH can read" in str(e) for e in row.errors), row.errors
+    assert not any("not valid JSON" in str(e) for e in row.errors), row.errors
 
 
 @pytest.mark.parametrize("kind", sorted(NO_RUN))
