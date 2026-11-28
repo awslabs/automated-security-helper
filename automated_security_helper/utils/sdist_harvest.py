@@ -505,6 +505,8 @@ class _PathCopies:
     first_usable: int = 0
     #: The last copy that can be read so far.
     usable: Optional[tarfile.TarInfo] = None
+    #: How many copies that can be read a later readable copy at this path replaced.
+    superseded: int = 0
     #: Archive order and name of the first copy that cannot be read.
     first_unread: Optional[Tuple[int, str]] = None
     #: Why the latest copy at this path cannot be read; None when it can.
@@ -514,7 +516,11 @@ class _PathCopies:
 def _note_member(
     copies: _PathCopies, order: int, member: tarfile.TarInfo, report: _CappedWarnings
 ) -> None:
-    """Record one archive member at its path, and name it when it is not read."""
+    """Record one archive member at its path, and name it when it is not read.
+
+    A readable copy that a later readable copy at the same path replaces is only
+    counted here: it is named once its path is known to be the one harvested.
+    """
     refusal = _member_refusal(member)
     if refusal is not None:
         report.log(f"member '{member.name}' is not read: {refusal}")
@@ -532,11 +538,7 @@ def _note_member(
     if copies.usable is None:
         copies.first_usable = order
     else:
-        report.log(
-            f"member '{copies.usable.name}' appears more than once; an earlier copy "
-            "at that path is not read, because the harvest reads the last copy it "
-            "can use, as an extraction leaves the last copy"
-        )
+        copies.superseded += 1
     copies.usable = member
     copies.last_unread_why = None
 
@@ -548,10 +550,12 @@ def _harvested_copy(
 
     The shallowest path with a copy that can be read wins, ties going to the path
     whose first readable copy comes first in the archive. At that path the LAST
-    readable copy is harvested. Two lines say what the choice left out: one when a
-    path that ranks before the winner was refused, so the winner stands in for it,
-    and one when a copy that cannot be read comes after the harvested one at the
-    winner's path, so the copy an extraction leaves is not the one harvested.
+    readable copy is harvested. The lines say what the choice left out: one for
+    each readable copy at the winner's path that a later one replaced (no other
+    path names its copies, since none of them is harvested), one when a path that
+    ranks before the winner was refused, so the winner stands in for it, and one
+    when a copy that cannot be read comes after the harvested one at the winner's
+    path, so the copy an extraction leaves is not the one harvested.
     """
     readable = [
         (copies.depth, copies.first_usable, path, copies.usable)
@@ -561,6 +565,12 @@ def _harvested_copy(
     if not readable:
         return None
     depth, first_usable, path, member = min(readable, key=lambda item: item[:2])
+    for _ in range(paths[path].superseded):
+        report.log(
+            f"member '{member.name}' appears more than once; an earlier copy "
+            "at that path is not read, because the harvest reads the last copy it "
+            "can use, as an extraction leaves the last copy"
+        )
     stood_in_for = [
         (copies.depth, copies.first_unread[0], copies.first_unread[1])
         for other, copies in paths.items()

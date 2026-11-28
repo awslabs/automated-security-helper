@@ -6,8 +6,9 @@ deeper copy of the same lockfile is harvested in its place that is named too.
 The refusals themselves are unchanged.
 
 Where several members share one path, the last copy that can be read is
-harvested, as an extraction leaves the last copy, and every other copy at that
-path is named; a later copy that cannot be read is named as the one an
+harvested, as an extraction leaves the last copy. When that path is the one
+harvested, each copy it replaced is named; a path that is not harvested names
+none of its copies. A later copy that cannot be read is named as the one an
 extraction leaves. One archive names at most LOGGED_WARNING_LIMIT members one by
 one and counts the rest.
 """
@@ -324,6 +325,46 @@ def test_the_copy_that_comes_last_is_harvested_when_an_earlier_copy_differs(
     _assert_others(out)
     assert_ash_warning_naming(capture, SUPERSEDED)
     assert len(_messages(capture)) == 1
+
+
+def test_a_duplicate_at_a_path_that_is_not_harvested_is_not_named(tmp_path, capture):
+    members = _members()
+    members.insert(2, regular(VENDORED_NAME, EARLIER))
+
+    written, out = _harvest(tmp_path, members)
+
+    assert written == WANTED
+    assert (out / "Cargo.lock").read_bytes() == ROOT
+    _assert_others(out)
+    named = [text for text in _messages(capture) if "appears more than once" in text]
+    assert not named
+    assert_no_ash_warning(capture)
+
+
+def test_every_superseded_copy_at_the_harvested_path_is_named_once(tmp_path, capture):
+    members = _members()
+    members.insert(1, regular(ROOT_NAME, EARLIER))
+    members.insert(1, regular(ROOT_NAME, b"# older copy\nversion = 3\n"))
+
+    written, out = _harvest(tmp_path, members)
+
+    assert written == WANTED
+    assert (out / "Cargo.lock").read_bytes() == ROOT
+    _assert_others(out)
+    assert _messages(capture) == [SUPERSEDED, SUPERSEDED]
+
+
+def test_only_the_harvested_path_names_its_superseded_copies(tmp_path, capture):
+    members = _members()
+    members.insert(1, regular(ROOT_NAME, EARLIER))
+    members.insert(4, regular(VENDORED_NAME, EARLIER))
+
+    written, out = _harvest(tmp_path, members)
+
+    assert written == WANTED
+    assert (out / "Cargo.lock").read_bytes() == ROOT
+    _assert_others(out)
+    assert _messages(capture) == [SUPERSEDED]
 
 
 def test_a_link_before_the_regular_copy_at_one_path_is_named_not_stood_in_for(
