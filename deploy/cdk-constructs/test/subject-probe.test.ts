@@ -267,6 +267,8 @@ describe('a --source-dir among the extra arguments names the directory scanned',
     [['--source-dir', "'svc\\'"], 'svc\\', ''],
     [['--source-dir', '`echo svc`/api'], 'svc/api', ''],
     [['--source-dir', '"$(dirname "a/b")"'], 'a', ''],
+    // The shell removes a backslash and the line break after it before it reads the word.
+    [['--source-dir', 'services\\\n/api'], 'services/api', ''],
     // One element: `--source-dir` and a single plain word.
     [['--source-dir services/api'], 'services/api', ''],
     [['--source-dir services/api', '--log-level', 'INFO'], 'services/api', ' --log-level INFO'],
@@ -509,6 +511,12 @@ describe('how the shell reads the extra arguments a scan writes twice', () => {
     const ran = run(bothSpellings('"svc'), '3.8', { env: { ash_spelling: 'older' } });
     expect(ran.calls).toEqual([]);
     expect(ran.status).toBe(0);
+  });
+
+  test('control: the shell reads -\\ and a line break before -verbose as the word --verbose', () => {
+    expect(run('ash scan --source-dir -\\\n-verbose', '3.9').calls).toEqual([
+      'scan --source-dir --verbose',
+    ]);
   });
 });
 

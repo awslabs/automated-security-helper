@@ -261,6 +261,10 @@ describe('extraScanArguments', () => {
     // after a backslash.
     [['--source-dir', `"$'svc'"`], `"$'svc'"`],
     [['--source-dir', "\\$'svc'"], "\\$'svc'"],
+    // A line continuation is removed as the shell removes it, and inside single quotes
+    // it is not one: the shell keeps the backslash and the line break there.
+    [['--source-dir', 'services\\\n/api'], 'services\\\n/api'],
+    [['--source-dir', "'-\\\n-verbose'"], "./'-\\\n-verbose'"],
     // One element, `--source-dir` and a single plain word.
     [['--source-dir services/api'], 'services/api'],
   ])('names the directory of %j as %s', (extraScanArguments, directory) => {
@@ -286,6 +290,13 @@ describe('extraScanArguments', () => {
     [['--source-dir=\\--verbose'], /reads as an option/],
     [['--source-dir', '-\\-verbose'], /reads as an option/],
     [['--source-dir', '\\\n--verbose'], /reads as an option/],
+    // The checks remove each line continuation first, as the shell does outside quotes
+    // and inside double ones, so every check reads the word the shell makes: `-\` and a
+    // line break before `-verbose` is `--verbose`, and before `-` it is `--`.
+    [['--source-dir', '-\\\n-verbose'], /reads as an option/],
+    [['--source-dir', '"-\\\n-verbose"'], /reads as an option/],
+    [['--source-dir', '-\\\n-'], /reads as an option/],
+    [['--source-dir', 'x --source\\\n-dir=y'], /holds another --source-dir/],
     // A backslash at the end would escape the space after the directory and join the
     // next option to it.
     [['--source-dir', 'services\\'], /ends in a backslash/],
