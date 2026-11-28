@@ -1369,8 +1369,15 @@ def test_the_uvx_row_follows_the_extras_the_agent_plugin_entry_names(commands):
     s = surf()
     inputs = s.read_deployment_inputs(REPO_ROOT)
     row = rows_by_key(s.deployment_matrix(inputs))["stdio-uvx"]
-    if "cdk" not in s.read_uvx_extras(REPO_ROOT):
-        assert "`cdk-nag` (missing: " in row["builtin"], row["builtin"]
+    named = "cdk" in s.read_uvx_extras(REPO_ROOT)
+    # cdk-nag can be missing for another reason (a runtime) even with the extra, so the
+    # row follows the entry only when the missing reason names the extra exactly when
+    # the entry does not.
+    reasons = row["builtin"].split("`cdk-nag` (missing: ", 1)
+    blames_the_extra = (
+        len(reasons) == 2 and "the cdk extra" in reasons[1].split(")", 1)[0]
+    )
+    assert blames_the_extra != named, (named, row["builtin"])
 
 
 @pytest.mark.unit
