@@ -74,6 +74,8 @@ EARLIER_VERSION = (
 NOT_THE_PIN = (
     "the fetched sdist did not match the lock's sha256 pin; nothing was extracted"
 )
+#: The words of the stale-entry warning that say the entry's files are used.
+USED_AS_CACHED = "is used as it was cached"
 #: Index fields that make an entry stale, each given to ``warm_cache_entry``.
 NOT_CURRENT = {
     "no-format": {"index_format": NO_FIELD},
@@ -122,7 +124,7 @@ def _named(why, cause, pin):
     """The warning for a stale entry that is served as it was cached."""
     return (
         "sdist harvest of samepkg 1.0.0: the cached harvest of its pinned sdist "
-        f"(pin {pin[:12]}...) {why}, and is used as it was cached because {cause}; "
+        f"(pin {pin[:12]}...) {why}, and {USED_AS_CACHED} because {cause}; "
         "a later online run harvests the sdist again"
     )
 
@@ -243,7 +245,11 @@ def test_an_entry_written_for_other_lockfiles_is_not_an_empty_answer_offline(
         pin,
     )
     assert "ships no recognized embedded lockfile" not in record.reason
-    assert not _stale_warnings(capture)
+    # Nothing of the entry is used, so the stale-entry warning is not owed. The
+    # skip record is logged on its own, at WARNING, with the record's reason.
+    texts = [warning.getMessage() for warning in ash_warnings(capture)]
+    assert not [text for text in texts if USED_AS_CACHED in text]
+    assert f"Skipped converter input 'uv.lock': {record.reason}" in texts
 
 
 def test_an_entry_the_harvest_wrote_is_current_on_the_next_run(

@@ -64,6 +64,9 @@ SUPERSEDED = (
     "not read, because the harvest reads the last copy it can use, as an "
     "extraction leaves the last copy"
 )
+#: A line as the archive's capped report logs it: "sdist ", the archive's file name
+#: (the one ``_harvest`` writes), a colon and a space, then the text.
+SUPERSEDED_LOGGED = f"sdist pkg-1.0.0.tar.gz: {SUPERSEDED}"
 LEFT_BY_EXTRACTION = (
     f"member '{ROOT_NAME}' is harvested, but an extraction leaves a later copy at "
     "that path, which is not read: it is a link"
@@ -351,7 +354,7 @@ def test_every_superseded_copy_at_the_harvested_path_is_named_once(tmp_path, cap
     assert written == WANTED
     assert (out / "Cargo.lock").read_bytes() == ROOT
     _assert_others(out)
-    assert _messages(capture) == [SUPERSEDED, SUPERSEDED]
+    assert _messages(capture) == [SUPERSEDED_LOGGED, SUPERSEDED_LOGGED]
 
 
 def test_only_the_harvested_path_names_its_superseded_copies(tmp_path, capture):
@@ -364,7 +367,7 @@ def test_only_the_harvested_path_names_its_superseded_copies(tmp_path, capture):
     assert written == WANTED
     assert (out / "Cargo.lock").read_bytes() == ROOT
     _assert_others(out)
-    assert _messages(capture) == [SUPERSEDED]
+    assert _messages(capture) == [SUPERSEDED_LOGGED]
 
 
 def test_a_link_before_the_regular_copy_at_one_path_is_named_not_stood_in_for(
