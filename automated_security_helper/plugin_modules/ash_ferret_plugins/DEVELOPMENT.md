@@ -1279,9 +1279,9 @@ snyk-code, trivy-repo). This plugin follows the same contract.
 | `SarifReport` | Happy path — validated SARIF results | Full processing: path sanitization, suppressions, metrics extraction |
 | `True` | Nothing to scan (empty dir, no scannable files) | Falls through all `isinstance` checks; container keeps defaults (no error, no findings) |
 | `False` | `_pre_scan()` failed or dependencies not satisfied | Falsy → logs a WARNING, "Scanner {name} found its dependencies unavailable on the {target_type} files, marking as MISSING: {reason}", and sets `ScannerStatus.MISSING` on that target, with `missing_dependency_reason()` as its `missing_reason` |
-| `None` | Results file missing or unparseable output | Sets `status = "failed"` with error "Scanner returned None" |
+| `None` | A link that leads nowhere is all the results path holds | Sets `status = "failed"` with error "Scanner returned None" |
 | raw `dict` | JSON parsed but SARIF validation failed — fallback | Checks for `"status": "failed"`, then tries `severity_counts` or `findings` extraction |
-| `raise ScannerError` | Fatal/unrecoverable failure | Caught by exception handler → structured error dict with stack trace |
+| `raise ScannerError` | Fatal/unrecoverable failure, a run that ended without writing its results file (`results_not_written`) and a results file that is empty or not SARIF ASH can read included | Caught by exception handler → structured error dict with stack trace |
 
 ### Standard flow
 
@@ -1291,11 +1291,13 @@ snyk-code, trivy-repo). This plugin follows the same contract.
 3. Dependencies not met?     → return False
 4. Run subprocess
 5. _post_scan()
-6. Results file missing?     → return None (bare return)
-7. json.load() + SarifReport.model_validate()
+6. Results file missing?     → raise ScannerError (results_not_written);
+                               a link that leads nowhere → return None (bare return)
+7. Read the file + ingest_sarif()
    ├─ Success               → return SarifReport
-   ├─ JSONDecodeError       → return None (bare return)
-   └─ Other Exception       → return raw dict from json.load()
+   ├─ JSONDecodeError       → raise ScannerError (results_unreadable)
+   ├─ Empty file            → raise ScannerError (results_empty)
+   └─ Not SARIF ASH can read → raise ScannerError (results_unreadable)
 8. Outer exception           → raise ScannerError
 ```
 

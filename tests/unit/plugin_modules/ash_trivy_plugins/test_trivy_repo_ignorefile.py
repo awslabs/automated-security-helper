@@ -26,6 +26,9 @@ from automated_security_helper.plugin_modules.ash_trivy_plugins.trivy_repo_scann
 )
 from automated_security_helper.utils.config_trust import record_provenance
 from automated_security_helper.utils.log import ASH_LOGGER
+from tests.unit.plugin_modules.override_scanner_runs import (
+    ending_where_the_tool_left_no_results_file,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -65,6 +68,9 @@ def _argv(tmp_path: Path, source: Path, options=None) -> list:
     with (
         patch.object(scanner, "_pre_scan", return_value=True),
         patch.object(scanner, "_run_subprocess", return_value={"returncode": 0}) as run,
+        # The stand-in tool writes no results file, so a scan that reached it ends
+        # refused for that; the argv it was started with is what is read here.
+        ending_where_the_tool_left_no_results_file(),
     ):
         scanner.scan(target=source, target_type="source")
     return [str(a) for a in run.call_args.kwargs["command"]]
@@ -324,6 +330,9 @@ def test_the_flags_follow_the_subcommand_however_the_target_is_spelled(tmp_path)
         patch.object(scanner, "_pre_scan", return_value=True),
         patch.object(scanner, "_resolve_arguments", return_value=list(resolved)),
         patch.object(scanner, "_run_subprocess", return_value={"returncode": 0}) as run,
+        # The stand-in tool writes no results file, so a scan that reached it ends
+        # refused for that; the argv it was started with is what is read here.
+        ending_where_the_tool_left_no_results_file(),
     ):
         scanner.scan(target=source, target_type="source")
     argv = run.call_args.kwargs["command"]
@@ -380,7 +389,12 @@ def test_the_trees_trivyignore_stays_unused_while_the_sandbox_skips_the_db_updat
             commands.append(list(command)) or {"returncode": 0}
         ),
     )
-    with patch.object(scanner, "_pre_scan", return_value=True):
+    with (
+        patch.object(scanner, "_pre_scan", return_value=True),
+        # The stand-in tool writes no results file, so a scan that reached it ends
+        # refused for that; the argv it was started with is what is read here.
+        ending_where_the_tool_left_no_results_file(),
+    ):
         scanner.scan(target=source, target_type="source")
     assert [tool for tool, _ in prepared] == ["trivy"]
     assert prepared[0][1]["offline"] is False

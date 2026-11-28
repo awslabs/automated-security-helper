@@ -2082,10 +2082,12 @@ class FerretScanScanner(ScannerPluginBase[FerretScannerConfig]):
             SarifReport — happy path, validated SARIF
             True        — nothing to scan (empty/missing target)
             False       — _pre_scan failed or dependencies not satisfied
-            None        — results file missing or unparseable JSON
-            raise ScannerError — fatal failure, a results file that is not SARIF
-                                 ASH can read included (never the raw document,
-                                 which would reach the reports unmasked)
+            None        — a link that leads nowhere is all the results path holds
+            raise ScannerError — fatal failure: a run that ended without writing
+                                 its results file (results_not_written) and a
+                                 results file that is not SARIF ASH can read
+                                 (never the raw document, which would reach the
+                                 reports unmasked)
 
         How ASH records each of these is decided in
         ``core/phases/scanner_executor.py`` (``ScannerExecutor._execute_scanner``).
@@ -2431,6 +2433,12 @@ class FerretScanScanner(ScannerPluginBase[FerretScannerConfig]):
                     level=logging.WARNING,
                     append_to_stream="stderr",
                 )
+                # Refused, not returned as no result: the run was accepted above,
+                # so a tool that ended without writing its file is the template's
+                # results_not_written, and the row would otherwise read only
+                # "returned no result". A link left at the path is not that, and
+                # keeps the return.
+                self._refuse_a_results_file_the_tool_never_wrote(results_file)
                 return
 
             scanner_results = None

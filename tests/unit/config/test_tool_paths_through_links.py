@@ -31,6 +31,9 @@ from automated_security_helper.config.path_trust import (
 from automated_security_helper.core.constants import ASH_WORK_DIR_NAME
 from automated_security_helper.utils.config_trust import record_provenance
 from automated_security_helper.utils.uv_tool_runner import UVToolRunner
+from tests.unit.plugin_modules.override_scanner_runs import (
+    ending_where_the_tool_left_no_results_file,
+)
 
 PluginContext.model_rebuild()
 
@@ -217,6 +220,9 @@ def _trivy_argv(tmp_path: Path, source: Path, scanner_name: str, options=None) -
         # A completed run, as the sibling trivy-repo tests stub it: a response with
         # no code is a run the scanner does not grade (scanner_plugin).
         patch.object(scanner, "_run_subprocess", return_value={"returncode": 0}) as run,
+        # The stand-in tool writes no results file, so a scan that reached it ends
+        # refused for that; the argv it was started with is what is read here.
+        ending_where_the_tool_left_no_results_file(),
     ):
         scanner.scan(target=source, target_type="source")
     return [str(a) for a in run.call_args.kwargs["command"]]

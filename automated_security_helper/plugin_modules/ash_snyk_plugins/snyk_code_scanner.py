@@ -938,7 +938,9 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
 
         Returns:
             The SarifReport Snyk wrote; True for an empty target; False when snyk
-            cannot run; None when Snyk wrote no readable SARIF.
+            cannot run; None when a link that leads nowhere is all the results path
+            holds. A run that ended without writing its file is refused instead, as
+            ``results_not_written``.
         """
         # No claim until this target's run makes one (exit 3 below), so the count
         # from an earlier target is never read as this one's. The exit code too:
@@ -1279,6 +1281,12 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
                     level=logging.WARNING,
                     append_to_stream="stderr",
                 )
+                # Refused, not left to return no result: the run was accepted
+                # above, so a tool that ended without writing its file is the
+                # template's results_not_written, and the row would otherwise
+                # read only "returned no result". A link left at the path is not
+                # that, and keeps the old end of the method.
+                self._refuse_a_results_file_the_tool_never_wrote(results_file)
 
         except Exception as e:
             # The run is over for this target, however it ended: the executor

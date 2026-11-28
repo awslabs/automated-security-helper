@@ -21,6 +21,9 @@ from automated_security_helper.plugin_modules.ash_trivy_plugins.trivy_repo_scann
 from automated_security_helper.utils.offline_mode_validator import (
     validate_trivy_offline_mode,
 )
+from tests.unit.plugin_modules.override_scanner_runs import (
+    ending_where_the_tool_left_no_results_file,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -105,16 +108,17 @@ class TestTrivySubprocessEnvPassthrough:
         source_dir = tmp_path / "source"
         # Put a file in source_dir so the empty-dir check doesn't short-circuit
         (source_dir / "dummy.txt").write_text("x")
-        # Ensure results file exists so scan() doesn't fail on file read
-        results_file = scanner.results_dir / "source" / "results_sarif.sarif"
-        results_file.parent.mkdir(parents=True, exist_ok=True)
-        results_file.write_text('{"version":"2.1.0","runs":[]}')
 
         scanner.dependencies_satisfied = True
         with patch.object(scanner, "_run_subprocess", side_effect=_fake_run_subprocess):
             with patch.object(scanner, "_pre_scan", return_value=True):
                 with patch.object(scanner, "_post_scan"):
-                    scanner.scan(target=source_dir, target_type="source")
+                    # The stand-in tool writes no results file (scan() clears the
+                    # path before the run, so one left there would not stay), so a
+                    # scan that reached it ends refused for that; the environment
+                    # it was started with is what is read here.
+                    with ending_where_the_tool_left_no_results_file():
+                        scanner.scan(target=source_dir, target_type="source")
 
         # By names: a failure would print the whole environment.
         names = set(captured_env)

@@ -32,6 +32,9 @@ from automated_security_helper.utils.sandbox.policy import (
     SandboxRequirements,
     build_scanner_policy,
 )
+from tests.unit.plugin_modules.override_scanner_runs import (
+    ending_where_the_tool_left_no_results_file,
+)
 
 PluginContext.model_rebuild()
 
@@ -211,6 +214,9 @@ def test_ferret_scan_runs_its_subprocess_from_that_cwd(tmp_path):
     with (
         patch.object(scanner, "_pre_scan", return_value=True),
         patch.object(scanner, "_run_subprocess", return_value={"returncode": 0}) as run,
+        # The stand-in tool writes no results file, so a scan that reached it ends
+        # refused for that; the working directory it was started in is what is read.
+        ending_where_the_tool_left_no_results_file(),
     ):
         scanner.scan(target=source, target_type="source")
     assert run.call_args.kwargs["cwd"] == Path("/")
@@ -450,6 +456,9 @@ def test_relative_source_and_output_paths_are_made_absolute(
     with (
         patch.object(scanner, "_pre_scan", return_value=True),
         patch.object(scanner, "_run_subprocess", return_value={"returncode": 0}) as run,
+        # The stand-in tool writes no results file, so a scan that reached it ends
+        # refused for that; the argv it was started with is what is read here.
+        ending_where_the_tool_left_no_results_file(),
     ):
         scanner.scan(target=Path("src"), target_type="source")
     argv = run.call_args.kwargs["command"]

@@ -24,7 +24,12 @@ import pytest
 from automated_security_helper.base.plugin_context import PluginContext
 from automated_security_helper.config.default_config import get_default_config
 from automated_security_helper.core.enums import ScannerStatus, ScannerToolType
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
+    ScannerError,
+    reason_of,
+)
 from automated_security_helper.core.phases.scanner_executor import ScannerExecutor
 from automated_security_helper.plugin_modules.ash_snyk_plugins import snyk_code_scanner
 from automated_security_helper.plugin_modules.ash_snyk_plugins.snyk_code_scanner import (
@@ -582,20 +587,23 @@ def test_a_results_file_that_is_json_but_not_sarif_is_refused_with_the_reason(
 
 
 @pytest.mark.unit
-def test_missing_results_file_warns_and_returns_none(
+def test_missing_results_file_warns_and_is_refused_with_the_reason(
     scanner, snyk_on_path, populated_source, subprocess_double, caplog
 ):
-    """When snyk writes no SARIF at all the scan yields None with a warning.
+    """When snyk writes no SARIF at all the scan is refused, with a warning.
 
-    Returning None rather than an empty report keeps "snyk produced nothing"
-    distinguishable from "snyk found nothing".
+    A refusal rather than an empty report keeps "snyk produced nothing"
+    distinguishable from "snyk found nothing", and the reason says the tool wrote no
+    results file. It used to return None, which the executor graded as "returned no
+    result" and which said nothing about the file.
     """
     subprocess_double.return_value = {"stdout": "", "stderr": "", "returncode": 0}
 
     with caplog.at_level(logging.WARNING):
-        result = scanner.scan(target=populated_source, target_type="source")
+        with pytest.raises(ScannerError) as raised:
+            scanner.scan(target=populated_source, target_type="source")
 
-    assert result is None
+    assert reason_of(raised.value) == FailureReason(ReasonCode.RESULTS_NOT_WRITTEN)
     assert any("No results file found" in record.message for record in caplog.records)
     assert any("No results file found" in err for err in scanner.errors)
 
@@ -606,8 +614,8 @@ def test_exit_code_one_without_a_results_file_is_not_a_clean_scan(
 ):
     """Accepting exit 1 must not make a run that wrote no SARIF look clean.
 
-    scan() returns None, as it does for exit 0 with no file, and the scanner
-    executor records a None result as ERROR ("Scanner returned None").
+    scan() refuses it as it does exit 0 with no file, with the reason that the tool
+    wrote no results file, and the scanner executor records the refusal as ERROR.
     """
 
     def _exits_one_without_sarif(self, command, **kwargs):
@@ -616,9 +624,10 @@ def test_exit_code_one_without_a_results_file_is_not_a_clean_scan(
 
     subprocess_double.side_effect = _exits_one_without_sarif
 
-    result = scanner.scan(target=populated_source, target_type="source")
+    with pytest.raises(ScannerError) as raised:
+        scanner.scan(target=populated_source, target_type="source")
 
-    assert result is None
+    assert reason_of(raised.value) == FailureReason(ReasonCode.RESULTS_NOT_WRITTEN)
     assert any("No results file found" in err for err in scanner.errors)
 
 

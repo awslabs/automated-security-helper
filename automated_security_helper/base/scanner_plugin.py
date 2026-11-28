@@ -2289,6 +2289,31 @@ class ScannerPluginBase(PluginBase, Generic[T]):
             reason=FailureReason(ReasonCode.RESULTS_UNREADABLE),
         )
 
+    def _refuse_a_results_file_the_tool_never_wrote(self, results_file: "Path") -> None:
+        """Raise when a run the scanner accepted left no results file at all.
+
+        For a scanner that overrides ``scan()`` and reads its own results file:
+        call it where the scanner finds the file absent, after the run's flagged
+        response and exit code were refused or passed, so the tool ran and its
+        code was accepted. It is the template's own reading of the same event
+        (``_scan_failure_reason``), and the two agree on when it holds: the tool
+        ran, nothing is at the path (a link left there is something to look at,
+        and is not called a file the tool never wrote), and no other reason is
+        on the error. Returning, as these scanners did, filed the row
+        ``no_result``, which says nothing about the file.
+
+        The row's status is ERROR either way. A scanner that calls this inside a
+        handler of its own keeps the reason by carrying ``reason_of`` onto the
+        error it re-raises.
+        """
+        if os.path.lexists(results_file):
+            return
+        raise ScannerError(
+            f"{self._ingest_source_name()}'s tool ended without writing its "
+            "results file, so there is nothing to grade",
+            reason=FailureReason(ReasonCode.RESULTS_NOT_WRITTEN),
+        )
+
     @property
     def output_ingest_record(self) -> Optional[dict]:
         """What reading this target's report repaired, as plain JSON.

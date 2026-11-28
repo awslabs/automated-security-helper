@@ -486,7 +486,9 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
 
         Returns:
             The SarifReport trivy wrote; True for an empty target; False when trivy
-            cannot run; None when trivy wrote no readable SARIF.
+            cannot run; None when a link that leads nowhere is all the results path
+            holds. A run that ended without writing its file is refused instead, as
+            ``results_not_written``.
         """
         # Per target; see ScannerPluginBase.scan(). The tool lines too: a failed
         # converted-target run otherwise records the source target's stderr as its
@@ -765,6 +767,12 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
                     level=logging.WARNING,
                     append_to_stream="stderr",
                 )
+                # Refused, not returned as no result: the run was accepted above,
+                # so a tool that ended without writing its file is the template's
+                # results_not_written, and the row would otherwise read only
+                # "returned no result". A link left at the path is not that, and
+                # keeps the return.
+                self._refuse_a_results_file_the_tool_never_wrote(results_file)
                 return None
 
         except Exception as e:

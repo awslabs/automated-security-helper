@@ -38,6 +38,9 @@ from automated_security_helper.plugin_modules.ash_ferret_plugins.ferret_scanner 
     FerretScannerConfigOptions,
     FerretScanScanner,
 )
+from tests.unit.plugin_modules.override_scanner_runs import (
+    ending_where_the_tool_left_no_results_file,
+)
 
 pytestmark = [
     pytest.mark.unit,
@@ -134,6 +137,9 @@ def _excludes(scanner, target: Path, *ignore_paths: str) -> list[str]:
         patch.object(scanner, "_post_scan"),
         patch.object(scanner, "_run_subprocess", side_effect=_run),
         patch.object(scanner, "_plugin_log"),
+        # The stand-in tool writes no results file, so a scan that reached it ends
+        # refused for that; the argv it was started with is what is read here.
+        ending_where_the_tool_left_no_results_file(),
     ):
         scanner.scan(
             target=target,
