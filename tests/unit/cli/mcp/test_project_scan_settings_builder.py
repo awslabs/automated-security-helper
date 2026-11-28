@@ -288,6 +288,8 @@ def _expected(tmp_path: Path) -> Dict[str, Any]:
             cli=ListEdit(only=("bandit", "semgrep"), exclude=("cdk-nag",))
         ),
         "required_scanner_selection": _MARKER,
+        # Empty, as enabled_scanners is: the settle fills it from the fold.
+        "requested_additions": (),
     }
 
 
@@ -325,9 +327,9 @@ class TestTheFieldTableIsComplete:
         expected = _expected(tmp_path)
         defaults = _defaults()
 
-        # The one field the builder leaves at its default on purpose: the
-        # settle fills it (see _expected).
-        settled_later = {"enabled_scanners"}
+        # The fields the builder leaves at their defaults on purpose: the
+        # settle fills them (see _expected).
+        settled_later = {"enabled_scanners", "requested_additions"}
         colliding = {
             name: value
             for name, value in expected.items()

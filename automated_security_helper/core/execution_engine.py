@@ -235,6 +235,10 @@ class ScanExecutionEngine:
         self._initialized = False  # Track initialization state
         self._init_enabled_scanners = split_plugin_names(enabled_scanners)
         self._init_excluded_scanners = split_plugin_names(excluded_scanners)
+        # The command line's additions when the fold judges them alone
+        # (FoldedSelection.requested_additions); _fold_selection sets them, and an
+        # engine built with no selection layers judges its allowlist, as before.
+        self._init_requested_additions: List[str] = []
         self._enabled_scanners = []
 
         ASH_LOGGER.debug(f"Raw enabled_scanners: {enabled_scanners}")
@@ -614,6 +618,8 @@ class ScanExecutionEngine:
             folded, universe, self._init_excluded_scanners
         )
         self._init_enabled_scanners = allowlist
+        # Judged on their own by ensure_initialized, before the run.
+        self._init_requested_additions = list(folded.requested_additions)
         ASH_LOGGER.debug(
             f"Folded scanner selection: {allowlist or 'every registered scanner'}"
         )
@@ -865,7 +871,16 @@ class ScanExecutionEngine:
             # any misspelled name beside the module. Nothing registered means
             # nothing to judge against: deferred, as every selection refusal
             # defers that case.
-            if self._init_enabled_scanners:
+            #
+            # When no layer stated a list, the command line's additions are
+            # judged on their own (FoldedSelection.requested_additions): beside
+            # the registered scanners the fold added them to, a list that names
+            # no scanner always partly resolves, and the run would start every
+            # scanner instead of refusing it as it did when the addition was the
+            # whole selection. One name that resolves still lets the run go on,
+            # and the scan phase reports the rest.
+            judged = self._init_requested_additions or self._init_enabled_scanners
+            if judged:
                 scanner_classes = list(self.plugins.get("scanner", []))
                 selectable = [
                     self._selectable_scanner_name(plugin_class)
@@ -874,12 +889,12 @@ class ScanExecutionEngine:
                 declared_names = [name for name in selectable if name is not None]
                 if scanner_classes and len(declared_names) == len(selectable):
                     refusal = unloaded_opt_in_refusal(
-                        self._init_enabled_scanners, declared_names, scanner_classes
+                        judged, declared_names, scanner_classes
                     )
                     if refusal:
                         raise ScannerSelectionError(refusal)
                     refuse_selection_matching_no_scanner(
-                        self._init_enabled_scanners,
+                        judged,
                         declared_names,
                         self._selection_origin,
                     )

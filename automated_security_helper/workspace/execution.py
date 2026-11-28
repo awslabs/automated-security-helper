@@ -499,6 +499,11 @@ class ProjectScanSettings:
     selection_origin: SelectionOrigin = "cli"
     selection_layers: Optional[SelectionLayers] = None
     required_scanner_selection: Optional[str] = None
+    #: The command line's additions the selection pre-check judges on their own,
+    #: as the engine does (core.scanner_selection.FoldedSelection.
+    #: requested_additions). Filled by settled_scanner_selection; empty when a
+    #: layer stated the list.
+    requested_additions: Tuple[str, ...] = ()
     output_formats: Tuple[str, ...] = ()
     config_overrides: Tuple[str, ...] = ()
     #: ``config_overrides`` came from an MCP client, not the operator; see
@@ -1080,6 +1085,7 @@ def settled_scanner_selection(
         selection_origin=origin,
         selection_layers=None,
         required_scanner_selection=None,
+        requested_additions=tuple(folded.requested_additions),
     )
 
 
@@ -1158,15 +1164,20 @@ def refuse_unresolvable_scanner_selection(
     names = [name for name in selectable if name is not None]
     if len(names) != len(selectable):
         return
+    # The command line's additions are judged on their own, as the engine judges
+    # them (ScanExecutionEngine.ensure_initialized): beside the registered
+    # scanners the fold added them to, a list that names no scanner would always
+    # partly resolve, and every project would run every scanner instead.
+    judged = list(settings.requested_additions) or remaining
     # A selection that resolves to nothing and names a scanner ASH ships whose
     # module this run did not load is refused naming the module to add (and
     # any misspelled name beside it), in the one text the engine and the scan
     # phase raise; read as spelling advice alone, it sent the operator to fix
     # a name that was right.
-    refusal = unloaded_opt_in_refusal(remaining, names, scanner_classes)
+    refusal = unloaded_opt_in_refusal(judged, names, scanner_classes)
     if refusal:
         raise ScannerSelectionError(refusal)
-    refuse_selection_matching_no_scanner(remaining, names, settings.selection_origin)
+    refuse_selection_matching_no_scanner(judged, names, settings.selection_origin)
 
 
 def _project_output_dir(settings: ProjectScanSettings, project: ProjectPlan) -> Path:

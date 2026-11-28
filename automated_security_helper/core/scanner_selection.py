@@ -285,12 +285,26 @@ class FoldedSelection:
             config section, ``--only-scanners``, or the deprecated ``--scanners``
             as the whole selection. A stated list stays an explicit allowlist
             even when it names every registered scanner (:func:`engine_allowlist`).
+        requested_additions: The command line's additions (``--add-scanners``,
+            or the deprecated ``--scanners`` added to a layer that names
+            scanners), less the command line's exclusions, when no layer stated a
+            list; empty when one did. The engine and the workspace pre-check
+            judge these names on their own, as they judge an allowlist: before
+            the registered scanners were made explicit such an addition was the
+            whole selection, and one that names no scanner the run registers is
+            still refused before the run. Judged beside the registered scanners
+            the fold adds it to, it would always partly resolve and run them all.
+            An addition beside a name that resolves is not refused; the scan
+            phase reports the rest. When a scanner class in scope declares no
+            name, both checks defer, as they do for an allowlist, and the scan
+            phase reports an addition that names nothing.
     """
 
     names: List[str]
     origin: Optional[AllowlistOrigin]
     before_cli_exclude: Optional[List[str]] = None
     stated: bool = False
+    requested_additions: Tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.before_cli_exclude is None:
@@ -463,11 +477,18 @@ class SelectionLayers:
             if add:
                 names = ListEdit(add=add).apply(names)
                 origin = "cli+operator" if origin == "operator" else "cli"
+        exclude = _split(self.cli.exclude)
+        requested_additions: Tuple[str, ...] = ()
+        if not stated:
+            requested_additions = tuple(
+                ListEdit(add=(*legacy, *add), exclude=exclude).apply(())
+            )
         return FoldedSelection(
-            names=ListEdit(exclude=_split(self.cli.exclude)).apply(names),
+            names=ListEdit(exclude=exclude).apply(names),
             origin=origin,
             before_cli_exclude=names,
             stated=stated,
+            requested_additions=requested_additions,
         )
 
 
