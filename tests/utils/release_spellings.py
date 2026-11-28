@@ -112,13 +112,18 @@ NEWER_SELECTION_SPELLING = re.compile(
     r"(?<![\w.-])(?:" + "|".join(map(re.escape, _ADDED_LONGEST_FIRST)) + r")(?![\w-])"
 )
 
-#: ``ash scan`` with no subject after it: the spelling 3.9 deprecates. The workspace and
-#: image forms keep their option spellings until their subjects exist, so a command that
-#: names one of those options is not this.
+#: ``ash scan`` with no subject after it: the spelling 3.9 deprecates. That includes
+#: ``ash scan --workspace FILE``, and a scan that names another workspace option
+#: (``--workspace-config``): 3.9 has the workspace subject, ``ash scan workspace FILE``.
+#: The image and remote-repository forms keep their option spellings until their
+#: subjects exist, so a command that names one of their options (``--image``, the
+#: ``--image-archive`` and ``--image-layout`` that start with it, or ``--source-git``)
+#: is not this. 3.8 has no workspace subject, so a text pinned to 3.8 is read with
+#: NEWER_SPELLING instead, which takes ``ash scan --workspace FILE``.
 SUBJECTLESS_SCAN = re.compile(
     rf"(?<![\w./-])ash(?:v3)?{WORD_GAP}scan(?![\w-])"
     rf"(?!{WORD_GAP}(?:{_SUBJECTS})(?![\w-]))"
-    r"(?![^\n`]*--(?:workspace|image|source-git))"
+    r"(?![^\n`]*--(?:image|source-git))"
 )
 
 
