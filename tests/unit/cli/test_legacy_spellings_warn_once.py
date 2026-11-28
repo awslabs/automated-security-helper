@@ -761,16 +761,23 @@ _REFUSED_BEFORE_REPORT = [
 ]
 
 
+#: The click types that read a number, by class name. Typer builds its options from the
+#: click it ships (``typer._click``), whose int type is named ``int``, so neither the
+#: type's name nor an ``isinstance`` against the ``click`` package tells a number.
+_NUMBER_TYPES = ("IntParamType", "FloatParamType")
+
+
 def _given(param) -> List[str]:
     """*param* as a command line gives it: its first long spelling, and a value its
-    type takes."""
+    type takes: a choice its first, a number ``1``, and anything else, a string or a
+    path, ``src``."""
     spelling = next(opt for opt in param.opts if opt.startswith("--"))
     if param.is_flag:
         return [spelling]
     choices = getattr(param.type, "choices", None)
     if choices:
         return [spelling, str(getattr(choices[0], "value", choices[0]))]
-    if param.type.name.startswith(("integer", "float")):
+    if any(kind.__name__ in _NUMBER_TYPES for kind in type(param.type).__mro__):
         return [spelling, "1"]
     return [spelling, "src"]
 
