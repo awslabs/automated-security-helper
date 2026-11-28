@@ -397,9 +397,11 @@
   one scan, and `ASH_ONLY_SCANNERS`, `ASH_ADD_SCANNERS` and `ASH_EXCLUDE_SCANNERS` set
   them from the environment.** `--only-scanners` is the whole selection.
   `--add-scanners` adds to what would run: in `--mode precommit` the mode's five
-  scanners as the config edits them, and elsewhere every scanner, so a name that
-  already runs adds nothing. The two cannot be combined, and either one given with no
-  name is refused with exit 5. `--exclude-scanners` applies last;
+  scanners as the config edits them, and elsewhere every enabled scanner, so a name
+  that already runs adds nothing. Before this change, `--add-scanners X` with nothing
+  configured ran only X; it now runs every enabled scanner plus X, and
+  `--only-scanners X` runs X alone. The two cannot be combined, and either one given
+  with no name is refused with exit 5. `--exclude-scanners` applies last;
   `ASH_EXCLUDED_SCANNERS` still works, and `ASH_EXCLUDE_SCANNERS` is read first. Each
   flag is repeatable and takes comma lists. A container or nix scan passes the three
   flags to the inner scan as given.
