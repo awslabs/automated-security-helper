@@ -50,8 +50,26 @@ from automated_security_helper.core.exceptions import (
     WorkspaceDefinitionError,
     WorkspacePathNotUtf8Error,
 )
+
+# The scanner list options' spellings, help texts and variables, the one parser
+# of their values, and the deprecated spellings' lines. The module imports the
+# standard library only, so the options can read it when the CLI is built;
+# tests/unit/cli/test_version_startup_budget.py holds that cost.
+from automated_security_helper.cli.list_parameters import (
+    ASH_ADD_SCANNERS,
+    ASH_EXCLUDE_SCANNERS,
+    ASH_EXCLUDED_SCANNERS,
+    ASH_ONLY_SCANNERS,
+    ASH_SCANNERS,
+    SCANNERS,
+    deprecated_spelling,
+    split_values,
+)
 from automated_security_helper.cli.params import from_environment as _from_environment
-from automated_security_helper.cli.scan_deprecation import warn_if_legacy_scan_form
+from automated_security_helper.cli.scan_deprecation import (
+    warn_deprecated_option,
+    warn_if_legacy_scan_form,
+)
 
 # This module is imported on EVERY `ash` invocation (`ash --version` included):
 # cli/main.py registers run_ash_scan_cli_command as the root callback, so nothing
@@ -414,6 +432,39 @@ def _fail_state(message: str) -> NoReturn:
     """
     echo(message, err=True)
     raise typer.Exit(AshExitCode.SCAN_ERRORS)
+
+
+#: The scanner list options a selection refusal names, by parameter: the flag and
+#: the variable each value can come from.
+_SCANNER_LIST_SOURCES: dict[str, tuple[str, str]] = {
+    "scanners": (SCANNERS.spelling("legacy"), ASH_SCANNERS),
+    "only_scanners": (SCANNERS.spelling("only"), ASH_ONLY_SCANNERS),
+    "add_scanners": (SCANNERS.spelling("add"), ASH_ADD_SCANNERS),
+}
+
+
+def _scanner_list_name(ctx: typer.Context, parameter: str) -> str:
+    """The name a selection refusal gives *parameter*'s value.
+
+    Its variable when click read the value from the environment, its flag
+    otherwise.
+    """
+    flag, variable = _SCANNER_LIST_SOURCES[parameter]
+    return variable if _from_environment(ctx, parameter) else flag
+
+
+def _scanner_list_source(ctx: typer.Context, parameter: str) -> str:
+    """:func:`_scanner_list_name`, with " (set in the environment)" after a variable.
+
+    Each scanner list is also filled from its variable: a pipeline that exports
+    one and passes another flag must not be told about a flag its command line
+    does not carry. click records where each value came from, and the refusal
+    names that source.
+    """
+    name = _scanner_list_name(ctx, parameter)
+    if _from_environment(ctx, parameter):
+        return f"{name} (set in the environment)"
+    return name
 
 
 def _clone_git_source(ctx: typer.Context, url: str, ref: str | None, depth: int) -> str:
@@ -1085,57 +1136,45 @@ def run_ash_scan_cli_command(
             writable=True,
         ),
     ] = None,
+    # The four scanner list options take their spellings and help from the
+    # registry (cli.list_parameters.SCANNERS) and their variables from its
+    # module constants, each named by its value, so the readers that parse
+    # envvar= (the environment reference and the container completeness test)
+    # resolve them as plain constants.
     scanners: Annotated[
         Optional[List[str]],
         typer.Option(
+            SCANNERS.spelling("legacy"),
             rich_help_panel="Scan",
-            help=(
-                "Deprecated: use --only-scanners to state the whole selection, or "
-                "--add-scanners to add to the mode's default set. Behavior is "
-                "unchanged: specific scanner names to run (additive to the "
-                "precommit set in --mode precommit; the whole selection "
-                "elsewhere). Cannot be combined with --only-scanners."
-            ),
-            envvar="ASH_SCANNERS",
+            help=SCANNERS.help_for("legacy"),
+            envvar=ASH_SCANNERS,
         ),
     ] = None,
     exclude_scanners: Annotated[
         Optional[List[str]],
         typer.Option(
+            SCANNERS.spelling("exclude"),
             rich_help_panel="Scan",
-            help="Specific scanner names to exclude from running. Takes precedence over scanners parameter.",
-            envvar="ASH_EXCLUDED_SCANNERS",
+            help=SCANNERS.help_for("exclude"),
+            envvar=[ASH_EXCLUDE_SCANNERS, ASH_EXCLUDED_SCANNERS],
         ),
     ] = None,
     only_scanners: Annotated[
         Optional[List[str]],
         typer.Option(
-            "--only-scanners",
+            SCANNERS.spelling("only"),
             rich_help_panel="Scan",
-            help=(
-                "Run exactly these scanners: the whole selection, replacing the "
-                "mode's default set (--mode precommit's five) and the config "
-                "file's precommit.only_scanners/add_scanners keys. Repeatable, "
-                "and each value may name several scanners separated by commas, "
-                "as --scanners accepts. Cannot be combined with --add-scanners "
-                "or the deprecated --scanners. --exclude-scanners still removes "
-                "names from it."
-            ),
+            help=SCANNERS.help_for("only"),
+            envvar=ASH_ONLY_SCANNERS,
         ),
     ] = None,
     add_scanners: Annotated[
         Optional[List[str]],
         typer.Option(
-            "--add-scanners",
+            SCANNERS.spelling("add"),
             rich_help_panel="Scan",
-            help=(
-                "Scanner names to run in addition to the selection the mode and "
-                "config give: in --mode precommit, the five default scanners "
-                "plus the config's precommit keys; elsewhere the same additive "
-                "meaning as --scanners. Repeatable, comma lists accepted. "
-                "Cannot be combined with --only-scanners. --exclude-scanners "
-                "still applies last."
-            ),
+            help=SCANNERS.help_for("add"),
+            envvar=ASH_ADD_SCANNERS,
         ),
     ] = None,
     ash_plugin_modules: Annotated[
@@ -1282,8 +1321,9 @@ def run_ash_scan_cli_command(
                 "'precommit' is a local scan that runs only "
                 f"{', '.join(PRECOMMIT_MODE_SCANNERS)}, plus any --add-scanners "
                 "(or the deprecated --scanners); the config file's "
-                "precommit.only_scanners and the --only-scanners flag replace "
-                "that set instead. It prints "
+                "precommit.default_scanners edits that set (only replaces it, "
+                "add adds to it, exclude removes from it), and the --only-scanners "
+                "flag replaces the whole selection. It prints "
                 "simplified output and no progress display; in workspace mode it "
                 "changes only the output. 'container' builds the ASH container "
                 "image and runs the scan inside it. 'nix' runs the scan inside "
@@ -1375,7 +1415,7 @@ def run_ash_scan_cli_command(
                 "nothing ran exits 0, the same code as a clean scan, because no "
                 "scanner produced any finding. A SKIPPED scanner, one you did not "
                 "select or one with nothing of its kind "
-                "to scan, does not trip it by itself, so --scanners and "
+                "to scan, does not trip it by itself, so --only-scanners and "
                 "--exclude-scanners both narrow what is gated; but a run in which "
                 "every scanner is SKIPPED, such as one where no selected scanner "
                 "had a file to scan, exits 1. "
@@ -1567,7 +1607,7 @@ def run_ash_scan_cli_command(
         typer.Option(
             "--require-scanner-selection",
             hidden=True,
-            help='Refuse to scan unless the default_scanners this scan settles equals this JSON document ({"only": [...], "add": [...]}, names lower-cased). Container mode passes it, with the lists it read on the host, when the selection comes from the operator\'s config, so an image built from an ASH that does not know it rejects the command and an image that lost the mounted config refuses before any scanner runs.',
+            help='Refuse to scan unless the default_scanners this scan settles equals this JSON document ({"add": [...], "only": [...]}, and "exclude": [...] when it excludes a scanner; names lower-cased, and a document without "exclude" excludes nothing). Container mode passes it, with the lists it read on the host, when the selection comes from the operator\'s config, so an image built from an ASH that does not know it rejects the command and an image that lost the mounted config refuses before any scanner runs.',
         ),
     ] = None,
     ash_config_from_host: Annotated[
@@ -2294,48 +2334,85 @@ def run_ash_scan_cli_command(
         exclude_scanners = []
     if add_scanners is None:
         add_scanners = []
+    # Every scanner list goes through split_values, the one parser of list
+    # values (cli.list_parameters), whether it came from a flag, its variable
+    # or a --cli-json-input document: names joined by commas are several
+    # names, each name is stripped, and empty names are dropped. A list that
+    # was given and names no scanner is refused below rather than read as "not
+    # given": an empty --only-scanners would mean "every scanner" further down,
+    # and an empty addition would hide a typo. only_scanners stays None when it
+    # was not given; typer never produces an empty list for it.
+    scanners_given = bool(scanners)
+    add_scanners_given = bool(add_scanners)
+    scanners = split_values(scanners)
+    exclude_scanners = split_values(exclude_scanners)
+    add_scanners = split_values(add_scanners)
+    if only_scanners is not None:
+        only_scanners = split_values(only_scanners)
     # --only-scanners states the whole selection, so either additive flag beside
     # it is ambiguous: names in both repeat themselves, names in one contradict
-    # "exactly these". Refused rather than resolved to either reading, before
-    # the dry run answers and before any scan starts. None means the flag was
-    # not given; typer never produces an empty list for it.
-    if only_scanners is not None and add_scanners:
+    # "exactly these". The deprecated --scanners states the whole selection
+    # outside --mode precommit, so --add-scanners beside it is ambiguous the
+    # same way. Refused rather than resolved to either reading, before the dry
+    # run answers and before any scan starts. A list counts here once it names
+    # a scanner; one that was given and names none is refused after these, in
+    # its own words. Each refusal names where each value came from: the lists
+    # are also filled from their variables, and a pipeline that exports one and
+    # passes another flag must not be told about a flag its command line does
+    # not carry.
+    only_source = _scanner_list_source(ctx, "only_scanners")
+    add_source = _scanner_list_source(ctx, "add_scanners")
+    legacy_source = _scanner_list_source(ctx, "scanners")
+    if only_scanners and add_scanners:
         _fail_usage(
-            "--only-scanners cannot be combined with --add-scanners: "
+            f"{only_source} cannot be combined with {add_source}: "
             "--only-scanners already states the whole scanner selection. Put "
             "every name in --only-scanners, or drop it and keep --add-scanners."
         )
-    if only_scanners is not None and scanners:
-        # ``scanners`` is also filled from ASH_SCANNERS: a pipeline that exports
-        # the variable and passes only --only-scanners must not be told about a
-        # --scanners flag its command line does not carry. click records where
-        # the value came from, and the refusal names that source.
-        legacy_source = (
-            "ASH_SCANNERS (set in the environment)"
-            if _from_environment(ctx, "scanners")
-            else "--scanners"
-        )
+    if only_scanners and scanners:
         _fail_usage(
-            f"--only-scanners cannot be combined with {legacy_source}, which is "
+            f"{only_source} cannot be combined with {legacy_source}, which is "
             "deprecated: --only-scanners already states the whole scanner "
             "selection. Put every name in --only-scanners, or use "
             "--add-scanners to add to the mode's default set."
         )
-    if scanners and os.environ.get("ASH_IN_CONTAINER", "NO").upper() not in [
-        "YES",
-        "1",
-        "TRUE",
-    ]:
-        # A warning, not a refusal: behavior is unchanged. Skipped inside the
-        # container, where the forwarded command line is machine-built from the
-        # host's flags and the host already said this once.
-        echo(
-            "DeprecationWarning: --scanners (and ASH_SCANNERS) is deprecated. "
-            "Use --only-scanners to state the whole scanner selection, or "
-            "--add-scanners to add scanners to the mode's default set. "
-            "--scanners keeps its current behavior.",
-            err=True,
+    if scanners and add_scanners:
+        _fail_usage(
+            f"{legacy_source} cannot be combined with {add_source}: "
+            f"{_scanner_list_name(ctx, 'scanners')} is deprecated and states the "
+            "whole selection outside --mode precommit, where --add-scanners adds "
+            "to the mode's default set. Use --only-scanners for the whole "
+            "selection, or move every name to --add-scanners."
         )
+    if only_scanners is not None and not only_scanners:
+        _fail_usage(
+            f"{only_source} needs at least one value; omit it to use the "
+            "configured list."
+        )
+    if add_scanners_given and not add_scanners:
+        _fail_usage(
+            f"{add_source} needs at least one value; omit it to use the "
+            "configured list."
+        )
+    if scanners_given and not scanners:
+        _fail_usage(
+            f"{legacy_source} needs at least one value; omit it to use the "
+            "configured list."
+        )
+    if scanners:
+        # A warning, not a refusal: behavior is unchanged until the release the
+        # registry names. One line per invocation, from the deprecated
+        # spellings' registry: the variable's line when click read the value
+        # from ASH_SCANNERS, the flag's otherwise (a --cli-json-input document's
+        # scanners key included). It prints inside a container or a nix shell
+        # too: the host hands the names over as --only-scanners or
+        # --add-scanners and passes neither --scanners nor ASH_SCANNERS in, so a
+        # scan inside prints the line only when it was itself given the
+        # deprecated spelling.
+        legacy_spelling = (
+            ASH_SCANNERS if _from_environment(ctx, "scanners") else "--scanners"
+        )
+        warn_deprecated_option(ctx, deprecated_spelling(legacy_spelling).line)
     if ash_plugin_modules is None:
         ash_plugin_modules = []
     # "a_ash_plugins, b_ash_plugins", from the flag or ASH_PLUGIN_MODULES, names two
@@ -2398,22 +2475,20 @@ def run_ash_scan_cli_command(
         # refuses what the run refuses and names the same first problem.
         _exit_with_workspace_dry_run(
             workspace_plan,
-            # Folded as the real workspace run folds them (run_ash_scan's
-            # _folded_scanner_allowlist): workspace mode applies no precommit
-            # default, so --only-scanners is the list when given and the
-            # additive flags concatenate otherwise.
-            scanners=tuple(
-                only_scanners
-                if only_scanners is not None
-                else [*scanners, *add_scanners]
-            ),
+            # No allowlist goes in: the pre-check settles the flags as layers,
+            # as the real workspace run settles them (workspace.execution's
+            # settled_scanner_selection folds the command line over the
+            # operator's default_scanners and the policy's required scanners,
+            # across the workspace's registered scanners), so the dry run
+            # refuses what the run refuses, with the run's text.
+            scanners=(),
             exclude_scanners=tuple(exclude_scanners),
             ash_plugin_modules=tuple(ash_plugin_modules),
-            selection_layers=SelectionLayers(
-                cli_only=None if only_scanners is None else list(only_scanners),
-                cli_additive=[]
-                if only_scanners is not None
-                else [*scanners, *add_scanners],
+            selection_layers=SelectionLayers.from_command_line(
+                scanners=scanners,
+                only=only_scanners,
+                add=add_scanners,
+                exclude=exclude_scanners,
             ),
             config=config,
             config_overrides=tuple(config_overrides or ()),

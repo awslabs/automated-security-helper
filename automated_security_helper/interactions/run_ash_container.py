@@ -3930,6 +3930,11 @@ CONTAINER_ENV_NOT_PASSED = frozenset(
         "ASH_SHARD_COUNT",
         "ASH_SCANNERS",
         "ASH_EXCLUDED_SCANNERS",
+        # The scanner selection's standard variables (cli/list_parameters.py),
+        # handed in as flags as the two above are.
+        "ASH_ONLY_SCANNERS",
+        "ASH_ADD_SCANNERS",
+        "ASH_EXCLUDE_SCANNERS",
         "ASH_PLUGIN_MODULES",
         "ASH_WORKSPACE",
         "ASH_WORKSPACE_CONFIG",
@@ -4715,6 +4720,16 @@ def container_input_refusal(
     return None
 
 
+#: Why a non-empty deprecated ``scanners`` list is refused at the container
+#: hand-off: run_ash_scan hands the names over as only_scanners or add_scanners
+#: (legacy_scanner_spelling), spelled for the meaning they have on the host, and
+#: the scan inside would print the deprecation line a second time for --scanners.
+_LEGACY_SCANNERS_REFUSAL = (
+    "The container hand-off never forwards --scanners: pass the names as "
+    "only_scanners or add_scanners."
+)
+
+
 @_reading_chain_files_once
 def _assemble_run_command(
     oci_command_prefix: List[str],
@@ -4737,7 +4752,6 @@ def _assemble_run_command(
     # parameter between the two has none.
     fail_on_findings: bool | None,
     phases: List,
-    scanners: List[str],
     exclude_scanners: List[str],
     output_formats: List,
     config: str | None,
@@ -4757,6 +4771,11 @@ def _assemble_run_command(
     min_severity: str | None = None,
     only_scanners: List[str] | None = None,
     add_scanners: List[str] | None = None,
+    # The deprecated list is never forwarded: a name in it is refused at the top
+    # of the body (_LEGACY_SCANNERS_REFUSAL). The parameter stays, empty by
+    # default, for the callers that pass an empty list, and sits here because it
+    # needs a default, as fail_on_incomplete_scanners does.
+    scanners: Sequence[str] = (),
     require_scanner_selection: str | None = None,
     log_level: AshLogLevel | str | None = None,
     outer_run_id: str | None = None,
@@ -4827,6 +4846,8 @@ def _assemble_run_command(
     Returns:
         A list of strings representing the complete run command.
     """
+    if scanners:
+        raise ValueError(_LEGACY_SCANNERS_REFUSAL)
     _require_mountable("source directory", source_dir)
     _require_mountable("output directory", output_dir)
     _refuse_unusable_output_dir(source_dir, output_dir)
@@ -5111,9 +5132,7 @@ def _assemble_run_command(
             ["--phases", phase.value if hasattr(phase, "value") else str(phase)]
         )
 
-    for scanner in scanners:
-        ash_args.extend(["--scanners", scanner])
-
+    # No --scanners: a non-empty scanners list was refused above.
     for scanner in only_scanners or []:
         ash_args.extend(["--only-scanners", scanner])
 
@@ -5455,6 +5474,10 @@ def run_ash_container(
         config_overrides = []
     if scanners is None:
         scanners = []
+    # Refused before anything is built: the container hand-off never forwards the
+    # deprecated list (_LEGACY_SCANNERS_REFUSAL).
+    if scanners:
+        raise ValueError(_LEGACY_SCANNERS_REFUSAL)
     if exclude_scanners is None:
         exclude_scanners = []
     if output_formats is None:

@@ -48,6 +48,7 @@ from automated_security_helper.core.enums import (
     phase_values,
 )
 from automated_security_helper.core.scanner_selection import (
+    ListEdit,
     SelectionLayers,
     SelectionOrigin,
 )
@@ -412,8 +413,9 @@ class ASHScanOrchestrator(BaseModel):
         Field(
             description=(
                 "The selection layers known before the config is settled. When "
-                "set, the allowlist is folded with the settled config's "
-                "default_scanners and enabled_scanners is not read."
+                "set, the execution engine folds them, with the settled "
+                "config's default_scanners as the operator layer, over the "
+                "scanners this scan registers, and enabled_scanners is not read."
             ),
         ),
     ] = None
@@ -952,18 +954,14 @@ class ASHScanOrchestrator(BaseModel):
             self._adopt_this_runs_values(asharp_model, config)
             exec_engine_params = {"asharp_model": asharp_model}
 
-        enabled_scanners = self.enabled_scanners
-        selection_origin = self.selection_origin
-        if self.selection_layers is not None:
-            folded = self.selection_layers.fold(
-                config.default_scanners.only,
-                config.default_scanners.add,
-            )
-            enabled_scanners = folded.names
-            if folded.origin == "operator":
-                selection_origin = "config"
-            elif folded.origin == "cli+operator":
-                selection_origin = "cli+config"
+        # The execution engine folds the selection, over the scanners this
+        # scan's plugin modules register; the settled config's default_scanners
+        # is its operator layer.
+        operator_selection = (
+            ListEdit.from_section(config.default_scanners)
+            if self.selection_layers is not None
+            else None
+        )
 
         # Under this scan's run id, so the context records its directories on
         # *config* as this run's (config/path_trust.derived_roots_scope) and
@@ -987,7 +985,9 @@ class ASHScanOrchestrator(BaseModel):
                     asset=self.asset,
                 ),
                 strategy=self.strategy,
-                enabled_scanners=enabled_scanners,
+                enabled_scanners=self.enabled_scanners,
+                selection_layers=self.selection_layers,
+                operator_selection=operator_selection,
                 excluded_scanners=self.excluded_scanners,
                 show_progress=self.show_progress,
                 show_summary=self.show_summary,
@@ -1015,7 +1015,7 @@ class ASHScanOrchestrator(BaseModel):
                 asharp_model=exec_engine_params.get("asharp_model"),
                 shard_index=self.shard_index,
                 shard_count=self.shard_count,
-                selection_origin=selection_origin,
+                selection_origin=self.selection_origin,
                 changed_files=self.changed_files,
             )
 

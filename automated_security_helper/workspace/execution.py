@@ -354,8 +354,10 @@ from automated_security_helper.core.enums import (
 )
 from automated_security_helper.core.previous_results import holds_restored_results
 from automated_security_helper.core.scanner_selection import (
+    ListEdit,
     SelectionLayers,
     SelectionOrigin,
+    engine_allowlist,
     refuse_unmet_selection_marker,
     selection_after_exclusions,
 )
@@ -930,34 +932,94 @@ def workspace_reporter_classes(
 
 def workspace_default_scanners(
     plan: WorkspacePlan, settings: ProjectScanSettings
-) -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
+) -> ListEdit:
+    """The operator's ``default_scanners`` edit, read from the first active project.
+
+    ``default_scanners`` is operator-only: a project's own copy is reset to the
+    operator's (config/default_scanners_trust.py), so every project resolves the
+    same edit, and the first one's is the run's.
+    """
     active = plan.active_projects
     if not active:
-        return (), ()
-    selection = _project_config_with_policy(active[0], settings).default_scanners
-    return tuple(selection.only), tuple(selection.add)
+        return ListEdit()
+    return ListEdit.from_section(
+        _project_config_with_policy(active[0], settings).default_scanners
+    )
+
+
+def workspace_scanner_universe(
+    plan: WorkspacePlan, settings: ProjectScanSettings
+) -> List[str]:
+    """The declared names of the scanners this workspace's projects can run.
+
+    The fold's universe: ASH's built-in scanners plus those of
+    :func:`workspace_plugin_modules`, read through the scope each project's
+    engine resolves with, as :func:`refuse_unresolvable_scanner_selection` reads
+    them. Read after :func:`prewarm_plugin_registry`, as every caller orders it
+    (the run, the dry run and the MCP workspace tool all prewarm before they
+    settle the selection): a cold registry would answer with no names, and the
+    selection would then stand as given. A class that declares no name is left
+    out: its name is known only to its project's built config.
+    """
+    from automated_security_helper.base.plugin_config import declared_plugin_name
+    from automated_security_helper.plugins import ash_plugin_manager
+    from automated_security_helper.plugins.loader import plugins_of
+
+    scope = plugins_of(workspace_plugin_modules(plan, settings))
+    with _masked_modules_of_run(plan):
+        scanner_classes = ash_plugin_manager.plugin_modules(
+            "scanner", filter_callback=scope
+        )
+    names = (declared_plugin_name(plugin_class) for plugin_class in scanner_classes)
+    return [name for name in names if name is not None]
 
 
 def settled_scanner_selection(
     plan: WorkspacePlan, settings: ProjectScanSettings
 ) -> ProjectScanSettings:
+    """The settings with the scanner selection folded once for the whole run.
+
+    One fold serves the pre-check, the dry run and every project, so what the
+    check judges is what each project runs: the layers the command line (or the
+    MCP tool) gave, the operator's ``default_scanners``
+    (:func:`workspace_default_scanners`) and the policy's required scanners,
+    over the workspace's registered scanners (:func:`workspace_scanner_universe`).
+    A fold that names every one of them is no narrowing, and each project then
+    runs every scanner its config enables, the required ones included. The
+    command line's exclusions stay in ``excluded_scanners``, where the
+    pre-check and each project's engine apply them. A host's selection marker is
+    checked here, before the fold.
+    """
+    from automated_security_helper.base.plugin_config import split_plugin_names
+
     layers = settings.selection_layers
     if layers is None:
         return settings
-    only, add = workspace_default_scanners(plan, settings)
+    operator = workspace_default_scanners(plan, settings)
     if settings.required_scanner_selection is not None:
-        refuse_unmet_selection_marker(settings.required_scanner_selection, only, add)
+        refuse_unmet_selection_marker(
+            settings.required_scanner_selection,
+            operator.only or (),
+            operator.add,
+            operator.exclude,
+        )
+    universe = workspace_scanner_universe(plan, settings)
     folded = replace(layers, workspace_required=tuple(plan.required_scanners)).fold(
-        only, add
+        universe, operator
     )
+    enabled, _unmatched = engine_allowlist(
+        folded, universe, split_plugin_names(settings.excluded_scanners)
+    )
+    # As the engine maps it: an empty allowlist is no narrowing, and keeps the
+    # origin the caller gave.
     origin = settings.selection_origin
-    if folded.origin == "operator":
+    if enabled and folded.origin == "operator":
         origin = "mcp-config" if origin == "mcp" else "config"
-    elif folded.origin == "cli+operator":
+    elif enabled and folded.origin == "cli+operator":
         origin = "cli+config"
     return replace(
         settings,
-        enabled_scanners=tuple(folded.names),
+        enabled_scanners=tuple(enabled),
         selection_origin=origin,
         selection_layers=None,
         required_scanner_selection=None,

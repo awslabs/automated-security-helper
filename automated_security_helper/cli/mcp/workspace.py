@@ -1219,7 +1219,27 @@ def _scan_options(
     ``color`` is off because an MCP client reads a JSON response and never a
     terminal, so Rich escape sequences here would be control characters inside a
     string.
+
+    ``scanners`` and ``excluded_scanners`` are split as the engine splits them
+    (``split_plugin_names``), so the fold that settles the workspace's selection
+    compares whole names: a client's ``"bandit,semgrep"`` is two names there, as
+    it is for the engine. Empty names are kept, as the engine keeps them, but a
+    ``scanners`` list that was given and names no scanner at all (``[""]``,
+    ``[","]``) is refused here, before any project work, in this tool's own
+    words, as the command line and ``run_ash_scan`` refuse theirs; given as
+    ``[]``, or not given, it narrows nothing. An ``excluded_scanners`` that
+    names nothing excludes nothing.
     """
+    from automated_security_helper.base.plugin_config import split_plugin_names
+    from automated_security_helper.core.scanner_selection import (
+        EMPTY_LIST_TEXT,
+        selection_names,
+    )
+
+    if scanners and not any(split_plugin_names(scanners)):
+        raise ScannerSelectionError(
+            EMPTY_LIST_TEXT.format(name=selection_names("mcp").allowlist)
+        )
     workspace_root = Path(plan.workspace_root)
     return ScanOptions(
         source_dir=workspace_root,
@@ -1243,8 +1263,9 @@ def _scan_options(
         config_overrides=list(config_overrides or []),
         # A client's overrides: a tool path they name is not the operator's.
         client_overrides=bool(config_overrides),
-        scanners=list(scanners or []),
-        excluded_scanners=list(excluded_scanners or []),
+        scanners=split_plugin_names(scanners or []),
+        # The tool's excluded_scanners parameter, under the options' own name.
+        exclude_scanners=split_plugin_names(excluded_scanners or []),
         selection_origin="mcp",
         offline=offline,
         # A project whose scan does not finish gets its previous results back

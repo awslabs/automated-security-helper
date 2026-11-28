@@ -40,6 +40,9 @@ from automated_security_helper.core.enums import (
 )
 from automated_security_helper.core.exceptions import ScannerSelectionError
 from automated_security_helper.core.scanner_selection import (
+    ListEdit,
+    SelectionLayers,
+    engine_allowlist,
     refuse_selection_matching_no_scanner,
     selection_after_exclusions,
 )
@@ -126,6 +129,8 @@ class ScanExecutionEngine:
         changed_files: Optional[Set[Path]] = None,
         selection_origin: SelectionOrigin = "cli",
         plugin_module_names: Optional[Mapping[str, str]] = None,
+        selection_layers: Optional[SelectionLayers] = None,
+        operator_selection: Optional[ListEdit] = None,
     ):
         """Initialize the execution engine.
 
@@ -139,7 +144,16 @@ class ScanExecutionEngine:
                 None and an empty list mean the same thing, no narrowing: every
                 scanner runs. Nothing can be selected by an empty list; running
                 nothing is refused instead (core.scanner_selection), because a
-                scan that checked nothing would report itself clean.
+                scan that checked nothing would report itself clean. Not read
+                when *selection_layers* is given.
+            selection_layers: The scanner selection's layers
+                (core.scanner_selection.SelectionLayers), folded here over this
+                scan's own registered scanners once its plugin modules are
+                loaded; the result replaces *enabled_scanners*. A fold that names
+                every registered scanner is no narrowing, and the run runs as one
+                with no selection flags.
+            operator_selection: The config's resolved ``default_scanners``, the
+                fold's operator layer. Read only with *selection_layers*.
             shard_index: Zero-based index of this shard, when one scan is split
                 across several executors. Requires shard_count. Carried verbatim to
                 ScanPhase, which validates the pair and computes the partition.
@@ -545,6 +559,13 @@ class ScanExecutionEngine:
             self._context.config, self.plugins, ash_plugin_modules
         )
 
+        # The scanner selection is folded now: the scanners this scan can run
+        # are known only once its plugin modules are loaded and filtered, and
+        # the fold resolves "every scanner" against exactly those, so a
+        # selection that names them all runs as a run with no selection flags.
+        if selection_layers is not None:
+            self._fold_selection(selection_layers, operator_selection or ListEdit())
+
         # The plugin modules are loaded, so every reporter's declared destination
         # options are known: those a config file in the scanned tree set are
         # replaced by the trusted base's before the report phase builds any reporter.
@@ -564,6 +585,50 @@ class ScanExecutionEngine:
             refuse_unknown_plugin_options(self._context.config, self.plugins)
 
         self.ensure_initialized(self._context.config)
+
+    def _fold_selection(self, layers: SelectionLayers, operator: ListEdit) -> None:
+        """Set this engine's allowlist from the selection's layers.
+
+        The universe is every registered scanner's selectable name, the name
+        ScanPhase selects it by (``_selectable_scanner_name``). The allowlist is
+        the fold before the command line's exclusions (``engine_allowlist``):
+        those travel beside it, as the exclusion list, and ``ensure_initialized``
+        subtracts them and refuses a cancelled selection, as it always has. A
+        fold that holds a name no registered scanner goes by stays an explicit
+        allowlist, so ScanPhase judges that name as it judges any unknown one:
+        it records it as requested and not run, and names the module to add
+        for a scanner ASH ships.
+        """
+        scanner_classes = list(self.plugins.get("scanner", []))
+        universe = [
+            name
+            for name in (
+                self._selectable_scanner_name(plugin_class)
+                for plugin_class in scanner_classes
+            )
+            if name
+        ]
+        folded = layers.fold(universe, operator)
+        allowlist, extras = engine_allowlist(
+            folded, universe, self._init_excluded_scanners
+        )
+        self._init_enabled_scanners = allowlist
+        ASH_LOGGER.debug(
+            f"Folded scanner selection: {allowlist or 'every registered scanner'}"
+        )
+        # An empty allowlist is no narrowing, the run of no selection flags, so
+        # the caller's origin stands: no SKIPPED row or refusal then names
+        # default_scanners for a selection default_scanners did not narrow.
+        if allowlist and folded.origin == "operator":
+            self._selection_origin = (
+                "mcp-config" if self._selection_origin == "mcp" else "config"
+            )
+        elif allowlist and folded.origin == "cli+operator":
+            self._selection_origin = "cli+config"
+        if extras:
+            # Kept in the allowlist: the scan phase records each as requested
+            # and not run, with the module to add for a scanner ASH ships.
+            ASH_LOGGER.debug(f"Selected names no registered scanner has: {extras}")
 
     def get_scanner(
         self, scanner_name: str, check_enabled: bool = True

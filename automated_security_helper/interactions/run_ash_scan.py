@@ -29,7 +29,14 @@ from typing import (
 )
 
 import typer
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from rich.text import Text
 
 from automated_security_helper.models.vocab import Severity
@@ -66,6 +73,7 @@ from automated_security_helper.core.constants import (
     is_offline_mode,
 )
 from automated_security_helper.core.scanner_selection import (
+    ListEdit,
     SelectionLayers,
     SelectionOrigin,
     refuse_unmet_selection_marker,
@@ -310,21 +318,26 @@ class ScanOptions(BaseModel):
     offline: bool = False
     strategy: ExecutionStrategy = ExecutionStrategy.PARALLEL
     scanners: Optional[List[str]] = Field(default_factory=list)
-    excluded_scanners: Optional[List[str]] = Field(default_factory=list)
+    exclude_scanners: Optional[List[str]] = Field(default_factory=list)
     # The --only-scanners allowlist. None means the flag was not given, which is
     # a different thing from an empty list, so this field is NOT in the
     # none-to-empty-list validator below: when it is a list, it states the whole
-    # selection and the precommit mode default and the config's precommit keys
-    # are not consulted (SelectionLayers.fold). The CLI refuses it together with
-    # --scanners or --add-scanners; a library caller that sets it alongside them
-    # gets only_scanners, which wins by the same precedence.
+    # selection and the precommit mode default, the config's default_scanners and
+    # its precommit.default_scanners are not consulted (SelectionLayers.fold). The
+    # CLI and run_ash_scan refuse an empty list, and refuse it together with
+    # scanners or add_scanners. A caller that builds ScanOptions itself and sets
+    # them together gets only_scanners here, which wins by the same precedence;
+    # the container and Nix scans are handed add_scanners as given, and the scan
+    # inside refuses it beside only_scanners as the CLI does.
     only_scanners: Optional[List[str]] = None
-    # The --add-scanners names: additive to whatever base the mode and config
-    # give, exactly what --scanners does today, under a name that says so.
+    # The --add-scanners names: added to the selection the mode default and the
+    # config give, which is every registered scanner when neither names one. The
+    # deprecated scanners list adds the same way only when one of them names
+    # scanners, and is the whole selection otherwise (SelectionLayers.fold).
     add_scanners: Optional[List[str]] = Field(default_factory=list)
     required_scanner_selection: Optional[str] = None
-    # Who gave the two lists above: "mcp" only from the MCP workspace tool, whose
-    # SKIPPED rows and selection refusals then name its scanners and
+    # Who gave scanners and exclude_scanners: "mcp" only from the MCP workspace
+    # tool, whose SKIPPED rows and selection refusals then name its scanners and
     # excluded_scanners parameters instead of the CLI's flags.
     selection_origin: SelectionOrigin = "cli"
     progress: bool = True
@@ -412,7 +425,7 @@ class ScanOptions(BaseModel):
 
     @field_validator(
         "scanners",
-        "excluded_scanners",
+        "exclude_scanners",
         "add_scanners",
         "output_formats",
         "config_overrides",
@@ -423,6 +436,20 @@ class ScanOptions(BaseModel):
     @classmethod
     def _none_to_empty_list(cls, v):
         return v if v is not None else []
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_the_old_exclusions_name(cls, data: Any) -> Any:
+        # The field was called excluded_scanners. This model ignores a keyword it
+        # does not declare, so a caller still passing the old name would scan with
+        # its exclusions dropped and no error: every scanner it meant to keep out
+        # would run.
+        if isinstance(data, dict) and "excluded_scanners" in data:
+            raise ValueError(
+                "ScanOptions takes exclude_scanners, not excluded_scanners: pass "
+                "the exclusions as exclude_scanners."
+            )
+        return data
 
     @field_validator("phases", mode="before")
     @classmethod
@@ -4515,16 +4542,15 @@ def _run_container_mode(
         # record every scanner MISSING. Appended last so it wins.
         config_overrides=[*(opts.config_overrides or []), "sandbox.mode=off"],
         strategy=opts.strategy,
-        # --only-scanners and --add-scanners folded into the one list the
-        # container forwards as --scanners entries: the inner scan runs in
-        # local mode, where the three inclusion flags mean the same thing
-        # (_folded_scanner_allowlist), and the inner CLI skips the --scanners
-        # deprecation line under ASH_IN_CONTAINER.
-        scanners=container_selection.scanners,
+        # The selection flags as the call gave them (_container_selection): the
+        # scan inside folds them against its own config, as a scan here would.
+        # The deprecated scanners list arrives as only_scanners or add_scanners
+        # (legacy_scanner_spelling), never as --scanners, which would print the
+        # deprecation line a second time inside.
         only_scanners=container_selection.only_scanners,
         add_scanners=container_selection.add_scanners,
         require_scanner_selection=container_selection.marker,
-        exclude_scanners=opts.excluded_scanners,
+        exclude_scanners=opts.exclude_scanners,
         progress=opts.progress,
         output_formats=opts.output_formats,
         cleanup=opts.cleanup,
@@ -4817,8 +4843,10 @@ def _nix_inner_argv(opts: ScanOptions) -> List[str]:
       ``--config`` is forwarded unless it is the file ``ASH_CONFIG`` names: the
       scan CLI reads the option from that variable when none is typed, and the
       shell keeps the variable, so the inner CLI reads it the same way.
-      ``scanners``, the legacy list, is spelled ``--add-scanners``: the scan CLI
-      reads that as it reads ``--scanners`` and does not deprecate it.
+      ``scanners``, the legacy list, is spelled ``--add-scanners`` or
+      ``--only-scanners`` (:func:`legacy_scanner_spelling`), never
+      ``--scanners``, which the scan CLI deprecates: the inner scan reads it
+      with the meaning it has here and prints no deprecation line of its own.
       ``existing_results`` is given as ``--use-existing`` to a directory scan only:
       a workspace scan reads no saved results (``_inner_scan_reads_saved_results``).
     * REFUSED before this point, in ``run_ash_scan``, because the scan CLI has
@@ -4881,17 +4909,19 @@ def _nix_inner_argv(opts: ScanOptions) -> List[str]:
         argv.extend(["--config", str(opts.config)])
     for override in opts.config_overrides or []:
         argv.extend(["--config-overrides", override])
-    # The legacy list crosses as --add-scanners, not --scanners. The scan CLI folds
-    # the two into one additive layer (_selection_layers), so the inner scan selects
-    # what this process would. --scanners also prints a deprecation line: the host
-    # prints its own for the flag or ASH_SCANNERS that named the list, and the scan
-    # inside the shell shares its stderr, so the line would print twice.
-    # --only-scanners is no stand-in: it replaces the operator's default_scanners
-    # where --scanners adds to them, and the CLI refuses it beside --add-scanners.
-    # These names come before opts.add_scanners, the order this process folds them in.
-    for scanner in opts.scanners or []:
-        argv.extend(["--add-scanners", scanner])
-    for scanner in opts.excluded_scanners or []:
+    # The legacy list never crosses as --scanners: the host prints the deprecation
+    # line for the flag or ASH_SCANNERS that named the list, and the scan inside the
+    # shell shares its stderr, so the line would print twice. It crosses under the
+    # flag that keeps its meaning (legacy_scanner_spelling): --add-scanners when the
+    # operator's default_scanners names scanners, which the list then adds to, and
+    # --only-scanners otherwise, where it is the whole selection. Added, these names
+    # come before opts.add_scanners, the order this process folds them in. Beside
+    # only_scanners the list is dropped, as _selection_layers drops it.
+    if opts.scanners and opts.only_scanners is None:
+        legacy_flag = legacy_scanner_spelling(opts)
+        for scanner in opts.scanners:
+            argv.extend([legacy_flag, scanner])
+    for scanner in opts.exclude_scanners or []:
         argv.extend(["--exclude-scanners", scanner])
     # None means not given (ScanOptions); an entry per name, as the other scanner
     # lists are spelled. The inner scan applies the same precedence this process
@@ -5235,8 +5265,9 @@ def _resolved_precommit_config(opts: ScanOptions):
     unloadable config with exit 3 before any scanner runs, so a selection read
     off the mode default here is never acted on. The dotted-key check is this
     function's own rather than :func:`_host_config_value`'s ``name in
-    overridden``, because the section's keys arrive as ``precommit.only_scanners
-    = [...]``, not as a bare ``precommit``.
+    overridden``, because the section's keys arrive as
+    ``precommit.default_scanners.only = [...]`` or
+    ``precommit.default_scanners = [...]``, not as a bare ``precommit``.
     """
     try:
         config, from_file = _host_resolved_config(opts)
@@ -5255,37 +5286,64 @@ def _resolved_precommit_config(opts: ScanOptions):
 
 def _selection_layers(opts: ScanOptions, logger) -> SelectionLayers:
     """The selection layers except the operator's ``default_scanners``, which
-    the orchestrator folds in from its settled config."""
-    additive = list(opts.scanners or []) + list(opts.add_scanners or [])
+    the engine folds in from the config the orchestrator settles."""
+    exclude = tuple(opts.exclude_scanners or [])
     if opts.only_scanners is not None:
-        return SelectionLayers(cli_only=list(opts.only_scanners))
+        return SelectionLayers(
+            cli=ListEdit(only=tuple(opts.only_scanners), exclude=exclude)
+        )
+    layers = SelectionLayers.from_command_line(
+        scanners=opts.scanners or [],
+        add=opts.add_scanners or [],
+        exclude=exclude,
+    )
     if opts.mode != RunMode.precommit:
-        return SelectionLayers(cli_additive=additive)
-    only: List[str] = []
-    add: List[str] = []
+        return layers
+    precommit = ListEdit()
     section = _resolved_precommit_config(opts)
     if section is not None:
-        only = list(getattr(section, "only_scanners", None) or [])
-        add = list(getattr(section, "add_scanners", None) or [])
-        if only:
+        precommit = ListEdit.from_section(getattr(section, "default_scanners", None))
+        if not precommit.is_empty:
             logger.verbose(
-                f"precommit.only_scanners replaces the precommit default set: {only}"
+                "precommit.default_scanners edits the precommit default set: "
+                f"only={list(precommit.only or ())}, add={list(precommit.add)}, "
+                f"exclude={list(precommit.exclude)}"
             )
-        if add:
-            logger.verbose(f"precommit.add_scanners adds to the selection: {add}")
     return SelectionLayers(
-        mode_default=list(PRECOMMIT_MODE_SCANNERS),
-        precommit_only=only,
-        precommit_add=add,
-        cli_additive=additive,
+        mode_default=tuple(PRECOMMIT_MODE_SCANNERS),
+        precommit=precommit,
+        cli=layers.cli,
+        legacy=layers.legacy,
     )
 
 
 class _ContainerSelection(NamedTuple):
-    scanners: List[str]
     only_scanners: Optional[List[str]]
     add_scanners: List[str]
     marker: Optional[str]
+
+
+def _container_selection_as_given(
+    opts: ScanOptions, operator: ListEdit, marker: Optional[str] = None
+) -> _ContainerSelection:
+    """*opts*' selection flags as the call gave them, with *marker* beside them.
+
+    The deprecated ``scanners`` list joins ``add_scanners``, ahead of its names,
+    or stands as ``only_scanners``, as :func:`legacy_scanner_spelling` decides
+    from *operator*, the host's resolved ``default_scanners``. Beside
+    ``only_scanners`` it is dropped, as :func:`_selection_layers` drops it, since
+    that list already states the whole selection; ``run_ash_scan`` refuses the
+    pair before any of this runs.
+    """
+    only = None if opts.only_scanners is None else list(opts.only_scanners)
+    add = list(opts.add_scanners or [])
+    legacy = list(opts.scanners or [])
+    if legacy and only is None:
+        if legacy_scanner_spelling(opts, operator) == "--add-scanners":
+            add = legacy + add
+        else:
+            only = legacy
+    return _ContainerSelection(only, add, marker)
 
 
 def _operator_documents_may_select(opts: ScanOptions, selected_document: Any) -> bool:
@@ -5313,10 +5371,15 @@ def _operator_documents_may_select(opts: ScanOptions, selected_document: Any) ->
             if document is None:
                 continue
             section = document.data.get(DEFAULT_SCANNERS_FIELD)
-            if section is not None and (
-                not isinstance(section, dict)
-                or any(section.get(key) for key in DEFAULT_SCANNERS_KEYS)
-            ):
+            if isinstance(section, dict):
+                selects = any(section.get(key) for key in DEFAULT_SCANNERS_KEYS)
+            else:
+                # A plain list reads as its only key, and [] as no narrowing.
+                # Any other value is no form the section takes and counts, so a
+                # host that cannot read it refuses rather than guess what the
+                # image makes of it.
+                selects = section is not None and section != []
+            if selects:
                 return True
     except Exception:
         return True
@@ -5328,9 +5391,24 @@ def _container_selection(
     image_may_differ: Optional[bool] = None,
     reads: Optional[OperatorConfigReads] = None,
 ) -> _ContainerSelection:
-    legacy = _ContainerSelection(_folded_scanner_allowlist(opts), None, [], None)
+    """The scanner selection the container's scan is given.
+
+    The selection flags as the call gave them (:func:`_container_selection_as_given`):
+    the scan inside folds them against its own config, as a scan here would, and
+    the deprecated ``scanners`` list arrives spelled for the meaning it has here.
+    When the host's resolved ``default_scanners`` makes any edit, the edit travels
+    beside the flags as the ``--require-scanner-selection`` marker, so an image
+    whose config reads that section differently refuses the scan instead of
+    running another selection.
+
+    With nothing to compare, the flags go without a marker: when the call builds
+    an image and runs no scan, and when the host cannot resolve
+    ``default_scanners``, the image's config schema may differ from this host's,
+    and no operator document can select scanners. Any other resolution failure
+    refuses the scan before a container starts.
+    """
     if not opts.run:
-        return legacy
+        return _container_selection_as_given(opts, ListEdit())
     silence = _DropThisThreadsRecords()
     ASH_LOGGER.addFilter(silence)
     refusal: Optional[ASHConfigValidationError] = None
@@ -5340,13 +5418,13 @@ def _container_selection(
                 workspace_default_scanners,
             )
 
-            settled = workspace_default_scanners(
+            operator = workspace_default_scanners(
                 opts.workspace_plan, build_project_scan_settings(opts)
             )
-            only, add = list(settled[0]), list(settled[1])
         else:
-            section = _config_as_the_scan_resolves_it(opts).default_scanners
-            only, add = list(section.only), list(section.add)
+            operator = ListEdit.from_section(
+                _config_as_the_scan_resolves_it(opts).default_scanners
+            )
     except Exception as exc:
         refusal = ASHConfigValidationError(
             "The default_scanners the scan would use could not be resolved on "
@@ -5364,7 +5442,7 @@ def _container_selection(
         except Exception:
             pass
         if refusal is None:
-            return legacy
+            return _container_selection_as_given(opts, ListEdit())
     finally:
         ASH_LOGGER.removeFilter(silence)
     if refusal is not None:
@@ -5372,39 +5450,85 @@ def _container_selection(
             _print_invalid_config(refusal)
             sys.exit(int(WorkspaceExitCode.INVALID_PROJECT_CONFIG))
         _printed_config_refusal(3, refusal)
-    if not only and not add:
-        return legacy
-    return _ContainerSelection(
-        list(opts.scanners or []),
-        None if opts.only_scanners is None else list(opts.only_scanners),
-        list(opts.add_scanners or []),
-        selection_marker(only, add),
+    if operator.is_empty:
+        return _container_selection_as_given(opts, operator)
+    return _container_selection_as_given(
+        opts,
+        operator,
+        marker=selection_marker(operator.only or (), operator.add, operator.exclude),
     )
-
-
-def _folded_scanner_allowlist(opts: ScanOptions) -> List[str]:
-    """The inclusion flags folded to one allowlist, for the paths with no
-    precommit union: workspace mode, and the list container mode forwards.
-    There every inclusion flag means the same thing, an allowlist entry, so
-    ``--only-scanners`` is the list when given and the additive flags
-    concatenate otherwise. Precommit mode's union stays in
-    :func:`_selection_layers`; the container's inner scan runs in local mode
-    and the workspace executor applies no mode default, so nothing is folded
-    away.
-    """
-    if opts.only_scanners is not None:
-        return list(opts.only_scanners)
-    return list(opts.scanners or []) + list(opts.add_scanners or [])
 
 
 def workspace_selection_layers(opts: ScanOptions) -> SelectionLayers:
+    """The selection layers of a workspace scan of *opts*.
+
+    ``workspace.execution.settled_scanner_selection`` folds them once, with the
+    workspace's ``default_scanners`` and the policy's required scanners, before
+    any project starts, and every project is handed that one result. Workspace
+    mode applies no mode default and reads no precommit keys, so only the
+    command-line layer is set: the flags as given, or the MCP workspace tool's
+    ``scanners`` parameter as the whole selection, since the tool has no only or
+    add parameter of its own.
+    """
+    exclude = tuple(opts.exclude_scanners or [])
     if opts.only_scanners is not None:
-        return SelectionLayers(cli_only=list(opts.only_scanners))
+        return SelectionLayers(
+            cli=ListEdit(only=tuple(opts.only_scanners), exclude=exclude)
+        )
     if opts.selection_origin == "mcp" and opts.scanners:
-        return SelectionLayers(cli_only=list(opts.scanners))
-    return SelectionLayers(
-        cli_additive=list(opts.scanners or []) + list(opts.add_scanners or [])
+        return SelectionLayers(cli=ListEdit(only=tuple(opts.scanners), exclude=exclude))
+    return SelectionLayers.from_command_line(
+        scanners=opts.scanners or [],
+        add=opts.add_scanners or [],
+        exclude=exclude,
     )
+
+
+def legacy_scanner_spelling(
+    opts: ScanOptions, operator: Optional[ListEdit] = None
+) -> str:
+    """The flag that carries *opts*' deprecated ``scanners`` list to an inner scan.
+
+    Container and Nix mode hand the scan to an inner ``ash`` process on a
+    command line, and the deprecated list never crosses as ``--scanners``: the
+    inner CLI would print the deprecation line a second time. It crosses as the
+    flag that keeps the meaning it has here. That meaning turns on the layers
+    below the command line, and neither inner scan has a mode default or reads
+    precommit keys, so it turns on the operator's ``default_scanners`` alone:
+    ``"--add-scanners"`` when the host's resolved ``default_scanners`` names
+    scanners (an ``only`` or an ``add`` list), which the deprecated list then
+    adds to, and ``"--only-scanners"`` otherwise, where it is the whole
+    selection. The inner scan folds the same section; container mode checks
+    that with its selection marker.
+
+    *operator* is the host's resolved ``default_scanners`` edit. None resolves it
+    here as :func:`_container_selection` does: from
+    ``workspace_default_scanners`` for a workspace scan, from
+    :func:`_config_as_the_scan_resolves_it` otherwise, with this thread's log
+    records dropped. A resolution that fails answers ``"--only-scanners"``, the
+    meaning of a config that names no ``default_scanners``.
+    """
+    if operator is None:
+        silence = _DropThisThreadsRecords()
+        ASH_LOGGER.addFilter(silence)
+        try:
+            if opts.workspace_plan is not None:
+                from automated_security_helper.workspace.execution import (
+                    workspace_default_scanners,
+                )
+
+                operator = workspace_default_scanners(
+                    opts.workspace_plan, build_project_scan_settings(opts)
+                )
+            else:
+                operator = ListEdit.from_section(
+                    _config_as_the_scan_resolves_it(opts).default_scanners
+                )
+        except Exception:
+            return "--only-scanners"
+        finally:
+            ASH_LOGGER.removeFilter(silence)
+    return "--add-scanners" if operator.names_any else "--only-scanners"
 
 
 def _config_chooses_reports(opts: ScanOptions) -> bool:
@@ -5587,7 +5711,7 @@ def _run_local_mode(
             logger.verbose(f"Source directory: {opts.source_dir.as_posix()}")
             logger.verbose(f"Output directory: {opts.output_dir.as_posix()}")
             logger.verbose(f"Scanners specified: {opts.scanners}")
-            logger.verbose(f"Scanners excluded: {opts.excluded_scanners}")
+            logger.verbose(f"Scanners excluded: {opts.exclude_scanners}")
 
         # The configuration is resolved once, by the orchestrator below, which also
         # discovers a file when --config names none and announces it once it has
@@ -5605,7 +5729,6 @@ def _run_local_mode(
             )
 
         selection_layers = _selection_layers(opts, logger)
-        final_scanners = selection_layers.fold().names
         final_output_formats = _precommit_output_formats(opts, logger)
 
         # --mode precommit --staged: the staged files are the scan's target set.
@@ -5672,9 +5795,11 @@ def _run_local_mode(
             work_dir=opts.output_dir / ASH_WORK_DIR_NAME,
             asset=opts.asset,
             staged_files=staged_files,
-            enabled_scanners=final_scanners,
+            # No allowlist from here: the engine folds selection_layers with the
+            # settled config's default_scanners once its plugins are loaded.
+            enabled_scanners=[],
             selection_layers=selection_layers,
-            excluded_scanners=list(opts.excluded_scanners or []),
+            excluded_scanners=list(opts.exclude_scanners or []),
             config_path=config,
             config_overrides=opts.config_overrides or [],
             config_base_gate=opts.config_base_gate,
@@ -5720,13 +5845,16 @@ def _run_local_mode(
             ),
         )
         if opts.required_scanner_selection is not None:
-            settled = getattr(
-                getattr(orchestrator, "config", None), "default_scanners", None
+            # Read as the host read its own config when it wrote the marker
+            # (_container_selection), so the two compare the same lists.
+            settled = ListEdit.from_section(
+                getattr(getattr(orchestrator, "config", None), "default_scanners", None)
             )
             refuse_unmet_selection_marker(
                 opts.required_scanner_selection,
-                getattr(settled, "only", ()),
-                getattr(settled, "add", ()),
+                settled.only or (),
+                settled.add,
+                settled.exclude,
             )
         if opts.baseline_data is not None:
             orchestrator.restrict_to_baseline(opts.baseline_data)
@@ -6107,12 +6235,13 @@ def build_project_scan_settings(opts: ScanOptions) -> "ProjectScanSettings":
     return ProjectScanSettings(
         output_dir=opts.output_dir,
         phases=tuple(phases),
-        # The inclusion flags folded to one allowlist: workspace mode applies no
-        # precommit mode default (precommit changes only the output here), so
-        # --only-scanners is the list when given and the additive flags
-        # concatenate otherwise (_folded_scanner_allowlist).
-        enabled_scanners=tuple(_folded_scanner_allowlist(opts)),
-        excluded_scanners=tuple(opts.excluded_scanners or []),
+        # No allowlist here: settled_scanner_selection folds the layers below
+        # with the workspace's default_scanners and the policy's required
+        # scanners before any project starts, and every project is handed that
+        # one result. Workspace mode applies no precommit mode default (precommit
+        # changes only the output here).
+        enabled_scanners=(),
+        excluded_scanners=tuple(opts.exclude_scanners or []),
         selection_origin=opts.selection_origin,
         selection_layers=workspace_selection_layers(opts),
         required_scanner_selection=opts.required_scanner_selection,
@@ -7522,6 +7651,66 @@ def run_ash_scan(
                 one_line=True,
             )
 
+    # The scanner lists, split as the command line splits them, by the one parser
+    # both use: a library caller's ["bandit,trivy"] names two scanners here as it
+    # does on the command line, and the selection compares whole names. A list
+    # that was given and splits to nothing is refused rather than read as not
+    # given: only_scanners=[] would otherwise run the configured selection. None
+    # stays None for only_scanners, its "not given". The CLI's parser is imported
+    # in the call: the CLI imports this module, never the other way round at
+    # import time.
+    from automated_security_helper.cli.list_parameters import split_values
+
+    given_scanners, given_add_scanners = scanners, add_scanners
+    scanners = split_values(scanners or [])
+    exclude_scanners = split_values(exclude_scanners or [])
+    add_scanners = split_values(add_scanners or [])
+    if only_scanners is not None:
+        only_scanners = split_values(only_scanners)
+        if not only_scanners:
+            _printed_refusal(
+                ASH_EXIT_USAGE_ERROR,
+                "only_scanners needs at least one value; omit it to use the "
+                "configured list.",
+                one_line=True,
+            )
+    if given_add_scanners and not add_scanners:
+        _printed_refusal(
+            ASH_EXIT_USAGE_ERROR,
+            "add_scanners needs at least one value; omit it to use the "
+            "configured list.",
+            one_line=True,
+        )
+    if given_scanners and not scanners:
+        _printed_refusal(
+            ASH_EXIT_USAGE_ERROR,
+            "scanners needs at least one value; omit it to use the configured list.",
+            one_line=True,
+        )
+    if only_scanners is not None and add_scanners:
+        _printed_refusal(
+            ASH_EXIT_USAGE_ERROR,
+            "only_scanners cannot be combined with add_scanners: only_scanners "
+            "already states the whole selection.",
+            one_line=True,
+        )
+    if only_scanners is not None and scanners:
+        _printed_refusal(
+            ASH_EXIT_USAGE_ERROR,
+            "only_scanners cannot be combined with scanners, which is deprecated: "
+            "only_scanners already states the whole selection.",
+            one_line=True,
+        )
+    if scanners and add_scanners:
+        _printed_refusal(
+            ASH_EXIT_USAGE_ERROR,
+            "scanners cannot be combined with add_scanners: scanners is "
+            "deprecated and states the whole selection outside precommit mode. "
+            "Use only_scanners for the whole selection, or move every name to "
+            "add_scanners.",
+            one_line=True,
+        )
+
     # Resolve cwd-based defaults at call time (not import time).
     _source_dir: Path = (
         Path(source_dir).absolute() if source_dir is not None else Path.cwd()
@@ -7541,7 +7730,7 @@ def run_ash_scan(
         offline=offline,
         strategy=strategy,
         scanners=scanners,
-        excluded_scanners=exclude_scanners,
+        exclude_scanners=exclude_scanners,
         only_scanners=only_scanners,
         add_scanners=add_scanners,
         required_scanner_selection=required_scanner_selection,

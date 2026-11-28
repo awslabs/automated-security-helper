@@ -253,6 +253,15 @@ DEPRECATED_SPELLINGS: dict[str, str] = {
     "build-image": "container build",
 }
 
+# The deprecated option spellings (``--scanners``, and ``ASH_SCANNERS`` for it)
+# are not command names, so they are not in the table above. Their table is
+# ``cli.list_parameters.DEPRECATED_OPTION_SPELLINGS``: each row pairs an old
+# spelling with its replacement, as this table does, and adds what the old
+# spelling means until it goes, the release that removes it, and the line the
+# scan prints once per invocation through
+# ``cli.scan_deprecation.warn_deprecated_option``. Nothing here imports it: the
+# scan reads it, and the root group needs nothing from it.
+
 #: The merge command's help, shared by ``ash merge`` and ``ash results merge``.
 MERGE_COMMAND_HELP = """Merges the results of a sharded scan into one unified report.
 
