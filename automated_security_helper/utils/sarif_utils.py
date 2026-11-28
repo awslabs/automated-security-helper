@@ -1031,6 +1031,13 @@ def _read_suppressions(suppressions: Any) -> tuple[list, list[str]]:
     not read does not count, and an accepted suppression beside it still
     applies. The second value names each problem once and never holds the value.
 
+    A mapping of any kind (a ``dict`` or another ``Mapping``) is read by its
+    ``state`` key, any other object by its ``state`` attribute. A state in a
+    result read back from its JSON is text or nothing, so on a mapping a state
+    that is not text (a list, an object, a number, a boolean) is a state SARIF
+    does not define. A ``State`` member is text. A model's or a stand-in's state
+    is read as it is.
+
     No value and an empty list hold nothing. An object or a mapping that states
     no state, or ``accepted``, is in effect; one that states ``rejected`` or
     ``underReview`` is not. A state that cannot be read (a stand-in whose
@@ -1059,7 +1066,7 @@ def _read_suppressions(suppressions: Any) -> tuple[list, list[str]]:
         # suppression counts; a fault in one field never drops the suppression
         # (the OCSF reporter reads a suppression's other fields on their own).
         try:
-            if isinstance(suppression, dict):
+            if isinstance(suppression, Mapping):
                 state = suppression.get("state")
             else:
                 state = getattr(suppression, "state", None)
@@ -1067,6 +1074,12 @@ def _read_suppressions(suppressions: Any) -> tuple[list, list[str]]:
             state = None
         if state is not None:
             named = getattr(state, "value", state)
+            # A state in a mapping, as a result read back from its JSON holds
+            # one, is text or nothing: any other value is no state SARIF defines.
+            if isinstance(suppression, Mapping) and not isinstance(named, str):
+                if _STATE_NOT_DEFINED not in problems:
+                    problems.append(_STATE_NOT_DEFINED)
+                continue
             if isinstance(named, str) and named not in _DEFINED_SUPPRESSION_STATES:
                 if _STATE_NOT_DEFINED not in problems:
                     problems.append(_STATE_NOT_DEFINED)
