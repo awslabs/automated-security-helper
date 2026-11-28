@@ -118,6 +118,37 @@ TEXT_SECTION = [
 
 HTML_SECTION_OPEN = '<div class="notice"><h3>Configuration support</h3>'
 
+#: Exactly what the HTML report writes for the three notices of the helpers.
+HTML_SECTION = "".join(
+    [
+        HTML_SECTION_OPEN,
+        f"<p>{html.escape(INTRO)}</p>",
+        "<ul>",
+        f"<li><strong>Unsupported:</strong> {html.escape(CPU_MESSAGE)}",
+        "<ul>",
+        f"<li>Found: {html.escape(CPU_FOUND)}</li>",
+        f"<li>{html.escape(ON_THIS_MACHINE)}:",
+        f"<ul><li>{html.escape(COMPAT_RUNTIME)}</li></ul></li>",
+        f"<li>{html.escape(ELSEWHERE)}:",
+        "<ul>",
+        f"<li>{html.escape(ARM64_HOST)}</li>",
+        f"<li>{html.escape(CI_RUNNER)}</li>",
+        "</ul></li>",
+        f'<li><a href="{html.escape(CPU_LINK)}">Details</a></li>',
+        "</ul></li>",
+        f"<li><strong>Degraded:</strong> {html.escape(SANDBOX_MESSAGE)}",
+        "<ul>",
+        f"<li>Found: {html.escape(SANDBOX_FOUND)}</li>",
+        f"<li>{html.escape(ON_THIS_MACHINE)}:",
+        f"<ul><li>{html.escape(NEWER_KERNEL)}</li></ul></li>",
+        f'<li><a href="{html.escape(SANDBOX_LINK)}">Details</a></li>',
+        "</ul></li>",
+        f"<li><strong>Polyfilled:</strong> {html.escape(POLYFILL_MESSAGE)}",
+        f' <a href="{html.escape(POLYFILL_LINK)}">Details</a></li>',
+        "</ul></div>",
+    ]
+)
+
 #: Text a results file can hold that a report must show and never obey.
 HOSTILE = (
     "**bold** [x](y) | @someone <img onerror=alert(1)> red \x1b[31mtext\nnext line"
@@ -140,6 +171,17 @@ def _text(model, context, **options):
 
 def _html(model, context):
     return HtmlReporter(context=context).report(model)
+
+
+def _html_section(report):
+    """The "Configuration support" notice, from its heading to the end of its div.
+
+    The page also dumps the scan's metadata at its foot, which holds every text the
+    results file recorded as escaped text, so a check for a text anywhere in the page
+    cannot tell the notice from that dump.
+    """
+    start = report.index(HTML_SECTION_OPEN)
+    return report[start : report.index("</div>", start) + len("</div>")]
 
 
 #: What a polyfill that recorded something ASH read says on its one line.
@@ -338,8 +380,13 @@ class TestHtml:
         ]
         assert order == sorted(order)
 
-    def test_each_part_of_a_notice_is_listed(self, test_plugin_context):
+    def test_the_notice_holds_exactly_what_the_run_recorded(self, test_plugin_context):
         report = _html(three_notices_model(), test_plugin_context)
+
+        assert _html_section(report) == HTML_SECTION
+
+    def test_each_part_of_a_notice_is_listed(self, test_plugin_context):
+        section = _html_section(_html(three_notices_model(), test_plugin_context))
 
         for text in (
             CPU_MESSAGE,
@@ -354,9 +401,9 @@ class TestHtml:
             ON_THIS_MACHINE,
             ELSEWHERE,
         ):
-            assert html.escape(text) in report, text
+            assert html.escape(text) in section, text
         for link in (CPU_LINK, SANDBOX_LINK, POLYFILL_LINK):
-            assert f'<a href="{link}">Details</a>' in report
+            assert f'<a href="{link}">Details</a>' in section
 
     def test_a_polyfilled_notice_is_one_list_item(self, test_plugin_context):
         report = _html(three_notices_model(), test_plugin_context)
@@ -413,7 +460,7 @@ class TestHtml:
         report = _html(model, test_plugin_context)
 
         assert "<img onerror" not in report
-        assert "&lt;img onerror=alert(1)&gt;" in report
+        assert "&lt;img onerror=alert(1)&gt;" in _html_section(report)
         assert "\x1b" not in report
 
     def test_a_docs_reference_that_is_not_a_page_gets_no_link(
