@@ -414,7 +414,9 @@ def _open_state_dir(directory: Path, *, report: bool = True) -> Optional[int]:
         if not stat.S_ISDIR(status.st_mode):
             raise OSError("not a directory")
         if status.st_uid != os.geteuid():
-            ASH_LOGGER.debug(f"Not using {directory}: it belongs to another user")
+            ASH_LOGGER.debug(
+                "Not using the ASH state directory: it belongs to another user"
+            )
             if report:
                 _say_state_dir_unused("belongs to another user")
             raise OSError("not ours")
@@ -497,7 +499,8 @@ def record_container(
         # (a file, or a path this user cannot reach), the shared reason follows,
         # once per process; a path that is not there says nothing.
         ASH_LOGGER.debug(
-            f"Not recording container {name}: could not create {directory}: {e}"
+            f"Not recording container {name}: could not create the ASH state "
+            f"directory: {e.strerror or type(e).__name__}"
         )
         _say_state_dir_unused(_why_the_state_dir_was_not_opened(directory))
         return None
