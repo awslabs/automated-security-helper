@@ -472,6 +472,15 @@ class ScanExecutionEngine:
         # mask there too, as the load's own lines name it, inside a longer
         # module name as well.
         masked_scope = masked_module_scope(shown)
+
+        def holds_masked_form(module: str) -> bool:
+            # The scope above, asked of one module name: would any of its text be
+            # hidden? The record of the off-host classes this scan leaves out shows
+            # such a module as its mask. The config layer cannot import the plugin
+            # loader, so the answer is built here and handed over.
+            with masked_module_names(masked_scope):
+                return without_masked_modules(module) != module
+
         with masked_module_names(masked_scope):
             self.plugins = {
                 "converter": ash_plugin_manager.plugin_modules(
@@ -557,13 +566,22 @@ class ScanExecutionEngine:
             self._context.config, offered, ash_plugin_modules
         )
         # The filter above kept only the classes this scan's own modules bring in,
-        # so each class that step left out is a class this scan lost. Recorded on the
-        # config beside the entries confine_plugin_modules dropped, which is what the
-        # scan phase copies into the results, so the loss reaches the completeness
-        # verdict and not only a log line. Only here: `ash plugin list` and
-        # `ash report` call the function alone.
+        # so a class that step left out is a class this scan lost, unless it is only
+        # the base of a class the scan runs and no module the scan loads lists it: a
+        # package of subclasses imports its bases, and the operator named the
+        # package. Recorded on the config beside the entries confine_plugin_modules
+        # dropped, which is what the scan phase copies into the results, so the loss
+        # reaches the completeness verdict and not only a log line. Only here:
+        # `ash plugin list` and `ash report` call the function alone. The modules
+        # the scan loads are the two lists imported above, and the record shows a
+        # module as the log lines above show it.
         record_dropped_off_host_plugins(
-            self._context.config, offered, self.plugins, shown
+            self._context.config,
+            offered,
+            self.plugins,
+            shown,
+            loaded_modules=combined_plugin_modules,
+            holds_masked_form=holds_masked_form,
         )
 
         # The plugin modules are loaded, so every reporter's declared destination

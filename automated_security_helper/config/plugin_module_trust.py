@@ -80,8 +80,11 @@ also kept when a trusted entry names the base's module or a package around it.
 One warning names each dropped class and its package, and ``ScanExecutionEngine``
 records each of them on the config as well (``record_dropped_off_host_plugins``),
 under the module that defines it, so the results and the completeness verdict name
-it as they name a dropped entry; ``ash plugin list`` and ``ash report`` call the
-function alone and record nothing. A config with no
+it as they name a dropped entry. A base that only a class the scan runs derives
+from, and that no module the scan loads lists, is warned about and not recorded: a
+package of subclasses imports the class it subclasses, and the operator named the
+package. ``ash plugin list`` and ``ash report`` call the function alone and record
+nothing. A config with no
 trusted list recorded is built only from the operator's files, so its own
 ``ash_plugin_modules`` are the trusted entries. The check runs for every config,
 because a scan is offered every class registered in the process so far: under
@@ -2102,17 +2105,66 @@ def drop_untrusted_off_host_plugins(
     return selected
 
 
-def _shown_module(module: str, shown: Optional[Mapping[str, str]]) -> str:
+def _shown_module(
+    module: str,
+    shown: Optional[Mapping[str, str]],
+    holds_masked_form: Optional[Callable[[str], bool]] = None,
+) -> str:
     """``module`` as a run that names its plugin modules by ``shown`` writes it.
 
     A module that an entry read from the environment is, or lies inside, is that
     entry's label (``<value>``) alone: a value read from the environment is not
     printed, and neither is the rest of a module name that starts with it.
+
+    The engine's own log lines hide more than that (``masked_module_scope`` in
+    ``plugins/loader.py``): the package around such an entry, and a module name that
+    holds the entry's value inside a longer name. ``holds_masked_form`` is the
+    engine's answer, for one module name, to whether that scope would hide any text
+    of it; this layer does not import the plugin loader, so the engine builds the
+    question where it builds the scope. A module it says is hidden is shown as the
+    label the run gives its masked entries, whole, so the record prints no more of
+    the value than a log line does. Without it only the first rule applies.
     """
-    for name, label in (shown or {}).items():
-        if label != name and _within(module, name):
+    masked = [(name, label) for name, label in (shown or {}).items() if label != name]
+    for name, label in masked:
+        if _within(module, name):
             return label
+    if masked and holds_masked_form is not None and holds_masked_form(module):
+        return masked[0][1]
     return module
+
+
+def _bases_of_selected_classes(
+    selected: Mapping[str, Sequence[type]],
+) -> FrozenSet[int]:
+    """The ``id`` of each class a selected class derives from, of any plugin type.
+
+    A selected class is the first entry of its own ``__mro__`` and is left out of
+    this: a class is not a base of itself.
+    """
+    return frozenset(
+        id(base)
+        for classes in selected.values()
+        for cls in classes
+        for base in getattr(cls, "__mro__", ())[1:]
+    )
+
+
+def _listed_by_loaded(cls: type, loaded: Sequence[str]) -> bool:
+    """Whether a module of ``loaded`` lists ``cls`` in ``ASH_SCANNERS``,
+    ``ASH_REPORTERS`` or ``ASH_CONVERTERS``.
+
+    Read from ``sys.modules`` as ``drop_untrusted_off_host_plugins`` reads the
+    trusted modules' lists: a module that is not imported lists nothing, and
+    nothing is imported here.
+    """
+    for name in loaded:
+        imported = sys.modules.get(name)
+        for attribute in _PLUGIN_LISTS:
+            entries = getattr(imported, attribute, None) or []
+            if any(cls is entry for entry in entries):
+                return True
+    return False
 
 
 def record_dropped_off_host_plugins(
@@ -2120,27 +2172,53 @@ def record_dropped_off_host_plugins(
     offered: Mapping[str, Sequence[type]],
     selected: Mapping[str, Sequence[type]],
     shown: Optional[Mapping[str, str]] = None,
+    *,
+    loaded_modules: Iterable[object] = (),
+    holds_masked_form: Optional[Callable[[str], bool]] = None,
 ) -> None:
-    """Keep on ``config`` each class ``drop_untrusted_off_host_plugins`` left out.
+    """Keep on ``config`` each class ``drop_untrusted_off_host_plugins`` left out
+    that the scan asked for.
 
     ``offered`` is what the function was given and ``selected`` what it returned, by
-    plugin type: a class in the first and not in the second was dropped.
+    plugin type: a class in the first and not in the second was left out.
     ``ScanExecutionEngine`` calls this right after the function, so a scan that loses
     a class reads as incomplete: the scan phase copies the config's record into the
     results, where the completeness verdict reads it. ``ash plugin list`` and
     ``ash report`` call the function alone and record nothing, and with no config
     there is nothing to record on.
 
+    A class left out is recorded when the scan asked for it, and not when it is only
+    the base of a class the scan runs. A package of subclasses imports the off-host
+    class it subclasses, and a scan is offered every class a module binds, so the
+    selection leaves that base out although the operator named only the package: the
+    subclass runs, and the scan lost nothing it asked for. So a left-out class is not
+    recorded when both hold: a class in ``selected``, of any plugin type, derives from
+    it (it is in that class's ``__mro__``), and no module of ``loaded_modules`` lists
+    it in ``ASH_SCANNERS``, ``ASH_REPORTERS`` or ``ASH_CONVERTERS``. A base that a
+    loaded module lists was asked for, so its drop is recorded even when a subclass
+    of it runs. Every other left-out class is recorded. ``loaded_modules`` are the
+    plugin modules the scan loads, the operator's and the others
+    (``plugin_modules_by_trust``); their lists are read from ``sys.modules`` as
+    ``drop_untrusted_off_host_plugins`` reads the trusted modules'. With none given no
+    list is read, and a base that a selected class derives from is not recorded.
+
     A class is recorded as (the module that defines it, the sends of each off-host
     package the class or one of its bases comes from, joined with ``"; "``), the
     reason ``confine_plugin_modules`` gives an entry that names the same package.
     ``shown`` is how the run names its plugin modules (``merged_module_names``): a
     module an entry read from the environment is, or lies inside, is shown as that
-    entry's label, as the record of a dropped entry shows it, and the config keeps
-    the real name beside the record.
+    entry's label, as the record of a dropped entry shows it. So is a module whose
+    text the run's masked scope would hide (``holds_masked_form``, see
+    ``_shown_module``), so the record hides every form the log lines of the run hide
+    but one: in a process that runs several scans, a form that only an earlier
+    scan's registration masked (``masked_forms_of_module``) is not asked, and a
+    module that holds only such a form is shown as written.
+    The config keeps the real name beside the record.
     """
     if config is None:
         return
+    loaded = split_plugin_modules(list(loaded_modules or ()))
+    bases_of_selected = _bases_of_selected_classes(selected)
     dropped: List[Tuple[str, str]] = []
     real_names: Dict[Tuple[str, str], List[str]] = {}
     for kind, classes in offered.items():
@@ -2149,9 +2227,12 @@ def record_dropped_off_host_plugins(
             packages = _off_host_bases(cls)
             if cls in left_in or not packages:
                 continue
+            if id(cls) in bases_of_selected and not _listed_by_loaded(cls, loaded):
+                # Only the base of a class the scan runs, which nothing asked for.
+                continue
             module = getattr(cls, "__module__", "") or ""
             pair = (
-                _shown_module(module, shown),
+                _shown_module(module, shown, holds_masked_form),
                 "; ".join(OFF_HOST_PLUGIN_SENDS[package] for package in packages),
             )
             dropped.append(pair)
