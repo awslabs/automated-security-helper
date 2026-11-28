@@ -355,6 +355,7 @@ def test_a_total_that_matches_the_buckets_is_silent(
     assert result["severity_counts"]["unknown"] == 0
     assert client_texts(ctx, "warning") == []
     assert_no_ash_warning(capture)
+    assert_nothing_echoed(capture, ctx)
 
 
 def test_a_total_below_the_buckets_counts_the_buckets_and_names_the_file(
