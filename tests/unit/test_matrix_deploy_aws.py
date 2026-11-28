@@ -13,9 +13,9 @@ The collector reads files only. It starts no process, which the last group of te
 holds it to: a process-starting call is replaced with one that fails the test, and the
 desk's stub directory on PATH has to stay unused as well.
 
-Most tests read a copy of the repository's deploy/ directory in a temporary tree, with
-a stand-in for the scanner cells so they need no ASH. The tests at the end read the real
-registers through scripts/_install_routes.py.
+Most tests read a copy of the files the collector opens under deploy/, in a temporary
+tree, with a stand-in for the scanner cells so they need no ASH. The tests at the end
+read the real registers through scripts/_install_routes.py.
 
 Each test imports the script it checks inside the test, so a script that is missing
 fails its own tests and no others.
@@ -95,15 +95,38 @@ def cell(matrices, name, key, column):
     return rows_of(matrices, name)[key].cells[column]
 
 
+#: What the collector opens under deploy/, beyond the templates and the Terraform files
+#: that the fixture finds by their names: the CDK app, the two READMEs and the stack
+#: source the cited facts name, and the construct's package file and two source files.
+LAB_FILES = (
+    "README.md",
+    "cdk/README.md",
+    "cdk/bin/ash.ts",
+    "cdk/lib/ash-agentcore-stack.ts",
+    "cdk-constructs/package.json",
+    "cdk-constructs/src/ash-scan-step.ts",
+    "cdk-constructs/src/types.ts",
+)
+
+
 @pytest.fixture
 def lab(tmp_path):
-    """A copy of the repository's deploy/ directory to damage, with no node_modules."""
+    """The files the collector opens under deploy/, copied to a tree to damage.
+
+    They are copied one by one: a walk of deploy/ would enter deploy/cdk/node_modules
+    and deploy/cdk-constructs/node_modules, and no test may walk a directory that holds
+    one (tests/unit/test_repo_walkers_skip_scratch.py). The templates and each module's
+    Terraform files are found by name at one level, as the collector finds them.
+    """
     root = tmp_path / "tree"
-    shutil.copytree(
-        DEPLOY,
-        root / "deploy",
-        ignore=shutil.ignore_patterns("node_modules", ".terraform"),
-    )
+    copied = [DEPLOY / name for name in LAB_FILES]
+    copied += (DEPLOY / "cdk" / "templates").glob("*.template.json")
+    for variables in (DEPLOY / "terraform" / "modules").glob("*/variables.tf"):
+        copied += variables.parent.glob("*.tf")
+    for source in copied:
+        target = root / "deploy" / source.relative_to(DEPLOY)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
     return root
 
 
