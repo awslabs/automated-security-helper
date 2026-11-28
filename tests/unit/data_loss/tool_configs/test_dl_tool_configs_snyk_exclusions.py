@@ -217,3 +217,113 @@ def test_the_warning_names_the_repeat_that_counts_not_the_one_met_first(
         capture, "sub/.snyk", "'code'", "/exclude", "counts as excluding"
     )
     assert_not_echoed(ash_messages(capture))
+
+
+#: Each body writes ``exclude``, or the ``code`` key of its ``exclude``, twice, and a
+#: YAML merge key (``<<``) brings in at least one of the writings. The writing that
+#: ``yaml.safe_load`` keeps is empty, so the file reads as excluding nothing, while
+#: another writing holds an entry. A file left unlisted would narrow its own scan.
+@pytest.mark.parametrize(
+    ("body", "key", "lines"),
+    [
+        pytest.param(
+            f"<<:\n  exclude:\n    code:\n      - {CANARY}\n"
+            "<<:\n  exclude:\n    code: []\n",
+            "'exclude'",
+            "lines 2 and 6",
+            id="root-two-merge-keys",
+        ),
+        pytest.param(
+            f"exclude:\n  <<:\n    code:\n      - {CANARY}\n  <<:\n    code: []\n",
+            "'code'",
+            "lines 3 and 6",
+            id="exclude-two-merge-keys",
+        ),
+        pytest.param(
+            f"exclude:\n  <<:\n    code:\n      - {CANARY}\n  code: []\n",
+            "'code'",
+            "lines 3 and 5",
+            id="exclude-merged-and-written",
+        ),
+        pytest.param(
+            f"<<:\n  exclude:\n    code:\n      - {CANARY}\nexclude: {{}}\n",
+            "'exclude'",
+            "lines 2 and 5",
+            id="root-merged-and-written",
+        ),
+        pytest.param(
+            f"exclude:\n  <<:\n    - code: []\n    - code:\n        - {CANARY}\n",
+            "'code'",
+            "lines 3 and 4",
+            id="exclude-merge-list",
+        ),
+        pytest.param(
+            f"<<:\n  exclude:\n    code:\n      - {CANARY}\n    code: []\n",
+            "'code'",
+            "lines 3 and 5",
+            id="root-merge-value-repeats-code",
+        ),
+    ],
+)
+def test_a_repeat_made_by_merge_keys_is_named_and_the_file_counts_as_excluding(
+    tmp_path, capture, body, key, lines
+):
+    source = _tree(tmp_path, body.encode("utf-8"))
+    assert tree_exclusion_files(source) == [source / "sub" / ".snyk"]
+    assert_ash_warning_naming(
+        capture,
+        "sub/.snyk",
+        key,
+        "more than once",
+        "counts as excluding",
+        "'<<'",
+        lines,
+    )
+    assert_not_echoed(ash_messages(capture))
+
+
+#: Merge keys that make no second writing of an excluding key. The file is judged
+#: by what ``yaml.safe_load`` reads, as it is without them, and a merge key outside
+#: the root mapping, the ``exclude`` mapping and the mappings they merge is not
+#: followed: it is named when it repeats a key, and the file stays unlisted.
+@pytest.mark.parametrize(
+    ("body", "listed", "needles"),
+    [
+        pytest.param(
+            f"ignore:\n  <<:\n    one: {CANARY}\n  <<:\n    one: {CANARY}\n"
+            "exclude: {}\n",
+            False,
+            ("'<<'", "more than once", "judges the file by its exclude sections"),
+            id="merge-keys-under-another-key",
+        ),
+        pytest.param(
+            f"exclude:\n  <<:\n    iac-drift:\n      - {CANARY}\n",
+            False,
+            (),
+            id="a-merge-that-brings-another-section",
+        ),
+        pytest.param(
+            f"exclude:\n  <<:\n    code:\n      - {CANARY}\n",
+            True,
+            (),
+            id="one-merge-that-brings-code",
+        ),
+        pytest.param(
+            "base: &base\n  code: []\nexclude:\n  <<: [*base, *base]\n",
+            False,
+            (),
+            id="one-mapping-merged-twice-by-alias",
+        ),
+    ],
+)
+def test_a_merge_key_that_brings_in_no_repeat_is_judged_as_before(
+    tmp_path, capture, body, listed, needles
+):
+    source = _tree(tmp_path, body.encode("utf-8"))
+    expected = [source / "sub" / ".snyk"] if listed else []
+    assert tree_exclusion_files(source) == expected
+    if needles:
+        assert_ash_warning_naming(capture, "sub/.snyk", *needles)
+    else:
+        assert_no_ash_warning(capture)
+    assert_not_echoed(ash_messages(capture))
