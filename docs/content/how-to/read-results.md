@@ -259,10 +259,12 @@ their own file give fewer of them:
   SARIF run reads as a scan that found nothing.
 - actionlint, cfn-guard, cfn-nag, guarddog and npm-audit read their tool's standard
   output, so these reasons do not describe them. A cfn-nag report that holds no SARIF
-  run is a template no rule was evaluated against (`not_evaluated`), not a scan that
-  found nothing. hadolint reads standard output too, and gives `results_empty` or
-  `results_no_run` when none of it can be used because it holds only white space or holds
-  no run. It gives no reason when the output is only a byte-order mark or `null`.
+  run is a template no rule was evaluated against (`not_evaluated`), and a guarddog
+  document with no results object is a failed target (`targets_failed`); neither reads
+  as a scan that found nothing. hadolint reads standard output too, and gives
+  `results_empty` or `results_no_run` when none of it can be used because it holds only
+  white space or holds no run. It gives no reason when the output is only a byte-order
+  mark or `null`.
 
 Some scanners also name the failures of their own checks, such as a
 config file that does not exist or that ASH will not run the tool with, an ignore file

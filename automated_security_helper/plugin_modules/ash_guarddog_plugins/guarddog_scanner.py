@@ -1900,6 +1900,12 @@ class GuardDogScanner(ScannerPluginBase[GuardDogScannerConfig]):
         if errors:
             joined = "; ".join(f"{k}: {v}" for k, v in sorted(errors.items()))
             return document, f"reported errors, so some rules did not run: {joined}"
+        # A package nothing matched still has a results object (an empty one, or one
+        # with an empty entry for each rule). Without one the document is not a
+        # result: the converter reads a missing or misshapen one as no matches, and
+        # the package read as clean.
+        if not isinstance(document.get("results"), dict):
+            return None, "printed JSON that holds no results object"
         return document, None
 
     def _verify_manifest(
@@ -1939,11 +1945,22 @@ class GuardDogScanner(ScannerPluginBase[GuardDogScannerConfig]):
         for entry in entries:
             if not isinstance(entry, dict):
                 continue
-            result: Dict[str, Any] = (
-                entry["result"] if isinstance(entry.get("result"), dict) else {}
-            )
-            for key, value in guarddog_errors(result).items():
+            has_result = isinstance(entry.get("result"), dict)
+            result: Dict[str, Any] = entry["result"] if has_result else {}
+            reported = guarddog_errors(result)
+            for key, value in reported.items():
                 problems.append(f"{entry.get('dependency')}: {key}: {value}")
+            # As for a package's document in _scan_package: a result with no
+            # results object is not a result, and the dependency was not checked.
+            # One that reports errors is already a problem, with better words.
+            if (
+                has_result
+                and not reported
+                and not isinstance(result.get("results"), dict)
+            ):
+                problems.append(
+                    f"{entry.get('dependency')}: printed JSON that holds no results object"
+                )
         if problems:
             # Kept as a failure even with entries present: a dependency GuardDog
             # could not fetch or analyze is one it did not check.
