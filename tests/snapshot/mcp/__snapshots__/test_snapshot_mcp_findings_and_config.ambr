@@ -682,6 +682,8 @@
       'default_scanners': dict({
         'add': list([
         ]),
+        'exclude': list([
+        ]),
         'only': list([
         ]),
       }),
@@ -859,10 +861,14 @@
       'output_formats': list([
       ]),
       'precommit': dict({
-        'add_scanners': list([
-        ]),
-        'only_scanners': list([
-        ]),
+        'default_scanners': dict({
+          'add': list([
+          ]),
+          'exclude': list([
+          ]),
+          'only': list([
+          ]),
+        }),
       }),
       'project_name': 'snapshot-project',
       'reporters': dict({
@@ -1373,6 +1379,8 @@
       'default_scanners': dict({
         'add': list([
         ]),
+        'exclude': list([
+        ]),
         'only': list([
         ]),
       }),
@@ -1550,10 +1558,14 @@
       'output_formats': list([
       ]),
       'precommit': dict({
-        'add_scanners': list([
-        ]),
-        'only_scanners': list([
-        ]),
+        'default_scanners': dict({
+          'add': list([
+          ]),
+          'exclude': list([
+          ]),
+          'only': list([
+          ]),
+        }),
       }),
       'project_name': 'ash-scan',
       'reporters': dict({

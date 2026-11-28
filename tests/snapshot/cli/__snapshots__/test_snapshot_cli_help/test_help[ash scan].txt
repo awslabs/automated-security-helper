@@ -58,40 +58,52 @@
 │ --scanners                  <str>                            Deprecated: use --only-scanners to  │
 │                                                              state the whole selection, or       │
 │                                                              --add-scanners to add to the mode's │
-│                                                              default set. Behavior is unchanged: │
-│                                                              specific scanner names to run       │
-│                                                              (additive to the precommit set in   │
-│                                                              --mode precommit; the whole         │
-│                                                              selection elsewhere). Cannot be     │
-│                                                              combined with --only-scanners.      │
+│                                                              default set. Behavior is unchanged  │
+│                                                              until 4.0: the scanner names to     │
+│                                                              run, added to the set a lower layer │
+│                                                              names (--mode precommit's five, or  │
+│                                                              default_scanners or                 │
+│                                                              precommit.default_scanners in the   │
+│                                                              ASH config) and the whole selection │
+│                                                              where none does. Cannot be combined │
+│                                                              with --only-scanners or             │
+│                                                              --add-scanners.                     │
 │                                                              [env var: ASH_SCANNERS]             │
-│ --exclude-scanners          <str>                            Specific scanner names to exclude   │
-│                                                              from running. Takes precedence over │
-│                                                              scanners parameter.                 │
-│                                                              [env var: ASH_EXCLUDED_SCANNERS]    │
+│ --exclude-scanners          <str>                            Scanner names to leave out of the   │
+│                                                              run, applied after every inclusion  │
+│                                                              (the config's, --only-scanners and  │
+│                                                              --add-scanners), so an excluded     │
+│                                                              scanner never runs. Repeatable,     │
+│                                                              comma lists accepted.               │
+│                                                              [env var: ASH_EXCLUDE_SCANNERS,     │
+│                                                              ASH_EXCLUDED_SCANNERS]              │
 │ --only-scanners             <str>                            Run exactly these scanners: the     │
-│                                                              whole selection, replacing the      │
-│                                                              mode's default set (--mode          │
-│                                                              precommit's five) and the config    │
-│                                                              file's                              │
-│                                                              precommit.only_scanners/add_scanne… │
-│                                                              keys. Repeatable, and each value    │
-│                                                              may name several scanners separated │
-│                                                              by commas, as --scanners accepts.   │
-│                                                              Cannot be combined with             │
+│                                                              whole selection, replacing every    │
+│                                                              enabled scanner, the mode's default │
+│                                                              set (--mode precommit's five) and   │
+│                                                              the config's default_scanners and   │
+│                                                              precommit.default_scanners.         │
+│                                                              Repeatable, and each value may name │
+│                                                              several scanners separated by       │
+│                                                              commas. Cannot be combined with     │
 │                                                              --add-scanners or the deprecated    │
 │                                                              --scanners. --exclude-scanners      │
-│                                                              still removes names from it.        │
+│                                                              still removes names from it. A      │
+│                                                              value that names no scanner is      │
+│                                                              refused.                            │
+│                                                              [env var: ASH_ONLY_SCANNERS]        │
 │ --add-scanners              <str>                            Scanner names to run in addition to │
-│                                                              the selection the mode and config   │
-│                                                              give: in --mode precommit, the five │
-│                                                              default scanners plus the config's  │
-│                                                              precommit keys; elsewhere the same  │
-│                                                              additive meaning as --scanners.     │
+│                                                              the default selection: every        │
+│                                                              enabled scanner, or the mode's      │
+│                                                              default set in --mode precommit,    │
+│                                                              after the config's default_scanners │
+│                                                              and precommit.default_scanners.     │
 │                                                              Repeatable, comma lists accepted.   │
 │                                                              Cannot be combined with             │
-│                                                              --only-scanners. --exclude-scanners │
+│                                                              --only-scanners or the deprecated   │
+│                                                              --scanners. --exclude-scanners      │
 │                                                              still applies last.                 │
+│                                                              [env var: ASH_ADD_SCANNERS]         │
 │ --mode                      <precommit|container|local|nix>  Execution mode preset. 'local'      │
 │                                                              (default) runs the scan in this     │
 │                                                              process with the scanner tools      │
@@ -101,12 +113,14 @@
 │                                                              checkov, cdk-nag, npm-audit, plus   │
 │                                                              any --add-scanners (or the          │
 │                                                              deprecated --scanners); the config  │
-│                                                              file's precommit.only_scanners and  │
-│                                                              the --only-scanners flag replace    │
-│                                                              that set instead. It prints         │
-│                                                              simplified output and no progress   │
-│                                                              display; in workspace mode it       │
-│                                                              changes only the output.            │
+│                                                              file's precommit.default_scanners   │
+│                                                              edits that set (only replaces it,   │
+│                                                              add adds to it, exclude removes     │
+│                                                              from it), and the --only-scanners   │
+│                                                              flag replaces the whole selection.  │
+│                                                              It prints simplified output and no  │
+│                                                              progress display; in workspace mode │
+│                                                              it changes only the output.         │
 │                                                              'container' builds the ASH          │
 │                                                              container image and runs the scan   │
 │                                                              inside it. 'nix' runs the scan      │
@@ -508,7 +522,7 @@
 │                                                                           one with nothing of    │
 │                                                                           its kind to scan, does │
 │                                                                           not trip it by itself, │
-│                                                                           so --scanners and      │
+│                                                                           so --only-scanners and │
 │                                                                           --exclude-scanners     │
 │                                                                           both narrow what is    │
 │                                                                           gated; but a run in    │
@@ -596,8 +610,10 @@
 │                                    every report, the summary counts and the exit code. Findings  │
 │                                    with no file location are kept. When git cannot list the      │
 │                                    changes, everything is reported; when nothing changed inside  │
-│                                    --source-dir, nothing is. Not supported with --mode           │
-│                                    container, which refuses it (exit 5).                         │
+│                                    the scanned directory, nothing is. A workspace scan reads the │
+│                                    changes of each project from that project's own repository,   │
+│                                    and skips a project where nothing changed. Not supported with │
+│                                    --mode container, which refuses it (exit 5).                  │
 │                                    [env var: ASH_CHANGED_FILES_ONLY]                             │
 │ --base-ref                  <str>  Git ref to diff against when --changed-files-only is set.     │
 │                                    [env var: ASH_BASE_REF]                                       │

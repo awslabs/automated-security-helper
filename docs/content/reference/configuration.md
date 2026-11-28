@@ -76,8 +76,8 @@ A key not listed here is ignored, without an error, when the configuration is lo
 | <a id="output_formats"></a>`output_formats` | list of one of `aggregated`, `text`, `flat-json`, `yaml`, `csv`, `html`, `dict`, `junitxml`, `markdown`, `sarif`, `asff`, `ocsf`, `cyclonedx`, `spdx`, `custom`, `github-ghas`, `gitlab-sast`, `gitlab-cyclonedx`, `unused-suppressions`, `aws-security-hub`, `bedrock-summary-reporter`, `cloudwatch-logs`, `s3` | `[]` | Reports to write, by reporter name (for example sarif, markdown, github-ghas): a list, one name, or names separated by commas. Narrows the enabled reporters; it does not enable a disabled one. Empty or null writes every enabled reporter. A --output-formats list on the command line replaces this list. |
 | <a id="mcp-resource-management"></a>`mcp-resource-management` | [section](#section-mcp-resource-management) | see the section | Configuration for MCP server resource management and limits. Also accepted as `mcp_resource_management`. |
 | <a id="workspace"></a>`workspace` | [section](#section-workspace) | see the section | Workspace-mode execution settings. Read from the config resolved for the workspace root; a project's own copy of this block is ignored, because how many projects run at once is not a project's decision. |
-| <a id="precommit"></a>`precommit` | [section](#section-precommit) | see the section | Scanner selection for --mode precommit: only_scanners replaces the mode's default set, add_scanners adds to it; setting both keys at once is refused. The command line's --only-scanners replaces both; --add-scanners and the deprecated --scanners add; --exclude-scanners applies last. Other modes ignore this section. |
-| <a id="default_scanners"></a>`default_scanners` | [section](#section-default_scanners) | see the section | The operator's default scanners, read in every run mode: only replaces the mode's default selection, add extends a mode whose default is a fixed set (today precommit's) and has no effect in a mode with an unbounded default; setting both is refused. Settable only from the defaults, a config file outside every checkout or --config-overrides. The command line and the precommit keys take precedence. |
+| <a id="precommit"></a>`precommit` | [section](#section-precommit) | see the section | Scanner selection for --mode precommit: default_scanners, a plain list or a mapping of only, add and exclude, edits the mode's default set after the operator's default_scanners; setting only and add together is refused. The command line's --only-scanners replaces it; --add-scanners and the deprecated --scanners add; --exclude-scanners applies last. Other modes ignore this section. |
+| <a id="default_scanners"></a>`default_scanners` | [section](#section-default_scanners) | see the section | The operator's default scanners, read in every run mode: a plain list or only replaces the mode's default selection, add extends a mode whose default is a fixed set (today precommit's) and adds no scanner that was not running in a mode that runs every scanner, and exclude removes names from the result; setting only and add together is refused. Settable only from the defaults, a config file outside every checkout or --config-overrides. The command line and precommit.default_scanners take precedence. |
 | <a id="extends"></a>`extends` | string, list of string, or null | `null` | Base config file(s) this config extends: a path, or a list of paths applied in order, relative to this file. Mappings merge key by key; lists and scalars from this file replace the base's. Paths must stay inside the repository being scanned; URLs are refused. Read when the file is loaded and not written back when a config is saved. |
 | <a id="patch"></a>`patch` | list of mapping of string to any or null | `null` | RFC 6902 JSON-Patch operations (add, remove, replace, test) applied after this file is merged over its bases. Use 'add' at '/global_settings/suppressions/-' to append to a base's list. Read when the file is loaded and not written back when a config is saved. |
 
@@ -314,8 +314,20 @@ A key not listed here is an error when the configuration is loaded.
 <!-- doctest: options of=precommit -->
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| <a id="precommit.only_scanners"></a>`only_scanners` | list of string | `[]` | The whole scanner selection for precommit mode: run exactly these scanners instead of the mode's default set. The command line's --only-scanners replaces this list; --add-scanners and the deprecated --scanners add to it; --exclude-scanners removes names from it. Cannot be set together with add_scanners. |
-| <a id="precommit.add_scanners"></a>`add_scanners` | list of string | `[]` | Scanner names precommit mode runs in addition to its default set. The command line's --only-scanners replaces this list too; --exclude-scanners removes names from the result. Cannot be set together with only_scanners. |
+| <a id="precommit.default_scanners"></a>`default_scanners` | [section](#section-precommit-default_scanners) | see the section | The scanners precommit mode runs: a plain list or only replaces the mode's default set (after the operator's default_scanners), add adds to it and exclude removes names from it; setting only and add together is refused. The command line's --only-scanners replaces it; --add-scanners and the deprecated --scanners add to it; --exclude-scanners applies last. |
+
+### <a id="section-precommit-default_scanners"></a>`precommit.default_scanners`
+
+What `ash scan --mode precommit` runs (`precommit.default_scanners`).
+
+A key not listed here is an error when the configuration is loaded.
+
+<!-- doctest: options of=precommit.default_scanners -->
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| <a id="precommit.default_scanners.only"></a>`only` | list of string | `[]` | Run exactly these scanners in place of the selection below this section. A plain list given for the whole section is read as this key, and an empty list changes nothing. The command line's --only-scanners replaces it; --add-scanners and the deprecated --scanners add to it; --exclude-scanners removes names from it. Cannot be set together with add. |
+| <a id="precommit.default_scanners.add"></a>`add` | list of string | `[]` | Scanner names to run in addition to the selection below this section. Where that selection already holds every scanner, as a local scan's does, a name adds nothing, and a name that matches no registered scanner selects nothing. Cannot be set together with only. |
+| <a id="precommit.default_scanners.exclude"></a>`exclude` | list of string | `[]` | Scanner names to leave out of the selection, removed after only and add. A name the selection does not hold changes nothing, and naming a scanner here never enables it. An exclude that leaves the selection empty is refused rather than run. Something later in the order that adds the name, such as --add-scanners, brings it back. |
 
 ### <a id="section-default_scanners"></a>`default_scanners`
 
@@ -326,8 +338,9 @@ A key not listed here is an error when the configuration is loaded. In a config 
 <!-- doctest: options of=default_scanners -->
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| <a id="default_scanners.only"></a>`only` | list of string | `[]` | Run exactly these scanners instead of the mode's default selection, in every run mode. The command line's --only-scanners replaces this list; --add-scanners and the deprecated --scanners add to it; --exclude-scanners removes names from it. Cannot be set together with add. |
-| <a id="default_scanners.add"></a>`add` | list of string | `[]` | Scanner names to run in addition to a mode whose default is a fixed set, which today is precommit's. Has no effect in a mode with an unbounded default, and does not narrow one. Cannot be set together with only. |
+| <a id="default_scanners.only"></a>`only` | list of string | `[]` | Run exactly these scanners in place of the selection below this section. A plain list given for the whole section is read as this key, and an empty list changes nothing. The command line's --only-scanners replaces it; --add-scanners and the deprecated --scanners add to it; --exclude-scanners removes names from it. Cannot be set together with add. |
+| <a id="default_scanners.add"></a>`add` | list of string | `[]` | Scanner names to run in addition to the selection below this section. Where that selection already holds every scanner, as a local scan's does, a name adds nothing, and a name that matches no registered scanner selects nothing. Cannot be set together with only. |
+| <a id="default_scanners.exclude"></a>`exclude` | list of string | `[]` | Scanner names to leave out of the selection, removed after only and add. A name the selection does not hold changes nothing, and naming a scanner here never enables it. An exclude that leaves the selection empty is refused rather than run. Something later in the order that adds the name, such as --add-scanners, brings it back. |
 
 ## Plugin sections
 
