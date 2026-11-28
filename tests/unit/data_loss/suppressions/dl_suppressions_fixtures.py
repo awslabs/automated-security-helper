@@ -89,10 +89,9 @@ def plugin_context(tmp_path: Path, config: Optional[AshConfig] = None) -> Plugin
 
 def forget_warnings_already_said() -> None:
     """Start every warn-once receipt of the suppression pass empty, as a new process
-    would have them. A module that keeps none is left alone."""
-    forget = getattr(ash_lock, "forget_scan_receipts", None)
-    if forget is not None:
-        forget()
+    would have them. The reset is called, not looked for: if ash_lock no longer has
+    it, the call raises and the test that asked for it fails."""
+    ash_lock.forget_scan_receipts()
 
 
 def remaining_uris(report: SarifReport) -> List[str]:
