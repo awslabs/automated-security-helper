@@ -4500,6 +4500,39 @@ def _shown_fold_key(key: str, path: Path, data: Any, text: Optional[str]) -> str
 _OpReference = Tuple[int, Tuple[Any, ...], EnvironmentReference]
 
 
+def _merged_key(
+    node: Dict[Any, Any],
+    segment: Any,
+    plugin_settings: Optional[Dict[str, _Setting]],
+) -> Any:
+    """The key of ``node``, a mapping of a merged document, that holds a place a
+    file wrote under ``segment``, or None where ``node`` holds none of them.
+
+    ``segment`` itself, else its ``-``/``_`` twin, by the rule the merge
+    resolves a key with (``_resolve_dict_key``). Directly under a plugin segment,
+    whose declared fields ``plugin_settings`` holds (None anywhere else), also
+    the section the merge joined it into: the first key that is no declared
+    field and whose plugin names overlap ``segment``'s (deep_merge joins every
+    such spelling under the last file's, ``MyScanner`` over a base's
+    ``my-scanner``). The record finds a place the same way
+    (config_validator._record_key); a declared field is never joined, since each
+    file folds a known plugin's section to its declared spelling before the
+    merge (plugin_section_names.fold_known_plugin_sections)."""
+    key = _resolve_dict_key(node, segment)
+    if key in node:
+        return key
+    if plugin_settings is not None and isinstance(segment, str):
+        names = plugin_key_lookup_names(segment)
+        for other in node:
+            if (
+                isinstance(other, str)
+                and other not in plugin_settings
+                and plugin_key_lookup_names(other) & names
+            ):
+                return other
+    return None
+
+
 def _still_describes(document: Any, reference: EnvironmentReference) -> bool:
     """Whether the merged ``document`` still holds ``reference`` at its place.
 
@@ -4557,7 +4590,10 @@ def _still_describes(document: Any, reference: EnvironmentReference) -> bool:
 
 
 def _writes_over(
-    overlay: Any, path: Tuple[Any, ...], model: Optional[type[BaseModel]] = AshConfig
+    overlay: Any,
+    path: Tuple[Any, ...],
+    model: Optional[type[BaseModel]] = AshConfig,
+    onto: Any = None,
 ) -> bool:
     """Whether merging ``overlay``, a mapping, over a document that holds a value
     at ``path`` replaces that value (deep_merge): ``overlay`` holds something at
@@ -4568,9 +4604,17 @@ def _writes_over(
     document's key there is followed (``_keys_merged_over``), and the value is
     replaced when any of them writes it: the merge applies each in turn, so a
     value one of them wrote is not the document's any more. ``model`` walks
-    beside the document, from the whole configuration down. A place the merge
-    kept must stay unmarked, or its reference would lose its rewrite and the
-    record would hold the value.
+    beside the document, from the whole configuration down. ``onto``, when
+    given, is the document ``overlay`` is merged onto, walked beside it too: the
+    document's key for the place is the one ``onto`` holds (``_merged_key``),
+    and the merge resolves each of ``overlay``'s keys against ``onto``'s keys,
+    so a later ``rule_set`` beside a document's ``rule-set`` and ``rule_set``
+    reaches only its own. Without it, or below a place it does not hold, a key
+    is matched from ``path``'s own spelling. Directly under a plugin segment, a
+    section ``overlay`` joins is also merged under each later section of
+    ``onto`` that names the same plugin: the merge joins them first, in
+    ``onto``'s order. A place the merge kept must stay unmarked, or its
+    reference would lose its rewrite and the record would hold the value.
     """
     if not path:
         return True
@@ -4578,12 +4622,39 @@ def _writes_over(
     if not isinstance(overlay, dict) or not isinstance(segment, str):
         return True
     settings = _settings_of(model) if model is not None else {}
+    plugin_segment = model is not None and issubclass(model, _PluginConfigSegment)
+    held = (
+        _merged_key(onto, segment, settings if plugin_segment else None)
+        if isinstance(onto, dict)
+        else None
+    )
+    if held is None:
+        onto = None
+    else:
+        segment = held
     setting = settings.get(segment)
     # The merge reads every applied key's value as the document's field there.
     below = setting.model if setting is not None else None
+    within = onto[segment] if onto is not None else None
+    keys = _keys_merged_over(overlay, segment, model, settings, onto)
+    if any(_writes_over(overlay[key], path[1:], below, within) for key in keys):
+        return True
+    if onto is None or not keys or not plugin_segment or setting is not None:
+        return False
+    # The sections of ``onto`` the first of those keys joins, in ``onto``'s
+    # order: the merge folds each over the one before it (with no model), and
+    # then the overlay's section over them all.
+    names = plugin_key_lookup_names(keys[0])
+    joined = [
+        other
+        for other in onto
+        if isinstance(other, str)
+        and other not in settings
+        and plugin_key_lookup_names(other) & names
+    ]
     return any(
-        _writes_over(overlay[key], path[1:], below)
-        for key in _keys_merged_over(overlay, segment, model, settings)
+        _writes_over(onto[other], path[1:], None, within)
+        for other in joined[joined.index(segment) + 1 :]
     )
 
 
@@ -4592,25 +4663,31 @@ def _keys_merged_over(
     segment: str,
     model: Optional[type[BaseModel]],
     settings: Dict[str, _Setting],
+    onto: Optional[Dict[Any, Any]] = None,
 ) -> List[Any]:
     """The keys of ``overlay`` whose values deep_merge merges over a document's
-    value at ``segment``, the key the document holds it under:
+    value at ``segment``, the key the document holds it under. ``onto``, when
+    given, is that document's mapping at this place:
 
     * for a field ``model`` declares under ``segment``, each of its spellings
       ``overlay`` holds, folded as the merge folds them (a field read whole
-      takes the last);
+      takes the last), whatever spellings the document holds;
     * directly under a plugin segment, for a section it does not declare, each
       undeclared key whose plugin names overlap ``segment``'s
       (``plugin_key_lookup_names``: ``my-scanner``, ``MyScanner`` and
-      ``my_scanner`` are one section, which ends under the last of them);
-    * otherwise ``segment`` itself, and each undeclared key one of whose
-      ``-``/``_`` replacements is ``segment``, read from the later key as the
-      merge reads it (``_resolve_dict_key``), so ``rule_set_v2`` does not reach
-      ``rule-set_v2``.
-
-    The document's own keys are not known here, so a later key the document
-    also holds under that very spelling is still taken as merged over
-    ``segment``.
+      ``my_scanner`` are one section, which ends under the last of them); the
+      merge compares names, never one spelling;
+    * otherwise each undeclared key the merge resolves to ``segment``. With
+      ``onto``, that is resolved as the merge resolves it, against the
+      document's keys but the spellings of each field ``overlay`` sets, which
+      the fields' merge took (``_resolve_dict_key``): a later key the document
+      also holds under that very spelling goes to its own, so a later
+      ``rule_set`` does not reach a document's ``rule-set`` that has a
+      ``rule_set`` beside it. Without ``onto``, ``segment`` itself and each key
+      one of whose ``-``/``_`` replacements is ``segment``, read from the later
+      key as the merge reads it, so ``rule_set_v2`` does not reach
+      ``rule-set_v2``; that takes a later key the document holds under its own
+      spelling as merged over ``segment`` too.
     """
     setting = settings.get(segment)
     if setting is not None:
@@ -4625,6 +4702,21 @@ def _keys_merged_over(
             if isinstance(other, str)
             and other not in settings
             and plugin_key_lookup_names(other) & names
+        ]
+    if onto is not None:
+        # deep_merge's own keys for the rest: the document's, but the
+        # spellings of each field the overlay sets.
+        settled = {
+            spelling
+            for declared in settings.values()
+            if any(key in overlay for key in declared.spellings)
+            for spelling in declared.spellings
+        }
+        keys = dict.fromkeys(key for key in onto if key not in settled)
+        return [
+            key
+            for key in overlay
+            if key not in settings and _resolve_dict_key(keys, key) == segment
         ]
     return [
         key
@@ -4641,18 +4733,22 @@ def _keys_merged_over(
 def _mark_written_over(
     references: List[EnvironmentReference],
     literals: List[EnvironmentReference],
-    layers: Sequence[Tuple[int, int, int, int, Any]],
+    layers: Sequence[Tuple[int, int, int, int, Any, Any]],
     own: Any,
+    own_onto: Any,
 ) -> None:
     """Mark, in place, each value reference of a file's bases that a document
     merged after its base writes over, and each literal entry
     (``EnvironmentReference.literal``) the same way. ``layers`` holds, for each
     base in merge order, the slice of ``references`` and the slice of
-    ``literals`` its subtree read and the document it was merged as; ``own``,
-    the file's own document, is merged last."""
-    for index, (start, end, literal_start, literal_end, _document) in enumerate(layers):
-        later = [layer[-1] for layer in layers[index + 1 :]]
-        later.append(own)
+    ``literals`` its subtree read, the document it was merged as and the
+    document it was merged onto; ``own``, the file's own document, is merged
+    last, onto ``own_onto``. Each later document is judged against the one it
+    was merged onto (``_writes_over``): the merge resolves each of its keys
+    against that document's keys."""
+    for index, (start, end, literal_start, literal_end, *_) in enumerate(layers):
+        later = [(layer[4], layer[5]) for layer in layers[index + 1 :]]
+        later.append((own, own_onto))
         for entries, first, last in (
             (references, start, end),
             (literals, literal_start, literal_end),
@@ -4662,7 +4758,8 @@ def _mark_written_over(
                 if reference.key or reference.written_over:
                     continue
                 if any(
-                    _writes_over(document, tuple(reference.path)) for document in later
+                    _writes_over(document, tuple(reference.path), onto=onto)
+                    for document, onto in later
                 ):
                     entries[position] = replace(reference, written_over=True)
 
@@ -5370,9 +5467,10 @@ def _resolve(
             ops = anchor_patch_operations(ops, real.parent)
         merged: Any = {}
         # For each base, in merge order: the slice of ``state.references`` and
-        # the slice of ``state.literals`` its subtree read, and the document the
-        # merge layered (``_mark_written_over``).
-        layers: List[Tuple[int, int, int, int, Any]] = []
+        # the slice of ``state.literals`` its subtree read, the document the
+        # merge layered, and the document it was layered onto, the merge of the
+        # bases before it (``_mark_written_over``).
+        layers: List[Tuple[int, int, int, int, Any, Any]] = []
         # Followed only where a confine hook can leave something out.
         unconfined: Any = None if state.confine is None else {}
         for base_ref in refs:
@@ -5425,6 +5523,9 @@ def _resolve(
             # still names them in the spelling it wrote. The unconfined view
             # mirrors a document that was folded and logged just above.
             folded = fold_document_scanner_aliases(base_document)
+            # The document this base is merged onto. deep_merge copies, so it
+            # stays as it is for the marking below.
+            onto = merged
             merged = deep_merge(merged, folded, AshConfig)
             layers.append(
                 (
@@ -5433,6 +5534,7 @@ def _resolve(
                     literal_start,
                     len(state.literals),
                     folded,
+                    onto,
                 )
             )
             if unconfined is not None:
@@ -5444,16 +5546,18 @@ def _resolve(
             if owned is not None and base_owned:
                 for segment_key, keys in base_owned.items():
                     owned.setdefault(segment_key, set()).update(keys)
+        own_onto = merged
         merged = deep_merge(merged, own, AshConfig)
         if unconfined is not None:
             unconfined = deep_merge(unconfined, own, AshConfig)
         # Each base reference a document merged after its base writes over is
-        # marked here, at the merge, against the documents the merge layers: a
-        # patch acts between merges, so a rule taken at the end of the chain
-        # from the files' own documents would misjudge a place a later file's
-        # patch moves a base's value over, or a base's own patch removes what a
-        # deeper base wrote.
-        _mark_written_over(state.references, state.literals, layers, own)
+        # marked here, at the merge, against the documents the merge layers and
+        # the ones each was layered onto, whose keys decide where the merge puts
+        # each of its keys: a patch acts between merges, so a rule taken at the
+        # end of the chain from the files' own documents would misjudge a place
+        # a later file's patch moves a base's value over, or a base's own patch
+        # removes what a deeper base wrote.
+        _mark_written_over(state.references, state.literals, layers, own, own_onto)
         if owned is not None and operator_file:
             _owned_plugin_keys(own, owned)
         if ops is not None:

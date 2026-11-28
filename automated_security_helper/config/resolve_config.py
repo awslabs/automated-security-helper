@@ -1318,18 +1318,22 @@ def load_config_file_for_run(
             for reference in document.environment_references
             if reference.key
         }
+        # The document the overlay is merged onto, folded as _layered_over folds
+        # it: the merge resolves each of the overlay's keys against its keys.
+        onto = fold_document_scanner_aliases(document.data, log=False)
         places = {
             place: [
                 (at, anchored)
                 for at, anchored in entries
-                if place in keys or not _writes_over(overlay.data, tuple(at))
+                if place in keys or not _writes_over(overlay.data, tuple(at), onto=onto)
             ]
             for place, entries in places.items()
         }
         displayed = [
             reference
             for reference in displayed
-            if reference.key or not _writes_over(overlay.data, tuple(reference.path))
+            if reference.key
+            or not _writes_over(overlay.data, tuple(reference.path), onto=onto)
         ]
     # Each rewrite at the place the load followed its reference to, through
     # every patch of the chain (document.reference_places).

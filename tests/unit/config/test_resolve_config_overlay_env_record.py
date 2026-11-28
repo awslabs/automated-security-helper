@@ -322,3 +322,43 @@ def test_a_projects_reference_the_operators_file_leaves_alone_is_still_recorded(
     config = _resolve_in_a_workspace(where)
 
     assert _recorded(config)["project_name"] == "${ASH_PROBE_S2_PN}"
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        pytest.param("3b1e", id="inside"),
+        pytest.param("op-3b1e", id="equal"),
+        pytest.param("limit-5b2c", id="control"),
+    ],
+)
+def test_a_projects_reference_beside_its_own_keys_twin_the_operators_file_writes_is_recorded(
+    tmp_path, monkeypatch, held
+):
+    """A project reads ``rule-set.limit`` of a plugin's options from a variable and
+    also writes ``rule_set``, the ``-``/``_`` twin of ``rule-set``, and the
+    operator's file writes ``rule_set.limit``. The workspace merge takes the
+    operator's ``rule_set`` to the project's own ``rule_set``, its exact spelling,
+    so ``rule-set.limit`` keeps the project's value: the record holds the project's
+    reference there and the operator's text under ``rule_set``, whatever the
+    variable holds (``inside``: its value is part of the operator's text;
+    ``equal``: it is that text; ``control``: it is neither)."""
+    monkeypatch.setenv("ASH_PROBE_S2_LIMIT", held)
+    where = _workspace(
+        tmp_path,
+        "scanners:\n  my-scanner:\n    options:\n"
+        "      rule-set:\n        limit: ${ASH_PROBE_S2_LIMIT}\n"
+        "      rule_set:\n        other: 1\n",
+        "scanners:\n  my-scanner:\n    options:\n"
+        "      rule_set:\n        limit: op-3b1e\n",
+    )
+
+    config = _resolve_in_a_workspace(where)
+
+    # The control: the resolve read its own value at the place.
+    _read_its_own_value(
+        config, held, ("scanners", "my-scanner", "options", "rule-set", "limit")
+    )
+    options = _recorded(config)["scanners"]["my-scanner"]["options"]
+    assert options["rule-set"]["limit"] == "${ASH_PROBE_S2_LIMIT}", options
+    assert options["rule_set"] == {"other": 1, "limit": "op-3b1e"}, options

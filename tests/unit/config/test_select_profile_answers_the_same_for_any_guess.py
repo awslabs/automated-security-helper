@@ -1003,3 +1003,71 @@ def test_a_test_op_after_an_op_that_breaks_the_document_answers_the_same_for_any
     # A boolean, so a failure does not print the value.
     same = _answers_the_same(select, ops_for, "markdown", OTHER)
     assert same, "the response tells a right guess from a wrong one"
+
+
+#: A plugin option a base reads beside its own key's ``-``/``_`` twin, as a patch
+#: names it: the dump an op applies to keys an undeclared plugin's section as its
+#: files wrote it.
+LIMIT = "/scanners/my-scanner/options/rule-set/limit"
+LIMIT_VALUE = "ash-canary-4c1a-0123456789"
+
+
+@pytest.mark.parametrize(
+    "from_the_environment",
+    [
+        pytest.param(True, id="read-beside-its-twin"),
+        pytest.param(False, id="literal-control"),
+    ],
+)
+def test_a_test_op_at_a_bases_value_beside_its_own_keys_twin_answers_the_same_for_any_guess(
+    select_for, tmp_path, monkeypatch, from_the_environment
+):
+    """A profile extends a base that reads ``rule-set.limit`` from a variable and
+    also writes ``rule_set``, the ``-``/``_`` twin of ``rule-set``, and the profile
+    writes ``rule_set.limit``. The merge takes the profile's ``rule_set`` to the
+    base's own ``rule_set``, so ``rule-set.limit`` keeps the variable's value, and
+    that is the profile's only place read from the environment. A ``test`` op reads
+    the configuration as its files wrote it, which is the reference there, so the
+    value the place holds (the right guess) and another of its length (the wrong
+    one) are answered alike. The control is the base that writes the value as text:
+    a right guess binds the profile and a wrong one is refused."""
+    monkeypatch.setenv("ASH_PROBE_LIMIT", LIMIT_VALUE)
+    written = "${ASH_PROBE_LIMIT}" if from_the_environment else LIMIT_VALUE
+    (tmp_path / "base.yaml").write_text(
+        "scanners:\n  my-scanner:\n    options:\n"
+        f"      rule-set:\n        limit: {written}\n"
+        "      rule_set:\n        other: 1\n",
+        encoding="utf-8",
+    )
+    select = select_for(
+        "extends: base.yaml\n"
+        "scanners:\n  my-scanner:\n    options:\n"
+        "      rule_set:\n        limit: later-3b1e\n" + _runtime_overrides_block(LIMIT)
+    )
+    right = LIMIT_VALUE
+    wrong = LIMIT_VALUE.replace("4c1a", "0000")
+
+    def ops_for(guess: str) -> List[Dict[str, Any]]:
+        return [{"op": "test", "path": LIMIT, "value": guess}]
+
+    # A boolean, so a failure does not print the value.
+    same = _answers_the_same(select, ops_for, right, wrong)
+    if from_the_environment:
+        assert same, "the response tells a right guess from a wrong one"
+        # The uniform answer is the pipeline's own: the patch's refusal, for
+        # both, and not a refusal made before the op is read.
+        assert _is_a_patch_answer(select(ops_for(right))), (
+            "the right guess got no patch answer"
+        )
+        assert _is_a_patch_answer(select(ops_for(wrong))), (
+            "the wrong guess got no patch answer"
+        )
+        assert select(ops_for(right))["success"] is False
+    else:
+        assert not same, "the control: the answer does not depend on the guess"
+        assert select(ops_for(right))["success"] is True, (
+            "the control: the right guess did not bind the profile"
+        )
+        assert select(ops_for(wrong))["success"] is False, (
+            "the control: the wrong guess was not refused"
+        )

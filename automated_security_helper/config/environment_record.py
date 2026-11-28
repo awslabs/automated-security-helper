@@ -166,10 +166,12 @@ class EnvironmentReference:
     #: compared.
     anchored: Optional[Tuple[str, str]] = dataclass_field(default=None, compare=False)
     #: Set where a document of the chain merged after this reference's file
-    #: writes its place (config_sources._mark_written_over): the configuration
-    #: holds that document's value there, whatever it is, so no view, record or
-    #: session copy describes the place by this reference. It stays one of the
-    #: chain's reads, so redaction still masks its value. Not compared.
+    #: writes its place, or joins its plugin section with a later section of
+    #: the document it is merged onto that writes it
+    #: (config_sources._mark_written_over): the configuration holds that value
+    #: there, whatever it is, so no view, record or session copy describes the
+    #: place by this reference. It stays one of the chain's reads, so redaction
+    #: still masks its value. Not compared.
     written_over: bool = dataclass_field(default=False, compare=False)
     #: A display-only entry for a literal relative path that a file whose own
     #: path came from the environment wrote, and the anchoring took from that
@@ -887,6 +889,12 @@ def _renamed_keys(
     return renamed
 
 
+#: One mapping the display walk went through that holds two keys with one
+#: normal form: the depth of its keys, the key the walk is below, and every
+#: spelling of that form the mapping holds (``_Index._references_at``).
+_Pin = Tuple[int, str, FrozenSet[str]]
+
+
 class _Index:
     def __init__(
         self,
@@ -993,26 +1001,48 @@ class _Index:
         self,
         table: Dict[Tuple[PathSegment, ...], List[EnvironmentReference]],
         path: Tuple[PathSegment, ...],
-        pinned: Tuple[Tuple[int, str], ...],
+        pinned: Tuple[_Pin, ...],
     ) -> Sequence[EnvironmentReference]:
-        """The references of ``table`` at ``path``, narrowed by ``pinned``: the
-        (depth, key) pairs of the mappings the walk went through that hold two
-        keys with one normal form (``AWS_Region`` and ``aws_region``). A
-        reference is read into one of those keys' values only when its own path
-        names that key, ``-`` and ``_`` folded and the case kept; with no such
-        pair the lookup is the case-insensitive one."""
+        """The references of ``table`` at ``path``, narrowed by ``pinned``: one
+        ``_Pin`` for each mapping the walk went through that holds two keys with
+        one normal form (``AWS_Region`` and ``aws_region``, ``rule-set`` and
+        ``rule_set``). A reference is read into one of those keys' values only
+        when its own path names that key as the merge resolves a key among them
+        (config_sources._resolve_dict_key): its own spelling, else its ``-``/``_``
+        replacements in that order, the case kept. So a reference beside its own
+        key's twin is read into its own key only, where the record writes it too
+        (config_validator._record_key), and the later text under the twin is
+        shown as written whatever it holds. With no such pair the lookup is the
+        case-insensitive one."""
         found = table.get(path, ())
         if not pinned or not found:
             return found
 
-        def names(reference: EnvironmentReference, depth: int, key: str) -> bool:
+        def names(
+            reference: EnvironmentReference,
+            depth: int,
+            key: str,
+            spellings: FrozenSet[str],
+        ) -> bool:
             segment = reference.path[depth] if len(reference.path) > depth else None
-            return isinstance(segment, str) and segment.replace("-", "_") == key
+            if not isinstance(segment, str):
+                return False
+            for spelling in (
+                segment,
+                segment.replace("-", "_"),
+                segment.replace("_", "-"),
+            ):
+                if spelling in spellings:
+                    return spelling == key
+            return False
 
         return [
             reference
             for reference in found
-            if all(names(reference, depth, key) for depth, key in pinned)
+            if all(
+                names(reference, depth, key, spellings)
+                for depth, key, spellings in pinned
+            )
         ]
 
     def _list_made_from(
@@ -1020,7 +1050,7 @@ class _Index:
         item: Any,
         path: Tuple[PathSegment, ...],
         exact: Tuple[PathSegment, ...],
-        pinned: Tuple[Tuple[int, str], ...],
+        pinned: Tuple[_Pin, ...],
     ) -> Optional[Tuple[EnvironmentReference, int]]:
         """The reference a file wrote at the place of a list itself, which resolved
         to one string, and how many of the list's first entries the field made of
@@ -1052,21 +1082,22 @@ class _Index:
         item: Any,
         path: Tuple[PathSegment, ...],
         exact: Optional[Tuple[PathSegment, ...]] = None,
-        pinned: Tuple[Tuple[int, str], ...] = (),
+        pinned: Tuple[_Pin, ...] = (),
     ) -> Any:
         exact = path if exact is None else exact
         if isinstance(item, dict):
             renamed = _renamed_keys(item, self._references_at(self.keys, path, pinned))
-            normals: Dict[Any, int] = {}
+            normals: Dict[Any, List[str]] = {}
             for key in item:
-                normal = _normal(key if isinstance(key, str) else str(key))
-                normals[normal] = normals.get(normal, 0) + 1
+                spelled = key if isinstance(key, str) else str(key)
+                normals.setdefault(_normal(spelled), []).append(spelled)
             result: Dict[Any, Any] = {}
             for key, value in item.items():
                 spelled = key if isinstance(key, str) else str(key)
                 below = pinned
-                if normals[_normal(spelled)] > 1:
-                    below = (*pinned, (len(path), spelled.replace("-", "_")))
+                same = normals[_normal(spelled)]
+                if len(same) > 1:
+                    below = (*pinned, (len(path), spelled, frozenset(same)))
                 recorded = self.record(
                     value,
                     (*path, _normal(spelled)),
@@ -1144,7 +1175,7 @@ class _Index:
         text: Any,
         path: Tuple[PathSegment, ...],
         exact: Tuple[PathSegment, ...],
-        pinned: Tuple[Tuple[int, str], ...],
+        pinned: Tuple[_Pin, ...],
     ) -> Any:
         """The string ``text`` at ``path``, read against the references there.
 
@@ -1173,7 +1204,7 @@ class _Index:
         member: Any,
         path: Tuple[PathSegment, ...],
         exact: Tuple[PathSegment, ...],
-        pinned: Tuple[Tuple[int, str], ...] = (),
+        pinned: Tuple[_Pin, ...] = (),
     ) -> Any:
         """One member of a set at ``path``: read against the references at an
         unknown position there (the entry's own shape), and shown as the
