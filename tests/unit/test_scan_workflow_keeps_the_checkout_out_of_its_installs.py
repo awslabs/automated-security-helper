@@ -48,9 +48,15 @@ is a sibling of the checkout.
    outside the checkout. Controls: a frozen fixed command passes and the frozen pre-fix
    command fails the same predicate, so the predicate can tell them apart.
 
-Steps are located by content, not by name, so a renamed or merged step is still checked,
-and so is a step added later. ``test_the_install_steps_found_install_grype_and_syft`` fails
-if the locator stops finding the Install Grype and Install Syft steps.
+Steps are located by the commands in their run text, not by name or by their comments.
+So a renamed or merged step is still checked, and so is a step added later, while a
+step whose comments alone name ``uv run`` or python is not taken for one that runs it.
+A ``#!`` line is read like a command, since it names the interpreter of a script the
+step may write and run.
+``test_the_install_steps_found_install_grype_and_syft`` fails if the locator stops
+finding the Install Grype and Install Syft steps, and
+``TestTheLocatorReadsCommandsNotComments`` fails if it reads comments again or stops
+reading ``#!`` lines.
 
 What it does not cover
 ----------------------
@@ -92,12 +98,44 @@ def _workflow_and_job() -> tuple[ga.Workflow, dict[str, Any]]:
     return workflow, workflow.jobs[JOB_ID]
 
 
+def _is_searched(line: str) -> bool:
+    """Whether the locator searches ``line`` of a step's run text.
+
+    It leaves out a line whose first non-blank character is ``#``, unless the line's
+    first non-blank characters are ``#!``; ``_run_contains`` says why. The
+    real-workflow row of ``TestTheLocatorReadsCommandsNotComments`` reads lines by
+    this rule too, so the two cannot disagree about which lines to read.
+    """
+    stripped = line.lstrip(" \t")
+    return not stripped.startswith("#") or stripped.startswith("#!")
+
+
+def _run_contains(run: str, fragment: str) -> bool:
+    """Whether ``fragment`` is on a line of a step's run text, leaving comments out.
+
+    A line whose first non-blank character is ``#`` is a comment to bash and runs
+    nothing, so it is left out, unless its first non-blank characters are ``#!``. A
+    ``#!`` line is kept because it names the interpreter a script runs under. The line
+    that opens a heredoc may be a command, such as ``cat``, that only writes a script;
+    a step that then runs the script starts the interpreter the script's ``#!`` line
+    names, which may be named on no other line. Other heredoc body lines that start
+    with ``#`` are left out, as they are comments in python and shell scripts. A ``#``
+    line inside a quoted string that spans lines is left out as well, though bash reads
+    it as part of the string. A ``#!`` line is kept even at the top of a run text,
+    where bash reads it as a comment. Only whole-line comments are left out: a ``#``
+    later in a line starts a comment or not as bash quoting decides, so that line is
+    searched whole. The locator may then find a step too many, which shows as a failing
+    row, rather than one too few, which would leave a step unchecked.
+    """
+    return any(fragment in line for line in run.split("\n") if _is_searched(line))
+
+
 def _steps_whose_run_contains(fragment: str) -> list[str]:
     _, job = _workflow_and_job()
     return [
         str(step.get("name"))
         for step in job.get("steps") or []
-        if fragment in str(step.get("run") or "")
+        if _run_contains(str(step.get("run") or ""), fragment)
     ]
 
 
@@ -453,4 +491,166 @@ class TestOnlyTheAshStepsSeeTheConfig:
         with_config = [c for c in calls if c["env"].get("ASH_CONFIG") not in (None, "")]
         assert not with_config, (
             f"step {step_name!r} runs with ASH_CONFIG set:\n" + run.describe()
+        )
+
+
+# Run texts planted for the locator: each holds its fragment only on a comment line,
+# or on a line bash runs. Planted, so these rows do not move when the workflow does.
+_FRAGMENT_ONLY_IN_A_COMMENT = [
+    pytest.param(
+        "uv run",
+        "set -euo pipefail\n"
+        'if [ -n "${ASH_CONFIG:-}" ]; then\n'
+        "  # `uv run` would read the checkout's uv settings, so this uses uvx.\n"
+        '  uvx --from "${ASH_UVX_SOURCE}" ash --help\n'
+        "fi\n",
+        id="uv run on an indented comment line",
+    ),
+    pytest.param(
+        "python",
+        "set -euo pipefail\n"
+        "# No python is started here: jq reads the results file.\n"
+        'jq -r .metadata "${RESULTS_PATH}"\n',
+        id="python on a comment line",
+    ),
+    pytest.param(
+        "ash dependencies install",
+        "set -euo pipefail\n"
+        "add_to_path() {\n"
+        "    # `ash dependencies install` ran in an earlier step.\n"
+        '    echo "${ASH_TOOL_BIN}" >> "$GITHUB_PATH"\n'
+        "}\n"
+        "add_to_path\n",
+        id="ash dependencies install on a comment line",
+    ),
+]
+_FRAGMENT_ON_A_COMMAND_LINE = [
+    pytest.param(
+        "uv run",
+        "set -euo pipefail\n"
+        'uv run --no-config --no-project --with "${ASH_UVX_SOURCE}" -- \\\n'
+        "  python -I -m automated_security_helper.utils.content_databases"
+        " cache-key grype-db\n",
+        id="uv run on a command line",
+    ),
+    pytest.param(
+        "uv run",
+        'uv run --no-config --no-project -- python -I -c "print(1)"  # note\n',
+        id="uv run on a command line with a trailing comment",
+    ),
+    pytest.param(
+        "uv run",
+        'echo "#" && uv run --no-config --no-project -- python -I -c "print(1)"\n',
+        id="uv run after a quoted hash on its line",
+    ),
+    pytest.param(
+        "python",
+        "python -I - <<'PY'\n"
+        "# python reads this body from its standard input.\n"
+        "import json\n"
+        "print(json.dumps({}))\n"
+        "PY\n",
+        id="python opening a heredoc whose body has a comment line",
+    ),
+]
+
+# A step that writes a script with cat and then runs it. Its fragment is only on the
+# script's #! line, which names the interpreter the script runs under: the line that
+# opens the heredoc holds cat. Planted like the texts above.
+_FRAGMENT_ONLY_ON_A_SHEBANG_LINE = [
+    pytest.param(
+        "uv run",
+        "set -euo pipefail\n"
+        "cat > \"${RUNNER_TEMP}/helper\" <<'EOF'\n"
+        "#!/usr/bin/env -S uv run --script\n"
+        "import sys\n"
+        "print(sys.version)\n"
+        "EOF\n"
+        'chmod +x "${RUNNER_TEMP}/helper"\n'
+        '"${RUNNER_TEMP}/helper"\n',
+        id="uv run only on the shebang line of a script the step runs",
+    ),
+    pytest.param(
+        "python",
+        "set -euo pipefail\n"
+        "cat > \"${RUNNER_TEMP}/helper\" <<'EOF'\n"
+        "#!/usr/bin/env python3\n"
+        "import sys\n"
+        "print(sys.version)\n"
+        "EOF\n"
+        'chmod +x "${RUNNER_TEMP}/helper"\n'
+        '"${RUNNER_TEMP}/helper"\n',
+        id="python only on the shebang line of a script the step runs",
+    ),
+]
+
+
+@pytest.mark.unit
+class TestTheLocatorReadsCommandsNotComments:
+    """A step is found by the commands its run text holds, not by its comments.
+
+    The parametrized checks above take their steps from the locator, and each holds
+    the commands it finds there to the rule this file is about. A comment that names
+    one of the fragments, such as the Run ASH step's note on why every ``uv run`` in
+    the job passes --no-config, made that step a row that failed for a command it does
+    not run. Bash runs nothing on a line whose first non-blank character is ``#``.
+    These rows read text only and start no bash.
+    """
+
+    @pytest.mark.parametrize(("fragment", "run"), _FRAGMENT_ONLY_IN_A_COMMENT)
+    def test_a_fragment_only_on_a_comment_line_does_not_find_the_step(
+        self, fragment, run
+    ):
+        """A fragment that only a comment holds does not make the step one to check.
+
+        Found, the step would get a row that fails for a command it never runs, as
+        the Run ASH step did for ``uv run``.
+        """
+        assert not _run_contains(run, fragment), (
+            f"the locator takes a step whose only {fragment!r} is in a comment:\n{run}"
+        )
+
+    @pytest.mark.parametrize(("fragment", "run"), _FRAGMENT_ON_A_COMMAND_LINE)
+    def test_a_fragment_on_a_command_line_finds_the_step(self, fragment, run):
+        """Control: a fragment on a line bash runs finds the step.
+
+        It does with a trailing comment or a quoted ``#`` on that line, and with a
+        comment line in the heredoc the line opens. A step the locator missed would
+        be checked by no row at all.
+        """
+        assert _run_contains(run, fragment), (
+            f"the locator misses a step that runs {fragment!r}:\n{run}"
+        )
+
+    @pytest.mark.parametrize(("fragment", "run"), _FRAGMENT_ONLY_ON_A_SHEBANG_LINE)
+    def test_a_fragment_only_on_a_shebang_line_finds_the_step(self, fragment, run):
+        """A fragment only on the ``#!`` line of a script the step runs finds the step.
+
+        The step writes the script with ``cat`` and then runs it, which starts the
+        interpreter the ``#!`` line names. That is the one line holding the fragment:
+        the line that opens the heredoc holds ``cat``. Missed, the step would be
+        checked by no row at all.
+        """
+        assert _run_contains(run, fragment), (
+            f"the locator misses a step that runs {fragment!r} from a #! line:\n{run}"
+        )
+
+    def test_every_step_found_holds_its_fragment_on_a_command_line(self):
+        """Each step found in the workflow holds its fragment on a command line.
+
+        So every row of the parametrized checks above is about a command the step
+        runs. A command line is one ``_is_searched`` keeps, the rule the locator uses,
+        so this row and the locator cannot disagree about a ``#!`` line. A failure
+        names the step and the fragment.
+        """
+        stray = []
+        for fragment in ("ash dependencies install", "uv run", "python"):
+            for name in _steps_whose_run_contains(fragment):
+                lines = str(_step(name).get("run") or "").split("\n")
+                commands = [line for line in lines if _is_searched(line)]
+                if not any(fragment in line for line in commands):
+                    stray.append(f"step {name!r} for {fragment!r}")
+        assert not stray, (
+            "the locator finds steps that hold the fragment only in a comment, so "
+            "their rows check a command the step does not run:\n  " + "\n  ".join(stray)
         )
