@@ -25,6 +25,9 @@ from automated_security_helper.models.asharp_model import (
     AshAggregatedResults,
     ScannerTargetStatusInfo,
 )
+from automated_security_helper.plugin_modules.ash_builtin.reporters import (
+    report_content_emitter,
+)
 from automated_security_helper.plugin_modules.ash_builtin.reporters.report_content_emitter import (
     ReportContentEmitter,
 )
@@ -33,8 +36,9 @@ pytestmark = pytest.mark.unit
 
 FIT = ("timed_out", "it timed out after 300 s and was killed")
 
-#: Each is a pair a results file could hold that the scan phase would never write.
-UNFIT = [
+#: Each is a pair a results file could hold that the scan phase would never write: a
+#: sentence it would refuse beside a code it would accept.
+UNFIT_SENTENCES = [
     pytest.param(
         ("timed_out", "could not read /home/someone/out/x.sarif"), id="a-path"
     ),
@@ -42,10 +46,14 @@ UNFIT = [
     pytest.param(("timed_out", "could not read C:\\scan\\out"), id="a-drive-path"),
     pytest.param(("timed_out", "line one\nline two"), id="two-lines"),
     pytest.param(("timed_out", "x" * 201), id="over-the-limit"),
+]
+#: And a code it would refuse beside a sentence it would accept.
+UNFIT_CODES = [
     pytest.param(("Not A Code!", "it timed out"), id="a-malformed-code"),
     pytest.param(("../../etc/x", "it timed out"), id="a-path-as-the-code"),
     pytest.param(("timed out", "it timed out"), id="a-code-with-a-space"),
 ]
+UNFIT = [*UNFIT_SENTENCES, *UNFIT_CODES]
 
 
 def _planted_in(pair, *, home: str):
@@ -77,13 +85,42 @@ def _planted_in(pair, *, home: str):
     return model
 
 
+def _flat_row_under_code(code: str) -> dict:
+    """The flat row of a scan whose metrics hold the fit sentence under *code*."""
+    emitter = ReportContentEmitter(_planted_in(FIT, home="row"))
+    for metrics in emitter.scanner_metrics:
+        metrics.error_reason_code = code
+    (row,) = emitter.get_scanner_results()
+    return row
+
+
+def _dropped_whole(row: dict) -> bool:
+    """Whether a flat row carries neither the code nor the sentence of a reason."""
+    return (row["error_reason_code"], row["error_reason"]) == (None, None)
+
+
+#: How much of a planted value's first line shows that it was copied in part.
+HEAD = 9
+
+
+def _needles(value: str) -> list[str]:
+    """What shows that *value* was copied: all of it, its first line, or its head."""
+    value = value.strip()
+    first_line = value.splitlines()[0] if value else ""
+    return [needle for needle in (value, first_line, first_line[:HEAD]) if needle]
+
+
 def _carries(code, sentence, pair) -> bool:
-    """Whether a reason built from *pair* shows in (code, sentence), whole or in part."""
-    planted_code, planted_sentence = pair
+    """Whether a reason built from *pair* shows in (code, sentence), whole or in part.
+
+    In part is the first line of a planted value, or the head of that line: an
+    emitter that cuts a sentence at its line break, or at a length, still shows
+    what it was meant to drop.
+    """
     return (code, sentence) == pair or any(
-        part and (part in (code or "") or part in (sentence or ""))
-        for part in (planted_code.strip(), planted_sentence.strip())
-        if len(part) > 8
+        needle in (code or "") or needle in (sentence or "")
+        for value in pair
+        for needle in _needles(value)
     )
 
 
@@ -161,11 +198,11 @@ class TestItNeverReachesWhatCopiesIt:
         assert not _carries(row["error_reason_code"], row["error_reason"], pair)
 
     @pytest.mark.parametrize("pair", UNFIT)
-    def test_the_flat_rows_are_checked_again_whatever_the_metrics_hold(
-        self, pair, monkeypatch
-    ):
+    def test_the_flat_rows_are_checked_again_whatever_the_metrics_hold(self, pair):
         """A second layer: the emitter drops a pair that fails even when the metrics
-        it was handed hold one (a row built any other way)."""
+        it was handed hold one (a row built any other way). The pair goes whole: an
+        unfit sentence takes its fit code with it, and an unfit code takes its fit
+        sentence."""
         model = _planted_in(FIT, home="row")
         emitter = ReportContentEmitter(model)
         for metrics in emitter.scanner_metrics:
@@ -175,18 +212,81 @@ class TestItNeverReachesWhatCopiesIt:
 
         assert (row["error_reason_code"], row["error_reason"]) == (None, None)
 
-    @pytest.mark.parametrize("pair", UNFIT)
+    @pytest.mark.parametrize("pair", UNFIT_CODES)
     def test_a_half_checked_pair_is_dropped_whole(self, pair):
         """A fit sentence under an unfit code is not shown under a code it was not
-        recorded with, and the other way round."""
-        model = _planted_in(FIT, home="row")
-        emitter = ReportContentEmitter(model)
-        for metrics in emitter.scanner_metrics:
-            metrics.error_reason_code = pair[0]
+        recorded with, and the unfit code is not shown either."""
+        row = _flat_row_under_code(pair[0])
 
-        (row,) = emitter.get_scanner_results()
+        assert _dropped_whole(row), (row["error_reason_code"], row["error_reason"])
 
-        assert row["error_reason"] != FIT[1] or row["error_reason_code"] == FIT[0]
+    @pytest.mark.parametrize(
+        "emitter_keeps",
+        [
+            pytest.param(lambda code, sentence: (code, None), id="the-code-only"),
+            pytest.param(
+                lambda code, sentence: (None, sentence), id="the-sentence-only"
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("pair", UNFIT_CODES)
+    def test_control_an_emitter_that_drops_half_of_it_is_found(
+        self, pair, emitter_keeps, monkeypatch
+    ):
+        """The check above fails for an emitter that drops only the sentence of a
+        malformed pair and keeps its code, or only the code and keeps the sentence."""
+        monkeypatch.setattr(report_content_emitter, "fit_error_reason", emitter_keeps)
+
+        row = _flat_row_under_code(pair[0])
+
+        assert not _dropped_whole(row)
+
+
+class TestTheCarriesCheckFindsACopyWholeOrInPart:
+    """``_carries`` says whether a copy of an unfit pair reached an output, so it
+    finds a partial copy as well as a whole one, and nothing that is not a copy."""
+
+    @pytest.mark.parametrize(
+        "code, sentence, pair",
+        [
+            pytest.param(
+                "../../etc/x",
+                "it timed out",
+                ("../../etc/x", "it timed out"),
+                id="the-pair",
+            ),
+            pytest.param(
+                "../../etc/x", None, ("../../etc/x", "it timed out"), id="its-code"
+            ),
+            pytest.param(
+                None, "it timed out", ("../../etc/x", "it timed out"), id="its-sentence"
+            ),
+            pytest.param(
+                None,
+                "line one",
+                ("timed_out", "line one\nline two"),
+                id="the-first-line-of-it",
+            ),
+            pytest.param(
+                None, "x" * 200, ("timed_out", "x" * 201), id="a-cut-of-a-long-value"
+            ),
+            pytest.param(
+                None, "x" * 9, ("timed_out", "x" * 201), id="the-head-of-a-long-value"
+            ),
+        ],
+    )
+    def test_each_is_found(self, code, sentence, pair):
+        assert _carries(code, sentence, pair)
+
+    @pytest.mark.parametrize(
+        "code, sentence",
+        [
+            pytest.param(None, None, id="nothing"),
+            pytest.param(*FIT, id="a-fit-reason-of-its-own"),
+        ],
+    )
+    def test_nothing_else_is_found(self, code, sentence):
+        assert not _carries(code, sentence, ("Not A Code!", "line one\nline two"))
 
 
 class TestControlAFitPairIsCarriedThrough:
