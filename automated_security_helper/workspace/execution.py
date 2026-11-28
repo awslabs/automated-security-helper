@@ -1250,7 +1250,7 @@ def refuse_unresolvable_scanner_selection(
         if own is not settings:
             folds.append((own, project))
     scanner_classes: Optional[List[type]] = None
-    for fold, project in folds:
+    for fold, fold_project in folds:
         # Split as the engine splits, so `--scanners bandit,semgrep` is two names
         # here too. Read whole, it was one name no scanner has, and the workspace
         # refused a selection every single scan accepts.
@@ -1270,8 +1270,8 @@ def refuse_unresolvable_scanner_selection(
         # project runs was refused as matching no scanner.
         config = (
             _first_project_config(plan, settings)
-            if project is None
-            else _project_config_with_policy(project, settings)
+            if fold_project is None
+            else _project_config_with_policy(fold_project, settings)
         )
         selectable = _selectable_scanner_names(scanner_classes, config)
         names = [name for name in selectable if name is not None]
