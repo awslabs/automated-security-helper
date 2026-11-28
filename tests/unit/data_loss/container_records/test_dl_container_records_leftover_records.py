@@ -28,8 +28,10 @@ from tests.unit.data_loss.container_records.dl_repeated_key_rows import (
     KEY_ROW_IDS,
     KEY_ROWS,
     cut_key,
+    cut_pointer,
     huge_key,
     text_repeating_a_key,
+    text_repeating_a_key_under_a_huge_key,
 )
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     CANARY,
@@ -230,6 +232,33 @@ def test_a_key_of_a_megabyte_is_cut_and_counted_in_a_container_record(
 
     assert results == _listed(written, "a", "c")
     assert len(message) < 1000
+    assert_not_echoed(ash_messages(capture))
+
+
+def test_a_pointer_of_a_megabyte_is_cut_and_counted_in_a_container_record(
+    tmp_path, monkeypatch, capture
+):
+    state = prepare_state(tmp_path, monkeypatch)
+    written = write_container_records(state)
+    b_file, b_record = written["b"]
+    # The repeated key is short; the key above it is a megabyte, and the pointer to
+    # the repeat joins it, so a cut of the key alone leaves the message that long.
+    write_text(b_file, text_repeating_a_key_under_a_huge_key(b_record))
+    cut = cut_pointer(container_leftovers._REPEATED_KEY_SHOWN_CHARACTERS)
+
+    listed = container_leftovers.leftover_records()
+    results = list(listed)
+    said = assert_ash_warning_naming(
+        capture, b_file.name, f"key 'x' appears more than once in the object at {cut}"
+    )
+    message = said.getMessage()
+    # The reason is also what the process remembers it said, for as long as it runs.
+    remembered = [len(reason) for _file, reason in container_leftovers._RECORDS_SAID]
+
+    assert results == _listed(written, "a", "c")
+    assert len(message) < 1000
+    assert remembered
+    assert max(remembered) < 1000
     assert_not_echoed(ash_messages(capture))
 
 
@@ -444,7 +473,11 @@ def test_a_repeated_key_is_named_on_one_line_in_an_env_dir_record(
 ):
     state, parent, written = _env_fixture(tmp_path, monkeypatch)
     _directory, b_file, b_record = written["b"]
-    write_text(b_file, text_repeating_a_key(b_record, row.key))
+    # b's creator is gone in this record, so a sweep that took the refused record
+    # for b's directory would delete it: the directory stays only if the record is
+    # refused. With a live creator it would stay whether or not the record was.
+    gone = with_value_at(b_record, "/creator_start", GONE_START)
+    write_text(b_file, text_repeating_a_key(gone, row.key))
 
     _assert_env_dirs_all_kept(written)
     texts = ash_messages(capture)
@@ -463,7 +496,10 @@ def test_a_key_of_a_megabyte_is_cut_and_counted_in_an_env_dir_record(
 ):
     state, parent, written = _env_fixture(tmp_path, monkeypatch)
     _directory, b_file, b_record = written["b"]
-    write_text(b_file, text_repeating_a_key(b_record, huge_key()))
+    # b's creator is gone in this record, as in the row above: the directory stays
+    # only if the record is refused.
+    gone = with_value_at(b_record, "/creator_start", GONE_START)
+    write_text(b_file, text_repeating_a_key(gone, huge_key()))
     cut = cut_key(container_leftovers._REPEATED_KEY_SHOWN_CHARACTERS)
 
     _assert_env_dirs_all_kept(written)
@@ -473,6 +509,32 @@ def test_a_key_of_a_megabyte_is_cut_and_counted_in_an_env_dir_record(
     message = said.getMessage()
 
     assert len(message) < 1000
+    assert_not_echoed(ash_messages(capture))
+
+
+def test_a_pointer_of_a_megabyte_is_cut_and_counted_in_an_env_dir_record(
+    tmp_path, monkeypatch, capture
+):
+    state, parent, written = _env_fixture(tmp_path, monkeypatch)
+    _directory, b_file, b_record = written["b"]
+    # b's creator is gone in this record, as in the rows above: the directory stays
+    # only if the record is refused. The repeated key is short; the key above it is
+    # a megabyte, and the pointer to the repeat joins it.
+    gone = with_value_at(b_record, "/creator_start", GONE_START)
+    write_text(b_file, text_repeating_a_key_under_a_huge_key(gone))
+    cut = cut_pointer(container_leftovers._REPEATED_KEY_SHOWN_CHARACTERS)
+
+    _assert_env_dirs_all_kept(written)
+    said = assert_ash_warning_naming(
+        capture, b_file.name, f"key 'x' appears more than once in the object at {cut}"
+    )
+    message = said.getMessage()
+    # The reason is also what the process remembers it said, for as long as it runs.
+    remembered = [len(reason) for _file, reason in container_leftovers._RECORDS_SAID]
+
+    assert len(message) < 1000
+    assert remembered
+    assert max(remembered) < 1000
     assert_not_echoed(ash_messages(capture))
 
 

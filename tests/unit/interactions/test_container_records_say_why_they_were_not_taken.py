@@ -97,9 +97,10 @@ def test_a_state_directory_that_is_a_symlink_still_gets_the_warning(
     link = tmp_path / "linked-state"
     link.symlink_to(real, target_is_directory=True)
     monkeypatch.setenv(container_leftovers.STATE_DIR_ENV, str(link))
+    monkeypatch.setattr(container_leftovers, "_RECORDS_SAID", set())
 
     assert container_leftovers.record_container("ash-scan-1-0a1b2c3d") is None
 
     warnings = logged.at(logging.WARNING)
     assert len(warnings) == 1, warnings
-    assert "not a directory of this user's" in warnings[0]
+    assert "is a symbolic link, which is never followed" in warnings[0]

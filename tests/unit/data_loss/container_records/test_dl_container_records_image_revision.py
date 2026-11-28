@@ -6,6 +6,8 @@ revision, the revision the package build recorded, and the release tag.
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 
 from automated_security_helper.interactions import container_leftovers
@@ -19,11 +21,14 @@ from tests.unit.data_loss.container_records.dl_installed_ash import (
     valid_record,
 )
 from tests.unit.data_loss.container_records.dl_repeated_key_rows import (
+    HUGE_KEY_LENGTH,
     KEY_ROW_IDS,
     KEY_ROWS,
     cut_key,
+    cut_pointer,
     huge_key,
     text_repeating_a_key,
+    text_repeating_a_key_under_a_huge_key,
 )
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     CANARY,
@@ -172,6 +177,102 @@ def test_a_key_of_a_megabyte_is_cut_and_counted(ash, capture):
     assert revision == BUILT
     assert len(message) < 1000
     assert_not_echoed(ash_messages(capture))
+
+
+def test_a_pointer_of_a_megabyte_is_cut_and_counted(ash, capture):
+    # The repeated key is short; the key above it is a megabyte, and the pointer to
+    # the repeat joins it, so a cut of the key alone leaves the message that long.
+    ash.write_record(text_repeating_a_key_under_a_huge_key(valid_record()))
+    cut = cut_pointer(container_leftovers._REPEATED_KEY_SHOWN_CHARACTERS)
+
+    revision = rac.get_ash_revision()
+    said = assert_ash_warning_naming(
+        capture,
+        "Failed to read direct_url.json: "
+        f"key 'x' appears more than once in the object at {cut}, "
+        "falling back to latest revision",
+    )
+    message = said.getMessage()
+
+    assert revision == BUILT
+    assert len(message) < 1000
+    assert_not_echoed(ash_messages(capture))
+
+
+# ---------------------------------------------------------------------------
+# the line that names the revision the image build resolved
+# ---------------------------------------------------------------------------
+
+RESOLVED_LINE = "Resolved source revision for ASH to use during container image build: "
+
+
+def _the_revision_line(ash, capture, requested):
+    """What get_ash_revision returns for a record asking for *requested*, and the
+    one INFO line it logs to name the revision.
+
+    The ``capture`` fixture holds the ash logger at WARNING, so no INFO record is
+    made until the level is set. Exactly one such record is asserted before the
+    caller reads it: a row cannot pass on a line that was never logged.
+    """
+    capture.set_level(logging.INFO, logger="ash")
+    ash.write_record(
+        json_text(
+            with_value_at(valid_record(), "/vcs_info/requested_revision", requested)
+        )
+    )
+
+    revision = rac.get_ash_revision()
+    lines = [
+        record
+        for record in capture.records
+        if record.name == "ash"
+        and record.levelno == logging.INFO
+        and record.getMessage().startswith("Resolved source revision")
+    ]
+
+    assert len(lines) == 1
+    return revision, lines[0].getMessage()
+
+
+def test_a_revision_with_a_newline_and_a_command_form_is_named_on_one_line(
+    ash, capture
+):
+    requested = "v1" + chr(10) + "##vso[task.setvariable variable=x]y"
+
+    revision, message = _the_revision_line(ash, capture, requested)
+    kept = revision == requested
+    broken_lines = [line for line in message.splitlines() if line.startswith("##vso[")]
+
+    assert kept
+    assert chr(10) not in message
+    assert broken_lines == []
+    assert "##vso[" not in message
+
+
+def test_a_revision_of_a_megabyte_is_cut_and_counted_in_the_line_that_names_it(
+    ash, capture
+):
+    requested = "r" * HUGE_KEY_LENGTH
+    limit = container_leftovers._REPEATED_KEY_SHOWN_CHARACTERS
+    cut = f"{requested[:limit]}... ({len(requested)} characters)"
+
+    revision, message = _the_revision_line(ash, capture, requested)
+    # Each result is a number or a verdict before it is asserted: a failure report
+    # that quoted a megabyte would not be read.
+    kept = revision == requested
+    size = len(message)
+    names_it_cut = message == RESOLVED_LINE + cut
+
+    assert kept
+    assert size < 1000
+    assert names_it_cut
+
+
+def test_a_valid_revision_is_named_as_written(ash, capture):
+    revision, message = _the_revision_line(ash, capture, "v3.5.0")
+
+    assert revision == "v3.5.0"
+    assert message == RESOLVED_LINE + "v3.5.0"
 
 
 def test_a_record_nested_too_deep_falls_back_with_a_warning(ash, capture):
@@ -377,6 +478,28 @@ def test_a_key_of_a_megabyte_is_cut_and_counted_when_the_local_build_has_no_tree
         "direct_url.json at ",
         "could not be read as an install record "
         f"(key '{cut}' appears more than once at the top level)",
+    )
+    message = said.getMessage()
+
+    assert len(message) < 1000
+    assert_not_echoed(ash_messages(capture))
+
+
+def test_a_pointer_of_a_megabyte_is_cut_and_counted_when_the_local_build_has_no_tree(
+    ash, tmp_path, capture
+):
+    tree = make_source_tree(tmp_path)
+    document = {"url": tree.as_uri(), "dir_info": {}}
+    ash.write_record(text_repeating_a_key_under_a_huge_key(document))
+    cut = cut_pointer(container_leftovers._REPEATED_KEY_SHOWN_CHARACTERS)
+
+    with pytest.raises(FileNotFoundError):
+        rac._find_dockerfile("LOCAL")
+    said = assert_ash_warning_naming(
+        capture,
+        "direct_url.json at ",
+        "could not be read as an install record "
+        f"(key 'x' appears more than once in the object at {cut})",
     )
     message = said.getMessage()
 

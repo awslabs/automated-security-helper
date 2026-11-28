@@ -68,3 +68,21 @@ def cut_key(limit: int) -> str:
     """What a message holds for the huge key when the bound is *limit*: its first
     *limit* characters, then its length."""
     return "k" * limit + f"... ({HUGE_KEY_LENGTH} characters)"
+
+
+def text_repeating_a_key_under_a_huge_key(document: Any, key: str = "x") -> str:
+    """*document* as JSON text with an object under the huge key, written twice
+    there: the repeat is one level down, below a parent key no bound limits, so the
+    pointer to it is as long as the parent key."""
+    parent = huge_key()
+    return text_repeating_a_key(
+        with_member(document, "", parent, {}), key, "/" + parent
+    )
+
+
+def cut_pointer(limit: int) -> str:
+    """What a message holds for the pointer to that object when the bound is
+    *limit*: its first *limit* characters (the slash and then the parent key's),
+    then the pointer's length."""
+    pointer = "/" + huge_key()
+    return pointer[:limit] + f"... ({len(pointer)} characters)"

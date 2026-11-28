@@ -344,7 +344,8 @@ def _why_the_state_dir_was_not_opened(directory: Path) -> Optional[str]:
 
     None for a directory that is not there, which is the state before any run
     has recorded anything. The answer is read from the path after the failed open
-    and only words the warning; nothing is decided from it.
+    (or the failed attempt to make it) and only words the warning; nothing is
+    decided from it.
     """
     try:
         status = os.lstat(directory)
@@ -391,8 +392,11 @@ def _open_state_dir(directory: Path, *, report: bool = True) -> Optional[int]:
     records and no sweep.
 
     A directory refused for what it is (a link, a file, someone else's) is said
-    once per process, at warning, so a sweep that reads nothing says why; one that
-    is not there says nothing. A caller that words the refusal itself passes
+    once per process, at warning, so a sweep that reads nothing says why. So is one
+    that cannot be opened for no reason the path shows: a path this user may not
+    reach, or a directory that is there and that the open refuses. The message
+    names the directory by what chooses it, never by its path. One that is not
+    there says nothing. A caller that words the refusal itself passes
     ``report=False``.
     """
     if sys.platform == "win32":
@@ -479,7 +483,8 @@ def record_container(
 
     Returns the record's path, or None when it could not be written. A run is
     not refused for that: the container then has no sweep owner, which is the
-    state every run was in before records existed.
+    state every run was in before records existed. A state directory it cannot
+    use is said once per process, in the words the sweeps use for it.
     """
     directory = state_dir()
     if directory is None:
@@ -487,18 +492,19 @@ def record_container(
     try:
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     except OSError as e:
-        # Its own reason: a read-only or missing home is not a directory that
-        # belongs to someone else, which is what the warning below says.
+        # Its own reason, at debug: a read-only or missing home is not a directory
+        # that belongs to someone else. Where the path is there but cannot be used
+        # (a file, or a path this user cannot reach), the shared reason follows,
+        # once per process; a path that is not there says nothing.
         ASH_LOGGER.debug(
             f"Not recording container {name}: could not create {directory}: {e}"
         )
+        _say_state_dir_unused(_why_the_state_dir_was_not_opened(directory))
         return None
-    fd = _open_state_dir(directory, report=False)
+    # The refusal is said by the opener, as the sweeps say it: once per process,
+    # without the path.
+    fd = _open_state_dir(directory)
     if fd is None:
-        ASH_LOGGER.warning(
-            f"Could not record container {name} for cleanup: {directory} is not a "
-            "directory of this user's, or is a symlink."
-        )
         return None
     record: Dict[str, Any] = {
         "kind": _KIND_CONTAINER,
@@ -569,24 +575,45 @@ def discard_record(path: Optional[Path]) -> None:
         os.close(fd)
 
 
-#: How many characters of a repeated key a message shows. A key is text the record
-#: chose, with no bound on its length, so the rest is cut and counted. The record's
-#: file name and the pointer, which say where the repeat is, are never cut.
+#: How many characters of text a record chose a message shows: a repeated key, the
+#: pointer to the object that repeats it (every ancestor key, joined) and the
+#: revision the image build names. None of them has a bound on its length, so each
+#: is cut and counted, the pointer as a whole (a cut of each ancestor alone would
+#: not bound a deep one). The record's file name, which says which file holds the
+#: repeat, is never cut.
 _REPEATED_KEY_SHOWN_CHARACTERS = 80
 
 
-def repeated_key_text(error: RepeatedKeyError) -> str:
-    """What ``error`` says, with a key longer than the bound cut and counted.
+def cut_and_counted(text: str) -> str:
+    """*text* as a message shows it: whole, or its first characters and its length.
 
-    The wording is RepeatedKey's own (``describe``); only the key is shortened, to
-    its first characters and its length. The text is for a caller to build a
-    message from and then show once, on one line, as a whole.
+    Text a record chose has no bound on its length, so a message that quotes it
+    shows the first characters up to the bound and says how long the whole was.
+    The cut is made on the text as it stands: the caller shows the whole message
+    once, on one line, afterwards. One cut for a repeated key, the pointer to it
+    and the revision the image build names.
+    """
+    if len(text) > _REPEATED_KEY_SHOWN_CHARACTERS:
+        return f"{text[:_REPEATED_KEY_SHOWN_CHARACTERS]}... ({len(text)} characters)"
+    return text
+
+
+def repeated_key_text(error: RepeatedKeyError) -> str:
+    """What ``error`` says, with the key and the pointer cut and counted.
+
+    The wording is RepeatedKey's own (``describe``); the key is shortened to its
+    first characters and its length, and so is the pointer, which joins every
+    ancestor key of the repeat and so has no bound of its own. The pointer is
+    already written out, escapes included, so a cut can end inside one. The text is
+    for a caller to build a message from and then show once, on one line, as a
+    whole.
     """
     repeat = error.repeat
-    key = repeat.key
-    if len(key) > _REPEATED_KEY_SHOWN_CHARACTERS:
-        key = f"{key[:_REPEATED_KEY_SHOWN_CHARACTERS]}... ({len(key)} characters)"
-    return replace(repeat, key=key).describe()
+    return replace(
+        repeat,
+        key=cut_and_counted(repeat.key),
+        pointer=cut_and_counted(repeat.pointer),
+    ).describe()
 
 
 def _parse_record_file(fd: int, file_name: str) -> Tuple[Optional[Any], Optional[str]]:
@@ -595,8 +622,9 @@ def _parse_record_file(fd: int, file_name: str) -> Tuple[Optional[Any], Optional
     The reason is None when the file is gone (a race with another start: nothing
     to say). It holds no value from the file. A key written twice is refused,
     since the last one would otherwise name another run's container, and the
-    reason names that key and where it repeats: the key cut at a fixed length
-    (:func:`repeated_key_text`), the message that quotes it shown on one line.
+    reason names that key and where it repeats: the key and the pointer cut at a
+    fixed length (:func:`repeated_key_text`), the message that quotes them shown on
+    one line.
     """
     try:
         handle = os.open(file_name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
@@ -1296,6 +1324,16 @@ def _sweep_env_dirs() -> List[str]:
     return removed
 
 
+#: The places a sweep searches, as the warning for a directory it leaves names them:
+#: what chooses each, and never a path. Joined once, here, so that a test pointing
+#: the search somewhere else changes where it looks and not this text.
+_ENV_DIR_PLACES_NAMED = (
+    "the directories the temporary-directory variables "
+    f"({', '.join(_TEMP_DIR_VARIABLES)}) name, the default temporary directory, "
+    f"and {', '.join(_ENV_DIR_PARENTS)}"
+)
+
+
 def _sweep_one_env_dir(
     parent_fd: int,
     name: str,
@@ -1316,14 +1354,16 @@ def _sweep_one_env_dir(
             return False
         if stat.S_IMODE(status.st_mode) != 0o700:
             # This user's, but not a private directory: left as it is, and said
-            # once per name, since it stays until someone removes it.
+            # once per name, since it stays until someone removes it. It is said
+            # where to look for it, by what chooses each place, never by a path.
             _say_once(
                 name,
                 "mode",
                 f"Leaving the private directory {name}: it is this user's but its "
                 "mode is not 0700, so it is not swept, and it may still hold the "
-                "values of a run that was killed. Remove it by hand if it is no "
-                "longer needed.",
+                "values of a run that was killed. It is in one of the places a "
+                f"sweep searches: {_ENV_DIR_PLACES_NAMED}. Remove it by hand from "
+                "there if it is no longer needed.",
             )
             return False
         if not _env_dir_sweepable(status, entry, here):

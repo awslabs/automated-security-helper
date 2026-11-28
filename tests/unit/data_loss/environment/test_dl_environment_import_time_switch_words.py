@@ -14,6 +14,7 @@ as said while no handler could take it, and clearing would hide that.
 
 from __future__ import annotations
 
+import contextlib
 import uuid
 
 import pytest
@@ -44,6 +45,29 @@ def _a_word_no_other_case_used() -> str:
     return CANARY + "-maybe-" + uuid.uuid4().hex
 
 
+@contextlib.contextmanager
+def _no_handler_on_the_logger():
+    """Hold every handler of "ash" back for the block, and put the same ones back.
+
+    pytest attaches its capture handler to every logger that does not propagate
+    each time a phase starts, so a handler is on "ash" again when a case's body
+    runs, whatever import_time_logger took off during setup. A word read while it is
+    there goes into it, and the read these cases model, a command's module being
+    imported, has no handler to take the word. The handlers are taken off and put
+    back one at a time on the logger's own list, never by replacing it, so pytest's
+    own exit removes the handler it attached as it always does.
+    """
+    held_back = list(ASH_LOGGER.handlers)
+    for handler in held_back:
+        ASH_LOGGER.removeHandler(handler)
+    try:
+        yield
+    finally:
+        for handler in held_back:
+            if handler not in ASH_LOGGER.handlers:
+                ASH_LOGGER.addHandler(handler)
+
+
 @pytest.fixture
 def import_time_logger(monkeypatch):
     """The "ash" logger as a process has it while a command's module is imported.
@@ -52,7 +76,9 @@ def import_time_logger(monkeypatch):
     now is homeless. What the case holds back is its own, and everything is put back
     afterwards: the handlers, the logger's level, the last resort's gate, and the
     log-file handler a setup attached (closed the way the setup closes one it
-    replaces).
+    replaces). That holds while the fixture runs: pytest attaches its handler again
+    as the call starts, so each case holds the handlers back itself where it reads
+    the word (_no_handler_on_the_logger).
     """
     forget_held_switch_words(monkeypatch)
     monkeypatch.delenv(SHOW_LOCALS, raising=False)
@@ -90,8 +116,12 @@ def test_an_unknown_word_read_at_import_is_named_in_the_log_file_of_a_quiet_run(
     log.configure_last_resort_level("ERROR")
 
     # The call each typer app makes for its traceback setting as its module is
-    # imported: no reporter named, before any logger setup.
-    shown = log.show_debug_locals()
+    # imported: no reporter named, before any logger setup, and with no handler on
+    # the logger. pytest attaches its handler as each phase starts, so it is taken
+    # off again here, for the call alone: the setup that follows is meant to have
+    # its handlers on.
+    with _no_handler_on_the_logger():
+        shown = log.show_debug_locals()
     get_logger(output_dir=tmp_path, show_progress=True, use_color=False)
     text = (tmp_path / "ash.log").read_text(encoding="utf-8")
     named = [line for line in text.splitlines() if SHOW_LOCALS in line]
@@ -112,10 +142,14 @@ def test_an_unknown_word_read_at_import_reaches_stderr_once_without_a_setup(
     # called by itself: the interpreter's whole list of exit functions is not run here.
     hand_over = getattr(log, HAND_OVER, None)
 
-    shown = log.show_debug_locals()
-    if hand_over is not None:
-        hand_over()
-    seen = capfd.readouterr()
+    # No handler on the logger through the read, the hand-over and the capture:
+    # pytest attaches its handler as each phase starts, and a handler there would
+    # take the word, so none would reach the last resort this case reads.
+    with _no_handler_on_the_logger():
+        shown = log.show_debug_locals()
+        if hand_over is not None:
+            hand_over()
+        seen = capfd.readouterr()
     named = [line for line in seen.err.splitlines() if SHOW_LOCALS in line]
 
     assert shown is False

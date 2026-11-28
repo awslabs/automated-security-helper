@@ -494,24 +494,38 @@ def extra_requirements_from_metadata(extra: str) -> Optional[List[str]]:
     return accumulated or None
 
 
-#: How many characters of a repeated key a message shows. A key is text the record
-#: chose, with no bound on its length, so the rest is cut and counted. The place
-#: of the repeat, which says where it is, is never cut.
+#: How many characters of a repeated key, and of the pointer to the object that
+#: repeats it, a message shows. Both are text the record chose, with no bound on
+#: their length (the pointer joins every ancestor key), so each is cut and counted,
+#: the pointer as a whole. The bound is the container sweep's, which this layer may
+#: not import; a test keeps the two equal.
 _REPEATED_KEY_SHOWN_CHARACTERS = 80
 
 
-def _repeated_key_text(error: RepeatedKeyError) -> str:
-    """What ``error`` says, with a key longer than the bound cut and counted.
+def _cut_and_counted(text: str) -> str:
+    """*text* whole, or its first characters and its length when it is longer than
+    the bound."""
+    if len(text) > _REPEATED_KEY_SHOWN_CHARACTERS:
+        return f"{text[:_REPEATED_KEY_SHOWN_CHARACTERS]}... ({len(text)} characters)"
+    return text
 
-    The wording is RepeatedKey's own (``describe``); only the key is shortened, to
-    its first characters and its length. The text is for a caller to build a
-    message from and then show once, on one line, as a whole.
+
+def _repeated_key_text(error: RepeatedKeyError) -> str:
+    """What ``error`` says, with the key and the pointer cut and counted.
+
+    The wording is RepeatedKey's own (``describe``); the key is shortened to its
+    first characters and its length, and so is the pointer, which joins every
+    ancestor key of the repeat and so has no bound of its own. The pointer is
+    already written out, escapes included, so a cut can end inside one. The text is
+    for a caller to build a message from and then show once, on one line, as a
+    whole.
     """
     repeat = error.repeat
-    key = repeat.key
-    if len(key) > _REPEATED_KEY_SHOWN_CHARACTERS:
-        key = f"{key[:_REPEATED_KEY_SHOWN_CHARACTERS]}... ({len(key)} characters)"
-    return replace(repeat, key=key).describe()
+    return replace(
+        repeat,
+        key=_cut_and_counted(repeat.key),
+        pointer=_cut_and_counted(repeat.pointer),
+    ).describe()
 
 
 def _direct_url() -> Any:
@@ -568,9 +582,9 @@ _UNUSABLE_SAID: set = set()
 def _say_unusable_record(reason: str) -> None:
     """Say once that ``direct_url.json`` cannot name the source to reinstall.
 
-    The reason holds no value from the record. A repeated key is the one text of it
-    a reason names, cut at a fixed length, and the whole message is shown on one
-    line.
+    The reason holds no value from the record. A repeated key and the pointer to it
+    are the only text of it a reason names, each cut at a fixed length, and the
+    whole message is shown on one line.
     """
     if reason in _UNUSABLE_SAID:
         return
