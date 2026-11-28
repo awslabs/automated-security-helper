@@ -657,21 +657,28 @@ class SyftScanner(ScannerPluginBase[SyftScannerConfig]):
     def _read_sbom(self, results_file: Path) -> Any:
         """The document syft wrote, parsed, or the refusal that says why it is not one.
 
-        The read is the one this scanner always made: strict UTF-8, strict JSON, no
-        size bound, and a link at the name followed. Only what a read that fails is
-        called changed. Each of these reached the catch-all as the decoder's own
-        error with no reason on it. A file that holds nothing (no bytes, a
-        byte-order mark, or white space) is ``results_empty``. Text that is not
-        valid UTF-8 or JSON, and a document nested deeper than the decoder reads,
-        are ``results_unreadable``, in the words the refusal of a document that is
-        not CycloneDX uses. The error's text is the decoder's, as it was: it names
-        a position and quotes no part of the file.
+        Called once the run's flagged response and exit code were refused or
+        passed, so the tool ran and its code was accepted. The read is the one this
+        scanner always made: strict UTF-8, strict JSON, no size bound, and a link at
+        the name followed. Only what a read that fails is called changed. A name
+        with nothing at it is a file the tool never wrote, ``results_not_written``,
+        found by the open that failed; a link that goes nowhere stays the error the
+        open raised. A file that holds nothing (no bytes, a byte-order mark, or
+        white space) is ``results_empty``. Text that is not valid UTF-8 or JSON, and
+        a document nested deeper than the decoder reads, are ``results_unreadable``,
+        in the words the refusal of a document that is not CycloneDX uses. Each of
+        these reached the catch-all with no reason on it, the last two as the
+        decoder's own error. That error's text is the decoder's, as it was: it
+        names a position and quotes no part of the file.
         """
         text = None
         try:
             with open(results_file, mode="r", encoding="utf-8") as f:
                 text = f.read()
             return json.loads(text)
+        except FileNotFoundError:
+            self._refuse_a_results_file_the_tool_never_wrote(results_file)
+            raise
         except (json.JSONDecodeError, UnicodeDecodeError, RecursionError) as error:
             if text is not None and not text.removeprefix(_BYTE_ORDER_MARK).strip():
                 raise ScannerError(
@@ -853,9 +860,6 @@ class SyftScanner(ScannerPluginBase[SyftScannerConfig]):
             self._record_target_exit_code(response)
             self._refuse_rejected_exit_code(results_file)
 
-            # The run was not refused above: the tool ran and its code is accepted,
-            # so a file that is not there was never written.
-            self._refuse_a_results_file_the_tool_never_wrote(results_file)
             syft_results = self._read_sbom(results_file)
             try:
                 # A part the 1.6 model does not define (a key a newer syft writes,
@@ -1127,7 +1131,6 @@ class SyftScanner(ScannerPluginBase[SyftScannerConfig]):
             self._record_target_exit_code(response)
             self._refuse_rejected_exit_code(results_file)
 
-            self._refuse_a_results_file_the_tool_never_wrote(results_file)
             syft_results = self._read_sbom(results_file)
             try:
                 sbom_report = ingest_cyclonedx(
