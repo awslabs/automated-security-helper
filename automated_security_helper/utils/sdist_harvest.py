@@ -60,7 +60,9 @@ Safety properties, stated once here and relied on by both halves:
 
 from __future__ import annotations
 
+import datetime
 import json
+import math
 import re
 import tarfile
 import tomllib
@@ -68,11 +70,13 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import (
     TYPE_CHECKING,
+    Any,
     Dict,
     List,
     Mapping,
     Optional,
     Sequence,
+    Set,
     Tuple,
 )
 
@@ -91,8 +95,11 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 #: ``sdist-locks/<package-name>/<version>~<prefix>/<lockfile>`` when they pin more
 #: than one (``prefix`` is the shortest prefix of the entry's sdist sha256, at
 #: least 12 hex digits long, that no other pin of the package and version starts
-#: with). The suppression entries in ``.ash.yaml`` and the provenance stamping
-#: both key on this name, so it is declared once.
+#: with). A lockfile's overflow lockfiles, which hold what it cannot
+#: (``OVERFLOW_DIR_PREFIX``), land in the directories ``overflow-<n>/`` beside it:
+#: ``sdist-locks/<package-name>/<version>/overflow-<n>/<lockfile>``, and the same
+#: under ``<version>~<prefix>``. The suppression entries in ``.ash.yaml`` and the
+#: provenance stamping both key on this name, so it is declared once.
 HARVEST_DIR_NAME = "sdist-locks"
 
 #: The provenance record written beside each package's harvested lockfiles.
@@ -129,6 +136,31 @@ ECOSYSTEM_LOCKFILES: Dict[str, str] = {
 #: refuses a decompression bomb wearing a lockfile's name without reading it
 #: whole.
 MAX_LOCKFILE_MEMBER_BYTES = 50 * 1024 * 1024
+
+#: The most copies of one lockfile name, at the path the harvest chose for it,
+#: that one harvest reads, and the most bytes those copies may hold together.
+#: Duplicates at one path are a packaging accident (an archive appended to
+#: twice); the bounds keep a crafted archive with thousands of copies from
+#: costing a read, a parse and an output file each. The first copy (the one the
+#: harvest read before round 3) and the last (the one an extraction leaves) are
+#: always read; each copy past the bounds is named.
+MAX_LOCKFILE_COPIES = 16
+MAX_LOCKFILE_COPIES_BYTES = 4 * MAX_LOCKFILE_MEMBER_BYTES
+
+#: The directories, beside a harvested lockfile, of its overflow lockfiles:
+#: ``overflow-1``, ``overflow-2``, ... (``overflow_lockfile_name``). An overflow
+#: lockfile holds what the one lockfile of its name cannot: where copies of a
+#: package-lock.json give one key different records, the first copy's record
+#: stays in the lockfile and each other record goes to an overflow lockfile, at
+#: its own key under its own copy's header; a later copy that cannot be merged is
+#: an overflow lockfile as it is. ``overflow-<n>`` is none of the harvested
+#: basenames and not the manifest's name, in any case, so nothing else the
+#: harvest writes can take its place.
+OVERFLOW_DIR_PREFIX = "overflow-"
+
+_OVERFLOW_NAME_RE = re.compile(
+    re.escape(OVERFLOW_DIR_PREFIX) + r"([1-9][0-9]*)/([^/]+)"
+)
 
 #: How many unreadable lock elements one lockfile, and how many members one
 #: archive, are named in full. A lockfile or an archive can hold tens of
@@ -491,22 +523,42 @@ def _outside_the_package(path: PurePosixPath) -> bool:
     return path.is_absolute() or ".." in path.parts
 
 
+def overflow_lockfile_name(number: int, basename: str) -> str:
+    """The name, under a harvest's destination, of the *number*-th overflow
+    lockfile of *basename*: ``overflow-<number>/<basename>``."""
+    return f"{OVERFLOW_DIR_PREFIX}{number}/{basename}"
+
+
+def overflow_lockfile_basename(name: object) -> Optional[str]:
+    """The lockfile basename an overflow lockfile's name ends in, or None.
+
+    None for anything but ``overflow-<n>/<basename>``, with ``n`` a positive
+    decimal without leading zeros and ``basename`` one of ``ECOSYSTEM_LOCKFILES``:
+    a cache index names its files, and only these shapes are served from it.
+    """
+    if not isinstance(name, str):
+        return None
+    match = _OVERFLOW_NAME_RE.fullmatch(name)
+    if match is None or match.group(2) not in ECOSYSTEM_LOCKFILES.values():
+        return None
+    return match.group(2)
+
+
 @dataclass
 class _PathCopies:
     """The archive members at one path whose base name is a wanted lockfile.
 
-    An extraction (Python's tarfile, GNU tar, pip) leaves the last member at a
-    path, so the harvest reads the last copy it can use there. The path's rank
-    among the paths of its base name is that of its FIRST usable copy.
+    Every copy at a path that can be read is kept, in archive order: the harvest
+    reads them (within MAX_LOCKFILE_COPIES and MAX_LOCKFILE_COPIES_BYTES) and
+    keeps the packages of each. The path's rank among the paths of its base name
+    is that of its FIRST usable copy.
     """
 
     depth: int
     #: Archive order of the first copy that can be read; set with ``usable``.
     first_usable: int = 0
-    #: The last copy that can be read so far.
-    usable: Optional[tarfile.TarInfo] = None
-    #: How many copies that can be read a later readable copy at this path replaced.
-    superseded: int = 0
+    #: Every copy that can be read, in archive order.
+    usable: List[tarfile.TarInfo] = field(default_factory=list)
     #: Archive order and name of the first copy that cannot be read.
     first_unread: Optional[Tuple[int, str]] = None
     #: Why the latest copy at this path cannot be read; None when it can.
@@ -518,8 +570,8 @@ def _note_member(
 ) -> None:
     """Record one archive member at its path, and name it when it is not read.
 
-    A readable copy that a later readable copy at the same path replaces is only
-    counted here: it is named once its path is known to be the one harvested.
+    A readable copy after the first at the same path is only kept here: it is
+    named once its path is known to be the one harvested.
     """
     refusal = _member_refusal(member)
     if refusal is not None:
@@ -535,41 +587,43 @@ def _note_member(
             copies.first_unread = (order, member.name)
         copies.last_unread_why = refusal
         return
-    if copies.usable is None:
+    if not copies.usable:
         copies.first_usable = order
-    else:
-        copies.superseded += 1
-    copies.usable = member
+    copies.usable.append(member)
     copies.last_unread_why = None
 
 
-def _harvested_copy(
-    basename: str, paths: Dict[PurePosixPath, _PathCopies], report: _CappedWarnings
-) -> Optional[tarfile.TarInfo]:
-    """The member harvested for *basename*, or None when no copy of it can be read.
+def _harvested_copies(
+    basename: str,
+    paths: Dict[PurePosixPath, _PathCopies],
+    report: _CappedWarnings,
+    later: _CappedWarnings,
+) -> List[tarfile.TarInfo]:
+    """The copies harvested for *basename*, in archive order, or none to read.
 
     The shallowest path with a copy that can be read wins, ties going to the path
-    whose first readable copy comes first in the archive. At that path the LAST
-    readable copy is harvested. The lines say what the choice left out: one for
-    each readable copy at the winner's path that a later one replaced (no other
-    path names its copies, since none of them is harvested), one when a path that
+    whose first readable copy comes first in the archive. Every readable copy at
+    that path is harvested: the first is the lockfile, and what each later one
+    adds is kept with it. The lines say what the choice joined or left out: one
+    for each readable copy after the first at the winner's path (no other path
+    names its copies, since none of them is harvested), one when a path that
     ranks before the winner was refused, so the winner stands in for it, and one
-    when a copy that cannot be read comes after the harvested one at the winner's
-    path, so the copy an extraction leaves is not the one harvested.
+    when a copy that cannot be read comes after the last readable one at the
+    winner's path, so the copy an extraction leaves is not one that was read.
     """
     readable = [
-        (copies.depth, copies.first_usable, path, copies.usable)
+        (copies.depth, copies.first_usable, path)
         for path, copies in paths.items()
-        if copies.usable is not None
+        if copies.usable
     ]
     if not readable:
-        return None
-    depth, first_usable, path, member = min(readable, key=lambda item: item[:2])
-    for _ in range(paths[path].superseded):
-        report.log(
-            f"member '{member.name}' appears more than once; an earlier copy "
-            "at that path is not read, because the harvest reads the last copy it "
-            "can use, as an extraction leaves the last copy"
+        return []
+    depth, first_usable, path = min(readable, key=lambda item: item[:2])
+    usable = paths[path].usable
+    for copy in usable[1:]:
+        later.log(
+            f"member '{copy.name}' appears more than once; the harvest reads each "
+            "copy at that path that it can, and keeps the packages of all of them"
         )
     stood_in_for = [
         (copies.depth, copies.first_unread[0], copies.first_unread[1])
@@ -582,16 +636,532 @@ def _harvested_copy(
         out = min(stood_in_for)
         if out[:2] < (depth, first_usable):
             report.log_always(
-                f"member '{member.name}' is harvested as {basename} in place of "
+                f"member '{usable[0].name}' is harvested as {basename} in place of "
                 f"'{out[2]}', which was left out"
             )
     why = paths[path].last_unread_why
     if why is not None:
         report.log_always(
-            f"member '{member.name}' is harvested, but an extraction leaves a "
+            f"member '{usable[-1].name}' is harvested, but an extraction leaves a "
             f"later copy at that path, which is not read: {why}"
         )
-    return member
+    return list(usable)
+
+
+@dataclass(frozen=True)
+class _ReadCopy:
+    """A copy of a lockfile that the harvest read, with its number and its bytes.
+
+    ``number`` is the copy's 1-based place among the copies at that path that
+    can be read (``_PathCopies.usable``), in archive order.
+    """
+
+    number: int
+    member: tarfile.TarInfo
+    content: bytes
+
+
+def _read_member(
+    archive: tarfile.TarFile, member: tarfile.TarInfo, report: _CappedWarnings
+) -> Optional[bytes]:
+    """The bytes of *member*, read within MAX_LOCKFILE_MEMBER_BYTES, or None, named."""
+    handle = archive.extractfile(member)
+    if handle is None:
+        report.log(f"member '{member.name}' is not read: it has no content to read")
+        return None
+    with handle:
+        content = handle.read(MAX_LOCKFILE_MEMBER_BYTES + 1)
+    if len(content) > MAX_LOCKFILE_MEMBER_BYTES:
+        # A member whose header understated its size (a sparse trick); the size
+        # check in _note_member already filtered honest ones.
+        report.log(
+            f"member '{member.name}' is larger than {MAX_LOCKFILE_MEMBER_BYTES} "
+            "bytes and is not harvested"
+        )
+        return None
+    return content
+
+
+def _over_the_copy_bounds(
+    basename: str, member: tarfile.TarInfo, report: _CappedWarnings
+) -> None:
+    report.log(
+        f"member '{member.name}' is not read: the copies of {basename} read at "
+        f"that path already reach {MAX_LOCKFILE_COPIES} copies or "
+        f"{MAX_LOCKFILE_COPIES_BYTES} bytes"
+    )
+
+
+def _read_copies(
+    archive: tarfile.TarFile,
+    basename: str,
+    usable: List[tarfile.TarInfo],
+    report: _CappedWarnings,
+) -> List[_ReadCopy]:
+    """The copies at the harvested path that are read.
+
+    The first and the last are always read; the others are read in archive order
+    within MAX_LOCKFILE_COPIES and MAX_LOCKFILE_COPIES_BYTES. A copy whose bytes
+    equal an earlier copy's adds nothing and is dropped; each copy that is not
+    read is named.
+    """
+    last = len(usable) - 1
+    chosen = {0, last}
+    claimed = usable[0].size + (usable[last].size if last else 0)
+    for index in range(1, last):
+        member = usable[index]
+        if (
+            len(chosen) >= MAX_LOCKFILE_COPIES
+            or claimed + member.size > MAX_LOCKFILE_COPIES_BYTES
+        ):
+            _over_the_copy_bounds(basename, member, report)
+            continue
+        chosen.add(index)
+        claimed += member.size
+    read: List[_ReadCopy] = []
+    seen: Set[bytes] = set()
+    total = 0
+    for index in sorted(chosen):
+        member = usable[index]
+        content = _read_member(archive, member, report)
+        if content is None:
+            continue
+        if index not in (0, last) and total + len(content) > MAX_LOCKFILE_COPIES_BYTES:
+            _over_the_copy_bounds(basename, member, report)
+            continue
+        total += len(content)
+        if content in seen:
+            continue
+        seen.add(content)
+        read.append(_ReadCopy(index + 1, member, content))
+    return read
+
+
+def _frozen(value: Any) -> Any:
+    """*value* (parsed TOML or JSON) as a hashable value equal only to the same
+    value of the same types: ``1``, ``1.0`` and ``true`` are equal in Python and
+    different in a lockfile. A table's keys are sorted; an array keeps its order."""
+    if isinstance(value, dict):
+        return (
+            "table",
+            tuple(sorted((key, _frozen(item)) for key, item in value.items())),
+        )
+    if isinstance(value, list):
+        return ("array", tuple(_frozen(item) for item in value))
+    return (type(value).__name__, value)
+
+
+def _overflow_whole(
+    files: List[Tuple[str, bytes]],
+    basename: str,
+    copy: _ReadCopy,
+    why: str,
+    later: _CappedWarnings,
+) -> None:
+    """Name *copy* as not harvested: its packages cannot be merged into the lockfile."""
+    later.log(f"member '{copy.member.name}' copy {copy.number} is not harvested: {why}")
+
+
+def _unmerged(
+    basename: str, read: List[_ReadCopy], later: _CappedWarnings, why: str
+) -> List[Tuple[str, bytes]]:
+    """The first copy as the lockfile, and each later copy named as not merged."""
+    files = [(basename, read[0].content)]
+    for copy in read[1:]:
+        _overflow_whole(
+            files,
+            basename,
+            copy,
+            f"the copies of {basename} at that path could not be merged ({why})",
+            later,
+        )
+    return files
+
+
+def _go_sum_line(raw: bytes) -> bytes:
+    """A go.sum line without one trailing CR."""
+    return raw[:-1] if raw.endswith(b"\r") else raw
+
+
+def _merged_go_sum(read: List[_ReadCopy]) -> bytes:
+    """The first copy's bytes, then each line of a later copy that no earlier copy
+    holds. Lines are split at LF and compared without one trailing CR; a line of
+    whitespace only is not added. Nothing is parsed."""
+    base = read[0].content
+    present = {_go_sum_line(raw) for raw in base.split(b"\n")}
+    added: List[bytes] = []
+    for copy in read[1:]:
+        for raw in copy.content.split(b"\n"):
+            line = _go_sum_line(raw)
+            if not line.strip() or line in present:
+                continue
+            present.add(line)
+            added.append(line)
+    if not added:
+        return base
+    head = base if not base or base.endswith(b"\n") else base + b"\n"
+    return head + b"".join(line + b"\n" for line in added)
+
+
+_CARGO = "Cargo.lock"
+
+
+def _parsed_cargo_lock(content: bytes) -> Tuple[Optional[Dict[str, Any]], str]:
+    """A Cargo.lock's document, or None and why it cannot be merged."""
+    try:
+        document = tomllib.loads(content.decode("utf-8"))
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError, RecursionError) as error:
+        return None, type(error).__name__
+    packages = document.get("package")
+    if packages is not None and not (
+        isinstance(packages, list) and all(isinstance(unit, dict) for unit in packages)
+    ):
+        return None, "its package value is not an array of tables"
+    root = document.get("root")
+    if root is not None and not isinstance(root, dict):
+        return None, "its root value is not a table"
+    return document, ""
+
+
+def _cargo_units(document: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """A Cargo.lock's packages: its ``package`` tables, then an old ``[root]``."""
+    units = list(document.get("package") or [])
+    root = document.get("root")
+    if isinstance(root, dict):
+        units.append(root)
+    return units
+
+
+_BARE_KEY_RE = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def _toml_string(value: str) -> str:
+    pieces = ['"']
+    for character in value:
+        code = ord(character)
+        if character in ('"', "\\"):
+            pieces.append("\\" + character)
+        elif code < 0x20 or code == 0x7F:
+            pieces.append(f"\\u{code:04x}")
+        else:
+            pieces.append(character)
+    pieces.append('"')
+    return "".join(pieces)
+
+
+def _toml_key(key: str) -> str:
+    return key if _BARE_KEY_RE.fullmatch(key) else _toml_string(key)
+
+
+def _toml_inline(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if math.isnan(value):
+            return "nan"
+        if math.isinf(value):
+            return "inf" if value > 0 else "-inf"
+        return repr(value)
+    if isinstance(value, str):
+        return _toml_string(value)
+    if isinstance(value, (datetime.datetime, datetime.date, datetime.time)):
+        return value.isoformat()
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml_inline(item) for item in value) + "]"
+    if isinstance(value, dict):
+        if not value:
+            return "{}"
+        inside = ", ".join(
+            f"{_toml_key(key)} = {_toml_inline(item)}" for key, item in value.items()
+        )
+        return "{ " + inside + " }"
+    raise TypeError(f"no TOML spelling for {type(value).__name__}")
+
+
+def _toml_package_block(unit: Dict[str, Any]) -> str:
+    lines = ["[[package]]"]
+    lines.extend(
+        f"{_toml_key(key)} = {_toml_inline(item)}" for key, item in unit.items()
+    )
+    return "\n".join(lines) + "\n"
+
+
+def _cargo_lock_with(
+    base_text: str, base_document: Dict[str, Any], appended: List[Dict[str, Any]]
+) -> Optional[str]:
+    """*base_text* with each of *appended* after it as a ``[[package]]`` table, or
+    None when that does not read back as the base document with those packages
+    after its own (a base whose package is a static array, a value with no TOML
+    spelling, a float that is not a number)."""
+    text = base_text if not base_text or base_text.endswith("\n") else base_text + "\n"
+    try:
+        text += "".join("\n" + _toml_package_block(unit) for unit in appended)
+        reread = tomllib.loads(text)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    expected = dict(base_document)
+    expected["package"] = list(base_document.get("package") or []) + appended
+    return text if _frozen(reread) == _frozen(expected) else None
+
+
+def _merged_cargo_lock(
+    read: List[_ReadCopy], later: _CappedWarnings
+) -> List[Tuple[str, bytes]]:
+    """The first copy's Cargo.lock with each package a later copy adds after it.
+
+    The first copy's text stays as it is (its ``version``, ``[metadata]``,
+    comments and formatting); each package a later copy adds, in archive order,
+    is appended as a ``[[package]]`` table, and only when the result reads back
+    as the first copy's document with those packages after its own.
+    """
+    base = read[0]
+    files: List[Tuple[str, bytes]] = [(_CARGO, base.content)]
+    base_document, why = _parsed_cargo_lock(base.content)
+    if base_document is None:
+        for copy in read[1:]:
+            _overflow_whole(
+                files,
+                _CARGO,
+                copy,
+                f"copy {base.number} is not a {_CARGO} the harvest can read ({why})",
+                later,
+            )
+        return files
+    present = {_frozen(unit) for unit in _cargo_units(base_document)}
+    appended: List[Dict[str, Any]] = []
+    contributors: List[_ReadCopy] = []
+    for copy in read[1:]:
+        document, why = _parsed_cargo_lock(copy.content)
+        if document is None:
+            _overflow_whole(
+                files,
+                _CARGO,
+                copy,
+                f"it is not a {_CARGO} the harvest can read ({why})",
+                later,
+            )
+            continue
+        adds = False
+        for unit in _cargo_units(document):
+            frozen = _frozen(unit)
+            if frozen not in present:
+                present.add(frozen)
+                appended.append(unit)
+                adds = True
+        if adds:
+            contributors.append(copy)
+    if not appended:
+        return files
+    text = _cargo_lock_with(base.content.decode("utf-8"), base_document, appended)
+    if text is not None:
+        files[0] = (_CARGO, text.encode("utf-8"))
+        return files
+    for copy in contributors:
+        _overflow_whole(
+            files,
+            _CARGO,
+            copy,
+            f"its packages could not be merged into one {_CARGO} that reads back "
+            "the same",
+            later,
+        )
+    return files
+
+
+_NPM = "package-lock.json"
+
+#: The two maps a package-lock.json keeps its packages in: ``packages`` (v2, v3;
+#: keyed by install path) and ``dependencies`` (v1, and v2's copy for older npm;
+#: keyed by name).
+_NPM_CONTAINERS = ("packages", "dependencies")
+_NO_VERSION = object()
+
+
+def _refuse_constant(name: str) -> Any:
+    raise ValueError(f"{name} is not a JSON number")
+
+
+def _parsed_package_lock(content: bytes) -> Tuple[Optional[Dict[str, Any]], str]:
+    """A package-lock.json's document, or None and why it cannot be merged.
+
+    A repeated key is refused, not read as its last value, so no re-written
+    lockfile drops a record its copy states.
+    """
+    from automated_security_helper.utils.repeated_keys import (
+        loads_refusing_repeated_keys,
+    )
+
+    try:
+        document = loads_refusing_repeated_keys(
+            content.decode("utf-8"), parse_constant=_refuse_constant
+        )
+    except (ValueError, RecursionError) as error:
+        return None, type(error).__name__
+    if not isinstance(document, dict):
+        return None, "its top level is not an object"
+    for container in _NPM_CONTAINERS:
+        if container in document and not isinstance(document[container], dict):
+            return None, f"its {container} value is not an object"
+    return document, ""
+
+
+def _json_bytes(document: Dict[str, Any]) -> bytes:
+    """*document* as a lockfile file: npm's two-space indent and a final newline.
+
+    Non-ASCII characters are escaped, so a lone surrogate from an escape in a
+    copy still encodes.
+    """
+    return (json.dumps(document, indent=2, ensure_ascii=True) + "\n").encode("ascii")
+
+
+def _overflow_package_lock(
+    document: Dict[str, Any], own: Dict[str, Dict[str, Any]]
+) -> bytes:
+    """One copy's overflow lockfile: its header and root entry as the copy states
+    them, and in each of its package maps only the records *own* names, at their
+    own keys, in the copy's order."""
+    out: Dict[str, Any] = {}
+    for top, value in document.items():
+        if top not in _NPM_CONTAINERS:
+            out[top] = value
+            continue
+        section: Dict[str, Any] = {}
+        if top == "packages" and "" in value:
+            section[""] = value[""]
+        for key, record in value.items():
+            if key in own.get(top, {}):
+                section[key] = record
+        out[top] = section
+    return _json_bytes(out)
+
+
+def _merged_package_lock(
+    read: List[_ReadCopy], later: _CappedWarnings, keys: _CappedWarnings
+) -> List[Tuple[str, bytes]]:
+    """The first copy's package-lock.json with the keys the later copies add.
+
+    At a key the lockfile already holds with another record, the first copy's
+    record stays and the later copy's goes to an overflow lockfile of its own,
+    at its own key. A later copy of another ``lockfileVersion`` cannot be merged.
+    """
+    base = read[0]
+    files: List[Tuple[str, bytes]] = [(_NPM, base.content)]
+    base_document, why = _parsed_package_lock(base.content)
+    if base_document is None:
+        for copy in read[1:]:
+            _overflow_whole(
+                files,
+                _NPM,
+                copy,
+                f"copy {base.number} is not a {_NPM} the harvest can read ({why})",
+                later,
+            )
+        return files
+    version = _frozen(base_document.get("lockfileVersion", _NO_VERSION))
+    merged = dict(base_document)
+    # (map, key) -> the record the lockfile holds there, frozen, and its copy's number
+    held: Dict[Tuple[str, str], Tuple[Any, int]] = {}
+    for container in _NPM_CONTAINERS:
+        if container in merged:
+            merged[container] = dict(merged[container])
+            for key, record in merged[container].items():
+                held[(container, key)] = (_frozen(record), base.number)
+    placed: Dict[Tuple[str, str], List[Tuple[Any, str]]] = {}
+    collided: Dict[Tuple[str, str], List[Tuple[int, str]]] = {}
+    added = False
+    for copy in read[1:]:
+        document, why = _parsed_package_lock(copy.content)
+        if document is None:
+            _overflow_whole(
+                files,
+                _NPM,
+                copy,
+                f"it is not a {_NPM} the harvest can read ({why})",
+                later,
+            )
+            continue
+        if _frozen(document.get("lockfileVersion", _NO_VERSION)) != version:
+            _overflow_whole(
+                files,
+                _NPM,
+                copy,
+                f"its lockfileVersion is not copy {base.number}'s",
+                later,
+            )
+            continue
+        new_records: List[Tuple[str, str, Any]] = []
+        own: Dict[str, Dict[str, Any]] = {}
+        mentions: List[Tuple[str, str, Any, Optional[str]]] = []
+        for container in _NPM_CONTAINERS:
+            section = document.get(container)
+            if section is None:
+                continue
+            for key, record in section.items():
+                frozen = _frozen(record)
+                holder = held.get((container, key))
+                if holder is None:
+                    new_records.append((container, key, record))
+                    held[(container, key)] = (frozen, copy.number)
+                    continue
+                if holder[0] == frozen:
+                    continue
+                where = next(
+                    (
+                        file_name
+                        for seen, file_name in placed.get((container, key), [])
+                        if seen == frozen
+                    ),
+                    None,
+                )
+                if where is None:
+                    own.setdefault(container, {})[key] = record
+                mentions.append((container, key, frozen, where))
+        for container, key, record in new_records:
+            merged.setdefault(container, {})[key] = record
+            added = True
+        overflow_name = ""
+        if own:
+            overflow_name = overflow_lockfile_name(len(files), _NPM)
+            files.append((overflow_name, _overflow_package_lock(document, own)))
+        for container, key, frozen, where in mentions:
+            if where is None:
+                where = overflow_name
+                placed.setdefault((container, key), []).append((frozen, where))
+            collided.setdefault((container, key), []).append((copy.number, where))
+    if added:
+        files[0] = (_NPM, _json_bytes(merged))
+    for (container, key), others in collided.items():
+        first = held[(container, key)][1]
+        keys.log(
+            f"member '{base.member.name}' gives key '{key}' of {container} more "
+            f"than one record: copy {first}'s is in {_NPM}"
+            + "".join(f", copy {number}'s in {where}" for number, where in others)
+        )
+    return files
+
+
+def _merged_lockfiles(
+    basename: str,
+    read: List[_ReadCopy],
+    later: _CappedWarnings,
+    keys: _CappedWarnings,
+) -> List[Tuple[str, bytes]]:
+    """What the copies of *basename* are harvested as: the lockfile, then each
+    overflow lockfile."""
+    if len(read) == 1:
+        return [(basename, read[0].content)]
+    try:
+        if basename == "go.sum":
+            return [(basename, _merged_go_sum(read))]
+        if basename == _CARGO:
+            return _merged_cargo_lock(read, later)
+        if basename == _NPM:
+            return _merged_package_lock(read, later, keys)
+    except RecursionError:
+        return _unmerged(basename, read, later, "RecursionError")
+    return _unmerged(basename, read, later, "the harvest merges no other lockfile")
 
 
 def harvest_lockfiles_from_sdist(
@@ -606,24 +1176,35 @@ def harvest_lockfiles_from_sdist(
     this function only reads it. For each wanted basename the SHALLOWEST
     matching member wins (the workspace lockfile at the archive root over a
     vendored crate's own copy deeper in), ties going to the path whose first
-    readable member comes first in archive order. Where several members share the
-    winning path, the LAST one that can be read is harvested: an extraction leaves
-    the last member at a path, so the SBOM covers the lockfile a build uses. Every
-    other member at that path is named, and so is a later copy that cannot be read.
-    Content is written to ``destination/<basename>`` -- a path built here, never
-    one from the archive -- so no member path can place a byte anywhere else.
-    ``extractall`` is never called.
+    readable member comes first in archive order. Every copy at the winning path
+    that can be read is harvested, within MAX_LOCKFILE_COPIES and
+    MAX_LOCKFILE_COPIES_BYTES (the first and the last are always read): the first
+    copy is the lockfile, and the packages each later copy adds are merged into
+    it, Cargo.lock's tables and go.sum's lines appended and package-lock.json's
+    keys added. What the lockfile cannot hold is written beside it as an overflow
+    lockfile (``OVERFLOW_DIR_PREFIX``): a later copy's record at a
+    package-lock.json key the lockfile holds with another record. A later copy
+    that cannot be merged is named and not harvested. Every later copy at that
+    path is named, and so is a copy that cannot be read. Content is written to
+    ``destination/<basename>`` and ``destination/overflow-<n>/<basename>`` --
+    paths built here, never one from the archive -- so no member path can place a
+    byte anywhere else. ``extractall`` is never called.
 
     Returns:
-        The basenames written, sorted. An sdist that ships none of the wanted
-        files returns an empty list, which the caller reports as a skip.
+        The names written under ``destination``, sorted: each basename, and
+        ``overflow-<n>/<basename>`` for each overflow lockfile. An sdist that
+        ships none of the wanted files returns an empty list, which the caller
+        reports as a skip.
     """
     wanted = set(wanted_basenames)
     # base name -> path -> the members at that path
     found: Dict[str, Dict[PurePosixPath, _PathCopies]] = {}
-    report = _CappedWarnings(
-        f"sdist {archive_path.name}", "members the harvest does not read"
+    subject = f"sdist {archive_path.name}"
+    report = _CappedWarnings(subject, "members the harvest does not read")
+    later = _CappedWarnings(
+        subject, "lines about later copies of a lockfile at one path"
     )
+    keys = _CappedWarnings(subject, "lock keys given more than one record")
     written: List[str] = []
     try:
         with tarfile.open(archive_path, mode="r:*") as archive:
@@ -635,26 +1216,25 @@ def harvest_lockfiles_from_sdist(
                 copies = paths.setdefault(posix, _PathCopies(len(posix.parts)))
                 _note_member(copies, order, member, report)
             for basename in sorted(found):
-                harvested = _harvested_copy(basename, found[basename], report)
-                if harvested is None:
+                usable = _harvested_copies(basename, found[basename], report, later)
+                if not usable:
                     continue
-                handle = archive.extractfile(harvested)
-                if handle is None:
-                    continue
-                with handle:
-                    content = handle.read(MAX_LOCKFILE_MEMBER_BYTES + 1)
-                if len(content) > MAX_LOCKFILE_MEMBER_BYTES:
-                    # A member whose header understated its size (a sparse
-                    # trick); the size check above already filtered honest ones.
+                read = _read_copies(archive, basename, usable, report)
+                if not read:
                     continue
                 destination.mkdir(parents=True, exist_ok=True)
-                write_bytes_atomically(
-                    destination.joinpath(basename), content, root=destination
-                )
-                written.append(basename)
+                for name, content in _merged_lockfiles(basename, read, later, keys):
+                    write_bytes_atomically(
+                        destination.joinpath(*name.split("/")),
+                        content,
+                        root=destination,
+                    )
+                    written.append(name)
     finally:
         report.finish()
-    return written
+        later.finish()
+        keys.finish()
+    return sorted(written)
 
 
 def harvest_manifests_under(target: Path) -> Dict[Tuple[str, str], HarvestManifest]:

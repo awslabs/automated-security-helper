@@ -56,6 +56,7 @@ from automated_security_helper.utils.sdist_harvest import (
     flagged_packages_in_uv_lock,
     harvest_lockfiles_from_sdist,
     harvest_options_of,
+    overflow_lockfile_basename,
 )
 from automated_security_helper.utils.suppression_matcher import (
     active_ignore_paths,
@@ -96,7 +97,7 @@ _PREFIX_MIN = 12
 
 #: The format of the cache index this code writes. An entry whose index names no
 #: format, or another one, was written by a different version of the harvest.
-_CACHE_FORMAT = 2
+_CACHE_FORMAT = 3
 
 # What a skip record says, and what a stale-entry warning gives as its cause, for
 # each way a fetch does not complete: one text each, so the two never differ.
@@ -135,8 +136,8 @@ class _Staleness:
 
 _STALE_FORMAT = _Staleness(
     why=(
-        "was written by an earlier version of the harvest, which can have read an "
-        "earlier copy of a lockfile that appears more than once in the archive"
+        "was written by an earlier version of the harvest, which can have read "
+        "only one copy of a lockfile that appears more than once in the archive"
     ),
     offline_cause=(
         "offline mode is active and the cached harvest of its pinned sdist was "
@@ -728,8 +729,9 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
         one that does not match -- or an entry recorded without digests -- is
         not served: the entry is evicted and the package reads as a cold miss,
         so tampered or unverifiable cache bytes never reach the converted
-        target. Only the basenames the configured ecosystems name are served,
-        so narrowing the option narrows a warmed cache too.
+        target. Only the basenames the configured ecosystems name, and their
+        overflow lockfiles, are served, so narrowing the option narrows a warmed
+        cache too.
 
         An entry that verifies is CURRENT when its index names this code's
         format and lists every basename the run asks for among those it looked
@@ -765,7 +767,11 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
         wanted = {
             ECOSYSTEM_LOCKFILES[eco] for eco in ecosystems if eco in ECOSYSTEM_LOCKFILES
         }
-        served = [name for name in names if name in wanted]
+        served = [
+            name
+            for name in names
+            if name in wanted or overflow_lockfile_basename(name) in wanted
+        ]
         for name in served:
             recorded = digests.get(name)
             candidate = confined_path(entry, name)

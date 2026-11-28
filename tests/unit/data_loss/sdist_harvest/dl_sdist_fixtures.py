@@ -433,7 +433,7 @@ def warm_cache_entry(
     pin: str,
     files: Dict[str, bytes],
     *,
-    index_format: Any = 2,
+    index_format: Any = harvester_module._CACHE_FORMAT,
     looked_for: Any = EVERY_LOCKFILE,
 ) -> Path:
     """Write the cache entry a harvest of the sdist pinned by *pin* leaves behind.

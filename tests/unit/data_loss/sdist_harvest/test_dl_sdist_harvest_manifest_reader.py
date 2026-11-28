@@ -14,12 +14,18 @@ from dataclasses import asdict
 
 import pytest
 
+from automated_security_helper.schemas.cyclonedx_bom_1_6_schema import CycloneDXReport
 from automated_security_helper.utils.log import ASH_LOGGER
 from automated_security_helper.utils.sdist_harvest import (
     HARVEST_DIR_NAME,
     HARVEST_MANIFEST_NAME,
+    PROPERTY_PARENT_PURL,
+    PROPERTY_SDIST_SHA256,
+    PROPERTY_SOURCE_URL,
     HarvestManifest,
+    _harvest_owner_of,
     harvest_manifests_under,
+    stamp_harvested_components,
 )
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     LONE_SURROGATE,
@@ -263,4 +269,44 @@ def test_the_unmodified_manifests_are_all_read_without_a_report(work, capture):
     found = harvest_manifests_under(work)
 
     assert _view(found) == _view(GOOD)
+    assert_no_ash_warning(capture)
+
+
+def test_an_overflow_lockfile_belongs_to_the_directory_that_holds_its_manifest(
+    work, capture
+):
+    overflow = _manifest_path(work, *BAD).parent / "overflow-1" / "package-lock.json"
+    overflow.parent.mkdir()
+    write_text(overflow, "{}\n")
+    location = "/" + overflow.relative_to(work).as_posix()
+
+    found = harvest_manifests_under(work)
+
+    assert _view(found) == _view(GOOD)
+    assert _harvest_owner_of(location) == BAD
+    report = CycloneDXReport.model_validate(
+        {
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "version": 1,
+            "components": [
+                {
+                    "type": "library",
+                    "bom-ref": "pkg:npm/left-pad@1.1.3",
+                    "name": "left-pad",
+                    "version": "1.1.3",
+                    "purl": "pkg:npm/left-pad@1.1.3",
+                    "properties": [
+                        {"name": "syft:location:0:path", "value": location},
+                    ],
+                }
+            ],
+        }
+    )
+    assert stamp_harvested_components(report, work) == 1
+    (component,) = report.components
+    stamped = {prop.name: prop.value for prop in component.properties}
+    assert stamped[PROPERTY_SDIST_SHA256] == GOOD[BAD].sdist_sha256
+    assert stamped[PROPERTY_PARENT_PURL] == GOOD[BAD].parent_purl
+    assert stamped[PROPERTY_SOURCE_URL] == GOOD[BAD].sdist_url
     assert_no_ash_warning(capture)

@@ -5,12 +5,12 @@ path) or is over the size cap is left out as before, but is named, and when a
 deeper copy of the same lockfile is harvested in its place that is named too.
 The refusals themselves are unchanged.
 
-Where several members share one path, the last copy that can be read is
-harvested, as an extraction leaves the last copy. When that path is the one
-harvested, each copy it replaced is named; a path that is not harvested names
-none of its copies. A later copy that cannot be read is named as the one an
-extraction leaves. One archive names at most LOGGED_WARNING_LIMIT members one by
-one and counts the rest.
+Where several members share one path, every copy that can be read is harvested:
+the first is the lockfile and what each later copy adds is kept with it. When
+that path is the one harvested, each later copy is named; a path that is not
+harvested names none of its copies. A later copy that cannot be read is named as
+the one an extraction leaves. One archive names at most LOGGED_WARNING_LIMIT
+members one by one and counts the rest.
 """
 
 import tarfile
@@ -60,9 +60,8 @@ STAND_IN = (
     f"'{ROOT_NAME}', which was left out"
 )
 SUPERSEDED = (
-    f"member '{ROOT_NAME}' appears more than once; an earlier copy at that path is "
-    "not read, because the harvest reads the last copy it can use, as an "
-    "extraction leaves the last copy"
+    f"member '{ROOT_NAME}' appears more than once; the harvest reads each copy at "
+    "that path that it can, and keeps the packages of all of them"
 )
 #: A line as the archive's capped report logs it: "sdist ", the archive's file name
 #: (the one ``_harvest`` writes), a colon and a space, then the text.
@@ -300,7 +299,7 @@ def test_a_link_with_a_name_that_is_not_utf8_is_named_with_the_byte_escaped(
     )
 
 
-def test_a_second_copy_at_the_same_path_is_harvested_and_the_first_is_named(
+def test_a_second_copy_at_the_same_path_is_merged_into_the_first_and_named(
     tmp_path, capture
 ):
     second = b"# second copy\nversion = 3\n"
@@ -310,21 +309,19 @@ def test_a_second_copy_at_the_same_path_is_harvested_and_the_first_is_named(
     written, out = _harvest(tmp_path, members)
 
     assert written == WANTED
-    assert (out / "Cargo.lock").read_bytes() == second
+    assert (out / "Cargo.lock").read_bytes() == ROOT
     _assert_others(out)
     assert_ash_warning_naming(capture, SUPERSEDED)
     assert len(_messages(capture)) == 1
 
 
-def test_the_copy_that_comes_last_is_harvested_when_an_earlier_copy_differs(
-    tmp_path, capture
-):
+def test_the_first_copy_is_the_lockfile_when_a_later_copy_differs(tmp_path, capture):
     members = _members(regular(ROOT_NAME, EARLIER), after=[regular(ROOT_NAME, ROOT)])
 
     written, out = _harvest(tmp_path, members)
 
     assert written == WANTED
-    assert (out / "Cargo.lock").read_bytes() == ROOT
+    assert (out / "Cargo.lock").read_bytes() == EARLIER
     _assert_others(out)
     assert_ash_warning_naming(capture, SUPERSEDED)
     assert len(_messages(capture)) == 1
@@ -344,7 +341,7 @@ def test_a_duplicate_at_a_path_that_is_not_harvested_is_not_named(tmp_path, capt
     assert_no_ash_warning(capture)
 
 
-def test_every_superseded_copy_at_the_harvested_path_is_named_once(tmp_path, capture):
+def test_every_later_copy_at_the_harvested_path_is_named_once(tmp_path, capture):
     members = _members()
     members.insert(1, regular(ROOT_NAME, EARLIER))
     members.insert(1, regular(ROOT_NAME, b"# older copy\nversion = 3\n"))
@@ -352,12 +349,12 @@ def test_every_superseded_copy_at_the_harvested_path_is_named_once(tmp_path, cap
     written, out = _harvest(tmp_path, members)
 
     assert written == WANTED
-    assert (out / "Cargo.lock").read_bytes() == ROOT
+    assert (out / "Cargo.lock").read_bytes() == b"# older copy\nversion = 3\n"
     _assert_others(out)
     assert _messages(capture) == [SUPERSEDED_LOGGED, SUPERSEDED_LOGGED]
 
 
-def test_only_the_harvested_path_names_its_superseded_copies(tmp_path, capture):
+def test_only_the_harvested_path_names_its_later_copies(tmp_path, capture):
     members = _members()
     members.insert(1, regular(ROOT_NAME, EARLIER))
     members.insert(4, regular(VENDORED_NAME, EARLIER))
@@ -365,7 +362,7 @@ def test_only_the_harvested_path_names_its_superseded_copies(tmp_path, capture):
     written, out = _harvest(tmp_path, members)
 
     assert written == WANTED
-    assert (out / "Cargo.lock").read_bytes() == ROOT
+    assert (out / "Cargo.lock").read_bytes() == EARLIER
     _assert_others(out)
     assert _messages(capture) == [SUPERSEDED_LOGGED]
 

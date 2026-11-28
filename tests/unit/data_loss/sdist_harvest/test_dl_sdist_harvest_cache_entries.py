@@ -50,8 +50,12 @@ pytestmark = pytest.mark.unit
 
 FIRST_COPY = cargo_lock_of("first")
 LAST_COPY = cargo_lock_of("last") + b'[[package]]\nname = "more"\nversion = "0.1.0"\n'
+#: What the harvest writes for the two copies: the first copy's text, then the
+#: package only the last copy holds.
+UNION = FIRST_COPY + b'\n[[package]]\nname = "more"\nversion = "0.1.0"\n'
 GO_SUM = b"example.test/mod v1.0.0 h1:abc=\n"
-#: An sdist that ships its root Cargo.lock twice. The harvest reads the last copy.
+#: An sdist that ships its root Cargo.lock twice. The harvest keeps the packages
+#: of both copies.
 TWICE = sdist_bytes(
     [
         regular("samepkg-1.0.0/Cargo.lock", FIRST_COPY),
@@ -68,8 +72,8 @@ CARGO_ONLY = cargo_sdist("samepkg", "1.0.0", "S")
 URL = sdist_url("samepkg", "1.0.0")
 PIN = sha256_of(TWICE)
 EARLIER_VERSION = (
-    "was written by an earlier version of the harvest, which can have read an "
-    "earlier copy of a lockfile that appears more than once in the archive"
+    "was written by an earlier version of the harvest, which can have read "
+    "only one copy of a lockfile that appears more than once in the archive"
 )
 NOT_THE_PIN = (
     "the fetched sdist did not match the lock's sha256 pin; nothing was extracted"
@@ -84,12 +88,87 @@ EVICTING = "Evicting the sdist-harvest cache entry"
 NOT_CURRENT = {
     "no-format": {"index_format": NO_FIELD},
     "older-format": {"index_format": 1},
-    "newer-format": {"index_format": 3},
-    "format-as-text": {"index_format": "2"},
+    "newer-format": {"index_format": 4},
+    "last-copy-format": {"index_format": 2},
+    "format-as-text": {"index_format": "3"},
     "no-looked-for": {"looked_for": NO_FIELD},
     "looked-for-as-text": {"looked_for": "Cargo.lock"},
     "looked-for-with-a-number": {"looked_for": ["Cargo.lock", 7]},
     "looked-for-empty": {"looked_for": []},
+}
+CARGO_BOTH = (
+    b"version = 3\n\n"
+    b'[[package]]\nname = "left-pad"\nversion = "1.3.0"\n\n'
+    b'[[package]]\nname = "once"\nversion = "1.4.0"\n'
+)
+CARGO_ONE = b'version = 3\n\n[[package]]\nname = "left-pad"\nversion = "1.3.0"\n'
+GO_BOTH = b"example.test/a v1.0.0 h1:aaa=\nexample.test/b v1.0.0 h1:bbb=\n"
+GO_ONE = b"example.test/a v1.0.0 h1:aaa=\n"
+ROOT_ENTRY = {"name": "samepkg", "version": "1.0.0"}
+LEFT_PAD = "node_modules/left-pad"
+ONCE = "node_modules/once"
+NPM_BOTH = (
+    json.dumps(
+        {
+            "lockfileVersion": 3,
+            "packages": {
+                "": ROOT_ENTRY,
+                LEFT_PAD: {"version": "1.3.0"},
+                ONCE: {"version": "1.4.0"},
+            },
+        },
+        indent=2,
+    )
+    + "\n"
+).encode()
+NPM_ONE = (
+    json.dumps(
+        {
+            "lockfileVersion": 3,
+            "packages": {"": ROOT_ENTRY, LEFT_PAD: {"version": "1.3.0"}},
+        },
+        indent=2,
+    )
+    + "\n"
+).encode()
+NPM_OTHER = (
+    json.dumps(
+        {
+            "lockfileVersion": 3,
+            "packages": {"": ROOT_ENTRY, LEFT_PAD: {"version": "1.1.3"}},
+        },
+        indent=2,
+    )
+    + "\n"
+).encode()
+#: The overflow lockfile NPM_OTHER's second record at LEFT_PAD is written to.
+OVERFLOW = "overflow-1/package-lock.json"
+OVERFLOW_BYTES = (
+    json.dumps(
+        {
+            "lockfileVersion": 3,
+            "packages": {"": ROOT_ENTRY, LEFT_PAD: {"version": "1.1.3"}},
+        },
+        indent=2,
+        ensure_ascii=True,
+    )
+    + "\n"
+).encode("ascii")
+#: An sdist that ships one lockfile twice, by case: the lockfile's name, its two
+#: copies, and every file the harvest writes for them, by name and bytes.
+TWO_COPIES = {
+    "cargo-subset": ("Cargo.lock", (CARGO_BOTH, CARGO_ONE), {"Cargo.lock": CARGO_BOTH}),
+    "go-sum-subset": ("go.sum", (GO_BOTH, GO_ONE), {"go.sum": GO_BOTH}),
+    "package-lock-subset": (
+        "package-lock.json",
+        (NPM_BOTH, NPM_ONE),
+        {"package-lock.json": NPM_BOTH},
+    ),
+    "package-lock-two-records": (
+        "package-lock.json",
+        (NPM_BOTH, NPM_OTHER),
+        {"package-lock.json": NPM_BOTH, OVERFLOW: OVERFLOW_BYTES},
+    ),
 }
 
 
@@ -157,13 +236,13 @@ def test_an_entry_from_an_earlier_harvest_is_fetched_again_online(
 
     assert served.calls == [URL]
     harvested = harvest_dir(converter, "samepkg", "1.0.0")
-    assert harvested.joinpath("Cargo.lock").read_bytes() == LAST_COPY
+    assert harvested.joinpath("Cargo.lock").read_bytes() == UNION
     assert manifest_of(converter, "samepkg", "1.0.0") == expected_manifest(
         "samepkg", "1.0.0", URL, TWICE
     )
-    assert entry.joinpath("Cargo.lock").read_bytes() == LAST_COPY
+    assert entry.joinpath("Cargo.lock").read_bytes() == UNION
     index = _index_of(entry)
-    assert index["format"] == 2
+    assert index["format"] == 3
     assert index["looked_for"] == list(EVERY_LOCKFILE)
     assert index["lockfiles"] == ["Cargo.lock"]
     assert converter.refused_inputs == []
@@ -274,7 +353,7 @@ def test_an_entry_the_harvest_wrote_is_current_on_the_next_run(
 
     assert served_again.calls == []
     harvested = harvest_dir(second, "samepkg", "1.0.0")
-    assert harvested.joinpath("Cargo.lock").read_bytes() == LAST_COPY
+    assert harvested.joinpath("Cargo.lock").read_bytes() == UNION
     assert second.refused_inputs == []
     assert not _stale_warnings(capture)
 
@@ -410,7 +489,7 @@ def test_an_entry_whose_index_is_not_current_is_fetched_again_online(
 
     assert served.calls == [URL]
     harvested = harvest_dir(converter, "samepkg", "1.0.0")
-    assert harvested.joinpath("Cargo.lock").read_bytes() == LAST_COPY
+    assert harvested.joinpath("Cargo.lock").read_bytes() == UNION
 
 
 def test_an_entry_looked_for_at_least_what_the_run_asks_is_current(
@@ -430,4 +509,99 @@ def test_an_entry_looked_for_at_least_what_the_run_asks_is_current(
     harvested = harvest_dir(converter, "samepkg", "1.0.0")
     assert harvested.joinpath("Cargo.lock").read_bytes() == FIRST_COPY
     assert converter.refused_inputs == []
+    assert not _stale_warnings(capture)
+
+
+def _two_copies(basename, copies):
+    """An sdist of samepkg 1.0.0 that ships *basename* once for each of *copies*."""
+    return sdist_bytes([regular(f"samepkg-1.0.0/{basename}", data) for data in copies])
+
+
+def _entry_of(tmp_path, payload):
+    """The cache entry of the sdist *payload*, where the harvest keeps it."""
+    return tmp_path.joinpath("xdg-cache", "ash", "sdist-harvest", sha256_of(payload))
+
+
+def _assert_harvest_holds(converter, payload, files):
+    """The harvest directory holds exactly *files* (name to bytes) and its manifest."""
+    harvested = harvest_dir(converter, "samepkg", "1.0.0")
+    for name, data in files.items():
+        assert harvested.joinpath(name).read_bytes() == data
+    held = sorted(
+        path.relative_to(harvested).as_posix()
+        for path in harvested.rglob("*")
+        if path.is_file()
+    )
+    assert held == sorted([*files, HARVEST_MANIFEST_NAME])
+    assert manifest_of(converter, "samepkg", "1.0.0") == expected_manifest(
+        "samepkg", "1.0.0", URL, payload, lockfiles=sorted(files)
+    )
+    assert converter.refused_inputs == []
+
+
+def _assert_entry_holds(entry, files):
+    """The cache entry holds *files*, names them in its index and has this format."""
+    for name, data in files.items():
+        assert entry.joinpath(name).read_bytes() == data
+    index = _index_of(entry)
+    assert index["format"] == 3
+    assert index["lockfiles"] == sorted(files)
+
+
+@pytest.mark.parametrize("kind", sorted(TWO_COPIES))
+def test_a_first_harvest_keeps_the_packages_of_every_copy(
+    tmp_path, monkeypatch, capture, kind
+):
+    basename, copies, files = TWO_COPIES[kind]
+    payload = _two_copies(basename, copies)
+    converter, served = _build(tmp_path, monkeypatch, payload)
+
+    converter.convert()
+
+    assert served.calls == [URL]
+    _assert_harvest_holds(converter, payload, files)
+    _assert_entry_holds(_entry_of(tmp_path, payload), files)
+    assert not _stale_warnings(capture)
+    texts = [record.getMessage() for record in ash_warnings(capture)]
+    assert len([text for text in texts if DUPLICATE_COPY in text]) == 1
+
+
+@pytest.mark.parametrize("kind", sorted(TWO_COPIES))
+def test_an_entry_that_held_the_first_copy_is_refreshed_with_every_copy(
+    tmp_path, monkeypatch, capture, kind
+):
+    basename, copies, files = TWO_COPIES[kind]
+    payload = _two_copies(basename, copies)
+    entry = _earlier_entry(tmp_path, sha256_of(payload), {basename: copies[0]})
+    converter, served = _build(tmp_path, monkeypatch, payload)
+
+    converter.convert()
+
+    assert served.calls == [URL]
+    _assert_harvest_holds(converter, payload, files)
+    _assert_entry_holds(entry, files)
+    assert not _stale_warnings(capture)
+    texts = [record.getMessage() for record in ash_warnings(capture)]
+    assert len([text for text in texts if DUPLICATE_COPY in text]) == 1
+    assert not [text for text in texts if USED_AS_CACHED in text]
+    assert not [text for text in texts if EVICTING in text]
+
+
+def test_a_current_entry_serves_the_overflow_lockfile_beside_the_lockfile(
+    tmp_path, monkeypatch, capture
+):
+    basename, copies, files = TWO_COPIES["package-lock-two-records"]
+    payload = _two_copies(basename, copies)
+    first, served = _build(tmp_path, monkeypatch, payload)
+    first.convert()
+    assert served.calls == [URL]
+    # Put other bytes where the first run wrote the overflow lockfile, so the
+    # second run's result shows what it served.
+    harvest_dir(first, "samepkg", "1.0.0").joinpath(OVERFLOW).write_bytes(b"stale\n")
+    second, served_again = _build(tmp_path, monkeypatch, payload)
+
+    second.convert()
+
+    assert served_again.calls == []
+    _assert_harvest_holds(second, payload, files)
     assert not _stale_warnings(capture)
