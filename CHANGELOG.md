@@ -116,9 +116,14 @@
   `enabled: false` for detect-secrets, npm-audit, opengrep, semgrep, snyk-code, trivy,
   trivy-repo or zizmor, the scanner stays off under a config file inside the scanned
   tree or a git checkout, or one an MCP client delivered. That holds whether such a
-  config leaves the scanner's section out or sets `enabled: true`, and a config that
-  sets it is named in a warning. Such a config may still turn one of these scanners
-  off.
+  config leaves the scanner's section out, sets `enabled: true`, or writes the section
+  as a single value or a list, which holds no switch. A config file inside the scanned
+  tree or a git checkout that sets the section is named in a warning; a delivered
+  config that writes one of these sections is refused, as before, unless it writes the
+  operator's own values. Where the operator's config sets none of these, the defaults
+  are the floor: on Windows, where opengrep and semgrep are off by default, a
+  repository's config no longer turns them on. Such a config may still turn one of
+  these scanners off.
 - **mcp-config's checks are floors for a config that is not the operator's.** A config
   file inside the scanned tree or a git checkout, or one an MCP client delivered, may
   turn on `require_local` and may narrow `remote_url_prefixes` and
@@ -129,15 +134,20 @@
   and `flag_env_secrets`. Such a config no longer turns a check off or widens a list
   past the operator's config, or past the defaults when the operator sets none: a
   value that would is ignored with a warning, and a delivered config that sets one of
-  those four checks to a value other than the operator's is refused.
+  those four checks to a value other than the operator's is refused. Such a config may
+  still turn mcp-config itself off, as it may any scanner the operator leaves on.
 - **The operator's trivy-repo `module_dir`, actionlint `shellcheck` and `pyflakes`,
   and cfn-guard `rules_paths` stay in force** under a config file inside the scanned
   tree or a git checkout, or one an MCP client delivered, that leaves the option out,
   sets it empty, or sets another value. Before, such a config ran trivy-repo with an
   empty modules directory, actionlint without the integration or with a program of
-  its own name, and cfn-guard without the operator's rules. A value it writes is
-  ignored with a warning. Where the operator sets none, the config's value is left
-  to the scanner as before.
+  its own name, and cfn-guard without the operator's rules. A value a config file
+  inside the scanned tree or a git checkout writes is ignored with a warning; a
+  delivered config that writes one is refused, as before, unless it writes the
+  operator's own value. Where the operator's own config extends a file in the scanned
+  tree and a file there replaced the operator's value, the scanner still treats the
+  copied value as not the operator's, as before. Where the operator sets none, the
+  config's value is left to the scanner as before.
 - **A config that is not the operator's may turn off the network fetching these
   settings control, never on.** Under a config file inside the scanned tree or a
   git checkout, or one an MCP client delivered: a scanner the operator sets
