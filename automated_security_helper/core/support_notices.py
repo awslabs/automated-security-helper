@@ -326,10 +326,10 @@ def _option_spelling(
 
     None when the command has no such parameter, or when the parameter takes a closed
     set of values and *value* is not one of them: a notice never prints a line the CLI
-    would refuse.
+    would refuse. A closed set is read from the parameter's type by its shape (a
+    ``choices`` list), because Typer carries its own copy of click's types, and the
+    installed click's ``Choice`` is not an instance of them.
     """
-    import click
-
     for option in getattr(command, "params", ()):
         if getattr(option, "name", None) != parameter:
             continue
@@ -339,12 +339,13 @@ def _option_spelling(
         if not spellings:
             return None
         kind = option.type
-        if isinstance(kind, click.Choice):
-            choices = [str(choice) for choice in kind.choices]
-            if kind.case_sensitive:
-                accepted = value in choices
+        choices = getattr(kind, "choices", None)
+        if choices is not None:
+            names = [str(choice) for choice in choices]
+            if getattr(kind, "case_sensitive", True):
+                accepted = value in names
             else:
-                accepted = value.lower() in [choice.lower() for choice in choices]
+                accepted = value.lower() in [name.lower() for name in names]
             if not accepted:
                 return None
         return spellings[0], value

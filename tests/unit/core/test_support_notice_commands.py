@@ -21,8 +21,14 @@ import importlib
 import shlex
 from dataclasses import replace
 
-import click
 import pytest
+
+# Typer 0.27 vendors click as ``typer._click``: its commands, groups and errors are
+# not the installed click's, so ``isinstance`` and ``pytest.raises`` against the
+# installed one match nothing (the first run of these cases found a parser that
+# accepted every line, because it took the root for no group at all).
+from typer._click.core import Command, Context
+from typer._click.exceptions import UsageError
 
 from automated_security_helper.base import support_register as sr
 
@@ -44,22 +50,32 @@ def the_root():
     return typer.main.get_command(app)
 
 
-def parse(root: click.Command, line: str) -> None:
+def is_a_group(command: Command) -> bool:
+    """Whether *command* holds subcommands, read as the CLI's own code reads it."""
+    return hasattr(command, "get_command")
+
+
+def parse(root: Command, line: str) -> None:
     """Parse *line*, a command as the notice prints it, against *root*, as ASH's CLI
     would, and run nothing. A command or an option the app does not have raises."""
     tokens = shlex.split(line)
     assert tokens[0] == ASH, tokens
     args = tokens[1:]
-    context = click.Context(root, info_name=ASH)
+    assert is_a_group(root), "the root of the app holds no subcommands"
+    context = Context(root, info_name=ASH)
     command, info = root, ASH
-    while isinstance(command, click.Group) and args and not args[0].startswith("-"):
+    while is_a_group(command) and args and not args[0].startswith("-"):
         info = args.pop(0)
         child = command.get_command(context, info)
         if child is None:
-            raise click.UsageError(f"{info!r} is not a command of {command.name!r}")
-        if isinstance(child, click.Group):
-            context = click.Context(child, info_name=info, parent=context)
+            raise UsageError(f"{info!r} is not a command of {command.name!r}")
+        if is_a_group(child):
+            context = Context(child, info_name=info, parent=context)
         command = child
+    assert not is_a_group(command) or not args, (
+        "the line ends at a group that would read its arguments as a subcommand",
+        line,
+    )
     command.make_context(info, args, parent=context)
 
 
@@ -132,15 +148,15 @@ class TestTheParserUsedHereCanFail:
     """The control: the check above fails for a command the app does not have."""
 
     def test_an_option_the_app_does_not_have_is_refused(self):
-        with pytest.raises(click.UsageError):
+        with pytest.raises(UsageError):
             parse(the_root(), "ash scan --mode local --sandbox-mode auto")
 
     def test_a_command_the_app_does_not_have_is_refused(self):
-        with pytest.raises(click.UsageError):
+        with pytest.raises(UsageError):
             parse(the_root(), "ash scann --mode local")
 
     def test_a_value_the_option_does_not_take_is_refused(self):
-        with pytest.raises(click.UsageError):
+        with pytest.raises(UsageError):
             parse(the_root(), "ash scan --mode orbital")
 
 
@@ -161,7 +177,7 @@ class TestTheBuildersReadTheApp:
         assert "--sandbox-mode auto" in line
         assert "--sandbox auto" not in line
         parse(planted, line)
-        with pytest.raises(click.UsageError):
+        with pytest.raises(UsageError):
             parse(planted, "ash scan --mode local --sandbox auto")
 
     def test_a_renamed_command_is_followed(self, monkeypatch):
@@ -182,6 +198,21 @@ class TestTheBuildersReadTheApp:
         planted = the_root()
         scan = planted.commands.get("scan")
         scan.params = [param for param in scan.params if param.name != "sandbox"]
+        monkeypatch.setattr(n, "_cli_root", lambda: planted)
+        path = sr.REGISTER.path("mode-local-sandboxed")
+
+        assert n.command_lines(path, facts_for_path(path)) == ()
+
+    def test_a_value_the_app_no_longer_takes_gives_no_command(self, monkeypatch):
+        """The register names a mode of ``--sandbox``; if the app stops taking it, the
+        notice prints no line rather than one the CLI would refuse."""
+        n = notices()
+        planted = the_root()
+        scan = planted.commands.get("scan")
+        (sandbox,) = [param for param in scan.params if param.name == "sandbox"]
+        before = [str(name) for name in sandbox.type.choices]
+        assert "auto" in before, before
+        sandbox.type.choices = [name for name in before if name != "auto"]
         monkeypatch.setattr(n, "_cli_root", lambda: planted)
         path = sr.REGISTER.path("mode-local-sandboxed")
 
