@@ -27,6 +27,7 @@ from automated_security_helper.config.ash_config import (
     MCPResourceManagementConfig,
     ReporterConfigSegment,
     ScannerConfigSegment,
+    load_config_yaml,
 )
 from automated_security_helper.config.config_sources import (
     describe_config_path,
@@ -507,11 +508,15 @@ def _plugin_sections_of(text: str, as_json: bool) -> Dict[str, Dict[str, Any]]:
     """``{"reporters.sarif": {key: value}}`` for each plugin section of a text.
 
     The sections are those under ``scanners``, ``reporters`` and ``converters``;
-    a text that does not parse, or has none, gives an empty mapping.
+    a text that does not parse, or has none, gives an empty mapping. A YAML text
+    is read as a scan reads a config file (``load_config_yaml``), so one that
+    uses an alias or writes a key twice does not parse here either and none of
+    its plugin settings is named: a scan refuses that file, and following the
+    alias would name settings the scan never reads.
     """
     try:
         body = text.removeprefix(_BYTE_ORDER_MARK)
-        document = json.loads(body) if as_json else yaml.safe_load(body)
+        document = json.loads(body) if as_json else load_config_yaml(body)
     except (ValueError, yaml.YAMLError):
         return {}
     found: Dict[str, Dict[str, Any]] = {}
