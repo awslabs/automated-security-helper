@@ -1382,15 +1382,18 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
         input KICS did not scan (``_left_out_warning``).
 
         The copy lives under the system temporary directory, outside the scanned
-        directory and the output directory, as snyk-code's does. ``_copy_cleanup``
-        removes it, releases its lock and, under a sandbox, drops the grant that lets
-        KICS read it. A killed run skips that, so each run first removes the copies
-        killed runs left (``_sweep_abandoned_copies``).
+        directory, the output directory and the scan's source directory (on a converted
+        run the scanned directory is the converted one, under the output directory),
+        as snyk-code's does for the first two. ``_copy_cleanup`` removes it, releases
+        its lock and, under a sandbox, drops the grant that lets KICS read it. A
+        killed run skips that, so each run first removes the copies killed runs left
+        (``_sweep_abandoned_copies``), never one of those three directories.
 
         Raises:
-            ScannerError: The temporary directory is inside the scanned directory or the
-                output directory, or the copy could not be written (a full disk, say).
-                KICS would otherwise scan part of the tree and report a complete scan.
+            ScannerError: The temporary directory is inside the scanned directory, the
+                output directory or the scan's source directory, or the copy could not
+                be written (a full disk, say). KICS would otherwise scan part of the
+                tree and report a complete scan.
         """
         from automated_security_helper.utils.sandbox.scope import (
             SandboxScope,
@@ -1400,10 +1403,14 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
 
         real = Path(os.path.abspath(target))
         output = Path(self.context.output_dir)
+        source = Path(self.context.source_dir)
         temp_root = Path(os.path.realpath(tempfile.gettempdir()))
+        # The scan's source directory on every run: on a converted run the target is a
+        # directory under the output directory and says nothing of it.
         for name, directory in (
             ("scanned directory", real),
             ("output directory", output),
+            ("source directory", source),
         ):
             inside = Path(os.path.realpath(directory))
             if temp_root == inside or inside in temp_root.parents:
@@ -1415,8 +1422,9 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
         _sweep_abandoned_copies(
             temp_root,
             older_than=self._effective_scan_timeout() or _UNBOUNDED_SWEEP_AGE_SECONDS,
-            # Never the scan's own directories, whatever they are named.
-            keep=(real, output),
+            # Never the scan's own directories, whatever they are named: this run's
+            # target, the output directory and the scan's source directory.
+            keep=(real, output, source),
         )
         root = Path(tempfile.mkdtemp(prefix=_COPY_PREFIX))
         # Registered first, so it is released last: the copy is removed while the lock
