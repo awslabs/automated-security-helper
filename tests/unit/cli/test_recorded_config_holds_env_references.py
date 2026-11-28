@@ -2099,6 +2099,127 @@ def test_a_client_list_over_a_list_made_of_one_reference_is_written_to_a_session
     assert not referenced, "the client's copy holds the profile's reference"
 
 
+#: A profile that reads semgrep's one ``exclude_rule`` entry from a variable, has a
+#: ``patch`` of its own, and lets a client's patch add entries to that list.
+RULE_PATCHED_PROFILE = (
+    "project_name: operator\n"
+    "scanners:\n"
+    "  semgrep:\n"
+    "    options:\n"
+    "      exclude_rule:\n"
+    "        - ${ASH_PROBE_RULE}\n"
+    "patch:\n"
+    "  - op: replace\n"
+    "    path: /project_name\n"
+    "    value: team\n"
+    "global_settings:\n"
+    "  mcp:\n"
+    "    runtime_overrides:\n"
+    "      enabled: true\n"
+    "      allowed_paths:\n"
+    "        - /scanners/semgrep/options/exclude_rule/**\n"
+    "      denied_paths: []\n"
+    "      replace_default_denied_paths: true\n"
+)
+RULE_VALUE = "ash-canary-5b1d-rule-0123456789"
+
+
+def _rules(text: str) -> List[str]:
+    """semgrep's ``exclude_rule`` in ``text``, a session copy, each reference as written."""
+    return _as_written(text)["scanners"]["semgrep"]["options"]["exclude_rule"]
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        pytest.param("/" + RULE_VALUE, id="the-value-after-a-path-prefix"),
+        pytest.param(RULE_VALUE, id="the-value-itself"),
+        pytest.param("/ash-canary-0000-rule-9876543210", id="another-text-control"),
+    ],
+)
+def test_a_client_entry_beside_a_reference_a_profiles_patch_placed_is_written_as_the_client_wrote_it(
+    tmp_path, probe_env, entry
+):
+    """A registered profile reads the one entry of semgrep's ``exclude_rule`` from a
+    variable and has a ``patch`` of its own, which places every reference it follows
+    at a list position it does not measure. A client's patch adds an entry before
+    it. The client's copy holds that entry as the client wrote it, whatever it
+    holds: the value after a path prefix, the value itself, or another text (the
+    control); and the reference at the entry the patch moved it to. Read by shape
+    across the list, the first was refused at the client's index and the second was
+    written as the reference, so the copy told a right guess from a wrong one."""
+    from automated_security_helper.cli.mcp import profile_registry
+    from automated_security_helper.config.runtime_patch import apply_runtime_patch
+
+    probe_env.setenv("ASH_PROBE_RULE", RULE_VALUE)
+    _in_a_session_workspace(tmp_path, probe_env)
+    profile = _operator_config(tmp_path, RULE_PATCHED_PROFILE, "profile.ash.yaml")
+    base = profile_registry.register_profiles([f"probe={profile}"])["probe"].config
+    # The precondition: the profile's patch left the reference's list position unknown.
+    placed = [
+        reference
+        for reference in base._environment_references
+        if tuple(reference.path)[:4]
+        == ("scanners", "semgrep", "options", "exclude_rule")
+    ]
+    unknown = len(placed) == 1 and placed[0].position_unknown
+    assert unknown, "the precondition: the reference keeps its list position"
+
+    patched = apply_runtime_patch(
+        base,
+        [
+            {
+                "op": "add",
+                "path": "/scanners/semgrep/options/exclude_rule/0",
+                "value": entry,
+            }
+        ],
+        allowlist=base.global_settings.mcp.runtime_overrides,
+    )
+    written = Path(
+        profile_registry.materialize_session_config(
+            "session-rule", patched, client_patched=True
+        )
+    )
+
+    # A boolean, so a failure does not print the copy.
+    held = _rules(written.read_text(encoding="utf-8")) == [entry, "${ASH_PROBE_RULE}"]
+    assert held, "the client's copy does not hold the client's entry and the reference"
+
+
+def test_the_operators_copy_still_reads_a_reference_a_profiles_patch_placed_by_its_shape(
+    tmp_path, probe_env
+):
+    """The control for the cell above: the operator's copy holds no client value, so
+    a reference whose list position the profile's patch left unknown is still read
+    into every entry of its list with its value's shape. The profile's own entry
+    that holds the value after a path prefix is refused at its index. Read only at
+    the reference's own entry, the copy would write that entry, and with it the
+    value, as text."""
+    from automated_security_helper.cli.mcp import profile_registry
+    from automated_security_helper.config.environment_record import (
+        EnvironmentValueInPath,
+    )
+
+    probe_env.setenv("ASH_PROBE_RULE", RULE_VALUE)
+    _in_a_session_workspace(tmp_path, probe_env)
+    profile = _operator_config(
+        tmp_path,
+        RULE_PATCHED_PROFILE.replace(
+            "        - ${ASH_PROBE_RULE}\n",
+            "        - ${ASH_PROBE_RULE}\n" + f"        - /opt/{RULE_VALUE}\n",
+        ),
+        "profile.ash.yaml",
+    )
+    config = profile_registry.register_profiles([f"probe={profile}"])["probe"].config
+
+    with pytest.raises(EnvironmentValueInPath) as raised:
+        profile_registry.materialize_session_config("session-rule", config)
+
+    assert raised.value.key_path == "scanners.semgrep.options.exclude_rule.1"
+    assert _files_holding(tmp_path / "mcp-workspaces", RULE_VALUE) == []
+
+
 def test_a_profile_list_of_one_reference_entry_is_written_to_a_session_as_that_entry(
     tmp_path, probe_env
 ):

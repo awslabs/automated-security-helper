@@ -682,6 +682,61 @@ def test_a_chosen_bases_relative_path_is_refused_where_the_patch_left_it_for_any
             assert result["success"] is True, "the control: the op did not bind"
 
 
+#: semgrep's ``exclude_rule``, as a patch names it.
+RULE_LIST = "/scanners/semgrep/options/exclude_rule"
+RULE_VALUE = "ash-canary-7f3e-rule-0123456789"
+
+
+@pytest.mark.parametrize(
+    "with_a_patch",
+    [
+        pytest.param(True, id="a-profile-with-a-patch"),
+        pytest.param(False, id="a-profile-without-one-control"),
+    ],
+)
+def test_a_client_entry_beside_a_reference_a_profiles_patch_placed_answers_the_same_for_any_guess(
+    select_for, monkeypatch, with_a_patch
+):
+    """A profile reads the one entry of semgrep's ``exclude_rule`` from a variable,
+    and a client's op adds an entry before it: the value after a ``/`` (the right
+    guess) or another text of its length after one (the wrong one). Where the
+    profile has a ``patch`` of its own (``a-profile-with-a-patch``), that patch
+    places every reference it follows at a list position it does not measure, and
+    the client's copy read the reference into every entry of its list by shape: the
+    right guess was refused at the client's index and the wrong one bound the
+    profile. The copy reads the reference only at the entry the client's patch
+    moved it to, so both bind. The control is the same profile without a
+    ``patch``, whose reference keeps its position, where both bind."""
+    monkeypatch.setenv("ASH_PROBE_RULE", RULE_VALUE)
+    wrong = RULE_VALUE.replace("7f3e", "0000")
+    own_patch = (
+        "patch:\n  - op: replace\n    path: /project_name\n    value: team\n"
+        if with_a_patch
+        else ""
+    )
+    select = select_for(
+        "project_name: operator\n"
+        "scanners:\n"
+        "  semgrep:\n"
+        "    options:\n"
+        "      exclude_rule:\n"
+        "        - ${ASH_PROBE_RULE}\n"
+        + own_patch
+        + _runtime_overrides_block(RULE_LIST + "/**")
+    )
+
+    def ops_for(guess: str) -> List[Dict[str, Any]]:
+        return [{"op": "add", "path": RULE_LIST + "/0", "value": "/" + guess}]
+
+    # A boolean, so a failure does not print the value.
+    same = _answers_the_same(select, ops_for, RULE_VALUE, wrong)
+    assert same, "the response tells a right guess from a wrong one"
+    for guess in (RULE_VALUE, wrong):
+        result = select(ops_for(guess))
+        assert _is_a_patch_answer(result), "no patch answer"
+        assert result["success"] is True, "the client's entry did not bind"
+
+
 @pytest.mark.parametrize(
     "path, as_op_value, right, wrong",
     [

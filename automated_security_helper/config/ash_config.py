@@ -3254,7 +3254,11 @@ class AshConfig(RedactedSection):
         (``environment_record.EnvironmentDirectoryInPath``): in the client's
         copy (``env_tags`` False) only where the patch left such a path, so a
         value the client wrote is written whatever it equals, and in any other
-        copy wherever the path stands. A list the field
+        copy wherever the path stands. A reference whose list position is unknown
+        is read the same way: in the client's copy at the entry the patch left it,
+        while that entry holds it, so a client's string beside it is written as the
+        client wrote it whatever it equals, and in any other copy at every entry of
+        its list with the shape the load gives its value. A list the field
         made of one reference's text (``output_formats: ${VAR}``) is written as
         that reference, which loads back as the list; one that holds an entry a
         later step appended beside it is refused in the same way. A value read from
@@ -3332,6 +3336,14 @@ class AshConfig(RedactedSection):
                         # A value the field's own validation respelled is
                         # written as its reference, never as the respelled text.
                         respelled=respelled_from(self),
+                        # The client's copy holds the client's values: a
+                        # reference whose list position is unknown is read there
+                        # at its own entry alone while that entry holds it, where
+                        # the patch left it, so a string beside it is the
+                        # client's text whatever it equals. Every other copy
+                        # holds none, and reads such a reference into every
+                        # entry of its list with its value's shape.
+                        anywhere=env_tags,
                     )
                     refuse_a_literal_path_held(
                         data,

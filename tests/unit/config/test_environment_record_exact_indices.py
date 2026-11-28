@@ -142,3 +142,43 @@ def test_a_view_walks_a_list_that_does_not_start_with_the_references_text():
         data, [_made_of_formats()], mark=environment_marker
     )
     assert shown["output_formats"] == ["markdown"], shown
+
+
+def test_a_client_copy_reads_a_reference_at_its_own_entry_alone():
+    """The copy of a profile a client patched (``anywhere`` False): a reference whose
+    list position is unknown, and whose own entry holds its value, is read into
+    that entry alone, so a client's entry before it that holds the value after a
+    ``/`` is written as it is. The control: every other copy reads the reference
+    by shape and refuses that entry."""
+    data = {"external_reports_to_include": ["/" + VALUE, VALUE]}
+    unknown = _at(("external_reports_to_include", 1))
+    assert unknown.position_unknown
+
+    copied = record_environment_references(
+        data, [unknown], mark=lambda text: text, whole_only=True, anywhere=False
+    )
+
+    # A boolean, so a failure does not print the value.
+    alone = copied["external_reports_to_include"] == ["/" + VALUE, "${ASH_PN}"]
+    assert alone, "the reference was read into another entry"
+    with pytest.raises(EnvironmentValueInPath) as raised:
+        record_environment_references(
+            data, [unknown], mark=lambda text: text, whole_only=True
+        )
+    assert raised.value.key_path == "external_reports_to_include.0"
+
+
+def test_a_client_copy_reads_a_reference_whose_own_entry_lost_it_by_its_shape():
+    """The fallback: where the reference's own entry no longer holds its value (the
+    model moved the value after the patch), the client's copy reads the reference
+    by shape at the other entries, so the value is written as the reference and
+    never as text."""
+    data = {"external_reports_to_include": [VALUE, "other.sarif"]}
+    unknown = _at(("external_reports_to_include", 1))
+
+    copied = record_environment_references(
+        data, [unknown], mark=lambda text: text, whole_only=True, anywhere=False
+    )
+
+    referenced = copied["external_reports_to_include"] == ["${ASH_PN}", "other.sarif"]
+    assert referenced, "the value was written as text"

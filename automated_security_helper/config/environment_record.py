@@ -47,10 +47,13 @@ same text is left as it is. If the entry at the reference's own index no longer
 carries its value because the list is not the length the file wrote (defaults
 before it, a patch), the reference is looked for at any index of the list
 instead, in a string that is the value or a path anchored on it. A reference whose
-list index the file's layout does not give (the append of a ``patch`` operation)
-is looked for the same way. A position the configuration no longer holds the
-value at, because a later file or an override set it, is left as the
-configuration holds it.
+list index the file's layout does not give (any reference a file's ``patch``
+follows, an append's included) is looked for the same way, except in the copy of
+a profile a client patched: there such a reference is read at its own entry
+alone while that entry holds its value, where the client's patch left it, so an
+entry beside it is written as the client wrote it. A position the configuration
+no longer holds the value at, because a later file or an override set it, is left
+as the configuration holds it.
 
 Reading a record
 ----------------
@@ -904,6 +907,7 @@ class _Index:
         exact_indices: bool = False,
         list_as_reference: bool = False,
         respelled: Optional[Callable[[Tuple[PathSegment, ...], Any, str], bool]] = None,
+        anywhere: bool = True,
     ) -> None:
         self.values: Dict[Tuple[PathSegment, ...], List[EnvironmentReference]] = {}
         self.keys: Dict[Tuple[PathSegment, ...], List[EnvironmentReference]] = {}
@@ -911,6 +915,10 @@ class _Index:
         self.whole_only = whole_only
         self.exact_indices = exact_indices
         self.list_as_reference = list_as_reference
+        #: Whether a reference whose list position is unknown is read by shape
+        #: even where its own entry holds it (``_by_shape``). False for the copy
+        #: of a profile a client patched.
+        self.anywhere = anywhere
         #: Whether a string is what the configuration's own model makes of a
         #: reference's text at its place (``config_validator.respelled_from``),
         #: for a field that respells what it reads; None where the walk is not
@@ -981,21 +989,52 @@ class _Index:
         contains the text is not that entry.
 
         A reference whose list index says nothing about where its entry is
-        (``EnvironmentReference.position_unknown``: the append of a ``patch``
-        operation, or a position inside a list the record does not know the
-        length of) has no entry of its own: it is read only into a string of that
-        shape, at any index, and a base entry that merely contains the text is
-        left as the file wrote it.
+        (``EnvironmentReference.position_unknown``: any reference a file's
+        ``patch`` follows, an append's included, or a position inside a list the
+        record does not know the length of) has no entry of its own: it is read
+        only into a string of that shape, at any index, and a base entry that
+        merely contains the text is left as the file wrote it. In the copy of a
+        profile a client patched it is read at its own entry alone while that
+        entry holds it (``_by_shape``).
         """
         return [
             r
             for r in references
             if (
                 holds_reference(text, r)
-                if r.position_unknown or self._moved(r)
+                if self._by_shape(r)
                 else _exact_path(r.path) == exact
             )
         ]
+
+    def _by_shape(self, reference: EnvironmentReference) -> bool:
+        """Whether ``reference`` is read into every string of its list that has
+        the shape the load gives its entry (``pending``), rather than at its own
+        entry alone.
+
+        One whose entry no longer holds it is (``_moved``), and so is one whose
+        list position is unknown, except in the copy of a profile a client
+        patched (``anywhere`` False) while its own entry still holds it. There
+        the client's patch followed it to the entry its value is at
+        (``runtime_patch._ReferencesThroughPatch.references_in``), and every
+        other entry is the client's text or the profile's, written as it is.
+        Read by shape in that copy, a client's entry beside a reference whose
+        position the profile's own ``patch`` left unknown was refused when it
+        held the value after a path prefix, and written as the client wrote it
+        otherwise, so the answer told a right guess of the value from a wrong
+        one. Where its own entry does not hold it (a value the model moved after
+        the patch, or a set's member under a list, which has no string of its
+        own: ``scan`` notes no set's members), it is read by shape there too, so
+        its value is never written as text.
+        """
+        if self._moved(reference):
+            return True
+        if not reference.position_unknown:
+            return False
+        if self.anywhere:
+            return True
+        text = self.strings.get(_exact_path(reference.path))
+        return text is None or not holds_reference(text, reference)
 
     def _references_at(
         self,
@@ -1354,6 +1393,7 @@ def record_environment_references(
     exact_indices: bool = False,
     list_as_reference: bool = False,
     respelled: Optional[Callable[[Tuple[PathSegment, ...], Any, str], bool]] = None,
+    anywhere: bool = True,
 ) -> Any:
     """``data``, a dump of a configuration, with what ``references`` read written
     as the file wrote it; see "Where".
@@ -1376,7 +1416,11 @@ def record_environment_references(
     was dumped from, also describes by its reference a place whose text that
     configuration's model makes of the reference's text (a field that respells
     what it reads, as unused-suppressions' ``output_format`` lowercases it), as on
-    an exact match. A copy: ``data`` itself is not changed.
+    an exact match. ``anywhere`` False, for the copy of a profile a client patched
+    (``AshConfig.save`` with ``env_tags`` False), reads a reference whose list
+    position is unknown at its own entry alone while that entry holds it, where the
+    client's patch left it, so an entry beside it is written as it is whatever it
+    holds (``_Index._by_shape``). A copy: ``data`` itself is not changed.
 
     A set or frozenset is walked too, and keeps its type: a set has no
     positions, so each member is an entry whose position is unknown and is read
@@ -1403,6 +1447,7 @@ def record_environment_references(
         exact_indices,
         list_as_reference,
         respelled=respelled,
+        anywhere=anywhere,
     )
     index.scan(data, _exact_path(at))
     return index.record(data, _normal_path(at, exact_indices), _exact_path(at))
