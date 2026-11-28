@@ -2485,3 +2485,348 @@ def test_control_keep_restrictions_leaves_a_base_list_the_source_writes_empty(
     keep_restrictions(base, source)
 
     assert getattr(_mcp(base), option) == held
+
+
+# ---------------------------------------------------------------------------
+# The operator's own patch operations
+# ---------------------------------------------------------------------------
+#
+# The floors read the scanners and converters sections the operator's own chain files
+# wrote, merged over the trusted base. Where the trusted base is already the operator's
+# resolved chain (a workspace's operator config laid over a project's, or a client's
+# overrides over the operator's own chain), those sections held what each file wrote
+# before its own patch, and the floors put that value back over the patched one the
+# configuration held and named it as the repository's: trivy ran its default set and
+# downloaded the vulnerability database, and trivy-repo ran without the operator's
+# modules. Where the operator's own file extends a file in the scanned tree, the
+# trusted base is the defaults, and the unpatched value moved a prefix list to a host
+# the patch had removed, or turned verify off where the patch turned it on. The view
+# applies each owned file's own patch operations, so the operator's own patch is the
+# operator's value. The controls pin what stays: a relative path the patch writes keeps
+# its anchored value, a repository file's own patch is still held, and an operation
+# aimed at a place only a repository file wrote is left to the repository.
+
+#: A base the operator's file extends: trivy's own scanners list holds two entries.
+OVERLAY_BASE_TRIVY = """\
+project_name: base
+scanners:
+  trivy:
+    options:
+      scanners: [secret, misconfig]
+"""
+
+#: The operator's file after its extends line, three ways to leave secret alone.
+OVERLAY_PATCH_REPLACES_LIST = """\
+project_name: operator
+patch:
+  - op: replace
+    path: /scanners/trivy/options/scanners
+    value: [secret]
+"""
+
+OVERLAY_PATCH_REMOVES_ENTRY = """\
+project_name: operator
+patch:
+  - op: remove
+    path: /scanners/trivy/options/scanners/1
+"""
+
+OVERLAY_PATCH_REPLACES_DOCUMENT = """\
+project_name: operator
+patch:
+  - op: replace
+    path: ""
+    value:
+      project_name: operator
+      scanners:
+        trivy:
+          options:
+            scanners: [secret]
+"""
+
+#: A base that sets trivy-repo's module_dir, and the operator's patch that replaces it;
+#: each takes the directory to write.
+OVERLAY_BASE_MODULE_DIR = """\
+scanners:
+  trivy-repo:
+    options:
+      module_dir: '{directory}'
+"""
+
+OVERLAY_PATCH_REPLACES_MODULE_DIR = """\
+patch:
+  - op: replace
+    path: /scanners/trivy-repo/options/module_dir
+    value: '{directory}'
+"""
+
+#: The operator's own text for a file that extends a repository file: a value it
+#: writes and its own patch replaces.
+OWN_PREFIXES_THEN_PATCHED = f"""\
+scanners:
+  mcp-config:
+    options:
+      remote_url_prefixes: ['{OTHER_URL}']
+patch:
+  - op: replace
+    path: /scanners/mcp-config/options/remote_url_prefixes
+    value: ['{P}']
+"""
+
+OWN_VERIFY_OFF_THEN_PATCHED_ON = """\
+scanners:
+  guarddog:
+    options:
+      verify: false
+patch:
+  - op: replace
+    path: /scanners/guarddog/options/verify
+    value: true
+"""
+
+#: The controls' texts: a patch that adds a relative directory name for trivy-repo's
+#: module_dir, a repository file whose own patch turns verify on, a repository file
+#: that writes two prefixes, and the operator's patch that removes the second.
+OWN_PATCH_ADDS_A_RELATIVE_MODULE_DIR = """\
+patch:
+  - op: add
+    path: /scanners
+    value:
+      trivy-repo:
+        options:
+          module_dir: modules
+"""
+
+REPOSITORY_PATCH_TURNS_VERIFY_ON = """\
+project_name: repository
+scanners:
+  guarddog:
+    options:
+      verify: false
+patch:
+  - op: replace
+    path: /scanners/guarddog/options/verify
+    value: true
+"""
+
+REPOSITORY_TWO_PREFIXES = f"""\
+project_name: repository
+scanners:
+  mcp-config:
+    options:
+      remote_url_prefixes: ['{P}', '{OTHER_URL}']
+"""
+
+OWN_PATCH_REMOVES_THE_SECOND_PREFIX = """\
+patch:
+  - op: remove
+    path: /scanners/mcp-config/options/remote_url_prefixes/1
+"""
+
+
+def _overlay(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    base_text: str,
+    operator_text: str,
+) -> Tuple[Path, Path]:
+    """A repository, and the operator's config that extends a file of its own.
+
+    The repository is a git checkout whose ``.ash.yaml`` names the project and
+    nothing else. The operator's ``ash.yaml``, outside every checkout, extends a
+    ``base.yaml`` beside it (a config base must lie in the directory of the file
+    that extends it) and holds *operator_text* after that line. The repository and
+    the operator's file are returned.
+
+    A workspace lays the operator's file over the project's with
+    ``resolve_config(config_path=repository / ".ash.yaml", source_dir=repository,
+    trusted_config_path=operator, overlay_config_path=operator)``. The call
+    ``resolve_config(config_path=operator, source_dir=repository)`` stops before the
+    confinement, so it shows what the operator's own patch resolves to.
+    """
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    monkeypatch.delenv("ASH_MCP_ALLOWED_CONFIG_ROOTS", raising=False)
+    repository = tmp_path / "repo"
+    mark_git_checkout(repository)
+    (repository / ".ash.yaml").write_text(REPOSITORY_SILENT, encoding="utf-8")
+    operator_dir = tmp_path / "operator"
+    operator_dir.mkdir()
+    base = operator_dir / "base.yaml"
+    base.write_text(base_text, encoding="utf-8")
+    operator = operator_dir / "ash.yaml"
+    operator.write_text(
+        f"extends: {base.as_posix()}\n{operator_text}", encoding="utf-8"
+    )
+    return repository, operator
+
+
+@pytest.mark.parametrize(
+    "operator_text",
+    [
+        pytest.param(OVERLAY_PATCH_REPLACES_LIST, id="replace-list"),
+        pytest.param(OVERLAY_PATCH_REMOVES_ENTRY, id="remove-entry"),
+    ],
+)
+def test_the_overlay_s_own_patch_holds_trivy_s_scanners_for_the_floors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ash_log: List[logging.LogRecord],
+    operator_text: str,
+) -> None:
+    from automated_security_helper.utils.config_trust import set_by_operator
+
+    repository, operator = _overlay(
+        tmp_path, monkeypatch, OVERLAY_BASE_TRIVY, operator_text
+    )
+    alone = resolve_config(config_path=operator, source_dir=repository)
+    # The premise: the operator's file alone holds the list its patch leaves.
+    assert _option(alone, "trivy", "scanners") == ["secret"]
+
+    config = resolve_config(
+        config_path=repository / ".ash.yaml",
+        source_dir=repository,
+        trusted_config_path=operator,
+        overlay_config_path=operator,
+    )
+
+    assert _option(config, "trivy", "scanners") == ["secret"]
+    assert set_by_operator(config, "scanners.trivy.options.scanners", ["secret"])
+    named = [w for w in _warnings(ash_log) if "scanners.trivy.options.scanners" in w]
+    assert not named, named
+
+
+def test_the_overlay_s_own_patch_holds_trivy_repo_s_module_dir_for_the_floors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ash_log: List[logging.LogRecord]
+) -> None:
+    first = tmp_path / "modules-base"
+    second = tmp_path / "modules-operator"
+    first.mkdir()
+    second.mkdir()
+    repository, operator = _overlay(
+        tmp_path,
+        monkeypatch,
+        OVERLAY_BASE_MODULE_DIR.format(directory=first.as_posix()),
+        OVERLAY_PATCH_REPLACES_MODULE_DIR.format(directory=second.as_posix()),
+    )
+    alone = resolve_config(config_path=operator, source_dir=repository)
+    held = _option(alone, "trivy-repo", "module_dir")
+    # The premise: the operator's file alone holds the directory its patch writes.
+    assert Path(held).resolve() == second.resolve()
+
+    config = resolve_config(
+        config_path=repository / ".ash.yaml",
+        source_dir=repository,
+        trusted_config_path=operator,
+        overlay_config_path=operator,
+    )
+
+    shown = _option(config, "trivy-repo", "module_dir")
+    assert Path(shown).resolve() == second.resolve()
+    assert not [w for w in _warnings(ash_log) if "module_dir" in w]
+
+
+def test_the_overlay_s_own_patch_that_replaces_its_document_holds_for_the_floors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ash_log: List[logging.LogRecord]
+) -> None:
+    from automated_security_helper.utils.config_trust import set_by_operator
+
+    repository, operator = _overlay(
+        tmp_path, monkeypatch, OVERLAY_BASE_TRIVY, OVERLAY_PATCH_REPLACES_DOCUMENT
+    )
+    alone = resolve_config(config_path=operator, source_dir=repository)
+    # The premise: the operator's file alone holds the list its replacement writes.
+    assert _option(alone, "trivy", "scanners") == ["secret"]
+
+    config = resolve_config(
+        config_path=repository / ".ash.yaml",
+        source_dir=repository,
+        trusted_config_path=operator,
+        overlay_config_path=operator,
+    )
+
+    assert _option(config, "trivy", "scanners") == ["secret"]
+    assert set_by_operator(config, "scanners.trivy.options.scanners", ["secret"])
+    named = [w for w in _warnings(ash_log) if "scanners.trivy.options.scanners" in w]
+    assert not named, named
+
+
+def test_the_operator_s_own_patch_is_the_operator_s_prefix_list_for_the_floors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ash_log: List[logging.LogRecord]
+) -> None:
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    monkeypatch.delenv("ASH_MCP_ALLOWED_CONFIG_ROOTS", raising=False)
+    repository, operator = _own_file_that_extends(
+        tmp_path, REPOSITORY_SILENT, OWN_PREFIXES_THEN_PATCHED
+    )
+
+    config = resolve_config(config_path=operator, source_dir=repository)
+
+    assert _mcp(config).remote_url_prefixes == [P]
+    assert not [w for w in _warnings(ash_log) if "remote_url_prefixes" in w]
+
+
+def test_the_operator_s_own_patch_that_turns_verify_on_is_the_operator_s(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ash_log: List[logging.LogRecord]
+) -> None:
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    monkeypatch.delenv("ASH_MCP_ALLOWED_CONFIG_ROOTS", raising=False)
+    repository, operator = _own_file_that_extends(
+        tmp_path, REPOSITORY_SILENT, OWN_VERIFY_OFF_THEN_PATCHED_ON
+    )
+
+    config = resolve_config(config_path=operator, source_dir=repository)
+
+    assert _option(config, "guarddog", "verify") is True
+    named = [w for w in _warnings(ash_log) if "scanners.guarddog.options.verify" in w]
+    assert not named, named
+
+
+def test_control_a_relative_path_the_operator_s_own_patch_writes_keeps_its_anchored_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ash_log: List[logging.LogRecord]
+) -> None:
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    monkeypatch.delenv("ASH_MCP_ALLOWED_CONFIG_ROOTS", raising=False)
+    (tmp_path / "modules").mkdir()
+    repository, operator = _own_file_that_extends(
+        tmp_path, REPOSITORY_SILENT, OWN_PATCH_ADDS_A_RELATIVE_MODULE_DIR
+    )
+
+    config = resolve_config(config_path=operator, source_dir=repository)
+
+    shown = _option(config, "trivy-repo", "module_dir")
+    assert Path(shown).resolve() == (operator.parent / "modules").resolve()
+    assert not [w for w in _warnings(ash_log) if "module_dir" in w]
+
+
+def test_control_a_repository_file_s_own_patch_is_still_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ash_log: List[logging.LogRecord]
+) -> None:
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    monkeypatch.delenv("ASH_MCP_ALLOWED_CONFIG_ROOTS", raising=False)
+    repository, operator = _own_file_that_extends(
+        tmp_path, REPOSITORY_PATCH_TURNS_VERIFY_ON, "project_name: operator\n"
+    )
+
+    config = resolve_config(config_path=operator, source_dir=repository)
+
+    assert _option(config, "guarddog", "verify") is False
+    named = [w for w in _warnings(ash_log) if "scanners.guarddog.options.verify" in w]
+    assert len(named) == 1, _warnings(ash_log)
+
+
+def test_control_an_owned_patch_aimed_at_a_repository_list_is_left_to_the_repository(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ash_log: List[logging.LogRecord]
+) -> None:
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    monkeypatch.delenv("ASH_MCP_ALLOWED_CONFIG_ROOTS", raising=False)
+    repository, operator = _own_file_that_extends(
+        tmp_path, REPOSITORY_TWO_PREFIXES, OWN_PATCH_REMOVES_THE_SECOND_PREFIX
+    )
+
+    config, raised = _attempt(
+        lambda: resolve_config(config_path=operator, source_dir=repository)
+    )
+
+    assert raised is None, raised
+    assert _mcp(config).remote_url_prefixes == [P]
+    assert not [w for w in _warnings(ash_log) if "remote_url_prefixes" in w]
