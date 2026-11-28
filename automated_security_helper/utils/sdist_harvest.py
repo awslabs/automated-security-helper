@@ -141,9 +141,9 @@ MAX_LOCKFILE_MEMBER_BYTES = 50 * 1024 * 1024
 #: that one harvest reads, and the most bytes those copies may hold together.
 #: Duplicates at one path are a packaging accident (an archive appended to
 #: twice); the bounds keep a crafted archive with thousands of copies from
-#: costing a read, a parse and an output file each. The first copy (the one the
-#: harvest read before round 3) and the last (the one an extraction leaves) are
-#: always read; each copy past the bounds is named.
+#: costing a read, a parse and an output file each. The first copy (the one a
+#: single-copy read takes) and the last (the one an extraction leaves) are always
+#: read; each copy past the bounds is named.
 MAX_LOCKFILE_COPIES = 16
 MAX_LOCKFILE_COPIES_BYTES = 4 * MAX_LOCKFILE_MEMBER_BYTES
 
