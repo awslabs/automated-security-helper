@@ -1474,6 +1474,28 @@ def test_check_with_output_to_stdout_is_a_usage_error(capsys):
 # ---------------------------------------------------------------------------
 
 
+def install_facts(route="uv_tool", **overrides):
+    s = scan()
+    fields = {
+        "route": route,
+        "managed": route in s.MANAGED_ROUTES,
+        "homebrew": "no",
+        "nix": "no",
+        "image_reason": None,
+        "programs": (),
+        "prerequisites": ("none",),
+        "linkage": {},
+    }
+    fields.update(overrides)
+    return s.InstallFacts(**fields)
+
+
+def pinned_binary(pairs):
+    """A tool ASH downloads for ``pairs``, each Linux build with its linkage unread."""
+    linkage = {pair: "unread" for pair in pairs if pair.startswith("linux/")}
+    return install_facts("release_asset", linkage=linkage)
+
+
 def scanner(name, tier="supported", **overrides):
     s = scan()
     fields = {
@@ -1482,11 +1504,21 @@ def scanner(name, tier="supported", **overrides):
         "superseded_by": None,
         "default_enabled": True,
         "plugin_module": "automated_security_helper.plugin_modules.ash_builtin",
-        "runtime_kind": "uv_python",
         "provisionable": (),
         "refusals": {"Linux": None, "Darwin": None, "Windows": None},
         "enabled": {"Linux": True, "Darwin": True, "Windows": True},
         "page": None,
+        "install": install_facts(),
+        "doctest": s.DoctestFacts(status="none"),
+        "offline": s.OfflineFacts(
+            outcome="unchanged",
+            fetch_kind="none",
+            fetches=(),
+            prefetch=(),
+            sandbox_network="none",
+            databases=(),
+        ),
+        "targets": ("source_code",),
     }
     fields.update(overrides)
     return s.ScannerInput(**fields)
@@ -1512,13 +1544,21 @@ def test_the_scanners_matrix_declares_both_views_in_the_readme_budget():
         "Loads on its own",
         "Module to list",
         "Install methods",
+        "Managed by dependencies install",
+        "Homebrew",
+        "Nix",
+        "Container image",
+        "External programs",
+        "Prerequisites",
+        "Docs-examples install",
         "Linux x86-64",
         "Linux arm64",
         "macOS Intel",
         "macOS Apple silicon",
         "Windows x86-64",
         "Windows arm64",
-        "Linux libc",
+        "Linux x86-64 libc",
+        "Linux arm64 libc",
     ]
     assert len(matrix.columns_in(m.README)) <= m.README_MAX_COLUMNS
 
@@ -1532,15 +1572,6 @@ def test_every_plugin_tier_has_a_word_and_a_position():
     assert (
         s.TIER_ORDER["supported"] < s.TIER_ORDER["deprecated"] < s.TIER_ORDER["alpha"]
     )
-
-
-@pytest.mark.unit
-def test_every_runtime_kind_has_a_route_word():
-    from automated_security_helper.base.scanner_operational_facets import RuntimeKind
-
-    s = scan()
-    assert set(s.RUNTIME_ROUTES) == {kind.value for kind in RuntimeKind}
-    assert len(set(s.RUNTIME_ROUTES.values())) == len(s.RUNTIME_ROUTES)
 
 
 @pytest.mark.unit
@@ -1796,7 +1827,7 @@ def test_the_summary_column_holds_what_the_summary_function_writes():
         [
             scanner(
                 "hadolint",
-                runtime_kind="pinned_binary",
+                install=pinned_binary(PAIRS[:5]),
                 provisionable=PAIRS[:5],
             )
         ]
@@ -1807,8 +1838,8 @@ def test_the_summary_column_holds_what_the_summary_function_writes():
     )
     assert row.cells["windows_arm64"] == "no asset"
     assert row.cells["linux_x86_64"] == "provisioned"
-    assert row.cells["libc"] == "not measured"
-    assert row.cells["install"] == s.RUNTIME_ROUTES["pinned_binary"]
+    assert row.cells["libc_x86_64"] == row.cells["libc_arm64"] == "unread"
+    assert row.cells["install"] == s.ROUTE_WORDS["release_asset"]
 
 
 @pytest.mark.unit
@@ -1839,7 +1870,7 @@ def test_every_state_a_cell_uses_is_explained_in_the_notes():
     s = scan()
     matrix = s.scanner_matrix(
         [
-            scanner("a", provisionable=PAIRS[:5], runtime_kind="pinned_binary"),
+            scanner("a", provisionable=PAIRS[:5], install=pinned_binary(PAIRS[:5])),
             scanner(
                 "b",
                 refusals={"Linux": None, "Darwin": None, "Windows": "no build"},
@@ -1867,7 +1898,8 @@ def test_every_state_a_cell_uses_is_explained_in_the_notes():
 
 def real_collect(docs_root=REPO_ROOT):
     m, s = model(), scan()
-    (matrix,) = s.COLLECTOR.collect(m.CollectContext(docs_root=docs_root))
+    matrices = s.COLLECTOR.collect(m.CollectContext(docs_root=docs_root))
+    (matrix,) = [candidate for candidate in matrices if candidate.name == "scanners"]
     return matrix
 
 
