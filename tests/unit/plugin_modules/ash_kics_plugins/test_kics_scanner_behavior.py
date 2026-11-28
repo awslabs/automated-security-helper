@@ -821,6 +821,36 @@ class TestTheCopy:
         assert fake.calls == []
         assert _copies_in(inside) == [], "no copy was made there"
 
+    def test_a_temporary_directory_inside_the_source_directory_is_refused_on_a_converted_run(
+        self, tree, tmp_path, kics_install, monkeypatch
+    ):
+        """The converted target is a directory under the output directory.
+
+        The run's own target says nothing of the scan's source directory, which is
+        scanned all the same, so a copy made inside it is refused here as it is on the
+        source run.
+        """
+        converted = tmp_path / "out" / "converted"
+        converted.mkdir(parents=True)
+        (converted / "x.tf").write_text('resource "aws_s3_bucket" "b" {}\n')
+        inside = tree / "tmp"
+        inside.mkdir()
+        monkeypatch.setattr(tempfile, "tempdir", inside.as_posix())
+        fake = FakeKics()
+
+        with pytest.raises(ScannerError, match="TMPDIR") as refused:
+            _run(
+                _scanner(tree, tmp_path),
+                fake,
+                monkeypatch,
+                target=converted,
+                target_type="converted",
+            )
+
+        assert "source directory" in str(refused.value)
+        assert fake.calls == []
+        assert _copies_in(inside) == [], "no copy was made there"
+
     def test_control_a_temporary_directory_named_like_the_tree_but_beside_it_is_used(
         self, tree, tmp_path, kics_install, monkeypatch
     ):
@@ -983,6 +1013,38 @@ class TestTheCopy:
 
         assert (source / "main.tf").is_file(), "the scanned directory was removed"
         assert output.is_dir(), "the output directory was removed"
+
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="the liveness check uses flock, which is POSIX"
+    )
+    def test_the_sweep_never_removes_the_source_directory_on_a_converted_run(
+        self, tmp_path, kics_install, monkeypatch, temp_root
+    ):
+        """The converted target is a directory under the output directory.
+
+        The scan's source directory is then no part of what the run was given. It sits
+        in the temporary directory under a name that starts like a copy's, owned by
+        this user, unlocked and past the age bound, with the output directory outside
+        it, and it is still not a copy.
+        """
+        source = temp_root / "ash-kics-source"
+        (source / "sub").mkdir(parents=True)
+        (source / "main.tf").write_text('resource "aws_s3_bucket" "b" {}\n')
+        (source / "sub" / "other.tf").write_text('resource "aws_s3_bucket" "c" {}\n')
+        converted = tmp_path / "out" / "converted"
+        converted.mkdir(parents=True)
+        (converted / "x.tf").write_text('resource "aws_s3_bucket" "b" {}\n')
+        scanner = _scanner(source, tmp_path)
+        before = _copy_listing(source)
+        then = time.time() - scanner._effective_scan_timeout() - 60
+        os.utime(source, (then, then))
+
+        _run(
+            scanner, FakeKics(), monkeypatch, target=converted, target_type="converted"
+        )
+
+        assert source.is_dir(), "the source directory was removed"
+        assert _copy_listing(source) == before, "the source directory was changed"
 
     @pytest.mark.skipif(
         sys.platform == "win32", reason="the liveness check uses flock, which is POSIX"
