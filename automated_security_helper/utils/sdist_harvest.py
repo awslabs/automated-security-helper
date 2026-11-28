@@ -703,7 +703,8 @@ def _read_copies(
     The first and the last are always read; the others are read in archive order
     within MAX_LOCKFILE_COPIES and MAX_LOCKFILE_COPIES_BYTES. A copy whose bytes
     equal an earlier copy's adds nothing and is dropped; each copy that is not
-    read is named.
+    read is named. A copy whose read raises ``tarfile.ReadError`` or ``OSError`` is
+    dropped and named, and the other copies are still read.
     """
     last = len(usable) - 1
     chosen = {0, last}
@@ -723,7 +724,16 @@ def _read_copies(
     total = 0
     for index in sorted(chosen):
         member = usable[index]
-        content = _read_member(archive, member, report)
+        try:
+            content = _read_member(archive, member, report)
+        except (tarfile.ReadError, OSError) as error:
+            # One copy whose read fails is dropped and named, and the other copies
+            # are still read; the line gives the error's type name, never its text.
+            report.log(
+                f"member '{member.name}' copy {index + 1} is not harvested: "
+                f"reading it raised {type(error).__name__}"
+            )
+            continue
         if content is None:
             continue
         if index not in (0, last) and total + len(content) > MAX_LOCKFILE_COPIES_BYTES:
