@@ -406,6 +406,15 @@
   flag is repeatable and takes comma lists. A container or nix scan passes the three
   flags to the inner scan as given.
 
+- **A workspace scan selects a renamed plugin scanner by the name each project's
+  config gives it.** A scanner section's `name` can rename a scanner from a plugin
+  module ASH does not ship; every scanner ASH ships declares a fixed name. Each
+  project of `ash scan workspace` folds the selection over its own scanners' names,
+  as a scan of that project alone does: `--only-scanners` takes the configured name,
+  an operator `default_scanners` exclusion applies in each project by that project's
+  names, and a selection that one project cannot run is refused with exit 5 before
+  any project is scanned, by the scan and by `--dry-run`.
+
 - `ash dependencies check --offline` checks the local Grype and Trivy vulnerability
   database metadata against the configured age policy without running either tool.
 

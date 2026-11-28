@@ -290,6 +290,8 @@ def _expected(tmp_path: Path) -> Dict[str, Any]:
         "required_scanner_selection": _MARKER,
         # Empty, as enabled_scanners is: the settle fills it from the fold.
         "requested_additions": (),
+        # Empty as well: the settle fills it for a project whose names differ.
+        "project_selections": (),
     }
 
 
@@ -329,7 +331,11 @@ class TestTheFieldTableIsComplete:
 
         # The fields the builder leaves at their defaults on purpose: the
         # settle fills them (see _expected).
-        settled_later = {"enabled_scanners", "requested_additions"}
+        settled_later = {
+            "enabled_scanners",
+            "requested_additions",
+            "project_selections",
+        }
         colliding = {
             name: value
             for name, value in expected.items()

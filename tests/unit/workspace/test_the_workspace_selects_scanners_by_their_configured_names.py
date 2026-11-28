@@ -17,10 +17,13 @@ project the result as an explicit list. So, with a renamed scanner:
   of the fold, and so out of every project's list.
 
 The workspace's universe and its pre-check now read the name each project's engine
-selects by: the scanner section's configured ``name``, read from the first active
-project's config, else the declared name. Each test compares the workspace with
-the local run of the same config: the list the settle hands every project equals
-the allowlist a single-directory scan's engine holds.
+selects by: the scanner section's configured ``name``, else the declared name. The
+renames here are planted on every config, so every project names its scanners alike
+and one fold serves them all. Each test compares the workspace with the local run of
+the same config: the list the settle hands every project equals the allowlist a
+single-directory scan's engine holds. Projects whose configs name a scanner
+differently are covered by
+tests/unit/workspace/test_each_project_selects_by_its_own_scanner_names.py.
 
 The renames are planted on ``AshConfig.get_plugin_config``, as
 tests/unit/core/test_execution_engine_run_records_and_lifecycle.py plants its own,

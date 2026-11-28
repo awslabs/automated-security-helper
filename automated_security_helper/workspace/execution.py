@@ -480,6 +480,22 @@ OrchestratorFactory = Callable[..., Any]
 
 
 @dataclass(frozen=True)
+class ProjectSelection:
+    """One project's own fold of the run's scanner selection.
+
+    Made by :func:`settled_scanner_selection` for a project whose config gives a
+    scanner another name than the first active project's config does, so that the
+    project selects what a scan of it alone selects; read back by
+    :func:`project_scan_settings`.
+    """
+
+    project_key: str
+    enabled_scanners: Tuple[str, ...]
+    selection_origin: SelectionOrigin
+    requested_additions: Tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class ProjectScanSettings:
     """Everything a per-project scan needs that the plan does not already carry.
 
@@ -504,6 +520,11 @@ class ProjectScanSettings:
     #: requested_additions). Filled by settled_scanner_selection; empty when a
     #: layer stated the list.
     requested_additions: Tuple[str, ...] = ()
+    #: The projects whose own fold differs from the one above: those whose config
+    #: gives a scanner another name than the first active project's. Filled by
+    #: settled_scanner_selection and read by project_scan_settings; every other
+    #: project runs the selection above.
+    project_selections: Tuple[ProjectSelection, ...] = ()
     output_formats: Tuple[str, ...] = ()
     config_overrides: Tuple[str, ...] = ()
     #: ``config_overrides`` came from an MCP client, not the operator; see
@@ -938,9 +959,11 @@ def workspace_reporter_classes(
 def _first_project_config(plan: WorkspacePlan, settings: ProjectScanSettings) -> Any:
     """The first active project's config (:func:`_project_config_with_policy`), or None.
 
-    The run reads two things from it for every project: the operator's
-    ``default_scanners``, and the scanner sections that give a scanner another
-    name. None when no project is active.
+    The run reads two things from it: the operator's ``default_scanners``, which
+    every project resolves alike, and the scanner sections that give a scanner
+    another name, which the run's fold follows and a project whose own sections
+    differ does not (:func:`settled_scanner_selection`). None when no project is
+    active.
     """
     active = plan.active_projects
     if not active:
@@ -988,9 +1011,9 @@ def _selectable_scanner_names(
 
     A project's engine selects a scanner by its configured section's ``name``, else
     by the name its class declares (``base.plugin_config.selectable_plugin_name``,
-    the engine's own rule). Read here from *config*, the first active project's
-    config: a project whose own config renames a scanner otherwise selects it by
-    that project's name, which the workspace's one fold does not see.
+    the engine's own rule). Read here from *config*, the config of the project
+    whose names are wanted: a project whose own config renames a scanner selects it
+    by the name that config gives.
     """
     from automated_security_helper.base.plugin_config import (
         read_plugin_section,
@@ -1021,8 +1044,8 @@ def workspace_scanner_universe(
     run and the MCP workspace tool all prewarm before they settle the selection):
     a cold registry would answer with no names, and the selection would then stand
     as given. A class with neither a declared nor a configured name is left out:
-    no project's engine can select it by name either. *config* is the first active
-    project's config when the caller has resolved it already.
+    no project's engine can select it by name either. *config* is the config of the
+    project whose names are wanted; without it, the first active project's.
     """
     if config is None:
         config = _first_project_config(plan, settings)
@@ -1035,27 +1058,30 @@ def workspace_scanner_universe(
 def settled_scanner_selection(
     plan: WorkspacePlan, settings: ProjectScanSettings
 ) -> ProjectScanSettings:
-    """The settings with the scanner selection folded once for the whole run.
+    """The settings with the scanner selection folded for every project.
 
-    One fold serves the pre-check, the dry run and every project, so what the
-    check judges is what each project runs: the layers the command line (or the
-    MCP tool) gave, the operator's ``default_scanners``
+    Each project selects what a scan of that project alone selects: the layers the
+    command line (or the MCP tool) gave, the operator's ``default_scanners``
     (:func:`workspace_default_scanners`) and the policy's required scanners,
-    over the names the projects select the workspace's registered scanners by
-    (:func:`workspace_scanner_universe`).
+    folded over the names that project's engine selects the workspace's
+    registered scanners by (:func:`workspace_scanner_universe`). Those are the
+    first active project's for every project whose config names the scanners
+    alike, and one fold serves them all; a project whose config gives a scanner
+    another name gets a fold of its own, in ``project_selections``
+    (:func:`project_scan_settings`). The pre-check judges every fold before any
+    project starts, the dry run makes the same check, and each project runs its
+    own.
     A fold that names every one of them is no narrowing, and each project then
     runs every scanner its config enables, the required ones included. The
     command line's exclusions stay in ``excluded_scanners``, where the
     pre-check and each project's engine apply them. A host's selection marker is
     checked here, before the fold.
     """
-    from automated_security_helper.base.plugin_config import split_plugin_names
-
     layers = settings.selection_layers
     if layers is None:
         return settings
     # One read of the first active project's config serves both: the operator's
-    # default_scanners and the names the projects select their scanners by.
+    # default_scanners and the names the run's fold follows.
     config = _first_project_config(plan, settings)
     operator = workspace_default_scanners(plan, settings, config)
     if settings.required_scanner_selection is not None:
@@ -1065,10 +1091,39 @@ def settled_scanner_selection(
             operator.add,
             operator.exclude,
         )
+    layers = replace(layers, workspace_required=tuple(plan.required_scanners))
     universe = workspace_scanner_universe(plan, settings, config)
-    folded = replace(layers, workspace_required=tuple(plan.required_scanners)).fold(
-        universe, operator
+    run = _project_selection("", layers, operator, universe, settings)
+    # A project whose config gives a scanner another name than the first one's
+    # selects it by that name, as a scan of it alone does: folded over the first
+    # project's names, an operator exclusion was lost in it, and a selection it
+    # cannot run passed the pre-check.
+    own_folds = tuple(
+        _project_selection(project.key, layers, operator, names, settings)
+        for project, names in _projects_with_other_names(plan, settings, universe)
     )
+    return replace(
+        settings,
+        enabled_scanners=run.enabled_scanners,
+        selection_origin=run.selection_origin,
+        selection_layers=None,
+        required_scanner_selection=None,
+        requested_additions=run.requested_additions,
+        project_selections=own_folds,
+    )
+
+
+def _project_selection(
+    project_key: str,
+    layers: SelectionLayers,
+    operator: ListEdit,
+    universe: List[str],
+    settings: ProjectScanSettings,
+) -> ProjectSelection:
+    """*layers* and *operator* folded over *universe*, the names one project gives."""
+    from automated_security_helper.base.plugin_config import split_plugin_names
+
+    folded = layers.fold(universe, operator)
     enabled, _unmatched = engine_allowlist(
         folded, universe, split_plugin_names(settings.excluded_scanners)
     )
@@ -1079,14 +1134,55 @@ def settled_scanner_selection(
         origin = "mcp-config" if origin == "mcp" else "config"
     elif enabled and folded.origin == "cli+operator":
         origin = "cli+config"
-    return replace(
-        settings,
+    return ProjectSelection(
+        project_key=project_key,
         enabled_scanners=tuple(enabled),
         selection_origin=origin,
-        selection_layers=None,
-        required_scanner_selection=None,
         requested_additions=tuple(folded.requested_additions),
     )
+
+
+def _projects_with_other_names(
+    plan: WorkspacePlan, settings: ProjectScanSettings, universe: List[str]
+) -> List[Tuple[ProjectPlan, List[str]]]:
+    """The active projects after the first whose scanner names are not *universe*.
+
+    Each with the names its own config gives (:func:`workspace_scanner_universe`).
+    A project whose config cannot be resolved here is left to its own scan, which
+    resolves it again and records the project failed with the reason, as before
+    the run read every project's names.
+    """
+    others: List[Tuple[ProjectPlan, List[str]]] = []
+    for project in plan.active_projects[1:]:
+        try:
+            config = _project_config_with_policy(project, settings)
+        except Exception:  # noqa: BLE001 -- its own scan records it
+            continue
+        names = workspace_scanner_universe(plan, settings, config)
+        if names != universe:
+            others.append((project, names))
+    return others
+
+
+def project_scan_settings(
+    settings: ProjectScanSettings, project: ProjectPlan
+) -> ProjectScanSettings:
+    """*settings* with *project*'s own fold of the scanner selection, if it has one.
+
+    A project whose config gives a scanner another name than the first active
+    project's runs its own fold (:func:`settled_scanner_selection`); every other
+    project runs the run's.
+    """
+    for selection in settings.project_selections:
+        if selection.project_key == project.key:
+            return replace(
+                settings,
+                enabled_scanners=selection.enabled_scanners,
+                selection_origin=selection.selection_origin,
+                requested_additions=selection.requested_additions,
+                project_selections=(),
+            )
+    return settings
 
 
 def refuse_unresolvable_scanner_selection(
@@ -1124,8 +1220,12 @@ def refuse_unresolvable_scanner_selection(
     nothing a project would run.
 
     Judged by the names each project's engine selects by: a scanner section's
-    configured ``name`` where it sets one, else the declared name, read from the
-    first active project's config. Refused only when the names are certain: a
+    configured ``name`` where it sets one, else the declared name. The run's fold
+    is judged by the first active project's names, and the fold of a project whose
+    config names a scanner otherwise by that project's own
+    (:func:`settled_scanner_selection`), so a selection one project cannot run is
+    refused before any project starts, as a scan of that project alone refuses
+    it. Refused only when the names are certain: a
     scanner class with neither name is known only by the name its constructed
     instance carries, so a selection that matches nothing is deferred to each
     project's scan phase instead of refused. Every scanner ASH ships declares
@@ -1142,42 +1242,56 @@ def refuse_unresolvable_scanner_selection(
     from automated_security_helper.plugins.enablement import unloaded_opt_in_refusal
 
     settings = settled_scanner_selection(plan, settings)
-    # Split as the engine splits, so `--scanners bandit,semgrep` is two names here
-    # too. Read whole, it was one name no scanner has, and the workspace refused a
-    # selection every single scan accepts.
-    requested = split_plugin_names(settings.enabled_scanners)
-    if not requested:
-        return
-    # The flags for a CLI run, the MCP workspace tool's parameters for its own.
-    remaining = selection_after_exclusions(
-        requested,
-        split_plugin_names(settings.excluded_scanners),
-        settings.selection_origin,
-    )
-    scanner_classes = _workspace_scanner_classes(plan, settings)
-    # Judged by the names each project's engine selects by, as the engine's own
-    # check judges them: judged by the declared names, a configured name every
-    # project runs was refused as matching no scanner.
-    selectable = _selectable_scanner_names(
-        scanner_classes, _first_project_config(plan, settings)
-    )
-    names = [name for name in selectable if name is not None]
-    if len(names) != len(selectable):
-        return
-    # The command line's additions are judged on their own, as the engine judges
-    # them (ScanExecutionEngine.ensure_initialized): beside the registered
-    # scanners the fold added them to, a list that names no scanner would always
-    # partly resolve, and every project would run every scanner instead.
-    judged = list(settings.requested_additions) or remaining
-    # A selection that resolves to nothing and names a scanner ASH ships whose
-    # module this run did not load is refused naming the module to add (and
-    # any misspelled name beside it), in the one text the engine and the scan
-    # phase raise; read as spelling advice alone, it sent the operator to fix
-    # a name that was right.
-    refusal = unloaded_opt_in_refusal(judged, names, scanner_classes)
-    if refusal:
-        raise ScannerSelectionError(refusal)
-    refuse_selection_matching_no_scanner(judged, names, settings.selection_origin)
+    # The run's fold, judged by the first active project's names, then the fold of
+    # each project whose names differ, judged by its own.
+    folds: List[Tuple[ProjectScanSettings, Optional[ProjectPlan]]] = [(settings, None)]
+    for project in plan.active_projects:
+        own = project_scan_settings(settings, project)
+        if own is not settings:
+            folds.append((own, project))
+    scanner_classes: Optional[List[type]] = None
+    for fold, project in folds:
+        # Split as the engine splits, so `--scanners bandit,semgrep` is two names
+        # here too. Read whole, it was one name no scanner has, and the workspace
+        # refused a selection every single scan accepts.
+        requested = split_plugin_names(fold.enabled_scanners)
+        if not requested:
+            continue
+        # The flags for a CLI run, the MCP workspace tool's parameters for its own.
+        remaining = selection_after_exclusions(
+            requested,
+            split_plugin_names(fold.excluded_scanners),
+            fold.selection_origin,
+        )
+        if scanner_classes is None:
+            scanner_classes = _workspace_scanner_classes(plan, settings)
+        # Judged by the names each project's engine selects by, as the engine's own
+        # check judges them: judged by the declared names, a configured name every
+        # project runs was refused as matching no scanner.
+        config = (
+            _first_project_config(plan, settings)
+            if project is None
+            else _project_config_with_policy(project, settings)
+        )
+        selectable = _selectable_scanner_names(scanner_classes, config)
+        names = [name for name in selectable if name is not None]
+        if len(names) != len(selectable):
+            continue
+        # The command line's additions are judged on their own, as the engine
+        # judges them (ScanExecutionEngine.ensure_initialized): beside the
+        # registered scanners the fold added them to, a list that names no scanner
+        # would always partly resolve, and every project would run every scanner
+        # instead.
+        judged = list(fold.requested_additions) or remaining
+        # A selection that resolves to nothing and names a scanner ASH ships whose
+        # module this run did not load is refused naming the module to add (and
+        # any misspelled name beside it), in the one text the engine and the scan
+        # phase raise; read as spelling advice alone, it sent the operator to fix
+        # a name that was right.
+        refusal = unloaded_opt_in_refusal(judged, names, scanner_classes)
+        if refusal:
+            raise ScannerSelectionError(refusal)
+        refuse_selection_matching_no_scanner(judged, names, fold.selection_origin)
 
 
 def _project_output_dir(settings: ProjectScanSettings, project: ProjectPlan) -> Path:
@@ -1554,6 +1668,9 @@ def _scan_one_project(
     results: Any = None
     try:
         resolved_config = _project_config_with_policy(project, settings)
+        # The project's own fold where its config names a scanner otherwise than
+        # the first active project's (settled_scanner_selection), else the run's.
+        selection = project_scan_settings(settings, project)
 
         orchestrator = orchestrator_factory(
             source_dir=Path(project.path),
@@ -1563,9 +1680,9 @@ def _scan_one_project(
             # the unified results: for a project at the workspace root it is in
             # the scanned tree, and it is ASH's own output like project_output.
             workspace_output_dir=Path(settings.output_dir),
-            enabled_scanners=list(settings.enabled_scanners),
+            enabled_scanners=list(selection.enabled_scanners),
             excluded_scanners=list(settings.excluded_scanners),
-            selection_origin=settings.selection_origin,
+            selection_origin=selection.selection_origin,
             # A pre-resolved config, and NOT config_path or config_overrides
             # alongside it -- the orchestrator refuses that combination, because
             # those are inputs to a resolution it is being told to skip. The
