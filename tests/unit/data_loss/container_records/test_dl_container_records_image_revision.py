@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import pytest
 
+from automated_security_helper.interactions import container_leftovers
 from automated_security_helper.interactions import run_ash_container as rac
 from tests.unit.data_loss.container_records.dl_installed_ash import (
     BUILT,
@@ -16,6 +17,13 @@ from tests.unit.data_loss.container_records.dl_installed_ash import (
     InstalledAsh,
     make_source_tree,
     valid_record,
+)
+from tests.unit.data_loss.container_records.dl_repeated_key_rows import (
+    KEY_ROW_IDS,
+    KEY_ROWS,
+    cut_key,
+    huge_key,
+    text_repeating_a_key,
 )
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     CANARY,
@@ -130,6 +138,42 @@ def test_a_repeated_requested_revision_is_refused_and_named(ash, capture):
     assert_ash_warning_naming(capture, "direct_url.json", "requested_revision")
 
 
+@pytest.mark.parametrize("row", KEY_ROWS, ids=KEY_ROW_IDS)
+def test_a_repeated_key_is_named_on_one_line(row, ash, capture):
+    ash.write_record(text_repeating_a_key(valid_record(), row.key))
+
+    revision = rac.get_ash_revision()
+    texts = ash_messages(capture)
+
+    assert revision == BUILT
+    assert_ash_warning_naming(
+        capture,
+        "Failed to read direct_url.json: "
+        f"key '{row.shown}' appears more than once at the top level, "
+        "falling back to latest revision",
+    )
+    assert not [t for t in texts if any(raw in t for raw in row.raw)]
+    assert_not_echoed(texts)
+
+
+def test_a_key_of_a_megabyte_is_cut_and_counted(ash, capture):
+    ash.write_record(text_repeating_a_key(valid_record(), huge_key()))
+    cut = cut_key(container_leftovers._REPEATED_KEY_SHOWN_CHARACTERS)
+
+    revision = rac.get_ash_revision()
+    said = assert_ash_warning_naming(
+        capture,
+        "Failed to read direct_url.json: "
+        f"key '{cut}' appears more than once at the top level, "
+        "falling back to latest revision",
+    )
+    message = said.getMessage()
+
+    assert revision == BUILT
+    assert len(message) < 1000
+    assert_not_echoed(ash_messages(capture))
+
+
 def test_a_record_nested_too_deep_falls_back_with_a_warning(ash, capture):
     ash.write_record("[" * 100000)
 
@@ -203,7 +247,9 @@ def test_a_lone_surrogate_revision_is_returned_and_then_refused_by_the_gate(ash)
     revision = rac.get_ash_revision()
 
     assert revision is not None
-    assert rac._validate_ash_revision(revision) is False
+    # The verdict is bound first, so no failure text can hold the revision.
+    accepted = rac._validate_ash_revision(revision)
+    assert accepted is False
 
 
 def test_another_hosts_share_is_not_a_local_source(ash, monkeypatch):
@@ -238,7 +284,9 @@ def test_a_recorded_tree_is_the_local_dockerfile(ash, tmp_path):
     assert found == tree / "Dockerfile"
 
 
-@pytest.mark.parametrize("kind", ["undecodable", "truncated", "repeated-url"])
+@pytest.mark.parametrize(
+    "kind", ["undecodable", "truncated", "too-deep", "repeated-url"]
+)
 def test_an_unreadable_record_is_named_when_the_local_build_has_no_tree(
     ash, tmp_path, capture, kind
 ):
@@ -250,6 +298,9 @@ def test_an_unreadable_record_is_named_when_the_local_build_has_no_tree(
     elif kind == "truncated":
         ash.write_record(cut_inside(json_text(document), '"dir_info"'))
         needles = ("direct_url.json",)
+    elif kind == "too-deep":
+        ash.write_record("[" * 100000)
+        needles = ("direct_url.json", "nests too deeply")
     else:
         ash.write_record(
             json_text_with_repeated_member(
@@ -262,6 +313,74 @@ def test_an_unreadable_record_is_named_when_the_local_build_has_no_tree(
         rac._find_dockerfile("LOCAL")
 
     assert_ash_warning_naming(capture, *needles)
+    assert_not_echoed(ash_messages(capture))
+
+
+@pytest.mark.parametrize("kind", ["null", "list", "string"])
+def test_a_record_that_is_not_an_object_is_named_when_the_local_build_has_no_tree(
+    ash, tmp_path, capture, kind
+):
+    tree = make_source_tree(tmp_path)
+    document = {"url": tree.as_uri(), "dir_info": {}}
+    # The list holds a record that would name the tree, one level too deep to be
+    # read as it. The string holds the canary, which no message may repeat.
+    records = {"null": None, "list": [document], "string": "v" + CANARY}
+    ash.write_record(json_text(records[kind]))
+
+    with pytest.raises(FileNotFoundError):
+        rac._find_dockerfile("LOCAL")
+    texts = ash_messages(capture)
+
+    assert_ash_warning_naming(
+        capture,
+        "direct_url.json at ",
+        "could not be read as an install record (it is not a JSON object)",
+        "so no ASH source tree it names is used",
+    )
+    assert_not_echoed(texts)
+
+
+@pytest.mark.parametrize("row", KEY_ROWS, ids=KEY_ROW_IDS)
+def test_a_repeated_key_is_named_on_one_line_when_the_local_build_has_no_tree(
+    row, ash, tmp_path, capture
+):
+    tree = make_source_tree(tmp_path)
+    document = {"url": tree.as_uri(), "dir_info": {}}
+    ash.write_record(text_repeating_a_key(document, row.key))
+
+    with pytest.raises(FileNotFoundError):
+        rac._find_dockerfile("LOCAL")
+    texts = ash_messages(capture)
+
+    assert_ash_warning_naming(
+        capture,
+        "direct_url.json at ",
+        "could not be read as an install record "
+        f"(key '{row.shown}' appears more than once at the top level)",
+    )
+    assert not [t for t in texts if any(raw in t for raw in row.raw)]
+    assert_not_echoed(texts)
+
+
+def test_a_key_of_a_megabyte_is_cut_and_counted_when_the_local_build_has_no_tree(
+    ash, tmp_path, capture
+):
+    tree = make_source_tree(tmp_path)
+    document = {"url": tree.as_uri(), "dir_info": {}}
+    ash.write_record(text_repeating_a_key(document, huge_key()))
+    cut = cut_key(container_leftovers._REPEATED_KEY_SHOWN_CHARACTERS)
+
+    with pytest.raises(FileNotFoundError):
+        rac._find_dockerfile("LOCAL")
+    said = assert_ash_warning_naming(
+        capture,
+        "direct_url.json at ",
+        "could not be read as an install record "
+        f"(key '{cut}' appears more than once at the top level)",
+    )
+    message = said.getMessage()
+
+    assert len(message) < 1000
     assert_not_echoed(ash_messages(capture))
 
 

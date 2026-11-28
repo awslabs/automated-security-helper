@@ -1,4 +1,5 @@
-"""ASH_LOG_LEVEL: a name logging does not know gates at WARNING and is said once."""
+"""ASH_LOG_LEVEL: a name logging does not know, or a number above CRITICAL, gates at
+WARNING and is said once."""
 
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ import pytest
 from automated_security_helper.config import mcp_sandbox
 from automated_security_helper.utils import log
 from automated_security_helper.utils.log import ASH_LOGGER
+from tests.unit.data_loss.container_records.dl_ascii_failure import ascii_failure
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     CANARY,
     UNDECODABLE_UTF8,
@@ -50,6 +52,7 @@ _UNKNOWN = {
     "wrong-type": "1.5",
     "bad-enum": "DEBG",
     "out-of-range": "-5",
+    "above-critical": "1" + "0" * 30,
     "oversized": CANARY + oversized_text(1 << 20),
     "undecodable": os.fsdecode(UNDECODABLE_UTF8),
 }
@@ -65,7 +68,9 @@ def test_an_unknown_level_gates_at_warning_and_is_named(
     level = gate.level
 
     assert level == logging.WARNING
-    assert_ash_warning_naming(capture, "ASH_LOG_LEVEL")
+    # Through ascii_failure: the undecodable name is decoded into lone surrogates,
+    # which no failure text may carry as written.
+    ascii_failure(assert_ash_warning_naming, capture, "ASH_LOG_LEVEL")
     assert_not_echoed(ash_messages(capture))
 
 
@@ -95,13 +100,83 @@ def test_a_known_name_with_case_and_blank_is_taken_quietly(gate, monkeypatch, ca
     assert_no_ash_warning(capture)
 
 
-def test_a_huge_number_is_taken_as_a_number_quietly(gate, monkeypatch, capture):
-    monkeypatch.setenv("ASH_LOG_LEVEL", "1" + "0" * 30)
+def test_a_number_above_critical_is_named_and_never_echoed(gate, monkeypatch, capture):
+    digits = _UNKNOWN["above-critical"]
+    monkeypatch.setenv("ASH_LOG_LEVEL", digits)
+
+    log.configure_last_resort_level()
+    level = gate.level
+    messages = ash_messages(capture)
+
+    assert level == logging.WARNING
+    assert_ash_warning_naming(capture, "ASH_LOG_LEVEL")
+    assert_not_echoed(messages, digits)
+
+
+def test_critical_itself_is_taken_quietly(gate, monkeypatch, capture):
+    monkeypatch.setenv("ASH_LOG_LEVEL", str(logging.CRITICAL))
 
     log.configure_last_resort_level()
     level = gate.level
 
-    assert level == 10**30
+    assert level == logging.CRITICAL
+    assert_no_ash_warning(capture)
+
+
+def test_the_number_after_critical_gates_at_warning_and_is_named(
+    gate, monkeypatch, capture
+):
+    monkeypatch.setenv("ASH_LOG_LEVEL", str(logging.CRITICAL + 1))
+
+    log.configure_last_resort_level()
+    level = gate.level
+
+    assert level == logging.WARNING
+    assert_ash_warning_naming(capture, "ASH_LOG_LEVEL")
+
+
+# A run of digits is a number, and int() refuses one past its length limit. The
+# read at the start of the process then raised, and so did every import of the
+# module, where any other value names a level or names none.
+
+
+def test_a_number_of_more_digits_than_int_takes_gates_at_warning(gate, monkeypatch):
+    # One digit past the limit int() has by default, built here and not written out.
+    monkeypatch.setenv("ASH_LOG_LEVEL", "9" * 4301)
+
+    level = log._last_resort_level()
+    # What the module builds at import.
+    stand_in = log._ShownLastResort()
+    stand_in_level = stand_in.level
+
+    assert level == logging.WARNING
+    assert stand_in_level == logging.WARNING
+
+
+def test_a_number_of_more_digits_than_int_takes_is_named_and_never_echoed(
+    gate, monkeypatch, capture
+):
+    digits = "9" * 4301
+    monkeypatch.setenv("ASH_LOG_LEVEL", digits)
+
+    log.configure_last_resort_level()
+    level = gate.level
+    messages = ash_messages(capture)
+    named = [r for r in ash_warnings(capture) if "ASH_LOG_LEVEL" in r.getMessage()]
+
+    assert level == logging.WARNING
+    assert len(named) == 1
+    assert_not_echoed(messages, digits)
+
+
+@pytest.mark.parametrize("value", ["0010", "  10 "], ids=["zeros", "blanks"])
+def test_a_padded_number_keeps_its_level(value, gate, monkeypatch, capture):
+    monkeypatch.setenv("ASH_LOG_LEVEL", value)
+
+    log.configure_last_resort_level()
+    level = gate.level
+
+    assert level == logging.DEBUG
     assert_no_ash_warning(capture)
 
 
@@ -115,6 +190,18 @@ def test_an_entry_point_with_an_unknown_name_reads_the_variable(
 
     assert level == logging.WARNING
     assert_ash_warning_naming(capture, "ASH_LOG_LEVEL")
+
+
+def test_an_entry_point_with_an_unknown_name_takes_the_level_the_variable_names(
+    gate, monkeypatch, capture
+):
+    monkeypatch.setenv("ASH_LOG_LEVEL", "DEBUG")
+
+    log.configure_last_resort_level("SIMPLE")
+    level = gate.level
+
+    assert level == logging.DEBUG
+    assert_no_ash_warning(capture)
 
 
 def test_an_entry_point_with_a_known_name_never_reads_the_variable(

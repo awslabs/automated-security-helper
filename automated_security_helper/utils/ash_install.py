@@ -48,6 +48,7 @@ import json
 import re
 import shlex
 import sys
+from dataclasses import replace
 from importlib.metadata import (
     PackageNotFoundError,
     distribution,
@@ -73,6 +74,7 @@ from automated_security_helper.utils.repeated_keys import (
     RepeatedKeyError,
     loads_refusing_repeated_keys,
 )
+from automated_security_helper.utils.terminal_text import shown_on_one_line
 
 #: ASH's distribution name. Only meaningful with a direct reference after it.
 ASH_DISTRIBUTION_NAME = "automated-security-helper"
@@ -492,6 +494,26 @@ def extra_requirements_from_metadata(extra: str) -> Optional[List[str]]:
     return accumulated or None
 
 
+#: How many characters of a repeated key a message shows. A key is text the record
+#: chose, with no bound on its length, so the rest is cut and counted. The place
+#: of the repeat, which says where it is, is never cut.
+_REPEATED_KEY_SHOWN_CHARACTERS = 80
+
+
+def _repeated_key_text(error: RepeatedKeyError) -> str:
+    """What ``error`` says, with a key longer than the bound cut and counted.
+
+    The wording is RepeatedKey's own (``describe``); only the key is shortened, to
+    its first characters and its length. The text is for a caller to build a
+    message from and then show once, on one line, as a whole.
+    """
+    repeat = error.repeat
+    key = repeat.key
+    if len(key) > _REPEATED_KEY_SHOWN_CHARACTERS:
+        key = f"{key[:_REPEATED_KEY_SHOWN_CHARACTERS]}... ({len(key)} characters)"
+    return replace(repeat, key=key).describe()
+
+
 def _direct_url() -> Any:
     """The parsed PEP 610 ``direct_url.json`` of ASH's distribution, or None.
 
@@ -529,7 +551,7 @@ def _direct_url() -> Any:
         return None
     except ValueError as error:
         _say_unusable_record(
-            f"writes a key twice ({error})"
+            f"writes a key twice ({_repeated_key_text(error)})"
             if isinstance(error, RepeatedKeyError)
             else "is not JSON text this version can read"
         )
@@ -546,15 +568,19 @@ _UNUSABLE_SAID: set = set()
 def _say_unusable_record(reason: str) -> None:
     """Say once that ``direct_url.json`` cannot name the source to reinstall.
 
-    The reason never holds a value from the record.
+    The reason holds no value from the record. A repeated key is the one text of it
+    a reason names, cut at a fixed length, and the whole message is shown on one
+    line.
     """
     if reason in _UNUSABLE_SAID:
         return
     _UNUSABLE_SAID.add(reason)
     ASH_LOGGER.warning(
-        f"direct_url.json, the record of how this ASH was installed, {reason}, so "
-        "the command printed to reinstall or extend this ASH names its release "
-        "instead of the source the record names.",
+        shown_on_one_line(
+            f"direct_url.json, the record of how this ASH was installed, {reason}, so "
+            "the command printed to reinstall or extend this ASH names its release "
+            "instead of the source the record names."
+        ),
         extra=NO_MARKUP,
     )
 
@@ -617,7 +643,8 @@ def _recorded_source(record: Any) -> Optional[Tuple[str, str]]:
     ``kind`` is ``"url"`` for a git commit or an archive (a local archive as a
     ``file:`` URL), ``"path"`` for a local directory, and ``"editable"`` for an
     editable directory. A record without the field its kind needs (a git record
-    with no commit, a directory record whose URL is not a local path) is
+    with no commit or a commit that is no full commit hash, a directory record
+    whose URL is not a local path) is
     unusable rather than guessed at, and so is a local directory, archive or
     clone that no longer exists: the container image installs ASH from a wheel
     and then deletes it, and a ``git+file://`` install names a clone that can
@@ -630,13 +657,21 @@ def _recorded_source(record: Any) -> Optional[Tuple[str, str]]:
     return _recorded_source_or_reason(record)[0]
 
 
+#: A full commit hash, as git writes one: 40 hex characters, or 64 for a
+#: repository that hashes with SHA-256. The hint prints the commit into a command
+#: and into the results, so only that shape is taken from a record.
+_COMMIT_HASH = re.compile(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})")
+
+
 def _recorded_source_or_reason(
     record: Any,
 ) -> Tuple[Optional[Tuple[str, str]], Optional[str]]:
     """``_recorded_source``'s answer with the reason a record gave none.
 
     ``(None, None)`` for no record at all: an install from an index writes none
-    and there is nothing to say. The reason never holds a value from the record.
+    and there is nothing to say. The reason holds no value from the record (the
+    repeated key a record may write twice is said by ``_direct_url``, cut at a
+    fixed length and shown on one line).
     """
     if record is None:
         return None, None
@@ -652,6 +687,14 @@ def _recorded_source_or_reason(
         commit = vcs_info.get("commit_id")
         if not (isinstance(vcs, str) and vcs and isinstance(commit, str) and commit):
             return None, "has a vcs_info with no vcs or no commit_id"
+        if not _COMMIT_HASH.fullmatch(commit):
+            return (
+                None,
+                (
+                    "has a vcs_info whose commit_id is not a full commit hash "
+                    "(40 or 64 hex characters)"
+                ),
+            )
         clone = _local_path_from_file_url(url)
         if clone is not None and not _is_dir(clone):
             # A clone on this host that is gone, as a local directory or archive

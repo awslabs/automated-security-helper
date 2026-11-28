@@ -1,3 +1,4 @@
+import atexit
 import contextvars
 import json
 import logging
@@ -688,6 +689,72 @@ def _on_a_ci_runner() -> bool:
     return os.environ.get("CI", "").strip().casefold() not in _CI_OFF
 
 
+#: Switch words held unsaid, as (variable, raw word, message): the words a switch
+#: reader met while no handler of "ash" could take a record (see
+#: _say_or_hold_switch_word). One list for the process, under its lock, since the
+#: MCP server sets loggers up in threads. _say_held_switch_words says them.
+_HELD_SWITCH_WORDS: list[tuple[str, str, str]] = []
+_HELD_SWITCH_WORDS_LOCK = threading.Lock()
+
+
+def _a_handler_takes_a_warning() -> bool:
+    """Whether a warning logged on "ash" now would reach a handler.
+
+    The walk ASHLogger.callHandlers makes, asked before a record exists: a handler
+    of the logger, or of a parent it propagates to, that takes the record (one of
+    another run's does not) and whose level admits a warning. The last resort is
+    not counted: a word said to it is out of reach of the handlers a logger setup
+    attaches next.
+    """
+    current_run = _RUN_LOG_SCOPE.get()
+    logger: Optional[logging.Logger] = ASH_LOGGER
+    while logger is not None:
+        for handler in list(logger.handlers):
+            scope = getattr(handler, _RUN_SCOPE_ATTR, None)
+            takes = scope is None or _run_takes(scope, current_run)
+            if takes and logging.WARNING >= handler.level:
+                return True
+        logger = logger.parent if logger.propagate else None
+    return False
+
+
+def _say_or_hold_switch_word(variable: str, raw: str, message: str) -> None:
+    """The reporter a switch reader uses when its caller names none.
+
+    With a handler to take it, the word is said at once (say_once). With none, as
+    while a command's module is imported (every typer app reads the show-locals
+    switch as it is built), saying it would send it to the last resort and mark
+    it as said: the logger setup that attaches the handlers a moment later would
+    find nothing left to say, so a log file never named it, and a run whose last
+    resort is gated above a warning named it nowhere. The word is held unsaid
+    instead, once per variable and word, and _say_held_switch_words says it.
+    """
+    if _a_handler_takes_a_warning():
+        say_once(variable, raw, message)
+        return
+    with _HELD_SWITCH_WORDS_LOCK:
+        if not any(held[:2] == (variable, raw) for held in _HELD_SWITCH_WORDS):
+            _HELD_SWITCH_WORDS.append((variable, raw, message))
+
+
+def _say_held_switch_words() -> None:
+    """Say the held switch words, once each, through say_once.
+
+    A logger setup runs this when its handlers are on, so the words reach them. It
+    also runs at exit, for a process that set no logger up: the words are homeless
+    then and go to the last resort at the gate it has by then. A process that ends
+    without running exit hooks (a signal, os._exit) says nothing it still held.
+    """
+    with _HELD_SWITCH_WORDS_LOCK:
+        held = list(_HELD_SWITCH_WORDS)
+        _HELD_SWITCH_WORDS.clear()
+    for variable, raw, message in held:
+        say_once(variable, raw, message)
+
+
+atexit.register(_say_held_switch_words)
+
+
 #: The variable's spelling for callers that must NAME it without reading it
 #: (the container pass-through exclusion list imports this constant instead of
 #: spelling it again). The read below spells it literally on purpose: the
@@ -698,12 +765,18 @@ def _on_a_ci_runner() -> bool:
 SHOW_LOCALS_VARIABLE = "ASH_DEBUG_SHOW_LOCALS"
 
 
-def _show_locals_requested() -> bool:
+def _show_locals_requested(
+    report: Callable[[str, str, str], None] = _say_or_hold_switch_word,
+) -> bool:
     raw = os.environ.get("ASH_DEBUG_SHOW_LOCALS", "NO")
-    return switch_is_on("ASH_DEBUG_SHOW_LOCALS", raw, ("YES", "1", "TRUE"))
+    return switch_is_on(
+        "ASH_DEBUG_SHOW_LOCALS", raw, ("YES", "1", "TRUE"), report=report
+    )
 
 
-def show_debug_locals() -> bool:
+def show_debug_locals(
+    report: Callable[[str, str, str], None] = _say_or_hold_switch_word,
+) -> bool:
     """Whether a traceback shows each frame's local variables.
 
     ASH_DEBUG_SHOW_LOCALS asks for them, for a maintainer debugging on their
@@ -712,7 +785,7 @@ def show_debug_locals() -> bool:
     ``get_logger`` logs SHOW_LOCALS_IGNORED. The one rule for the console log
     handler and for every typer app's handler of an uncaught error.
     """
-    return _show_locals_requested() and not _on_a_ci_runner()
+    return _show_locals_requested(report) and not _on_a_ci_runner()
 
 
 #: Characters ASH's own messages emit that a narrow console code page cannot
@@ -2028,6 +2101,18 @@ def get_logger(
     # addHandler calls below, they are homeless -- no handler takes them -- so
     # a process whose configured gate admits INFO wrote them to stderr for
     # every logger setup, a hosted scan's included.
+    #
+    # The switches this setup reads say a word they do not know through the list
+    # below, not at once: said now, between the handlers coming off and going on,
+    # the record is homeless, and a quiet run's gate drops it after the word was
+    # marked as said. They are said once the handlers are attached, or as the setup
+    # raises. The list is this call's own, since hosted scans run this setup at the
+    # same time.
+    said_later: list[tuple[str, str, str]] = []
+
+    def say_later(variable: str, raw: str, message: str) -> None:
+        said_later.append((variable, raw, message))
+
     # Configure console parameters with Windows-safe settings
     console_base_params: dict[str, Any] = {
         "theme": Theme(
@@ -2060,7 +2145,9 @@ def get_logger(
 
     # Add width constraint for container environments
     in_container = os.environ.get("ASH_IN_CONTAINER", "NO")
-    if switch_is_on("ASH_IN_CONTAINER", in_container, ("YES", "1", "TRUE")):
+    if switch_is_on(
+        "ASH_IN_CONTAINER", in_container, ("YES", "1", "TRUE"), report=say_later
+    ):
         console_base_params["width"] = 150
 
     # The stdio MCP transport uses stdout as its JSON-RPC channel, and the MCP
@@ -2076,99 +2163,114 @@ def get_logger(
     # caller that configures logging (run_ash_scan._setup_logger), and the
     # in-process scan inherits the same environment.
     stderr_switch = os.environ.get("ASH_LOG_TO_STDERR", "NO")
-    log_to_stderr = use_stderr or switch_is_on(
-        "ASH_LOG_TO_STDERR", stderr_switch, ("YES", "1", "TRUE")
-    )
-
-    custom_console_params: dict[str, Any] = {
-        "console": ash_console(stderr=log_to_stderr, **console_base_params)
-    }
-    show_locals = show_debug_locals()
-    if SHOW_DEBUG_INFO:
-        handler = ConsoleHandler(
-            show_level=not simple_format,
-            enable_link_path=not simple_format,
-            rich_tracebacks=not simple_format,
-            # The source line of each log call: not a value, so not CI-gated.
-            show_path=_show_locals_requested(),
-            tracebacks_show_locals=show_locals,
-            # Text unless the record asks for markup; see MARKUP above.
-            markup=False,
-            **level_param,
-            **custom_console_params,
-        )
-    else:
-        handler = ConsoleHandler(
-            show_level=not simple_format,
-            enable_link_path=False,
-            show_path=False,
-            tracebacks_show_locals=show_locals,
-            show_time=False,
-            rich_tracebacks=not simple_format,
-            # Text unless the record asks for markup; see MARKUP above.
-            markup=False,
-            **level_param,
-            **custom_console_params,
+    # The setup from here to the last handler can raise (an output directory that
+    # cannot be made, a log file the guard refuses), so the words it held are said
+    # in the finally below, on every way out.
+    try:
+        log_to_stderr = use_stderr or switch_is_on(
+            "ASH_LOG_TO_STDERR", stderr_switch, ("YES", "1", "TRUE"), report=say_later
         )
 
-    handler.setFormatter(logging.Formatter("%(message)s"))
-
-    # Always add the handler unless show_progress is True
-    # (show_progress means we're using a different progress display mechanism)
-    if not show_progress:
-        logger.addHandler(run_handler(handler))
-
-    if output_dir:
-        """Add a file handler for this logger with the specified `name` (and
-        store the log file under `output_dir`)."""
-        # The log files are opened with the output directory guarded, as ASH's
-        # other writes there are: a link at the file name, or a file another name
-        # refers to, raises before anything is written (_log_file_handler). That
-        # holds whether or not a root is registered; run_ash_scan registers the
-        # output directory for the whole run, which guards every write below it.
-        Path(output_dir).mkdir(parents=True, exist_ok=True)
-        # Determine file log level (default to INFO to avoid huge log files)
-        final_file_log_level = (
-            file_log_level if file_log_level is not None else logging.INFO
-        )
-
-        # Create JSONLines/JSONL file handler for logging to a file
-        if log_format in ["JSONL", "BOTH"]:
-            jsonl_log_file = Path(output_dir).joinpath(f"{name}.log.jsonl")
-            jsonl_file_handler = _log_file_handler(jsonl_log_file, truncate_log)
-            jsonl_file_handler.setLevel(final_file_log_level)
-            jsonl_file_handler.setFormatter(
-                JsonFormatter(
-                    {
-                        "timestamp": "asctime",
-                        "level": "levelname",
-                        "filename": "filename",
-                        "lineno": "lineno",
-                        "message": "message",
-                        "loggerName": "name",
-                        "processName": "processName",
-                        "processID": "process",
-                        "threadName": "threadName",
-                        "threadID": "thread",
-                    }
-                )
+        custom_console_params: dict[str, Any] = {
+            "console": ash_console(stderr=log_to_stderr, **console_base_params)
+        }
+        show_locals = show_debug_locals(report=say_later)
+        if SHOW_DEBUG_INFO:
+            handler = ConsoleHandler(
+                show_level=not simple_format,
+                enable_link_path=not simple_format,
+                rich_tracebacks=not simple_format,
+                # The source line of each log call: not a value, so not CI-gated.
+                show_path=_show_locals_requested(report=say_later),
+                tracebacks_show_locals=show_locals,
+                # Text unless the record asks for markup; see MARKUP above.
+                markup=False,
+                **level_param,
+                **custom_console_params,
             )
-            logger.addHandler(run_handler(jsonl_file_handler))
-            # After the handler is attached, so the record reaches the file it
-            # announces instead of going homeless to the last resort.
-            logger.verbose("Logging to JSONL file: %s", jsonl_log_file.as_posix())
-        # Create tabular file handler for logging to a file
-        if log_format in ["TABULAR", "BOTH"]:
-            tab_log_file = Path(output_dir).joinpath(f"{name}.log")
-            tab_file_handler = _log_file_handler(tab_log_file, truncate_log)
-            tab_file_handler.setLevel(final_file_log_level)
-            tab_file_handler.setFormatter(
-                TextFileFormatter(
-                    fmt="%(asctime)s\t%(levelname)s\t%(filename)s:%(lineno)d\t%(message)s "
-                )
+        else:
+            handler = ConsoleHandler(
+                show_level=not simple_format,
+                enable_link_path=False,
+                show_path=False,
+                tracebacks_show_locals=show_locals,
+                show_time=False,
+                rich_tracebacks=not simple_format,
+                # Text unless the record asks for markup; see MARKUP above.
+                markup=False,
+                **level_param,
+                **custom_console_params,
             )
-            logger.addHandler(run_handler(tab_file_handler))
-            logger.verbose("Logging to tabular file: %s", tab_log_file.as_posix())
+
+        handler.setFormatter(logging.Formatter("%(message)s"))
+
+        # Always add the handler unless show_progress is True
+        # (show_progress means we're using a different progress display mechanism)
+        if not show_progress:
+            logger.addHandler(run_handler(handler))
+
+        if output_dir:
+            """Add a file handler for this logger with the specified `name` (and
+            store the log file under `output_dir`)."""
+            # The log files are opened with the output directory guarded, as ASH's
+            # other writes there are: a link at the file name, or a file another name
+            # refers to, raises before anything is written (_log_file_handler). That
+            # holds whether or not a root is registered; run_ash_scan registers the
+            # output directory for the whole run, which guards every write below it.
+            Path(output_dir).mkdir(parents=True, exist_ok=True)
+            # Determine file log level (default to INFO to avoid huge log files)
+            final_file_log_level = (
+                file_log_level if file_log_level is not None else logging.INFO
+            )
+
+            # Create JSONLines/JSONL file handler for logging to a file
+            if log_format in ["JSONL", "BOTH"]:
+                jsonl_log_file = Path(output_dir).joinpath(f"{name}.log.jsonl")
+                jsonl_file_handler = _log_file_handler(jsonl_log_file, truncate_log)
+                jsonl_file_handler.setLevel(final_file_log_level)
+                jsonl_file_handler.setFormatter(
+                    JsonFormatter(
+                        {
+                            "timestamp": "asctime",
+                            "level": "levelname",
+                            "filename": "filename",
+                            "lineno": "lineno",
+                            "message": "message",
+                            "loggerName": "name",
+                            "processName": "processName",
+                            "processID": "process",
+                            "threadName": "threadName",
+                            "threadID": "thread",
+                        }
+                    )
+                )
+                logger.addHandler(run_handler(jsonl_file_handler))
+                # After the handler is attached, so the record reaches the file it
+                # announces instead of going homeless to the last resort.
+                logger.verbose("Logging to JSONL file: %s", jsonl_log_file.as_posix())
+            # Create tabular file handler for logging to a file
+            if log_format in ["TABULAR", "BOTH"]:
+                tab_log_file = Path(output_dir).joinpath(f"{name}.log")
+                tab_file_handler = _log_file_handler(tab_log_file, truncate_log)
+                tab_file_handler.setLevel(final_file_log_level)
+                tab_file_handler.setFormatter(
+                    TextFileFormatter(
+                        fmt="%(asctime)s\t%(levelname)s\t%(filename)s:%(lineno)d\t%(message)s "
+                    )
+                )
+                logger.addHandler(run_handler(tab_file_handler))
+                logger.verbose("Logging to tabular file: %s", tab_log_file.as_posix())
+    finally:
+        # The words held above (said_later). They are said once every handler this
+        # call attaches is on, and also when the setup raises before that: the
+        # caller turns the error into an exit, and a run that ends there would
+        # otherwise never name a word it read. They go through say_once, so each
+        # is still said once per word for the process. The words a switch reader
+        # held before any setup (_say_or_hold_switch_word) go first, for the same
+        # reasons: this is the first point where a handler can take them.
+        _say_held_switch_words()
+        for variable, raw, message in said_later:
+            say_once(variable, raw, message)
 
     # After the handlers, so these reach the console and the log files instead
     # of going homeless (see the note beside SHOW_DEBUG_INFO above). The level
@@ -2220,13 +2322,19 @@ def _coerce_log_level(value: str | int) -> Optional[int]:
 
     A number is ASCII decimal digits only: ``str.isdigit`` admits a superscript
     or a circled digit that ``int()`` refuses, which raised ValueError from the
-    environment read at import.
+    environment read at import. A run of digits ``int()`` refuses for its length
+    (more than 4300 unless the interpreter sets another limit) is no level either.
     """
     if isinstance(value, int):
         return value
     name = value.strip().upper()
     if name.isascii() and name.isdecimal():
-        return int(name)
+        try:
+            return int(name)
+        except ValueError:
+            # More digits than int() takes: no level can be that number, and the
+            # error stopped every import of this module.
+            return None
     return logging._nameToLevel.get(name)
 
 
@@ -2245,7 +2353,7 @@ def _last_resort_level(*, on_unknown: "Optional[Callable[[str], None]]" = None) 
     value = os.environ.get("ASH_LOG_LEVEL")
     if value:
         level = _coerce_log_level(value)
-        if level is not None:
+        if level is not None and level <= logging.CRITICAL:
             return level
         if on_unknown is not None:
             on_unknown(value)

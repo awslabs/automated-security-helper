@@ -13,7 +13,9 @@ involved, and the layout is read, never modified.
 The conversion is the standard re-pack and nothing more:
 
 - ``index.json`` names the image's manifest. An image index (a multi-platform
-  image) resolves to its first entry that is itself an image manifest.
+  image) resolves to its first entry that is itself an image manifest. Every
+  level of an index names the entries it does not convert in a warning, an
+  attestation manifest (buildx lists one beside each image) as that.
 - The config blob becomes ``<config hex>.json``; each layer blob becomes
   ``<layer hex>/layer.tar``, decompressed when it is gzip (the config's
   ``diff_ids`` name the uncompressed layer, which is what a docker archive
@@ -64,6 +66,12 @@ _ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 #: Index depth followed before giving up: an index of an index of a manifest.
 _MAX_INDEX_DEPTH = 4
 
+#: The annotation buildx puts on the descriptor of an attestation manifest: a
+#: manifest by media type that holds provenance or an SBOM, listed beside the
+#: image it describes.
+_REFERENCE_TYPE = "vnd.docker.reference.type"
+_ATTESTATION = "attestation-manifest"
+
 
 class LayoutConversionError(ValueError):
     """The layout cannot be re-packed; the message says which part and why."""
@@ -92,18 +100,47 @@ def _read_json(path: Path) -> Dict[str, Any]:
     return value
 
 
-def _say_skipped(where: str, position: int, skipped: List[int], count: int) -> None:
+def _is_attestation(descriptor: Any) -> bool:
+    """Whether *descriptor* is annotated as an attestation manifest."""
+    if not isinstance(descriptor, dict):
+        return False
+    annotations = descriptor.get("annotations")
+    return (
+        isinstance(annotations, dict)
+        and annotations.get(_REFERENCE_TYPE) == _ATTESTATION
+    )
+
+
+def _say_skipped(
+    where: str,
+    position: int,
+    skipped: List[int],
+    descriptors: List[Any],
+    converted: str = "the image converted",
+) -> None:
     """Say which entries of an index were not converted: the documented rule
-    reads the first image manifest only, and the others are not silent."""
-    others = [i for i in range(count) if i != position and i not in skipped]
-    parts = [f"{where}: manifests[{position}] is the image converted"]
+    reads the first image manifest only, and the others are not silent.
+
+    Every level of an index says its own entries, the one the image was found
+    through included. An attestation manifest is named as one, not as an image
+    left out: it holds no image to convert."""
+    others = [i for i in range(len(descriptors)) if i != position and i not in skipped]
+    attestations = [i for i in others if _is_attestation(descriptors[i])]
+    others = [i for i in others if i not in attestations]
+    parts = [f"{where}: manifests[{position}] is {converted}"]
     parts.extend(f"manifests[{i}] is not a descriptor object" for i in skipped)
+    if attestations:
+        names = ", ".join(f"manifests[{i}]" for i in attestations)
+        if len(attestations) == 1:
+            parts.append(f"{names} is an attestation manifest, not an image")
+        else:
+            parts.append(f"{names} are attestation manifests, not images")
     if others:
         names = ", ".join(f"manifests[{i}]" for i in others)
         parts.append(
             f"{names} not converted (only the first image manifest of an index is read)"
         )
-    if skipped or others:
+    if skipped or attestations or others:
         ASH_LOGGER.warning("; ".join(parts), extra=NO_MARKUP)
 
 
@@ -123,7 +160,7 @@ def _image_manifest(
         media_type = descriptor.get("mediaType")
         document = _read_json(_blob_path(layout, descriptor.get("digest")))
         if media_type in _MANIFEST_TYPES or "layers" in document:
-            _say_skipped(where, position, skipped, len(descriptors))
+            _say_skipped(where, position, skipped, descriptors)
             return document
         if media_type in _INDEX_TYPES or "manifests" in document:
             found = _image_manifest(
@@ -133,6 +170,13 @@ def _image_manifest(
                 where=f"the index {descriptor.get('digest')}",
             )
             if found:
+                _say_skipped(
+                    where,
+                    position,
+                    skipped,
+                    descriptors,
+                    "the index that holds the image converted",
+                )
                 return found
     raise LayoutConversionError("the layout holds no image manifest")
 

@@ -18,6 +18,7 @@ from automated_security_helper.utils.oci_layout_archive import (
     layout_to_docker_archive,
 )
 from tests.unit.data_loss.container_records import dl_oci_layout as oci
+from tests.unit.data_loss.container_records.dl_ascii_failure import ascii_text
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     UNDECODABLE_UTF8,
     cut_inside,
@@ -50,10 +51,13 @@ def destination(tmp_path):
 
 
 def _assert_converted(destination, plain):
+    """The archive holds the first image: its config and its own layers.
+
+    ``plain`` is the first image's layer tars. The layers of every image of a
+    layout differ, so another image's layers under this config would not match.
+    """
     found = oci.members(destination)
     listing = json.loads(found["manifest.json"])[0]
-    # Every image of a multi-image layout carries the same layers, so the config
-    # tells which image was converted: the first one is amd64.
     assert json.loads(found[listing["Config"]])["architecture"] == "amd64"
     assert len(listing["Layers"]) == 3
     for name, expected in zip(listing["Layers"], plain):
@@ -64,9 +68,12 @@ def _refused(root, destination, *needles):
     with pytest.raises(LayoutConversionError) as excinfo:
         layout_to_docker_archive(root, destination)
     message = str(excinfo.value)
-    assert not destination.exists()
+    left_beside = list(destination.parent.iterdir())
+    assert left_beside == []
     for needle in needles:
-        assert needle in message, message
+        # Written in ASCII: a refusal that repeats a lone surrogate would carry it
+        # into the report.
+        assert needle in message, ascii_text(message)
 
 
 def test_a_valid_layout_converts_every_layer_in_order(layout, destination, capture):
@@ -190,20 +197,31 @@ def test_a_zstd_layer_is_refused_by_name(layout, destination):
     _refused(root, destination, "zstd")
 
 
-def test_an_index_nested_past_the_depth_limit_is_refused(layout, destination):
-    root, _manifest, _plain = layout
+def _nest_the_index(root, wraps):
+    """index.json listing one index that lists one index ..., *wraps* indexes
+    deep, over the image the layout already holds."""
     inner = json.loads((root / "index.json").read_text(encoding="utf-8"))["manifests"]
-    for _ in range(oci_layout_archive._MAX_INDEX_DEPTH + 2):
-        data = json.dumps({"schemaVersion": 2, "manifests": inner}).encode()
-        oci.put_blob(root, data)
-        inner = [
-            {
-                "mediaType": "application/vnd.oci.image.index.v1+json",
-                "digest": f"sha256:{oci.sha(data)}",
-                "size": len(data),
-            }
-        ]
+    for _ in range(wraps):
+        inner = [oci.index_descriptor(root, inner)]
     oci.write_index(root, inner)
+
+
+def test_an_index_nested_to_the_depth_limit_is_converted(layout, destination, capture):
+    root, _manifest, plain = layout
+    _nest_the_index(root, oci_layout_archive._MAX_INDEX_DEPTH)
+
+    layout_to_docker_archive(root, destination)
+
+    _assert_converted(destination, plain)
+    assert_no_ash_warning(capture)
+
+
+@pytest.mark.parametrize(
+    "past", [1, 2], ids=["one-past-the-limit", "two-past-the-limit"]
+)
+def test_an_index_nested_past_the_depth_limit_is_refused(layout, destination, past):
+    root, _manifest, _plain = layout
+    _nest_the_index(root, oci_layout_archive._MAX_INDEX_DEPTH + past)
 
     _refused(root, destination, "nests too deeply")
 
@@ -281,3 +299,151 @@ def test_an_index_entry_that_is_not_an_object_is_named(tmp_path, destination, ca
     _assert_converted(destination, plain)
     assert_ash_warning_naming(capture, "index.json", "manifests[1]")
     assert_ash_warning_naming(capture, "manifests[2]", "not converted")
+
+
+# An image found through a nested index: every level names its own entries.
+
+
+def test_the_entries_beside_a_nested_index_are_named(tmp_path, destination, capture):
+    root = tmp_path / "nested"
+    _documents, descriptors, plain = oci.build_layout(root, manifests=3)
+    nested = oci.index_descriptor(root, [descriptors[0]])
+    oci.write_index(root, [nested, descriptors[1], "an-entry"])
+
+    layout_to_docker_archive(root, destination)
+
+    _assert_converted(destination, plain)
+    assert_ash_warning_naming(
+        capture,
+        "index.json",
+        "manifests[0]",
+        "manifests[1]",
+        "manifests[2]",
+        "not converted",
+    )
+
+
+def test_an_entry_that_is_not_an_object_before_a_nested_index_is_named(
+    tmp_path, destination, capture
+):
+    root = tmp_path / "nested"
+    _documents, descriptors, plain = oci.build_layout(root, manifests=1)
+    nested = oci.index_descriptor(root, [descriptors[0]])
+    oci.write_index(root, ["an-entry", nested])
+
+    layout_to_docker_archive(root, destination)
+
+    _assert_converted(destination, plain)
+    assert_ash_warning_naming(
+        capture, "index.json", "manifests[0] is not a descriptor object", "manifests[1]"
+    )
+
+
+def test_a_nested_levels_own_entries_are_named_too(tmp_path, destination, capture):
+    root = tmp_path / "nested"
+    _documents, descriptors, plain = oci.build_layout(root, manifests=3)
+    nested = oci.index_descriptor(root, [descriptors[0], descriptors[1]])
+    oci.write_index(root, [nested])
+
+    layout_to_docker_archive(root, destination)
+
+    _assert_converted(destination, plain)
+    assert_ash_warning_naming(
+        capture, "the index sha256:", "manifests[1]", "not converted"
+    )
+
+
+# An attestation manifest listed beside the image, as buildx writes one.
+
+
+def _attested(descriptor, of):
+    """*descriptor* as buildx lists an attestation manifest of the image *of*."""
+    return {
+        **descriptor,
+        "annotations": {
+            "vnd.docker.reference.type": "attestation-manifest",
+            "vnd.docker.reference.digest": of["digest"],
+        },
+        "platform": {"architecture": "unknown", "os": "unknown"},
+    }
+
+
+def test_an_attestation_manifest_is_named_as_one_not_as_an_image_left_out(
+    tmp_path, destination, capture
+):
+    root = tmp_path / "attested"
+    _documents, descriptors, plain = oci.build_layout(root, manifests=2)
+    oci.write_index(root, [descriptors[0], _attested(descriptors[1], descriptors[0])])
+
+    layout_to_docker_archive(root, destination)
+    record = assert_ash_warning_naming(
+        capture, "index.json", "manifests[1] is an attestation manifest"
+    )
+    message = record.getMessage()
+
+    _assert_converted(destination, plain)
+    assert "not converted" not in message
+
+
+def test_an_attestation_and_a_second_image_are_each_named_for_what_they_are(
+    tmp_path, destination, capture
+):
+    root = tmp_path / "attested"
+    _documents, descriptors, plain = oci.build_layout(root, manifests=3)
+    oci.write_index(
+        root,
+        [descriptors[0], _attested(descriptors[1], descriptors[0]), descriptors[2]],
+    )
+
+    layout_to_docker_archive(root, destination)
+
+    _assert_converted(destination, plain)
+    assert_ash_warning_naming(
+        capture,
+        "manifests[1] is an attestation manifest",
+        "manifests[2] not converted",
+    )
+
+
+def test_two_attestation_manifests_are_named_together(tmp_path, destination, capture):
+    root = tmp_path / "attested"
+    _documents, descriptors, plain = oci.build_layout(root, manifests=3)
+    oci.write_index(
+        root,
+        [
+            descriptors[0],
+            _attested(descriptors[1], descriptors[0]),
+            _attested(descriptors[2], descriptors[0]),
+        ],
+    )
+
+    layout_to_docker_archive(root, destination)
+
+    _assert_converted(destination, plain)
+    assert_ash_warning_naming(
+        capture, "manifests[1], manifests[2] are attestation manifests"
+    )
+
+
+@pytest.mark.parametrize(
+    "annotations",
+    [
+        ["attestation-manifest"],
+        "attestation-manifest",
+        {"vnd.docker.reference.type": "sbom"},
+        {"vnd.docker.reference.type": ["attestation-manifest"]},
+    ],
+    ids=["a-list", "a-string", "another-type", "a-list-for-the-type"],
+)
+def test_an_annotation_that_is_not_the_attestation_mark_leaves_the_entry_not_converted(
+    annotations, tmp_path, destination, capture
+):
+    root = tmp_path / "annotated"
+    _documents, descriptors, plain = oci.build_layout(root, manifests=2)
+    marked = {**descriptors[1], "annotations": annotations}
+    oci.write_index(root, [descriptors[0], marked])
+
+    layout_to_docker_archive(root, destination)
+
+    _assert_converted(destination, plain)
+    assert_ash_warning_naming(capture, "index.json", "manifests[1] not converted")

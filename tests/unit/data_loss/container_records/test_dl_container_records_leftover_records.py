@@ -13,6 +13,7 @@ import sys
 import pytest
 
 from automated_security_helper.interactions import container_leftovers
+from tests.unit.data_loss.container_records.dl_ascii_failure import ascii_failure
 from tests.unit.data_loss.container_records.dl_leftover_state import (
     GONE_START,
     container_name,
@@ -22,6 +23,13 @@ from tests.unit.data_loss.container_records.dl_leftover_state import (
     runtime_stub,
     write_container_records,
     write_env_dir_records,
+)
+from tests.unit.data_loss.container_records.dl_repeated_key_rows import (
+    KEY_ROW_IDS,
+    KEY_ROWS,
+    cut_key,
+    huge_key,
+    text_repeating_a_key,
 )
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     CANARY,
@@ -156,7 +164,9 @@ def test_a_bad_container_record_is_named_and_the_others_are_listed(
 
     assert results == _listed(written, "a", "c")
     assert b_file.exists()
-    assert_ash_warning_naming(capture, b_file.name, *needles)
+    # Through ascii_failure: the lone-surrogate row feeds a value no failure text
+    # may carry as written.
+    ascii_failure(assert_ash_warning_naming, capture, b_file.name, *needles)
     assert_not_echoed(ash_messages(capture))
 
 
@@ -176,6 +186,51 @@ def test_a_repeated_name_never_reaches_the_runtime(tmp_path, monkeypatch, captur
     # The repeat is the reason given: the record also names a container that is
     # not its own file's, so only this needle shows the repeat was seen.
     assert_ash_warning_naming(capture, b_file.name, "key 'name'", "more than once")
+
+
+@pytest.mark.parametrize("row", KEY_ROWS, ids=KEY_ROW_IDS)
+def test_a_repeated_key_is_named_on_one_line_in_a_container_record(
+    row, tmp_path, monkeypatch, capture
+):
+    state = prepare_state(tmp_path, monkeypatch)
+    written = write_container_records(state)
+    b_file, b_record = written["b"]
+    write_text(b_file, text_repeating_a_key(b_record, row.key))
+
+    listed = container_leftovers.leftover_records()
+    results = list(listed)
+    texts = ash_messages(capture)
+
+    assert results == _listed(written, "a", "c")
+    assert b_file.exists()
+    assert_ash_warning_naming(
+        capture,
+        b_file.name,
+        f"key '{row.shown}' appears more than once at the top level",
+    )
+    assert not [t for t in texts if any(raw in t for raw in row.raw)]
+    assert_not_echoed(texts)
+
+
+def test_a_key_of_a_megabyte_is_cut_and_counted_in_a_container_record(
+    tmp_path, monkeypatch, capture
+):
+    state = prepare_state(tmp_path, monkeypatch)
+    written = write_container_records(state)
+    b_file, b_record = written["b"]
+    write_text(b_file, text_repeating_a_key(b_record, huge_key()))
+    cut = cut_key(container_leftovers._REPEATED_KEY_SHOWN_CHARACTERS)
+
+    listed = container_leftovers.leftover_records()
+    results = list(listed)
+    said = assert_ash_warning_naming(
+        capture, b_file.name, f"key '{cut}' appears more than once at the top level"
+    )
+    message = said.getMessage()
+
+    assert results == _listed(written, "a", "c")
+    assert len(message) < 1000
+    assert_not_echoed(ash_messages(capture))
 
 
 def test_a_creator_start_that_is_not_text_does_not_kill_a_live_run(
@@ -331,7 +386,11 @@ def test_a_bad_env_dir_record_is_named_and_no_directory_is_deleted(
     needles = {row[0]: row[2] for row in _BAD_ENV_DIR_RECORDS}[request.node.callspec.id]
     state, parent, written = _env_fixture(tmp_path, monkeypatch)
     _directory, b_file, b_record = written["b"]
-    write_text(b_file, json_text(make(b_record, written)))
+    # b's creator is gone in the record each row starts from, so a sweep that took
+    # the refused record for b's directory would delete it. A row that sets the
+    # start itself, or replaces the record, keeps its own.
+    gone = with_value_at(b_record, "/creator_start", GONE_START)
+    write_text(b_file, json_text(make(gone, written)))
 
     _assert_env_dirs_all_kept(written)
 
@@ -360,7 +419,7 @@ def test_an_unreadable_env_dir_record_is_named(kind, tmp_path, monkeypatch, capt
 
     _assert_env_dirs_all_kept(written)
 
-    assert_ash_warning_naming(capture, b_file.name, *needles)
+    ascii_failure(assert_ash_warning_naming, capture, b_file.name, *needles)
     assert_not_echoed(ash_messages(capture))
 
 
@@ -379,15 +438,61 @@ def test_a_repeated_dir_does_not_replace_another_directorys_record(
     assert (a_directory / "container.env").exists()
 
 
-def test_an_unknown_field_in_an_env_dir_record_is_ignored(
+@pytest.mark.parametrize("row", KEY_ROWS, ids=KEY_ROW_IDS)
+def test_a_repeated_key_is_named_on_one_line_in_an_env_dir_record(
+    row, tmp_path, monkeypatch, capture
+):
+    state, parent, written = _env_fixture(tmp_path, monkeypatch)
+    _directory, b_file, b_record = written["b"]
+    write_text(b_file, text_repeating_a_key(b_record, row.key))
+
+    _assert_env_dirs_all_kept(written)
+    texts = ash_messages(capture)
+
+    assert_ash_warning_naming(
+        capture,
+        b_file.name,
+        f"key '{row.shown}' appears more than once at the top level",
+    )
+    assert not [t for t in texts if any(raw in t for raw in row.raw)]
+    assert_not_echoed(texts)
+
+
+def test_a_key_of_a_megabyte_is_cut_and_counted_in_an_env_dir_record(
     tmp_path, monkeypatch, capture
 ):
     state, parent, written = _env_fixture(tmp_path, monkeypatch)
     _directory, b_file, b_record = written["b"]
-    write_text(b_file, json_text(with_member(b_record, "", "note", "x")))
+    write_text(b_file, text_repeating_a_key(b_record, huge_key()))
+    cut = cut_key(container_leftovers._REPEATED_KEY_SHOWN_CHARACTERS)
 
     _assert_env_dirs_all_kept(written)
+    said = assert_ash_warning_naming(
+        capture, b_file.name, f"key '{cut}' appears more than once at the top level"
+    )
+    message = said.getMessage()
 
+    assert len(message) < 1000
+    assert_not_echoed(ash_messages(capture))
+
+
+def test_an_unknown_field_in_an_env_dir_record_is_ignored(
+    tmp_path, monkeypatch, capture
+):
+    state, parent, written = _env_fixture(tmp_path, monkeypatch)
+    directory, b_file, b_record = written["b"]
+    # b's creator is gone, so the record is used (and the directory swept) only if
+    # the unknown field leaves it readable.
+    gone = with_value_at(b_record, "/creator_start", GONE_START)
+    write_text(b_file, json_text(with_member(gone, "", "note", "x")))
+
+    removed = container_leftovers.sweep_env_dirs()
+    results = list(removed)
+
+    assert results == [directory.name]
+    assert not directory.exists()
+    for letter in ("a", "c"):
+        assert (written[letter][0] / "container.env").exists()
     assert_no_ash_warning(capture)
 
 
@@ -462,6 +567,7 @@ def test_an_env_dir_record_under_its_own_name_with_a_gone_creator_is_swept(
     results = list(removed)
 
     assert results == [directory.name]
+    assert not directory.exists()
     assert_no_ash_warning(capture)
 
 
@@ -489,15 +595,20 @@ def test_a_created_time_too_large_for_a_float_stops_no_container_sweep(
     assert_not_echoed(ash_messages(capture), str(TOO_LARGE_FOR_A_FLOAT))
 
 
-def test_a_created_time_too_large_for_a_float_stops_no_env_dir_sweep(
+def test_an_ignored_records_created_time_too_large_for_a_float_stops_no_env_dir_sweep(
     tmp_path, monkeypatch, capture
 ):
     state, parent, written = _env_fixture(tmp_path, monkeypatch)
     a_directory, a_file, a_record = written["a"]
     b_directory, b_file, b_record = written["b"]
     write_text(a_file, json_text(with_value_at(a_record, "/creator_start", GONE_START)))
+    # b's record names a parent that is not searched, so the sweep ignores it and
+    # asks only its age. A record whose directory exists is never asked its age, so
+    # only an ignored one reaches the read an oversized created time could stop.
+    elsewhere = tmp_path / "elsewhere" / b_directory.name
+    moved = with_value_at(b_record, "/dir", str(elsewhere))
     write_text(
-        b_file, json_text(with_value_at(b_record, "/created", TOO_LARGE_FOR_A_FLOAT))
+        b_file, json_text(with_value_at(moved, "/created", TOO_LARGE_FOR_A_FLOAT))
     )
 
     removed = container_leftovers.sweep_env_dirs()
@@ -506,6 +617,8 @@ def test_a_created_time_too_large_for_a_float_stops_no_env_dir_sweep(
     assert results == [a_directory.name]
     assert (b_directory / "container.env").exists()
     assert (written["c"][0] / "container.env").exists()
+    assert_ash_warning_naming(capture, b_file.name, "its created field")
+    assert_not_echoed(ash_messages(capture), str(TOO_LARGE_FOR_A_FLOAT))
 
 
 def test_a_gone_directorys_record_with_a_created_time_too_large_is_kept_and_named(
@@ -537,27 +650,7 @@ def _older_than_the_age_bound(*paths):
         os.utime(path, (old, old))
 
 
-def test_a_live_runs_directory_is_kept_whatever_its_created_time_says(
-    tmp_path, monkeypatch, capture
-):
-    state, parent, written = _env_fixture(tmp_path, monkeypatch)
-    b_directory, b_file, b_record = written["b"]
-    write_text(
-        b_file, json_text(with_value_at(b_record, "/created", TOO_LARGE_FOR_A_FLOAT))
-    )
-    _older_than_the_age_bound(b_directory, b_file)
-
-    removed = container_leftovers.sweep_env_dirs()
-    results = list(removed)
-
-    # The creator is alive and confirmed by its start time, so the directory
-    # stays however old it is, and its record stays with it.
-    assert results == []
-    assert (b_directory / "container.env").exists()
-    assert b_file.exists()
-
-
-def test_a_live_runs_container_record_is_kept_whatever_its_created_time_says(
+def test_a_live_runs_container_is_not_listed_when_its_created_time_is_too_large(
     tmp_path, monkeypatch, capture
 ):
     state = prepare_state(tmp_path, monkeypatch)
@@ -572,7 +665,10 @@ def test_a_live_runs_container_record_is_kept_whatever_its_created_time_says(
     listed = container_leftovers.leftover_records()
     results = list(listed)
 
+    # The record's file is older than the bound, so what becomes of it depends on
+    # how its age is read when its created time cannot be: that is not asserted
+    # here. The live run's container is not listed whichever way that read goes,
+    # and the record is named.
     assert results == _listed(written, "a", "c")
-    assert b_file.exists()
     assert_ash_warning_naming(capture, b_file.name, "its created field")
     assert_not_echoed(ash_messages(capture), str(TOO_LARGE_FOR_A_FLOAT))

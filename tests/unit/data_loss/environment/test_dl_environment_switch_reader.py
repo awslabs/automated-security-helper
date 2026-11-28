@@ -66,6 +66,61 @@ def test_the_message_names_the_variable_and_the_words_not_the_value(capture):
     assert_not_echoed(messages)
 
 
+def test_one_on_word_is_named_alone(capture):
+    decision = env_switches.switch_is_on("DL_X", "maybe", ("YES",))
+
+    messages = ash_messages(capture)
+
+    assert decision is False
+    assert "neither on (YES, in any case) nor off" in messages[0]
+    assert "( or" not in messages[0]
+
+
+def test_no_on_word_raises_nothing_and_the_message_names_none(capture):
+    decision = env_switches.switch_is_on("DL_X", "maybe", ())
+
+    messages = ash_messages(capture)
+
+    assert decision is False
+    assert "DL_X" in messages[0]
+    assert "in any case" not in messages[0]
+
+
+def test_a_collector_takes_the_report_and_nothing_is_logged(capture):
+    held = []
+
+    def collect(variable, raw, message):
+        held.append((variable, raw, message))
+
+    decision = env_switches.switch_is_on("DL_X", CANARY, ("YES", "1"), report=collect)
+    env_switches.switch_is_on("DL_X", "NO", ("YES", "1"), report=collect)
+    env_switches.switch_is_on("DL_X", "YES", ("YES", "1"), report=collect)
+
+    assert decision is False
+    assert len(held) == 1
+    assert held[0][:2] == ("DL_X", CANARY)
+    assert "DL_X" in held[0][2]
+    assert_not_echoed([held[0][2]])
+    assert_no_ash_warning(capture)
+
+
+def test_what_a_collector_held_is_said_once_when_it_is_handed_on(capture):
+    held = []
+
+    def collect(variable, raw, message):
+        held.append((variable, raw, message))
+
+    env_switches.switch_is_on("DL_X", "maybe", ("YES", "1"), report=collect)
+    env_switches.switch_is_on("DL_X", "maybe", ("YES", "1"), report=collect)
+    for variable, raw, message in held:
+        env_switches.say_once(variable, raw, message)
+
+    warnings = ash_warnings(capture)
+
+    assert len(held) == 2
+    assert len(warnings) == 1
+
+
 def test_the_off_words_are_the_offline_switchs_off_words():
     assert env_switches.OFF_WORDS == frozenset(constants._ASH_OFFLINE_OFF_VALUES)
 

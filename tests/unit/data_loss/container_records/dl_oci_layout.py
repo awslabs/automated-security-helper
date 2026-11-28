@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 MANIFEST_TYPE = "application/vnd.oci.image.manifest.v1+json"
+INDEX_TYPE = "application/vnd.oci.image.index.v1+json"
 LAYER_TYPE = "application/vnd.oci.image.layer.v1.tar"
 CONFIG_TYPE = "application/vnd.oci.image.config.v1+json"
 PLATFORMS = ("amd64", "arm64", "s390x")
@@ -50,15 +51,25 @@ LAYER_TEXTS = (
 )
 
 
-def layer_tars() -> List[bytes]:
-    return [tar_bytes(name, text) for name, text in LAYER_TEXTS]
+def layer_tars(position: int = 0) -> List[bytes]:
+    """The layer tars of the image at *position* in a layout.
+
+    Each member's text ends with the position, so no two images of one layout
+    share a layer: a conversion that took one image's config and another image's
+    layers shows in the bytes.
+    """
+    marked = [(name, f"{text}image {position}\n") for name, text in LAYER_TEXTS]
+    return [tar_bytes(name, text) for name, text in marked]
 
 
 def build_image(
-    root: Path, architecture: str = "amd64", gzip_layers: bool = False
+    root: Path,
+    architecture: str = "amd64",
+    gzip_layers: bool = False,
+    position: int = 0,
 ) -> Tuple[Dict[str, Any], Dict[str, Any], List[bytes]]:
     """Write one image's blobs. Returns (manifest document, its descriptor, plain tars)."""
-    plain = layer_tars()
+    plain = layer_tars(position)
     stored = [gzip.compress(t) if gzip_layers else t for t in plain]
     for blob in stored:
         put_blob(root, blob)
@@ -84,6 +95,13 @@ def build_image(
     return manifest, descriptor(MANIFEST_TYPE, manifest_bytes), plain
 
 
+def index_descriptor(root: Path, manifests: List[Any]) -> Dict[str, Any]:
+    """Store an image index listing *manifests* as a blob. Returns its descriptor."""
+    data = json.dumps({"schemaVersion": 2, "manifests": manifests}).encode("utf-8")
+    put_blob(root, data)
+    return descriptor(INDEX_TYPE, data)
+
+
 def write_index(root: Path, manifests: List[Any]) -> None:
     (root / "oci-layout").write_text(
         '{"imageLayoutVersion": "1.0.0"}', encoding="utf-8"
@@ -103,8 +121,10 @@ def build_layout(root: Path, *, manifests: int = 1, gzip_layers: bool = False):
             PLATFORMS[position % len(PLATFORMS)]
             + ("" if position < 3 else str(position)),
             gzip_layers,
+            position,
         )
-        # Distinct manifests need distinct bytes, so each image carries its own config.
+        # Distinct manifests need distinct bytes, so each image carries its own
+        # config, and its own layers: their text holds the image's position.
         documents.append(document)
         descriptors.append(desc)
         first_plain = first_plain or plain

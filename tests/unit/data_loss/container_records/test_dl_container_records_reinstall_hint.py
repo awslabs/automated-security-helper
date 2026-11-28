@@ -13,6 +13,14 @@ from pathlib import Path
 import pytest
 
 from automated_security_helper.utils import ash_install
+from tests.unit.data_loss.container_records.dl_ascii_failure import ascii_failure
+from tests.unit.data_loss.container_records.dl_repeated_key_rows import (
+    KEY_ROW_IDS,
+    KEY_ROWS,
+    cut_key,
+    huge_key,
+    text_repeating_a_key,
+)
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     CANARY,
     UNDECODABLE_UTF8,
@@ -73,6 +81,11 @@ def dist_info(tmp_path, monkeypatch) -> Path:
 
 def _install(dist_info: Path, text: str) -> None:
     write_text(dist_info / "direct_url.json", text)
+
+
+def _install_commit(dist_info: Path, commit: str) -> None:
+    document = with_value_at(_record(), "/vcs_info/commit_id", commit)
+    _install(dist_info, json_text(document))
 
 
 # Rows the base reports nowhere: the release form with no line.
@@ -183,6 +196,45 @@ def test_a_repeated_commit_is_refused_and_named(dist_info, capture):
     assert_ash_warning_naming(capture, "direct_url.json", "commit_id", "more than once")
 
 
+@pytest.mark.parametrize("row", KEY_ROWS, ids=KEY_ROW_IDS)
+def test_a_repeated_key_is_named_on_one_line(row, dist_info, capture):
+    _install(dist_info, text_repeating_a_key(_record(), row.key))
+
+    hint = ash_install.ash_install_arguments()
+    texts = ash_messages(capture)
+
+    assert hint == RELEASE
+    assert_ash_warning_naming(
+        capture,
+        "direct_url.json",
+        f"writes a key twice (key '{row.shown}' appears more than once at the top level)",
+    )
+    assert not [t for t in texts if any(raw in t for raw in row.raw)]
+    assert_not_echoed(texts)
+
+
+@pytest.mark.parametrize(
+    ("pointer", "where"),
+    [("", "at the top level"), ("/vcs_info", "in the object at /vcs_info")],
+    ids=["top-level", "nested"],
+)
+def test_a_key_of_a_megabyte_is_cut_and_counted(dist_info, capture, pointer, where):
+    _install(dist_info, text_repeating_a_key(_record(), huge_key(), pointer))
+    cut = cut_key(ash_install._REPEATED_KEY_SHOWN_CHARACTERS)
+
+    hint = ash_install.ash_install_arguments()
+    said = assert_ash_warning_naming(
+        capture,
+        "direct_url.json",
+        f"writes a key twice (key '{cut}' appears more than once {where})",
+    )
+    message = said.getMessage()
+
+    assert hint == RELEASE
+    assert len(message) < 1000
+    assert_not_echoed(ash_messages(capture))
+
+
 def test_a_truncated_record_is_named(dist_info, capture):
     _install(dist_info, cut_inside(json_text(_record()), '"commit_id"'))
 
@@ -220,6 +272,72 @@ def test_a_reason_is_said_once_per_process(dist_info, capture):
     assert len(said) == 1
 
 
+@pytest.mark.parametrize(
+    "commit",
+    [
+        "c" * 39,
+        "c" * 41,
+        "c" * 63,
+        "c" * 65,
+        "g" * 40,
+        "v3.6.2",
+        " " + "c" * 40,
+        "c" * 40 + "\n",
+        chr(0x663) * 40,
+    ],
+    ids=[
+        "one-short-of-sha1",
+        "one-past-sha1",
+        "one-short-of-sha256",
+        "one-past-sha256",
+        "not-hex",
+        "a-tag-name",
+        "leading-space",
+        "trailing-newline",
+        "non-ascii-digits",
+    ],
+)
+def test_a_commit_that_is_not_a_full_hash_is_refused_and_named(
+    dist_info, capture, commit
+):
+    _install_commit(dist_info, commit)
+
+    hint = ash_install.ash_install_arguments()
+
+    assert hint == RELEASE
+    assert_ash_warning_naming(capture, "direct_url.json", "commit_id", "commit hash")
+
+
+def test_an_oversized_commit_is_refused_and_not_echoed(dist_info, capture):
+    _install_commit(dist_info, CANARY + "c" * (1 << 20))
+
+    hint = ash_install.ash_install_arguments()
+
+    assert hint == RELEASE
+    assert_ash_warning_naming(capture, "direct_url.json", "commit_id", "commit hash")
+    assert_not_echoed(ash_messages(capture))
+
+
+def test_a_lone_surrogate_commit_is_refused_and_named(dist_info, capture):
+    _install(
+        dist_info, json_text_with_lone_surrogate_at(_record(), "/vcs_info/commit_id")
+    )
+
+    hint = ash_install.ash_install_arguments()
+
+    # A tree that keeps the commit builds a hint that holds the lone surrogate, so
+    # the hint is compared as an ASCII render and the check is run through
+    # ascii_failure: neither failure can put the raw character into the report.
+    assert ascii(hint) == ascii(RELEASE)
+    ascii_failure(
+        assert_ash_warning_naming,
+        capture,
+        "direct_url.json",
+        "commit_id",
+        "commit hash",
+    )
+
+
 # PIN rows: nothing is lost at the base.
 
 
@@ -248,26 +366,19 @@ def test_an_unknown_vcs_is_written_as_recorded(dist_info, capture):
     assert_no_ash_warning(capture)
 
 
-def test_an_oversized_commit_is_written_as_recorded(dist_info, capture):
-    commit = "c" * (1 << 20)
-    document = with_value_at(_record(), "/vcs_info/commit_id", commit)
-    _install(dist_info, json_text(document))
+@pytest.mark.parametrize(
+    "commit",
+    ["c" * 64, "ABCDEF0123" * 4, "aB3d" * 16],
+    ids=["sha256", "upper-case-sha1", "mixed-case-sha256"],
+)
+def test_a_full_commit_hash_in_either_case_is_written_as_recorded(
+    dist_info, capture, commit
+):
+    _install_commit(dist_info, commit)
 
     hint = ash_install.ash_install_arguments()
 
     assert hint == shlex.quote(f"git+{GIT_URL}@{commit}")
-    assert_no_ash_warning(capture)
-
-
-def test_a_lone_surrogate_commit_is_written_as_recorded(dist_info, capture):
-    _install(
-        dist_info, json_text_with_lone_surrogate_at(_record(), "/vcs_info/commit_id")
-    )
-
-    hint = ash_install.ash_install_arguments()
-
-    assert GIT_URL in hint
-    assert hint != RELEASE
     assert_no_ash_warning(capture)
 
 

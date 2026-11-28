@@ -67,7 +67,7 @@ def test_the_daemon_environment_keeps_only_the_named_variables():
 
     kept = runtime.scrubbed_daemon_environment(mapping)
 
-    assert sorted(kept) == sorted(n for n in mapping if n in runtime.DAEMON_ENV_KEPT)
+    assert kept == {"PATH": "/usr/bin"}
 
 
 def test_a_value_that_is_not_a_run_id_is_warned_and_not_used(monkeypatch, capture):

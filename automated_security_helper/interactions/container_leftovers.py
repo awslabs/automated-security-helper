@@ -41,6 +41,7 @@ import stat
 import sys
 import tempfile
 import time
+from dataclasses import replace
 from pathlib import Path
 from subprocess import SubprocessError
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
@@ -52,6 +53,7 @@ from automated_security_helper.utils.repeated_keys import (
     RepeatedKeyError,
     loads_refusing_repeated_keys,
 )
+from automated_security_helper.utils.terminal_text import shown_on_one_line
 
 #: Records already reported in this process, by (file name, reason): a record
 #: that stays on disk is read at every sweep and is said once.
@@ -337,7 +339,46 @@ def host_key() -> Optional[str]:
 _AFTER_STATE_DIR_OPENED: Optional[Callable[[], None]] = None
 
 
-def _open_state_dir(directory: Path) -> Optional[int]:
+def _why_the_state_dir_was_not_opened(directory: Path) -> Optional[str]:
+    """Why ``directory`` could not be opened, worded to follow "it", or None.
+
+    None for a directory that is not there, which is the state before any run
+    has recorded anything. The answer is read from the path after the failed open
+    and only words the warning; nothing is decided from it.
+    """
+    try:
+        status = os.lstat(directory)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return "cannot be opened"
+    if stat.S_ISLNK(status.st_mode):
+        return "is a symbolic link, which is never followed"
+    if not stat.S_ISDIR(status.st_mode):
+        return "is not a directory"
+    return "cannot be opened"
+
+
+def _say_state_dir_unused(why: Optional[str]) -> None:
+    """Say once per process, at warning, that the state directory is not used.
+
+    The message names the directory by what chooses it, never by its path: the
+    path is the operator's and may hold anything. A directory that is not there
+    says nothing.
+    """
+    if why is None:
+        return
+    _say_once(
+        "state directory",
+        "unused",
+        f"Not using the ASH state directory ({STATE_DIR_ENV}, or "
+        f"~/.ash/state/containers when that is not set): it {why}. No record is "
+        "written or read there, so a container a killed run leaves behind is not "
+        "removed, and its private directories are left to the age bound.",
+    )
+
+
+def _open_state_dir(directory: Path, *, report: bool = True) -> Optional[int]:
     """Open ``directory`` for records and return its descriptor, or None.
 
     Every later read, write and removal goes through this descriptor, so what
@@ -348,12 +389,21 @@ def _open_state_dir(directory: Path) -> Optional[int]:
     tightened; one that is someone else's is not used. The caller closes the
     descriptor. Where the platform has no directory descriptors there are no
     records and no sweep.
+
+    A directory refused for what it is (a link, a file, someone else's) is said
+    once per process, at warning, so a sweep that reads nothing says why; one that
+    is not there says nothing. A caller that words the refusal itself passes
+    ``report=False``.
     """
     if sys.platform == "win32":
         return None
     try:
         fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
     except OSError:
+        if report:
+            _say_state_dir_unused(_why_the_state_dir_was_not_opened(directory))
         return None
     try:
         status = os.fstat(fd)
@@ -361,6 +411,8 @@ def _open_state_dir(directory: Path) -> Optional[int]:
             raise OSError("not a directory")
         if status.st_uid != os.geteuid():
             ASH_LOGGER.debug(f"Not using {directory}: it belongs to another user")
+            if report:
+                _say_state_dir_unused("belongs to another user")
             raise OSError("not ours")
         if status.st_mode & 0o077:
             os.fchmod(fd, 0o700)
@@ -441,7 +493,7 @@ def record_container(
             f"Not recording container {name}: could not create {directory}: {e}"
         )
         return None
-    fd = _open_state_dir(directory)
+    fd = _open_state_dir(directory, report=False)
     if fd is None:
         ASH_LOGGER.warning(
             f"Could not record container {name} for cleanup: {directory} is not a "
@@ -517,12 +569,34 @@ def discard_record(path: Optional[Path]) -> None:
         os.close(fd)
 
 
+#: How many characters of a repeated key a message shows. A key is text the record
+#: chose, with no bound on its length, so the rest is cut and counted. The record's
+#: file name and the pointer, which say where the repeat is, are never cut.
+_REPEATED_KEY_SHOWN_CHARACTERS = 80
+
+
+def repeated_key_text(error: RepeatedKeyError) -> str:
+    """What ``error`` says, with a key longer than the bound cut and counted.
+
+    The wording is RepeatedKey's own (``describe``); only the key is shortened, to
+    its first characters and its length. The text is for a caller to build a
+    message from and then show once, on one line, as a whole.
+    """
+    repeat = error.repeat
+    key = repeat.key
+    if len(key) > _REPEATED_KEY_SHOWN_CHARACTERS:
+        key = f"{key[:_REPEATED_KEY_SHOWN_CHARACTERS]}... ({len(key)} characters)"
+    return replace(repeat, key=key).describe()
+
+
 def _parse_record_file(fd: int, file_name: str) -> Tuple[Optional[Any], Optional[str]]:
     """The JSON a record file holds, or ``(None, reason)``.
 
     The reason is None when the file is gone (a race with another start: nothing
-    to say). It never holds a value from the file. A key written twice is
-    refused, since the last one would otherwise name another run's container.
+    to say). It holds no value from the file. A key written twice is refused,
+    since the last one would otherwise name another run's container, and the
+    reason names that key and where it repeats: the key cut at a fixed length
+    (:func:`repeated_key_text`), the message that quotes it shown on one line.
     """
     try:
         handle = os.open(file_name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
@@ -535,7 +609,7 @@ def _parse_record_file(fd: int, file_name: str) -> Tuple[Optional[Any], Optional
     except OSError:
         return None, "cannot be opened as a plain file"
     except RepeatedKeyError as e:
-        return None, f"is refused: {e}"
+        return None, f"is refused: {repeated_key_text(e)}"
     except RecursionError:
         return None, "nests too deeply to read"
     except ValueError:
@@ -585,7 +659,9 @@ def _say_once(file_name: str, key: str, message: str) -> None:
     if (file_name, key) in _RECORDS_SAID:
         return
     _RECORDS_SAID.add((file_name, key))
-    ASH_LOGGER.warning(message, extra=NO_MARKUP)
+    # The message quotes a record's file name and, for a repeated key, the key: the
+    # whole of it is shown here, once, on one line.
+    ASH_LOGGER.warning(shown_on_one_line(message), extra=NO_MARKUP)
 
 
 def _usable_start(file_name: str, record: Dict[str, Any]) -> Optional[str]:
@@ -1235,8 +1311,20 @@ def _sweep_one_env_dir(
         return False
     try:
         status = os.fstat(dir_fd)
-        if status.st_uid != os.geteuid() or stat.S_IMODE(status.st_mode) != 0o700:
+        if status.st_uid != os.geteuid():
             ASH_LOGGER.debug(f"Leaving {name}: not a private directory of this user")
+            return False
+        if stat.S_IMODE(status.st_mode) != 0o700:
+            # This user's, but not a private directory: left as it is, and said
+            # once per name, since it stays until someone removes it.
+            _say_once(
+                name,
+                "mode",
+                f"Leaving the private directory {name}: it is this user's but its "
+                "mode is not 0700, so it is not swept, and it may still hold the "
+                "values of a run that was killed. Remove it by hand if it is no "
+                "longer needed.",
+            )
             return False
         if not _env_dir_sweepable(status, entry, here):
             return False
