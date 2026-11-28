@@ -446,7 +446,7 @@ def test_dry_run_without_workspace_is_an_error(tmp_path, no_scan):
     result = _invoke("--source-dir", str(tmp_path), "--dry-run")
 
     assert result.exit_code == WorkspaceExitCode.WORKSPACE_ERROR
-    assert "--workspace" in result.output
+    assert "ash scan workspace <file>" in result.output
     assert not no_scan
 
 
@@ -454,7 +454,7 @@ def test_allow_missing_projects_without_workspace_is_an_error(tmp_path, no_scan)
     result = _invoke("--source-dir", str(tmp_path), "--allow-missing-projects")
 
     assert result.exit_code == WorkspaceExitCode.WORKSPACE_ERROR
-    assert "--workspace" in result.output
+    assert "ash scan workspace <file>" in result.output
     assert not no_scan
 
 

@@ -45,6 +45,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.utils.helpers import checkout_env
+
 pytestmark = pytest.mark.integration
 
 posix_only = pytest.mark.skipif(
@@ -83,12 +85,15 @@ def _help(
     command: tuple[str, ...], environment: dict[str, str], tmp_path: Path
 ) -> subprocess.CompletedProcess:
     """``ash <command> --help`` as a probe runs it: no terminal, nothing on stdin, and
-    none of this process's environment, so no ``ASH_*`` setting or CI variable of the
-    runner decides how the help is laid out."""
+    none of this process's environment except ``PYTHONPATH``, which names this
+    checkout, so no ``ASH_*`` setting or CI variable of the runner decides how the
+    help is laid out."""
     return subprocess.run(  # nosec B603 - the console script, a list of fixed words
         [_ash(), *command, "--help"],
         cwd=tmp_path,
-        env={"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path), **environment},
+        env=checkout_env(
+            {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path), **environment}
+        ),
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,

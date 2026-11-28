@@ -29,10 +29,12 @@ pytestmark = pytest.mark.unit
 def _sandbox_help() -> str:
     root = typer.main.get_command(app)
     scan = root.commands["scan"]
-    (option,) = [
-        param for param in declared_params("scan", scan) if "--sandbox" in param.opts
-    ]
-    return option.help
+    (help_text,) = {
+        param.help
+        for param in declared_params("scan", scan)
+        if "--sandbox" in param.opts
+    }
+    return help_text
 
 
 def test_the_help_names_the_missing_grade_for_auto_only():
