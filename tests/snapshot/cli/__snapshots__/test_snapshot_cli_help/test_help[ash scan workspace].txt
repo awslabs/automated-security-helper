@@ -130,12 +130,13 @@
 ╭─ Scan ───────────────────────────────────────────────────────────────────────────────────────────╮
 │ --scanners                  <str>                            Deprecated: use --only-scanners to  │
 │                                                              state the whole selection, or       │
-│                                                              --add-scanners to add to the mode's │
-│                                                              default set. Behavior is unchanged: │
-│                                                              specific scanner names to run       │
-│                                                              (additive to the precommit set in   │
-│                                                              --mode precommit; the whole         │
-│                                                              selection elsewhere). Cannot be     │
+│                                                              --add-scanners, which works as this │
+│                                                              flag does: it adds scanners to the  │
+│                                                              default set of --mode precommit, or │
+│                                                              to the operator's                   │
+│                                                              default_scanners.only; with         │
+│                                                              neither, the scanners it names are  │
+│                                                              the whole selection. Cannot be      │
 │                                                              combined with --only-scanners.      │
 │                                                              [env var: ASH_SCANNERS]             │
 │ --exclude-scanners          <str>                            Specific scanner names to exclude   │
@@ -155,14 +156,16 @@
 │                                                              --add-scanners or the deprecated    │
 │                                                              --scanners. --exclude-scanners      │
 │                                                              still removes names from it.        │
-│ --add-scanners              <str>                            Scanner names to run in addition to │
-│                                                              the selection the mode and config   │
-│                                                              give: in --mode precommit, the five │
-│                                                              default scanners plus the config's  │
-│                                                              precommit keys; elsewhere the same  │
-│                                                              additive meaning as --scanners.     │
-│                                                              Repeatable, comma lists accepted.   │
-│                                                              Cannot be combined with             │
+│ --add-scanners              <str>                            Adds scanners to the default set of │
+│                                                              --mode precommit, or to the         │
+│                                                              operator's default_scanners.only;   │
+│                                                              with neither, the scanners it names │
+│                                                              are the whole selection. In --mode  │
+│                                                              precommit the operator's            │
+│                                                              default_scanners and the config's   │
+│                                                              precommit keys change that set      │
+│                                                              first. Repeatable, comma lists      │
+│                                                              accepted. Cannot be combined with   │
 │                                                              --only-scanners. --exclude-scanners │
 │                                                              still applies last.                 │
 │ --mode                      <precommit|container|local|nix>  Execution mode preset. 'local'      │
