@@ -217,6 +217,7 @@ from automated_security_helper.utils.inner_run_outcome import (
     report_file_written_as,
 )
 from automated_security_helper.utils.sarif_utils import (
+    _read_suppressions,
     _resolve_result_severity,
     is_result_suppressed,
 )
@@ -6902,9 +6903,11 @@ def _warn_of_invalid_sarif_elements(path: Path, named: List[str]) -> None:
     Naming them never lowers the count. What each kind of element counts as: a
     result that is not an object is read as a result with no level; an element
     that cannot be read (a run that is not an object, a ``results`` that is a
-    non-empty object or string, a boolean or a number, or a result whose
-    reading raised) counts as one finding; and a ``results`` written as null,
-    as an empty object or as an empty string states nothing, so it holds none."""
+    non-empty object or string, a boolean or a number, a result whose reading
+    raised, or a result with no suppression in effect whose ``suppressions``
+    value is not read as written) counts as one finding; and a ``results``
+    written as null, as an empty object or as an empty string states nothing, so
+    it holds none."""
     shown = ", ".join(named[:10])
     if len(named) > 10:
         shown += f", and {len(named) - 10} more"
@@ -6920,6 +6923,23 @@ def _warn_of_invalid_sarif_elements(path: Path, named: List[str]) -> None:
     )
 
 
+def _suppressions_value_is_not_read_as_written(result: Any) -> bool:
+    """Whether *result*'s ``suppressions`` value is not read as written.
+
+    The reading is ``sarif_utils._read_suppressions``, the one every reader of a
+    result's suppressions shares: a value that is not a list, an item that is
+    not an object and a state SARIF does not define are each a problem. The
+    caller asks it of a result with no suppression in effect.
+    ``is_result_suppressed`` names a problem in a warning, once per scan, but
+    answers only whether the result is hidden.
+    """
+    if isinstance(result, dict):
+        suppressions = result.get("suppressions")
+    else:
+        suppressions = getattr(result, "suppressions", None)
+    return bool(_read_suppressions(suppressions)[1])
+
+
 def _readable_result_qualifies(
     result, threshold_for, run, min_sev_rank: int
 ) -> Optional[bool]:
@@ -6927,17 +6947,17 @@ def _readable_result_qualifies(
 
     The count over the written report reads each result in one step: whether a
     suppression is in effect, then the scanner's threshold, then the severity.
-    A result whose suppression cannot be read raises at the first of those,
-    before its severity is looked at. A ``suppressions`` raises only when it
-    is a truthy value that cannot be iterated (a number other than 0, or
-    true); a non-empty string or object is read as a suppression in effect, so
-    that result is skipped and is not named. The caller counts such a result as
-    one finding. Read at MEDIUM, one that states HIGH or CRITICAL did not meet
-    a minimum of high or critical, and a scan whose only such finding sat in
-    the report exited 0; one that states LOW, or that its scanner's threshold
-    lets through, met a minimum of medium or low and made the scan exit over a
-    result that does not qualify. So this reads the severity the result states
-    on its own, apart from the part that raised.
+    A result cannot be judged as a whole when no suppression is in effect and
+    its ``suppressions`` value is not read as written (a value that is not a
+    list, an item that is not an object, a state SARIF does not define), or
+    when reading it raised. The caller names such a result and counts it as one
+    finding, before its severity is looked at. Read at MEDIUM, one that states
+    HIGH or CRITICAL did not meet a minimum of high or critical, and a scan
+    whose only such finding sat in the report exited 0; one that states LOW, or
+    that its scanner's threshold lets through, met a minimum of medium or low
+    and made the scan exit over a result that does not qualify. So this reads
+    the severity the result states on its own, apart from the part that could
+    not be read.
 
     Where that severity can be read, the result is judged by it alone: True
     when it meets *min_sev_rank* and the result fails its scanner's threshold
@@ -7067,13 +7087,14 @@ def _gating_actionable_count(
             # suppression, as it always has been; whether that counts depends on
             # its scanner's threshold and on --min-severity, like any result.
             invalid_elements: List[str] = []
-            # Elements whose reading raised. Before the report was named, one of
-            # them sent the whole count to the model's; each now counts as one
-            # finding of unknown severity, and the count is never below the
-            # model's (see below). A key the report writes twice is treated the
-            # same way: the last copy is what is read, but the first copy may
-            # hold findings the last one does not, so the count is also never
-            # below the model's.
+            # Elements that cannot be judged as a whole: their reading raised,
+            # or their suppressions value is not read as written. Before the
+            # report was named, one of them sent the whole count to the model's;
+            # each now counts as one finding of unknown severity, and the count
+            # is never below the model's (see below). A key the report writes
+            # twice is treated the same way: the last copy is what is read, but
+            # the first copy may hold findings the last one does not, so the
+            # count is also never below the model's.
             unreadable = 1 if repeated_key is not None else 0
             # The --min-severity question is answered on the file the count is
             # taken from. The model's own results can hold other findings: a
@@ -7086,10 +7107,11 @@ def _gating_actionable_count(
             # finding read at the severity a result with no level is read at
             # (MEDIUM). It then meets --min-severity like any result, so a
             # minimum above that one is still answered by the model's own
-            # results. A result whose suppression cannot be read but whose
-            # severity can is not read at MEDIUM: _readable_result_qualifies
-            # judges it by its own severity, and it qualifies when that meets
-            # the minimum and fails its scanner's threshold.
+            # results. A result whose suppressions value is not read as written
+            # but whose severity can be read is not read at MEDIUM:
+            # _readable_result_qualifies judges it by its own severity, and it
+            # qualifies when that meets the minimum and fails its scanner's
+            # threshold.
             unreadable_qualifies = _SEVERITY_RANK[MinSeverity.MEDIUM] >= min_sev_rank
             # Set when an element whose severity cannot be read was counted as
             # a finding, to be read at MEDIUM. A repeated key stands for the
@@ -7131,6 +7153,11 @@ def _gating_actionable_count(
                         invalid_elements.append(
                             f"runs[{run_number}].results[{result_number}]"
                         )
+                    # Whether the result is judged as a whole: its suppression,
+                    # its scanner's threshold and its own severity are each
+                    # read. False for a result whose reading raised and for one
+                    # whose suppressions value is not read as written.
+                    judged = True
                     try:
                         # A suppression hides the result only when it is in
                         # effect: one whose state is rejected or underReview
@@ -7140,31 +7167,44 @@ def _gating_actionable_count(
                         # already read it.
                         if is_result_suppressed(r):
                             continue
-                        # The one actionability rule, with the shared lookup:
-                        # the same threshold and the same severity reading the
-                        # --min-severity filter below applies to the model's
-                        # results.
-                        if not _result_fails_its_scanner_threshold(
-                            r, threshold_for, sarif_run
-                        ):
-                            continue
-                        # Rank as _severity_filters_finding ranks a model
-                        # result: the one severity rule
-                        # (utils.severity_ladder.result_severity) reads a
-                        # result's JSON form too.
-                        qualifies = (
-                            _SEVERITY_RANK.get(_resolve_result_severity(r), 1)
-                            >= min_sev_rank
-                        )
+                        # No suppression is in effect. A suppressions value that
+                        # is not read as written (not a list, an item that is
+                        # not an object, a state SARIF does not define) does
+                        # not say whether the result was meant to be hidden, so
+                        # the result is not judged as a whole: it is named by
+                        # its place in the report and counted below, as a result
+                        # whose reading raised is. The warning of
+                        # is_result_suppressed names the rule and the source
+                        # file once per scan, never the place in the report.
+                        judged = not _suppressions_value_is_not_read_as_written(r)
+                        if judged:
+                            # The one actionability rule, with the shared
+                            # lookup: the same threshold and the same severity
+                            # reading the --min-severity filter below applies to
+                            # the model's results.
+                            if not _result_fails_its_scanner_threshold(
+                                r, threshold_for, sarif_run
+                            ):
+                                continue
+                            # Rank as _severity_filters_finding ranks a model
+                            # result: the one severity rule
+                            # (utils.severity_ladder.result_severity) reads a
+                            # result's JSON form too.
+                            qualifies = (
+                                _SEVERITY_RANK.get(_resolve_result_severity(r), 1)
+                                >= min_sev_rank
+                            )
                     except (AttributeError, TypeError, KeyError, ValueError):
-                        # What a malformed mapping raises. The result cannot be
-                        # judged as a whole, so it counts as one finding: it is
-                        # never dropped. Where its own severity can still be
-                        # read, that severity judges it: it qualifies when it
-                        # meets the minimum and fails its scanner's threshold,
-                        # and otherwise the model's own results answer the
-                        # minimum. Only an element whose severity cannot be
-                        # read is read at MEDIUM.
+                        # What a malformed mapping raises.
+                        judged = False
+                    if not judged:
+                        # The result cannot be judged as a whole, so it counts
+                        # as one finding: it is never dropped. Where its own
+                        # severity can still be read, that severity judges it:
+                        # it qualifies when it meets the minimum and fails its
+                        # scanner's threshold, and otherwise the model's own
+                        # results answer the minimum. Only an element whose
+                        # severity cannot be read is read at MEDIUM.
                         invalid_elements.append(
                             f"runs[{run_number}].results[{result_number}]"
                         )
