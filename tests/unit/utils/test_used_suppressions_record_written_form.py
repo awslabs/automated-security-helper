@@ -787,17 +787,20 @@ def test_the_results_json_carries_no_environment_value(tmp_path, config):
     assert f"{WRITTEN}|SECRET-AWS-ACCESS-KEY|*|*" in entries, entries
 
 
-def test_scoped_entries_change_no_rendered_output_shape(tmp_path):
-    """The id-only nested scope record (recorded_suppressions) leaks into no
-    rendered output: the unused report renders a scoped entry with exactly an
-    unscoped entry's key set (no "scope" key, no injected resource_id or
-    resource_type, so an engines-only scope adds no None values either), and
-    the SARIF justification for a match in the same config keeps its exact
-    wording, carrying only the ashApplied marker bag every ASH suppression
-    gets (ash_applied_properties) with no scope-provenance keys for an
-    unscoped entry. Pins the consumer audit: every record
-    consumer reads named flat keys (the reporter's _suppression_to_dict, the
-    expiration checker's _shown), never the record's items."""
+def test_scoped_entries_add_only_their_scope_to_rendered_output(tmp_path):
+    """The nested scope record (recorded_suppressions) reaches the rendered
+    output only as a scoped entry's "scope". The unused report renders an
+    unscoped entry with exactly the six flat keys (no "scope", no injected
+    resource_id or resource_type) and a scoped entry with those six plus one
+    "scope" holding only what its id is built from: the resource_id as
+    written and engine names with empty blocks, so an engine block's values
+    never reach the report and no None value is added. The report carries it
+    because --fix-unused rebuilds each entry's id from the report: without it
+    an unused scoped entry rebuilds its used unscoped twin's id (the next case
+    drives that). The SARIF justification for a match in the same config
+    keeps its exact wording, carrying only the ashApplied marker bag every ASH
+    suppression gets (ash_applied_properties) with no scope-provenance keys
+    for an unscoped entry."""
     import json
 
     from automated_security_helper.config.resolve_config import (
@@ -855,19 +858,96 @@ def test_scoped_entries_change_no_rendered_output_shape(tmp_path):
     bag_dump = bag.model_dump(exclude_none=True)
     assert set(bag_dump) == {"tags", "ashApplied"}, bag_dump
 
-    # The unused report: all three entries render with ONE key set.
+    # The unused report: the unscoped entry renders the six flat keys, and each
+    # scoped entry those six plus its scope, holding only what its id is built
+    # from.
     rendered = UnusedSuppressionsReporter(context=context).report(
         AshAggregatedResults()
     )
     data = json.loads(rendered)
     entries = data["unused_suppressions"]
     assert len(entries) == 3, entries
-    key_sets = {tuple(sorted(entry)) for entry in entries}
-    assert len(key_sets) == 1, key_sets
-    assert "scope" not in entries[0]
-    assert "resource_id" not in entries[0]
-    assert "resource_type" not in entries[0]
-    assert '"scope"' not in rendered, rendered
+    by_reason = {entry["reason"]: entry for entry in entries}
+    expected = {"unscoped entry", "scoped entry", "engines only"}
+    assert set(by_reason) == expected, entries
+    flat = {"path", "rule_id", "line_start", "line_end", "reason", "expiration"}
+    unscoped = by_reason["unscoped entry"]
+    scoped = by_reason["scoped entry"]
+    engines_only = by_reason["engines only"]
+    assert set(unscoped) == flat, unscoped
+    assert set(scoped) == flat | {"scope"}, scoped
+    assert set(engines_only) == flat | {"scope"}, engines_only
+    assert scoped.get("scope") == {"resource_id": "Stack/Thing/Resource"}, scoped
+    assert engines_only.get("scope") == {"engines": {"cdk-nag": {}}}, engines_only
+    assert "Stack/*" not in rendered, rendered
+    assert rendered.count('"scope"') == 2, rendered
+
+
+def test_fix_unused_comments_out_the_scoped_twins_and_keeps_the_used_entry(tmp_path):
+    """Beside a used unscoped entry, two unused entries with the same path and
+    rule, one scoped to a resource and one to an engine, are the ones
+    --fix-unused comments out: the report carries each one's scope, so the id
+    the fixer rebuilds from the report is that entry's own. Without the scope
+    both rebuilt ids would be the used entry's, and the fixer would comment it
+    out instead."""
+    import json
+
+    from automated_security_helper.config.config_linter import ConfigLinter
+    from automated_security_helper.config.resolve_config import (
+        load_config_file_for_run,
+    )
+    from automated_security_helper.models.asharp_model import AshAggregatedResults
+    from automated_security_helper.plugin_modules.ash_builtin.reporters.unused_suppressions_reporter import (
+        UnusedSuppressionsReporter,
+    )
+
+    config_path = tmp_path / ".ash.yaml"
+    config_path.write_text(
+        "project_name: twins\n"
+        "global_settings:\n"
+        "  suppressions:\n"
+        "    - path: t/*.py\n"
+        "      rule_id: SECRET-AWS-ACCESS-KEY\n"
+        "      reason: used unscoped entry\n"
+        "    - path: t/*.py\n"
+        "      rule_id: SECRET-AWS-ACCESS-KEY\n"
+        "      reason: unused resource scope\n"
+        "      scope:\n"
+        "        resource_id: Stack/Thing/Resource\n"
+        "    - path: t/*.py\n"
+        "      rule_id: SECRET-AWS-ACCESS-KEY\n"
+        "      reason: unused engine scope\n"
+        "      scope:\n"
+        "        engines:\n"
+        "          cdk-nag:\n"
+        "            resource_path: Stack/*\n",
+        encoding="utf-8",
+    )
+    loaded = load_config_file_for_run(config_path)[1]
+    model = AshAggregatedResults()
+    model.used_suppressions = {loaded.global_settings.suppressions[0].id}
+    context = _context(tmp_path, loaded)
+    rendered = UnusedSuppressionsReporter(context=context).report(model)
+    data = json.loads(rendered)
+    unused = {entry["reason"]: entry for entry in data["unused_suppressions"]}
+    assert set(unused) == {"unused resource scope", "unused engine scope"}, unused
+    resource = unused["unused resource scope"]
+    engine = unused["unused engine scope"]
+    assert resource.get("scope") == {"resource_id": "Stack/Thing/Resource"}, resource
+    assert engine.get("scope") == {"engines": {"cdk-nag": {}}}, engine
+
+    report_path = tmp_path / "ash_unused_suppressions.json"
+    report_path.write_text(rendered, encoding="utf-8")
+    fixed, issues, _ = ConfigLinter.fix_unused_suppressions(
+        config_path, report_path=report_path
+    )
+    assert fixed is not None, issues
+    want = ["global_settings.suppressions[1]", "global_settings.suppressions[2]"]
+    assert sorted(issue.path for issue in issues) == want, issues
+    lines = fixed.splitlines()
+    assert "      reason: used unscoped entry" in lines, fixed
+    assert not any(line.strip() == "reason: unused resource scope" for line in lines)
+    assert not any(line.strip() == "reason: unused engine scope" for line in lines)
 
 
 def test_a_canonical_scopes_written_form_reaches_the_id(tmp_path, monkeypatch):
