@@ -3289,10 +3289,14 @@ class ScannerPluginBase(PluginBase, Generic[T]):
           respells and the plugin-built ``--from`` and ``--with`` inputs that
           hold one. A scanner that keeps its stderr out of its errors on
           purpose (gitleaks) names its log in the message instead of quoting it.
+        * Ended on a signal ASH did not send: it never finished, so whatever
+          results file it left is not the whole scan. Read before the next
+          reading: a tool that died on a signal of its own and then had its
+          stream logs fail to write (the response says both) did not finish, which
+          is how the scan phase reads it, since it skips its output-not-recorded
+          step once a run kept a flag.
         * Ran, but ASH could not record its output: the results file may be
           complete, and the run is not graded on it.
-        * Ended on a signal ASH did not send: it never finished, so whatever
-          results file it left is not the whole scan.
         """
         if not isinstance(response, dict):
             return
@@ -3334,15 +3338,8 @@ class ScannerPluginBase(PluginBase, Generic[T]):
                 f"{name} could not start its tool, so it produced no results file.",
                 reason=FailureReason(ReasonCode.COULD_NOT_START),
             )
-        if response.get("post_run_error"):
-            raise ScannerError(
-                self._text_without_hooked_values(
-                    f"{name} ran, but ASH could not record the scanner's output: "
-                    f"{response.get('error')}",
-                    f"{name} ran, but ASH could not record the scanner's output",
-                ),
-                reason=FailureReason(ReasonCode.OUTPUT_NOT_RECORDED),
-            )
+        # Before the record failure below: a response can carry both, for a tool
+        # that ended on a signal of its own before ASH failed to write its logs.
         if response.get("signaled"):
             raise ScannerError(
                 self._text_without_hooked_values(
@@ -3353,6 +3350,15 @@ class ScannerPluginBase(PluginBase, Generic[T]):
                     ReasonCode.DID_NOT_FINISH,
                     "its tool was ended by a signal ASH did not send",
                 ),
+            )
+        if response.get("post_run_error"):
+            raise ScannerError(
+                self._text_without_hooked_values(
+                    f"{name} ran, but ASH could not record the scanner's output: "
+                    f"{response.get('error')}",
+                    f"{name} ran, but ASH could not record the scanner's output",
+                ),
+                reason=FailureReason(ReasonCode.OUTPUT_NOT_RECORDED),
             )
 
     def _text_without_hooked_values(self, text: str, withheld: str) -> str:
