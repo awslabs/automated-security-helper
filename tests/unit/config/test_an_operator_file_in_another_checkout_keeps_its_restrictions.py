@@ -2426,8 +2426,10 @@ def test_control_a_relative_path_the_operator_s_own_file_writes_keeps_its_anchor
 # operator's place holds a file that may only narrow. So where the base already holds a
 # list (ASH_CONFIG names a file outside every checkout) and the file's list shares
 # nothing with it, the base took the file's list: a host or a fetching scanner the base
-# never admitted. The base keeps what both lists admit, and its own list where nothing
-# is left.
+# never admitted. A prefix list keeps what both lists admit, and the base's own list
+# where nothing is left. trivy-repo's scanners list never gains misconfig or vuln:
+# where nothing of the base's list is left it takes the file's entries less the two
+# the base lacks, and keeps its own list only where that leaves nothing too.
 
 #: One more path segment below each of LISTS' operator values (a program, for
 #: commands), and a prefix on a third host with the path of P.
@@ -2533,15 +2535,19 @@ def _two_operator_files(
 
 
 @pytest.mark.parametrize(
-    ("held", "written"),
+    ("held", "written", "expected"),
     [
-        pytest.param(["vuln"], ["misconfig", "license"], id="base-holds-vuln"),
-        pytest.param(["misconfig"], ["secret"], id="base-holds-misconfig"),
+        pytest.param(
+            ["vuln"], ["misconfig", "license"], ["license"], id="base-holds-vuln"
+        ),
+        pytest.param(["misconfig"], ["secret"], ["secret"], id="base-holds-misconfig"),
     ],
 )
-def test_keep_restrictions_keeps_the_base_s_scanners_list_where_the_source_s_leaves_it_nothing(
-    held: List[str], written: List[str]
+def test_keep_restrictions_takes_the_source_s_other_entries_where_it_leaves_the_base_s_list_nothing(
+    held: List[str], written: List[str], expected: List[str]
 ) -> None:
+    """Nothing of the base's list is left, so the base takes the source's entries
+    less misconfig and vuln where the base's list lacks them."""
     from automated_security_helper.config.restrictions_kept import keep_restrictions
 
     base = _config_with("trivy-repo", "scanners", held)
@@ -2549,7 +2555,7 @@ def test_keep_restrictions_keeps_the_base_s_scanners_list_where_the_source_s_lea
 
     keep_restrictions(base, source)
 
-    assert _option(base, "trivy-repo", "scanners") == held
+    assert _option(base, "trivy-repo", "scanners") == expected
 
 
 @pytest.mark.parametrize("option", LISTS)
@@ -2593,8 +2599,9 @@ def test_a_file_in_another_checkout_cannot_add_misconfig_to_an_ash_config_base(
         REPOSITORY_SILENT,
     )
 
-    # The default list less misconfig, which the file outside every checkout left out.
-    assert _option(config, "trivy-repo", "scanners") == ["vuln", "secret", "license"]
+    # The default list less misconfig, which the file outside every checkout left out,
+    # and vuln, which the file in the checkout left out.
+    assert _option(config, "trivy-repo", "scanners") == ["secret", "license"]
 
 
 @pytest.mark.parametrize(
@@ -2709,6 +2716,130 @@ def test_control_keep_restrictions_leaves_a_base_list_the_source_writes_empty(
     keep_restrictions(base, source)
 
     assert getattr(_mcp(base), option) == held
+
+
+#: trivy-repo lists of ASH_CONFIG's file and of the file in the other checkout.
+ASH_CONFIG_EMPTY_LIST = """\
+project_name: operator
+scanners:
+  trivy-repo:
+    options:
+      scanners: []
+"""
+
+ASH_CONFIG_MISCONFIG_ONLY = """\
+project_name: operator
+scanners:
+  trivy-repo:
+    options:
+      scanners: [misconfig]
+"""
+
+CHECKOUT_ALL_FOUR = """\
+project_name: ops
+scanners:
+  trivy-repo:
+    options:
+      scanners: [vuln, misconfig, secret, license]
+"""
+
+CHECKOUT_SECRET_ONLY = """\
+project_name: ops
+scanners:
+  trivy-repo:
+    options:
+      scanners: [secret]
+"""
+
+#: A project name and nothing else, for the file in the other checkout.
+CHECKOUT_SILENT = "project_name: ops\n"
+
+#: A file's list over an empty base list, and what the base takes from it.
+OVER_AN_EMPTY_BASE = [
+    pytest.param(
+        ["vuln", "misconfig", "secret", "license"], ["secret", "license"], id="all-four"
+    ),
+    pytest.param(["misconfig", "license"], ["license"], id="misconfig-and-license"),
+]
+
+#: The file in the other checkout over ASH_CONFIG's empty list.
+OVER_AN_EMPTY_ASH_CONFIG_LIST = [
+    pytest.param(CHECKOUT_ALL_FOUR, id="all-four"),
+    pytest.param(CHECKOUT_MISCONFIG_AND_LICENSE, id="misconfig-and-license"),
+]
+
+
+@pytest.mark.parametrize(("written", "expected"), OVER_AN_EMPTY_BASE)
+def test_keep_restrictions_adds_no_member_to_an_empty_base_scanners_list(
+    written: List[str], expected: List[str]
+) -> None:
+    """An empty list holds neither misconfig nor vuln."""
+    from automated_security_helper.config.restrictions_kept import keep_restrictions
+
+    base = _config_with("trivy-repo", "scanners", [])
+    source = _config_with("trivy-repo", "scanners", written)
+
+    keep_restrictions(base, source)
+
+    assert _option(base, "trivy-repo", "scanners") == expected
+
+
+@pytest.mark.parametrize("checkout_text", OVER_AN_EMPTY_ASH_CONFIG_LIST)
+def test_a_file_in_another_checkout_cannot_add_a_member_to_an_ash_config_base_s_empty_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, checkout_text: str
+) -> None:
+    config = _two_operator_files(
+        tmp_path, monkeypatch, ASH_CONFIG_EMPTY_LIST, checkout_text, REPOSITORY_SILENT
+    )
+
+    # An empty list holds neither misconfig nor vuln, so the default list loses both.
+    assert _option(config, "trivy-repo", "scanners") == ["secret", "license"]
+
+
+def test_a_file_in_another_checkout_takes_misconfig_out_of_an_ash_config_base_that_holds_only_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _two_operator_files(
+        tmp_path,
+        monkeypatch,
+        ASH_CONFIG_MISCONFIG_ONLY,
+        CHECKOUT_SECRET_ONLY,
+        REPOSITORY_SILENT,
+    )
+
+    assert _option(config, "trivy-repo", "scanners") == ["secret", "license"]
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        pytest.param(["misconfig"], id="file-holds-the-other"),
+        pytest.param([], id="file-holds-none"),
+    ],
+)
+def test_control_keep_restrictions_keeps_the_base_s_scanners_list_where_both_hold_only_members_they_do_not_share(
+    written: List[str],
+) -> None:
+    """The only list both admit is empty, and an empty list gives trivy its own
+    default, so the base keeps its own list (the module's Limits)."""
+    from automated_security_helper.config.restrictions_kept import keep_restrictions
+
+    base = _config_with("trivy-repo", "scanners", ["vuln"])
+    source = _config_with("trivy-repo", "scanners", written)
+
+    keep_restrictions(base, source)
+
+    assert _option(base, "trivy-repo", "scanners") == ["vuln"]
+
+
+def test_control_an_empty_ash_config_scanners_list_holds_a_silent_repository_to_secret_and_license(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _two_operator_files(
+        tmp_path, monkeypatch, ASH_CONFIG_EMPTY_LIST, CHECKOUT_SILENT, REPOSITORY_SILENT
+    )
+
+    assert _option(config, "trivy-repo", "scanners") == ["secret", "license"]
 
 
 # ---------------------------------------------------------------------------
