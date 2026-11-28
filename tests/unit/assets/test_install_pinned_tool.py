@@ -1129,6 +1129,45 @@ def _fake_executable(name: str, version: str, accepted: "tuple[str, ...]") -> st
     )
 
 
+# The programs a version probe starts by a bare name that are not the probed tool
+# itself. The rules bundle's probe is ``python3 -c <code>``, code that reads the
+# manifest the fixture wrote, so a fake that printed the pinned version would let a
+# bundle at another version pass. The test's own interpreter answers for that
+# program, as it does under guarddog's ``bin/python``.
+_PROBE_INTERPRETERS = frozenset({"python3"})
+
+
+def _bare_probe_program(entry) -> "str | None":
+    """The program ``entry``'s version probe starts, if it is a bare name.
+
+    A bare name has no directory part. ``installer._probe_program`` looks one up on
+    the process PATH, whatever search path ``verify_third_party`` is given for
+    executables. A name with a directory part is used where it stands
+    (``{uv_tool_dir}/guarddog/bin/python``), and the fixture provides that by path.
+    """
+    if not entry.version_probe:
+        return None
+    program = entry.version_probe[0]
+    return None if os.path.dirname(program) else program
+
+
+def _probe_program_script(entry, program: str) -> str:
+    """Script text for the fake of ``program``, the program ``entry``'s probe starts.
+
+    It answers the probe's own arguments, read from the entry, with the entry's
+    pinned version, and refuses any other command line as ``_fake_executable``
+    does. Reading them from the entry does not make the fake agree with a
+    misspelled table: polaris's spelling is pinned on its own, in
+    tests/unit/utils/test_polaris_is_a_pinned_tool.py. A program in
+    ``_PROBE_INTERPRETERS`` is the test's own interpreter, so its probe's code runs.
+    """
+    if program in _PROBE_INTERPRETERS:
+        return f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n'
+    return _fake_executable(
+        program, entry.version.lstrip("v"), tuple(entry.version_probe[1:])
+    )
+
+
 @pytest.mark.skipif(
     os.name == "nt",
     reason="runs only in the Linux image build; the fixtures are POSIX executables",
@@ -1148,7 +1187,8 @@ class TestVerifyThirdParty:
 
         The rules bundle's manifest under ASH_CFN_GUARD_RULES_DIR, and a uv tool
         directory whose guarddog/bin/python runs the real interpreter over a fake
-        pygit2 and pygit2.libs that report the versions the table records.
+        pygit2 and pygit2.libs that report the versions the table records. And a
+        fake of each program a probe starts by a bare name, first on PATH.
         """
         rules = tmp_path / "cfn-guard-rules"
         registry = THIRD_PARTY_LICENSES["aws-guard-rules-registry"].version
@@ -1174,6 +1214,25 @@ class TestVerifyThirdParty:
         # start. The fake directory above stands in for uv's answer, so uv is never
         # asked: the libgit2 and pygit2 probes name `{uv_tool_dir}` and read it.
         monkeypatch.setattr(installer, "_uv_tool_dir", lambda: str(tools))
+
+        # A probe that names its program with no directory is looked up on the
+        # PROCESS path (`_probe_program`), not on the search path given to
+        # verify_third_party for executables. With no program of the test's own
+        # there, it starts the host's: polaris's `polaris version` failed on every
+        # machine without the pinned release. So each such program is written to a
+        # directory of this test's and put first on PATH, for every probed entry in
+        # the table, which covers a probe the table gains.
+        probe_bin = tmp_path / "probe-bin"
+        probe_bin.mkdir()
+        for entry in THIRD_PARTY_LICENSES.values():
+            program = _bare_probe_program(entry)
+            if program is not None:
+                fake = probe_bin / program
+                fake.write_text(_probe_program_script(entry, program))
+                fake.chmod(0o755)
+        monkeypatch.setenv(
+            "PATH", f"{probe_bin}{os.pathsep}{os.environ.get('PATH', '')}"
+        )
         self.uv_tools = tools
         self.rules = rules
 
@@ -1205,6 +1264,8 @@ class TestVerifyThirdParty:
                     payloads[f.url] if f.url else b"archive member\n"
                 )
             (directory / "SOURCE").write_text(entry.source_notice())
+            # A probed entry is no executable on this PATH. The program its probe
+            # starts, when it names one bare, is the fixture's (_bundled_components).
             if entry.version_probe:
                 continue
             for name in entry.executable_names:
@@ -1272,6 +1333,29 @@ class TestVerifyThirdParty:
         # Control for the loop itself: it reached crane, whose spelling differs from
         # the rest, and uvx, the second executable of one entry.
         assert {"crane", "grype", "uv", "uvx"} <= set(reached), reached
+
+    def test_every_bare_probe_program_resolves_to_the_tests_own_fake(self, tmp_path):
+        """Control for ``_bundled_components``: a probe that names its program with
+        no directory is looked up on the process PATH, so one the fixture missed
+        would start the host's tool. The class would then pass wherever that tool is
+        the pinned release and fail anywhere else, as polaris's did. Each such
+        program resolves, by the installer's own lookup, to a file under this
+        test's tmp_path."""
+        own = tmp_path.resolve()
+        reached = {}
+        for tool, entry in THIRD_PARTY_LICENSES.items():
+            probe = entry.version_probe
+            if not probe or os.path.dirname(probe[0]):
+                continue
+            found = installer._probe_program(probe[0])
+            assert found and Path(found).resolve().is_relative_to(own), (
+                f"{tool}: its version probe starts {probe[0]}, which resolves to "
+                f"{found}, not to a program of this test's own"
+            )
+            reached[tool] = probe[0]
+        # Control for the loop itself: it reached polaris, whose program the fixture
+        # fakes, and the rules bundle's, which runs under the test's interpreter.
+        assert {"polaris", "aws-guard-rules-registry"} <= set(reached), reached
 
     def _fails(self, pins, third_party, path, needle, site_dirs=()):
         site_dirs = list(site_dirs)
