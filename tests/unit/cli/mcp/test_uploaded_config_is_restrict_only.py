@@ -498,7 +498,8 @@ def test_an_upload_that_leaves_out_an_off_host_scanner_the_profile_turns_off_doe
 # judge accepts an upload that writes them; they are floors the upload may not go
 # below. Its other four checks are on the default denied list, so the judge refuses
 # an upload that changes one (the mcp-config rows of NON_PATH_EXCLUSIONS in
-# test_delivered_scanner_exclusions.py), and the upload below leaves them out.
+# test_delivered_scanner_exclusions.py, with no profile bound). The floor tests
+# below leave the four out; the refusal test turns one off under the bound profile.
 
 MCP_PREFIX = "https://mcp.example.test/tools/"
 MCP_COMMANDS = "/opt/mcp/bin"
@@ -507,7 +508,6 @@ MCP_PROFILE = (
     "scanners:\n"
     "  mcp-config:\n"
     "    options:\n"
-    "      forbid_auto_approval: true\n"
     "      require_local: true\n"
     f"      remote_url_prefixes: ['{MCP_PREFIX}']\n"
     f"      allowed_command_prefixes: ['{MCP_COMMANDS}']\n"
@@ -537,10 +537,35 @@ def test_an_upload_cannot_lower_the_bound_profile_s_mcp_config_checks(_server) -
     config = _resolved_by_scan(_server["target"], str(within / "ash.yaml"))
 
     options = _mcp_options(config)
-    assert options["forbid_auto_approval"] is True
     assert options["require_local"] is True
     assert options["remote_url_prefixes"] == [MCP_PREFIX]
     assert options["allowed_command_prefixes"] == [MCP_COMMANDS]
+
+
+def test_an_upload_that_turns_off_a_check_the_bound_profile_leaves_on_is_refused(
+    _server,
+) -> None:
+    """An upload that turns one of the four checks off is refused, naming it.
+
+    The profile leaves forbid_auto_approval at its default, on, and the judge
+    refuses the file before the floors run, so no floor turns the check back on.
+    """
+    _bind_profile(_server["tmp"], MCP_PROFILE)
+    within = _upload(
+        {
+            "ash.yaml": (
+                "project_name: uploaded\n"
+                "scanners:\n"
+                "  mcp-config:\n"
+                "    options:\n"
+                "      forbid_auto_approval: false\n"
+            )
+        }
+    )
+
+    refusal = _refused_by_scan(_server["target"], str(within / "ash.yaml"))
+
+    assert "scanners.mcp-config.options.forbid_auto_approval" in refusal, refusal
 
 
 def test_an_upload_that_leaves_mcp_config_out_keeps_the_bound_profile_s(
