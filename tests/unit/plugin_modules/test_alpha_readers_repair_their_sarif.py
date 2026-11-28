@@ -764,6 +764,9 @@ def test_hadolint_says_nothing_of_reports_that_needed_no_repair(hadolint, monkey
 
 _UNREADABLE_CHUNKS = [
     pytest.param("{not json", id="not-json"),
+    # Nested deeper than the decoder reads: it gives up with a RecursionError, which
+    # refuses this one chunk like the others and must not end the whole scan.
+    pytest.param("[" * 100_000 + "]" * 100_000, id="too-deep"),
     pytest.param("", id="empty"),
     pytest.param(json.dumps({"version": "2.1.0", "runs": []}), id="no-runs"),
     pytest.param(

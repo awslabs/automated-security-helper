@@ -261,10 +261,14 @@ their own file give fewer of them:
   output, so these reasons do not describe them. A cfn-nag report that holds no SARIF
   run is a template no rule was evaluated against (`not_evaluated`), and a guarddog
   document with no results object is a failed target (`targets_failed`); neither reads
-  as a scan that found nothing. hadolint reads standard output too, and gives
-  `results_empty` or `results_no_run` when none of it can be used because it holds only
-  white space or holds no run. It gives no reason when the output is only a byte-order
-  mark or `null`.
+  as a scan that found nothing.
+- hadolint reads standard output too, one chunk of Dockerfiles at a time. When no chunk
+  can be used it gives `results_empty` if the output is only white space,
+  `results_no_run` if it holds no run, and `results_unreadable` for anything else it
+  cannot read as SARIF: text that is not JSON, a document cut off, `null`, a list, a
+  document nested deeper than ASH reads, or only a byte-order mark. When only some
+  chunks cannot be read, their Dockerfiles are targets no rule was evaluated against,
+  and the findings of the other chunks are kept.
 
 Some scanners also name the failures of their own checks, such as a
 config file that does not exist or that ASH will not run the tool with, an ignore file

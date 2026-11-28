@@ -826,12 +826,32 @@ class HadolintScanner(ScannerPluginBase[HadolintScannerConfig]):
                 try:
                     with self._ingest_record.scoped(f"chunk {index + 1}"):
                         reports.append(self._parse_sarif(response, self._ingest_record))
-                except (ScannerError, ValueError) as refusal:
+                except (ScannerError, ValueError, RecursionError) as refusal:
+                    # RecursionError: a report nested deeper than the decoder
+                    # reads. Like the others it refuses this one chunk's report,
+                    # so the other chunks' findings are kept.
                     self._ingest_record.rollback(checkpoint)
                     unreadable.append((index, refusal))
 
             if unreadable and not reports:
-                raise unreadable[0][1]
+                first_refusal = unreadable[0][1]
+                if isinstance(first_refusal, ScannerError):
+                    # An empty report or one with no run: it names its own reason.
+                    raise first_refusal
+                # Output that is not JSON, JSON that is not an object, JSON nested
+                # deeper than the decoder reads, a document the SARIF model
+                # refuses, or a byte-order mark and nothing else. The decoder's or
+                # the model's error carries no reason, so left as it was the row
+                # said only that the scan failed.
+                raise ScannerError(
+                    "hadolint wrote a report that could not be read as SARIF: "
+                    f"{error_text(first_refusal)}",
+                    reason=FailureReason(
+                        ReasonCode.RESULTS_UNREADABLE,
+                        "its report is not SARIF ASH can read, so there is nothing "
+                        "to grade",
+                    ),
+                ) from first_refusal
             for index, cause in unreadable:
                 # The other chunks' findings are kept; this chunk's Dockerfiles
                 # were not evaluated, and are named so the run is not a clean one.
