@@ -2051,6 +2051,10 @@ def test_every_refusal_that_shows_a_value_escapes_its_hidden_characters(tmp_path
 #: one fixed sentence the helper picks, naming -OutputDir as the way to write
 #: elsewhere after a refusal of the default output directory: text the helper chose,
 #: so Format-AshShownValue, which is for caller values, would only alter it.
+#: ``$shownCommand`` is the subcommand, or a group and the command word after it, in
+#: the warning about an option a command does not take: each word is one the
+#: generated tables hold ($ashSubcommands, $ashGroupLeafTakers) and matched exactly,
+#: so a caller's word outside those tables is never shown through it.
 _INTERPOLATED_AS_IS = {
     "$createReason",
     "$writeReason",
@@ -2065,6 +2069,7 @@ _INTERPOLATED_AS_IS = {
     "$shownRunCmd",
     "$tried",
     "$subcommand",
+    "$shownCommand",  # the subcommand, or a group and a command word the table names
     "$option",
     "$AshImageName",
     "$($sandboxModes -join ', ')",
@@ -2976,8 +2981,11 @@ def test_a_command_under_results_is_named_in_the_warning_not_the_group(
     tmp_path, words, verb
 ):
     """The group takes no options, so what Invoke-ASH adds goes after the command and
-    the command decides which apply. The warning names the command. `diff` and `trend`
-    have no top-level spelling, and were named "ash results" for want of a taker."""
+    the command decides which apply. The warning names the command in the words the
+    caller typed, the group and the command after it (`ash results diff`), and not by
+    the name of the table entry the command takes its options under: that named
+    `ash diff` and `ash trend`, which no release has had, and `ash report`, the
+    spelling 3.9 deprecates. Nor does it name the group alone."""
     result, calls = _invoke(
         tmp_path,
         "Invoke-ASH -NoBuild -SourceDir src -OutputDir out -Offline "
@@ -2985,9 +2993,51 @@ def test_a_command_under_results_is_named_in_the_warning_not_the_group(
     )
     assert result.returncode == 0, result.stdout + result.stderr
     shown = result.stdout + result.stderr
-    assert f"ash {verb} does not take --offline" in shown, shown
+    assert f"ash results {verb} does not take --offline" in shown, shown
+    assert f"ash {verb} does not take" not in shown, shown
     assert "ash results does not take" not in shown, shown
     assert _inner_ash_args(_run_call(result, calls)) == words.split()
+
+
+@pytest.mark.integration
+def test_container_build_is_named_in_the_warning_as_typed(tmp_path):
+    """`container build` takes --offline, which the image build reads, and not
+    --ignore-suppressions, so -IgnoreSuppressions is dropped. The warning names the
+    command as typed, `ash container build`, not its table entry `container`."""
+    result, calls = _invoke(
+        tmp_path,
+        "Invoke-ASH -NoBuild -SourceDir src -OutputDir out -Offline "
+        "-IgnoreSuppressions -AshArgs 'container build'",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    shown = result.stdout + result.stderr
+    assert "ash container build does not take --ignore-suppressions" in shown, shown
+    assert "ash container does not take" not in shown, shown
+    assert "does not take --offline" not in shown, shown
+    run = _run_call(result, calls)
+    assert _inner_ash_args(run) == ["container", "build", "--offline"]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("verb", ["diff", "trend"])
+def test_no_warning_names_a_command_the_cli_never_had(tmp_path, verb):
+    """`ash diff` and `ash trend` were never commands: they exist only as
+    `ash results diff` and `ash results trend`. Neither takes any option Invoke-ASH
+    adds, so each option dropped has its warning, and every one names the command as
+    typed; none names `ash diff` or `ash trend`."""
+    result, calls = _invoke(
+        tmp_path,
+        "Invoke-ASH -NoBuild -SourceDir src -OutputDir out -Offline "
+        f"-IgnoreSuppressions -AshArgs 'results {verb} a.json b.json'",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    shown = result.stdout + result.stderr
+    for option in ("--offline", "--ignore-suppressions"):
+        assert f"ash results {verb} does not take {option}," in shown, shown
+    assert shown.count("does not take") == 2, shown
+    assert re.search(rf"\bash {verb}\b", shown) is None, shown
+    run = _run_call(result, calls)
+    assert _inner_ash_args(run) == ["results", verb, "a.json", "b.json"]
 
 
 @pytest.mark.integration
