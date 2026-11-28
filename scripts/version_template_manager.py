@@ -479,6 +479,116 @@ def markdown_for_release(text: str, version: str) -> str:
     return "".join(pieces)
 
 
+# A release section: text in a template that is true for some releases only. A template
+# opens one with a marker line naming the first release it holds for, or the release it
+# holds until, and closes it with an end marker:
+#
+#     <!-- release: since 3.9.0 -->
+#     text for 3.9.0 and every later release
+#     <!-- release: end -->
+#     <!-- release: before 3.9.0 -->
+#     text for every release before 3.9.0
+#     <!-- release: end -->
+#
+# A render keeps the text of a section its release is in and leaves out the text of
+# every other section, and it leaves out every marker line, so no page carries one. The
+# prose of a page is never rewritten (markdown_for_release), so a sentence that names an
+# option a release lacks is given to the releases that have it this way. A marker line
+# inside a fenced block is code and stays, as the block's other lines do.
+_RELEASE_COMMENT = re.compile(r"<!--[ \t]*release\b", re.IGNORECASE)
+_RELEASE_LINE = re.compile(
+    r"^[ \t]*<!--[ \t]*release:[ \t]*"
+    r"(?:(?P<edge>since|before)[ \t]+(?P<version>\d+\.\d+\.\d+)|(?P<end>end))"
+    r"[ \t]*-->[ \t]*\r?$"
+)
+
+
+class ReleaseSectionError(ValueError):
+    """A template whose release sections cannot be read. The message starts with the
+    number of the line to fix."""
+
+
+def _in_section(version: str, edge: str, bound: str) -> bool:
+    """Whether a render for ``version`` keeps a section that holds ``since`` or
+    ``before`` release ``bound``. A version that does not start with a release number
+    (a branch name, a placeholder) reads the newest text, as spellings_for_release
+    writes the newest spellings for it: a ``since`` section is kept for it, and a
+    ``before`` section is not."""
+    found = _RELEASE_NUMBER.match(version.strip())
+    if found is None:
+        return edge == "since"
+    release = tuple(int(part) for part in found.groups())
+    threshold = tuple(int(part) for part in bound.split("."))
+    return release >= threshold if edge == "since" else release < threshold
+
+
+def sections_for_release(text: str, version: str) -> str:
+    """``text`` with the text of each release section ``version`` is not in left out,
+    and every marker line with it.
+
+    Raises ReleaseSectionError, naming the line, for a line that starts an HTML comment
+    with the word ``release`` but is not one of the three markers alone on its line, a
+    section opened inside another, an end marker with no section open, and a section
+    never closed. A marker inside a fenced block is code: it is kept, and it neither
+    opens nor closes a section.
+    """
+    pieces = text.split("\n")
+    lines = [piece + "\n" for piece in pieces[:-1]]
+    if pieces[-1]:
+        lines.append(pieces[-1])
+    kept: List[str] = []
+    keep = True
+    opened: Optional[int] = None  # the line the open section starts on
+    opener = ""  # the mark of the fence that is open, or "" outside one
+    for number, line in enumerate(lines, start=1):
+        bare = line.rstrip("\n")
+        if opener:
+            closing = _FENCE_CLOSE.match(bare)
+            if (
+                closing is not None
+                and closing["mark"][0] == opener[0]
+                and len(closing["mark"]) >= len(opener)
+            ):
+                opener = ""
+            if keep:
+                kept.append(line)
+            continue
+        marker = _RELEASE_LINE.match(bare)
+        if marker is None:
+            if _RELEASE_COMMENT.search(bare):
+                raise ReleaseSectionError(
+                    f"line {number}: a release marker is a line of its own, one of "
+                    "<!-- release: since X.Y.Z -->, <!-- release: before X.Y.Z --> "
+                    f"and <!-- release: end -->: {bare.strip()}"
+                )
+            opening = _FENCE_OPEN.match(bare)
+            if opening is not None:
+                opener = opening["ticks"] or opening["tildes"]
+            if keep:
+                kept.append(line)
+            continue
+        if marker["end"]:
+            if opened is None:
+                raise ReleaseSectionError(
+                    f"line {number}: an end marker with no release section open"
+                )
+            opened, keep = None, True
+            continue
+        if opened is not None:
+            raise ReleaseSectionError(
+                f"line {number}: a release section opens inside the one opened on "
+                f"line {opened}; close that one first"
+            )
+        opened = number
+        keep = _in_section(version, marker["edge"], marker["version"])
+    if opened is not None:
+        raise ReleaseSectionError(
+            f"line {opened}: the release section opened here is never closed (an end "
+            "marker inside a fenced block is code, and closes nothing)"
+        )
+    return "".join(kept)
+
+
 def _ash_pins(text: str) -> List[Tuple[str, str, int]]:
     """(form name, release number, where the number starts) of every ASH pin in text."""
     found = []
@@ -699,12 +809,18 @@ class VersionTemplateManager:
         ]
 
     def render(self, content: str, version: str) -> str:
-        """A template rendered for a release: both placeholders become the version, and
-        the commands in its code take the spellings that release reads
+        """A template rendered for a release: the release sections that release is not
+        in are left out (sections_for_release), both placeholders become the version,
+        and the commands in its code take the spellings that release reads
         (markdown_for_release), since the page pins that release's install command.
-        The prose around the code is rendered as the template writes it."""
-        rendered = content.replace(self.version_placeholder, version).replace(
-            self.release_placeholder, version
+        The prose around the code is rendered as the template writes it.
+
+        Raises ReleaseSectionError, naming the line, for a template whose release
+        sections cannot be read."""
+        rendered = (
+            sections_for_release(content, version)
+            .replace(self.version_placeholder, version)
+            .replace(self.release_placeholder, version)
         )
         return markdown_for_release(rendered, version)
 
