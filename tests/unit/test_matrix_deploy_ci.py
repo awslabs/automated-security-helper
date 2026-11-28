@@ -421,6 +421,17 @@ def test_the_three_matrices_have_the_rows_the_fixture_holds(tmp_path):
     assert {row.page for row in workflows.rows} == {GITHUB}
 
 
+def test_the_collector_object_hands_the_generator_its_three_matrices():
+    g, m, md = gen(), collector_module(), model()
+    context = md.CollectContext(docs_root=REPO_ROOT)
+
+    own = m.COLLECTOR.collect(context)
+    every = g.collect_matrices(g.discover_collectors(SCRIPTS), context)
+
+    assert [matrix.name for matrix in own] == list(MATRIX_NAMES)
+    assert set(MATRIX_NAMES) <= set(every)
+
+
 def test_no_cell_header_or_note_states_a_license(tmp_path):
     m = collector_module()
     matrices = build(m, plant(tmp_path))
@@ -935,6 +946,16 @@ def test_every_failing_fact_is_reported_not_only_the_first(tmp_path):
     assert [f.split(":")[0] for f in failures] == ["ci-systems/a", "ci-systems/b"]
 
 
+def test_a_fact_filed_under_a_row_that_does_not_exist_is_refused(tmp_path):
+    m, md = collector_module(), model()
+    fact = m.Cited("a limit", GITHUB, "the Node.js and npm")
+    root = plant(tmp_path)
+    build(m, root, facts={"ci-recipes/gitlab-ci": (fact,)})  # the control: a real row
+
+    with pytest.raises(md.ModelError, match="ci-recipes/ghost-ci"):
+        build(m, root, facts={"ci-recipes/ghost-ci": (fact,)})
+
+
 # ---------------------------------------------------------------------------
 # The runner labels and the recipe runtimes, pure parts
 # ---------------------------------------------------------------------------
@@ -1037,6 +1058,61 @@ def test_the_recipes_second_source_is_a_text_scan_of_the_ci_page_markers():
 
     assert set(source.names()) == set(RECIPE_KINDS)
     assert source.header_cell == "Recipe"
+
+
+def planted_source(m, matrix, root, **override):
+    """The one second source for ``matrix``, reading the planted tree and registries."""
+    args = fixture_args(m, **override)
+    collector = m._DeployCiCollector(
+        registered=lambda: frozenset(MATRIX_NAMES),
+        registries=args["registries"],
+        display=args["display"],
+        internal=args["internal"],
+        root=root,
+    )
+    (source,) = [s for s in collector.second_sources() if s.matrix == matrix]
+    return source
+
+
+def test_the_ci_systems_second_source_reads_the_registry_it_is_given(tmp_path):
+    m = collector_module()
+    good = fixture_args(m)["registries"]
+    planted = dataclasses.replace(good, kinds=good.kinds | {"planted-ci"})
+
+    control = planted_source(m, "ci-systems", tmp_path)
+    source = planted_source(m, "ci-systems", tmp_path, registries=planted)
+
+    assert set(control.names()) == {"gitlab-ci", "azure-pipelines"}
+    assert set(source.names()) == {"gitlab-ci", "azure-pipelines", "planted-ci"}
+
+
+def test_the_workflows_second_source_reads_the_tree_it_is_given(tmp_path):
+    m = collector_module()
+    reason = m.Cited("called by the release workflow", EXTRA, "workflow_call")
+    plain = plant(tmp_path / "plain")
+    extra = plant(
+        tmp_path / "extra", {EXTRA: scan_workflow(), CALLER: caller_workflow()}
+    )
+    published = {"run-ash-security-scan", "upload-ash-sarif"}
+
+    def names(root, internal):
+        source = planted_source(m, "reusable-workflows", root, internal=internal)
+        return set(source.names())
+
+    assert names(plain, {}) == published
+    assert names(extra, {}) == published | {"ash-extra-call"}
+    assert names(extra, {"ash-extra-call": reason}) == published
+
+
+def test_the_recipes_second_source_reads_the_page_it_is_given(tmp_path):
+    m = collector_module()
+    markerless = "# Run ASH in GitLab CI\n\nNo pipeline yet.\n"
+
+    def names(root):
+        return set(planted_source(m, "ci-recipes", root).names())
+
+    assert names(plant(tmp_path / "a")) == {"gitlab-ci", "azure-pipelines"}
+    assert names(plant(tmp_path / "b", {GITLAB: markerless})) == {"azure-pipelines"}
 
 
 def test_the_second_sources_agree_with_the_real_tree_rendered_into_a_planted_page(
