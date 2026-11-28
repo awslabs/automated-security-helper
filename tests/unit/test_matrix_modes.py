@@ -468,6 +468,83 @@ def test_a_count_that_differs_by_machine_names_the_machine(mode_value):
         assert " on " not in cell, (mode_value, cell)
 
 
+def test_the_local_scanners_cell_names_the_machine_its_list_holds_for():
+    m = modes()
+    env = m.mode_environment("local")
+    cell = rendered_cell(
+        real_matrices()["run-modes"], "`--mode local`", "Scanners", model().DOCS
+    )
+    assert cell.startswith(f"({m.host_clause(env)}) "), cell
+
+
+SCANNER_CELL_READS = {
+    "scanner_set": lambda shared, availability: shared.scanner_set_cell(availability),
+    "scanners": lambda shared, availability: shared.scanner_names(availability),
+}
+
+
+@pytest.mark.parametrize("key", sorted(SCANNER_CELL_READS))
+@pytest.mark.parametrize("matrix_name", ["run-modes", "pre-commit-hooks"])
+def test_every_scanner_cell_that_differs_by_machine_names_the_machine(matrix_name, key):
+    from automated_security_helper.base.scanner_operational_facets import PLATFORMS_ALL
+
+    m = modes()
+    shared = routes()
+    matrix = real_matrices()[matrix_name]
+    if matrix_name == "run-modes":
+        mode_of = {row.key: row.key for row in matrix.rows}
+    else:
+        mode_of = {
+            row: cell.removeprefix("`--mode ").removesuffix("`")
+            for row, cell in column(matrix, "mode").items()
+        }
+    cells = column(matrix, key)
+    assert cells
+    for row, cell in cells.items():
+        env = m.mode_environment(mode_of[row])
+        answers = {}
+        for pair in PLATFORMS_ALL:
+            os_name, arch = pair.split("/")
+            other = dataclasses.replace(env, os=os_name, arch=arch)
+            answers[pair] = SCANNER_CELL_READS[key](shared, shared.scanners_for(other))
+        where = (matrix_name, row, key, answers, cell)
+        assert (m.host_clause(env) in cell) == (len(set(answers.values())) > 1), where
+
+
+def test_the_scanner_name_check_reads_the_machine_note_as_a_note():
+    checks = docs_checks()
+    m = modes()
+    env = m.mode_environment("local")
+    cell = column(real_matrices()["run-modes"], "scanners")["local"]
+    bare = cell.removeprefix(f"({m.host_clause(env)}) ")
+    assert bare != cell, cell
+    assert checks.scanner_cell_items(cell) == checks.scanner_cell_items(bare)
+
+
+def test_the_names_grammar_takes_a_list_with_the_machine_it_holds_for():
+    m = modes()
+    first = m.read_mode_inputs(REPO_ROOT)[0]
+
+    def planted(cell):
+        item = dataclasses.replace(first, value="remote", scanners=cell)
+        return m.run_modes_matrix([item])
+
+    cell = (
+        "(on Windows arm64 with every tool installed) `bandit`, "
+        "`grype` (missing: no windows/arm64 release asset)"
+    )
+    assert column(planted(cell), "scanners")["remote"] == cell
+    for refused in (
+        "(on) `bandit`",
+        "(on Windows) `bandit`",
+        "(with every tool installed) `bandit`",
+        "(on Windows arm64 with every tool installed)",
+        "(on Windows arm64 with every tool installed)`bandit`",
+    ):
+        with pytest.raises(model().ModelError):
+            planted(refused)
+
+
 HOST_WORDS = {
     "darwin/amd64": "on macOS x86-64",
     "darwin/arm64": "on macOS arm64",
