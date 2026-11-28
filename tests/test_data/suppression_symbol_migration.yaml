@@ -164,12 +164,13 @@ entries:
 - config: .ash.yaml
   rule_id: threat-filesystem-read
   path: automated_security_helper/interactions/run_ash_container.py
-  old_line_start: 4361
-  old_line_end: 4361
+  old_line_start: 4366
+  old_line_end: 4366
+  span_measured_at: 17dcf57c861
   symbol: _write_env_file
   span_at_migration:
-  - 4300
-  - 4405
+  - 4305
+  - 4410
 - config: .ash.yaml
   rule_id: threat-filesystem-destruction
   path: tests/snapshot/test_snapshot_normalizer.py
@@ -338,12 +339,16 @@ entries:
 - config: .ash.yaml
   rule_id: SECRET-BASIC-AUTH-CREDENTIALS
   path: automated_security_helper/interactions/run_ash_nix.py
-  old_line_start: 199
-  old_line_end: 199
+  old_line_start: 204
+  old_line_end: 204
+  # The old lines and the span were measured in one read of 17dcf57c861.
+  # The old lines name the docstring line holding the placeholder URL this
+  # entry covers; before, the row named the docstring's first line.
+  span_measured_at: 17dcf57c861
   symbol: shown_flake_ref
   span_at_migration:
-  - 198
-  - 210
+  - 201
+  - 213
 - config: .ash.yaml
   rule_id: SECRET-BASIC-AUTH-CREDENTIALS
   path: automated_security_helper/utils/secret_masking.py
@@ -473,12 +478,13 @@ entries:
 - config: .ash/.ash_alpha_plugins.yaml
   rule_id: threat-filesystem-read
   path: automated_security_helper/interactions/run_ash_container.py
-  old_line_start: 4361
-  old_line_end: 4361
+  old_line_start: 4366
+  old_line_end: 4366
+  span_measured_at: 17dcf57c861
   symbol: _write_env_file
   span_at_migration:
-  - 4300
-  - 4405
+  - 4305
+  - 4410
 - config: .ash/.ash_alpha_plugins.yaml
   rule_id: threat-filesystem-read
   path: automated_security_helper/plugin_modules/ash_builtin/scanners/npm_audit_scanner.py
