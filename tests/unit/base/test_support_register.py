@@ -27,6 +27,7 @@ import json
 import re
 import subprocess  # nosec B404 - fixed argv, sys.executable, no shell
 import sys
+import types
 from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -37,6 +38,7 @@ import pytest
 from automated_security_helper.base import scanner_operational_facets as opsf
 from automated_security_helper.base import support_register as sr
 from tests.utils.helpers import importing_this_checkout
+from tests.utils.planted_host import plant_host
 from tests.utils.scanner_enumeration import load_scanner_universe
 from tests.utils.support_gaps import (
     UNALLOWED_GAP,
@@ -1630,7 +1632,7 @@ def test_every_adaptation_is_bound_to_the_code_that_implements_it() -> None:
 
 
 # ---------------------------------------------------------------------------
-# The skip rows are today's refusals, byte for byte
+# The skip rows are the refusals the platform hook answers, byte for byte
 # ---------------------------------------------------------------------------
 
 SKIPPING = [r for r in sr.REGISTER.rows if r.behavior is sr.Behavior.SKIPS_SCANNER]
@@ -1641,6 +1643,11 @@ def _scanner_class(name: str) -> type:
     found = [c for c in _universe() if _facets(c).scanner_name == name]
     assert len(found) == 1, (name, found)
     return found[0]
+
+
+def _named_scanner(name: str) -> Any:
+    """What the platform hook needs of a scanner instance: the name of its config."""
+    return types.SimpleNamespace(config=types.SimpleNamespace(name=name))
 
 
 def _recorded_skip(tmp_path: Path, name: str, hook: Any) -> str | None:
@@ -1695,19 +1702,19 @@ def _recorded_skip(tmp_path: Path, name: str, hook: Any) -> str | None:
     return result.scanner_results[name].skipped_reason
 
 
-def test_the_register_declares_a_skip_row_for_each_scanner_that_refuses_a_platform() -> (
-    None
-):
+def test_every_skip_row_scopes_a_scanner_that_never_overrides_the_hook() -> None:
     from automated_security_helper.base.scanner_plugin import ScannerPluginBase
 
     base = ScannerPluginBase.unsupported_platform_reason
-    overriding = {
-        _facets(cls).scanner_name
-        for cls in _universe()
-        if cls.unsupported_platform_reason is not base  # type: ignore[attr-defined]
-    }
+    shipped = {_facets(cls).scanner_name: cls for cls in _universe()}
     assert SKIPPING, "the register declares no skip row"
-    assert overriding == {row.scope for row in SKIPPING}
+    assert {row.scope for row in SKIPPING} <= set(shipped)
+    overriding = sorted(
+        name
+        for name, cls in shipped.items()
+        if cls.unsupported_platform_reason is not base  # type: ignore[attr-defined]
+    )
+    assert overriding == []
 
 
 @pytest.mark.parametrize("row", SKIPPING, ids=lambda row: row.id)
@@ -1715,10 +1722,11 @@ def test_the_register_declares_a_skip_row_for_each_scanner_that_refuses_a_platfo
 def test_a_skip_rows_reason_is_the_text_the_scanner_hook_returns_on_that_os(
     row: sr.SupportRow, os_token: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("platform.system", lambda: _PLATFORM_SYSTEM[os_token])
+    plant_host(monkeypatch, os_token)
     expected = row.reason if os_token in row.match.os else None
     scanner = _scanner_class(row.scope)
-    assert scanner.unsupported_platform_reason(object()) == expected  # type: ignore[attr-defined]
+    answer = scanner.unsupported_platform_reason(_named_scanner(row.scope))  # type: ignore[attr-defined]
+    assert answer == expected
 
 
 @pytest.mark.parametrize("row", SKIPPING, ids=lambda row: row.id)
@@ -1727,12 +1735,13 @@ def test_a_skip_rows_reason_is_the_skipped_reason_the_scan_records(
 ) -> None:
     """Through the real scan phase, so the text a user and a report read is the
     row's, with the one prefix the phase adds."""
-    monkeypatch.setattr("platform.system", lambda: "Windows")
+    plant_host(monkeypatch, "windows")
     scanner = _scanner_class(row.scope)
+    named = _named_scanner(row.scope)
     recorded = _recorded_skip(
         tmp_path,
         row.scope,
-        lambda: scanner.unsupported_platform_reason(object()),  # type: ignore[attr-defined]
+        lambda: scanner.unsupported_platform_reason(named),  # type: ignore[attr-defined]
     )
     assert recorded == f"not supported on this platform: {row.reason}"
 

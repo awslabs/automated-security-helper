@@ -37,7 +37,6 @@ from __future__ import annotations
 
 import dataclasses
 import importlib.util
-import platform
 import re
 import sys
 import tomllib
@@ -53,6 +52,7 @@ from automated_security_helper.base.plugin_context import PluginContext
 from automated_security_helper.base.plugin_manifest import PluginTier
 from automated_security_helper.config.ash_config import AshConfig
 from automated_security_helper.plugin_manifests import alpha, scanner_manifests
+from tests.utils.planted_host import hosted_on
 from tests.utils.scanner_enumeration import load_scanner_universe
 
 pytestmark = pytest.mark.unit
@@ -266,7 +266,7 @@ def real_facts(manifest, context) -> Facts:
     if runtime.kind in PIN_RUNTIME:
         instance = cls(context=context)
         with_dependencies = tuple(instance._get_tool_with_dependencies() or ())
-        with mock.patch.object(platform, "system", return_value="Windows"):
+        with hosted_on("windows"):
             unsupported_on_windows = instance.unsupported_platform_reason() is not None
     python_bounds = frozenset(
         python_upper_bound(row.runtime_request)

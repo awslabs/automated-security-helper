@@ -19,6 +19,7 @@ import ast
 import contextlib
 import dataclasses
 import importlib.util
+import platform
 import re
 import sys
 import types
@@ -1261,10 +1262,54 @@ def test_only_a_plugin_that_overrides_the_platform_question_is_built_to_ask_it(
 
     monkeypatch.setattr(ir, "described_scanner", counting)
 
-    ir.scanners_for(_windows(ir), regs)
+    got = ir.scanners_for(_windows(ir), regs)
 
-    assert {"semgrep", "guarddog"} <= overriders
+    # The support register answers for every scanner ASH ships, semgrep and GuardDog
+    # included, so no plugin is built to be asked and both are still refused.
+    assert overriders == set()
     assert set(built) == overriders
+    assert _statuses(got)["semgrep"] == "missing"
+    assert _statuses(got)["guarddog"] == "missing"
+
+
+def test_a_plugin_that_overrides_the_platform_question_is_built_and_asked(
+    ir, monkeypatch
+):
+    class Overrides:
+        def unsupported_platform_reason(self):
+            return f"planted: {platform.system()}"
+
+    described = []
+
+    @contextlib.contextmanager
+    def building(manifest):
+        described.append(manifest.name)
+        yield Overrides()
+
+    monkeypatch.setattr(ir, "resolve_ref", lambda ref: Overrides)
+    monkeypatch.setattr(ir, "described_scanner", building)
+
+    reason = ir._platform_reason(_manifest("planted-override"), "windows")
+
+    assert reason == "planted: Windows"
+    assert described == ["planted-override"]
+
+
+def test_a_plugin_that_keeps_the_default_and_declares_no_row_names_no_reason(
+    ir, monkeypatch
+):
+    from automated_security_helper.base.scanner_plugin import ScannerPluginBase
+
+    class Plain:
+        unsupported_platform_reason = ScannerPluginBase.unsupported_platform_reason
+
+    def never_built(manifest):
+        raise AssertionError(f"{manifest.name} was built to be asked")
+
+    monkeypatch.setattr(ir, "resolve_ref", lambda ref: Plain)
+    monkeypatch.setattr(ir, "described_scanner", never_built)
+
+    assert ir._platform_reason(_manifest("planted-plain"), "windows") is None
 
 
 # ---------------------------------------------------------------------------

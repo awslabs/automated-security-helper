@@ -231,16 +231,22 @@ def _platform_reason(manifest: ScannerManifest, os_name: str) -> str | None:
     """Why the manifest's plugin says it cannot run on *os_name*, or None.
 
     ScanPhase asks each plugin ``unsupported_platform_reason()`` and skips one that
-    answers with a reason, so this asks the same question, with ``platform.system``
-    reading as *os_name*, in the context the declarations are read in. A plugin that
-    does not override the question names no reason and is not built.
+    answers with a reason. The default answers from the support register, so for a
+    plugin that keeps it this asks the register about *os_name* and builds nothing. A
+    plugin that overrides the question is built and asked, with ``platform.system``
+    reading as *os_name*, in the context the declarations are read in.
     """
     from automated_security_helper.base.scanner_plugin import ScannerPluginBase
 
     scanner_class = resolve_ref(manifest.entry_points.scanner)
     hook = getattr(scanner_class, "unsupported_platform_reason", None)
-    if hook is None or hook is ScannerPluginBase.unsupported_platform_reason:
+    if hook is None:
         return None
+    if hook is ScannerPluginBase.unsupported_platform_reason:
+        # A class that carries no operational row has no register row to read.
+        if not any(opsf.declared_operational_facets(k) for k in scanner_class.__mro__):
+            return None
+        return opsf.platform_skip_reason(scanner_class, os_name.lower())
     with described_scanner(manifest) as instance:
         with mock.patch("platform.system", return_value=os_name.capitalize()):
             return instance.unsupported_platform_reason()

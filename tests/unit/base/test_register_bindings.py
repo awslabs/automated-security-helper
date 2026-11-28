@@ -21,7 +21,6 @@ from __future__ import annotations
 import dataclasses
 import importlib
 import inspect
-import platform
 import re
 from pathlib import Path
 from typing import Optional
@@ -39,6 +38,7 @@ from automated_security_helper.core import enums
 from automated_security_helper.plugin_manifests import scanner_manifests
 from automated_security_helper.utils import tool_downloads as td
 from automated_security_helper.utils.install_providers import INSTALL_PROVIDERS
+from tests.utils.planted_host import plant_host
 from tests.utils.scanner_enumeration import load_scanner_universe
 
 pytestmark = pytest.mark.unit
@@ -269,9 +269,9 @@ def test_a_pins_platform_marker_is_where_the_scanner_says_it_cannot_install(
     (pin,) = prov.provisioning_for(name).pypi_pins
     instance = _class_named(name)(context=_context)
 
-    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    plant_host(monkeypatch, "linux")
     assert instance.unsupported_platform_reason() is None
-    monkeypatch.setattr(platform, "system", lambda: "Windows")
+    plant_host(monkeypatch, "windows")
     unsupported_on_windows = instance.unsupported_platform_reason() is not None
 
     assert bool(pin.platform_marker) == unsupported_on_windows, name
