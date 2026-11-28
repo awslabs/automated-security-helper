@@ -254,6 +254,9 @@ VOCABULARY_SAMPLES = (
     "not in image: the tool is not installed there",
     "hint only",
     "needs a repository checkout",
+    "polyfill: polars compatibility runtime",
+    "degraded: GuardDog has no kernel sandbox",
+    "unsupported: no trivy build for windows/arm64",
 )
 OFF_VOCABULARY = (
     "Yes",
@@ -271,6 +274,15 @@ OFF_VOCABULARY = (
     "not  measured",
     "yes|no",
     "`yes`",
+    "polyfill:",
+    "polyfill",
+    "polyfilled: polars compatibility runtime",
+    "degraded:",
+    "degraded",
+    "degraded : GuardDog has no kernel sandbox",
+    "unsupported:",
+    "unsupported",
+    "Unsupported: no trivy build",
 )
 
 
@@ -473,38 +485,17 @@ def test_the_readme_budget_is_six_columns_and_sixteen_rows():
         )
 
 
-class _WindowsOnly:
-    """A refusal that reads the platform the way the real overrides do."""
-
-    def unsupported_platform_reason(self):
-        import platform
-
-        if platform.system().lower() == "windows":
-            return "planted: no Windows build"
-        return None
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    "os_name,expected",
-    [("Linux", None), ("Darwin", None), ("Windows", "planted: no Windows build")],
-)
-def test_the_refusal_is_read_for_the_named_platform_whatever_the_host_is(
-    monkeypatch, os_name, expected
-):
-    import platform
-
-    m = model()
-    assert m.OS_NAMES == ("Linux", "Darwin", "Windows")
-    for host in m.OS_NAMES:
-        monkeypatch.setattr(platform, "system", lambda host=host: host)
-        assert m.platform_refusal(_WindowsOnly(), os_name) == expected
+#: What each scanner that skips Windows has always said there, byte for byte.
+WINDOWS_REFUSAL = {
+    "semgrep": "semgrep publishes no Windows build",
+    "guarddog": (
+        "GuardDog 3.2.0 cannot be installed on Windows: its dependency nono-py "
+        "publishes no Windows build and does not compile there"
+    ),
+}
 
 
-@pytest.mark.unit
-def test_the_real_overrides_refuse_windows_and_only_windows():
-    import types
-
+def _scanner_class(name):
     from automated_security_helper.plugin_modules.ash_builtin.scanners.semgrep_scanner import (
         SemgrepScanner,
     )
@@ -512,16 +503,203 @@ def test_the_real_overrides_refuse_windows_and_only_windows():
         GuardDogScanner,
     )
 
+    return {"semgrep": SemgrepScanner, "guarddog": GuardDogScanner}[name]
+
+
+def _named_instance(name):
+    """What the accessor needs of a scanner instance: the name of its configuration."""
+    import types
+
+    return types.SimpleNamespace(config=types.SimpleNamespace(name=name))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("name", sorted(WINDOWS_REFUSAL))
+@pytest.mark.parametrize("subject", ["name", "class", "instance"])
+@pytest.mark.parametrize(
+    "os_name,expected_windows",
+    [("Linux", False), ("Darwin", False), ("Windows", True)],
+)
+def test_the_refusal_is_read_from_the_register_for_the_named_platform(
+    name, subject, os_name, expected_windows
+):
     m = model()
-    for scanner, words in ((SemgrepScanner, "Windows"), (GuardDogScanner, "Windows")):
-        probe = types.SimpleNamespace(
-            unsupported_platform_reason=lambda s=scanner: s.unsupported_platform_reason(
-                object()
-            )
+    assert m.OS_NAMES == ("Linux", "Darwin", "Windows")
+    given = {
+        "name": name,
+        "class": _scanner_class(name),
+        "instance": _named_instance(name),
+    }[subject]
+    assert m.platform_refusal(given, os_name) == (
+        WINDOWS_REFUSAL[name] if expected_windows else None
+    )
+
+
+@pytest.mark.unit
+def test_the_refusal_does_not_move_with_the_platform_the_process_reports(monkeypatch):
+    """The matrices hold the same cell wherever the generator runs.
+
+    The accessor reads declared rows, so a process that believes it runs on Windows
+    or on macOS, by the platform module or by the host reader, answers as one on Linux.
+    """
+    import platform
+
+    from automated_security_helper.utils import host_facts
+
+    m = model()
+    answers = {
+        (name, os_name): m.platform_refusal(name, os_name)
+        for name in WINDOWS_REFUSAL
+        for os_name in m.OS_NAMES
+    }
+    assert answers[("semgrep", "Windows")] == WINDOWS_REFUSAL["semgrep"]
+    assert answers[("semgrep", "Linux")] is None
+    for host in m.OS_NAMES:
+        reading = host_facts.HostReading(
+            os=host.lower(),
+            host_os=host.lower(),
+            os_release="unknown",
+            arch="amd64",
+            translation="native",
+            cpu_level="full",
+            polars_runtime="runtime-32",
+            libc="glibc" if host == "Linux" else "n/a",
+            python_in_range="yes",
+            python_build="standard",
+            install_channel="uv-tool",
+            wsl="no" if host == "Linux" else "n/a",
+            express_available="yes",
         )
-        assert m.platform_refusal(probe, "Linux") is None
-        assert m.platform_refusal(probe, "Darwin") is None
-        assert words in m.platform_refusal(probe, "Windows")
+        monkeypatch.setattr(platform, "system", lambda host=host: host)
+        monkeypatch.setattr(
+            host_facts, "read_host_facts", lambda *a, reading=reading, **k: reading
+        )
+        assert {
+            (name, os_name): m.platform_refusal(name, os_name)
+            for name in WINDOWS_REFUSAL
+            for os_name in m.OS_NAMES
+        } == answers
+
+
+@pytest.mark.unit
+def test_a_platform_that_is_not_one_of_the_three_is_refused():
+    m = model()
+    with pytest.raises(m.ModelError, match="not one of"):
+        m.platform_refusal("semgrep", "FreeBSD")
+    with pytest.raises(m.ModelError, match="not one of"):
+        m.platform_refusal("semgrep", "windows")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "subject",
+    [
+        pytest.param(object(), id="an-object-that-names-no-scanner"),
+        pytest.param(type("Plain", (), {}), id="a-class-with-no-register-row"),
+        pytest.param(
+            type("Probe", (), {"unsupported_platform_reason": lambda self: "x"})(),
+            id="an-object-with-only-the-old-hook",
+        ),
+        pytest.param("", id="an-empty-name"),
+        pytest.param(None, id="none"),
+    ],
+)
+def test_a_subject_that_names_no_scanner_is_refused_and_never_answers_none(subject):
+    """A refusal read for the wrong object would show as a clean cell on the page."""
+    m = model()
+    with pytest.raises(m.ModelError, match="scanner"):
+        m.platform_refusal(subject, "Windows")
+
+
+@pytest.mark.unit
+def test_a_scanner_the_register_has_no_row_for_is_not_refused_anywhere():
+    m = model()
+    for os_name in m.OS_NAMES:
+        assert m.platform_refusal("no-such-scanner", os_name) is None
+        assert m.platform_refusal(_named_instance("bandit"), os_name) is None
+
+
+@pytest.mark.unit
+def test_a_row_a_scanner_declares_on_its_platforms_facet_is_read_for_every_platform():
+    """The accessor reads what a class declares as well as what the register ships."""
+    from automated_security_helper.base import scanner_operational_facets as opsf
+    from automated_security_helper.base import support_register as sr
+    from automated_security_helper.base.scanner_plugin import ScannerPluginBase
+    from automated_security_helper.plugin_modules.ash_builtin.scanners.bandit_scanner import (
+        BanditScanner,
+    )
+
+    m = model()
+    base = vars(BanditScanner)[opsf.OPERATIONAL_FACETS_ATTR]
+    row = sr.SupportRow(
+        id="scanner.planted-scanner.darwin",
+        scope="planted-scanner",
+        dimension="os",
+        match=sr.Match(os=("darwin",)),
+        level=sr.SupportLevel.UNSUPPORTED,
+        behavior=sr.Behavior.SKIPS_SCANNER,
+        notify=sr.Notify.DECISION,
+        reason="planted-scanner publishes no build for macOS.",
+        cell="no planted-scanner build for macOS",
+        paths=("container-image",),
+    )
+    fields = {key: getattr(base, key) for key in type(base).model_fields}
+    fields["scanner_name"] = "planted-scanner"
+    fields["platforms"] = opsf.PlatformsFacet(
+        provisionable=base.platforms.provisionable,
+        note=base.platforms.note,
+        support=(row,),
+    )
+    planted = type(
+        "Planted",
+        (),
+        {
+            opsf.OPERATIONAL_FACETS_ATTR: opsf.ScannerOperationalFacets(**fields),
+            "unsupported_platform_reason": ScannerPluginBase.unsupported_platform_reason,
+        },
+    )
+    assert m.platform_refusal(planted, "Darwin") == row.reason
+    assert m.platform_refusal(planted, "Linux") is None
+    assert m.platform_refusal(planted, "Windows") is None
+    # The shipped register alone knows nothing of it.
+    assert m.platform_refusal("planted-scanner", "Darwin") is None
+
+
+def _imported_packages(nodes):
+    """The top-level package of every import among ``nodes``."""
+    found = set()
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            found.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            found.add(node.module.split(".")[0])
+    return found
+
+
+@pytest.mark.unit
+def test_the_matrices_model_loads_without_ash_and_patches_nothing():
+    """The accessor reaches ASH when it is called, and loading the model does not."""
+    tree = ast.parse((SCRIPTS / "_support_model.py").read_text(encoding="utf-8"))
+    anywhere = _imported_packages(ast.walk(tree))
+    at_load = _imported_packages(tree.body)
+    assert "automated_security_helper" in anywhere, "the accessor reads the register"
+    assert "automated_security_helper" not in at_load
+    assert "unittest" not in anywhere, "the accessor patches no module attribute"
+
+
+@pytest.mark.unit
+def test_the_import_reader_sees_a_load_time_and_a_deferred_import():
+    """The control for the test above: each kind of import is found where it sits."""
+    tree = ast.parse(
+        "import os\nfrom unittest import mock\n"
+        "def f():\n    import automated_security_helper.base\n"
+    )
+    assert _imported_packages(tree.body) == {"os", "unittest"}
+    assert _imported_packages(ast.walk(tree)) == {
+        "os",
+        "unittest",
+        "automated_security_helper",
+    }
 
 
 class _ReadsSysPlatform:
@@ -583,24 +761,49 @@ def test_the_override_check_follows_an_alias_and_a_name_imported_from_a_module()
     assert m.override_platform_reads(_ReadsPlatformSystem) == []
 
 
-@pytest.mark.unit
-def test_every_scanner_that_overrides_the_refusal_reads_the_platform_only_through_system():
-    """What makes the patched accessor enough: no override reads the host another way."""
-    from automated_security_helper.base.plugin_manifest import resolve_ref
+def overrides_the_refusal(cls):
+    """True when ``cls`` answers the platform question itself, not through the register."""
     from automated_security_helper.base.scanner_plugin import ScannerPluginBase
+
+    return (
+        cls.unsupported_platform_reason
+        is not ScannerPluginBase.unsupported_platform_reason
+    )
+
+
+def shipped_scanner_classes():
+    """(manifest name, class) of every scanner the registry ships."""
+    from automated_security_helper.base.plugin_manifest import resolve_ref
     from automated_security_helper.plugin_manifests import scanner_manifests
 
-    m = model()
-    overriding = {}
-    for manifest in scanner_manifests():
-        cls = resolve_ref(manifest.entry_points.scanner)
-        if (
-            cls.unsupported_platform_reason
-            is not ScannerPluginBase.unsupported_platform_reason
-        ):
-            overriding[manifest.name] = m.override_platform_reads(cls)
-    assert {"semgrep", "guarddog"} <= set(overriding), overriding
-    assert {name: reads for name, reads in overriding.items() if reads} == {}
+    return [
+        (manifest.name, resolve_ref(manifest.entry_points.scanner))
+        for manifest in scanner_manifests()
+    ]
+
+
+@pytest.mark.unit
+def test_no_scanner_the_registry_ships_overrides_the_refusal():
+    """What makes the matrices' accessor enough: the register is the one place a
+    scanner's refusal is declared, so a class that answers it by itself is a refusal
+    the matrices would never show."""
+    shipped = shipped_scanner_classes()
+    assert {"semgrep", "guarddog", "checkov", "trivy"} <= {name for name, _ in shipped}
+    assert [name for name, cls in shipped if overrides_the_refusal(cls)] == []
+
+
+@pytest.mark.unit
+def test_the_override_check_flags_a_class_that_answers_the_refusal_itself():
+    """The control: the same predicate, on a subclass of a shipped scanner with an
+    override planted, and on the shipped class it came from."""
+    name, shipped = shipped_scanner_classes()[0]
+
+    class Planted(shipped):  # type: ignore[misc, valid-type]
+        def unsupported_platform_reason(self):
+            return "planted: this plugin says no"
+
+    assert overrides_the_refusal(Planted), name
+    assert not overrides_the_refusal(shipped), name
 
 
 # ---------------------------------------------------------------------------
@@ -1763,13 +1966,35 @@ def test_the_second_source_of_the_scanners_collector_lists_every_scanner():
 # The real page, written by a child process under the planted environment
 # ---------------------------------------------------------------------------
 
+#: A process that believes it runs on ``system``, by the platform module and by the
+#: host reader the scanners' platform question reads. It imports ASH from the checkout
+#: first (``importing_this_checkout``), since the script's own directory is not it.
 PLATFORM_DRIVER = """
 import platform
 import runpy
 import sys
 
+from automated_security_helper.utils import host_facts
+
 system, script, output = sys.argv[1:4]
+token = system.lower()
 platform.system = lambda: system
+reading = host_facts.HostReading(
+    os=token,
+    host_os=token,
+    os_release="unknown",
+    arch="amd64",
+    translation="native",
+    cpu_level="full",
+    polars_runtime="runtime-32",
+    libc="glibc" if token == "linux" else "n/a",
+    python_in_range="yes",
+    python_build="standard",
+    install_channel="uv-tool",
+    wsl="no" if token == "linux" else "n/a",
+    express_available="yes",
+)
+host_facts.read_host_facts = lambda *args, **kwargs: reading
 sys.argv = [script, "--output", output]
 runpy.run_path(script, run_name="__main__")
 """
@@ -1875,10 +2100,11 @@ def test_the_page_is_the_same_in_a_process_that_believes_it_runs_on_another_syst
 ):
     """The lint job runs on one platform and a contributor may regenerate on another."""
     from tests.unit.test_generated_docs_freshness import _planted_environment
+    from tests.utils.helpers import importing_this_checkout
 
     text, _stderr = real_page
     driver = tmp_path / "driver.py"
-    driver.write_text(PLATFORM_DRIVER, encoding="utf-8")
+    driver.write_text(importing_this_checkout(PLATFORM_DRIVER), encoding="utf-8")
     out = tmp_path / f"{system}.md"
     env, _home = _planted_environment(tmp_path / "env", "1", None)
     result = subprocess.run(

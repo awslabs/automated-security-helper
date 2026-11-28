@@ -534,19 +534,17 @@ def _enabled_by_system(plugin, name: str) -> dict[str, bool]:
 
 
 def _refusals(cls: type, name: str) -> dict[str, str | None]:
-    """The scanner class's own refusal of each operating system, host independent."""
-    probe = types.SimpleNamespace(
-        unsupported_platform_reason=lambda: cls.unsupported_platform_reason(object())
-    )
+    """The register's refusal of the scanner on each operating system, host independent."""
     refusals: dict[str, str | None] = {}
     for os_name in OS_NAMES:
         try:
-            refusals[os_name] = platform_refusal(probe, os_name)
+            refusals[os_name] = platform_refusal(cls, os_name)
         except Exception as error:
             raise ModelError(
-                f"scanner {name!r}: asking its class whether it refuses {os_name} "
-                f"failed ({type(error).__name__}: {error}); a refusal the matrix "
-                "shows is a fact about the class, so it may not need an instance"
+                f"scanner {name!r}: asking the support register whether its class "
+                f"is refused on {os_name} failed ({type(error).__name__}: {error}); "
+                "a refusal the matrix shows is a row of the register, so the class "
+                "must carry an operational row to be asked about"
             ) from error
     return refusals
 

@@ -1205,12 +1205,12 @@ What a cell may say:
   Loads on its own.
 - A cell that shows an `ash` command is refused unless the model read the command from
   the CLI, so a renamed command fails the generator instead of leaving old text behind.
-- A per-OS cell never reads the host. A refusal comes from the scanner's own
-  `unsupported_platform_reason()` called under a patched `platform.system`, so the page
-  has the same bytes whether it is regenerated on Linux, macOS, or Windows. A refusal that
-  reads the platform another way, such as `sys.platform` or `os.name`, would escape that
-  patch. A test reads every override and requires it to read the platform only through
-  `platform.system()`.
+- A per-OS cell never reads the host. A refusal comes from the support register: the
+  row that skips the scanner on that operating system, looked up by the scanner's class
+  and the operating system the cell is for, so the page has the same bytes whether it is
+  regenerated on Linux, macOS, or Windows. A scanner that decides for itself, in an
+  override of `unsupported_platform_reason`, would put a refusal where the page cannot
+  see it, so a test requires that no scanner ASH ships overrides it.
 - Each family declares two views of its columns: the README view holds the summary
   columns, and the docs view holds every column. A family with one view only is refused.
   A README block holds at most six columns and sixteen rows. The row limit is waived only
@@ -1240,9 +1240,10 @@ registry requires. No list in the generator names a scanner. The pull request th
 a scanner runs the generator and commits the page, because the `lint` job's check fails
 until it does, and a pull request that admits several scanners runs it once. Promoting a
 scanner is the one-line tier edit in its manifest, and its row moves to the new group the
-next time the generator runs. A scanner that refuses a platform overrides
-`unsupported_platform_reason` and reads the platform only through `platform.system()`;
-its row then shows the refusal for that operating system without anyone writing it into a
-table. The scanner's name links to its own page when `scanner_page` in
+next time the generator runs. A scanner that refuses a platform declares the refusal
+as a row in the support register, on the `support` field of its platforms facet; the
+platform hook answers with that row's reason, and the scanner's row then shows the
+refusal for that operating system without anyone writing it into a table. The scanner's
+name links to its own page when `scanner_page` in
 [`scripts/generate_scanner_reference.py`](https://github.com/awslabs/automated-security-helper/blob/main/scripts/generate_scanner_reference.py)
 finds one.
