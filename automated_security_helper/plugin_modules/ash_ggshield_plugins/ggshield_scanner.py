@@ -332,6 +332,12 @@ _WINDOWS_BECAUSE = (
     "uploaded. Rename or remove the link, or use --exclude-scanners ggshield."
 )
 
+#: Why ggshield does not run offline; see GgshieldScanner.validate_plugin_dependencies.
+_OFFLINE_REASON = (
+    "ggshield does not run offline: every scan sends the files it reads to the "
+    "GitGuardian API. Scan online, or leave scanners.ggshield disabled."
+)
+
 
 def ggshield_environment(parent: Mapping[str, str]) -> Dict[str, str]:
     """The environment ggshield runs with: ``parent``'s, with ``.env`` loading off.
@@ -693,9 +699,31 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
             "disabled."
         )
 
+    def _forced_binary_precluded_reason(self) -> Optional[str]:
+        """Offline or without its key, a forced ggshield must not satisfy validation.
+
+        A ``--binary-path`` record answers only where ggshield is. The offline
+        refusal and the key check in ``validate_plugin_dependencies`` are other
+        verdicts, and ggshield sends every file it reads to the GitGuardian API, so a
+        record that outvoted either one would run an offline scan, or a scan without
+        the key. The same two reasons that method records, read from the same
+        predicates.
+        """
+        if self._is_offline_mode():
+            return _OFFLINE_REASON
+        return self._api_key_missing_reason()
+
     def validate_plugin_dependencies(self) -> bool:
-        """The key, then uv tool, pre-installed, install: the order guarddog uses."""
+        """Offline first, then the key, then uv tool, pre-installed, install.
+
+        The last three are the order guarddog uses.
+        """
         if self.dependency_unavailable_reason:
+            return False
+        if self._is_offline_mode():
+            self.dependency_unavailable_reason = _OFFLINE_REASON
+            self._plugin_log(_OFFLINE_REASON, level=logging.ERROR)
+            self.dependencies_satisfied = False
             return False
         reason = self._api_key_missing_reason()
         if reason is not None:
@@ -731,20 +759,13 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
     def _record_missing_reason(self) -> None:
         requirement = f"ggshield{self._get_tool_version_constraint() or ''}"
         install = f"uv tool install '{requirement}'"
-        if self._is_offline_mode():
-            reason = (
-                "ggshield is not installed, and ASH does not install tools in "
-                f"offline mode. ggshield also needs the network to scan. Install it "
-                f"before going online (`{install}`) or leave the scanner disabled."
-            )
-        else:
-            reason = (
-                f"ggshield could not be installed or found on PATH. Install it with "
-                f"`{install}`, or see the log above for uv's error. Run "
-                "`ash dependencies install --config-overrides "
-                "'ash_plugin_modules+=[\"automated_security_helper.plugin_modules."
-                "ash_ggshield_plugins\"]' --tool ggshield`."
-            )
+        reason = (
+            f"ggshield could not be installed or found on PATH. Install it with "
+            f"`{install}`, or see the log above for uv's error. Run "
+            "`ash dependencies install --config-overrides "
+            "'ash_plugin_modules+=[\"automated_security_helper.plugin_modules."
+            "ash_ggshield_plugins\"]' --tool ggshield`."
+        )
         self.dependency_unavailable_reason = reason
         self._plugin_log(reason, level=logging.ERROR)
 

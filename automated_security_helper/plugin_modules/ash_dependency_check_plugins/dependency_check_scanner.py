@@ -1304,6 +1304,21 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
         """The results were rated while the report was still JSON."""
         return sarif_report
 
+    def _forced_binary_precluded_reason(self) -> Optional[str]:
+        """Offline, a forced dependency-check must not satisfy validation.
+
+        dependency-check downloads its vulnerability database from the NVD, so the
+        offline refusal below is a semantic verdict a ``--binary-path`` record has no
+        say in. The Java check after it asks only whether a second executable is
+        present, so it is not mirrored here.
+        """
+        if self._is_offline_mode():
+            return (
+                "dependency-check does not run offline: its vulnerability database "
+                "is downloaded from the NVD"
+            )
+        return None
+
     def validate_plugin_dependencies(self) -> bool:
         if self.dependency_unavailable_reason:
             return False
