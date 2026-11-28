@@ -13,6 +13,12 @@ A number JSON cannot hold (``1e999``, which every parser reads as infinity) cann
 be written back. A merge that would write one is not made: the first copy stays as
 it is, so a strict parser still reads it, and each later copy is harvested whole
 beside it.
+
+A copy that cannot be read is harvested whole beside the lockfile, and a merge that
+fails with a ``ValueError`` or a ``RecursionError`` leaves its own copies whole:
+no other lockfile of the archive is lost for it. A Cargo.lock copy with an integer
+of more than 4300 digits is such a copy: ``tomllib`` refuses it with a plain
+``ValueError``, which is not a ``TOMLDecodeError``.
 """
 
 import json
@@ -93,8 +99,28 @@ NPM_OTHER_HOLDING = {
         LEFT_PAD: {"version": "1.1.3", "weight": "@number"},
     },
 }
+#: What the harvest writes for CARGO_BOTH and CARGO_OTHER: the first copy's text, then
+#: the package only the other copy holds.
+MERGED_CARGO = CARGO_BOTH + b'\n[[package]]\nname = "left-pad"\nversion = "1.1.3"\n'
+#: A decimal integer one digit past the 4300 that CPython turns into a string by
+#: default. ``tomllib`` refuses it with a plain ``ValueError``, which is not a
+#: ``TOMLDecodeError``. It is built here, so that no file of this size is kept.
+BIG_INTEGER = "1" * 4301
+#: Two Cargo.lock copies for the rows that hold it. Each starts with a comment that
+#: carries the canary, so a message that quotes the head of a copy shows it.
+CARGO_PLAIN = b"# " + CANARY.encode() + b"\n" + CARGO_BOTH
+#: A copy that is TOML but for one package field, which holds BIG_INTEGER.
+CARGO_BIG = b"".join(
+    [
+        b"# " + CANARY.encode() + b"\n",
+        b'version = 3\n\n[[package]]\nname = "left-pad"\nversion = "1.1.3"\n',
+        b"weight = " + BIG_INTEGER.encode() + b"\n",
+    ]
+)
 SUBJECT = "sdist pkg-1.0.0.tar.gz"
 NPM_NAME = "pkg-1.0.0/package-lock.json"
+CARGO_NAME = "pkg-1.0.0/Cargo.lock"
+GO_NAME = "pkg-1.0.0/go.sum"
 
 
 def _npm(document, indent=2):
@@ -151,6 +177,16 @@ def _collisions(capture):
 def _wholes(capture):
     """The lines that name a copy harvested whole, as an overflow lockfile."""
     return [text for text in _messages(capture) if "is harvested whole in" in text]
+
+
+def _harvest_members(tmp_path, members):
+    """Harvest an sdist that ships *members*, a list of (name, data) pairs."""
+    archive = write_sdist(
+        tmp_path / "pkg-1.0.0.tar.gz", [regular(name, data) for name, data in members]
+    )
+    out = tmp_path / "out"
+    written = harvest_lockfiles_from_sdist(archive, WANTED, out)
+    return written, out
 
 
 def test_a_cargo_lock_whose_last_copy_is_a_subset_keeps_every_package(
@@ -528,3 +564,145 @@ def test_a_later_copy_with_nan_or_infinity_written_out_is_harvested_whole(
         _npm_holding(literal, NPM_ADDING_ONCE_HOLDING),
         "it is not a package-lock.json the harvest can read (ValueError)",
     )
+
+
+def test_tomllib_refuses_the_huge_integer_with_a_plain_value_error():
+    """The control for the rows below: the parser refuses the integer, and the error is
+    a ValueError that is not a TOMLDecodeError. Where CPython sets no limit on the
+    digits of an integer, the rows below fail, and this one says why."""
+    with pytest.raises(ValueError) as refused:
+        tomllib.loads(f"weight = {BIG_INTEGER}\n")
+
+    assert not isinstance(refused.value, tomllib.TOMLDecodeError)
+
+
+def _assert_the_refused_copy_is_whole_and_the_other_lockfiles_are_written(
+    tmp_path, capture, first, later, why
+):
+    """Cargo.lock ships twice and ``tomllib`` refuses one copy.
+
+    The lockfile is the first copy as it is, the later copy is harvested whole beside
+    it, and the go.sum and the package-lock.json, one path each, are written as they
+    are. One line names the later copy, and it holds no byte of either copy.
+    """
+    written, out = _harvest_members(
+        tmp_path,
+        [
+            (CARGO_NAME, first),
+            (CARGO_NAME, later),
+            (GO_NAME, GO_BOTH),
+            (NPM_NAME, _npm(NPM_BOTH)),
+        ],
+    )
+
+    assert written == [
+        "Cargo.lock",
+        "go.sum",
+        "overflow-1/Cargo.lock",
+        "package-lock.json",
+    ]
+    assert (out / "Cargo.lock").read_bytes() == first
+    assert (out / "overflow-1" / "Cargo.lock").read_bytes() == later
+    assert (out / "go.sum").read_bytes() == GO_BOTH
+    assert (out / "package-lock.json").read_bytes() == _npm(NPM_BOTH)
+    assert _wholes(capture) == [
+        (
+            f"{SUBJECT}: member '{CARGO_NAME}' copy 2 is harvested whole in "
+            f"overflow-1/Cargo.lock: {why}"
+        )
+    ]
+    assert len(_duplicates(capture)) == 1
+    texts = ash_messages(capture)
+    assert_not_echoed(texts, CANARY)
+    assert_not_echoed(texts, BIG_INTEGER[:40])
+
+
+def test_a_later_cargo_lock_copy_with_a_huge_integer_is_harvested_whole(
+    tmp_path, capture
+):
+    _assert_the_refused_copy_is_whole_and_the_other_lockfiles_are_written(
+        tmp_path,
+        capture,
+        CARGO_PLAIN,
+        CARGO_BIG,
+        "it is not a Cargo.lock the harvest can read (ValueError)",
+    )
+
+
+def test_a_first_cargo_lock_copy_with_a_huge_integer_keeps_the_later_copy_beside_it(
+    tmp_path, capture
+):
+    _assert_the_refused_copy_is_whole_and_the_other_lockfiles_are_written(
+        tmp_path,
+        capture,
+        CARGO_BIG,
+        CARGO_PLAIN,
+        "copy 1 is not a Cargo.lock the harvest can read (ValueError)",
+    )
+
+
+@pytest.mark.parametrize(
+    ("helper", "basename", "expected"),
+    [
+        pytest.param(
+            "_merged_cargo_lock",
+            "Cargo.lock",
+            {
+                "Cargo.lock": CARGO_BOTH,
+                "go.sum": GO_BOTH + GO_OTHER,
+                "overflow-1/Cargo.lock": CARGO_OTHER,
+                "package-lock.json": _npm(NPM_BOTH),
+            },
+            id="cargo-lock",
+        ),
+        pytest.param(
+            "_merged_go_sum",
+            "go.sum",
+            {
+                "Cargo.lock": MERGED_CARGO,
+                "go.sum": GO_BOTH,
+                "overflow-1/go.sum": GO_OTHER,
+                "package-lock.json": _npm(NPM_BOTH),
+            },
+            id="go-sum",
+        ),
+    ],
+)
+def test_a_value_error_in_one_merge_keeps_its_copies_whole_and_the_rest_merged(
+    tmp_path, capture, monkeypatch, helper, basename, expected
+):
+    """A ValueError from one basename's merge leaves that basename unmerged and nothing
+    else: its first copy is the lockfile, its later copy is harvested whole beside it,
+    and every other basename is merged as it would have been. The error's text is not
+    echoed."""
+
+    def refuse(*_args, **_kwargs):
+        raise ValueError(CANARY)
+
+    monkeypatch.setattr(sdist_harvest, helper, refuse)
+
+    written, out = _harvest_members(
+        tmp_path,
+        [
+            (CARGO_NAME, CARGO_BOTH),
+            (CARGO_NAME, CARGO_OTHER),
+            (GO_NAME, GO_BOTH),
+            (GO_NAME, GO_OTHER),
+            (NPM_NAME, _npm(NPM_ONE)),
+            (NPM_NAME, _npm(NPM_ADDING_ONCE)),
+        ],
+    )
+
+    assert written == sorted(expected)
+    for name, data in expected.items():
+        assert (out / name).read_bytes() == data
+    assert _wholes(capture) == [
+        (
+            f"{SUBJECT}: member 'pkg-1.0.0/{basename}' copy 2 is harvested whole in "
+            f"overflow-1/{basename}: the copies of {basename} at that path could not "
+            "be merged (ValueError)"
+        )
+    ]
+    assert len(_duplicates(capture)) == 3
+    assert not _collisions(capture)
+    assert_not_echoed(ash_messages(capture), CANARY)

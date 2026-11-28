@@ -170,6 +170,21 @@ TWO_COPIES = {
         {"package-lock.json": NPM_BOTH, OVERFLOW: OVERFLOW_BYTES},
     ),
 }
+#: A decimal integer one digit past the 4300 that CPython turns into a string by
+#: default. ``tomllib`` refuses it with a plain ``ValueError``, which is not a
+#: ``TOMLDecodeError``. It is built here, so that no file of this size is kept.
+BIG_INTEGER = "1" * 4301
+#: Two copies of one Cargo.lock. Each starts with a comment that carries the canary,
+#: so a message that quotes the head of a copy shows it. The second holds BIG_INTEGER
+#: in a package field.
+CARGO_PLAIN = b"# " + CANARY.encode() + b"\n" + CARGO_BOTH
+CARGO_BIG = b"".join(
+    [
+        b"# " + CANARY.encode() + b"\n",
+        b'version = 3\n\n[[package]]\nname = "left-pad"\nversion = "1.1.3"\n',
+        b"weight = " + BIG_INTEGER.encode() + b"\n",
+    ]
+)
 
 
 def _build(
@@ -564,6 +579,40 @@ def test_a_first_harvest_keeps_the_packages_of_every_copy(
     assert not _stale_warnings(capture)
     texts = [record.getMessage() for record in ash_warnings(capture)]
     assert len([text for text in texts if DUPLICATE_COPY in text]) == 1
+
+
+def test_a_cargo_lock_copy_with_a_huge_integer_does_not_stop_the_first_harvest(
+    tmp_path, monkeypatch, capture
+):
+    payload = sdist_bytes(
+        [
+            regular("samepkg-1.0.0/Cargo.lock", CARGO_PLAIN),
+            regular("samepkg-1.0.0/Cargo.lock", CARGO_BIG),
+            regular("samepkg-1.0.0/go.sum", GO_BOTH),
+            regular("samepkg-1.0.0/package-lock.json", NPM_BOTH),
+        ]
+    )
+    converter, served = _build(tmp_path, monkeypatch, payload)
+
+    converter.convert()
+
+    texts = [record.getMessage() for record in ash_warnings(capture)]
+    assert converter.refused_inputs == []
+    assert converter.failed_inputs == []
+    assert not [text for text in texts if "not https" in text]
+    assert served.calls == [URL]
+    _assert_harvest_holds(
+        converter,
+        payload,
+        {
+            "Cargo.lock": CARGO_PLAIN,
+            "go.sum": GO_BOTH,
+            "overflow-1/Cargo.lock": CARGO_BIG,
+            "package-lock.json": NPM_BOTH,
+        },
+    )
+    assert_not_echoed(texts, CANARY)
+    assert_not_echoed(texts, BIG_INTEGER[:40])
 
 
 @pytest.mark.parametrize("kind", sorted(TWO_COPIES))

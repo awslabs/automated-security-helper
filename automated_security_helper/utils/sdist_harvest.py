@@ -815,7 +815,11 @@ def _parsed_cargo_lock(content: bytes) -> Tuple[Optional[Dict[str, Any]], str]:
     """A Cargo.lock's document, or None and why it cannot be merged."""
     try:
         document = tomllib.loads(content.decode("utf-8"))
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError, RecursionError) as error:
+    except (ValueError, RecursionError) as error:
+        # TOMLDecodeError and UnicodeDecodeError are ValueErrors, and so is the
+        # plain ValueError tomllib lets out for a decimal integer of more digits
+        # than sys.get_int_max_str_digits() allows. The reason is the error's type
+        # name: its text is never read.
         return None, type(error).__name__
     packages = document.get("package")
     if packages is not None and not (
@@ -1172,8 +1176,11 @@ def _merged_lockfiles(
                 # The one ValueError a package-lock.json merge raises is
                 # _json_bytes refusing a number JSON cannot hold.
                 return _unmerged(basename, read, later, "a number JSON cannot hold")
-    except RecursionError:
-        return _unmerged(basename, read, later, "RecursionError")
+    except (RecursionError, ValueError) as error:
+        # No parse or dump error of one basename's merge leaves the harvest: its
+        # copies are harvested as they are, and the other basenames go on. The
+        # reason is the error's type name, never its text.
+        return _unmerged(basename, read, later, type(error).__name__)
     return _unmerged(basename, read, later, "the harvest merges no other lockfile")
 
 
