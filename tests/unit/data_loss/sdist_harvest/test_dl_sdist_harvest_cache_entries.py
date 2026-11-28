@@ -76,6 +76,10 @@ NOT_THE_PIN = (
 )
 #: The words of the stale-entry warning that say the entry's files are used.
 USED_AS_CACHED = "is used as it was cached"
+#: The words of the warning that names a lockfile copy the harvest does not read.
+DUPLICATE_COPY = "appears more than once"
+#: The words of the warning a cache entry is evicted with.
+EVICTING = "Evicting the sdist-harvest cache entry"
 #: Index fields that make an entry stale, each given to ``warm_cache_entry``.
 NOT_CURRENT = {
     "no-format": {"index_format": NO_FIELD},
@@ -164,6 +168,12 @@ def test_an_entry_from_an_earlier_harvest_is_fetched_again_online(
     assert index["lockfiles"] == ["Cargo.lock"]
     assert converter.refused_inputs == []
     assert not _stale_warnings(capture)
+    # The refresh names the superseded root copy once, and neither serves the entry
+    # as it was cached nor evicts it.
+    texts = [record.getMessage() for record in ash_warnings(capture)]
+    assert len([text for text in texts if DUPLICATE_COPY in text]) == 1
+    assert not [text for text in texts if USED_AS_CACHED in text]
+    assert not [text for text in texts if EVICTING in text]
 
 
 def test_an_entry_from_an_earlier_harvest_is_served_offline_and_named(
