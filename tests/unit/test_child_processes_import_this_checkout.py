@@ -383,9 +383,6 @@ ALLOWED: Dict[str, str] = {
     "::unread-script#1@_wrapper_command": _STAND_IN_CONTAINER_RUNTIME,
     "tests/unit/docs/test_page_claims.py"
     "::test_a_container_scan_marks_each_file_of_the_config_chain_on_its_own"
-    "::unread-script#1@_ash+cwd": _STAND_IN_CONTAINER_RUNTIME,
-    "tests/unit/docs/test_page_claims.py"
-    "::test_a_container_scan_marks_each_file_of_the_config_chain_on_its_own"
     "::unread-script#1@_wrapper_command": _STAND_IN_CONTAINER_RUNTIME,
     "tests/unit/docs/test_page_claims.py"
     "::test_ctrl_c_ends_ash_build_image_with_exit_code_130"
