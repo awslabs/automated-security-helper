@@ -1018,7 +1018,8 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
             # records each lock file has always had, keeping its flagged packages
             # in the order the lock files were walked. Nothing is harvested until
             # every lock file is read, so the directories can be named from all
-            # the lock entries.
+            # the lock entries. A lock file that cannot be read or parsed is
+            # recorded as a failed input, and the walk goes on with the next one.
             flagged_by_lock: List[List[FlaggedPackage]] = []
             for lock_file in lock_files:
                 if Path(lock_file).is_dir():
@@ -1032,22 +1033,37 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
                         extra=NO_MARKUP,
                     )
                     continue
-                try:
-                    handle = self.open_source_file(lock_file)
-                except TreeInputRefused as refused:
-                    self.record_refused_input(refused)
-                    continue
                 from automated_security_helper.utils.scanned_tree import (
                     relative_display,
                 )
 
                 display = relative_display(lock_file, self.context.source_dir)
-                with handle:
-                    lock_bytes = handle.read()
                 try:
-                    flagged = flagged_packages_in_uv_lock(lock_bytes, display)
-                except ValueError as error:
-                    self.record_failed_input(lock_file, str(error), kind="input")
+                    handle = self.open_source_file(lock_file)
+                    with handle:
+                        lock_bytes = handle.read()
+                    try:
+                        flagged = flagged_packages_in_uv_lock(lock_bytes, display)
+                    except ValueError as error:
+                        self.record_failed_input(lock_file, str(error), kind="input")
+                        continue
+                except TreeInputRefused as refused:
+                    self.record_refused_input(refused)
+                    continue
+                except Exception as error:
+                    # Anything else one lock file raises (a file the user cannot
+                    # read, a document the TOML parser gives up on) leaves out
+                    # that lock file only. Exception, not BaseException: a request
+                    # to stop the run still stops it. The record names the type
+                    # only, as a failed harvest does: an error's text can quote
+                    # the file or its path.
+                    self.record_failed_input(
+                        lock_file,
+                        f"{display} could not be read or parsed "
+                        f"({type(error).__name__}), so its packages are left out "
+                        "of the sdist harvest",
+                        kind="input",
+                    )
                     continue
                 if not flagged:
                     ASH_LOGGER.debug(
