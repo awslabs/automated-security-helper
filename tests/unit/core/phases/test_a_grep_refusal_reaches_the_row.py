@@ -5,7 +5,14 @@ scan-time guard raises. The reports read it from the row the scan phase files, s
 these cases drive the same refusals through the executor's failure path and read
 ``error_reason_code`` and ``error_reason`` on the row: the configured-rules refusal
 (a missing file, a file inside the scanned tree), the copy of opengrep found only
-inside the scanned tree, and, as the control, the offline rule cache.
+inside the scanned tree, the two ways semgrep declines the copy of its tool found on
+PATH (a values hook that fails, a verify answer of unsatisfied), and, as the control,
+the offline rule cache.
+
+The opengrep and semgrep cases reach their refusal through the scanner's own
+dependency check, with the lookups it makes answered by stand-ins. A refusal the
+check recorded as a plain assignment, with no code beside it, files the code of an
+unexplained failure on the row, and fails them.
 """
 
 from __future__ import annotations
@@ -20,6 +27,9 @@ from automated_security_helper.config.ash_config import AshConfig
 from automated_security_helper.core.enums import ScannerStatus
 from automated_security_helper.core.exceptions import DEFAULT_SENTENCES, ReasonCode
 from automated_security_helper.core.phases.scanner_executor import ScannerExecutor
+from automated_security_helper.plugin_modules.ash_builtin.scanners import (
+    opengrep_scanner,
+)
 from automated_security_helper.plugin_modules.ash_builtin.scanners.opengrep_scanner import (
     OpengrepScanner,
     OpengrepScannerConfig,
@@ -30,6 +40,8 @@ from automated_security_helper.plugin_modules.ash_builtin.scanners.semgrep_scann
     SemgrepScannerConfig,
     SemgrepScannerConfigOptions,
 )
+from automated_security_helper.utils import pre_installed_tool
+from automated_security_helper.utils.pre_installed_tool import PreInstalledToolVerdict
 from automated_security_helper.utils.short_reason import is_short_reason
 
 pytestmark = pytest.mark.unit
@@ -103,6 +115,10 @@ def _assert_row(row, code):
     assert code in DEFAULT_SENTENCES, code
 
 
+def _a_values_hook_that_raises(self):
+    raise RuntimeError("the plugin's own hook failed")
+
+
 @pytest.mark.parametrize("name", ["semgrep", "opengrep"])
 class TestTheRowOfARefusedGrepScanner:
     @pytest.mark.parametrize("offline", [False, True])
@@ -146,10 +162,18 @@ class TestTheRowOfARefusedGrepScanner:
 class TestTheCopyOfOpengrepInsideTheScannedTree:
     def test_the_row_says_the_tool_cannot_be_used(self, tmp_path, monkeypatch):
         scanner = _scanner("opengrep", tmp_path, monkeypatch)
-        scanner._record_unavailable(
-            "opengrep was found only inside the scanned tree",
-            ReasonCode.TOOL_NOT_USABLE,
+        assert not scanner.dependency_unavailable_reason
+        # The two lookups the dependency check makes: no copy of the tool on PATH,
+        # and a copy ASH found only inside the scanned tree.
+        monkeypatch.setattr(opengrep_scanner, "find_executable", lambda name: None)
+        monkeypatch.setattr(
+            opengrep_scanner,
+            "in_tree_refusal",
+            lambda name: "opengrep was found only inside the scanned tree",
         )
+
+        assert scanner._validate_tool_dependencies() is False
+        assert scanner.dependency_unavailable_reason
 
         row = _row("opengrep", scanner)
 
@@ -169,3 +193,62 @@ class TestTheCopyOfOpengrepInsideTheScannedTree:
         row = _row("opengrep", scanner)
 
         _assert_row(row, ReasonCode.OFFLINE_RULE_CACHE_UNUSABLE)
+
+
+class TestTheCopyOfSemgrepOnPathThatCannotBeUsed:
+    """The two places semgrep declines the copy of its tool it found on PATH.
+
+    Each is reached through the check itself (``_direct_binary_satisfies``), then
+    read on the row, since the code on the row is the one the recorder filed with
+    the reason."""
+
+    BINARY = "/opt/tools/bin/semgrep"
+
+    @pytest.fixture(autouse=True)
+    def _no_tool_probe(self, monkeypatch):
+        from tests.utils.tool_guard import stub_tool_probes
+
+        stub_tool_probes(monkeypatch)
+
+    def test_a_values_hook_that_fails_gives_the_row_the_tool_cannot_be_used_code(
+        self, tmp_path, monkeypatch
+    ):
+        scanner = _scanner("semgrep", tmp_path, monkeypatch)
+        assert not scanner.dependency_unavailable_reason
+        with monkeypatch.context() as hooked:
+            hooked.setattr(
+                SemgrepScanner, "_values_to_redact", _a_values_hook_that_raises
+            )
+
+            assert scanner._direct_binary_satisfies(self.BINARY) is False
+        assert scanner.dependency_unavailable_reason
+
+        row = _row("semgrep", scanner)
+
+        _assert_row(row, ReasonCode.TOOL_NOT_USABLE)
+        assert row.error_reason == DEFAULT_SENTENCES[ReasonCode.TOOL_NOT_USABLE]
+
+    def test_a_copy_verified_not_to_satisfy_the_requirement_gives_the_same_row(
+        self, tmp_path, monkeypatch
+    ):
+        scanner = _scanner("semgrep", tmp_path, monkeypatch)
+        assert not scanner.dependency_unavailable_reason
+        monkeypatch.setattr(
+            pre_installed_tool,
+            "verify_pre_installed_tool",
+            lambda *args, **kwargs: PreInstalledToolVerdict(
+                "unsatisfied",
+                self.BINARY,
+                "semgrep>=1.125.0,<2.0.0",
+                "semgrep answered 0.9.0",
+                summary="the copy on PATH is older than the requirement",
+            ),
+        )
+
+        assert scanner._direct_binary_satisfies(self.BINARY) is False
+        assert scanner.dependency_unavailable_reason
+
+        row = _row("semgrep", scanner)
+
+        _assert_row(row, ReasonCode.TOOL_NOT_USABLE)
+        assert row.error_reason == DEFAULT_SENTENCES[ReasonCode.TOOL_NOT_USABLE]
