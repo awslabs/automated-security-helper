@@ -63,6 +63,33 @@ cfn-lint's exit status is a bitmask of the levels it reported: 2 error, 4 warnin
 invocation. E0003 ("Error with cfn-lint configuration", which is also what a template
 path cfn-lint cannot open produces) is likewise a failed invocation rather than a
 finding, because it means the named templates were not linted.
+
+The batch files
+---------------
+Each invocation writes one SARIF file for its batch. When that file cannot be graded,
+the batch's templates are recorded as targets the tool never evaluated, and the failure
+carries the reason code that names what was wrong with the file (``_BatchFailure``).
+``record_unevaluated_target`` keeps the first code a run gives, and the scan phase files
+it as the row's reason code when the row is ERROR, under the sentence that counts the
+templates nothing evaluated:
+
+* nothing at the file's name after a successful exit: ``results_not_written``;
+* no bytes, white space only, a byte-order mark alone, or JSON ``null``:
+  ``results_empty``;
+* bytes that are not UTF-8 JSON, a document nested deeper than the decoder reads, or JSON
+  the shared ingest refuses as not SARIF: ``results_unreadable``;
+* a SARIF log that holds no run, which includes one that reading repaired down to none:
+  ``results_no_run``. Every field of a SARIF log is optional, so ``{}`` validates, and a
+  run is a scan: a log with none is no scan, not a scan that found nothing. cfn-guard
+  refuses the same document.
+
+A dangling link, a directory or a FIFO at the file's name (a link to a regular file is
+read like the file it points to, and earns the code its content earns), a tool that did
+not run or exited unsuccessfully, a configuration error among the results, a template
+not started after a timeout, and a template ASH could not read or model before cfn-lint
+ran carry no such code. They are recorded without one, so the row says
+``not_evaluated`` unless another template of the run gave a code, which then names the
+row. A timeout takes the row's reason over from either.
 """
 
 from __future__ import annotations
@@ -453,6 +480,51 @@ def _named_templates(names: List[str]) -> str:
         return ", ".join(names)
     shown = names[:_NAMED_TEMPLATES_IN_A_LINE]
     return f"{', '.join(shown)} and {len(names) - len(shown)} more"
+
+
+class _BatchFailure(str):
+    """The text of a failed cfn-lint invocation, and the reason code its file earned.
+
+    A ``str`` wherever the failure is read as text: it is compared with the failure of
+    the first template's re-run, put in a log line and searched for a template's name,
+    and no caller of ``_lint_once`` or ``_batch_failure`` changed when the code was
+    added. ``code`` is the ``ReasonCode`` of what was wrong with the batch's results
+    file (``results_empty``, ``results_not_written``, ``results_unreadable`` or
+    ``results_no_run``), or None for a failure that is not about the file: the tool did
+    not run, it exited unsuccessfully, or a configuration error was among its results.
+    ``scan()`` passes the code to ``record_unevaluated_target`` with each template of
+    the batch, which is how it reaches the row.
+
+    Made by :meth:`of`, which sets ``code`` on an instance ``str`` has built from the
+    text: the class defines no ``__new__``, so a copy or a pickle carries the code in
+    its slot, with the text from ``str``'s own reduction.
+    """
+
+    __slots__ = ("code",)
+
+    code: Optional[str]
+
+    @classmethod
+    def of(cls, text: str, code: Optional[str] = None) -> "_BatchFailure":
+        """The failure reading *text*, for the reason *code* (None when it has none)."""
+        failure = cls(text)
+        failure.code = code
+        return failure
+
+
+def _failure_code(failure: Optional[str]) -> Optional[str]:
+    """The reason code ``failure`` carries, or None for a plain text or no failure."""
+    return getattr(failure, "code", None)
+
+
+def _wrote_an_empty_file(code: Any, batch_file: Path) -> str:
+    """The failure for a batch file that holds nothing to grade.
+
+    One text for a file of no bytes and for one that holds only white space, a
+    byte-order mark or ``null``: cfn-lint exited as if it had finished and the file
+    says nothing. That is not the absence "without writing" names.
+    """
+    return f"cfn-lint exited {code} and wrote an empty {batch_file.name}"
 
 
 def _invocation_failure(response: Dict[str, Any]) -> Optional[str]:
@@ -1906,8 +1978,15 @@ class CfnLintScanner(ScannerPluginBase[CfnLintScannerConfig]):
                     # names and once with only their count; and a line naming
                     # every template of a 24,000-character batch was unreadable,
                     # so it names the first few and counts the rest.
+                    #
+                    # The batch file's reason code travels with the failure, so
+                    # the row carries what was wrong with the file (an empty one,
+                    # one that holds no run), under the sentence that counts the
+                    # templates. A failure that is not about the file carries no
+                    # code, and the row says not_evaluated.
+                    code = _failure_code(failure)
                     for name in names:
-                        self.record_unevaluated_target(name)
+                        self.record_unevaluated_target(name, reason=code)
                     self._plugin_log(
                         f"cfn-lint did not evaluate {_named_templates(names)}: "
                         f"{failure}",
@@ -2024,13 +2103,19 @@ class CfnLintScanner(ScannerPluginBase[CfnLintScannerConfig]):
                         exit_codes.append(response.get("returncode"))
                         timed_out = timed_out or bool(response.get("timed_out"))
                         if probe_failure == batch_failure:
+                            # Recorded with the batch's own failure, the code of
+                            # its file included: the text is the batch's and the
+                            # templates were never run.
                             fold(
                                 [shown_by_argument[a] for _, a in remaining],
-                                f"{batch_failure} (read as a failure of the run, "
-                                "not of one template: a probe template with no "
-                                "Metadata failed alike under the same options, "
-                                f"so the {len(remaining)} remaining were not "
-                                "re-run)",
+                                _BatchFailure.of(
+                                    f"{batch_failure} (read as a failure of the "
+                                    "run, not of one template: a probe template "
+                                    "with no Metadata failed alike under the same "
+                                    f"options, so the {len(remaining)} remaining "
+                                    "were not re-run)",
+                                    _failure_code(batch_failure),
+                                ),
                                 None,
                             )
                             continue
@@ -2107,7 +2192,9 @@ class CfnLintScanner(ScannerPluginBase[CfnLintScannerConfig]):
         """One cfn-lint invocation over ``arguments``, written to ``batch_file``.
 
         Returns the failure reason or None, the parsed report or None, and the
-        subprocess response (``{}`` when the runner returned none).
+        subprocess response (``{}`` when the runner returned none). A failure
+        about the batch's file is a ``_BatchFailure``, which carries the reason
+        code for it; any other failure is a plain text.
 
         The file is read through the shared ingest step: the smallest out-of-spec
         part is dropped or rewritten, and the batch's other findings are kept.
@@ -2137,22 +2224,13 @@ class CfnLintScanner(ScannerPluginBase[CfnLintScannerConfig]):
         batch_report = None
         checkpoint = self._ingest_record.checkpoint()
         if failure is None:
-            try:
-                with self._ingest_record.scoped(label):
-                    batch_report = ingest_sarif(
-                        read_json_tolerant(
-                            batch_file.read_bytes(), self._ingest_record
-                        ),
-                        self._ingest_record,
-                        isolate=True,
-                    )
-            except Exception as exc:  # unreadable output is a failed batch
-                failure = f"cfn-lint output was not valid SARIF ({exc})"
-            else:
+            failure, batch_report = self._read_batch_report(batch_file, response, label)
+            if failure is None:
                 # Read into the merged report, so the file has served its purpose;
                 # kept, it sat beside cfn-lint.sarif as a second copy of the
                 # findings, and a later run with fewer batches left stale ones.
-                # One that could not be read stays for a look.
+                # One that could not be read, or that holds no run, stays for a
+                # look.
                 try:
                     batch_file.unlink()
                 except OSError:
@@ -2180,6 +2258,75 @@ class CfnLintScanner(ScannerPluginBase[CfnLintScannerConfig]):
         if failure is not None:
             self._ingest_record.rollback(checkpoint)
         return failure, batch_report, response if isinstance(response, dict) else {}
+
+    def _read_batch_report(
+        self, batch_file: Path, response: Dict[str, Any], label: str
+    ) -> Tuple[Optional[str], Optional[SarifReport]]:
+        """The SARIF cfn-lint wrote to ``batch_file``, or why it cannot be graded.
+
+        Called once the invocation exited as a completed run and left a file with
+        bytes in it (``_batch_failure``), so every failure here is about what the
+        file holds, and each carries the reason code that names it
+        (``_BatchFailure``):
+
+        * a file that holds only white space, a byte-order mark or ``null`` is
+          ``results_empty``. ``read_json_tolerant`` answers None for exactly those,
+          and the words are the ones ``_batch_failure`` uses for a file of no bytes;
+        * bytes that are not UTF-8 JSON, a document nested deeper than the decoder
+          reads (it raises ``RecursionError``), and JSON the shared ingest refuses
+          as not SARIF are ``results_unreadable``. The text names the exception, for
+          the log; the row shows the code, under the sentence that counts the
+          templates left unevaluated;
+        * a log with no run is ``results_no_run``. Every field of a SARIF log is
+          optional, so ``{}`` and a log whose list of runs is empty validate, and
+          they were read as a scan that found nothing, which graded the batch's
+          templates clean. A run is a scan, and a log with none is no scan.
+          cfn-guard refuses the same document. When reading the file changed it and
+          left it with no run, the failure says so, since the log did name a run.
+
+        The caller rolls the ingest record back on any failure, so the repairs made
+        on the way to a refusal are not counted.
+        """
+        code = response.get("returncode")
+        record = self._ingest_record
+        try:
+            with record.scoped(label):
+                document = read_json_tolerant(batch_file.read_bytes(), record)
+                if document is None:
+                    return (
+                        _BatchFailure.of(
+                            _wrote_an_empty_file(code, batch_file),
+                            ReasonCode.RESULTS_EMPTY,
+                        ),
+                        None,
+                    )
+                # The record is the scan's, so an earlier batch's repairs are in it
+                # already: what this document needed is the difference.
+                changed_before = record.repaired + record.left_out
+                report = ingest_sarif(document, record, isolate=True)
+        except Exception as exc:  # unreadable output is a failed batch
+            return (
+                _BatchFailure.of(
+                    f"cfn-lint output was not valid SARIF ({exc})",
+                    ReasonCode.RESULTS_UNREADABLE,
+                ),
+                None,
+            )
+        if report.runs:
+            return None, report
+        repaired = record.repaired + record.left_out > changed_before
+        return (
+            _BatchFailure.of(
+                f"cfn-lint exited {code} with SARIF that holds no run"
+                + (
+                    " once the parts ASH could not read were set aside"
+                    if repaired
+                    else ""
+                ),
+                ReasonCode.RESULTS_NO_RUN,
+            ),
+            None,
+        )
 
     def _attach_resources(
         self,
@@ -2359,6 +2506,15 @@ class CfnLintScanner(ScannerPluginBase[CfnLintScannerConfig]):
         place of the stderr rather than the text unredacted. Required, with no
         default: a default of "redact nothing" let a caller that forgot it print
         the stderr unredacted, the gap the parameter closes.
+
+        After a completed run the file is looked at in three ways. Nothing at the
+        name is a file the tool never wrote (``results_not_written``), and a file
+        of no bytes is an empty one (``results_empty``); each failure carries its
+        code (``_BatchFailure``). Anything else at the name that is not a file (a
+        dangling link, a directory or a FIFO) is something to look at and not the
+        absence that code names: it reads "without writing", as it always has, and
+        carries no code. A link to a regular file is a file here (``is_file`` and
+        ``stat`` follow it), so it is read like the file it points to.
         """
         if not isinstance(response, dict):
             return "cfn-lint did not run"
@@ -2369,6 +2525,13 @@ class CfnLintScanner(ScannerPluginBase[CfnLintScannerConfig]):
         if not _successful_exit(code):
             stderr = _stderr_for_message(response, values)
             return f"cfn-lint exited {code}" + (f": {stderr}" if stderr else "")
-        if not batch_file.is_file() or batch_file.stat().st_size == 0:
-            return f"cfn-lint exited {code} without writing {batch_file.name}"
+        without_writing = f"cfn-lint exited {code} without writing {batch_file.name}"
+        if not os.path.lexists(batch_file):
+            return _BatchFailure.of(without_writing, ReasonCode.RESULTS_NOT_WRITTEN)
+        if not batch_file.is_file():
+            return without_writing
+        if batch_file.stat().st_size == 0:
+            return _BatchFailure.of(
+                _wrote_an_empty_file(code, batch_file), ReasonCode.RESULTS_EMPTY
+            )
         return None

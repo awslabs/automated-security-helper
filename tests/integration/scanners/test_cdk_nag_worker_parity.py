@@ -20,6 +20,11 @@ SARIF with ``exclude_unset=True``, so a field that came back set when it had bee
 would change the report even when its value is the default. Exceptions are compared by
 class name, text, and whether they are a ``YAMLError``.
 
+It also compares the failure's reason code and the ingest record the wrapper made for the
+template: the count of results read, and the summary. The summary alone is None on both
+sides for a template whose report needed no repair, which is every template here, so the
+count is what shows that the record crossed the worker.
+
 Runs only with the [cdk] extra, under --run-integration, the same as
 test_cdk_nag_real_pack.py, and fails rather than skips when ASH_REQUIRE_CDK_EXTRA is set.
 """
@@ -93,7 +98,23 @@ def _outcome(fn, template: Path, outdir: Path):
         ]
         for pack, findings in (response.results or {}).items()
     }
-    return ("response", response.failure, list(results), results)
+    # The record is compared by what it holds, not by identity: the count of results
+    # read, which is there for every template the wrapper read a report for, and the
+    # summary, which is None unless something was noted. None for a response the wrapper
+    # made no record for. Last in the tuple, so the positions above stay as they were.
+    ingest = (
+        None
+        if response.ingest is None
+        else (response.ingest.results_read, response.ingest.summary())
+    )
+    return (
+        "response",
+        response.failure,
+        list(results),
+        results,
+        response.failure_code,
+        ingest,
+    )
 
 
 @pytest.mark.integration
@@ -158,4 +179,8 @@ def test_the_worker_child_answers_what_the_in_process_wrapper_answers(
     assert kinds["broken.yaml"] == "raised" and in_process["broken.yaml"][3] is True
     assert in_process["unmodelable.yaml"][1] is not None
     assert any(findings for findings in in_process["s3.yaml"][3].values())
+    # And that the record is compared for something: the report of a template with
+    # violations listed some, and the count is what the worker's answer has to carry.
+    s3_ingest = in_process["s3.yaml"][5]
+    assert s3_ingest is not None and s3_ingest[0] > 0
     assert not (tmp_path / "b" / ".cdk-nag-worker").exists()

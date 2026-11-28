@@ -26,6 +26,7 @@ from automated_security_helper.core.exceptions import (
     FailureReason,
     ReasonCode,
     ScannerError,
+    reason_of,
 )
 from automated_security_helper.base import scanner_operational_facets as opsf
 from automated_security_helper.base.scanner_facets import (
@@ -2011,10 +2012,13 @@ class CdkNagScanner(ScannerPluginBase[CdkNagScannerConfig]):
                         ASH_LOGGER.debug(f"Not a CloudFormation file: {cfn_file}")
                         continue
 
-                    # What reading this template's validation report repaired: the
-                    # wrapper made the record in its own process, and each template
-                    # is named by its number, never its name. A response without one
-                    # (a worker that repaired nothing) adds nothing.
+                    # What reading this template's validation report repaired, and how
+                    # many results it held: the wrapper made the record in its own
+                    # process, and each template is named by its number, never its
+                    # name. A template whose report needed no repair still brings its
+                    # count, so the scan's total is every template's. A response
+                    # without a record (a stand-in, or a worker of another build)
+                    # adds nothing.
                     repaired = getattr(nag_result_dict, "ingest", None)
                     if isinstance(repaired, IngestRecord):
                         self._ingest_record.absorb(
@@ -2053,7 +2057,16 @@ class CdkNagScanner(ScannerPluginBase[CdkNagScannerConfig]):
                         ):
                             continue
                         self.targets_failed += 1
-                        self.record_unevaluated_target(cfn_file)
+                        # With the reason code the wrapper gave when the failure is the
+                        # validation report's own (it was never written, holds nothing,
+                        # or cannot be read): the row carries that code, under the
+                        # sentence that counts the targets no rule was evaluated
+                        # against. Read with a default, as ``ingest`` is above: a
+                        # stand-in need not carry the field.
+                        self.record_unevaluated_target(
+                            cfn_file,
+                            reason=getattr(nag_result_dict, "failure_code", None),
+                        )
                         # Redacted with the config's environment values: the
                         # wrapper's failure is the worker's own reason text,
                         # which can name a configured value (its timeout reason
@@ -2152,6 +2165,8 @@ class CdkNagScanner(ScannerPluginBase[CdkNagScannerConfig]):
                     reason = unevaluable_template_reason(cfn_file, scan_root)
                     if reason is not None:
                         self.targets_failed += 1
+                        # No code: it is the template that could not be evaluated,
+                        # and the codes that name a results file do not describe it.
                         self.record_unevaluated_target(cfn_file)
                         ASH_LOGGER.error(
                             f"cdk-nag did not evaluate {cfn_file}: {reason}"
@@ -2180,6 +2195,8 @@ class CdkNagScanner(ScannerPluginBase[CdkNagScannerConfig]):
                         ):
                             continue
                         self.targets_failed += 1
+                        # No code, for the reason given at the first of these sites:
+                        # the worker raised, and no results file is the problem.
                         self.record_unevaluated_target(cfn_file)
                         described = error_text(e, self._environment_values())
                         ASH_LOGGER.error(
@@ -2308,7 +2325,17 @@ class CdkNagScanner(ScannerPluginBase[CdkNagScannerConfig]):
                     # --debug: a scanner failing on every template produced no operator-visible
                     # signal anywhere.
                     self.targets_failed += 1
-                    self.record_unevaluated_target(cfn_file)
+                    # A raise site of this scanner's own that gave its error a reason
+                    # (the wrapper that did not import, above) keeps its code: the
+                    # error is caught here per template, so the code would otherwise
+                    # end as ``not_evaluated``. Only the code crosses. The row's
+                    # sentence is the one that counts the unevaluated targets. An
+                    # error with no reason passes none.
+                    own_reason = reason_of(e)
+                    self.record_unevaluated_target(
+                        cfn_file,
+                        reason=own_reason.code if own_reason is not None else None,
+                    )
                     # error_text with the config's environment values: the
                     # exception can name a configured value, and this text goes
                     # to ash.log and the SARIF exitCodeDescription.

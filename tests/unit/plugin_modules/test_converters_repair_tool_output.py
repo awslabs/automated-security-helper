@@ -824,6 +824,9 @@ def test_cdk_nag_a_report_that_needs_no_repair_makes_no_note(tmp_path):
     _violations_from_validation_report(path, record=record)
 
     assert record.is_empty
+    # No note, and still a record: it holds the count of violations the report listed,
+    # which is what crosses the worker in place of a summary.
+    assert record.results_read == 1
 
 
 def test_cdk_nag_the_reader_repairs_when_no_record_is_given(tmp_path):
@@ -847,7 +850,8 @@ def test_cdk_nag_the_record_crosses_from_the_worker_to_the_scanner(tmp_path):
 
     assert read_back.ingest is not None
     assert read_back.ingest.summary() == record.summary()
-    # An answer with no record (a worker of another build, a clean run) has none.
+    # An answer with no record at all (a response the wrapper made none for, or a worker
+    # of another build) has none.
     assert (
         cdk_nag_worker._response_from(
             json.loads(
@@ -860,6 +864,22 @@ def test_cdk_nag_the_record_crosses_from_the_worker_to_the_scanner(tmp_path):
         ).ingest
         is None
     )
+    # A clean run made a record too: it noted nothing and held three results, and the
+    # count crosses, though a summary of a record with no note is None.
+    clean = IngestRecord()
+    clean.results_read = 3
+    clean_back = cdk_nag_worker._response_from(
+        json.loads(
+            json.dumps(
+                cdk_nag_worker._answer_for_response(
+                    CdkNagWrapperResponse(results={}, failure=None, ingest=clean)
+                )
+            )
+        )
+    )
+    assert clean_back.ingest is not None
+    assert clean_back.ingest.results_read == 3
+    assert clean_back.ingest.summary() is None
 
 
 @pytest.fixture

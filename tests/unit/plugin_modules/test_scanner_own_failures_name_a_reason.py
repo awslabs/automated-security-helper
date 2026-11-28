@@ -24,9 +24,11 @@ Presence at every raise site is checked in
 are: the code, and a sentence that names a count or an option and holds none of
 what the failure's own message quotes.
 
-The one raise site left to that test alone is the guard in the cdk-nag scanner's
-template loop for a wrapper that failed to import: its per-file handler records the
-target as failed, so no reason reaches a report from it.
+The one raise site not driven here is the guard in the cdk-nag scanner's template
+loop for a wrapper that failed to import: its per-file handler records the target as
+unevaluated with the guard's own reason, so the row carries it. The row-level test
+for it is
+``tests/unit/plugin_modules/ash_builtin/test_a_cdk_nag_template_that_is_the_problem_names_its_reason.py``.
 """
 
 from __future__ import annotations

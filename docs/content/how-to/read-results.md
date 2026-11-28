@@ -265,9 +265,17 @@ their own file give fewer of them:
   the re-scan report that cannot be read. The row is `ERROR` for each of these, whatever
   the first report found, because the findings that the ignore file hides would
   otherwise go unreported.
-- cdk-nag and cfn-lint give none of these. A template whose result they cannot use is
-  reported as a target no rule was evaluated against, and a cfn-lint file that holds no
-  SARIF run reads as a scan that found nothing.
+- cdk-nag and cfn-lint read one report for each template or batch of templates, and
+  neither gives `results_too_large`. A report that was never written, is empty, cannot be
+  read, or holds no run gives the matching code, and the row's sentence counts the
+  templates no rule was evaluated against (see below). A cfn-lint file that holds no
+  SARIF run used to read as a scan that found nothing, and is now `ERROR` with
+  `results_no_run`. cdk-nag's report is not SARIF, so for it `results_unreadable` means
+  the validation report could not be read, and `results_no_run` means it lists no
+  plugin. A pack that failed gives no code, and neither do the other failures that come
+  before any report is written, except a cdk-nag wrapper that could not be imported,
+  which gives `module_import_failed`. A link that points nowhere, or a directory, where
+  the report should be gives none either; the row says `not_evaluated`.
 - semgrep and opengrep also write a list of the files they scanned, which is not the
   results file. When that list is missing, empty, not JSON, nested deeper than ASH
   reads, larger than 64 MiB, not a regular file, without a `paths` object, or cannot be
@@ -287,6 +295,18 @@ their own file give fewer of them:
   document nested deeper than ASH reads, or only a byte-order mark. When only some
   chunks cannot be read, their Dockerfiles are targets no rule was evaluated against,
   and the findings of the other chunks are kept.
+
+For cdk-nag and cfn-lint, which read one report for each template or batch of templates,
+one report can be the problem while the others are fine. The row then carries the first
+code such a report gave, under a sentence that counts the templates no rule was
+evaluated against, as in `no rule was evaluated against 1 of its target(s)`, and the
+row's `errors` name each of them. The sentence is the count because the code speaks for
+one report and the scan may have graded the rest. A row that is `FAILED` on a finding
+keeps no reason. A timeout in the same pass takes the row's reason over from these: it is
+`timed_out`, or `could_not_stop` when ASH could not stop the tool, and the lines about
+the unevaluated templates and any left-out results stay in the row's `errors`. A row
+that is `ERROR` for another cause, such as a stale content database, keeps that cause's
+reason.
 
 Some scanners also name the failures of their own checks, such as a
 config file that does not exist or that ASH will not run the tool with, an ignore file
