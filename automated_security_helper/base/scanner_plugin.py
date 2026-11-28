@@ -2369,6 +2369,30 @@ class ScannerPluginBase(PluginBase, Generic[T]):
             ),
         )
 
+    def _refuse_a_report_with_no_run(self, report: SarifReport) -> None:
+        """Raise ``results_no_run`` when the SARIF the tool wrote holds no run.
+
+        For a scanner that overrides ``scan()`` and reads its own SARIF: call it where
+        the report has been read, as ``_graded_results`` does for the template. Every
+        field of a SARIF log is optional, so ``{}`` and a log whose list of runs is
+        empty validate, and a run is a scan: a log with none is no scan, not a scan
+        that found nothing. Returned as it was, such a report is refused by the scan
+        phase as ``result_ungradable``, a reason about the result ASH was handed,
+        where the results page tells a reader that a results file that holds no SARIF
+        run is ``results_no_run``. The row's status is ERROR either way.
+
+        A report that reading the file left with no run only because parts were set
+        aside is refused first, in the words of
+        ``_refuse_a_repaired_report_with_no_run``.
+        """
+        self._refuse_a_repaired_report_with_no_run(report)
+        if report.runs:
+            return
+        raise ScannerError(
+            "its results file holds no SARIF run, so there is nothing to grade",
+            reason=FailureReason(ReasonCode.RESULTS_NO_RUN),
+        )
+
     def _with_the_ingest_note(self, extras: Dict[str, Any]) -> Dict[str, Any]:
         """*extras* with the warning for what reading the report repaired.
 
@@ -2976,12 +3000,13 @@ class ScannerPluginBase(PluginBase, Generic[T]):
 
         try:
             raw = self._read_results_file(results_file)
-        except json.JSONDecodeError as e:
+        except (json.JSONDecodeError, RecursionError) as e:
             # What the file holds, not whether it is there: a document that is not
-            # valid JSON is a results file ASH cannot read, and says so the way
-            # the ingest below does. Only this error: a missing file keeps raising
-            # as it is, for _scan_failure_reason, and a file too large to read
-            # raises with a reason of its own.
+            # valid JSON, or is nested deeper than the decoder reads, is a results
+            # file ASH cannot read, and says so the way the ingest below does. Only
+            # these errors: a missing file keeps raising as it is, for
+            # _scan_failure_reason, and a file too large to read raises with a
+            # reason of its own.
             raise self._results_unreadable_error(e) from e
         if raw is None:
             # Empty result file: defer to _handle_empty_results, which raises

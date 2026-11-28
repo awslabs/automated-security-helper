@@ -7,6 +7,9 @@ template read the file with ``_read_results_file`` outside the handler that reco
 JSON gave a row with no reason: json's own error went up as it was and the row had
 nothing to show but the first sentence of its text.
 
+A document nested deeper than the decoder reads is the same problem: the decoder gives up
+with a ``RecursionError``, which is not json's own error, and the handler named only json's.
+
 Both templates share the grading tail, so the rows below run ``scan()`` and
 ``scan_image()`` through the scan phase's executor. Controls: a document that is valid
 JSON but not SARIF still gives ``results_unreadable`` through the ingest, in the same
@@ -52,6 +55,11 @@ NOT_JSON = {
     "plain text": b"json-tool: the scan failed",
     "an XML document": b"<sarif><runs/></sarif>",
 }
+
+#: A document nested deeper than the decoder reads. It gives up with a ``RecursionError``
+#: and not a ``JSONDecodeError``, and the handler named only the second, so the row
+#: had no reason.
+TOO_DEEP = b"[" * 100_000 + b"]" * 100_000
 
 #: Valid JSON that is not a SARIF log: the ingest refuses it, not the read.
 NOT_SARIF = b'{"unrelated": true}'
@@ -149,6 +157,19 @@ def test_a_results_file_that_is_not_json_gives_results_unreadable(
     name, image, tmp_path, monkeypatch
 ):
     row = _row(tmp_path, monkeypatch, NOT_JSON[name], image=image)
+
+    assert row.status == ScannerStatus.ERROR, (row.status, row.errors)
+    assert (row.error_reason_code, row.error_reason) == UNREADABLE
+    assert any("not SARIF ASH can read" in str(error) for error in row.errors), (
+        row.errors
+    )
+
+
+@KINDS
+def test_a_results_file_nested_deeper_than_the_decoder_reads_gives_results_unreadable(
+    image, tmp_path, monkeypatch
+):
+    row = _row(tmp_path, monkeypatch, TOO_DEEP, image=image)
 
     assert row.status == ScannerStatus.ERROR, (row.status, row.errors)
     assert (row.error_reason_code, row.error_reason) == UNREADABLE

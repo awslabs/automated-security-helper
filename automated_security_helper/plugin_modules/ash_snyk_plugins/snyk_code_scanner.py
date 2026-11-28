@@ -3,6 +3,7 @@
 
 from contextlib import ExitStack
 from datetime import datetime, timezone
+import json
 import logging
 import os
 import re
@@ -939,8 +940,11 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
         Returns:
             The SarifReport Snyk wrote; True for an empty target; False when snyk
             cannot run; None when a link that leads nowhere is all the results path
-            holds. A run that ended without writing its file is refused instead, as
-            ``results_not_written``.
+            holds. A results file that cannot be graded is refused instead, with the
+            reason that says which way: ``results_not_written`` for a run that ended
+            without writing it, ``results_empty``, ``results_no_run`` for SARIF that
+            holds no run, and ``results_unreadable`` for a document that is not valid
+            JSON or not SARIF.
         """
         # No claim until this target's run makes one (exit 3 below), so the count
         # from an earlier target is never read as this one's. The exit code too:
@@ -1184,8 +1188,18 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
                 # Read as bytes and parsed tolerantly: a byte-order mark, a byte
                 # that is not UTF-8 and a control character inside a string are
                 # read as the tool meant them and noted on the scanner's record.
-                with open(results_file, mode="rb") as f:
-                    scanner_results = read_json_tolerant(f.read(), self._ingest_record)
+                try:
+                    with open(results_file, mode="rb") as f:
+                        scanner_results = read_json_tolerant(
+                            f.read(), self._ingest_record
+                        )
+                except (json.JSONDecodeError, RecursionError) as e:
+                    # What the file holds, not whether it is there: a document that
+                    # is not valid JSON, or is nested deeper than the decoder reads,
+                    # is a results file ASH cannot read, and says so as the template
+                    # does. Only these errors: a read that fails for another reason
+                    # keeps going to the handler below.
+                    raise self._results_unreadable_error(e) from e
                 if scanner_results is None:
                     # An empty file (or a byte-order mark and nothing else) is said
                     # to be empty, not read as a report that holds no results.
@@ -1230,7 +1244,7 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
                         ),
                     )
                 self._say_what_the_ingest_repaired(target_type)
-                self._refuse_a_repaired_report_with_no_run(sarif_report)
+                self._refuse_a_report_with_no_run(sarif_report)
 
                 # Attach scanner details for proper identification
                 sarif_report = attach_scanner_details(

@@ -2079,15 +2079,17 @@ class FerretScanScanner(ScannerPluginBase[FerretScannerConfig]):
         """Execute Ferret scan and return results.
 
         Return convention (matches all built-in ASH scanners):
-            SarifReport — happy path, validated SARIF
+            SarifReport — happy path, validated SARIF that holds a run
             True        — nothing to scan (empty/missing target)
             False       — _pre_scan failed or dependencies not satisfied
             None        — a link that leads nowhere is all the results path holds
             raise ScannerError — fatal failure: a run that ended without writing
-                                 its results file (results_not_written) and a
-                                 results file that is not SARIF ASH can read
-                                 (never the raw document, which would reach the
-                                 reports unmasked)
+                                 its results file (results_not_written), a
+                                 results file that is empty (results_empty) or
+                                 holds no SARIF run (results_no_run), and one
+                                 that is not SARIF ASH can read
+                                 (results_unreadable; never the raw document,
+                                 which would reach the reports unmasked)
 
         How ASH records each of these is decided in
         ``core/phases/scanner_executor.py`` (``ScannerExecutor._execute_scanner``).
@@ -2448,7 +2450,7 @@ class FerretScanScanner(ScannerPluginBase[FerretScannerConfig]):
                 # read as the tool meant them and noted on the scanner's record.
                 with open(results_file, "rb") as f:
                     scanner_results = read_json_tolerant(f.read(), self._ingest_record)
-            except json.JSONDecodeError as e:
+            except (json.JSONDecodeError, RecursionError) as e:
                 self._plugin_log(
                     f"Failed to parse Ferret output as JSON: {e}",
                     target_type=target_type,
@@ -2499,7 +2501,7 @@ class FerretScanScanner(ScannerPluginBase[FerretScannerConfig]):
                     reason=FailureReason(ReasonCode.RESULTS_UNREADABLE),
                 )
             self._say_what_the_ingest_repaired(target_type)
-            self._refuse_a_repaired_report_with_no_run(sarif_report)
+            self._refuse_a_report_with_no_run(sarif_report)
 
             # Attach scanner details
             sarif_report = attach_scanner_details(

@@ -632,29 +632,33 @@ def test_exit_code_one_without_a_results_file_is_not_a_clean_scan(
 
 
 @pytest.mark.unit
-def test_unreadable_results_file_is_wrapped_in_scanner_error(
+def test_unreadable_results_file_is_refused_with_the_reason(
     scanner, snyk_on_path, populated_source, subprocess_double
 ):
-    """A file that is not JSON is read before the try block that refuses a document
-    that is not SARIF, so it surfaces as the scan failing with the decoder's own
-    text, not as "not SARIF ASH can read"."""
+    """A file that is not JSON is refused as a results file ASH cannot read.
+
+    It used to reach the catch-all as the decoder's own error, so the row said only
+    that the scan failed. The refusal carries the reason and still names what the
+    decoder found, which quotes none of the file.
+    """
 
     def _write_invalid_json(self, command, **kwargs):
         destination = next(
             arg.split("=", 1)[1] for arg in command if arg.startswith(SARIF_OUTPUT_FLAG)
         )
-        # read_json_tolerant() happens before the try block that refuses a document.
         Path(destination).write_text("{not valid json at all", encoding="utf-8")
         return {"stdout": "", "stderr": "", "returncode": 0}
 
     subprocess_double.side_effect = _write_invalid_json
 
     with pytest.raises(
-        ScannerError, match="Snyk Code scan failed: Expecting property name"
+        ScannerError,
+        match="Snyk Code scan failed: its results file is not SARIF ASH can read",
     ) as raised:
         scanner.scan(target=populated_source, target_type="source")
 
-    assert "not SARIF ASH can read" not in str(raised.value)
+    assert reason_of(raised.value) == FailureReason(ReasonCode.RESULTS_UNREADABLE)
+    assert "Expecting property name" in str(raised.value)
 
 
 # ---------------------------------------------------------------------------

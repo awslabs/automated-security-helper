@@ -1,6 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
@@ -487,8 +488,11 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
         Returns:
             The SarifReport trivy wrote; True for an empty target; False when trivy
             cannot run; None when a link that leads nowhere is all the results path
-            holds. A run that ended without writing its file is refused instead, as
-            ``results_not_written``.
+            holds. A results file that cannot be graded is refused instead, with the
+            reason that says which way: ``results_not_written`` for a run that ended
+            without writing it, ``results_empty``, ``results_no_run`` for SARIF that
+            holds no run, and ``results_unreadable`` for a document that is not valid
+            JSON or not SARIF.
         """
         # Per target; see ScannerPluginBase.scan(). The tool lines too: a failed
         # converted-target run otherwise records the source target's stderr as its
@@ -679,8 +683,18 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
                 # Read as bytes and parsed tolerantly: a byte-order mark, a byte
                 # that is not UTF-8 and a control character inside a string are
                 # read as the tool meant them and noted on the scanner's record.
-                with open(results_file, mode="rb") as f:
-                    scanner_results = read_json_tolerant(f.read(), self._ingest_record)
+                try:
+                    with open(results_file, mode="rb") as f:
+                        scanner_results = read_json_tolerant(
+                            f.read(), self._ingest_record
+                        )
+                except (json.JSONDecodeError, RecursionError) as e:
+                    # What the file holds, not whether it is there: a document that
+                    # is not valid JSON, or is nested deeper than the decoder reads,
+                    # is a results file ASH cannot read, and says so as the template
+                    # does. Only these errors: a read that fails for another reason
+                    # keeps going to the handler below.
+                    raise self._results_unreadable_error(e) from e
                 if scanner_results is None:
                     # An empty file (or a byte-order mark and nothing else) is said
                     # to be empty, not refused as a document that is not SARIF.
@@ -708,7 +722,7 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
                         reason=FailureReason(ReasonCode.RESULTS_UNREADABLE),
                     )
                 self._say_what_the_ingest_repaired(target_type)
-                self._refuse_a_repaired_report_with_no_run(sarif_report)
+                self._refuse_a_report_with_no_run(sarif_report)
                 sarif_report = self._attach_package_identity(sarif_report, target)
                 sarif_report = self._attach_misconfig_resources(
                     sarif_report, final_args
