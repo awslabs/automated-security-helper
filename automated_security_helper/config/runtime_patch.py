@@ -1703,13 +1703,18 @@ def _as_written(base: AshConfig, rewrites: Any, document: Any) -> Any:
     made of one reference's text (``output_formats: ${VAR}``) is recorded as the
     reference, as the results file records it (``for_results``): a ``test`` op
     at the list, or at one of its entries, then answers every guess of the names
-    alike. Recorded as the names, it told a right guess from a wrong one."""
+    alike. Recorded as the names, it told a right guess from a wrong one.
+
+    With no rewrite standing (the base has none, or the ops so far dropped the
+    last), the document is still recorded: a string, key or set member that
+    still carries the loader's mark is compared as the reference its own mark
+    carries, as record_of_config writes one no rewrite describes. Given back as
+    it was, such a value was compared as itself, and a ``test`` op there told a
+    right guess from a wrong one."""
     from automated_security_helper.config.config_validator import record_of_config
 
-    if not rewrites:
-        return document
     shim = base.model_copy()
-    shim._written_references = list(rewrites)
+    shim._written_references = list(rewrites or ())
     return record_of_config(shim, document, for_results=True)
 
 

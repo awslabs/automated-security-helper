@@ -1071,3 +1071,60 @@ def test_a_test_op_at_a_bases_value_beside_its_own_keys_twin_answers_the_same_fo
         assert select(ops_for(wrong))["success"] is False, (
             "the control: the wrong guess was not refused"
         )
+
+
+def test_a_test_op_at_a_marked_value_no_rewrite_describes_answers_the_same_for_any_guess():
+    """A ``test`` op compares the configuration as its files wrote it. Where the
+    base holds a value the loader marked as read from the environment (an external
+    plugin's section keeps it as the loader gave it) and no rewrite of the base
+    describes it, the op compares the reference that mark carries, as the results
+    file's record writes such a value, so a right guess and a wrong one are refused
+    alike. Built directly, through apply_runtime_patch: no load is known to leave a
+    base with a marked value and no rewrite at all, so the cell pins the comparison
+    itself. The control is the same base with the value unmarked: the op compares
+    the value, so a right guess passes and a wrong one is refused."""
+    from automated_security_helper.config.ash_config import (
+        AshConfig,
+        RuntimeOverridesConfig,
+    )
+    from automated_security_helper.config.runtime_patch import (
+        RuntimePatchDeniedError,
+        apply_runtime_patch,
+    )
+    from automated_security_helper.utils.redacted_model import env_resolved_scalar
+
+    path = "/scanners/my-scanner/options/api-url"
+    allowlist = RuntimeOverridesConfig(
+        enabled=True,
+        allowed_paths=[path],
+        denied_paths=[],
+        replace_default_denied_paths=True,
+    )
+
+    def answer(value: str, guess: str) -> str:
+        base = AshConfig.model_validate(
+            {"scanners": {"my-scanner": {"options": {"api-url": value}}}}
+        )
+        assert not base._written_references, "the base was built with a rewrite"
+        try:
+            apply_runtime_patch(
+                base,
+                [{"op": "test", "path": path, "value": guess}],
+                allowlist=allowlist,
+            )
+        except RuntimePatchDeniedError as exc:
+            # The refusal names the op and its path, never its value.
+            return str(exc)
+        return "bound"
+
+    marked = env_resolved_scalar(PROJECT, "ASH_PROBE_PROJECT")
+    # A boolean each, so a failure does not print the value.
+    assert answer(marked, PROJECT) == answer(marked, OTHER), (
+        "the op tells a right guess from a wrong one"
+    )
+    assert answer(marked, PROJECT) != "bound", "the right guess bound the base"
+    # The control: unmarked, the value is compared as itself.
+    assert answer(PROJECT, PROJECT) == "bound", (
+        "the control: the right guess was refused"
+    )
+    assert answer(PROJECT, OTHER) != "bound", "the control: the wrong guess bound"
