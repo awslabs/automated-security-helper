@@ -18,7 +18,12 @@ its release cannot run.
 
 The bump that moves the pin to 3.9 turns the check around. The text must then name the
 subject spelling and no ``ash scan`` without one, so the sources change in the release's
-own commit, and the plugin cannot ship the older command with a new pin.
+own commit, and the plugin cannot ship the older command with a new pin. Then
+``ash scan --workspace FILE`` is a scan without one too, since 3.9 has the workspace
+subject; the image and remote-repository forms have no subject yet, so a command that
+names ``--image`` or ``--source-git`` is not. ``./ash``, the container wrapper at the
+root of a checkout, hands its words to the ASH inside the container, so its commands
+are read as ``ash``'s are.
 
 What is asserted
 ----------------
@@ -144,7 +149,7 @@ ROWS = [
     ("the user runs `ash scan --mode container`", SUBJECTLESS_SCAN, 1),
     ("the user runs `ash scan`", SUBJECTLESS_SCAN, 1),
     ("the user runs `ash scan fs --mode container`", SUBJECTLESS_SCAN, 0),
-    ("a workspace: `ash scan --workspace f.code-workspace`", SUBJECTLESS_SCAN, 0),
+    ("a workspace: `ash scan --workspace f.code-workspace`", SUBJECTLESS_SCAN, 1),
     ("an image: `ash scan --image app:1`", SUBJECTLESS_SCAN, 0),
     ("the user runs `dash scan --mode container`", SUBJECTLESS_SCAN, 0),
     # A command on two lines joined by a backslash, and a list of arguments.
@@ -161,9 +166,38 @@ ROWS = [
     ('cmd = ["ash", "scan", "--only-scanners", "bandit"]', NEWER_OPTION, 1),
     ('cmd = ["ash", "scan", "--mode", "container"]', SUBJECTLESS_SCAN, 1),
     ('cmd = ["ash", "scan", "fs", "."]', SUBJECTLESS_SCAN, 0),
-    ('cmd = ["ash", "scan", "--workspace", "w.code-workspace"]', SUBJECTLESS_SCAN, 0),
+    ('cmd = ["ash", "scan", "--workspace", "w.code-workspace"]', SUBJECTLESS_SCAN, 1),
     ("the user runs ash \\\n  scan --mode container", SUBJECTLESS_SCAN, 1),
     ("the user runs ash \\\n  scan fs .", SUBJECTLESS_SCAN, 0),
+    # 3.9 has the workspace subject, so a scan that names a workspace option instead
+    # is one without a subject, `--workspace-config` as much as `--workspace`. The
+    # image and the remote-repository forms have no subject yet: a command that names
+    # one of their options is not this, `--image-archive` and `--image-layout` included.
+    (
+        "a policy: `ash scan --workspace-config w.json --mode local`",
+        SUBJECTLESS_SCAN,
+        1,
+    ),
+    (
+        "the subject: `ash scan workspace w.code-workspace --workspace-config p.yaml`",
+        SUBJECTLESS_SCAN,
+        0,
+    ),
+    ("an archive: `ash scan --image-archive app.tar`", SUBJECTLESS_SCAN, 0),
+    (
+        "a repository: `ash scan --source-git https://example.invalid/r.git`",
+        SUBJECTLESS_SCAN,
+        0,
+    ),
+    # Before the bump the check reads what 3.8 lacks, and `--workspace` is 3.8's own
+    # spelling of a workspace scan.
+    ("a workspace: `ash scan --workspace f.code-workspace`", NEWER_SPELLING, 0),
+    # `./ash`, the container wrapper, takes the spellings of the ASH inside it; a path
+    # to some other `ash` is not it.
+    ("the user runs `./ash scan --offline`", SUBJECTLESS_SCAN, 1),
+    ("the user runs `./ash scan fs --offline`", SUBJECTLESS_SCAN, 0),
+    ("the user runs `./ash scan fs --offline`", NEWER_SPELLING, 1),
+    ("the user runs `../ash scan --offline`", SUBJECTLESS_SCAN, 0),
 ]
 
 

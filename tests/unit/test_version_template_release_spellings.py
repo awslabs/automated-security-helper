@@ -448,6 +448,18 @@ ROWS = [
     ('["dash", "scan", "fs"]', '["dash", "scan", "fs"]'),
     ('["ash", "scan", "fsck"]', '["ash", "scan", "fsck"]'),
     ('["ash", "scan", "--mode", "local"]', '["ash", "scan", "--mode", "local"]'),
+    # `./ash`, the container wrapper at the root of a checkout, reads `--source-dir`
+    # and `--offline` itself and passes the rest of the command to the ASH inside the
+    # container (lines 1022-1040 and 2009-2026 of `git show v3.8.0:ash`), so it takes
+    # the spellings of its release and is rewritten as `ash` is. A path to some other
+    # `ash` is left alone.
+    ("`./ash scan fs --offline`", "`./ash scan --offline`"),
+    ("./ash scan fs . --output-dir out", "./ash scan --source-dir . --output-dir out"),
+    ("./ash scan --only-scanners bandit", "./ash scan --scanners bandit"),
+    ("./ash results report", "./ash report"),
+    ("./ash container build", "./ash build-image"),
+    ("../ash scan fs .", "../ash scan fs ."),
+    ("tools/ash scan fs .", "tools/ash scan fs ."),
 ]
 
 
@@ -725,6 +737,16 @@ DETECTOR_ROWS = [
     ('["ash", "scan", "workspace", "services.code-workspace"]', 1),
     ("ash scan --workspace services.code-workspace", 0),
     ("ash scan workspaces", 0),
+    # `./ash`, the container wrapper, takes the spellings of its release (the rows
+    # above), so the detectors read it as they read `ash`. No other path to an `ash`
+    # is read.
+    ("`./ash scan fs --offline`", 1),
+    ("./ash results report", 1),
+    ("./ash container build", 1),
+    ("./ash scan --only-scanners bandit", 1),
+    ("./ash scan --offline", 0),
+    ("../ash scan fs .", 0),
+    ("tools/ash scan fs .", 0),
 ]
 
 
@@ -735,6 +757,27 @@ DETECTOR_ROWS = [
 )
 def test_the_detector_on_planted_text(text, count):
     assert len(_newer_spellings(text)) == count, text
+
+
+#: The words a command names ASH by. The detectors read the newer spellings after each,
+#: and a render for 3.8.0 writes the older ones: ``ashv3`` is the name the pre-commit
+#: hooks install, and ``./ash`` is the container wrapper at the root of a checkout.
+ASH_COMMAND_WORDS = ("ash", "ashv3", "./ash")
+#: Words that end in ``ash`` and name another program, or a path to one.
+NOT_ASH_COMMAND_WORDS = ("dash", "flash", "../ash", "tools/ash", "/usr/local/bin/ash")
+
+
+@pytest.mark.parametrize("word", ASH_COMMAND_WORDS + NOT_ASH_COMMAND_WORDS)
+def test_the_detectors_and_the_render_read_the_same_command_words(word):
+    """A command word the detectors read and the render leaves is a page the checks
+    flag and no render fixes; one the render rewrites and the detectors do not read is
+    a spelling no check holds. So the two read the same words."""
+    command = f"{word} scan fs --offline"
+    older = f"{word} scan --offline"
+    detected = len(_newer_spellings(command)) == 1
+    respelled = MODULE.spellings_for_release(command, "3.8.0") == older
+    expected = word in ASH_COMMAND_WORDS
+    assert (detected, respelled) == (expected, expected), word
 
 
 @pytest.mark.parametrize(
@@ -881,6 +924,25 @@ def test_a_committed_page_names_only_the_spellings_of_the_release_it_pins(target
         f"{target} pins ASH {release}, which does not read these commands; render "
         "it with scripts/version_template_manager.py generate:\n  " + "\n  ".join(found)
     )
+
+
+CONTAINER_PAGE = REPO_ROOT / "docs" / "content" / "how-to" / "run-in-a-container.md"
+
+
+def test_the_container_page_spells_the_wrappers_offline_scan_for_its_release():
+    """The page names ``./ash scan fs --offline`` in an inline span. The 3.8.0 wrapper
+    reads ``--offline`` itself and passes the rest of the command to the scan inside
+    the container, and 3.8.0's ``scan`` takes no ``fs`` and refuses it as a usage
+    error. So the page pinned to 3.8.0 says ``./ash scan --offline``, and the template
+    keeps the 3.9 spelling."""
+    release = _packaged_release()
+    if release_tuple(release) >= SUBJECTS_RELEASE:
+        pytest.skip(f"the current release, {release}, reads every newer spelling")
+    template = CONTAINER_PAGE.with_name(CONTAINER_PAGE.name + MANAGER.template_suffix)
+    assert "`./ash scan fs --offline`" in template.read_text(encoding="utf-8")
+    page = CONTAINER_PAGE.read_text(encoding="utf-8")
+    assert "`./ash scan --offline`" in page
+    assert "`./ash scan fs --offline`" not in page
 
 
 def _newer_selection(text: str) -> list[str]:
