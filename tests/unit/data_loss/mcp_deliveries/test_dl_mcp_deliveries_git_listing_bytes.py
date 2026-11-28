@@ -61,16 +61,20 @@ NOT_UTF8_REASON = (
     "with is not the one it makes"
 )
 
-# The stand-in is told, as literals of this script, what the clone writes (path
-# bytes and content bytes), what the clone says on stderr and what a listing of the
-# paths writes. Its step is the first of those words in its argv.
+# The stand-in is one fixed script. What the clone writes (path bytes and content
+# bytes), what the clone says on stderr and what a listing of the paths writes are
+# Python literals in a file beside it, which the script parses and never runs. Its
+# step is the first of the words in STEPS that its argv holds.
 _STAND_IN_GIT = """\
+import ast
 import os
 import sys
 
-FILES = {files!r}
-CLONE_STDERR = {clone_stderr!r}
-LISTING = {listing!r}
+LITERALS = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "stand-in-git-literals.txt"
+)
+with open(LITERALS, encoding="utf-8") as given:
+    FILES, CLONE_STDERR, LISTING = ast.literal_eval(given.read())
 STEPS = ("clone", "rev-parse", "fetch", "checkout", "ls-files")
 argv = sys.argv[1:]
 step = next((arg for arg in argv if arg in STEPS), None)
@@ -112,6 +116,7 @@ def delivery_environment(tmp_path, monkeypatch) -> Iterator[Path]:
 def stand_in_git(tmp_path, monkeypatch):
     """Names the stand-in git as the delivery's git, once it is told what to write."""
     script = tmp_path / "stand-in-git.py"
+    literals = tmp_path / "stand-in-git-literals.txt"
 
     def install(
         *,
@@ -119,12 +124,10 @@ def stand_in_git(tmp_path, monkeypatch):
         clone_stderr: bytes = b"",
         listing: bytes = b"",
     ) -> None:
-        script.write_text(
-            _STAND_IN_GIT.format(
-                files=list(files), clone_stderr=clone_stderr, listing=listing
-            ),
-            encoding="utf-8",
+        literals.write_text(
+            repr((list(files), clone_stderr, listing)), encoding="utf-8"
         )
+        script.write_text(_STAND_IN_GIT, encoding="utf-8")
         monkeypatch.setattr(sd, "_GIT_ARGV", (sys.executable, str(script)))
 
     return install
