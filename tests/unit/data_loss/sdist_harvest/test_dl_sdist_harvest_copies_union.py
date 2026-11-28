@@ -21,7 +21,9 @@ of more than 4300 digits is such a copy: ``tomllib`` refuses it with a plain
 ``ValueError``, which is not a ``TOMLDecodeError``.
 """
 
+import errno
 import json
+import tarfile
 import tomllib
 
 import pytest
@@ -117,6 +119,18 @@ CARGO_BIG = b"".join(
         b"weight = " + BIG_INTEGER.encode() + b"\n",
     ]
 )
+#: A Cargo.lock copy for the rows in which one copy's read fails. It starts with a
+#: comment that carries the canary and holds a package no other copy holds, so a
+#: harvest that read it would show it.
+CARGO_UNREAD = b"".join(
+    [
+        b"# " + CANARY.encode() + b"\n",
+        b'version = 3\n\n[[package]]\nname = "unread"\nversion = "9.9.9"\n',
+    ]
+)
+#: The go.sum copy for the same rows: one line that no other copy holds, with the
+#: canary in it.
+GO_UNREAD = f"example.test/unread v9.9.9 h1:{CANARY}=\n".encode()
 SUBJECT = "sdist pkg-1.0.0.tar.gz"
 NPM_NAME = "pkg-1.0.0/package-lock.json"
 CARGO_NAME = "pkg-1.0.0/Cargo.lock"
@@ -706,3 +720,141 @@ def test_a_value_error_in_one_merge_keeps_its_copies_whole_and_the_rest_merged(
     assert len(_duplicates(capture)) == 3
     assert not _collisions(capture)
     assert_not_echoed(ash_messages(capture), CANARY)
+
+
+def _fail_the_read_of_copy(monkeypatch, name, number, error):
+    """Make the read of one copy of the member *name* raise *error*, and no other read.
+
+    The copy is the *number*-th member of that name in the archive, counted from 1.
+    It is found by its place in the archive, never by its bytes. Every other member
+    is read by the real ``extractfile``. Returns the numbers of the copies whose read
+    raised, so a row can check that it fired.
+    """
+    real_extractfile = tarfile.TarFile.extractfile
+    raised = []
+
+    def read_and_fail(*_args, **_kwargs):
+        raised.append(number)
+        raise error
+
+    def extractfile_and_fail(self, member):
+        handle = real_extractfile(self, member)
+        named = [found for found in self.getmembers() if found.name == name]
+        failing = named[number - 1] if number <= len(named) else None
+        if handle is not None and member is failing:
+            handle.read = read_and_fail
+        return handle
+
+    monkeypatch.setattr(tarfile.TarFile, "extractfile", extractfile_and_fail)
+    return raised
+
+
+def _failed_reads(capture):
+    """The lines that name a copy dropped because its read raised."""
+    return [
+        text
+        for text in _messages(capture)
+        if "is not harvested: reading it raised" in text
+    ]
+
+
+def _assert_the_failed_copy_is_named(capture, name, number, error_type):
+    """One line names the copy whose read raised: its member, its number and the
+    error's type. No message holds the canary, which is in the copy's bytes and in
+    the error's text."""
+    assert _failed_reads(capture) == [
+        (
+            f"{SUBJECT}: member '{name}' copy {number} is not harvested: "
+            f"reading it raised {error_type}"
+        )
+    ]
+    assert_not_echoed(ash_messages(capture))
+
+
+def test_a_middle_copy_whose_read_fails_is_dropped_and_the_others_are_merged(
+    tmp_path, capture, monkeypatch
+):
+    """The second of three go.sum copies cannot be read: it is dropped and named,
+    and the first and the third are merged."""
+    error = tarfile.ReadError(f"unexpected end of data {CANARY}")
+    raised = _fail_the_read_of_copy(monkeypatch, GO_NAME, 2, error)
+
+    written, out = _harvest(tmp_path, "go.sum", GO_ONE, GO_UNREAD, GO_OTHER)
+
+    assert raised == [2]
+    assert written == ["go.sum"]
+    assert (out / "go.sum").read_bytes() == GO_ONE + GO_OTHER
+    _assert_the_failed_copy_is_named(capture, GO_NAME, 2, "ReadError")
+
+
+def test_a_last_copy_whose_read_fails_is_dropped_and_the_others_are_merged(
+    tmp_path, capture, monkeypatch
+):
+    """The read of the third of three Cargo.lock copies fails with an OSError: the
+    copy is dropped and named, and the first and the second are merged."""
+    error = OSError(errno.EIO, f"Input/output error {CANARY}")
+    raised = _fail_the_read_of_copy(monkeypatch, CARGO_NAME, 3, error)
+    copies = [CARGO_BOTH, CARGO_OTHER, CARGO_UNREAD]
+
+    written, out = _harvest(tmp_path, "Cargo.lock", *copies)
+
+    assert raised == [3]
+    assert written == ["Cargo.lock"]
+    assert (out / "Cargo.lock").read_bytes() == MERGED_CARGO
+    _assert_the_failed_copy_is_named(capture, CARGO_NAME, 3, "OSError")
+
+
+def test_a_first_copy_whose_read_fails_is_dropped_and_the_others_are_merged(
+    tmp_path, capture, monkeypatch
+):
+    """The first of three Cargo.lock copies cannot be read: it is dropped and named,
+    and the second is the lockfile, with the third's package merged into it."""
+    error = tarfile.ReadError(f"unexpected end of data {CANARY}")
+    raised = _fail_the_read_of_copy(monkeypatch, CARGO_NAME, 1, error)
+    copies = [CARGO_UNREAD, CARGO_BOTH, CARGO_OTHER]
+
+    written, out = _harvest(tmp_path, "Cargo.lock", *copies)
+
+    assert raised == [1]
+    assert written == ["Cargo.lock"]
+    assert (out / "Cargo.lock").read_bytes() == MERGED_CARGO
+    _assert_the_failed_copy_is_named(capture, CARGO_NAME, 1, "ReadError")
+
+
+def test_a_copy_whose_read_fails_leaves_the_other_lockfiles_harvested(
+    tmp_path, capture, monkeypatch
+):
+    """The second of two Cargo.lock copies cannot be read, beside a package-lock.json
+    that reads cleanly: the copy is dropped and named, and both lockfiles are
+    harvested."""
+    error = tarfile.ReadError(f"unexpected end of data {CANARY}")
+    raised = _fail_the_read_of_copy(monkeypatch, CARGO_NAME, 2, error)
+
+    written, out = _harvest_members(
+        tmp_path,
+        [
+            (CARGO_NAME, CARGO_BOTH),
+            (CARGO_NAME, CARGO_UNREAD),
+            (NPM_NAME, _npm(NPM_BOTH)),
+        ],
+    )
+
+    assert raised == [2]
+    assert written == ["Cargo.lock", "package-lock.json"]
+    assert (out / "Cargo.lock").read_bytes() == CARGO_BOTH
+    assert (out / "package-lock.json").read_bytes() == _npm(NPM_BOTH)
+    _assert_the_failed_copy_is_named(capture, CARGO_NAME, 2, "ReadError")
+
+
+def test_an_error_that_is_not_a_read_error_still_leaves_the_harvest(
+    tmp_path, capture, monkeypatch
+):
+    """A copy whose read raises neither ``tarfile.ReadError`` nor ``OSError`` is not
+    dropped: the error leaves the harvest, and no line says a copy was dropped."""
+    raised = _fail_the_read_of_copy(monkeypatch, GO_NAME, 2, RuntimeError(CANARY))
+
+    with pytest.raises(RuntimeError):
+        _harvest(tmp_path, "go.sum", GO_ONE, GO_OTHER)
+
+    assert raised == [2]
+    assert _failed_reads(capture) == []
