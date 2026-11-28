@@ -2350,13 +2350,20 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
                 # Always: checkov writes this report whatever additional_formats
                 # lists, so leaving it unrewritten would leave a file in the
                 # output directory whose paths no longer match the SARIF.
-                rewrite_checkov_paths(
-                    document,
-                    ran_in=ran_in,
-                    source_dir=source_dir,
-                    scanned_dirs=scanned_dirs,
-                    record=self._ingest_record,
-                )
+                #
+                # Scoped: a note about this report points into it (``results``),
+                # and the record also holds the SARIF's pointers
+                # (``runs/0/results``), where ``results`` names no SARIF path.
+                # A label that is not a word and an ordinal is written ``input``
+                # (IngestRecord.scoped), so the pointer reads ``input: results``.
+                with self._ingest_record.scoped("results_json.json"):
+                    rewrite_checkov_paths(
+                        document,
+                        ran_in=ran_in,
+                        source_dir=source_dir,
+                        scanned_dirs=scanned_dirs,
+                        record=self._ingest_record,
+                    )
                 # Staged beside it under the write guard and renamed into place
                 # when the block ends: a failure while writing (disk full) left a
                 # truncated report under the name, where the reporters read it as

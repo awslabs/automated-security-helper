@@ -1203,6 +1203,38 @@ class TestTheScannerReadsBothReports:
 
         assert [_resource(r) for r in raw["runs"][0]["results"]] == [None, None]
 
+    @pytest.mark.parametrize(
+        ("document", "pointer"),
+        [
+            ({"results": ["not", "an", "object"]}, "input: results"),
+            ([{"results": "not an object"}], "input: 0/results"),
+        ],
+        ids=["one report", "a list of reports"],
+    )
+    def test_a_note_about_the_json_report_says_it_is_about_that_report(
+        self, tmp_path, document, pointer
+    ):
+        """The scanner's record also holds the SARIF's pointers, where ``results``
+        names no SARIF path (a SARIF result is at ``runs/0/results``), so the note
+        for a JSON report whose ``results`` is not an object is scoped to it."""
+        scanner, results_file, _ = self._reports(tmp_path)
+        (results_file.parent / "results_json.json").write_text(
+            json.dumps(document), encoding="utf-8"
+        )
+        scanner._checkov_cwd = Path("/")
+        scanner._checkov_target = tmp_path / "src"
+
+        raw = scanner._read_results_file(results_file)
+
+        # The SARIF does not depend on it, and is read whole.
+        assert len(raw["runs"][0]["results"]) == 2
+        summary = scanner.output_ingest_record
+        assert summary is not None
+        assert summary["changes"] == [
+            {"action": "dropped", "code": "side_report_unreadable", "count": 1}
+        ]
+        assert [element["pointer"] for element in summary["elements"]] == [pointer]
+
 
 class TestTheScannerReadsTheChecksThatPassed:
     """checkov writes the checks that passed into its JSON report, and nothing in
