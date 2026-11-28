@@ -3522,6 +3522,87 @@ def _extends_forest(
     return stack, None
 
 
+def _operator_chain_owned(
+    chain: Sequence[Path],
+    repository_files: Sequence[Path],
+    reads: Dict[Path, Any],
+    environment_paths: Collection[Path],
+    warn: bool = True,
+    roots: int = 1,
+) -> Tuple[List[_ExtendsNode], Set[int]]:
+    """The ``extends`` trees *chain* rebuilds, and the indexes into *chain* of the
+    files the operator reached; ``([], set())`` when the trees do not rebuild.
+
+    The rule, *roots* and the warning are those of
+    :func:`_operator_chain_occurrences`, which lists the same files in chain order. A
+    walk that resolves each owned file over its own bases, as the chain load does
+    (``_operator_chain_sections`` with *patches*), reads the trees from here, so it
+    takes the same files, and none where the reporter view's walk warns that the
+    chain does not rebuild.
+    """
+    from automated_security_helper.config.config_sources import describe_config_path
+    from automated_security_helper.config.environment_record import (
+        ENVIRONMENT_VALUE_SHOWN,
+    )
+
+    repository = {Path(file) for file in repository_files} | {
+        Path(file).resolve() for file in repository_files
+    }
+
+    def not_rebuilt(file: Path) -> Tuple[List[_ExtendsNode], Set[int]]:
+        # By construction the chain rebuilds: *reads* holds each file's one
+        # read, and the counts come from the documents the resolution walked.
+        # A mismatch means this walk has drifted from the resolution's, and
+        # taking nothing as the operator's own without a word would hide
+        # that. The message names a file, never a value: a path an extends
+        # entry read from the environment is the environment's value, so
+        # such a file is named <value>. The sandbox-mode floor's walk over
+        # the same chain passes ``warn=False`` and says its own word at
+        # debug level, so a path where only the floor's walk runs is not
+        # silent, while a load that runs both walks warns once, from the
+        # reporter view's.
+        hidden = file in environment_paths or file.resolve() in environment_paths
+        shown = ENVIRONMENT_VALUE_SHOWN if hidden else describe_config_path(file)
+        if not warn:
+            ASH_LOGGER.debug(
+                "The configuration's extends chain could not be rebuilt at "
+                f"{shown}: no file of it is taken as the operator's own, so "
+                "the sandbox-mode floor keeps the trusted base's own mode",
+                extra=NO_MARKUP,
+            )
+            return [], set()
+        ASH_LOGGER.warning(
+            "The configuration's extends chain could not be rebuilt at "
+            f"{shown}: no file of it is taken as the operator's own, so an "
+            "off-host reporter keeps the trusted base's settings",
+            extra=NO_MARKUP,
+        )
+        return [], set()
+
+    forest, failed_at = _extends_forest(chain, reads)
+    if failed_at is not None:
+        return not_rebuilt(failed_at)
+    if len(forest) != roots:
+        return not_rebuilt(Path(chain[-1])) if chain else ([], set())
+
+    owned: Set[int] = set()
+
+    def walk(node: _ExtendsNode, above_is_repository: bool) -> None:
+        index, bases = node
+        file = Path(chain[index])
+        is_repository = (
+            above_is_repository or file in repository or file.resolve() in repository
+        )
+        if not is_repository:
+            owned.add(index)
+        for base in bases:
+            walk(base, is_repository)
+
+    for tree in forest:
+        walk(tree, False)
+    return forest, owned
+
+
 def _operator_chain_occurrences(
     chain: Sequence[Path],
     repository_files: Sequence[Path],
@@ -3555,68 +3636,12 @@ def _operator_chain_occurrences(
     chose with a value read from the environment (*environment_paths*, by the
     path or its resolved form) is named ``<value>`` instead, since the drift
     the warning exists for is likeliest exactly on such a file, and its real
-    path is the environment's value.
+    path is the environment's value. The trees and the files are
+    :func:`_operator_chain_owned`'s.
     """
-    from automated_security_helper.config.config_sources import describe_config_path
-    from automated_security_helper.config.environment_record import (
-        ENVIRONMENT_VALUE_SHOWN,
+    _forest, owned = _operator_chain_owned(
+        chain, repository_files, reads, environment_paths, warn=warn, roots=roots
     )
-
-    repository = {Path(file) for file in repository_files} | {
-        Path(file).resolve() for file in repository_files
-    }
-
-    def not_rebuilt(file: Path) -> List[Path]:
-        # By construction the chain rebuilds: *reads* holds each file's one
-        # read, and the counts come from the documents the resolution walked.
-        # A mismatch means this walk has drifted from the resolution's, and
-        # taking nothing as the operator's own without a word would hide
-        # that. The message names a file, never a value: a path an extends
-        # entry read from the environment is the environment's value, so
-        # such a file is named <value>. The sandbox-mode floor's walk over
-        # the same chain passes ``warn=False`` and says its own word at
-        # debug level, so a path where only the floor's walk runs is not
-        # silent, while a load that runs both walks warns once, from the
-        # reporter view's.
-        hidden = file in environment_paths or file.resolve() in environment_paths
-        shown = ENVIRONMENT_VALUE_SHOWN if hidden else describe_config_path(file)
-        if not warn:
-            ASH_LOGGER.debug(
-                "The configuration's extends chain could not be rebuilt at "
-                f"{shown}: no file of it is taken as the operator's own, so "
-                "the sandbox-mode floor keeps the trusted base's own mode",
-                extra=NO_MARKUP,
-            )
-            return []
-        ASH_LOGGER.warning(
-            "The configuration's extends chain could not be rebuilt at "
-            f"{shown}: no file of it is taken as the operator's own, so an "
-            "off-host reporter keeps the trusted base's settings",
-            extra=NO_MARKUP,
-        )
-        return []
-
-    forest, failed_at = _extends_forest(chain, reads)
-    if failed_at is not None:
-        return not_rebuilt(failed_at)
-    if len(forest) != roots:
-        return not_rebuilt(Path(chain[-1])) if chain else []
-
-    owned: Set[int] = set()
-
-    def walk(node: _ExtendsNode, above_is_repository: bool) -> None:
-        index, bases = node
-        file = Path(chain[index])
-        is_repository = (
-            above_is_repository or file in repository or file.resolve() in repository
-        )
-        if not is_repository:
-            owned.add(index)
-        for base in bases:
-            walk(base, is_repository)
-
-    for tree in forest:
-        walk(tree, False)
     return [Path(chain[index]) for index in sorted(owned)]
 
 
@@ -4493,7 +4518,8 @@ def _operator_chain_sections(
     patches: bool = False,
 ) -> Dict[str, Any]:
     """The *segment* sections (``scanners`` or ``converters``) the operator's own
-    chain files wrote, merged in chain order; empty when those files wrote none.
+    chain files wrote, merged as the chain load merges them; empty when those files
+    wrote none.
 
     The walk behind :func:`_with_operator_chain_scanners` and
     :func:`_with_operator_chain_plugins`: the files are the ones the operator
@@ -4503,14 +4529,16 @@ def _operator_chain_sections(
     over) holds for it (``section_fold_key``), so it lands on the section the
     plugin reads instead of beside it.
 
-    With *patches*, each file's own ``patch`` operations are applied after its
-    sections, as the chain load applies them after the file: one under
-    ``/<segment>`` through ``_operator_patch_reporters`` with *segment* as its
-    section, one at the whole document by taking that document's *segment* in
-    place of what the walk holds (a ``remove`` there sets nothing), each value
-    anchored from the file's own directory
-    (``operator_paths.anchor_patch_operations``). Without it, for the scanner
-    files view, the sections are read as written.
+    With *patches*, each owned file is resolved over its own bases, as the chain
+    load resolves it, from the ``extends`` trees the owned files come from
+    (:func:`_operator_chain_owned`): its owned bases' results merged in entry order
+    (a repository base adds nothing), then its own sections, then its own ``patch``
+    operations applied to that alone (:func:`_sections_after_owned_patch`), each
+    value anchored from the file's own directory
+    (``operator_paths.anchor_patch_operations``); the trees' results are merged in
+    their order. So a file's patch reaches nothing a sibling base wrote. Without
+    it, for the scanner files view, the sections are read as written and merged in
+    chain order.
     """
     from automated_security_helper.config.ash_config import section_fold_key
     from automated_security_helper.config.config_sources import deep_merge
@@ -4533,32 +4561,151 @@ def _operator_chain_sections(
         return folded
 
     merged: Dict[str, Any] = {}
-    # warn=False: the reporters pass over the same chain already named a tree
-    # that does not rebuild.
-    for file in _operator_chain_occurrences(
+    if not patches:
+        # warn=False: the reporters pass over the same chain already named a tree
+        # that does not rebuild.
+        for file in _operator_chain_occurrences(
+            chain, repository_files, reads, environment_paths, warn=False, roots=roots
+        ):
+            document = reads.get(Path(file).resolve())
+            if not isinstance(document, dict):
+                continue
+            directory = Path(file).resolve().parent
+            # As the chain walk read the file for the configuration: each
+            # operator file's relative tool paths taken from its own directory
+            # (config/operator_paths.py). The raw parse held the path as
+            # written, which never equaled the anchored value the scanner
+            # passes, so an operator's relative tool path read as unnamed.
+            sections = anchor_document_paths(document, directory).get(segment)
+            if isinstance(sections, dict):
+                merged = deep_merge(merged, fold(sections))
+        return merged
+
+    # warn=False, as above.
+    forest, owned = _operator_chain_owned(
         chain, repository_files, reads, environment_paths, warn=False, roots=roots
-    ):
-        document = reads.get(Path(file).resolve())
+    )
+
+    def document_of(index: int) -> Any:
+        return reads.get(Path(chain[index]).resolve())
+
+    def written_by(node: _ExtendsNode, place: Tuple[str, ...]) -> bool:
+        # Whether a file of the repository base at *node*, or of its own bases,
+        # writes *place* or a place above or below it, by its own sections or its
+        # own patch. Read from each file's own document, it errs toward yes, which
+        # only keeps the list the operator's own files wrote.
+        index, bases = node
+        document = document_of(index)
+        if isinstance(document, dict):
+            sections = document.get(segment)
+            if isinstance(sections, dict) and _sections_hold(fold(sections), place):
+                return True
+            operations = document.get(PATCH_KEY)
+            for operation in operations if isinstance(operations, list) else ():
+                if isinstance(operation, dict) and operation.get("path") == "":
+                    return True
+                steps = _pointer_steps(operation, segment, settle)
+                if steps is not None and all(
+                    step.replace("-", "_") == other.replace("-", "_")
+                    for step, other in zip(steps, place)
+                ):
+                    return True
+        return any(written_by(base, place) for base in bases)
+
+    def resolved(node: _ExtendsNode) -> Dict[str, Any]:
+        # What the owned file at *node* resolves to in *segment*, as the chain
+        # load resolves it: its owned bases' results merged in entry order (a
+        # repository base adds nothing), its own sections over them, and its own
+        # patch applied to that alone.
+        index, bases = node
+        results = [
+            (base, resolved(base) if base[0] in owned else None) for base in bases
+        ]
+        merged: Dict[str, Any] = {}
+        for _base, result in results:
+            if result is not None:
+                merged = deep_merge(merged, result)
+        document = document_of(index)
         if not isinstance(document, dict):
-            continue
-        directory = Path(file).resolve().parent
-        # As the chain walk read the file for the configuration: each
-        # operator file's relative tool paths taken from its own directory
-        # (config/operator_paths.py). The raw parse held the path as
-        # written, which never equaled the anchored value the scanner
-        # passes, so an operator's relative tool path read as unnamed.
+            return merged
+        directory = Path(chain[index]).resolve().parent
         sections = anchor_document_paths(document, directory).get(segment)
-        if isinstance(sections, dict):
-            merged = deep_merge(merged, fold(sections))
-        if patches:
-            merged = _sections_after_owned_patch(
-                merged,
-                segment,
-                anchor_patch_operations(document.get(PATCH_KEY), directory),
-                settle,
-                fold,
-            )
+        own = fold(sections) if isinstance(sections, dict) else {}
+        merged = deep_merge(merged, own)
+
+        def replaced(place: Tuple[str, ...]) -> bool:
+            # The chain load replaces a list with each later base's and then the
+            # file's own, so an index operation indexes the list of the last of them
+            # that writes it. Where that is a repository base, the view holds
+            # another list at that place.
+            if _sections_hold(own, place):
+                return False
+            last_is_repository = False
+            for base, result in results:
+                if result is not None:
+                    if _sections_hold(result, place):
+                        last_is_repository = False
+                elif written_by(base, place):
+                    last_is_repository = True
+            return last_is_repository
+
+        return _sections_after_owned_patch(
+            merged,
+            segment,
+            anchor_patch_operations(document.get(PATCH_KEY), directory),
+            settle,
+            fold,
+            replaced,
+        )
+
+    for tree in forest:
+        if tree[0] in owned:
+            merged = deep_merge(merged, resolved(tree))
     return merged
+
+
+def _sections_hold(sections: Any, steps: Sequence[str]) -> bool:
+    """Whether *sections* hold a value at *steps*, each step matched as a patch
+    pointer's step is (``config_sources._resolve_dict_key``)."""
+    from automated_security_helper.config.config_sources import _resolve_dict_key
+
+    node = sections
+    for step in steps:
+        if not isinstance(node, dict):
+            return False
+        key = _resolve_dict_key(node, step)
+        if key not in node:
+            return False
+        node = node[key]
+    return True
+
+
+def _pointer_steps(
+    operation: Any, segment: str, settle: Callable[[str], str]
+) -> Optional[List[str]]:
+    """The steps under ``/<segment>`` of *operation*'s pointer, its section key
+    respelled by *settle*; None for an operation whose pointer is not under it."""
+    pointer = operation.get("path") if isinstance(operation, dict) else None
+    if not isinstance(pointer, str) or not pointer.startswith("/"):
+        return None
+    steps = [
+        part.replace("~1", "/").replace("~0", "~") for part in pointer[1:].split("/")
+    ]
+    if steps[0] != segment:
+        return None
+    inside = steps[1:]
+    if inside:
+        inside[0] = settle(inside[0])
+    return inside
+
+
+def _indexed_list(steps: Sequence[str]) -> Optional[Tuple[str, ...]]:
+    """The place of the list an index step of *steps* indexes: the steps before the
+    first ASCII-digit step after the section key; None when there is none."""
+    for position, step in enumerate(steps):
+        if position and step.isascii() and step.isdigit():
+            return tuple(steps[:position])
+    return None
 
 
 def _sections_after_owned_patch(
@@ -4567,20 +4714,26 @@ def _sections_after_owned_patch(
     operations: Any,
     settle: Callable[[str], str],
     fold: Callable[[Dict[str, Any]], Dict[str, Any]],
+    replaced: Optional[Callable[[Tuple[str, ...]], bool]] = None,
 ) -> Dict[str, Any]:
-    """*merged*, the *segment* sections the owned files' walk holds, with one owned
-    file's ``patch`` *operations* applied in order.
+    """*merged*, the *segment* sections one owned file and its owned bases wrote,
+    with that file's own ``patch`` *operations* applied in order.
 
     The chain load applies a file's patch to the document that file and its bases
-    made, so the operations come after the file's own sections in the walk.
-    An operation at the whole document replaces that document: an ``add`` or
-    ``replace`` whose value is a mapping leaves the walk holding that value's
-    *segment* (folded as a file's own sections are, and nothing when the value has
-    none), and any other value, or a ``remove``, sets nothing, since a patch cannot
-    remove the whole document. Every other operation goes through
+    made, and only then merges that document over the bases listed before the file
+    in the ``extends`` of the file that extends it, so *merged* holds nothing a
+    sibling base wrote. An operation at the whole document replaces that document:
+    an ``add`` or ``replace`` whose value is a mapping leaves *merged* holding that
+    value's *segment* (folded as a file's own sections are, and nothing when the
+    value has none), and any other value, or a ``remove``, sets nothing, since a
+    patch cannot remove the whole document. An index operation into a list
+    *replaced* names is left out: in the chain load it indexes the list a
+    repository base wrote after every owned base that writes it, so the list the
+    owned files wrote stands. Every other operation goes through
     ``_operator_patch_reporters`` with *segment* as its section, which sets an
-    ``add`` or ``replace`` at its place, removes a place the walk holds, and drops
-    an operation aimed at a place only a repository file wrote, where the trusted
+    ``add`` or ``replace`` at its place, making the missing mappings on the way,
+    removes a place *merged* holds, and leaves out a ``remove`` of a place it does
+    not hold and an index operation into a list it does not hold, where the trusted
     base's value then stands. The operations are the file's own, their values
     anchored from its directory; the load applied them before, so none refuses
     here.
@@ -4591,9 +4744,18 @@ def _sections_after_owned_patch(
         if operation.get("path") == "":
             value = operation.get("value")
             if operation.get("op") in VALUE_WRITING_OPS and isinstance(value, dict):
-                replaced = value.get(segment)
-                merged = fold(replaced) if isinstance(replaced, dict) else {}
+                replaced_sections = value.get(segment)
+                merged = (
+                    fold(replaced_sections)
+                    if isinstance(replaced_sections, dict)
+                    else {}
+                )
             continue
+        if replaced is not None:
+            steps = _pointer_steps(operation, segment, settle)
+            listed = _indexed_list(steps) if steps is not None else None
+            if listed is not None and replaced(listed):
+                continue
         merged = _operator_patch_reporters(
             merged, [operation], settle, fold, section=segment
         )
@@ -4615,8 +4777,9 @@ def _with_operator_chain_scanners(
     The scanner half of :func:`_with_operator_chain_reporters`: the same files
     (the ones the operator reached, from each file's own document in *reads*,
     under the same *roots*), merged in chain order by ``_operator_chain_sections``,
-    the walk the operator's floors' view (:func:`_with_operator_chain_plugins`)
-    reads too. A section a file spells another way is folded onto the view's own
+    which the operator's floors' view (:func:`_with_operator_chain_plugins`) calls
+    with *patches* to resolve each file over its own bases instead. A section a
+    file spells another way is folded onto the view's own
     spelling first (``section_fold_key``), so it lands on the section the scanner
     reads instead of beside it. What is not taken: an
     owned file's ``patch`` operations. The view then holds less than the
@@ -4719,9 +4882,10 @@ def _with_operator_chain_plugins(
     defaults for the operator's values: they replaced what those files wrote and
     named it as the repository's. This view holds it. The files are the ones the
     operator reached, as for the reporter view
-    (:func:`_with_operator_chain_reporters`), and their sections are merged over
-    the base's in chain order (``_operator_chain_sections``). What only a
-    repository file writes is not in it, so that is held as before.
+    (:func:`_with_operator_chain_reporters`), each resolved over its own bases as
+    the chain load resolves it, and their sections are merged over the base's
+    (``_operator_chain_sections`` with *patches*). What only a repository file
+    writes is not in it, so that is held as before.
 
     It is *trusted* itself when those files wrote or patched no such section,
     which is every chain with no file of the operator's in it. Otherwise it is a
@@ -4733,12 +4897,14 @@ def _with_operator_chain_plugins(
     the base's; a plugin's section is merged into the segment's extras, where one
     the base lacks is added. Each owned file's own ``patch`` operations under the
     segment, and one at the whole document, are applied to what that file and its
-    bases wrote, anchored as the file's own values are
-    (``_operator_chain_sections`` with *patches*), so where the trusted base is
-    the operator's resolved chain (a workspace overlay, or an MCP client's
-    overrides over the operator's own chain) the view holds the patched value the
-    base holds. An operation aimed at a place only a repository file wrote is left
-    out, and the base's value stands there.
+    own bases wrote, as the chain load applies them, anchored as the file's own
+    values are, so where the trusted base is the operator's resolved chain (a
+    workspace overlay, or an MCP client's overrides over the operator's own chain)
+    the view holds the patched value the base holds. A ``remove`` of a place only a
+    repository file wrote, and an index operation into a list a repository base
+    wrote after the owned bases that write it, are left out, and the base's value,
+    or the owned files' list, stands there; an ``add`` or ``replace`` there sets
+    the operation's own value.
 
     *environment_values* (the resolved configuration's) join the base's, as for
     ``_with_operator_chain_scanners``: a value only an outer chain file's

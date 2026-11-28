@@ -147,9 +147,13 @@ Limits
   give trivy its own default.
 - The floors' view applies each of the operator's own chain files' ``patch``
   operations under ``/scanners`` and ``/converters``, and one at the whole document,
-  to what that file and its bases wrote, in chain order; an operation aimed at a
-  place only a repository file wrote is left out, so the trusted base's value
-  stands there. A chain the configuration does not hold (``trusted_config_path``'s,
+  to what that file and its own bases wrote, as the chain load applies them, and the
+  file that extends it then merges that result over its earlier bases'. A ``remove``
+  of a place only a repository file wrote is left out, so the trusted base's value
+  stands there, and so is an index operation into a list a repository base wrote
+  after every owned base that writes it, so the operator's own list stands; an
+  ``add`` or ``replace`` there sets the operation's own value. A chain the
+  configuration does not hold (``trusted_config_path``'s,
   or ``ASH_CONFIG``'s when a repository config is selected) adds nothing beyond the
   trusted base, which is the defaults, or ``ASH_CONFIG``'s config, when that chain
   extends a file in the scanned tree (``trusted_base_config``). On that route a
