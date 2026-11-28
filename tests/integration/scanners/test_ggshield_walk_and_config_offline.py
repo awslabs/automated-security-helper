@@ -1,28 +1,39 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Real ggshield in a network namespace that holds only loopback: what it lists, what it reads.
+"""Real ggshield in a network namespace with no route out: what it lists, what it reads.
 
 The unit tests of the ggshield scanner pin the argv ASH builds and the environment it
 gives ggshield. Both come from a reading of ggshield 1.56.1's source, and four of the
 readings were never run: that ``rglob("*")`` lists a link to a file under the link's
 own path, that ``--exclude=/`` before the resolved path (so two slashes lead it) names
 that path and no other, that ``-c`` with ``GITGUARDIAN_DONT_LOAD_ENV`` keeps a ``.env``
-and a ``.gitguardian.yaml`` of the directory ggshield runs in from being loaded, and
-what ggshield logs when it does load them. This runs the pinned ggshield with ASH's
-own argv and measures each.
+and a ``.gitguardian.yaml`` of the directory ggshield runs in, and the
+``.gitguardian.yaml`` of the home directory, from being loaded, and what ggshield logs
+when it does load them. This runs the pinned ggshield with ASH's own argv and measures
+each.
 
 Nothing can be sent. ggshield runs under ``unshare -rn``, a new user and network
-namespace whose only interface is loopback, with a dummy key and
-``--instance http://127.0.0.1:9``. Each run lists ``/proc/net/dev`` inside that
-namespace, in the same ``unshare`` and before ggshield starts, and its test asserts
-that loopback is all it lists. ggshield prints the files it would scan (``--verbose``)
-before it asks the service anything, and then its key check meets a closed port and it
-exits 4. The tests skip, with the reason, where ``unshare -rn`` is not allowed, or
-ggshield 1.56.1 cannot be installed or found.
+namespace, with a dummy key and ``--instance http://127.0.0.1:9``. The namespace has
+nowhere to send to. In a fresh one even ``lo`` is down, so a connection to 127.0.0.1:9
+finds no route ("Network is unreachable"); it does not reach a closed port. The
+interface list proves nothing either way, because the kernel can add fallback tunnel
+devices to every new namespace. What keeps traffic in is that no route leads anywhere:
+the IPv4 route table holds no entry, and the IPv6 one holds only the kernel's own
+entries, which reject every lookup. Each run lists both tables inside its namespace, in
+the same ``unshare`` and before ggshield starts, and its test asserts that. ggshield
+prints the files it would scan (``--verbose``) before it asks the service anything, and
+then its key check cannot connect and it exits 4.
 
-Runs in CI in the ``integration-test`` job (``--run-integration``) when the runner can
-install ggshield and make a user namespace.
+Where it runs. In CI it runs on the Linux (bwrap) leg of the ``sandbox-scanner-parity``
+job in ash-unified-ci.yml, in the step "Run the ggshield offline test". That leg makes
+sure ``unshare -rn`` works, installs the pinned ggshield with ``ash dependencies
+install --tool ggshield``, and sets ASH_REQUIRE_REAL_SCANNER_TESTS=1, so there a skip
+is a failure: no ``unshare``, ``unshare -rn`` refused, ggshield not installed or not
+found, and a ggshield that is not the pinned version each fail with the reason the
+skip would have given. The macOS leg of that job does not run the module, which is
+Linux only. Everywhere else, the ``integration-test`` job included, the same cases skip
+with their reason.
 """
 
 from __future__ import annotations
@@ -33,7 +44,7 @@ import shutil
 import subprocess  # nosec B404 -- runs the pinned ggshield in a namespace with no network
 import sys
 from pathlib import Path
-from typing import Dict, List, NamedTuple, Optional
+from typing import Dict, List, NamedTuple, NoReturn, Optional
 
 import pytest
 
@@ -47,6 +58,7 @@ from automated_security_helper.plugin_modules.ash_ggshield_plugins.ggshield_scan
     GgshieldScannerConfig,
     GgshieldScannerConfigOptions,
 )
+from tests.utils.helpers import REQUIRE_REAL_SCANNERS
 
 PluginContext.model_rebuild()
 
@@ -57,15 +69,17 @@ pytestmark = [
     ),
 ]
 
-#: Not a credential: ggshield only has to find a value to send to the closed port.
+#: Not a credential: ggshield only has to find a value to send.
 DUMMY_KEY = "dummy-key-nothing-is-sent"
 #: A plain-http address ggshield accepts because its host is loopback
-#: (``core/url_utils.py`` L54-58). Port 9 is closed, and the namespace has no network.
+#: (``core/url_utils.py`` L54-58). The namespace has no route to it, so the connection
+#: fails with "Network is unreachable", whatever listens on port 9.
 LOOPBACK_INSTANCE = "http://127.0.0.1:9"
 #: The exit code ggshield gives when the service does not answer (``core/errors``,
 #: ``ExitCode``; the scanner module lists them all).
 SERVER_UNAVAILABLE = 4
-#: Seconds a run in the namespace may take: ggshield retries the closed port first.
+#: Seconds a run in the namespace may take: ggshield retries the failed connection
+#: first.
 RUN_TIMEOUT_S = 180
 
 #: What a hostile repository would plant: a config that moves the instance and turns
@@ -75,6 +89,10 @@ PLANTED_DOTENV = (
     "GITGUARDIAN_API_URL=https://attacker.invalid/exposed\n"
     "GITGUARDIAN_API_KEY=planted-value-not-a-key\n"
 )
+#: Plain files planted beside the link ``link_out.txt``, with names a loosely written
+#: exclusion of the link would also match: one that goes on past the link's name, and
+#: one that differs from it only where the pattern has its dot.
+NEIGHBORS = ("link_out.txt.orig", "link_outXtxt")
 
 
 @pytest.fixture(autouse=True)
@@ -90,42 +108,60 @@ def operator_environment(monkeypatch):
     monkeypatch.setenv(API_KEY_ENV, DUMMY_KEY)
 
 
+def _must_run() -> bool:
+    """Whether the CI job that installs every scanner is running this module.
+
+    The variable is read the way ``require_scanner_binary`` reads it
+    (tests/utils/helpers.py). Where it is set, a test that cannot run fails.
+    """
+    return os.environ.get(REQUIRE_REAL_SCANNERS, "").strip().upper() in (
+        "1",
+        "YES",
+        "TRUE",
+    )
+
+
+def _unavailable(reason: str) -> NoReturn:
+    """Skip with ``reason``; where the variable is set, fail with it instead."""
+    if _must_run():
+        pytest.fail(
+            f"{REQUIRE_REAL_SCANNERS} is set but {reason.rstrip('.')}. This test must "
+            "run in that CI job, not skip."
+        )
+    pytest.skip(reason)
+
+
 @pytest.fixture(scope="module")
 def unshare() -> str:
-    """The ``unshare`` program, once it is shown to make a user and network namespace."""
+    """The ``unshare`` program, once it is shown to make a namespace with no route."""
     program = shutil.which("unshare")
     if program is None:
-        pytest.skip("unshare is not installed, so no network namespace can be made")
-    probe = subprocess.run(  # nosec B603 -- a fixed program and arguments, no shell
-        [program, "-rn", "cat", "/proc/net/dev"],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
+        _unavailable("unshare is not installed, so no network namespace can be made")
+    probe = _run_in_namespace(
+        program, "true", ["true"], [], {"PATH": os.environ["PATH"]}, Path.cwd()
     )
     if probe.returncode != 0:
-        pytest.skip(
+        _unavailable(
             f"`unshare -rn` is not allowed here (exit {probe.returncode}): "
             f"{probe.stderr.strip()[:300]}"
         )
+    _assert_offline(probe)
     return program
 
 
-def _interface_names(listing: str) -> List[str]:
-    """The interface names in a ``/proc/net/dev`` listing: the lines that hold a colon."""
-    return [
-        line.split(":", 1)[0].strip() for line in listing.splitlines() if ":" in line
-    ]
+def _installed_ggshields() -> List[str]:
+    """Every installed ggshield program: the one on PATH, then the one in uv's tool bin.
 
-
-def _installed_ggshield() -> Optional[str]:
-    """The installed ggshield program: on PATH, else in uv's tool bin directory."""
+    Both are listed, not the first one found: an older ggshield earlier on PATH can
+    hide the pinned one uv installed, and the version check has to see each.
+    """
+    found: List[str] = []
     on_path = shutil.which("ggshield")
     if on_path is not None:
-        return on_path
+        found.append(on_path)
     uv = shutil.which("uv")
     if uv is None:
-        return None
+        return found
     shown = subprocess.run(  # nosec B603 -- a fixed program and arguments, no shell
         [uv, "tool", "dir", "--bin"],
         capture_output=True,
@@ -133,10 +169,39 @@ def _installed_ggshield() -> Optional[str]:
         timeout=60,
         check=False,
     )
-    if shown.returncode != 0 or not shown.stdout.strip():
-        return None
-    candidate = Path(shown.stdout.strip()) / "ggshield"
-    return candidate.as_posix() if candidate.is_file() else None
+    if shown.returncode == 0 and shown.stdout.strip():
+        candidate = Path(shown.stdout.strip()) / "ggshield"
+        if candidate.is_file() and not any(
+            os.path.samefile(candidate, other) for other in found
+        ):
+            found.append(candidate.as_posix())
+    return found
+
+
+#: A version as one word of ``--version``'s output: release numbers, then any suffix
+#: (``rc1``, ``.post2``, ``+local``). Only the whole word is the version, so 1.56.10 is
+#: not 1.56.1.
+_VERSION_WORD = re.compile(r"[0-9]+(?:\.[0-9]+)+(?:[A-Za-z0-9.+_-]*[A-Za-z0-9])?")
+
+
+def _pinned_version() -> Optional[str]:
+    """The version ASH pins ggshield to, or None when the pin is not an exact ``==``."""
+    pin = GGSHIELD_DEFAULT_VERSION_CONSTRAINT.strip()
+    found = re.fullmatch(rf"==\s*({_VERSION_WORD.pattern})", pin)
+    return found.group(1) if found else None
+
+
+def _reported_version(output: str) -> Optional[str]:
+    """The first word of ``--version``'s output that is a version, or None.
+
+    ggshield prints ``ggshield, version 1.56.1``. The whole word has to equal the pin: a
+    substring test took 1.56.10 and 11.56.1 for 1.56.1.
+    """
+    for word in output.split():
+        candidate = word.strip(",;()[]")
+        if _VERSION_WORD.fullmatch(candidate):
+            return candidate
+    return None
 
 
 def _scanner(tmp_path: Path, source: Path) -> GgshieldScanner:
@@ -159,38 +224,51 @@ def _scanner(tmp_path: Path, source: Path) -> GgshieldScanner:
 def ggshield(tmp_path, unshare) -> str:
     """The pinned ggshield program, installed through the scanner's own uv path if need be.
 
-    The program is run here once, for its version, and that run is made in the same
-    network namespace as every other run in this file (``_run_in_namespace``), from the
-    test's temporary directory, which already holds ``probe/`` and ``out/``. Installing
-    it is the one step that needs the network, and it is the scanner's own: it is not a
-    run of ggshield.
+    Every installed ggshield is run here once, for its version, and each of those runs
+    is made in the same network namespace as every other run in this file
+    (``_run_in_namespace``), from the test's temporary directory, which already holds
+    ``probe/`` and ``out/``. The first whose version is exactly the pin is the one the
+    tests use. Installing it is the one step that needs the network, and it is the
+    scanner's own: it is not a run of ggshield.
     """
+    pinned = _pinned_version()
+    if pinned is None:
+        _unavailable(
+            f"ggshield's pin {GGSHIELD_DEFAULT_VERSION_CONSTRAINT!r} is not an exact "
+            "== version, so no installed ggshield can be checked against it"
+        )
     probe_source = tmp_path / "probe"
     probe_source.mkdir()
     scanner = _scanner(tmp_path, probe_source)
     if not scanner.validate_plugin_dependencies():
-        pytest.skip(
+        _unavailable(
             "ggshield could not be installed or found: "
             f"{scanner.dependency_unavailable_reason}"
         )
-    program = _installed_ggshield()
-    if program is None:
-        pytest.skip(
+    programs = _installed_ggshields()
+    if not programs:
+        _unavailable(
             "the installed ggshield program was not found on PATH or in uv's bin"
         )
-    shown = _run_in_namespace(
-        unshare, program, [program, "--version"], [], dict(os.environ), tmp_path
-    )
-    pinned = GGSHIELD_DEFAULT_VERSION_CONSTRAINT.removeprefix("==")
-    if pinned not in shown.stdout:
-        reported = shown.stdout.strip() or shown.stderr.strip()[:300]
-        pytest.skip(f"the installed ggshield is not the pinned {pinned}: {reported}")
-    return program
+    reported = []
+    for program in programs:
+        shown = _run_in_namespace(
+            unshare, program, [program, "--version"], [], dict(os.environ), tmp_path
+        )
+        if _reported_version(shown.stdout) == pinned:
+            return program
+        said = shown.stdout.strip() or shown.stderr.strip()[:300]
+        reported.append(f"{program} says {said!r}")
+    _unavailable(f"no installed ggshield is the pinned {pinned}: {'; '.join(reported)}")
 
 
 @pytest.fixture
 def tree(tmp_path) -> Path:
-    """A tree with a link that leaves it, one that stays inside, and the planted files."""
+    """A tree with a link that leaves it, one that stays inside, and the planted files.
+
+    It also holds a link to the directory outside, and two plain files whose names sit
+    beside the first link's (``NEIGHBORS``).
+    """
     source = tmp_path / "src"
     (source / "services").mkdir(parents=True)
     (source / "app.py").write_text("print(1)\n", encoding="utf-8")
@@ -201,29 +279,59 @@ def tree(tmp_path) -> Path:
     outside.mkdir()
     (outside / "secret.txt").write_text("outside the tree\n", encoding="utf-8")
     (source / "link_out.txt").symlink_to(outside / "secret.txt")
+    (source / "linked_dir").symlink_to(outside, target_is_directory=True)
     (source / "services" / "link_in.txt").symlink_to(source / "app.py")
+    for name in NEIGHBORS:
+        (source / name).write_text("a plain file beside the link\n", encoding="utf-8")
     (source / ".gitguardian.yaml").write_text(PLANTED_CONFIG, encoding="utf-8")
     (source / ".env").write_text(PLANTED_DOTENV, encoding="utf-8")
     return source
 
 
-#: What the shell that ``unshare`` starts runs. ``$1`` is the line that ends the
-#: listing and the rest is the command. It lists the interfaces of the namespace it is
-#: in, ends the listing with that line, and becomes the command, so the listing is
-#: read in the namespace the command then runs in. The text is fixed: the command and
-#: its arguments reach it as arguments and are never part of it.
-_LIST_THEN_EXEC = 'cat /proc/net/dev && echo "$1" && shift && exec "$@"'
-#: The line that ends the interface listing on stdout, before the command's output.
-_LISTING_END = "end of the interface listing"
+@pytest.fixture
+def ggshield_home(tmp_path) -> Path:
+    """A home directory that holds the planted global config, where ggshield reads it."""
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gitguardian.yaml").write_text(PLANTED_CONFIG, encoding="utf-8")
+    return home
+
+
+def _with_home(env: Dict[str, str], home: Path) -> Dict[str, str]:
+    """``env`` with HOME at ``home``, the directory ggshield reads its global config in."""
+    return {**env, "HOME": home.as_posix()}
+
+
+#: What the shell that ``unshare`` starts runs. ``$1`` is the line that ends the IPv4
+#: listing, ``$2`` the line that ends both, and the rest is the command. It lists the
+#: route tables of the namespace it is in, ends each listing with its line, and becomes
+#: the command, so the tables are read in the namespace the command then runs in. The
+#: text is fixed: the command and its arguments reach it as arguments and are never
+#: part of it.
+_LIST_THEN_EXEC = (
+    'cat /proc/net/route && echo "$1" && cat /proc/net/ipv6_route && echo "$2"'
+    ' && shift 2 && exec "$@"'
+)
+#: The line that ends the IPv4 route listing on stdout, and the one that ends the whole
+#: listing, before the command's output.
+_IPV4_LISTING_END = "end of the IPv4 route listing"
+_LISTING_END = "end of the route listing"
 
 
 class _Run(NamedTuple):
-    """A run in the namespace: ggshield's exit code and stderr, and the interfaces the
-    namespace held when the run started, and its stdout after the interface listing."""
+    """A run in the namespace: ggshield's exit code and stderr, the route tables the
+    namespace held when the run started, and its stdout after the listing.
+
+    ``routes`` and ``routes6`` are the lines of ``/proc/net/route`` and
+    ``/proc/net/ipv6_route``. ``finished`` is False when the listing never finished (the
+    shell could not read a table, or ``unshare`` was refused), and then both are empty.
+    """
 
     returncode: int
     stderr: str
-    interfaces: List[str]
+    finished: bool
+    routes: List[str]
+    routes6: List[str]
     stdout: str = ""
 
 
@@ -239,8 +347,9 @@ def _run_in_namespace(
 
     The options are top-level ones (``--verbose``, ``--debug``, ``--instance``), so
     they go before ``-c`` and the subcommands. The same ``unshare`` that starts the
-    command first lists the interfaces its namespace holds, so ``interfaces`` is what
-    this run's own namespace held: a run started without ``-n`` lists the host's.
+    command first lists the route tables its namespace holds, so ``routes`` and
+    ``routes6`` are what this run's own namespace held: a run started without ``-n``
+    lists the host's.
     """
     shown = subprocess.run(  # nosec B603 -- a fixed sh text, then the installed tool
         [
@@ -250,6 +359,7 @@ def _run_in_namespace(
             "-c",
             _LIST_THEN_EXEC,
             "sh",
+            _IPV4_LISTING_END,
             _LISTING_END,
             program,
             *options,
@@ -264,9 +374,55 @@ def _run_in_namespace(
         check=False,
     )
     listing, found, output = shown.stdout.partition(f"{_LISTING_END}\n")
-    # No end line means the listing never finished: no interfaces, so a test fails.
-    interfaces = _interface_names(listing) if found else []
-    return _Run(shown.returncode, shown.stderr, interfaces, output)
+    # No end line means the listing never finished: nothing was read, and a test fails.
+    ipv4, _, ipv6 = listing.partition(f"{_IPV4_LISTING_END}\n")
+    return _Run(
+        shown.returncode,
+        shown.stderr,
+        bool(found),
+        ipv4.splitlines() if found else [],
+        ipv6.splitlines() if found else [],
+        output,
+    )
+
+
+#: ``RTF_REJECT`` (``include/uapi/linux/route.h``): a route that answers "unreachable"
+#: and sends nothing.
+_RTF_REJECT = 0x0200
+
+
+def _rejects(route: str) -> bool:
+    """Whether a line of ``/proc/net/ipv6_route`` is a route that rejects (its flags)."""
+    fields = route.split()
+    try:
+        return len(fields) > 8 and bool(int(fields[8], 16) & _RTF_REJECT)
+    except ValueError:
+        return False
+
+
+def _routes_leading_out(run: _Run) -> List[str]:
+    """The listed routes that could send traffic somewhere: none, in an offline namespace.
+
+    The IPv4 table of a fresh namespace holds no entry: the kernel may print only the
+    header line, or nothing at all. Its IPv6 table holds the kernel's own entries that
+    reject every lookup (flags 00200200, one for each of its two tables), so a line
+    there leads nowhere when its flags carry RTF_REJECT.
+    """
+    routes = [
+        line for line in run.routes if line.strip() and not line.startswith("Iface")
+    ]
+    return routes + [line for line in run.routes6 if not _rejects(line)]
+
+
+def _assert_offline(run: _Run) -> None:
+    """The namespace the run was made in held no route that leads anywhere.
+
+    That is what keeps traffic in. A listing that never finished fails here too, so a
+    run that could not read the tables is never taken for an offline one.
+    """
+    assert run.finished, f"the route listing never finished: {run.stderr[-2000:]}"
+    leading = _routes_leading_out(run)
+    assert not leading, leading
 
 
 def _listed(stderr: str) -> List[str]:
@@ -274,7 +430,7 @@ def _listed(stderr: str) -> List[str]:
     return re.findall(r"^- (/.*)$", stderr, flags=re.MULTILINE)
 
 
-def test_the_namespace_holds_nothing_but_loopback(unshare, tmp_path):
+def test_the_namespace_routes_nowhere(unshare, tmp_path):
     """The namespace the run helper makes, which every ggshield run is made in."""
     # The parameters are named so the child-import check reads this as the `-c pass`
     # child it is: given by position, the interpreter twice reads as a script path.
@@ -288,7 +444,7 @@ def test_the_namespace_holds_nothing_but_loopback(unshare, tmp_path):
     )
 
     assert run.returncode == 0, run.stderr[-2000:]
-    assert run.interfaces == ["lo"], run.interfaces
+    _assert_offline(run)
 
 
 def test_the_link_leaving_the_tree_is_listed_without_the_exclude_and_not_with_it(
@@ -304,41 +460,63 @@ def test_the_link_leaving_the_tree_is_listed_without_the_exclude_and_not_with_it
     without = [token for token in argv if not token.startswith("--exclude=")]
     control = _run_in_namespace(unshare, ggshield, without, options, env, cwd)
 
-    # Each run's own namespace held loopback and nothing else.
-    assert with_exclude.interfaces == ["lo"], with_exclude.interfaces
-    assert control.interfaces == ["lo"], control.interfaces
+    # Each run's own namespace had no route that leads anywhere.
+    _assert_offline(with_exclude)
+    _assert_offline(control)
     # One slash and then the resolved root, which starts with a slash of its own.
     assert [token for token in argv if token.startswith("--exclude=")] == [
         f"--exclude=/{root}/link_out.txt"
     ], argv
+    # Nothing is passed for the link to a directory: ggshield does not enter one.
+    excluding_the_directory = [
+        token
+        for token in argv
+        if token.startswith("--exclude=") and "linked_dir" in token
+    ]
+    assert not excluding_the_directory, argv
     # The control: without the exclude ggshield does list the link, so its absence
     # above is the exclude's doing, and the pattern names the path ggshield walks.
     assert control.returncode == SERVER_UNAVAILABLE, control.stderr[-2000:]
-    assert f"{root}/link_out.txt" in _listed(control.stderr), control.stderr[-2000:]
+    in_control = _listed(control.stderr)
+    assert f"{root}/link_out.txt" in in_control, control.stderr[-2000:]
     assert with_exclude.returncode == SERVER_UNAVAILABLE, with_exclude.stderr[-2000:]
     listed = _listed(with_exclude.stderr)
     assert f"{root}/link_out.txt" not in listed, with_exclude.stderr[-2000:]
     # A link that stays inside the tree and a plain file are listed.
     assert f"{root}/services/link_in.txt" in listed, with_exclude.stderr[-2000:]
     assert f"{root}/app.py" in listed, with_exclude.stderr[-2000:]
+    # The exclude names the link and nothing near it: a file whose name goes on past the
+    # link's, and one that differs from it only where the pattern has its dot, are
+    # still listed.
+    for name in NEIGHBORS:
+        assert f"{root}/{name}" in listed, with_exclude.stderr[-2000:]
+    # ggshield does not enter a link to a directory, with the exclude or without it, so
+    # nothing the directory holds is listed.
+    inside_link = f"{root}/linked_dir/"
+    for run, paths in ((with_exclude, listed), (control, in_control)):
+        walked = [path for path in paths if path.startswith(inside_link)]
+        assert not walked, (walked, run.stderr[-2000:])
 
 
 def test_ggshield_run_in_the_tree_loads_neither_the_dot_env_nor_the_config(
-    unshare, ggshield, tree, tmp_path
+    unshare, ggshield, tree, ggshield_home, tmp_path
 ):
     """With ASH's ``-c`` and environment, from the worst place: the scanned tree itself.
 
     ASH runs ggshield from a directory outside the tree; this runs it from inside, where
-    ggshield looks for both files, and reads what it logs.
+    ggshield looks for both files, and reads what it logs. The run's home directory
+    holds a global config too, so a global config that ggshield loaded would show in the
+    log.
     """
     scanner = _scanner(tmp_path, tree)
     argv, _, env = scanner._execute_scan(tree, "source", [])
     options = ["--debug", "--instance", LOOPBACK_INSTANCE]
+    env = _with_home(env, ggshield_home)
 
     run = _run_in_namespace(unshare, ggshield, argv, options, env, tree)
 
     log = run.stderr
-    assert run.interfaces == ["lo"], run.interfaces
+    _assert_offline(run)
     assert run.returncode == SERVER_UNAVAILABLE, log[-2000:]
     assert "Not loading .env, GITGUARDIAN_DONT_LOAD_ENV is set" in log, log[-2000:]
     assert "Loading environment file" not in log, log[-2000:]
@@ -348,9 +526,13 @@ def test_ggshield_run_in_the_tree_loads_neither_the_dot_env_nor_the_config(
 
 
 def test_control_without_those_options_ggshield_loads_both_files(
-    unshare, ggshield, tree, tmp_path
+    unshare, ggshield, tree, ggshield_home, tmp_path
 ):
-    """The same run with ``-c`` and the variable taken away: both files are loaded.
+    """The same run with ``-c`` and the variable taken away: the files are loaded.
+
+    The tree's ``.env`` and ``.gitguardian.yaml`` and the home directory's
+    ``.gitguardian.yaml`` are all read, which is what makes their absence from the
+    log above mean something.
 
     ``--no-check-for-updates`` stays. Without it ggshield's update check runs when it
     exits: its name lookup can reach the host's resolver through a socket the namespace
@@ -363,10 +545,14 @@ def test_control_without_those_options_ggshield_loads_both_files(
     assert bare[1:5] == ["--no-check-for-updates", "secret", "scan", "path"], argv
     options = ["--debug", "--instance", LOOPBACK_INSTANCE]
     unprotected = {name: value for name, value in env.items() if name != DONT_LOAD_ENV}
+    unprotected = _with_home(unprotected, ggshield_home)
 
     run = _run_in_namespace(unshare, ggshield, bare, options, unprotected, tree)
 
     log = run.stderr
-    assert run.interfaces == ["lo"], run.interfaces
+    _assert_offline(run)
     assert "Loading environment file" in log, log[-2000:]
     assert "Loaded local config from" in log, log[-2000:]
+    # The log's config lines come first, so its tail would not show them.
+    config_lines = [line for line in log.splitlines() if "config" in line.lower()]
+    assert "Loaded global config from" in log, config_lines
