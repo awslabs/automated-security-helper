@@ -3195,9 +3195,11 @@ def test_control_an_owned_patch_aimed_at_a_repository_list_is_left_to_the_reposi
 # what it and its own bases wrote, and only then merges the bases left to right. The
 # floors' view resolves the operator's own files the same way, so a later base's own
 # patch reaches nothing an earlier base wrote, and a repository base adds nothing. An
-# index operation in a file's own patch indexes, in the chain load, the list of the
-# last base that writes it; where that is a repository base, the operation is left
-# out of the view and the list the operator's own files wrote stands.
+# index operation in a file's own patch indexes, in the chain load, the list the last
+# write of its place before the operation left: a base's subtree, the file's own
+# sections or an earlier operation of its patch. Where that write is a repository
+# file's, wherever it sits under the file, the operation is left out of the view and
+# the list the operator's own files wrote stands.
 
 #: A base of the operator's own that turns grype off.
 SIBLING_GRYPE_OFF = """\

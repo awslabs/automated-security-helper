@@ -4589,28 +4589,39 @@ def _operator_chain_sections(
     def document_of(index: int) -> Any:
         return reads.get(Path(chain[index]).resolve())
 
-    def written_by(node: _ExtendsNode, place: Tuple[str, ...]) -> bool:
-        # Whether a file of the repository base at *node*, or of its own bases,
-        # writes *place* or a place above or below it, by its own sections or its
-        # own patch. Read from each file's own document, it errs toward yes, which
-        # only keeps the list the operator's own files wrote.
+    def last_writer(
+        node: _ExtendsNode,
+        place: Tuple[str, ...],
+        operations: Optional[List[Any]] = None,
+    ) -> Optional[bool]:
+        # Whose value the chain load holds at *place* once it has resolved the
+        # file at *node*: True for a repository file's, False for an owned file's,
+        # None where nothing in the subtree at *node* leaves a value there. The
+        # load merges each base's document over the ones before it in entry
+        # order, then the file's own sections, then applies its own patch, and a
+        # list replaces the one before it whole, so the last of those writes
+        # decides. *operations*, where given, stands for the file's own patch.
+        # Each file is read from its own document.
         index, bases = node
+        writer: Optional[bool] = None
+        for base in bases:
+            below = last_writer(base, place)
+            if below is not None:
+                writer = below
         document = document_of(index)
-        if isinstance(document, dict):
-            sections = document.get(segment)
-            if isinstance(sections, dict) and _sections_hold(fold(sections), place):
-                return True
+        if not isinstance(document, dict):
+            return writer
+        mine = index not in owned
+        sections = document.get(segment)
+        if isinstance(sections, dict) and _sections_hold(fold(sections), place):
+            writer = mine
+        if operations is None:
             operations = document.get(PATCH_KEY)
-            for operation in operations if isinstance(operations, list) else ():
-                if isinstance(operation, dict) and operation.get("path") == "":
-                    return True
-                steps = _pointer_steps(operation, segment, settle)
-                if steps is not None and all(
-                    step.replace("-", "_") == other.replace("-", "_")
-                    for step, other in zip(steps, place)
-                ):
-                    return True
-        return any(written_by(base, place) for base in bases)
+        for operation in operations if isinstance(operations, list) else ():
+            left = _place_after(operation, place, segment, settle, fold)
+            if left is not None:
+                writer = mine if left else None
+        return writer
 
     def resolved(node: _ExtendsNode) -> Dict[str, Any]:
         # What the owned file at *node* resolves to in *segment*, as the chain
@@ -4633,21 +4644,13 @@ def _operator_chain_sections(
         own = fold(sections) if isinstance(sections, dict) else {}
         merged = deep_merge(merged, own)
 
-        def replaced(place: Tuple[str, ...]) -> bool:
-            # The chain load replaces a list with each later base's and then the
-            # file's own, so an index operation indexes the list of the last of them
-            # that writes it. Where that is a repository base, the view holds
+        def replaced(place: Tuple[str, ...], earlier: List[Any]) -> bool:
+            # An index operation indexes the list the chain load holds at *place*
+            # just before it: the one the last write of that place left among the
+            # bases' subtrees, the file's own sections and its own operations before
+            # it (*earlier*). Where that write is a repository file's, the view holds
             # another list at that place.
-            if _sections_hold(own, place):
-                return False
-            last_is_repository = False
-            for base, result in results:
-                if result is not None:
-                    if _sections_hold(result, place):
-                        last_is_repository = False
-                elif written_by(base, place):
-                    last_is_repository = True
-            return last_is_repository
+            return last_writer(node, place, earlier) is True
 
         return _sections_after_owned_patch(
             merged,
@@ -4708,13 +4711,55 @@ def _indexed_list(steps: Sequence[str]) -> Optional[Tuple[str, ...]]:
     return None
 
 
+def _place_after(
+    operation: Any,
+    place: Sequence[str],
+    segment: str,
+    settle: Callable[[str], str],
+    fold: Callable[[Dict[str, Any]], Dict[str, Any]],
+) -> Optional[bool]:
+    """What one ``patch`` *operation* leaves at *place* under ``/<segment>``: True
+    where it writes a value there (an ``add`` or ``replace`` at *place*, at a place
+    above it or at the whole document, whose value holds the rest of *place*), False
+    where it leaves none (a ``remove`` at or above *place*, or such an ``add`` or
+    ``replace`` whose value does not hold it), and None where it leaves *place* as
+    it was (a ``test``, an operation at another place, or one inside the list
+    there). A step matches as a pointer's step does, ``-`` and ``_`` alike."""
+    if not isinstance(operation, dict):
+        return None
+    name = operation.get("op")
+    value = operation.get("value")
+    if operation.get("path") == "":
+        if name not in VALUE_WRITING_OPS:
+            return None
+        sections = value.get(segment) if isinstance(value, dict) else None
+        return isinstance(sections, dict) and _sections_hold(fold(sections), place)
+    steps = _pointer_steps(operation, segment, settle)
+    if (
+        steps is None
+        or len(steps) > len(place)
+        or any(
+            step.replace("-", "_") != other.replace("-", "_")
+            for step, other in zip(steps, place)
+        )
+    ):
+        return None
+    if name == "remove":
+        return False
+    if name not in VALUE_WRITING_OPS:
+        return None
+    if not steps:
+        return isinstance(value, dict) and _sections_hold(fold(value), place)
+    return _sections_hold(value, place[len(steps) :])
+
+
 def _sections_after_owned_patch(
     merged: Dict[str, Any],
     segment: str,
     operations: Any,
     settle: Callable[[str], str],
     fold: Callable[[Dict[str, Any]], Dict[str, Any]],
-    replaced: Optional[Callable[[Tuple[str, ...]], bool]] = None,
+    replaced: Optional[Callable[[Tuple[str, ...], List[Any]], bool]] = None,
 ) -> Dict[str, Any]:
     """*merged*, the *segment* sections one owned file and its owned bases wrote,
     with that file's own ``patch`` *operations* applied in order.
@@ -4726,10 +4771,11 @@ def _sections_after_owned_patch(
     an ``add`` or ``replace`` whose value is a mapping leaves *merged* holding that
     value's *segment* (folded as a file's own sections are, and nothing when the
     value has none), and any other value, or a ``remove``, sets nothing, since a
-    patch cannot remove the whole document. An index operation into a list
-    *replaced* names is left out: in the chain load it indexes the list a
-    repository base wrote after every owned base that writes it, so the list the
-    owned files wrote stands. Every other operation goes through
+    patch cannot remove the whole document. An index operation is left out where
+    *replaced*, given the place of the list it indexes and the operations before
+    it, names that list: in the chain load the last write of that place before
+    the operation is then a repository file's, so the list the owned files wrote
+    stands. Every other operation goes through
     ``_operator_patch_reporters`` with *segment* as its section, which sets an
     ``add`` or ``replace`` at its place, making the missing mappings on the way,
     removes a place *merged* holds, and leaves out a ``remove`` of a place it does
@@ -4738,7 +4784,8 @@ def _sections_after_owned_patch(
     anchored from its directory; the load applied them before, so none refuses
     here.
     """
-    for operation in operations if isinstance(operations, list) else ():
+    written = operations if isinstance(operations, list) else []
+    for position, operation in enumerate(written):
         if not isinstance(operation, dict):
             continue
         if operation.get("path") == "":
@@ -4754,7 +4801,7 @@ def _sections_after_owned_patch(
         if replaced is not None:
             steps = _pointer_steps(operation, segment, settle)
             listed = _indexed_list(steps) if steps is not None else None
-            if listed is not None and replaced(listed):
+            if listed is not None and replaced(listed, written[:position]):
                 continue
         merged = _operator_patch_reporters(
             merged, [operation], settle, fold, section=segment
@@ -4901,10 +4948,11 @@ def _with_operator_chain_plugins(
     values are, so where the trusted base is the operator's resolved chain (a
     workspace overlay, or an MCP client's overrides over the operator's own chain)
     the view holds the patched value the base holds. A ``remove`` of a place only a
-    repository file wrote, and an index operation into a list a repository base
-    wrote after the owned bases that write it, are left out, and the base's value,
-    or the owned files' list, stands there; an ``add`` or ``replace`` there sets
-    the operation's own value.
+    repository file wrote is left out, and the base's value stands there, and so is
+    an index operation where, in the chain load, the last write of the list's place
+    before it is a repository file's, in any base's subtree, so the owned files'
+    list stands; a non-index ``add`` or ``replace`` there sets the operation's own
+    value.
 
     *environment_values* (the resolved configuration's) join the base's, as for
     ``_with_operator_chain_scanners``: a value only an outer chain file's
