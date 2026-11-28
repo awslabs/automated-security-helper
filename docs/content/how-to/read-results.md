@@ -243,8 +243,12 @@ their own file give fewer of them:
   `results_too_large`. When snyk-code's tool exits 1, which it uses for issues found, a
   file with no result is named `exit_code_contradicts_output`, not `results_no_run`.
 - syft writes CycloneDX, so its `results_unreadable` says the file is not CycloneDX ASH
-  can read. It gives neither `results_too_large` nor `results_no_run`, and a file that
-  holds only `null` is unreadable to it, not empty.
+  can read. It gives neither `results_too_large` nor `results_no_run`. A file that holds
+  only `null` is empty (`results_empty`), as it is for the scanners that read a SARIF
+  file. A JSON object that names neither `bomFormat` nor `specVersion`, such as `{}`, is
+  no bill of materials: it is `results_unreadable` and the row is `ERROR`, where it used
+  to read as a scan that found nothing. A bill of materials that names either one and
+  lists no components still passes.
 - detect-secrets reads the output of its worker, which is not SARIF, so its
   `results_unreadable` says the worker's output could not be read, and it has no
   `results_no_run`. The worker writes a list, and an empty list is a scan that found
