@@ -26,6 +26,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.utils.release_spellings import SUBJECTS_RELEASE, release_tuple
+
 pytestmark = pytest.mark.unit
 
 SMALL_DIGEST = "ffbd2e49b3745cd1c0cb11cafda6de6c166154d2943f5fb546b812403bb092f3"  # pragma: allowlist secret
@@ -733,14 +735,34 @@ def test_three_builds_alternate_in_the_order_given(script, fakes, tmp_path: Path
 # --- the page that quotes the table points at the job that refreshes it -----------
 
 
+def _cost_page_text(page: str, script_loader) -> str:
+    """The text of ``page`` whose cost section is checked.
+
+    The template gives the measured table and the benchmark job to 3.9.0 and later with
+    a release section, since every row of the table runs a flag 3.8.0 lacks, and the
+    committed page pins the current release. So while that release is before 3.9.0, the
+    committed page's case reads the page a render for 3.9.0 writes. The template is read
+    as it is written.
+    """
+    root = Path(__file__).resolve().parents[3]
+    path = root / "docs" / "content" / "how-to" / page
+    text = path.read_text(encoding="utf-8")
+    manager = script_loader("version_template_manager").VersionTemplateManager(root)
+    if page.endswith(manager.template_suffix):
+        return text
+    if release_tuple(manager.packaged_release()) >= SUBJECTS_RELEASE:
+        return text
+    template = path.with_name(path.name + manager.template_suffix)
+    return manager.render(template.read_text(encoding="utf-8"), "3.9.0")
+
+
 @pytest.mark.parametrize(
     "page",
     ["pre-commit.md", "pre-commit.md.template"],
 )
-def test_cost_table_names_its_fixture_script_and_venue(page: str):
+def test_cost_table_names_its_fixture_script_and_venue(page: str, script_loader):
     """The table's columns come from a rebuildable fixture and a named venue."""
-    root = Path(__file__).resolve().parents[3]
-    text = (root / "docs" / "content" / "how-to" / page).read_text(encoding="utf-8")
+    text = _cost_page_text(page, script_loader)
     flat = " ".join(text.split())
     assert "scripts/measure_precommit_cost.py" in text
     assert "900-file Python repository" in text
@@ -752,9 +774,10 @@ def test_cost_table_names_its_fixture_script_and_venue(page: str):
     "page",
     ["pre-commit.md", "pre-commit.md.template"],
 )
-def test_cost_section_names_the_benchmark_job_as_the_refresh_mechanism(page: str):
-    root = Path(__file__).resolve().parents[3]
-    text = (root / "docs" / "content" / "how-to" / page).read_text(encoding="utf-8")
+def test_cost_section_names_the_benchmark_job_as_the_refresh_mechanism(
+    page: str, script_loader
+):
+    text = _cost_page_text(page, script_loader)
     flat = " ".join(text.split())
     assert "ash-scan-benchmark" in flat
     assert "informational" in flat

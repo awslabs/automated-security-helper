@@ -21,8 +21,9 @@ What each page has pinned, and where a claim on it is not:
   Not pinned: the network defaults of the Terraform modules, and what a deployed stack
   does.
 - aidlc-workflows: the plugin directory, its manifest and the two checkpoint commands,
-  its rules, and the suppression fields the page tells an agent to record. Not pinned:
-  anything AI-DLC itself does (its commands are that project's).
+  the spelling each release is given and the Build and Test gate, its rules, and the
+  suppression fields the page tells an agent to record. Not pinned: anything AI-DLC
+  itself does (its commands are that project's).
 - express-mode: the idle default and its two settings, the options of ``ash express``
   and of ``ash scan``, the private socket directory, the environment the daemon keeps
   and the one marker a request drops. Not pinned: forking, the handshake and the
@@ -344,7 +345,7 @@ def test_the_plugin_runs_the_two_scans_at_the_two_checkpoints_the_page_names():
         AIDLC_PAGE,
         "the quality agent runs a full `ash scan fs --no-progress`, copies the "
         "scanner table into the stage summary for the approval gate, and does not "
-        "proceed while the scan exits 1 or 2.",
+        "proceed until the scan exits 0.",
     )
     construction = AIDLC_PLUGIN / "contributions" / "construction"
     generation = (construction / "code-generation.md").read_text(encoding="utf-8")
@@ -450,6 +451,54 @@ def test_a_checkpoint_tells_a_refused_command_line_from_a_finding(name):
         "Nothing was scanned, so do not read findings from "
         "`.ash/ash_output/reports/ash.summary.md`: a file there is from an earlier run."
     ) in prose, prose
+
+
+#: The first release with an `ash scan` that takes `--no-progress` and `--mode
+#: precommit`. ASH 2 ran its scan from a container script and had no `ash scan`.
+SCAN_FROM = "3.0"
+
+#: What `ash --version` prints for an install of `main` made after the 3.8.0 release
+#: and before 3.9: `main` reports the latest release's number until the next release,
+#: and it has `ash scan fs` already. The release itself prints the same number.
+MAIN_PRINTS = "3.8.0"
+
+
+@pytest.mark.parametrize("name", sorted(CHECKPOINT_SCANS))
+def test_a_checkpoint_bounds_the_older_spelling_and_asks_a_3_8_0_for_its_help(name):
+    # Red before: "Older than 3.9" had no floor, so it gave ASH 2, which has no
+    # `ash scan`, a command it lacks; and an install of `main` that prints 3.8.0 has
+    # `ash scan fs`, so the version alone handed it the deprecated spelling.
+    prose = _fragment_prose(name)
+    _, older = CHECKPOINT_SCANS[name]
+    assert (
+        f"Older than {SUBJECTS_FROM}: {older}, which ASH has had since {SCAN_FROM}. "
+        f"ASH 2 has no `ash scan`, so this checkpoint needs ASH {SCAN_FROM} or later."
+    ) in prose, prose
+    assert (
+        "An install of ASH's `main` branch prints the latest release's number until "
+        f"the next release, so {MAIN_PRINTS} can also be an ASH that has "
+        f"`ash scan fs`. When the version is {MAIN_PRINTS}, run `ash scan fs --help` "
+        "first: if the usage line it prints names `ash scan fs`, use the "
+        f"{SUBJECTS_FROM} spelling."
+    ) in prose, prose
+
+
+def test_the_build_and_test_gate_holds_until_the_scan_exits_0():
+    # Red before: the fragment, the plugin's README and the page each said "while the
+    # scan exits 1 or 2", though the fragment's table sends 3 and 5 back to a rerun as
+    # well and continues on 0 alone.
+    prose = _fragment_prose("build-and-test.md")
+    assert (
+        "Do not proceed to the completion handoff until the scan exits 0."
+    ) in prose, prose
+    codes = re.findall(r"(?:^| )- (\d+): ", prose)
+    assert sorted(codes, key=int) == ["0", "1", "2", "3", "5"], codes
+    assert '- 0: record "ASH scan: passed" in the build and test summary' in prose
+    readme = " ".join((AIDLC_PLUGIN / "README.md").read_text(encoding="utf-8").split())
+    assert "and does not proceed until the scan exits 0. |" in readme, readme
+    page = " ".join((CONTENT / AIDLC_PAGE).read_text(encoding="utf-8").split())
+    for text in (prose, readme, page):
+        assert "exits 1 or 2" not in text
 
 
 def test_the_plugin_rules_keep_the_habits_the_page_lists_and_ship_no_compose_hook():

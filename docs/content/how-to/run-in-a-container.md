@@ -383,7 +383,7 @@ vulnerability databases, so it ages; see [Run ASH offline](run-offline.md#refres
 rebuild whose inputs did not change comes from the build cache, so pass `--force`, which
 rebuilds every layer, to install current scanner tools. Without `--force`, an offline
 build downloads current databases and rulesets once per UTC day; with `--force`, on
-every build. The same holds for `./ash scan fs --offline` and `Invoke-ASH -Offline`.
+every build. The same holds for `./ash scan --offline` and `Invoke-ASH -Offline`.
 
 ### Third-party license files {#third-party-licenses}
 

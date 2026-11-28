@@ -1865,6 +1865,12 @@ function Invoke-ASH {
             # name takes nothing.
             $insertAfter = $subcommandAt
             $takerName = $subcommand
+            # The warning below names the command in the words typed: the subcommand,
+            # or the group and the command word after it when the table names that word
+            # (`ash results diff`, `ash container build`), never the taker the table maps
+            # it to (`ash diff`, `ash container`), which is not a command. A command word
+            # the table does not name is not shown.
+            $shownCommand = $subcommand
             if ($subcommand -cin $ashOptionGroups) {
                 $takerName = ''
                 if ($subcommandAt + 1 -lt $forwardedAshArgs.Count) {
@@ -1873,6 +1879,7 @@ function Invoke-ASH {
                     foreach ($pair in $ashGroupLeafTakers) {
                         if ($pair.StartsWith($pairKey, [System.StringComparison]::Ordinal)) {
                             $takerName = $pair.Substring($pairKey.Length)
+                            $shownCommand = $subcommand + ' ' + $forwardedAshArgs[$insertAfter]
                         }
                     }
                 }
@@ -1892,7 +1899,6 @@ function Invoke-ASH {
                 elseif ($option -cnotin @('--quiet', '--no-color')) {
                     # --quiet and --no-color have quieted the build and chosen the
                     # terminal already, so only the others are worth a warning.
-                    $shownCommand = if ($takerName -ne '') { $takerName } else { $subcommand }
                     Write-Warning "ash $shownCommand does not take $option, so it is not passed."
                 }
             }

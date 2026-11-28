@@ -62,14 +62,14 @@ The buildspec collects everything in `.ash/ash_output` as the build artifact, wi
 
 ## Customization
 
-You can customize the ASH execution by modifying the `ash` commands in the build phase. If you change `--output-dir`, change the artifact and report `base-directory` paths to match. For example, the lines of the build command that follow its probe, with `--scanners` added to both spellings:
+You can customize the ASH execution by modifying the `ash` commands in the build phase. If you change `--output-dir`, change the artifact and report `base-directory` paths to match. For example, the end of the build command, the lines that follow its probe in the same block, with `--scanners` added to both spellings. Keep the probe above them in that block: it sets the variable the `if` reads, and without it the `if` runs the older spelling:
 
 <!-- doctest: config kind=buildspec runner=none reason="an excerpt of examples/AWSCodeBuild/buildspec.yml, the lines after its probe; container mode needs a privileged CodeBuild project" -->
 ```yaml
 build:
   commands:
     - |
-      # The probe above these lines, as in buildspec.yml, sets ASH_SCAN_FS.
+      # The probe's lines from buildspec.yml come first in this block: they set ASH_SCAN_FS.
       if [ "$ASH_SCAN_FS" = yes ]; then
         ash scan fs --mode container --build-target ci --no-progress --output-dir .ash/ash_output --scanners bandit,semgrep
       else

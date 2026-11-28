@@ -30,11 +30,15 @@ The rewrite, row by row, on the shapes the templates use, as a command and insid
 fenced block of a page; which parts of a page a render reaches (the lines of a fenced
 block and the text of an inline span, never the prose, which the rows and the sentences
 below hold to fixed strings and not to a second pass of the rewrite); that every
-template rendered for 3.8.0 holds none of the newer spellings and renders for 3.9.0
-with nothing but its placeholders replaced; that each committed page, which pins the
-current release, names no spelling that release lacks; and that the page on scaling to
-large repositories, whose prose says what the scanner selection does, names neither
-scanner option 3.8 lacks, in prose or in code. The patterns that say what 3.8 lacks, the
+template rendered for 3.8.0 holds none of the newer spellings, and rendered for 3.9.0
+changes nothing but its placeholders and its release sections (read a second time here,
+without the manager); that each committed page, which pins the current release, names no
+spelling that release lacks; and that no committed page, and no template rendered for
+3.8.0, names a scanner option or config key 3.8 lacks, in prose or in code. A render
+never rewrites prose, so a sentence about such an option is true only on the pages of
+the releases that have it: the template gives it to them with a release section, which a
+render for an earlier release leaves out (test_version_template_release_sections.py
+holds the sections). The patterns that say what 3.8 lacks, the
 release that introduced it and the results verbs are shared with every other test of the
 spellings (tests/utils/release_spellings.py); this file holds the threshold, the verbs
 and the scanner options to the manager's own.
@@ -59,10 +63,12 @@ import yaml
 from tests.utils.release_spellings import (
     NEWER_OPTION,
     NEWER_SCANNER_FLAG,
+    NEWER_SELECTION_SPELLING,
     NEWER_SPELLING,
     RESULTS_VERBS,
     RESULTS_VERBS_ADDED,
     RESULTS_VERBS_MOVED,
+    SELECTION_SPELLINGS_ADDED,
     SUBJECTS_RELEASE,
     release_tuple,
 )
@@ -85,7 +91,6 @@ GITHUB_ACTIONS_PAGE = (
 GITHUB_ACTIONS_TEMPLATE = GITHUB_ACTIONS_PAGE.with_name(
     GITHUB_ACTIONS_PAGE.name + ".template"
 )
-SCALE_PAGE = REPO_ROOT / "docs" / "content" / "how-to" / "scale-large-repos.md"
 
 #: What the GitHub Actions page says the reusable workflow passes to ASH, written out
 #: here and not computed. It says "the directory to scan" and not how the workflow
@@ -443,6 +448,18 @@ ROWS = [
     ('["dash", "scan", "fs"]', '["dash", "scan", "fs"]'),
     ('["ash", "scan", "fsck"]', '["ash", "scan", "fsck"]'),
     ('["ash", "scan", "--mode", "local"]', '["ash", "scan", "--mode", "local"]'),
+    # `./ash`, the container wrapper at the root of a checkout, reads `--source-dir`
+    # and `--offline` itself and passes the rest of the command to the ASH inside the
+    # container (lines 1022-1040 and 2009-2026 of `git show v3.8.0:ash`), so it takes
+    # the spellings of its release and is rewritten as `ash` is. A path to some other
+    # `ash` is left alone.
+    ("`./ash scan fs --offline`", "`./ash scan --offline`"),
+    ("./ash scan fs . --output-dir out", "./ash scan --source-dir . --output-dir out"),
+    ("./ash scan --only-scanners bandit", "./ash scan --scanners bandit"),
+    ("./ash results report", "./ash report"),
+    ("./ash container build", "./ash build-image"),
+    ("../ash scan fs .", "../ash scan fs ."),
+    ("tools/ash scan fs .", "tools/ash scan fs ."),
 ]
 
 
@@ -720,6 +737,16 @@ DETECTOR_ROWS = [
     ('["ash", "scan", "workspace", "services.code-workspace"]', 1),
     ("ash scan --workspace services.code-workspace", 0),
     ("ash scan workspaces", 0),
+    # `./ash`, the container wrapper, takes the spellings of its release (the rows
+    # above), so the detectors read it as they read `ash`. No other path to an `ash`
+    # is read.
+    ("`./ash scan fs --offline`", 1),
+    ("./ash results report", 1),
+    ("./ash container build", 1),
+    ("./ash scan --only-scanners bandit", 1),
+    ("./ash scan --offline", 0),
+    ("../ash scan fs .", 0),
+    ("tools/ash scan fs .", 0),
 ]
 
 
@@ -730,6 +757,27 @@ DETECTOR_ROWS = [
 )
 def test_the_detector_on_planted_text(text, count):
     assert len(_newer_spellings(text)) == count, text
+
+
+#: The words a command names ASH by. The detectors read the newer spellings after each,
+#: and a render for 3.8.0 writes the older ones: ``ashv3`` is the name the pre-commit
+#: hooks install, and ``./ash`` is the container wrapper at the root of a checkout.
+ASH_COMMAND_WORDS = ("ash", "ashv3", "./ash")
+#: Words that end in ``ash`` and name another program, or a path to one.
+NOT_ASH_COMMAND_WORDS = ("dash", "flash", "../ash", "tools/ash", "/usr/local/bin/ash")
+
+
+@pytest.mark.parametrize("word", ASH_COMMAND_WORDS + NOT_ASH_COMMAND_WORDS)
+def test_the_detectors_and_the_render_read_the_same_command_words(word):
+    """A command word the detectors read and the render leaves is a page the checks
+    flag and no render fixes; one the render rewrites and the detectors do not read is
+    a spelling no check holds. So the two read the same words."""
+    command = f"{word} scan fs --offline"
+    older = f"{word} scan --offline"
+    detected = len(_newer_spellings(command)) == 1
+    respelled = MODULE.spellings_for_release(command, "3.8.0") == older
+    expected = word in ASH_COMMAND_WORDS
+    assert (detected, respelled) == (expected, expected), word
 
 
 @pytest.mark.parametrize(
@@ -813,13 +861,51 @@ def test_every_template_rendered_for_3_8_holds_no_newer_spelling(target):
     )
 
 
+#: A marker line of a release section, read here without the manager's reader: the
+#: render of a template for 3.9.0 is held to this second reading of it.
+_RELEASE_MARKER = re.compile(
+    r"^[ \t]*<!--[ \t]*release:[ \t]*(?:(?P<edge>since|before)[ \t]+"
+    r"(?P<version>\d+\.\d+\.\d+)|end)[ \t]*-->[ \t]*$"
+)
+
+
+def _as_a_release_reads_it(template: str, release: tuple[int, int, int]) -> str:
+    """``template`` without its release markers and without the text of each section
+    ``release`` is not in: a ``since X`` section is kept from X on, a ``before X`` one
+    before X. A second reading of the sections, line by line, so the manager's reader is
+    not the only account of what a release keeps. It reads a marker line inside a fenced
+    block as a marker too, where the manager reads it as code: no template shows one, and
+    one that did would have to be read here with its fences."""
+    kept = []
+    keep = True
+    for line in template.split("\n"):
+        marker = _RELEASE_MARKER.match(line)
+        if marker is None:
+            if keep:
+                kept.append(line)
+        elif marker["edge"] is None:
+            keep = True
+        else:
+            bound = release_tuple(marker["version"])
+            keep = release >= bound if marker["edge"] == "since" else release < bound
+    return "\n".join(kept)
+
+
 @pytest.mark.parametrize("target", _templated_targets())
-def test_every_template_rendered_for_3_9_changes_only_its_placeholders(target):
+def test_every_template_rendered_for_3_9_changes_only_its_placeholders_and_sections(
+    target,
+):
+    """A render for the release that introduced the newer spellings writes none of the
+    older ones, so it changes the placeholders and the release sections, and nothing
+    else: the markers go, and so does the text of a section for releases before 3.9.0.
+    The text of every section for 3.9.0 and later is the template's own."""
     template = (REPO_ROOT / (target + MANAGER.template_suffix)).read_text(
         encoding="utf-8"
     )
-    plain = template.replace(MANAGER.version_placeholder, "3.9.0").replace(
-        MANAGER.release_placeholder, "3.9.0"
+    plain = (
+        _as_a_release_reads_it(template, (3, 9, 0))
+        .replace(MANAGER.version_placeholder, "3.9.0")
+        .replace(MANAGER.release_placeholder, "3.9.0")
     )
     assert MANAGER.render(template, "3.9.0") == plain
 
@@ -840,35 +926,72 @@ def test_a_committed_page_names_only_the_spellings_of_the_release_it_pins(target
     )
 
 
-def _newer_options(text: str) -> list[str]:
-    """Each scanner option 3.8 lacks that ``text`` names, in prose and in code alike,
-    with the line that names it."""
+CONTAINER_PAGE = REPO_ROOT / "docs" / "content" / "how-to" / "run-in-a-container.md"
+
+
+def test_the_container_page_spells_the_wrappers_offline_scan_for_its_release():
+    """The page names ``./ash scan fs --offline`` in an inline span. The 3.8.0 wrapper
+    reads ``--offline`` itself and passes the rest of the command to the scan inside
+    the container, and 3.8.0's ``scan`` takes no ``fs`` and refuses it as a usage
+    error. So the page pinned to 3.8.0 says ``./ash scan --offline``, and the template
+    keeps the 3.9 spelling."""
+    release = _packaged_release()
+    if release_tuple(release) >= SUBJECTS_RELEASE:
+        pytest.skip(f"the current release, {release}, reads every newer spelling")
+    template = CONTAINER_PAGE.with_name(CONTAINER_PAGE.name + MANAGER.template_suffix)
+    assert "`./ash scan fs --offline`" in template.read_text(encoding="utf-8")
+    page = CONTAINER_PAGE.read_text(encoding="utf-8")
+    assert "`./ash scan --offline`" in page
+    assert "`./ash scan fs --offline`" not in page
+
+
+def _newer_selection(text: str) -> list[str]:
+    """Each scanner option or config key 3.8 lacks that ``text`` names, in prose and in
+    code alike, with the line that names it."""
     lines = text.split("\n")
     found = []
-    for match in NEWER_OPTION.finditer(text):
+    for match in NEWER_SELECTION_SPELLING.finditer(text):
         number = text.count("\n", 0, match.start())
-        found.append(f"line {number + 1}: {lines[number].strip()}")
+        found.append(f"line {number + 1}: {match[0]}: {lines[number].strip()}")
     return found
 
 
-def test_the_committed_scale_page_names_no_scanner_option_its_release_lacks():
-    """The page on scaling to large repositories pins the current release, and its
-    commands give the scanners to run with the option of that release: a render for a
-    release before 3.9 writes ``--scanners`` in the code of the page. The render leaves
-    the prose as the template writes it, so a sentence of the page that named
-    ``--only-scanners`` sent a reader of the page pinned to 3.8 to an option that release
-    refuses with "No such option". The sentences say what the scanner selection does
-    without naming its option, which the page's commands name, so the page names
-    neither option 3.8 lacks, in prose or in code, while the release it pins is before
-    3.9."""
+@pytest.mark.parametrize("target", _templated_targets())
+def test_a_committed_page_names_no_scanner_selection_spelling_its_release_lacks(target):
+    """A committed page pins the current release, and the render leaves the prose as the
+    template writes it. So a sentence that named ``--only-scanners`` sent a reader of a
+    page pinned to 3.8 to an option that release refuses with "No such option", and one
+    that named ``precommit.only_scanners`` to a config key it does not read. The page on
+    scaling to large repositories was the first: its sentences say what the selection
+    does without naming the option. A page whose prose has to name one, as the
+    pre-commit page's account of the selection does, gives that text to 3.9 and later
+    with a release section of its template, and the page pinned to an earlier release
+    says what that release does instead. So no committed page names a spelling of
+    ``SELECTION_SPELLINGS_ADDED`` while the release it pins is before 3.9."""
     release = _packaged_release()
     if release_tuple(release) >= SUBJECTS_RELEASE:
-        pytest.skip(f"the current release, {release}, reads both scanner options")
-    found = _newer_options(SCALE_PAGE.read_text(encoding="utf-8"))
+        pytest.skip(f"the current release, {release}, reads every scanner spelling")
+    found = _newer_selection((REPO_ROOT / target).read_text(encoding="utf-8"))
     assert not found, (
-        f"{SCALE_PAGE.name} pins ASH {release}, which has neither --only-scanners nor "
-        "--add-scanners; say what the selection does without the option's name in its "
-        "template, and render it with scripts/version_template_manager.py generate:\n  "
+        f"{target} pins ASH {release}, which has none of these; give the text that "
+        "names them to the releases that have them with a release section of the "
+        "template (<!-- release: since 3.9.0 --> ... <!-- release: end -->), and render "
+        "the page with scripts/version_template_manager.py generate:\n  "
+        + "\n  ".join(found)
+    )
+
+
+@pytest.mark.parametrize("target", _templated_targets())
+def test_every_template_rendered_for_3_8_names_no_scanner_selection_spelling(target):
+    """The same check on a render for 3.8.0, so it still reads a page for a release
+    that lacks the spellings once the current release has them."""
+    template = (REPO_ROOT / (target + MANAGER.template_suffix)).read_text(
+        encoding="utf-8"
+    )
+    found = _newer_selection(MANAGER.render(template, "3.8.0"))
+    assert not found, (
+        f"{target}.template, rendered for 3.8.0, names a scanner option or config key "
+        "3.8 does not have; give that text to 3.9 and later with a release section:\n  "
         + "\n  ".join(found)
     )
 
@@ -881,6 +1004,13 @@ def test_the_committed_scale_page_names_no_scanner_option_its_release_lacks():
         ("`--add-scanners` adds to the set; `--only-scanners` replaces it", 2),
         ("ash scan --scanners detect-secrets", 0),
         ("or that `--exclude-scanners` cancels", 0),
+        ("3. The ASH config file: `precommit.only_scanners` replaces the set", 1),
+        ("precommit:\n  add_scanners:\n    - grype\n", 1),
+        ("2. The operator's `default_scanners`, in a trusted config", 1),
+        ("container mode passes `--require-scanner-selection`", 1),
+        ("[Choose them](configure.md#default-scanners)", 0),
+        ("exclude_scanners: [cdk-nag]", 0),
+        ("`--add-scanners-from` is no option", 0),
     ],
     ids=[
         "a-prose-span",
@@ -888,10 +1018,30 @@ def test_the_committed_scale_page_names_no_scanner_option_its_release_lacks():
         "two-on-one-line",
         "the-option-3.8-has",
         "the-exclusion",
+        "a-config-key-with-its-section",
+        "a-config-key-in-yaml",
+        "the-operator-section",
+        "the-container-option",
+        "the-link-anchor",
+        "the-exclusion-key",
+        "a-longer-name",
     ],
 )
-def test_the_option_reader_reads_prose_and_code(text, count):
-    assert len(_newer_options(text)) == count, text
+def test_the_selection_reader_reads_prose_and_code(text, count):
+    assert len(_newer_selection(text)) == count, text
+
+
+def test_the_options_the_manager_respells_are_spellings_3_8_lacks():
+    """Every option the manager writes back as ``--scanners`` is one 3.9 adds, so the
+    check of the pages reads it too; the rest of the list has no older spelling."""
+    respelled = {
+        option
+        for option in SELECTION_SPELLINGS_ADDED
+        if MODULE.spellings_for_release(f"ash scan {option} bandit", "3.8.0")
+        == "ash scan --scanners bandit"
+    }
+    assert respelled == {"--only-scanners", "--add-scanners"}
+    assert all(NEWER_SELECTION_SPELLING.fullmatch(option) for option in respelled)
 
 
 def test_the_scanner_options_are_the_ones_the_manager_respells():

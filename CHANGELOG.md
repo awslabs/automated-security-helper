@@ -64,9 +64,11 @@
   `ash results diff` and `ash results trend` are new in this release and have no
   top-level spelling. `ash build-image` becomes `ash container build`. The moved
   commands are hidden from the root `--help`. `--scanners` and `ASH_SCANNERS` are
-  deprecated too: `--only-scanners` states the whole scanner selection and
-  `--add-scanners` adds to the mode's default set. `--scanners` keeps its behavior and
-  prints one `DeprecationWarning:` line to stderr, which names no removal release.
+  deprecated too: `--only-scanners` states the whole scanner selection, and
+  `--add-scanners` adds scanners to the default set of `--mode precommit`, or to the
+  operator's `default_scanners.only`; with neither, the scanners it names are the whole
+  selection. `--scanners` keeps its behavior and prints one `DeprecationWarning:` line
+  to stderr, which names no removal release.
   Check `ash-args`, `ASH_SCAN_EXTRA_ARGS` and similar pass-through settings, which are
   not rewritten for you. The page
   [Move to the scan subjects](docs/content/how-to/migrate-to-scan-subjects.md) lists

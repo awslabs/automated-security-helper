@@ -16,7 +16,13 @@ version spells it: ASH 3.9 added `ash scan fs`, and an ASH older than 3.9 refuse
 that word with a usage error before it scans anything.
 
 - 3.9 or later: `ash scan fs --mode precommit --no-progress`
-- Older than 3.9: `ash scan --mode precommit --no-progress`
+- Older than 3.9: `ash scan --mode precommit --no-progress`, which ASH has had
+  since 3.0. ASH 2 has no `ash scan`, so this checkpoint needs ASH 3.0 or later.
+
+An install of ASH's `main` branch prints the latest release's number until the
+next release, so 3.8.0 can also be an ASH that has `ash scan fs`. When the
+version is 3.8.0, run `ash scan fs --help` first: if the usage line it prints
+names `ash scan fs`, use the 3.9 spelling.
 
 Precommit mode runs bandit, detect-secrets, checkov, cdk-nag, and npm-audit, and
 writes its reports to `.ash/ash_output/` in the project.
