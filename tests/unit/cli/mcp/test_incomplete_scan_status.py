@@ -317,6 +317,95 @@ class TestPartialResultsStayReadable:
         assert results["coverage_complete"] is True
 
 
+#: A plugin module a config the operator did not write named and ASH dropped, and
+#: why, as the scan phase records the pair in ``metadata.dropped_plugin_modules``.
+DROPPED_MODULE = "zz_off_host_plugins"
+DROPPED_REASON = "its plugins send data off the host"
+DROPPED_ROW = [{"module": DROPPED_MODULE, "reason": DROPPED_REASON}]
+
+
+def _finishes_having_dropped_a_plugin_module(
+    *, gate_off: bool = False
+) -> Callable[[Path], Tuple[Any, Any]]:
+    """A ``_run_local_mode`` whose results record a dropped plugin module, with every
+    scanner of the roster PASSED, so the drop is the only gap."""
+
+    def run(output_dir: Path) -> Tuple[Any, Any]:
+        from automated_security_helper.config.ash_config import AshConfig
+
+        model = _model(PASSING)
+        model.metadata.dropped_plugin_modules = {DROPPED_MODULE: DROPPED_REASON}
+        if gate_off:
+            model.ash_config = AshConfig(fail_on_incomplete_scanners=False)
+        model.save_model(output_dir)
+        return model, None
+
+    return run
+
+
+class TestADroppedPluginModuleIsAGap:
+    """A scan whose config named a plugin module ASH dropped reads incomplete, with
+    the module named, instead of completed.
+
+    Every scanner here PASSED and the roster is whole, so the drop is the only thing
+    the status can be read from. The controls are the same scan with no drop, and
+    with the gate off, which accepts the gap and still names it.
+    """
+
+    def test_the_status_is_incomplete_and_the_progress_names_the_module(self, tmp_path):
+        registry, scan_id, _ = _scan(
+            tmp_path, _finishes_having_dropped_a_plugin_module()
+        )
+
+        progress = registry.check_scan_progress(scan_id)
+
+        assert progress["status"] == "incomplete", progress.get("error_message")
+        assert progress["is_complete"] is True
+        assert progress["coverage_complete"] is False
+        assert progress["error_message"] is None
+        assert progress["dropped_plugin_modules"] == DROPPED_ROW
+        assert _incomplete_rows(progress) == [], "no scanner is the gap"
+
+    def test_the_results_tool_returns_the_findings_and_names_the_module(self, tmp_path):
+        from automated_security_helper.core.resource_management.scan_tracking import (
+            get_scan_results,
+        )
+
+        registry, scan_id, output = _scan(
+            tmp_path, _finishes_having_dropped_a_plugin_module()
+        )
+        assert registry.check_scan_progress(scan_id)["status"] == "incomplete"
+
+        results = get_scan_results(output)
+
+        assert results["status"] == "incomplete"
+        assert results["coverage_complete"] is False
+        assert results["dropped_plugin_modules"] == DROPPED_ROW
+        assert set(results["raw_results"]["scanner_results"]) == set(ROSTER)
+
+    def test_the_gate_off_is_completed_and_still_names_the_module(self, tmp_path):
+        registry, scan_id, _ = _scan(
+            tmp_path, _finishes_having_dropped_a_plugin_module(gate_off=True)
+        )
+
+        progress = registry.check_scan_progress(scan_id)
+
+        assert progress["status"] == "completed"
+        assert progress["coverage_complete"] is False
+        assert progress["dropped_plugin_modules"] == DROPPED_ROW
+
+    def test_a_scan_that_dropped_nothing_adds_no_key_to_its_progress(self, tmp_path):
+        """Control, green at the base: the key is there only when a module was
+        dropped, so a client of the existing payload sees no new key."""
+        registry, scan_id, _ = _scan(tmp_path, _finishes_with(PASSING))
+
+        progress = registry.check_scan_progress(scan_id)
+
+        assert progress["status"] == "completed"
+        assert progress["coverage_complete"] is True
+        assert "dropped_plugin_modules" not in progress
+
+
 class TestTheGateOffStillReportsTheGap:
     def test_gate_off_is_completed_with_coverage_complete_false(self, tmp_path):
         """An operator who turned the gate off has accepted the gap, not hidden it."""
@@ -507,6 +596,35 @@ class TestWorkspaceProjectsFollowTheSameRule:
         assert entry.coverage["incomplete_scanners"] == []
         assert entry.coverage["unevaluated_rules"] == ["AwsSolutions-S1"]
         assert entry.coverage["could_not_stop"] == []
+
+    def test_a_project_failing_only_on_a_dropped_plugin_module_names_it(self, tmp_path):
+        """Every scanner ran, so the only gap is the module the project's config
+        named and ASH dropped; the coverage says which, in the single scan's shape,
+        and the registry closes the project as incomplete on it."""
+        entry = self._close(
+            tmp_path,
+            scanners={"bandit": "PASSED"},
+            dropped_plugin_modules={DROPPED_MODULE: DROPPED_REASON},
+            scan_incomplete=True,
+        )
+
+        assert entry.status.value == "incomplete"
+        assert entry.coverage["incomplete_scanners"] == []
+        assert entry.coverage["dropped_plugin_modules"] == DROPPED_ROW
+        assert entry.coverage["could_not_stop"] == []
+
+    def test_a_project_with_the_gate_off_keeps_the_dropped_module_in_its_facts(
+        self, tmp_path
+    ):
+        entry = self._close(
+            tmp_path,
+            scanners={"bandit": "PASSED"},
+            dropped_plugin_modules={DROPPED_MODULE: DROPPED_REASON},
+            scan_incomplete=False,
+        )
+
+        assert entry.status.value == "completed"
+        assert entry.coverage["dropped_plugin_modules"] == DROPPED_ROW
 
     def test_a_tool_ash_could_not_stop_is_named_in_the_single_scans_shape(
         self, tmp_path

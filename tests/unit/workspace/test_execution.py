@@ -149,6 +149,10 @@ class FakeOrchestrator:
         # the completeness verdict.
         for name, row in (spec.get("converter_results") or {}).items():
             model.converter_results[name] = ConverterStatusInfo.model_validate(row)
+        # The plugin modules the project's config named and ASH dropped, as the scan
+        # phase records them in the results' metadata, for the completeness verdict.
+        if spec.get("dropped_plugin_modules"):
+            model.metadata.dropped_plugin_modules = dict(spec["dropped_plugin_modules"])
         # The per-target reports, as ScanResultProcessor serializes them, for a test
         # that needs what a report recorded beyond the row.
         model.additional_reports.update(spec.get("additional_reports") or {})
@@ -1463,6 +1467,100 @@ class TestConverterCompleteness:
             {"converter": "jupyter", "reason": "could not convert 1 input: nb.ipynb"}
         ]
         assert coverage_has_gap(coverage)
+
+
+@pytest.mark.unit
+class TestADroppedPluginModule:
+    """A project whose config named a plugin module ASH dropped is incomplete, as
+    ``ash --source-dir P`` is.
+
+    A config file inside the project may not load a plugin package that sends data
+    off the host, so ASH drops the entry and the project's results record it in
+    ``metadata.dropped_plugin_modules``. ``_compute_exit_code`` exits 1 on it with the
+    completeness gate on; the workspace verdict read the scanner and converter
+    questions only, so the same project passed inside a workspace with every scanner
+    PASSED and nothing in the results to say a package's plugins never ran.
+    """
+
+    MODULE = "zz_off_host_plugins"
+    REASON = "its plugins send data off the host"
+
+    @classmethod
+    def _project(cls, tmp_path, *, dropped=True):
+        _, plan = _make_workspace(tmp_path, ("api", "MEDIUM"))
+        FakeOrchestrator.behaviour["api"] = {
+            "sarif": _sarif(count=0),
+            "scanner_results": {"bandit": _scanner("PASSED")},
+        }
+        if dropped:
+            FakeOrchestrator.behaviour["api"]["dropped_plugin_modules"] = {
+                cls.MODULE: cls.REASON
+            }
+        return plan
+
+    def test_the_project_names_the_module_and_is_incomplete(self, tmp_path):
+        outcome = _run(tmp_path, self._project(tmp_path))
+        entry = outcome.payload.projects[0]
+
+        # Control: every scanner completed and nothing was found, so only the
+        # dropped module can move this verdict.
+        assert entry.incomplete_scanners == []
+        assert entry.no_scanner_ran is False
+        assert entry.exceeds_threshold is False
+
+        assert entry.dropped_plugin_modules == {self.MODULE: self.REASON}
+        assert entry.scan_incomplete is True
+        assert outcome.exit_code == WorkspaceExitCode.INTERNAL_ERROR
+
+    def test_the_gate_off_still_names_the_module_and_passes(self, tmp_path):
+        """An operator who declined the gate accepted the gap and did not ask to be
+        told there was none: the field names the module, the verdict passes."""
+        outcome = _run(
+            tmp_path, self._project(tmp_path), fail_on_incomplete_scanners=False
+        )
+        entry = outcome.payload.projects[0]
+
+        assert entry.dropped_plugin_modules == {self.MODULE: self.REASON}
+        assert entry.scan_incomplete is False
+        assert outcome.exit_code == WorkspaceExitCode.SUCCESS
+
+    def test_a_project_that_dropped_nothing_is_complete(self, tmp_path):
+        """Control, green at the base: the same project with no drop passes."""
+        outcome = _run(tmp_path, self._project(tmp_path, dropped=False))
+        entry = outcome.payload.projects[0]
+
+        assert not getattr(entry, "dropped_plugin_modules", {})
+        assert entry.scan_incomplete is False
+        assert outcome.exit_code == WorkspaceExitCode.SUCCESS
+
+    def test_the_mcp_coverage_for_the_project_names_the_module(self, tmp_path):
+        """An MCP client polling the project is told why it is incomplete, in the
+        shape a single scan's progress gives the drop."""
+        from automated_security_helper.cli.mcp.workspace import _project_coverage
+        from automated_security_helper.core.resource_management.scan_tracking import (
+            coverage_has_gap,
+        )
+
+        entry = _run(tmp_path, self._project(tmp_path)).payload.projects[0]
+
+        coverage = _project_coverage(entry)
+
+        assert coverage["dropped_plugin_modules"] == [
+            {"module": self.MODULE, "reason": self.REASON}
+        ]
+        assert coverage_has_gap(coverage)
+
+    def test_the_mcp_coverage_of_a_project_that_dropped_nothing_adds_no_key(
+        self, tmp_path
+    ):
+        """Control, green at the base and after: a project with no drop keeps the
+        keys its coverage has always had."""
+        from automated_security_helper.cli.mcp.workspace import _project_coverage
+
+        result = _run(tmp_path, self._project(tmp_path, dropped=False))
+        entry = result.payload.projects[0]
+
+        assert "dropped_plugin_modules" not in _project_coverage(entry)
 
 
 @pytest.mark.unit

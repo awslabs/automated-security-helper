@@ -80,6 +80,11 @@ _ARMS = {
     "stale-database": lambda name: ScanIncompleteness(
         stale_content_databases=(_stale(name),)
     ),
+    # The module name and the reason are text a repository's config chose (the
+    # module as the file wrote it, a location in the reason), so both are shown.
+    "dropped-plugin-module": lambda name: ScanIncompleteness(
+        dropped_plugin_modules=((name, f"boom\n{name}"),)
+    ),
 }
 
 
@@ -152,6 +157,9 @@ _SAYS = {
     "conversion-incomplete": "Conversion incomplete",
     "rule-not-evaluated": "rule(s) could not be evaluated",
     "stale-database": "content database(s) are past their declared age bound",
+    "dropped-plugin-module": (
+        "plugin module(s) named in a config the operator did not write were not loaded"
+    ),
 }
 
 

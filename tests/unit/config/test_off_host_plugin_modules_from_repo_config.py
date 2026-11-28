@@ -153,24 +153,26 @@ def _tree(tmp_path: Path, modules: List[str]) -> Path:
     return source
 
 
-@pytest.mark.parametrize(
-    "entry",
-    [
-        AWS,
-        f"{AWS}.s3_reporter",
-        f"{AWS}.bedrock_summary_reporter",
-        DEPENDENCY_CHECK,
-        f"{DEPENDENCY_CHECK}.dependency_check_scanner",
-        GGSHIELD,
-        f"{GGSHIELD}.ggshield_scanner",
-        KICS,
-        f"{KICS}.kics_scanner",
-        KINGFISHER,
-        f"{KINGFISHER}.kingfisher_scanner",
-        SNYK,
-        f"{SNYK}.snyk_code_scanner",
-    ],
-)
+#: Each package of the table and a module inside it: the entries an in-tree config
+#: may not add.
+ENTRIES_AN_IN_TREE_CONFIG_CANNOT_ADD = [
+    AWS,
+    f"{AWS}.s3_reporter",
+    f"{AWS}.bedrock_summary_reporter",
+    DEPENDENCY_CHECK,
+    f"{DEPENDENCY_CHECK}.dependency_check_scanner",
+    GGSHIELD,
+    f"{GGSHIELD}.ggshield_scanner",
+    KICS,
+    f"{KICS}.kics_scanner",
+    KINGFISHER,
+    f"{KINGFISHER}.kingfisher_scanner",
+    SNYK,
+    f"{SNYK}.snyk_code_scanner",
+]
+
+
+@pytest.mark.parametrize("entry", ENTRIES_AN_IN_TREE_CONFIG_CANNOT_ADD)
 @pytest.mark.unit
 def test_an_in_tree_config_cannot_add_them(tmp_path, ash_log, entry):
     source = _tree(tmp_path, [entry])
@@ -236,6 +238,104 @@ def test_the_other_entries_of_that_config_are_kept(tmp_path, ash_log):
     warnings = _module_warnings(ash_log)
     assert len(warnings) == 1, _warnings(ash_log)
     assert all(repr(package) in warnings[0] for package in OFF_HOST), warnings[0]
+
+
+# --------------------------------------------------------------------------- #
+# The drop is recorded on the config, so the scan can say it lost the entry
+# --------------------------------------------------------------------------- #
+#
+# ``confine_plugin_modules`` drops the entry and logs one warning. The entries it
+# dropped were a local list that nothing kept, so the scan's results, summary, exit
+# status and MCP status read the scan as complete: a repository whose config asked for
+# KICS or dependency-check lost that coverage with a log line to say so. The config now
+# records each dropped entry as (the module as the file wrote it, the reason the
+# warning gives), beside ``_resolution_warnings``, and the scan carries the record on
+# (tests/unit/core/phases/test_scan_phase_expected_scanner_roster.py).
+
+
+@pytest.mark.parametrize("entry", ENTRIES_AN_IN_TREE_CONFIG_CANNOT_ADD)
+@pytest.mark.unit
+def test_the_config_records_each_entry_it_drops_with_the_reason(
+    tmp_path, ash_log, entry
+):
+    """Red at the base: the config has no such record."""
+    source = _tree(tmp_path, [entry])
+
+    config = resolve_config(source_dir=source)
+
+    package = off_host_package(entry)
+    assert package is not None
+    assert config._dropped_plugin_modules == [(entry, OFF_HOST_PLUGIN_SENDS[package])]
+    # The warning is as it was, and names the same entry and reason.
+    warnings = _module_warnings(ash_log)
+    assert len(warnings) == 1, _warnings(ash_log)
+    assert f"{entry!r} ({OFF_HOST_PLUGIN_SENDS[package]})" in warnings[0]
+
+
+@pytest.mark.unit
+def test_every_dropped_entry_is_recorded_once_in_the_order_the_file_wrote_it(
+    tmp_path, ash_log
+):
+    """The entries the config keeps are not recorded; each one it drops is."""
+    source = _tree(tmp_path, [*OFF_HOST, *ALPHA])
+
+    config = resolve_config(source_dir=source)
+
+    assert config.ash_plugin_modules == ALPHA
+    assert config._dropped_plugin_modules == [
+        (package, OFF_HOST_PLUGIN_SENDS[package]) for package in OFF_HOST
+    ]
+
+
+@pytest.mark.unit
+def test_an_entry_the_file_read_from_the_environment_is_recorded_as_the_warning_shows_it(
+    tmp_path, monkeypatch, ash_log
+):
+    """The name is what the warning shows, never the environment's value: the record
+    reaches the results file and the MCP payload, which never carry such a value."""
+    monkeypatch.setenv("ASH_OFF_HOST_DROP_PROBE", AWS)
+    source = tmp_path / "repo"
+    source.mkdir()
+    (source / ".ash.yaml").write_text(
+        "project_name: scanned\nash_plugin_modules:\n  - ${ASH_OFF_HOST_DROP_PROBE}\n",
+        encoding="utf-8",
+    )
+
+    config = resolve_config(source_dir=source)
+
+    assert AWS not in config.ash_plugin_modules
+    assert config._dropped_plugin_modules == [("<value>", OFF_HOST_PLUGIN_SENDS[AWS])]
+    warnings = _module_warnings(ash_log)
+    assert len(warnings) == 1, _warnings(ash_log)
+    assert f"'<value>' ({OFF_HOST_PLUGIN_SENDS[AWS]})" in warnings[0]
+    assert AWS not in warnings[0]
+
+
+@pytest.mark.unit
+def test_a_config_that_drops_nothing_records_nothing(tmp_path, ash_log):
+    """Control, green at the base and after: the entries an in-tree config may add
+    are kept, and nothing is recorded for them."""
+    config = resolve_config(source_dir=_tree(tmp_path, ALPHA))
+
+    assert config.ash_plugin_modules == ALPHA
+    assert getattr(config, "_dropped_plugin_modules", []) == []
+
+
+@pytest.mark.parametrize("package", OFF_HOST)
+@pytest.mark.unit
+def test_an_operator_config_outside_the_tree_records_nothing(
+    tmp_path, ash_log, package
+):
+    """Control: the operator's own file may name the package, so nothing is dropped
+    and nothing is recorded. Green at the base and after."""
+    _tree(tmp_path, [])
+    operator = tmp_path / "operator.yaml"
+    operator.write_text(yaml.safe_dump({"ash_plugin_modules": [package]}))
+
+    config = resolve_config(config_path=operator, source_dir=tmp_path / "repo")
+
+    assert config.ash_plugin_modules == [package]
+    assert getattr(config, "_dropped_plugin_modules", []) == []
 
 
 @pytest.mark.parametrize("package", OFF_HOST)
@@ -1132,6 +1232,60 @@ def test_the_packages_that_declare_a_fetch_the_repository_names_are_not_in_the_t
     }
     assert declaring == {TRIVY, GUARDDOG}, sorted(declaring)
     assert not declaring & set(OFF_HOST_PLUGIN_PACKAGES), sorted(declaring)
+
+
+@pytest.mark.unit
+def test_neither_excluded_package_is_off_by_default_and_operator_only():
+    """What the comment on ``OFF_HOST_PLUGIN_SENDS`` says about the two packages the
+    table leaves out, held to the code.
+
+    The comment gives the reason they are not listed: the derivation does not read a
+    fetch of a resource the scanned repository names. It does not claim they are off
+    by default and only the operator can turn them on, because neither is:
+
+    * guarddog's ``verify`` is off by default, and an MCP client's config cannot turn
+      it on (it is among the paths a client may not write), but no table of options
+      only the operator may set lists it, so the scanned repository's own config can
+      set it: guarddog has no entry in ``OPERATOR_ONLY_SCANNER_OPTIONS``. Under
+      ``--sandbox`` the run has no network, so it downloads nothing; without the
+      sandbox it does;
+    * trivy-repo's module fetch is part of the default scan: its default scanner set
+      holds ``misconfig``, whose online scan asks for the modules the repository names;
+      a client may not change the set, and again the repository's own config may.
+
+    A reader who took the exclusion for a default-off, operator-only rule would be
+    wrong for both. Whether either package joins the table is the table owner's
+    decision; this test holds the statements the comment makes, not the decision.
+    """
+    from automated_security_helper.config.client_config_policy import (
+        SHIPPED_DEFAULT_DENIED_PATHS,
+    )
+    from automated_security_helper.config.operator_only_options import (
+        OPERATOR_ONLY_SCANNER_OPTIONS,
+    )
+    from automated_security_helper.plugin_modules.ash_guarddog_plugins.guarddog_scanner import (
+        GuardDogScannerConfigOptions,
+    )
+    from automated_security_helper.plugin_modules.ash_trivy_plugins.trivy_repo_scanner import (
+        TrivyRepoScannerConfigOptions,
+    )
+
+    denied_to_a_client = SHIPPED_DEFAULT_DENIED_PATHS[-1]
+
+    # guarddog: off by default, closed to a client, open to the repository's config.
+    assert GuardDogScannerConfigOptions.model_fields["verify"].default is False
+    assert "/scanners/guarddog/options/verify" in denied_to_a_client
+    assert "guarddog" not in OPERATOR_ONLY_SCANNER_OPTIONS
+
+    # trivy-repo: on by default, closed to a client, open to the repository's config.
+    default_scanners = TrivyRepoScannerConfigOptions.model_fields["scanners"].default
+    assert "misconfig" in default_scanners, default_scanners
+    assert "/scanners/trivy-repo/options/scanners" in denied_to_a_client
+    assert "trivy-repo" not in OPERATOR_ONLY_SCANNER_OPTIONS
+
+    # Neither package is in the table, whatever the above says of its defaults.
+    assert TRIVY not in OFF_HOST_PLUGIN_PACKAGES
+    assert GUARDDOG not in OFF_HOST_PLUGIN_PACKAGES
 
 
 #: The test-only scanners the control plants, one per package: the fetch kind and

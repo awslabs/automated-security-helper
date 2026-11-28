@@ -103,6 +103,48 @@ class TestAToolThatCouldNotBeStoppedIsNamed:
         assert ReportContentEmitter(model).get_scan_summary()["could_not_stop"] == []
 
 
+class TestADroppedPluginModuleIsNotACleanPass:
+    """A plugin module a config the operator did not write named, and ASH dropped, is
+    a gap in the scan the exit code fails on (``scan_incompleteness``). The summary
+    read the same object's other arms and not this one, so the HTML, Markdown and
+    text reports read "No actionable findings" for a run that exits 1."""
+
+    @staticmethod
+    def _scan(dropped: bool) -> AshAggregatedResults:
+        model = _model(
+            {
+                "bandit": {
+                    "source": {
+                        "scanner_name": "bandit",
+                        "status": "PASSED",
+                        "duration": 1.0,
+                    }
+                }
+            }
+        )
+        if dropped:
+            model.metadata.dropped_plugin_modules = {
+                "zz_off_host_plugins": "its plugins send data off the host"
+            }
+        return model
+
+    def test_the_summary_is_incomplete_and_names_the_gap(self):
+        summary = ReportContentEmitter(self._scan(True)).get_scan_summary()
+
+        assert summary["title"] == "Scan incomplete", summary
+        assert "plugin module" in summary["description"], summary
+        assert "not loaded" in summary["description"], summary
+        # The module is the only gap, so the sentence about scanners is not said.
+        assert "were not evaluated" not in summary["description"], summary
+
+    def test_a_run_that_dropped_nothing_is_not_incomplete(self):
+        """Control, green at the base: the same scan without the record."""
+        summary = ReportContentEmitter(self._scan(False)).get_scan_summary()
+
+        assert summary["title"] != "Scan incomplete", summary
+        assert "not loaded" not in summary["description"], summary
+
+
 class TestAPartialLossErrorScannerCountsAsRun:
     @staticmethod
     def _report(status: str, attempted: int, failed: int) -> dict:

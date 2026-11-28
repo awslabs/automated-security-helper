@@ -29,9 +29,17 @@ _OBSERVED = [("bandit", "MISSING"), ("semgrep", "SKIPPED")]
 _CONVERTERS = [("jupyter", "the converter crashed")]
 _RULES = ["CDK-1", "CDK-2"]
 _STALE = [SimpleNamespace(name="grype-db", message=lambda: "grype-db is 40 days old")]
+_DROPPED = [("zz_off_host_plugins", "its plugins send data off the host")]
 
 #: Each arm's error lines, as _compute_exit_code logs them.
 _LINES = {
+    "dropped": [
+        (
+            "Scan incomplete: 1 plugin module(s) named in a config the operator did "
+            "not write were not loaded, so the plugins in them did not run: "
+            "zz_off_host_plugins (its plugins send data off the host)"
+        )
+    ],
     "stop": [
         (
             "Scan failed: 1 scanner tool(s) could not be stopped and may still be "
@@ -72,6 +80,7 @@ def _incompleteness(**arms):
         converters=arms.get("converters", []),
         unevaluated_rules=arms.get("unevaluated_rules", []),
         stale_content_databases=arms.get("stale_content_databases", []),
+        dropped_plugin_modules=arms.get("dropped_plugin_modules", []),
     )
 
 
@@ -126,6 +135,48 @@ def test_every_arm_that_fires_is_logged_in_arm_order(monkeypatch):
         _LINES["stop"]
         + _LINES["incomplete"]
         + _LINES["converters"]
+        + _LINES["rules"]
+        + _LINES["stale"]
+    )
+    assert lines == expected, lines
+
+
+def test_a_dropped_plugin_module_alone_fails_the_run_and_is_logged(monkeypatch):
+    """A plugin module the repository's config named and ASH dropped is the only
+    cause, so it is the only line. Red at the base: the arm did not exist, so the
+    run did not fail for it and logged nothing about a scan that had lost a
+    package's plugins."""
+    code, lines = _exit_code_and_error_lines(
+        monkeypatch, _incompleteness(dropped_plugin_modules=_DROPPED)
+    )
+
+    assert code == 1, code
+    assert lines == _LINES["dropped"], lines
+
+
+def test_the_dropped_plugin_module_arm_follows_the_gated_arms_and_precedes_the_rest(
+    monkeypatch,
+):
+    """It is a gated arm, so it is logged after the incomplete-scanner and
+    conversion arms it sits beside, and before the rule arm, which is not gated."""
+    code, lines = _exit_code_and_error_lines(
+        monkeypatch,
+        _incompleteness(
+            could_not_stop=_STOP,
+            scanners=_INCOMPLETE,
+            converters=_CONVERTERS,
+            dropped_plugin_modules=_DROPPED,
+            unevaluated_rules=_RULES,
+            stale_content_databases=_STALE,
+        ),
+    )
+
+    assert code == 1, code
+    expected = (
+        _LINES["stop"]
+        + _LINES["incomplete"]
+        + _LINES["converters"]
+        + _LINES["dropped"]
         + _LINES["rules"]
         + _LINES["stale"]
     )

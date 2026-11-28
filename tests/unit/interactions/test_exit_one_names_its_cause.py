@@ -343,3 +343,172 @@ def test_a_whole_run_prints_the_could_not_stop_line(
     assert "could not be stopped" in out, out
     assert "pid 4242" in out, out
     assert "exception" not in out.lower(), out
+
+
+#: A plugin module a config the operator did not write named and ASH dropped, with
+#: its reason, as ``ScanIncompleteness.dropped_plugin_modules`` holds the pair.
+_DROPPED_ROW = (
+    "automated_security_helper.plugin_modules.ash_kics_plugins",
+    "its scanner makes error-report requests of its own that ASH turns off",
+)
+
+
+def _flat(console) -> str:
+    """The console's text with its wrapping undone, so a phrase is found whole."""
+    return " ".join(_text(console).split())
+
+
+def test_a_dropped_plugin_module_has_its_own_message(console):
+    """A run that exits 1 only because a plugin module was dropped names the module
+    and why, and the three ways the operator loads it, instead of an exception that
+    never happened. Red at the base: ``print_incompleteness_message`` took no such
+    rows, so a scan that lost a package's plugins printed nothing about it."""
+    print_incompleteness_message([], [], dropped_plugin_modules=[_DROPPED_ROW])
+    out = _flat(console)
+
+    assert _DROPPED_ROW[0] in out, out
+    assert _DROPPED_ROW[1] in out, out
+    assert "not loaded" in out, out
+    assert "exception" not in out.lower(), out
+    # The three routes: an operator config outside the tree and every checkout, the
+    # option, and the override that appends the module.
+    assert "outside every git checkout and the scanned directory" in out, out
+    assert "--ash-plugin-modules" in out, out
+    assert "--config-overrides 'ash_plugin_modules+=[" in out, out
+
+
+def test_the_dropped_module_line_offers_the_gate_when_declining_it_clears_the_exit(
+    console,
+):
+    """The way out the gated arms give: nothing else fails this run, so declining
+    the gate accepts the partial scan, and the line says so."""
+    print_incompleteness_message([], [], dropped_plugin_modules=[_DROPPED_ROW])
+
+    assert "--no-fail-on-incomplete-scanners" in _flat(console)
+
+
+def test_the_dropped_module_line_withholds_the_gate_beside_an_ungated_cause(console):
+    """A rule that could not be evaluated fails the run whatever the gate says, so
+    the flag would change nothing, and is not named."""
+    print_incompleteness_message(
+        [],
+        [],
+        unevaluated_rules=["AwsSolutions-IAM5"],
+        dropped_plugin_modules=[_DROPPED_ROW],
+    )
+    out = _flat(console)
+
+    assert _DROPPED_ROW[0] in out, out
+    assert "could not be evaluated" in out, out
+    assert "--no-fail-on-incomplete-scanners" not in out, out
+
+
+def test_the_dropped_module_line_shows_beside_the_scanner_arm(console):
+    """The scanner arm's advice (install the tool, or decline the gate) does not
+    cover a module that was never loaded, so its line is printed alongside."""
+    print_incompleteness_message(
+        [("watched", "ERROR (124)")], [], dropped_plugin_modules=[_DROPPED_ROW]
+    )
+    out = _flat(console)
+
+    assert "did not evaluate everything" in out, out
+    assert _DROPPED_ROW[0] in out, out
+
+
+def test_each_dropped_module_has_its_own_line(console):
+    other = ("zz_other_plugins", "installed inside the scanned tree")
+    print_incompleteness_message([], [], dropped_plugin_modules=[_DROPPED_ROW, other])
+    lines = [line.strip() for line in _text(console).splitlines()]
+
+    assert any(line.startswith(_DROPPED_ROW[0]) for line in lines), lines
+    assert any(line.startswith(other[0]) for line in lines), lines
+
+
+def test_a_module_name_with_markup_is_shown_not_read_as_markup(console):
+    """The name is the repository's text: ``[/x]`` raised a MarkupError in a rich
+    print, and an escape sequence reached the terminal."""
+    hostile = ("[/x]\x1b[31mzz_plugins", "boom [/y]")
+
+    print_incompleteness_message([], [], dropped_plugin_modules=[hostile])
+    out = _text(console)
+
+    assert "[/x]" in out, out
+    assert "[/y]" in out, out
+    assert "\x1b" not in out, repr(out)
+
+
+def _dropped_plugin_module_model(*, dropped: bool = True) -> AshAggregatedResults:
+    """One scanner that passed, and, with *dropped*, a results file that records the
+    drop of a plugin module its config named: the shape the scan phase writes."""
+    model = AshAggregatedResults()
+    model.scanner_results["watched"] = ScannerTargetStatusInfo(
+        status=ScannerStatus.PASSED,
+        dependencies_satisfied=True,
+        excluded=False,
+    )
+    model.metadata.expected_scanners = ["watched"]
+    if dropped:
+        model.metadata.dropped_plugin_modules = {_DROPPED_ROW[0]: _DROPPED_ROW[1]}
+    return model
+
+
+def _run_the_dropped_plugin_module_scan(
+    monkeypatch, tmp_path, *, gate, dropped: bool = True
+):
+    model = _dropped_plugin_module_model(dropped=dropped)
+    monkeypatch.setattr(
+        ras, "_setup_logger", lambda opts: logging.getLogger("exit-one-cause")
+    )
+    monkeypatch.setattr(ras, "_run_local_mode", lambda opts, logger: (model, None))
+    monkeypatch.setattr(ras, "time", SimpleNamespace(time=lambda: 1_000.0))
+    source = tmp_path / "repo"
+    (source / ".ash" / "ash_output").mkdir(parents=True)
+    return run_ash_scan(
+        source_dir=source,
+        output_dir=source / ".ash" / "ash_output",
+        progress=False,
+        fail_on_incomplete_scanners=gate,
+    )
+
+
+def test_a_whole_run_with_the_gate_on_fails_and_prints_the_dropped_module(
+    monkeypatch, console, tmp_path
+):
+    """Through run_ash_scan itself, so the wiring from the recorded drop to the
+    exit code, the exception and the console is pinned: each of the arms alone
+    passes with the call site dropping the field, and this run does not."""
+    with pytest.raises(ScanIncompleteExit) as excinfo:
+        _run_the_dropped_plugin_module_scan(monkeypatch, tmp_path, gate=True)
+
+    out = _flat(console)
+    assert excinfo.value.incompleteness.dropped_plugin_modules == (_DROPPED_ROW,)
+    assert _DROPPED_ROW[0] in out, out
+    assert _DROPPED_ROW[1] in out, out
+    assert "exception" not in out.lower(), out
+
+
+def test_a_whole_run_with_the_gate_declined_passes_and_names_the_dropped_module(
+    monkeypatch, console, tmp_path
+):
+    """The gate off accepts a partial scan, so the run passes as it does today, and
+    the summary still says what was not loaded, as a note and not as an error."""
+    _run_the_dropped_plugin_module_scan(monkeypatch, tmp_path, gate=False)
+
+    out = _flat(console)
+    assert _DROPPED_ROW[0] in out, out
+    assert _DROPPED_ROW[1] in out, out
+    assert "not loaded" in out, out
+    assert "ERROR (1)" not in out, out
+    assert "exception" not in out.lower(), out
+
+
+def test_a_whole_run_that_dropped_nothing_prints_no_note(
+    monkeypatch, console, tmp_path
+):
+    """Control: the same run without the record says nothing about plugin modules.
+    Green at the base, and after the change."""
+    _run_the_dropped_plugin_module_scan(
+        monkeypatch, tmp_path, gate=False, dropped=False
+    )
+
+    assert "not loaded" not in _flat(console)

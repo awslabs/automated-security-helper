@@ -353,6 +353,55 @@ class TestScanStatusReportsEveryArmOfTheExitCode:
         assert report["scan"]["status"] == "success"
         assert report["scan"]["messages"] == [{"level": "warn", "value": expected}]
 
+    @staticmethod
+    def _a_dropped_plugin_module():
+        """One ``ScanIncompleteness`` whose only cause is a plugin module a config the
+        operator did not write named and ASH dropped, with the message the report
+        gives it. Built in the test, not in ``_OTHER_ARMS``, so a tree that does not
+        have the field fails this cell and not the import of the whole file."""
+        facts = run_ash_scan.ScanIncompleteness(
+            dropped_plugin_modules=(
+                ("zz_off_host_plugins", "its plugins send data off the host"),
+            )
+        )
+        expected = (
+            "Plugin module zz_off_host_plugins was not loaded (its plugins send "
+            "data off the host); the plugins in it did not run, so what they would "
+            "have found is absent from this report."
+        )
+        return facts, expected
+
+    def test_a_dropped_plugin_module_is_a_failure_with_its_own_message(
+        self, reporter, monkeypatch
+    ):
+        facts, expected = self._a_dropped_plugin_module()
+        monkeypatch.setattr(run_ash_scan, "scan_incompleteness", _answering(facts))
+        model = _model(_result("B105", "x = 's'"))
+        model.ash_config = AshConfig(project_name="scan-status-test")
+
+        report = json.loads(reporter.report(model))
+
+        assert len(report["vulnerabilities"]) == 1
+        assert report["scan"]["status"] == "failure"
+        assert report["scan"]["messages"] == [{"level": "warn", "value": expected}]
+
+    def test_a_dropped_plugin_module_behind_the_gate_keeps_success_with_the_gate_off(
+        self, reporter, monkeypatch
+    ):
+        """It is a gated arm, as a scanner that did not run is: the status follows
+        the gate, and the message is still there to say what the report lacks."""
+        facts, expected = self._a_dropped_plugin_module()
+        monkeypatch.setattr(run_ash_scan, "scan_incompleteness", _answering(facts))
+        model = _model()
+        model.ash_config = AshConfig(
+            project_name="scan-status-test", fail_on_incomplete_scanners=False
+        )
+
+        report = json.loads(reporter.report(model))
+
+        assert report["scan"]["status"] == "success"
+        assert report["scan"]["messages"] == [{"level": "warn", "value": expected}]
+
     def test_every_arm_at_once_lists_every_message(self, reporter, monkeypatch):
         facts = run_ash_scan.ScanIncompleteness(
             scanners=(("bandit", "MISSING"),),
