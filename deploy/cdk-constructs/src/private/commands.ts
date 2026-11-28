@@ -629,7 +629,10 @@ export interface ExtraScanArguments {
  * as `./NAME`, the same directory, since `ash scan fs` would read the bare name as
  * an option; the reusable workflow does the same. The directory is shell text the
  * caller wrote, like every extra argument, and is passed on as written. When several
- * are given, the last one is the directory, as click resolves a repeated option.
+ * are given, the last one is the directory, as click resolves a repeated option. The
+ * other arguments are refused when, joined with spaces as the command line joins them,
+ * they leave a quote open or hold `$'` outside quotes, for the reasons a directory is
+ * (see `sourceDirectoryWord`).
  */
 export function withoutSourceDirectory(extraScanArguments: string[]): ExtraScanArguments {
   let sourceDirectory: string | undefined;
@@ -659,6 +662,23 @@ export function withoutSourceDirectory(extraScanArguments: string[]): ExtraScanA
       directory = words[1];
     }
     sourceDirectory = sourceDirectoryWord(directory);
+  }
+  const reading = readAsShell(rest.join(' '));
+  if (reading.open !== undefined) {
+    throw new Error(
+      `extraScanArguments ${JSON.stringify(rest)} leave ${QUOTE_NAMES[reading.open]} open: in ` +
+        'the command line they are written once for each ASH spelling, and the shell would ' +
+        'close the quote in the second copy and read both commands as one. Close the quote, ' +
+        'or remove it.',
+    );
+  }
+  if (reading.dollarQuote) {
+    throw new Error(
+      `extraScanArguments ${JSON.stringify(rest)} hold $' outside quotes: bash reads $'...' ` +
+        'as one quoted string and an sh without that quote reads a $ and a single-quoted ' +
+        'string, so the command line would depend on the shell the build runs. Write them ' +
+        "without $'.",
+    );
   }
   return { sourceDirectory, rest };
 }

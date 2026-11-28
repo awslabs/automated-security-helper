@@ -141,7 +141,9 @@ export interface ASHScanStepProps {
    * Extra arguments appended to each `ash scan` invocation.
    *
    * Escape hatch for ASH options this construct does not model. Arguments are
-   * passed through verbatim, so quote anything containing whitespace yourself.
+   * passed through verbatim, so quote anything containing whitespace yourself. The
+   * command line writes them once for each ASH spelling, so arguments that, joined with
+   * spaces, leave a quote or a backtick open, or hold `$'` outside quotes, are refused.
    *
    * An argument ASH does not accept, a typo included, is a usage error: ASH
    * releases after 3.7.1 exit 5 and fail the step, while the `ash scan` of 3.7.0
