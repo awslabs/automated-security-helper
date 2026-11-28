@@ -157,10 +157,12 @@ export interface ASHScanStepProps {
    * same way when DIR is a single word with no quote, `$`, backtick or backslash that
    * does not start with a dash. The construct names DIR the way the installed
    * ASH names a directory: as the argument of `ash scan fs` from ASH 3.9, which
-   * refuses a `--source-dir` beside it, and with `--source-dir` before that. A DIR that
-   * starts with a dash is written `./DIR`, the same directory, so ASH does not read it
-   * as an option. A `--source-dir` with no directory after it, one that holds another
-   * `--source-dir`, and a DIR written like a long option (`--verbose`) are refused.
+   * refuses a `--source-dir` beside it, and with `--source-dir` before that. DIR is
+   * read as the shell reads it, with its quotes and backslashes taken out. A DIR that
+   * then starts with a dash is written `./DIR`, the same directory, so ASH does not
+   * read it as an option. A `--source-dir` with no directory after it, one that holds
+   * another `--source-dir`, a DIR that then reads as a long option (`--verbose`) and a
+   * DIR that ends in a backslash are refused.
    *
    * @default - none
    */

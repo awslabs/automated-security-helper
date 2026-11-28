@@ -415,6 +415,25 @@ function isSourceDirWord(word: string): boolean {
 const SHELL_SPECIAL = /["'`$\\]/;
 
 /**
+ * The characters the shell's quote removal takes out of a word: a double quote, a
+ * single quote and a backslash. The directory checks take every one of them out, so
+ * `"-x"`, `'-x'` and `\-x` all read as `-x`, the word the shell makes. One that is
+ * itself quoted (`'\-x'`) is taken out too, though the shell keeps it; that errs only
+ * toward writing `./`, which names the same directory, or toward a refusal at synth.
+ */
+const QUOTE_CHARACTERS = /["'\\]/g;
+
+/**
+ * Whether a text ends in a backslash that no backslash before it escapes. Put in the
+ * command line, such a backslash escapes the space after the directory, and the shell
+ * makes one word of the directory and the option after it.
+ */
+function endsInBackslash(text: string): boolean {
+  const backslashes = text.length - text.replace(/\\+$/, '').length;
+  return backslashes % 2 === 1;
+}
+
+/**
  * A long option, or `--`, as the whole of a value: `--verbose`, `--log-level=INFO`.
  * Written after `--source-dir` it is a directory that was left out, not a directory.
  */
@@ -437,20 +456,31 @@ function isSourceDirAndPlainDirectory(words: string[]): boolean {
  * The directory text a `--source-dir` names, checked and safe to put after `ash scan fs`.
  *
  * The text is what the caller wrote, trimmed, and goes into the command as written. It
- * is refused when it is empty, when it holds another `--source-dir`, which ASH 3.9
- * refuses beside the PATH, and when it is written like a long option, which is a
- * directory that was left out. A name that starts with a dash is made `./NAME`, the
- * same directory, because `ash scan fs` would read the bare name as an option. The
- * checks read the word the shell makes, with its quotes taken out, so `"-x"` is
- * written `./"-x"`. The reusable workflow rewrites the same input the same way.
+ * is refused when it is empty, when it ends in a backslash (see `endsInBackslash`),
+ * when it holds another `--source-dir`, which ASH 3.9 refuses beside the PATH, and
+ * when it is written like a long option, which is a directory that was left out. A
+ * name that starts with a dash is made `./NAME`, the same directory, because `ash scan
+ * fs` would read the bare name as an option. The checks read the word the shell makes,
+ * with its quotes and backslashes taken out (`QUOTE_CHARACTERS`) and the space at its
+ * ends trimmed, so `"-x"` is written `./"-x"`, `\-x` is written `./\-x`, and
+ * `\--verbose` is refused as `--verbose` is. The reusable workflow also gives a dash
+ * name as `./NAME`, but its `ash-args` is split on whitespace and never read as shell
+ * text, so a quote or a backslash there is part of the name on both spellings.
  */
 function sourceDirectoryWord(text: string): string {
   const directory = text.trim();
-  const word = directory.replace(/["']/g, '');
-  if (word.trim() === '') {
+  const word = directory.replace(QUOTE_CHARACTERS, '').trim();
+  if (word === '') {
     throw new Error(
       `${SOURCE_DIR_OPTION} in extraScanArguments needs a directory after it: pass ` +
         `['${SOURCE_DIR_OPTION}', 'DIR'] or ['${SOURCE_DIR_OPTION}=DIR'].`,
+    );
+  }
+  if (endsInBackslash(directory)) {
+    throw new Error(
+      `${SOURCE_DIR_OPTION} in extraScanArguments is followed by ${JSON.stringify(directory)}, ` +
+        'which ends in a backslash: in the command line it would escape the space after the ' +
+        'directory and join the next option to it. Remove the backslash.',
     );
   }
   const words = word.split(/\s+/);
@@ -493,8 +523,9 @@ export interface ExtraScanArguments {
  * DIR is a single word with no quote, backtick, `$` or backslash that does not start
  * with a dash. An element that holds a `--source-dir` among other words, a
  * `--source-dir` with no directory after it, a directory that holds another
- * `--source-dir`, and a directory written like a long option (`--verbose`) are
- * refused rather than guessed at. A directory name that starts with a dash is given
+ * `--source-dir`, a directory written like a long option (`--verbose`,
+ * `\--verbose`) and a directory that ends in a backslash are refused rather than
+ * guessed at. A directory name that starts with a dash (`-x`, `"-x"`, `\-x`) is given
  * as `./NAME`, the same directory, since `ash scan fs` would read the bare name as
  * an option; the reusable workflow does the same. The directory is shell text the
  * caller wrote, like every extra argument, and is passed on as written. When several

@@ -186,14 +186,16 @@
   `ash scan fs` as written.
 - **A `--source-dir DIR` in the `extraScanArguments` of the CDK `ASHScanStep` names the
   directory scanned on ASH 3.9 as well**, as `ash scan fs DIR`; the build failed with a
-  usage error before. The step refuses these at synth and says what to write instead: a
-  `--source-dir` with no directory or followed by an option, one mixed with other options
-  in a single element, a single element of three or more words, a one-element directory
-  that holds a quote, `$`, backtick, backslash or leading dash, a directory that holds a
-  second `--source-dir`, and a directory written like a long option. Write
-  `['--source-dir', 'DIR']` and each other option as its own element; a directory whose
-  name starts with a dash is written `./NAME`. The one-element `'--source-dir DIR'` is
-  accepted when DIR is one plain word.
+  usage error before. The step reads DIR as the shell does, with its quotes and backslashes
+  taken out, and refuses these at synth and says what to write instead: a `--source-dir`
+  with no directory or followed by an option (`--verbose`, `"--verbose"` or `\--verbose`),
+  one mixed with other options in a single element, a single element of three or more
+  words, a one-element directory that holds a quote, `$`, backtick, backslash or leading
+  dash, a directory that holds a second `--source-dir`, a directory written like a long
+  option, and a directory that ends in a backslash. Write `['--source-dir', 'DIR']` and each
+  other option as its own element; a directory whose name starts with a dash (`-x`, `"-x"`
+  or `\-x`) is written `./NAME`. The one-element `'--source-dir DIR'` is accepted when DIR is
+  one plain word.
 - **MCP zip uploads are read by the rules `ash scan fs --archive` uses, and those refuse
   more archives.** Besides the absolute, backslash, `..` and symlink members they already
   refused, `set_source_zip_finalize` now refuses a member whose name holds a NUL or a `.`

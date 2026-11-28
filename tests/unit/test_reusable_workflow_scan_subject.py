@@ -629,6 +629,10 @@ def test_the_scans_exit_status_is_the_steps(tmp_path, helps, release):
         ("--config --source-dir", ".", ".", ["--config", "--source-dir"]),
         # A name that starts with a dash: the same directory, never read as an option.
         ("--source-dir -x", "-x", "./-x", []),
+        # A backslash is part of the word: ash-args is split on whitespace and never
+        # read as shell text, so both spellings name the directory as it is written.
+        ("--source-dir \\-x", "\\-x", "\\-x", []),
+        ("--source-dir \\--verbose", "\\--verbose", "\\--verbose", []),
     ],
 )
 def test_a_source_dir_in_ash_args_names_the_directory(

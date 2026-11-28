@@ -254,6 +254,12 @@ describe('a --source-dir among the extra arguments names the directory scanned',
     [['--source-dir', ' -x'], './-x', ''],
     [['--source-dir', '"-x"'], './-x', ''],
     [['--source-dir', "'-x'"], './-x', ''],
+    // A backslash is taken out as a quote is: the shell makes `\-x` and `\-v` into `-x`
+    // and `-v`, so they are given as ./-x and ./-v too. On ASH 3.9 a bare `-v` is
+    // --verbose, and `ash scan fs` with no directory scans the working directory.
+    [['--source-dir', '\\-x'], './-x', ''],
+    [['--source-dir', '\\-v'], './-v', ''],
+    [['--source-dir=\\-x'], './-x', ''],
     // One element: `--source-dir` and a single plain word.
     [['--source-dir services/api'], 'services/api', ''],
     [['--source-dir services/api', '--log-level', 'INFO'], 'services/api', ' --log-level INFO'],
