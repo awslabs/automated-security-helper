@@ -1098,7 +1098,8 @@ class ResolvedEngines(NamedTuple):
     program that builds the image and ``run_path`` the one that runs the scan in
     it; each is None when the call does not take that step. With the ``runner``
     build engine they are one program, the container runner, which builds the image
-    and then runs the scan in it.
+    and then runs the scan in it. With ``buildah`` they are two: buildah builds the
+    image and the run engine runs the scan in it.
     """
 
     build_path: str | None
@@ -1144,12 +1145,119 @@ def _resolve_runner_engine(
     )
 
 
+#: The build engine that is buildah, held here as the table below holds the others:
+#: the member the module was loaded with, whatever a test puts in its place.
+_BUILDAH_ENGINE = BuildEngine.BUILDAH
+
+#: The container runner that runs the scan in an image buildah built. buildah and
+#: podman read one containers/storage, so podman has the image with no copy. A run
+#: engine that is not podman needs the image handed over to it, which this module does
+#: not do yet.
+_BUILDAH_RUN_ENGINE = "podman"
+
+
+def _buildah_missing_message() -> str:
+    """Why the image cannot be built with buildah: it is not on PATH.
+
+    A macOS or Windows host is also told that buildah runs on Linux only, since an
+    install is not what it is missing.
+    """
+    message = (
+        "buildah is not on PATH, so the image cannot be built with the buildah build "
+        "engine. Install buildah, or build with the default build engine, which uses "
+        "the container runner."
+    )
+    host = {"Darwin": "macOS", "Windows": "Windows"}.get(platform.system())
+    if host is not None:
+        message += f" buildah runs on Linux only, and this host is {host}."
+    return message
+
+
+def _buildah_run_engine_refusal(run_engine: str) -> Tuple[int, str] | None:
+    """Why the scan cannot run in ``run_engine`` after buildah built the image.
+
+    Exit 3, as every input that cannot be used is refused. ``run_engine`` is a program
+    name or a path, read by its final component: ``/usr/bin/podman`` and
+    ``podman.exe`` are podman. None for podman, which reads the image buildah wrote.
+    """
+    if Path(run_engine).stem == _BUILDAH_RUN_ENGINE:
+        return None
+    return 3, (
+        f"The scan cannot run in {Path(run_engine).name} after buildah builds the "
+        f"image: buildah writes it to a store only {_BUILDAH_RUN_ENGINE} reads here. "
+        f"Run the scan in {_BUILDAH_RUN_ENGINE} (--oci-runner {_BUILDAH_RUN_ENGINE}), "
+        "or add --no-run to build the image and stop."
+    )
+
+
+def _named_run_engine_refusal(
+    build_engine: BuildEngine | str | None, oci_runner: str | None, run: bool
+) -> Tuple[int, str] | None:
+    """:func:`_buildah_run_engine_refusal` for a run engine the caller named.
+
+    Asked before any program is looked up, so it is only the runner the caller named
+    that it can judge; one the usual order finds is judged after the lookup
+    (``run_ash_container``). A value that names no build engine is not refused here
+    (:func:`build_engine_refusal` refuses it).
+    """
+    if not (run and oci_runner):
+        return None
+    try:
+        kind = BuildEngine(build_engine)
+    except ValueError:
+        return None
+    if kind != _BUILDAH_ENGINE:
+        return None
+    return _buildah_run_engine_refusal(oci_runner)
+
+
+def _resolve_buildah_engine(
+    kind: BuildEngine,
+    oci_runner: str | None,
+    *,
+    build: bool,
+    run: bool,
+) -> ResolvedEngines:
+    """The programs of a call that takes the ``buildah`` build engine.
+
+    buildah builds the image and runs nothing: the scan runs in a container runner
+    that reads the image buildah wrote. Each program is looked up only for a step the
+    call takes.
+
+    - A call that builds finds buildah on PATH first. A host without it fails here,
+      before any runner is looked up.
+    - A call that builds and runs, with no runner named, tries podman first: buildah
+      and podman read one containers/storage, so podman has the image with no copy.
+      The usual order (``_OCI_RUNNER_CANDIDATES``) follows when podman is not
+      installed. Which runner may run the scan is not judged here
+      (:func:`_buildah_run_engine_refusal`).
+    - A call that does not build has no build engine, and finds its runner as it does
+      without one.
+    """
+    build_path: str | None = None
+    if build:
+        build_path = _find_runner("buildah")
+        if build_path is None:
+            raise RuntimeError(_buildah_missing_message())
+    run_path: str | None = None
+    if run:
+        if build and not oci_runner:
+            try:
+                run_path = _resolve_oci_runner(_BUILDAH_RUN_ENGINE)
+            except RuntimeError:
+                run_path = _resolve_oci_runner(oci_runner)
+        else:
+            run_path = _resolve_oci_runner(oci_runner)
+    return ResolvedEngines(build_path=build_path, build_kind=kind, run_path=run_path)
+
+
 #: Each build engine this module can start, with the function that finds the
 #: programs of a call that takes it. :class:`BuildEngine` names the engines and this
 #: table holds the ones that have code. A member with no entry is refused by name
 #: (:func:`build_engine_refusal`), never started as another engine.
 _ENGINE_RESOLVERS: Dict[BuildEngine, Callable[..., ResolvedEngines]] = {
     BuildEngine.RUNNER: _resolve_runner_engine,
+    _BUILDAH_ENGINE: _resolve_buildah_engine,
 }
 
 
@@ -2010,12 +2118,17 @@ def _build_image(
     quiet: bool,
     custom_build_arg: List[str],
     debug: bool,
+    build_engine: BuildEngine = BuildEngine.RUNNER,
 ) -> None:
     """Build the base ASH container image.
 
     ``resolved_oci_runner`` is the program that builds: the build engine's, which is
     the container runner under the default build engine. What the layer cache and
-    the base image handoff do is decided from its name.
+    the base image handoff do is decided from its name. ``build_engine`` is the
+    engine it belongs to: buildah builds with ``--layers``, because its layer cache
+    is off unless asked for and the daily ``BUILD_DATE_EPOCH`` assumes one, and has
+    no buildx, Actions cache or build context (the guards of the two helpers below
+    read its name).
 
     Raises:
         CalledProcessError: On non-zero exit from the build command.
@@ -2041,6 +2154,8 @@ def _build_image(
         ]
     else:
         build_cmd = [*oci_command_prefix, resolved_oci_runner, "build"]
+        if build_engine == _BUILDAH_ENGINE:
+            build_cmd.append("--layers")
     build_cmd.extend(cache_args)
     build_cmd.extend(
         _ash_build_args(
@@ -2184,6 +2299,7 @@ def _build_custom_image(
     debug: bool,
     target: str | None = None,
     force: bool = False,
+    build_engine: BuildEngine = BuildEngine.RUNNER,
 ) -> str:
     """Build a custom image layered on top of the base ASH image.
 
@@ -2196,6 +2312,10 @@ def _build_custom_image(
         force: Build without the layer cache (``--no-cache``), as ``--force`` builds
             the base image: the custom file's own stages are otherwise served from
             the cache whatever the base image became.
+        build_engine: The engine ``resolved_oci_runner`` belongs to. buildah builds
+            with ``--layers`` and ``--pull=missing``: the custom file's ``FROM`` names
+            the image the base build just wrote, which only the local store holds, and
+            a pull policy that asked a registry for it would not find it.
 
     Returns:
         The image name of the custom image.
@@ -2210,6 +2330,8 @@ def _build_custom_image(
         )
 
     custom_build_cmd = [*oci_command_prefix, resolved_oci_runner, "build"]
+    if build_engine == _BUILDAH_ENGINE:
+        custom_build_cmd.extend(["--layers", "--pull=missing"])
     custom_build_cmd.extend(
         [
             "--tag",
@@ -2234,6 +2356,42 @@ def _build_custom_image(
         echo(f"Custom build completed with return code: {result.returncode}")
 
     return "automated-security-helper:custom"
+
+
+def _image_handoff_failure(
+    oci_command_prefix: List[str],
+    run_program: str,
+    image_name: str,
+    debug: bool,
+) -> str | None:
+    """Why the run engine does not hold the image buildah built, or None when it does.
+
+    buildah wrote the image to its own store and the scan runs from the run engine's.
+    podman reads buildah's when both run as the same user with the same
+    ``storage.conf``, so nothing is copied; ``podman image exists`` is the question
+    that says whether they do. It exits 0 for an image podman holds and non-zero for
+    one it does not. It runs with the wrapper the build ran with, so a wrapper is on
+    both sides of the store or on neither.
+    """
+    command = [*oci_command_prefix, run_program, "image", "exists", image_name]
+    runner = Path(run_program).name
+    try:
+        result = run_cmd_direct(command, check=False, debug=debug)
+    except OSError as error:
+        return (
+            f"buildah built {image_name}, but ASH could not ask {runner} whether it "
+            f"holds the image: {runner} image exists could not be started ({error})."
+        )
+    if result.returncode == 0:
+        return None
+    return (
+        f"buildah built {image_name}, but {runner} does not hold it: "
+        f"{runner} image exists {image_name} exited with status {result.returncode}. "
+        f"buildah and {runner} see the same images only when both run as the same "
+        "user with the same storage.conf, and with a wrapper such as sudo on both "
+        "or on neither. Check which user and which storage.conf each one reads, or "
+        "add --no-run to build the image and stop."
+    )
 
 
 #: Characters the runner's ``--mount`` syntax cannot carry in a path. Its value is
@@ -3713,19 +3871,30 @@ def container_build_refusal(
     ash_revision_to_install: str | None,
     host_uid: int | str,
     host_gid: int | str,
+    build_engine: BuildEngine | str | None = None,
+    oci_runner: str | None = None,
+    run: bool = True,
 ) -> Tuple[int, str] | None:
     """Why the image cannot be built or run with these inputs: (exit code, message).
 
     A ``--container-uid`` or ``--container-gid`` that is not 0-9 digits (exit 3), an
     ``--ash-revision-to-install`` the build cannot take (exit 1), and, when building,
     ``--build-target non-root`` with a ``--custom-containerfile`` that has no such
-    stage (exit 3, :func:`_custom_containerfile_stage_refusal`) or a ``non-root``
+    stage (exit 3, :func:`_custom_containerfile_stage_refusal`), a ``non-root``
     stage with a UID or GID of 0 (exit 3, see
-    :func:`_non_root_stage_uid_refusal`). ``run_ash_container`` checks these before
+    :func:`_non_root_stage_uid_refusal`), or the buildah build engine with a run
+    engine other than podman named by ``oci_runner`` and a run asked for (exit 3,
+    :func:`_buildah_run_engine_refusal`). ``run_ash_container`` checks these before
     anything else; ``run_ash_scan`` checks them before it clears the previous run's
     output, so a refused scan leaves that output as it was. None when the inputs
     can be used. The revision ASH derives from its own installation, when none is
-    given, is not an input and is checked where ``run_ash_container`` resolves it.
+    given, is not an input and is checked where ``run_ash_container`` resolves it, and
+    so is a run engine the usual order finds, which only a lookup can name.
+
+    ``build_engine``, ``oci_runner`` and ``run`` default to no engine, no named
+    runner and a run, which refuse nothing: a caller that does not pass them asks
+    nothing of the engine. A value of ``build_engine`` that names no engine is not
+    refused here (:func:`build_engine_refusal`).
     """
     for label, value in (("UID", container_uid), ("GID", container_gid)):
         # 0-9 only: str.isdigit also accepts digits such as "²" or "٠", which
@@ -3750,6 +3919,9 @@ def container_build_refusal(
         )
         if refusal is not None:
             return 3, refusal
+        engine_refusal = _named_run_engine_refusal(build_engine, oci_runner, run)
+        if engine_refusal is not None:
+            return engine_refusal
     return None
 
 
@@ -5556,7 +5728,12 @@ def run_ash_container(
         quiet: Don't print verbose text about the build process
         oci_runner: Use the specified OCI runner instead of docker to run the containerized tools
         build_engine: The program that builds the image. ``runner``, the default, is
-            the OCI runner, which also runs the scan in the image. A value that
+            the OCI runner, which also runs the scan in the image. ``buildah`` builds
+            with ``buildah build --layers`` and runs nothing: the scan runs in podman
+            (tried first when no ``oci_runner`` is named), which is asked whether it
+            holds the image before the run, and a run engine other than podman is
+            refused with exit 3 before anything is built. buildah missing from PATH
+            is exit 1. With ``build=False`` the build engine is ignored. A value that
             names no :class:`BuildEngine` is refused with exit 3, before any program
             is looked up (:func:`build_engine_refusal`).
         build_target: The image stage to build and run. None means ``non-root``;
@@ -5670,6 +5847,9 @@ def run_ash_container(
         ash_revision_to_install=ash_revision_to_install,
         host_uid=host_uid,
         host_gid=host_gid,
+        build_engine=build_engine,
+        oci_runner=oci_runner,
+        run=run,
     )
     if build_refusal is not None:
         code, message = build_refusal
@@ -5704,6 +5884,20 @@ def run_ash_container(
         return _not_started(
             create_completed_process(args=[], returncode=1, stdout="", stderr=str(e))
         )
+
+    # A scan that buildah's image is handed to runs in podman only. A runner the
+    # caller named was refused with the other inputs above; the one the usual order
+    # found is known only now, and is refused here, before anything is built.
+    if build and run and engines.build_kind == _BUILDAH_ENGINE:
+        engine_refusal = _buildah_run_engine_refusal(engines.run_program)
+        if engine_refusal is not None:
+            code, message = engine_refusal
+            secho(message, fg=typer.colors.RED)
+            return _not_started(
+                create_completed_process(
+                    args=[], returncode=code, stdout="", stderr=message
+                )
+            )
 
     # A wrapper ASH will not run is refused, with exit 3 as ./ash refuses it, rather
     # than the runtime starting without it.
@@ -5902,6 +6096,7 @@ def run_ash_container(
                     quiet=quiet,
                     custom_build_arg=custom_build_arg,
                     debug=debug,
+                    build_engine=engines.build_kind,
                 )
 
                 if custom_containerfile is not None:
@@ -5916,6 +6111,7 @@ def run_ash_container(
                             build_target, custom_containerfile
                         ),
                         force=force,
+                        build_engine=engines.build_kind,
                     )
 
         except Exception as e:
@@ -5953,6 +6149,26 @@ def run_ash_container(
                     args=[], returncode=1, stdout="", stderr=str(e)
                 )
             )
+
+        # buildah wrote the image to its own store and the scan runs from podman's.
+        # The one question that says podman can see it is asked now, before the run
+        # starts, with the wrapper the build ran with, and the name the run will take:
+        # the custom image when there is one.
+        if run and engines.build_kind == _BUILDAH_ENGINE:
+            with subprocess_utils._spawn_values(build_hidden):
+                handoff_failure = _image_handoff_failure(
+                    oci_command_prefix,
+                    engines.run_program,
+                    ash_base_image_name,
+                    debug,
+                )
+            if handoff_failure is not None:
+                secho(shown_on_one_line(handoff_failure), fg=typer.colors.RED)
+                return _not_started(
+                    create_completed_process(
+                        args=[], returncode=1, stdout="", stderr=handoff_failure
+                    )
+                )
 
     # Run phase
     if run:
