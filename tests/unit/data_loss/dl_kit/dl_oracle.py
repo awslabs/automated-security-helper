@@ -6,7 +6,11 @@ Import by dotted path:
     from tests.unit.data_loss.dl_kit.dl_oracle import assert_ash_warning_naming
 
 ``capture`` is the fixture of tests/unit/conftest.py: it routes the ``ash``
-logger at WARNING into caplog. Plain caplog sees nothing from that logger.
+logger into caplog at WARNING, which ``capture.records`` holds, and keeps every
+record the logger emits at DEBUG or higher in a second list. Plain caplog sees
+nothing from that logger. ``captured_messages`` reads the first view, for a check
+on what the run said; ``ash_messages`` reads both, for a check that a value is not
+echoed.
 """
 
 import logging
@@ -34,8 +38,24 @@ def ash_warnings(capture: Any) -> list[logging.LogRecord]:
 
 
 def ash_messages(capture: Any) -> list[str]:
-    """The message of every captured record, any level, any logger."""
-    return [record.getMessage() for record in capture.records]
+    """The message of every record the run emitted, at any level.
+
+    ``capture.records`` (WARNING or higher, from any logger, or every level once a
+    test lowers the handler's level) and then the ash logger's DEBUG and INFO
+    records that the fixture keeps below it, each record once. For a check that a
+    value is not echoed; a check on what the run said, such as a text, a count or
+    an order, reads ``captured_messages``. An object that is not that fixture
+    keeps no record below its level, so it is refused, not read as a quiet run.
+    """
+    every = getattr(capture, "every_level_records", None)
+    if every is None:
+        raise TypeError(
+            "ash_messages needs the capture fixture of tests/unit/conftest.py; "
+            "this object keeps no record below its level"
+        )
+    below = capture.handler.level
+    records = [*capture.records, *(r for r in every if r.levelno < below)]
+    return [record.getMessage() for record in records]
 
 
 def captured_messages(capture: Any) -> list[str]:

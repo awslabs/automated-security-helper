@@ -168,7 +168,7 @@ def pytest_configure(config):
 
 @pytest.fixture
 def capture(caplog):
-    """Route ASH's logger at WARNING into caplog.
+    """Route ASH's logger at WARNING into caplog, and keep every record it emits.
 
     ASH's configured handler renders to a console and leaves nothing in
     ``caplog.records``, so its handlers are swapped for pytest's capture handlers
@@ -177,6 +177,16 @@ def capture(caplog):
     merge that ran earlier in the process may have left ``ash`` higher. A test
     that asserts ``records == []`` through plain ``caplog`` passes with no capture
     at all; through this fixture the absence is a measurement.
+
+    The records come in two views. ``capture.records`` holds what pytest's handler
+    admits, WARNING and higher unless a test lowers that handler with
+    ``capture.set_level``, as it always has: no reader of it changes.
+    ``capture.every_level_records`` holds every record the ash logger emits at
+    DEBUG or higher, from a second handler that admits them all. The logger is set
+    to DEBUG for that, so that a DEBUG or INFO record is made at all, and caplog
+    puts its level back at teardown. A check that a value is not echoed reads both
+    (``ash_messages`` in tests/unit/data_loss/dl_kit/dl_oracle.py), so a value
+    logged at DEBUG or INFO is seen too. ``capture.clear()`` empties both.
 
     Here, at the unit tests' root conftest, so every module under tests/unit gets
     it by name: the merge tests under tests/unit/cli, and
@@ -195,9 +205,25 @@ def capture(caplog):
     ]
     if caplog.handler not in capture_handlers:
         capture_handlers.append(caplog.handler)
-    ASH_LOGGER.handlers = capture_handlers
+    every_level: list[logging.LogRecord] = []
+
+    class _EveryLevel(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            every_level.append(record)
+
+    ASH_LOGGER.handlers = [*capture_handlers, _EveryLevel(logging.DEBUG)]
     ASH_LOGGER.propagate = False
     caplog.set_level(logging.WARNING, logger=ASH_LOGGER.name)
+    # After set_level, which saves the level the logger had and puts it back.
+    ASH_LOGGER.setLevel(logging.DEBUG)
+    caplog.every_level_records = every_level
+    clear_caplog = caplog.clear
+
+    def clear() -> None:
+        clear_caplog()
+        every_level.clear()
+
+    caplog.clear = clear
     try:
         yield caplog
     finally:
