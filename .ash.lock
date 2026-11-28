@@ -76,7 +76,7 @@
           "symbol": "NpmAuditScanner._probe_npm_version"
         }
       ],
-      "sha256": "afa8fd31fce65c3cd3d749ddaedb87f22e1fa630d613d192ee0aed73f8e5526b"
+      "sha256": "5b7c77f1d27c2e4e39290234ddd25488d7592ef31f9489af477c44674b8da952"
     },
     "automated_security_helper/utils/content_db_refresh.py": {
       "created": "2026-11-25T17:03:23Z",
