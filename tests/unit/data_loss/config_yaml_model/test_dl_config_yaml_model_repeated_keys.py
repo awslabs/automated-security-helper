@@ -287,7 +287,7 @@ def test_the_repeat_error_survives_a_copy_and_a_pickle():
     # What a command sets on a refusal it caught: the file it says it refused,
     # and a note. A rebuild that runs __init__ again leaves both behind.
     refused.ash_config_file = Path("named.ash.yaml")
-    refused.add_note("a note the caller added")
+    refused.__notes__ = ["a note the caller added"]
 
     for rebuilt in (
         copy.copy(refused),
