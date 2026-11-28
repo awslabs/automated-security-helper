@@ -852,8 +852,14 @@ def _attach_by_key(
     if not isinstance(sarif, dict) or not values:
         return 0
     by_key: dict[_RecordKey, List[dict[str, Any]]] = {}
-    for run in sarif.get("runs") or []:
-        for result in (run.get("results") or []) if isinstance(run, dict) else []:
+    # Only a list is walked, as ``rewrite_checkov_paths`` walks one. A document whose
+    # ``runs`` or ``results`` is a number cannot be iterated, and the TypeError ended
+    # the read with no reason on the row; left unwalked, the template's ingest
+    # refuses the document as one ASH cannot read, which is what it is.
+    runs = sarif.get("runs")
+    for run in runs if isinstance(runs, list) else []:
+        found = run.get("results") if isinstance(run, dict) else None
+        for result in found if isinstance(found, list) else []:
             key = _result_key(result)
             if key is not None and key in values:
                 by_key.setdefault(key, []).append(result)
