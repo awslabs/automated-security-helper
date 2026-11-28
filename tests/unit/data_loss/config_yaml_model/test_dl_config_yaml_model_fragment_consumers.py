@@ -203,6 +203,31 @@ def test_a_workspace_policy_that_writes_a_list_twice_is_refused(tmp_path):
     assert_not_echoed([message])
 
 
+def test_a_workspace_policy_that_repeats_a_key_inside_a_merge_value_names_the_line(
+    tmp_path,
+):
+    # The parent mapping writes the key too, so once the merge value is folded in
+    # the parent holds three writings of it where the merge value wrote two.
+    text = (
+        "workspace:\n"
+        "  <<:\n"
+        "    suppressions: []\n"
+        f"    suppressions: [{{path: dlcanary/**, reason: {CANARY}}}]\n"
+        "  suppressions: []\n"
+    )
+    path = write_text(tmp_path / "ash-workspace.yaml", text)
+    again = line_of(text, "suppressions:", 2)
+
+    with pytest.raises(WorkspaceDefinitionError) as excinfo:
+        load_workspace_policy(path)
+
+    message = str(excinfo.value)
+    assert "ash-workspace.yaml" in message
+    assert "ConstructorError at line" in message
+    assert f"line {again}" in message
+    assert_not_echoed([message])
+
+
 def test_a_workspace_policy_with_no_repeat_keeps_every_entry_in_order(tmp_path):
     policy = {
         "workspace": {
@@ -251,15 +276,21 @@ def test_an_actionlint_config_that_writes_a_key_twice_is_listed_as_unreadable(
         config, "/paths", {".github/workflows/**/*.yaml": {"ignore": [CANARY]}}
     )
     path = write_text(tmp_path / "actionlint.yaml", text)
+    first = line_of(text, "paths:", 1)
+    again = line_of(text, "paths:", 2)
 
     with pytest.raises(IgnorePatternsUnlisted) as excinfo:
         config_ignore_patterns(path)
 
-    # The listing refusal carries the file's problem, the key included, and so
-    # does its cause.
+    # The listing refusal carries the file's problem, the key and the lines of both
+    # writings included, and so does its cause. Neither names the file: the scan's
+    # warning, in the next case, does.
     cause = str(excinfo.value.__cause__)
     assert "found key 'paths' a second time" in cause
+    assert f"line {again}" in cause
     assert "found key 'paths' a second time" in str(excinfo.value)
+    assert f"(first written at line {first})" in str(excinfo.value)
+    assert f"(line {again})" in str(excinfo.value)
     assert_not_echoed([str(excinfo.value), cause])
 
 
@@ -276,6 +307,7 @@ def test_an_actionlint_scan_says_it_could_not_list_the_ignored_findings(
         config, "/paths", {".github/workflows/**/*.yaml": {"ignore": [CANARY]}}
     )
     write_text(repo / "ci" / "actionlint.yaml", text)
+    again = line_of(text, "paths:", 2)
     scanner = _actionlint_scanner(repo, config_file="ci/actionlint.yaml")
     monkeypatch.setattr(
         actionlint_module,
@@ -296,6 +328,7 @@ def test_an_actionlint_scan_says_it_could_not_list_the_ignored_findings(
     assert len(could_not_list) == 1, warnings
     assert "actionlint.yaml" in could_not_list[0]
     assert "'paths'" in could_not_list[0]
+    assert f"(line {again})" in could_not_list[0]
     assert not [w for w in warnings if "ignores findings matching" in w], warnings
     assert_not_echoed(warnings)
 

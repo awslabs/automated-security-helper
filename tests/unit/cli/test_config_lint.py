@@ -1463,7 +1463,7 @@ class TestConfigLintCLI:
         assert len(suppressions) == 1
         assert suppressions[0]["path"] == "src/still_needed.py"
 
-    def test_lint_fix_unused_says_when_the_list_cannot_be_edited(
+    def test_lint_fix_unused_reports_the_loads_refusal_of_a_repeated_key(
         self, cli_runner, tmp_path
     ):
         """A repeated suppressions key: the load refuses the file, names the key

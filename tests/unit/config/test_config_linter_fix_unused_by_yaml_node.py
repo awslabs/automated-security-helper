@@ -54,6 +54,36 @@ def _setup(tmp_path: Path, config_text: str, unused: list) -> Path:
     return config_path
 
 
+#: A document that writes ``global_settings`` twice, and one that writes
+#: ``global_settings.suppressions`` twice: the loader refuses both, and the walker
+#: refuses both by name.
+TWO_GLOBAL_SETTINGS = (
+    "project_name: demo\n"
+    "global_settings:\n"
+    "  suppressions:\n"
+    "    - path: src/x.py\n"
+    "      rule_id: B101\n"
+    "      reason: shadowed\n"
+    "global_settings:\n"
+    "  suppressions:\n"
+    "    - path: src/a.py\n"
+    "      rule_id: B101\n"
+    "      reason: one\n"
+)
+TWO_SUPPRESSIONS = (
+    "project_name: demo\n"
+    "global_settings:\n"
+    "  suppressions:\n"
+    "    - path: src/x.py\n"
+    "      rule_id: B101\n"
+    "      reason: shadowed\n"
+    "  suppressions:\n"
+    "    - path: src/a.py\n"
+    "      rule_id: B101\n"
+    "      reason: one\n"
+)
+
+
 def test_another_sections_suppressions_list_is_left_alone(tmp_path):
     """Red at the base: the walker took the scanner option's list for the global
     one and commented its first entry out by the global list's index."""
@@ -304,21 +334,17 @@ def test_a_second_entry_whose_dash_is_on_the_files_last_line_is_counted(
     assert [s["path"] for s in data["global_settings"]["suppressions"]] == kept_paths
 
 
-def test_a_repeated_suppressions_key_is_refused_with_a_reason(tmp_path):
-    """The loader refuses a file that writes the key twice, so nothing is
-    edited and the file is left as it is; the command words the refusal."""
+def test_a_repeated_suppressions_key_leaves_the_file_unedited(tmp_path):
+    """The loader refuses a file that writes the key twice, and the fixer returns
+    the same no content, no issues and no timestamp for every load failure. So this
+    asserts that nothing is edited and the file is left as it is. The refusal that
+    names the key is the command's, in tests/unit/cli/test_config_lint.py
+    (test_lint_fix_unused_reports_the_loads_refusal_of_a_repeated_key), and the
+    walker's own, in test_a_key_written_twice_is_refused_by_the_walker_naming_it
+    below."""
     config_path = _setup(
         tmp_path,
-        "project_name: demo\n"
-        "global_settings:\n"
-        "  suppressions:\n"
-        "    - path: src/x.py\n"
-        "      rule_id: B101\n"
-        "      reason: shadowed\n"
-        "  suppressions:\n"
-        "    - path: src/a.py\n"
-        "      rule_id: B101\n"
-        "      reason: one\n",
+        TWO_SUPPRESSIONS,
         [{"path": "src/a.py", "rule_id": "B101", "reason": "one"}],
     )
     before = config_path.read_bytes()
@@ -522,6 +548,31 @@ def test_a_list_supplied_through_a_merge_key_is_refused_not_called_done():
         ConfigLinter._comment_out_suppressions(text, {0}, "2026-10-30")
 
 
+@pytest.mark.parametrize(
+    ("config_text", "refusal"),
+    [
+        pytest.param(
+            TWO_GLOBAL_SETTINGS,
+            r"'global_settings' is written more than once",
+            id="global-settings-twice",
+        ),
+        pytest.param(
+            TWO_SUPPRESSIONS,
+            r"'global_settings\.suppressions' is written more than once",
+            id="suppressions-twice",
+        ),
+    ],
+)
+def test_a_key_written_twice_is_refused_by_the_walker_naming_it(config_text, refusal):
+    """The walker, given an entry to comment out in a text that writes the key
+    twice, names the key and says it is written more than once. Called directly,
+    as the anchor tests are: the loader refuses the repeat before the fixer runs
+    through the product, and the fixer's return for that refusal is the one it
+    gives every load failure."""
+    with pytest.raises(UnusedSuppressionsNotEditable, match=refusal):
+        ConfigLinter._comment_out_suppressions(config_text, {0}, "2026-10-30")
+
+
 def test_a_tagged_list_is_refused_for_its_tag(tmp_path):
     """Red at the base: the tag placed the node at the tag, no dash was found
     at its column, and the refusal read "1 entries but 0 list dashes"."""
@@ -540,22 +591,14 @@ def test_a_tagged_list_is_refused_for_its_tag(tmp_path):
         ConfigLinter.fix_unused_suppressions(config_path)
 
 
-def test_a_repeated_global_settings_key_is_refused_with_a_reason(tmp_path):
-    """The loader refuses a file that writes the key twice, so nothing is
-    edited and the file is left as it is."""
+def test_a_repeated_global_settings_key_leaves_the_file_unedited(tmp_path):
+    """The loader refuses a file that writes the key twice, and the fixer returns
+    the same no content, no issues and no timestamp for every load failure. So this
+    asserts that nothing is edited and the file is left as it is; the walker's own
+    refusal of the key is the direct case below."""
     config_path = _setup(
         tmp_path,
-        "project_name: demo\n"
-        "global_settings:\n"
-        "  suppressions:\n"
-        "    - path: src/x.py\n"
-        "      rule_id: B101\n"
-        "      reason: shadowed\n"
-        "global_settings:\n"
-        "  suppressions:\n"
-        "    - path: src/a.py\n"
-        "      rule_id: B101\n"
-        "      reason: one\n",
+        TWO_GLOBAL_SETTINGS,
         [{"path": "src/a.py", "rule_id": "B101", "reason": "one"}],
     )
     before = config_path.read_bytes()

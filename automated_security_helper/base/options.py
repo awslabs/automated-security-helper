@@ -1,3 +1,4 @@
+import functools
 import re
 import threading
 from contextlib import contextmanager
@@ -5,12 +6,15 @@ from contextvars import ContextVar
 from typing import (
     Annotated,
     Any,
+    Callable,
     ClassVar,
     FrozenSet,
     Iterator,
     Optional,
+    ParamSpec,
     Set,
     Tuple,
+    TypeVar,
 )
 
 from pydantic import ConfigDict, Field, ValidatorFunctionWrapHandler
@@ -108,6 +112,27 @@ def warning_scope() -> Iterator[None]:
         yield
     finally:
         _WARNED_IN_SCOPE.reset(token)
+
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def in_a_warning_scope(function: Callable[_P, _R]) -> Callable[_P, _R]:
+    """Run *function* in one warning scope (see ``warning_scope``): a plugin
+    option replaced by its default is warned about once per call, and a call made
+    inside a scope that is already open adds nothing.
+
+    Typed with a ``ParamSpec``, so a type checker still sees the decorated
+    function's own parameters and return type.
+    """
+
+    @functools.wraps(function)
+    def scoped(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        with warning_scope():
+            return function(*args, **kwargs)
+
+    return scoped
 
 
 def _warn_once(key: str, value: str, message: str) -> None:

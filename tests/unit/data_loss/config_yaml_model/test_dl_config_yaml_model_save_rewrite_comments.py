@@ -4,7 +4,9 @@ and says that the rewrite removed its comments.
 A block-style file is edited in place and keeps its comments. A file whose
 ``global_settings`` (or whole document) is written as an inline mapping is
 written again whole, and a whole rewrite cannot keep comments. These cases
-measure whether the rewrite is reported.
+measure whether the rewrite is reported, and which lines it names: a comment on
+the header line of a block scalar is one, and a ``#`` in the scalar's own text
+is not.
 """
 
 import pytest
@@ -64,6 +66,13 @@ def _saved(tmp_path, text):
     return path.read_text(encoding="utf-8")
 
 
+def _saved_rule_ids(new_text):
+    """The rules of the suppressions the saved file holds: the read of the bytes
+    the save wrote, so a save that returns True and writes nothing has none."""
+    new = yaml.safe_load(new_text)
+    return [s["rule_id"] for s in new["global_settings"]["suppressions"]]
+
+
 def _settings_survive(new_text):
     new = yaml.safe_load(new_text)
     assert new["project_name"] == "demo"
@@ -73,7 +82,7 @@ def _settings_survive(new_text):
     ]
     assert new["scanners"]["bandit"]["enabled"] is True
     assert new["scanners"]["checkov"]["enabled"] is False
-    assert [s["rule_id"] for s in new["global_settings"]["suppressions"]] == ["NEW-1"]
+    assert _saved_rule_ids(new_text) == ["NEW-1"]
 
 
 def test_a_rewrite_of_an_inline_global_settings_names_the_comment_lines(
@@ -92,6 +101,7 @@ def test_a_rewrite_of_a_flow_style_document_names_the_comment_line(tmp_path, cap
     new_text = _saved(tmp_path, text)
 
     assert yaml.safe_load(new_text)["project_name"] == "demo"
+    assert _saved_rule_ids(new_text) == ["NEW-1"]
     assert_ash_warning_naming(capture, ".ash.yaml", "comment", "line 1")
 
 
@@ -102,11 +112,58 @@ def test_a_rewrite_with_no_comments_has_nothing_to_report(tmp_path, capture):
     assert_no_ash_warning(capture)
 
 
+def _with_a_block_scalar(header, *content):
+    """A document whose inline ``global_settings`` makes a save write the file
+    again whole, with a block scalar below it: its header line, then its lines."""
+    settings = "project_name: demo\nglobal_settings: {severity_threshold: HIGH}\n"
+    lines = "".join(f"  {line}\n" for line in content)
+    return f"{settings}notes: {header}\n{lines}"
+
+
+@pytest.mark.parametrize(
+    "indicator",
+    [
+        pytest.param("|", id="literal"),
+        pytest.param(">", id="folded"),
+        pytest.param("|-", id="literal-with-chomping"),
+    ],
+)
+def test_a_comment_on_a_block_scalars_header_line_is_named(
+    tmp_path, capture, indicator
+):
+    text = _with_a_block_scalar(
+        f"{indicator} # about the notes {CANARY}", "one line # of the text"
+    )
+
+    new_text = _saved(tmp_path, text)
+
+    # The rewrite does remove the header's comment, so the warning has to name
+    # its line (3); the "#" inside the scalar's text (line 4) is text, kept.
+    assert "about the notes" not in new_text
+    assert yaml.safe_load(new_text)["notes"] == yaml.safe_load(text)["notes"]
+    assert _saved_rule_ids(new_text) == ["NEW-1"]
+    assert_ash_warning_naming(capture, ".ash.yaml", "comment", "(line 3)")
+    assert_not_echoed(ash_messages(capture))
+
+
+def test_a_hash_inside_a_block_scalars_text_is_not_named(tmp_path, capture):
+    scalar = _with_a_block_scalar("|", "keep # this is text", "# and so is this line")
+    text = "# a note\n" + scalar
+
+    new_text = _saved(tmp_path, text)
+
+    assert yaml.safe_load(new_text)["notes"] == yaml.safe_load(text)["notes"]
+    assert _saved_rule_ids(new_text) == ["NEW-1"]
+    assert_ash_warning_naming(capture, ".ash.yaml", "comment", "(line 1)")
+
+
 def test_a_block_style_file_keeps_its_comments_and_reports_nothing(tmp_path, capture):
     new_text = _saved(tmp_path, BLOCK)
 
     assert "# a note about this file" in new_text
     assert "# the threshold" in new_text
+    assert yaml.safe_load(new_text)["global_settings"]["severity_threshold"] == "HIGH"
+    assert _saved_rule_ids(new_text) == ["NEW-1"]
     assert_no_ash_warning(capture)
 
 
@@ -117,9 +174,13 @@ def test_a_file_that_reads_the_environment_is_refused_and_left_alone(
     text = INLINE.replace("project_name: demo", "project_name: ${ASH_VAR_V}")
     path = write_config(tmp_path, text)
 
-    with pytest.raises(ValueError):
+    with pytest.raises(
+        ValueError, match="reads values from the environment"
+    ) as refused:
         add_suppression_to_config(path, ENTRY)
 
+    assert path.name in str(refused.value)
+    assert str(refused.value).endswith("is unchanged")
     assert path.read_text(encoding="utf-8") == text
 
 

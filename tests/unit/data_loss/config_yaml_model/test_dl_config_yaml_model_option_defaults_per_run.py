@@ -9,15 +9,18 @@ twice and expects one warning from each resolution.
 The scope covers the options checked while the configuration resolves, which
 are the typed plugin sections. An option of a plugin that is not a typed section
 (the AWS reporters, a plugin loaded from a module) is checked when the plugin
-is built, outside the scope, and its warning is said once per process; the last
-two cases pin that, and what entering a scope around a whole scan would give.
+is built, outside the scope, and its warning is said once per process; the two
+cases that build the Bedrock reporter's options pin that, and what entering a
+scope around a whole scan would give.
+
+The config validator's file check loads the file and then resolves it again to
+judge ``ash_plugin_modules``. It runs in one scope of its own, so a bad option
+is warned about once by it, whether or not that second resolution runs.
 """
 
 import pytest
 
-from automated_security_helper.base.options import (
-    reset_refused_tool_version_warnings,
-)
+from automated_security_helper.config.config_validator import ConfigValidator
 from automated_security_helper.config.resolve_config import resolve_config
 from tests.unit.data_loss.config_yaml_model.dl_config_documents import (
     DOCUMENT,
@@ -35,13 +38,6 @@ from tests.unit.data_loss.dl_kit.dl_oracle import (
 )
 
 pytestmark = pytest.mark.unit
-
-
-@pytest.fixture(autouse=True)
-def _warned_afresh():
-    reset_refused_tool_version_warnings()
-    yield
-    reset_refused_tool_version_warnings()
 
 
 def _document_with(section, name, settings):
@@ -115,6 +111,33 @@ def test_resolutions_inside_one_scope_warn_once_in_total(
         _resolve(tmp_path, monkeypatch, plain)
 
     assert _count(capture, needle) == 1
+
+
+@pytest.mark.parametrize(
+    "modules, resolved_again",
+    [
+        pytest.param(("not_a_plugin_module",), True, id="with-a-plugin-module-check"),
+        pytest.param((), False, id="without-one"),
+    ],
+)
+def test_a_file_check_warns_about_a_bad_option_once(
+    tmp_path, monkeypatch, capture, modules, resolved_again
+):
+    plain = _document_with("scanners", "bandit", {"options": {"tool_version": 1.7}})
+    path = write_config(tmp_path, yaml_text(plain))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+
+    check = ConfigValidator.check_config_file(
+        path, source_dir=tmp_path, additional_plugin_modules=modules
+    )
+
+    # The entry is refused by the plugin-module check, which resolves the file a
+    # second time before it judges the entries, and with none named that check
+    # does not run. So a refusal here shows the second resolution happened.
+    refused = [error for error in check.errors if "ash_plugin_modules" in error]
+    assert bool(refused) == resolved_again
+    assert _count(capture, "scanners.bandit.options.tool_version") == 1
 
 
 _BEDROCK_FILE = "reporters.bedrock-summary-reporter.options.output_file"

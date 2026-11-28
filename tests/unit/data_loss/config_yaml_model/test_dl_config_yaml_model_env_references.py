@@ -12,9 +12,6 @@ import sys
 import pytest
 import yaml
 
-from automated_security_helper.base.options import (
-    reset_refused_tool_version_warnings,
-)
 from automated_security_helper.config.ash_config import (
     EnvReferenceNotResolved,
     load_config_yaml,
@@ -29,22 +26,33 @@ from automated_security_helper.core.exceptions import (
     ASHConfigUnsetVariableError,
 )
 from tests.unit.data_loss.config_yaml_model.dl_config_documents import write_config
-from tests.unit.data_loss.dl_kit.dl_oracle import assert_ash_warning_naming
+from tests.unit.data_loss.dl_kit.dl_mutations import CANARY
+from tests.unit.data_loss.dl_kit.dl_oracle import (
+    ash_messages,
+    ash_warnings,
+    assert_ash_warning_naming,
+    assert_not_echoed,
+)
 
 pytestmark = pytest.mark.unit
 
-
-@pytest.fixture(autouse=True)
-def _warned_afresh():
-    reset_refused_tool_version_warnings()
-    yield
-    reset_refused_tool_version_warnings()
+_SHELL_DEFAULT = "project_name: ${ASH_VAR_UNSET_X:-demo}\n"
+_DASH_WARNING = "writes its default after ':-'"
 
 
 def _resolve(tmp_path, monkeypatch, text):
     path = write_config(tmp_path, text)
     monkeypatch.chdir(tmp_path)
     return resolve_config(path, source_dir=tmp_path, fallback_to_default=False)
+
+
+def _said(capture, *needles):
+    """The messages of the WARNING records that hold every needle."""
+    return [
+        record.getMessage()
+        for record in ash_warnings(capture)
+        if all(needle in record.getMessage() for needle in needles)
+    ]
 
 
 def test_an_unlisted_variable_is_kept_as_written_with_a_warning(
@@ -74,7 +82,9 @@ def test_an_unset_variable_is_refused_naming_it_and_the_file(tmp_path, monkeypat
     monkeypatch.delenv("ASH_VAR_UNSET_X", raising=False)
 
     # The chain walk words an unset variable again without the environment, as a
-    # plain source refusal that still names the variable and the file.
+    # plain source refusal that still names the variable and the file. The plain
+    # type is how this route words it (config_sources._environment_blind_error);
+    # the loader's own type is pinned by the loader-level case further down.
     with pytest.raises(ASHConfigSourceError) as excinfo:
         _resolve(tmp_path, monkeypatch, "project_name: ${ASH_VAR_UNSET_X}\n")
 
@@ -87,12 +97,40 @@ def test_a_default_that_is_used_is_applied_with_a_warning(
 ):
     monkeypatch.delenv("ASH_VAR_UNSET_X", raising=False)
 
-    # The loader reads the text after the colon as the default, so the dash of
-    # ":-" is part of it (the loader says so in its own warning).
+    # The default is the text right after the colon. The shell's ":-" spelling
+    # keeps its dash in the default and is pinned by the two cases below.
     config = _resolve(tmp_path, monkeypatch, "project_name: ${ASH_VAR_UNSET_X:demo}\n")
 
     assert config.project_name == "demo"
     assert_ash_warning_naming(capture, "ASH_VAR_UNSET_X")
+
+
+def test_a_shell_style_default_keeps_its_dash_and_says_so_once(
+    tmp_path, monkeypatch, capture
+):
+    monkeypatch.delenv("ASH_VAR_UNSET_X", raising=False)
+
+    config = _resolve(tmp_path, monkeypatch, _SHELL_DEFAULT)
+
+    # Everything after the colon is the default, so the dash is part of it.
+    assert config.project_name == "-demo"
+    assert len(_said(capture, _DASH_WARNING, "ASH_VAR_UNSET_X")) == 1
+    assert len(_said(capture, "ASH_VAR_UNSET_X", "not set, using default value")) == 1
+
+
+def test_a_shell_style_default_is_said_once_when_the_variable_is_set(
+    tmp_path, monkeypatch, capture
+):
+    value = f"p-{CANARY}"
+    monkeypatch.setenv("ASH_VAR_UNSET_X", value)
+
+    config = _resolve(tmp_path, monkeypatch, _SHELL_DEFAULT)
+
+    # The variable's own value is read, and the dash is still said to be wrong.
+    assert config.project_name == value
+    assert len(_said(capture, _DASH_WARNING, "ASH_VAR_UNSET_X")) == 1
+    assert not _said(capture, "not set, using default value")
+    assert_not_echoed(ash_messages(capture))
 
 
 def test_a_delivered_file_that_reads_the_environment_is_refused_before_it_is_parsed(
@@ -100,10 +138,12 @@ def test_a_delivered_file_that_reads_the_environment_is_refused_before_it_is_par
 ):
     monkeypatch.setenv("ASH_VAR_V", "v")
 
+    # The key is written twice, so a parse before the environment check would
+    # refuse the repeat first, and this would be a different error.
     with pytest.raises(ASHConfigEnvNotResolvedError):
         parse_config_text(
             tmp_path / ".ash.yaml",
-            "project_name: ${ASH_VAR_V}\n",
+            "project_name: p\nproject_name: ${ASH_VAR_V}\n",
             refuse_env=lambda _path: True,
         )
 
