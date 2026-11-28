@@ -243,9 +243,10 @@ passes `--no-honor-ignore-files` on every scan, which outvotes `honor_ignore_fil
 in the base config. The scanners that read ASH's scan set (detect-secrets,
 cfn-nag, cdk-nag, cfn-lint, cfn-guard, actionlint, zizmor, npm-audit and the
 converters, as `ash scan --help` lists them) then read those files too. semgrep
-and opengrep are passed `--no-git-ignore`, and keep the default exclusions ASH
-gives them, such as `node_modules/` and `vendor/`. bandit, checkov, gitleaks,
-grype and trivy walk the tree themselves either way. ASH's own exclusions, such as
+and opengrep are passed their own option, `semgrep --no-git-ignore` and
+`opengrep --no-git-ignore`, and keep the default exclusions ASH gives them, such
+as `node_modules/` and `vendor/`. bandit, checkov, gitleaks, grype and trivy walk
+the tree themselves either way. ASH's own exclusions, such as
 `.git` and its output directory, still apply. To leave a path's findings out, use
 `global_settings.ignore_paths` in the base config. The comment says the
 repository's ignore files were not applied. This changes every deployment: a file
