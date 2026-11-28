@@ -30,6 +30,7 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
 )
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     ash_messages,
+    captured_messages,
     ash_warnings,
     assert_ash_warning_naming,
     assert_no_ash_warning,
@@ -715,7 +716,7 @@ def test_refused_results_are_said_to_the_client_and_the_log(
         "Scan completed, but its results could not be read",
         str(tmp_path),
     )
-    assert all("not a regular file" not in text for text in ash_messages(capture))
+    assert all("not a regular file" not in text for text in captured_messages(capture))
 
 
 def test_summary_stats_that_are_not_an_object_never_read_as_clean(

@@ -10,7 +10,7 @@ from automated_security_helper.core.exceptions import (
 )
 from tests.unit.data_loss.dl_kit.dl_mutations import write_text
 from tests.unit.data_loss.dl_kit.dl_oracle import (
-    ash_messages,
+    captured_messages,
     assert_ash_warning_naming,
     assert_no_ash_warning,
     assert_refusal,
@@ -161,7 +161,7 @@ def test_unknown_field_equal_values_on_both_spellings_lose_nothing(tmp_path, cap
 
     assert config.scanners.cdk_nag.enabled is False
     assert_no_ash_warning(capture)
-    assert not [m for m in ash_messages(capture) if "Keep one spelling" in m]
+    assert not [m for m in captured_messages(capture) if "Keep one spelling" in m]
 
 
 def test_two_non_declared_spellings_stay_refused(tmp_path):

@@ -28,6 +28,7 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
 )
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     ash_messages,
+    captured_messages,
     assert_ash_warning_naming,
     assert_no_ash_warning,
     assert_not_echoed,
@@ -86,7 +87,7 @@ def _null_lines(capture) -> list:
     """The messages that say a run's ``results`` is written as null."""
     return [
         message
-        for message in ash_messages(capture)
+        for message in captured_messages(capture)
         if "runs[0].results" in message and "null" in message
     ]
 
@@ -221,7 +222,7 @@ def test_a_key_in_a_refused_input_record_is_counted_once_per_shard(tmp_path, cap
         }
     _merged(_write(tmp_path, documents))
 
-    lines = [m for m in ash_messages(capture) if "Dropped 1 key" in m]
+    lines = [m for m in captured_messages(capture) if "Dropped 1 key" in m]
     assert len(lines) == 2, ash_messages(capture)
 
 

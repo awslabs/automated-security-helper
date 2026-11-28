@@ -38,6 +38,14 @@ def ash_messages(capture: Any) -> list[str]:
     return [record.getMessage() for record in capture.records]
 
 
+def captured_messages(capture: Any) -> list[str]:
+    """The message of every record the capture fixture kept (``capture.records``):
+    the WARNING view, from any logger. For a check on what the run said, such as a
+    text, a count or an order; a check that a value is not echoed reads
+    ``ash_messages``."""
+    return [record.getMessage() for record in capture.records]
+
+
 def _seen(records: Sequence[logging.LogRecord]) -> str:
     if not records:
         return "none"

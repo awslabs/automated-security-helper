@@ -24,6 +24,7 @@ from tests.unit.data_loss.dl_kit.dl_mutations import CANARY, json_text, write_te
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     ash_messages,
     ash_warnings,
+    captured_messages,
     assert_ash_warning_naming,
     assert_no_ash_warning,
     assert_not_echoed,
@@ -49,7 +50,7 @@ def test_a_symlinked_state_directory_is_refused_and_named_once(
     listed = container_leftovers.leftover_records()
     results = list(listed)
     again = container_leftovers.leftover_records()
-    said = [m for m in ash_messages(capture) if "symbolic link" in m]
+    said = [m for m in captured_messages(capture) if "symbolic link" in m]
 
     assert results == []
     assert again == []
@@ -313,7 +314,7 @@ def test_a_directory_of_this_user_that_differs_only_in_its_mode_is_left_and_name
     container_leftovers.sweep_env_dirs()
     mode = directory.stat().st_mode & 0o777
     texts = ash_messages(capture)
-    said = [m for m in texts if directory.name in m]
+    said = [m for m in captured_messages(capture) if directory.name in m]
 
     assert results == []
     assert (directory / "container.env").exists()

@@ -26,6 +26,7 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
 )
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     ash_messages,
+    captured_messages,
     ash_warnings,
     assert_ash_warning_naming,
     assert_no_ash_warning,
@@ -254,7 +255,9 @@ def test_a_bad_record_is_named_whatever_its_place_among_the_reports(capture, pai
     assert rows_of(semgrep_reports(*pairs)) == [("semgrep", VALID_REASON)]
     assert_ash_warning_naming(capture, WHERE_OTHER, "found bool", "it fails the run")
     assert len(ash_warnings(capture)) == 1
-    assert not any("does not fail the run" in text for text in ash_messages(capture))
+    assert not any(
+        "does not fail the run" in text for text in captured_messages(capture)
+    )
 
 
 @pytest.mark.parametrize(
@@ -285,4 +288,6 @@ def test_an_empty_record_after_a_valid_one_is_named_and_the_row_stays(capture):
         "found empty text",
         "does not by itself fail the run",
     )
-    assert not any("does not fail the run" in text for text in ash_messages(capture))
+    assert not any(
+        "does not fail the run" in text for text in captured_messages(capture)
+    )

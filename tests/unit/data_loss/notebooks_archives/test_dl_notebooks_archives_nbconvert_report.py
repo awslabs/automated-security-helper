@@ -23,6 +23,7 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
 )
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     ash_messages,
+    captured_messages,
     assert_ash_warning_naming,
     assert_mapping_survives,
     assert_no_ash_warning,
@@ -129,7 +130,7 @@ def _siblings(context):
 
 def _says_every_cell_is_present(capture):
     """The warnings that say every cell that may hold code is in the converted file."""
-    return [message for message in ash_messages(capture) if EVERY_CELL in message]
+    return [message for message in captured_messages(capture) if EVERY_CELL in message]
 
 
 def _in_part(converter, cells="/cells/1", *, several=False, upgraded=False):
@@ -391,7 +392,7 @@ def test_a_cell_position_inside_the_printed_value_is_not_read_as_a_place(
 
     _siblings(context)
     failed = _in_part(converter)
-    for message in ash_messages(capture) + [failed.reason]:
+    for message in captured_messages(capture) + [failed.reason]:
         assert "/cells/2" not in message
     assert_not_echoed(ash_messages(capture) + [failed.reason])
 
@@ -417,7 +418,9 @@ def test_a_printed_cell_position_is_not_a_cell_the_warning_names(
     assert converted[MIDDLE] == code_text(MIDDLE_NB)
     assert converter.failed_inputs == []
     assert_ash_warning_naming(capture, MIDDLE, "first at /cells/1", EVERY_CELL)
-    assert not [message for message in ash_messages(capture) if "/cells/2" in message]
+    assert not [
+        message for message in captured_messages(capture) if "/cells/2" in message
+    ]
     assert_not_echoed(ash_messages(capture))
 
 
@@ -436,7 +439,9 @@ def test_a_printed_cell_number_the_notebook_has_no_cell_for_is_not_recorded(
     assert converted[MIDDLE] == code_text(MIDDLE_NB)
     assert converter.failed_inputs == []
     assert_ash_warning_naming(capture, MIDDLE, "first at /cells/1", EVERY_CELL)
-    assert not [message for message in ash_messages(capture) if "/cells/9" in message]
+    assert not [
+        message for message in captured_messages(capture) if "/cells/9" in message
+    ]
     assert_not_echoed(ash_messages(capture))
 
 
@@ -455,7 +460,9 @@ def test_a_run_that_wrote_no_output_is_recorded_and_not_reported_as_converted(
     assert failed.kind == "tool"
     assert_ash_warning_naming(capture, MIDDLE, "wrote no output")
     # nbformat's report names /cells/1, but nothing of this notebook was converted.
-    assert not [message for message in ash_messages(capture) if "/cells/1" in message]
+    assert not [
+        message for message in captured_messages(capture) if "/cells/1" in message
+    ]
     assert_not_echoed(ash_messages(capture))
 
 

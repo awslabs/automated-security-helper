@@ -15,6 +15,7 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
 )
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     ash_messages,
+    captured_messages,
     assert_ash_warning_naming,
     assert_no_ash_warning,
     assert_not_echoed,
@@ -49,7 +50,7 @@ def _export_claims(capture, tmp_path) -> list:
     file sits in taken out of each so that its name cannot count."""
     return [
         message
-        for message in ash_messages(capture)
+        for message in captured_messages(capture)
         if "export" in message.replace(str(tmp_path), "")
     ]
 

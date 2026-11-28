@@ -31,6 +31,7 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
 )
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     ash_messages,
+    captured_messages,
     assert_ash_warning_naming,
     assert_no_ash_warning,
     assert_not_echoed,
@@ -64,7 +65,7 @@ def _null_lines(capture) -> list:
     """The messages that say a run's ``results`` is written as null."""
     return [
         message
-        for message in ash_messages(capture)
+        for message in captured_messages(capture)
         if "runs[0].results" in message and "null" in message
     ]
 
@@ -519,7 +520,7 @@ def test_a_top_level_key_on_the_before_side_names_the_before_file(tmp_path, capt
 
     assert result.exit_code == 0, result.output
     assert_ash_warning_naming(capture, "top-level", "future_section", "before.json")
-    assert not any("after.json" in message for message in ash_messages(capture))
+    assert not any("after.json" in message for message in captured_messages(capture))
     assert_not_echoed(ash_messages(capture))
 
 

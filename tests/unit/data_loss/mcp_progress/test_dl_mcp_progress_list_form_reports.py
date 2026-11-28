@@ -19,6 +19,7 @@ from automated_security_helper.utils.scan_completeness import (
 from tests.unit.data_loss.dl_kit.dl_mutations import CANARY
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     ash_messages,
+    captured_messages,
     assert_ash_warning_naming,
     assert_no_ash_warning,
     assert_not_echoed,
@@ -59,7 +60,7 @@ def test_a_list_form_report_gives_the_stop_check_nothing_to_say(capture):
     result = scan_incompleteness(reports_model(_reports(FINDINGS)), gate=True)
 
     assert list(result.could_not_stop) == [("semgrep", STOP_REASON)]
-    said = [message for message in ash_messages(capture) if UNREADABLE in message]
+    said = [message for message in captured_messages(capture) if UNREADABLE in message]
     assert said == [], said
 
 

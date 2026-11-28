@@ -36,6 +36,7 @@ from tests.unit.data_loss.dl_kit.dl_oracle import (
     assert_not_echoed,
     assert_siblings_survive,
     ash_messages,
+    captured_messages,
 )
 from tests.unit.data_loss.scan_history.dl_history_records import (
     finding_row,
@@ -282,7 +283,7 @@ def test_a_link_is_named_and_left_out_and_a_misnamed_file_is_not_a_record(
     assert seen == 3
     warning = assert_ash_warning_naming(capture, link.name, "it is a link")
     assert str(target) not in warning.getMessage()
-    assert not [text for text in ash_messages(capture) if "ASH-1.json" in text]
+    assert not [text for text in captured_messages(capture) if "ASH-1.json" in text]
 
 
 def test_a_record_past_the_size_cap_is_left_out_and_named(

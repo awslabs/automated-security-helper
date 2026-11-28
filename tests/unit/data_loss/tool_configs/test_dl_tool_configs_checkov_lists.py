@@ -25,6 +25,7 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
 )
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     ash_messages,
+    captured_messages,
     assert_ash_warning_naming,
     assert_no_ash_warning,
     assert_not_echoed,
@@ -168,7 +169,7 @@ def test_a_blank_entry_ahead_of_a_non_text_one_does_not_say_the_others_are_passe
     scanner = _build(
         tmp_path, _list_text("framework", ["terraform", '""', "5", "kubernetes"])
     )
-    assert [m for m in ash_messages(capture) if "the other entries are" in m] == []
+    assert [m for m in captured_messages(capture) if "the other entries are" in m] == []
     assert _values(scanner, "--framework") == ["all"]
     for entry in (2, 3):
         assert_ash_warning_naming(
@@ -188,7 +189,7 @@ def test_a_file_framework_list_is_not_read_when_the_option_names_frameworks(
         frameworks=["helm", "dockerfile"],
     )
     assert _values(scanner, "--framework") == ["helm", "dockerfile"]
-    assert [m for m in ash_messages(capture) if "runs with its default" in m] == []
+    assert [m for m in captured_messages(capture) if "runs with its default" in m] == []
     assert_no_ash_warning(capture)
 
 

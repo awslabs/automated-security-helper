@@ -28,6 +28,7 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
 )
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     ash_messages,
+    captured_messages,
     assert_ash_warning_naming,
     assert_no_ash_warning,
     assert_not_echoed,
@@ -174,7 +175,7 @@ def test_a_list_whose_entries_all_hold_a_reference_says_no_entry_was_left_out(
 
     assert model.ash_config._unreadable_references[0][0] == "output_formats"
     assert_ash_warning_naming(capture, "output_formats", "reads as its default")
-    assert not any("The field is a list" in m for m in ash_messages(capture))
+    assert not any("The field is a list" in m for m in captured_messages(capture))
 
 
 def test_a_list_whose_every_entry_holds_a_reference_says_how_many_hold_one(capture):
@@ -213,7 +214,7 @@ def test_a_list_with_two_references_among_three_entries_says_how_many_hold_one(
         "output_formats",
         "its 3 entries are left out with it, 2 of which hold a reference",
     )
-    assert not any("1 other entry" in m for m in ash_messages(capture))
+    assert not any("1 other entry" in m for m in captured_messages(capture))
 
 
 def test_the_rule_reports_the_size_of_the_list_it_removed():

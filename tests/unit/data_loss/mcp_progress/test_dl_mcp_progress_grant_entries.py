@@ -18,6 +18,7 @@ from automated_security_helper.config import mcp_sandbox
 from tests.unit.data_loss.dl_kit.dl_mutations import CANARY
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     ash_messages,
+    captured_messages,
     assert_ash_warning_naming,
     assert_no_ash_warning,
     assert_not_echoed,
@@ -132,7 +133,9 @@ def test_a_link_loop_is_left_out_and_named(grants, tmp_path, capture):
         f"({LOOP_ERROR})",
     )
     assert_not_echoed(ash_messages(capture))
-    assert not any("ASH_MCP_ALLOWED_ROOTS" in text for text in ash_messages(capture))
+    assert not any(
+        "ASH_MCP_ALLOWED_ROOTS" in text for text in captured_messages(capture)
+    )
 
 
 def test_a_very_long_entry_is_granted_as_spelled(grants, tmp_path, capture):
@@ -246,7 +249,7 @@ def test_a_relative_entry_is_named_and_still_granted(
     assert_not_echoed(ash_messages(capture))
     for text in ash_messages(capture):
         assert raw not in text
-        assert "ASH_MCP_ALLOWED" not in text
+    assert not any("ASH_MCP_ALLOWED" in text for text in captured_messages(capture))
 
 
 def test_every_entry_unresolvable_denies_and_each_is_named(

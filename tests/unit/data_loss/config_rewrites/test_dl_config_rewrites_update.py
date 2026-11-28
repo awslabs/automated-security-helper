@@ -23,6 +23,7 @@ from tests.unit.data_loss.dl_kit.dl_oracle import (
     assert_not_echoed,
     ash_messages,
     ash_warnings,
+    captured_messages,
 )
 
 pytestmark = pytest.mark.unit
@@ -173,7 +174,7 @@ def test_a_section_a_plugin_declares_is_written_without_a_warning(cfg, capture):
     write_text(cfg, "project_name: demo\n")
     result = _update(cfg, "scanners.checkov.enabled=false")
     assert result.exit_code == 0, result.output
-    assert "no plugin" not in " ".join(ash_messages(capture))
+    assert "no plugin" not in " ".join(captured_messages(capture))
 
 
 def test_a_comment_free_rewrite_with_no_build_section_says_nothing(cfg, capture):

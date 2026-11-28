@@ -21,6 +21,7 @@ from tests.unit.data_loss.dl_kit.dl_oracle import (
     assert_no_ash_warning,
     assert_not_echoed,
     ash_messages,
+    captured_messages,
 )
 from tests.unit.data_loss.scan_set.dl_scan_set_tree import (
     build_tree,
@@ -95,12 +96,14 @@ def test_a_link_to_a_directory_outside_the_tree_is_refused_and_named(
         capture, "is a link to a directory outside the scanned tree", "'shared'"
     )
     assert_not_echoed(ash_messages(capture))
-    assert not any("link leaves the scanned tree" in m for m in ash_messages(capture))
+    assert not any(
+        "link leaves the scanned tree" in m for m in captured_messages(capture)
+    )
     assert not_scanned == []
 
 
 def _link_lines(capture) -> list[str]:
-    return [message for message in ash_messages(capture) if LINK_LINE in message]
+    return [message for message in captured_messages(capture) if LINK_LINE in message]
 
 
 def test_a_link_the_root_ignore_file_names_is_left_out_quietly(

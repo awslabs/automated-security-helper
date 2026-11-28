@@ -40,6 +40,7 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
 )
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     ash_messages,
+    captured_messages,
     assert_ash_warning_naming,
     assert_no_ash_warning,
     assert_not_echoed,
@@ -311,7 +312,7 @@ def test_a_reason_is_said_once_per_process(dist_info, capture):
 
     ash_install.ash_install_arguments()
     ash_install.ash_install_arguments()
-    said = [m for m in ash_messages(capture) if "JSON object" in m]
+    said = [m for m in captured_messages(capture) if "JSON object" in m]
 
     assert len(said) == 1
 

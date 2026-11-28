@@ -12,6 +12,7 @@ from tests.unit.data_loss.dl_kit.dl_mutations import CANARY
 from tests.unit.data_loss.dl_kit.dl_oracle import (
     ash_messages,
     ash_warnings,
+    captured_messages,
     assert_no_ash_warning,
     assert_not_echoed,
 )
@@ -59,17 +60,17 @@ def test_one_warning_per_variable_and_value(capture):
 def test_the_message_names_the_variable_and_the_words_not_the_value(capture):
     env_switches.switch_is_on("DL_X", CANARY, ("YES", "TRUE", "1"))
 
-    messages = ash_messages(capture)
+    messages = captured_messages(capture)
 
     assert "DL_X" in messages[0]
     assert "YES, TRUE or 1" in messages[0]
-    assert_not_echoed(messages)
+    assert_not_echoed(ash_messages(capture))
 
 
 def test_one_on_word_is_named_alone(capture):
     decision = env_switches.switch_is_on("DL_X", "maybe", ("YES",))
 
-    messages = ash_messages(capture)
+    messages = captured_messages(capture)
 
     assert decision is False
     assert "neither on (YES, in any case) nor off" in messages[0]
@@ -79,7 +80,7 @@ def test_one_on_word_is_named_alone(capture):
 def test_no_on_word_raises_nothing_and_the_message_names_none(capture):
     decision = env_switches.switch_is_on("DL_X", "maybe", ())
 
-    messages = ash_messages(capture)
+    messages = captured_messages(capture)
 
     assert decision is False
     assert "DL_X" in messages[0]

@@ -12,6 +12,7 @@ from tests.unit.data_loss.dl_kit.dl_oracle import (
     assert_no_ash_warning,
     assert_not_echoed,
     ash_messages,
+    captured_messages,
 )
 
 pytestmark = pytest.mark.unit
@@ -177,7 +178,7 @@ def test_the_warning_is_logged_once_and_names_the_file(capture):
         capture, ".ash.yaml", "3 comment lines", "'build' section (line 16)"
     )
     assert_not_echoed(ash_messages(capture))
-    assert len([m for m in ash_messages(capture) if "rewritten" in m]) == 1
+    assert len([m for m in captured_messages(capture) if "rewritten" in m]) == 1
 
 
 def test_nothing_is_logged_when_nothing_was_removed(capture):

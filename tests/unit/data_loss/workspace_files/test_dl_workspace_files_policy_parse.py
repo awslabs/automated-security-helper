@@ -42,6 +42,7 @@ from tests.unit.data_loss.dl_kit.dl_oracle import (
     assert_not_echoed,
     assert_refusal,
     ash_messages,
+    captured_messages,
     assert_siblings_survive,
 )
 from tests.unit.data_loss.workspace_files.dl_workspace_fixtures import (
@@ -398,7 +399,7 @@ def test_a_yaml_policy_cut_at_a_line_boundary_is_refused_or_named(tmp_path, capt
     except WorkspaceDefinitionError:
         refused = True
 
-    named = any(path.name in message for message in ash_messages(capture))
+    named = any(path.name in message for message in captured_messages(capture))
     assert refused or named, (
         "the file loaded as a shorter policy and nothing said it was cut"
     )
