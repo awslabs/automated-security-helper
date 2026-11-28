@@ -8,8 +8,9 @@ The count is never lower than it was before the report's elements were named:
 
 * a result that is not an object is read as a result with no level, as it
   always was, and is named;
-* a result that cannot be judged counts as one finding, and the count is never
-  below the model's;
+* a result whose suppression cannot be read counts as one finding, judged at
+  its own severity where that can be read and at MEDIUM where it cannot, and the
+  count is never below the model's;
 * a `results` that is not a list (a non-empty object, a non-empty string, a
   boolean or a number) cannot be walked as results: it counts as one finding
   too, and --min-severity is still answered by the model's own results when the
@@ -454,11 +455,8 @@ def test_a_result_whose_suppression_cannot_be_read_is_judged_by_the_severity_it_
         ("LOW", "note", "high", 0),
         # A minimum it meets, as it did before.
         ("CRITICAL", "error", "low", 1),
-        # A result that cannot be judged is read at MEDIUM, which a minimum of
-        # medium accepts: the reading is unchanged.
-        ("LOW", "note", "medium", 1),
     ],
-    ids=["low-note-at-high", "critical-at-low", "low-note-at-medium"],
+    ids=["low-note-at-high", "critical-at-low"],
 )
 def test_a_result_whose_suppression_cannot_be_read_keeps_the_count_it_had(
     tmp_path, monkeypatch, severity, level, min_severity, expected
@@ -472,6 +470,73 @@ def test_a_result_whose_suppression_cannot_be_read_keeps_the_count_it_had(
     )
 
     assert _count(tmp_path, results, min_severity) == expected
+
+
+@pytest.mark.parametrize(
+    "severity, level, scanner_threshold",
+    [
+        # Its own severity reads LOW, below a minimum of medium.
+        ("LOW", "note", None),
+        # Its severity meets the minimum, but its scanner's threshold is
+        # CRITICAL, which a HIGH result does not fail.
+        ("HIGH", "error", "CRITICAL"),
+    ],
+    ids=["low-note-below-the-minimum", "high-under-a-critical-threshold"],
+)
+def test_a_result_whose_severity_can_be_read_is_not_read_at_medium_when_it_does_not_qualify(
+    tmp_path, monkeypatch, capture, severity, level, scanner_threshold
+):
+    """Only the suppression cannot be read; the severity can, so the result is
+    judged by it alone and is not read at MEDIUM, which a minimum of medium
+    accepts. It counts as one finding and is named, but it does not qualify: its
+    severity reads LOW, below the minimum, or its scanner's threshold lets a
+    HIGH result through. The model's own results (none here) then answer the
+    minimum, so the count is 0, where a count of 1 would show the result was
+    read at MEDIUM."""
+    from automated_security_helper.config.ash_config import AshConfig
+
+    results, _ = _setup(
+        tmp_path,
+        monkeypatch,
+        _one_result_with_an_unreadable_suppression(severity, level),
+        model_has_a_finding=False,
+        model_actionable=0,
+    )
+    if scanner_threshold is not None:
+        results.ash_config = AshConfig.model_validate(
+            {
+                "project_name": "gating",
+                "global_settings": {"severity_threshold": scanner_threshold},
+            }
+        )
+
+    assert _count(tmp_path, results, "medium") == 0
+    assert_ash_warning_naming(capture, "ash.sarif", "runs[0].results[0]")
+
+
+def test_a_result_whose_severity_cannot_be_read_is_still_read_at_medium(
+    tmp_path, monkeypatch, capture
+):
+    """Neither the suppression nor the severity of the result can be read, so it
+    counts as one finding read at MEDIUM, which a minimum of medium accepts. The
+    result states LOW on purpose: were its severity read, it would fall below the
+    minimum and the count would be 0, so a count of 1 shows the severity could
+    not be read and the reading at MEDIUM stood."""
+    results, _ = _setup(
+        tmp_path,
+        monkeypatch,
+        _one_result_with_an_unreadable_suppression("LOW", "note"),
+        model_has_a_finding=False,
+        model_actionable=0,
+    )
+
+    def cannot_read(result):
+        raise TypeError("the severity cannot be read")
+
+    monkeypatch.setattr(ras, "_resolve_result_severity", cannot_read)
+
+    assert _count(tmp_path, results, "medium") == 1
+    assert_ash_warning_naming(capture, "ash.sarif", "runs[0].results[0]")
 
 
 def test_a_result_whose_suppression_cannot_be_read_still_has_to_fail_its_scanners_threshold(

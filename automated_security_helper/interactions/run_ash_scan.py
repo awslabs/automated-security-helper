@@ -6920,39 +6920,42 @@ def _warn_of_invalid_sarif_elements(path: Path, named: List[str]) -> None:
     )
 
 
-def _readable_result_qualifies(result, threshold_for, run, min_sev_rank: int) -> bool:
-    """Whether a result that could not be judged still qualifies by its own severity.
+def _readable_result_qualifies(
+    result, threshold_for, run, min_sev_rank: int
+) -> Optional[bool]:
+    """Whether a result that could not be judged qualifies by its own severity.
 
     The count over the written report reads each result in one step: whether a
     suppression is in effect, then the scanner's threshold, then the severity.
     A result whose suppression cannot be read raises at the first of those,
-    before its severity is looked at, so it is counted as one finding of
-    unknown severity and read at MEDIUM. A ``suppressions`` raises only when it
+    before its severity is looked at. A ``suppressions`` raises only when it
     is a truthy value that cannot be iterated (a number other than 0, or
     true); a non-empty string or object is read as a suppression in effect, so
-    that result is skipped and is not named. A MEDIUM reading does not meet a
-    minimum of high or critical, so a result that states HIGH or CRITICAL was
-    set aside for the model's own results, and a scan whose only such finding
-    sat in the report exited 0.
+    that result is skipped and is not named. The caller counts such a result as
+    one finding. Read at MEDIUM, one that states HIGH or CRITICAL did not meet
+    a minimum of high or critical, and a scan whose only such finding sat in
+    the report exited 0; one that states LOW, or that its scanner's threshold
+    lets through, met a minimum of medium or low and made the scan exit over a
+    result that does not qualify. So this reads the severity the result states
+    on its own, apart from the part that raised.
 
-    This reads the severity the result states on its own, apart from the part
-    that raised, and says whether it meets *min_sev_rank* and fails its
-    scanner's threshold. Nothing it reads may leave it: the caller has already
-    named the element and counted it, and an error that left the caller's
-    handler would give the whole count back to the model's, below what the
-    report holds. So a severity that cannot be read, for any reason, gives
-    False, and a threshold that cannot be read, for any reason, counts as
-    failing. Only a result given as a mapping is read: anything else has no
-    severity to read. Where the answer is True the caller marks the report as
-    holding a qualifying result; it counts the element as one finding either
-    way, so the count is never lower than without this.
+    Where that severity can be read, the result is judged by it alone: True
+    when it meets *min_sev_rank* and the result fails its scanner's threshold
+    (a threshold that cannot be read counts as failing), False when it does
+    not, and the model's own results then answer the minimum. Where the
+    severity cannot be read, for any reason (the result is not a mapping, or
+    reading its severity failed), the answer is None, and the caller reads the
+    element at MEDIUM, the severity a result with no level is read at. Nothing
+    read here may leave this function: the caller has already named the
+    element and counted it, and an error that left the caller's handler would
+    give the whole count back to the model's, below what the report holds.
     """
     if not isinstance(result, dict):
-        return False
+        return None
     try:
         severity = _resolve_result_severity(result)
     except Exception:  # noqa: BLE001 - any error: the severity cannot be read
-        return False
+        return None
     if _SEVERITY_RANK.get(severity, 1) < min_sev_rank:
         return False
     try:
@@ -7079,17 +7082,18 @@ def _gating_actionable_count(
             # Judging the model's results against a count made from the file
             # read a run whose only finding sat in the file as having none.
             file_has_qualifying = False
-            # What an element that cannot be judged counts as: one finding read
-            # at the severity a result with no level is read at (MEDIUM). It
-            # then meets --min-severity like any result, so a minimum above
-            # that one is still answered by the model's own results. An
-            # element whose severity can still be read is judged by it too
-            # (_readable_result_qualifies): it qualifies on its own when it
-            # meets the minimum and fails its scanner's threshold, so a
-            # minimum above MEDIUM does not set it aside.
+            # What an element whose severity cannot be read counts as: one
+            # finding read at the severity a result with no level is read at
+            # (MEDIUM). It then meets --min-severity like any result, so a
+            # minimum above that one is still answered by the model's own
+            # results. A result whose suppression cannot be read but whose
+            # severity can is not read at MEDIUM: _readable_result_qualifies
+            # judges it by its own severity, and it qualifies when that meets
+            # the minimum and fails its scanner's threshold.
             unreadable_qualifies = _SEVERITY_RANK[MinSeverity.MEDIUM] >= min_sev_rank
-            # Set when such an element was counted as a finding. A repeated key
-            # stands for the findings its first copy may hold.
+            # Set when an element whose severity cannot be read was counted as
+            # a finding, to be read at MEDIUM. A repeated key stands for the
+            # findings its first copy may hold.
             unjudged_counted = repeated_key is not None
             for run_number, sarif_run in enumerate(sarif_json["runs"]):
                 if not isinstance(sarif_run, dict):
@@ -7154,20 +7158,24 @@ def _gating_actionable_count(
                         )
                     except (AttributeError, TypeError, KeyError, ValueError):
                         # What a malformed mapping raises. The result cannot be
-                        # judged, so it counts as one finding of unknown
-                        # severity: it is never dropped. Its own severity, where
-                        # it can still be read, is judged as well, so a result
-                        # that states HIGH or CRITICAL is not lost to the
-                        # MEDIUM reading at a minimum above it.
+                        # judged as a whole, so it counts as one finding: it is
+                        # never dropped. Where its own severity can still be
+                        # read, that severity judges it: it qualifies when it
+                        # meets the minimum and fails its scanner's threshold,
+                        # and otherwise the model's own results answer the
+                        # minimum. Only an element whose severity cannot be
+                        # read is read at MEDIUM.
                         invalid_elements.append(
                             f"runs[{run_number}].results[{result_number}]"
                         )
                         unreadable += 1
                         sarif_active += 1
-                        unjudged_counted = True
-                        if _readable_result_qualifies(
+                        own_severity_qualifies = _readable_result_qualifies(
                             r, threshold_for, sarif_run, min_sev_rank
-                        ):
+                        )
+                        if own_severity_qualifies is None:
+                            unjudged_counted = True
+                        elif own_severity_qualifies:
                             file_has_qualifying = True
                         continue
                     sarif_active += 1
@@ -7180,10 +7188,12 @@ def _gating_actionable_count(
                 # and what the report holds with each unreadable element
                 # counted, so it is never below the model's count. What
                 # --min-severity then asks is answered on the report where the
-                # report can answer it (a counted result, or an element read at
-                # MEDIUM, at or above the minimum); where it cannot, the model's
-                # own results are judged, as they were before the elements
-                # were named.
+                # report can answer it (a counted result at or above the
+                # minimum, an unreadable result whose own severity meets it and
+                # fails its scanner's threshold, or an element whose severity
+                # cannot be read, read at MEDIUM, when MEDIUM meets it); where
+                # it cannot, the model's own results are judged, as they were
+                # before the elements were named.
                 actionable_findings = max(
                     actionable_findings, sarif_active + non_sarif_actionable
                 )
