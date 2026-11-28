@@ -2270,19 +2270,29 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         says why it is not that.
 
         The worker writes a JSON list of ``[file key, [secret, ...]]`` pairs
-        (``utils/detect_secrets_worker``). Bytes that hold nothing, and JSON
-        ``null``, are an empty results file (``results_empty``). Text that is not
-        valid JSON, and a document whose items cannot be unpacked into a file key
-        and a list of secrets, are a results file ASH cannot read
-        (``results_unreadable``). Each of these reached the catch-all as the
-        decoder's or the unpacking's own error, with no reason on it.
+        (``utils/detect_secrets_worker``), and ``[]`` is what a scan that found
+        nothing writes. Bytes that hold nothing, and JSON ``null``, are an empty
+        results file (``results_empty``). Text that is not valid JSON, a document
+        that is neither ``null`` nor a list, and a list with an item that cannot be
+        unpacked into a file key and a list of secrets, are a results file ASH
+        cannot read (``results_unreadable``). Without these refusals the decoder's
+        and the unpacking's own errors reached the catch-all with no reason on them.
 
-        Only what the unpacking refuses is refused here, and the rows of what it
-        accepts are as they were. A list that holds no pair, an empty object and an
-        empty string unpack into no pair, so they are a scan that found nothing. A
-        pair whose secrets are text or an object, an object whose keys are two
-        characters long, and a list of two-character strings do unpack, into
-        entries that ASH leaves out afterwards (``output_left_out``).
+        A document that is neither ``null`` nor a list is refused whatever it holds:
+        an object, a string, a number, ``true`` or ``false``. That includes ``{}``
+        and ``""``, which unpack into no pair, so they would read as a scan that
+        found nothing, and the worker never writes either: it writes ``[]`` for
+        that. The refusal narrows a clean result to the worker's own shapes. It does
+        not make a clean file unforgeable, since an empty list, or a pair with empty
+        secrets, still reads as a scan that found nothing.
+
+        Inside a list, only what the unpacking refuses is refused, and the rows of
+        what it accepts are as they were. The unpacking takes any item of two
+        parts, a two-character string or an object with two keys among them. A
+        pair whose secrets are empty text or an empty object, like a list that
+        holds no pair, holds no secret, so its file reads as a scan that found
+        nothing. A pair whose secrets are non-empty text or a non-empty object
+        gives entries that ASH leaves out afterwards (``output_left_out``).
 
         No refusal quotes the file, which holds the findings' hashes. The decoder's
         own text names a position and, for bytes that are not UTF-8, one byte.
@@ -2319,6 +2329,22 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                 reason=FailureReason(ReasonCode.RESULTS_EMPTY),
             )
         try:
+            if not isinstance(scanned, list):
+                # The worker writes a list, and ``[]`` when it found nothing. An
+                # empty object or string has nothing to unpack and would read as a
+                # clean scan, but the worker writes neither, so no document that
+                # is not the list is read. It is raised here so that it leaves by
+                # the same arm, with the same reason, as an item that does not
+                # unpack.
+                if isinstance(scanned, dict):
+                    kind = "an object"
+                elif isinstance(scanned, str):
+                    kind = "a string"
+                elif isinstance(scanned, bool):
+                    kind = "a boolean"
+                else:
+                    kind = "a number"
+                raise TypeError(f"the document is {kind}, not a list")
             # Each pair's secrets are made a list here, where a pair that is not
             # one fails with the unpacking: the loop that reads them would iterate
             # the same items, and fail on a pair it cannot unpack in the same way.
@@ -2387,9 +2413,10 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                 exited 0 without writing results (``results_not_written``); or its
                 output is larger than ``max_worker_output_mib`` allows
                 (``results_too_large``), is empty (``results_empty``), or is not
-                valid JSON or has items that do not unpack into a file key and a
-                list of secrets (``results_unreadable``; see ``_worker_results``
-                for the shapes that unpack and are not refused).
+                valid JSON, is not a list, or has items that do not unpack into a
+                file key and a list of secrets (``results_unreadable``; see
+                ``_worker_results`` for the shapes that unpack and are not
+                refused).
         """
         from detect_secrets.core.potential_secret import PotentialSecret
 

@@ -247,8 +247,10 @@ their own file give fewer of them:
   holds only `null` is unreadable to it, not empty.
 - detect-secrets reads the output of its worker, which is not SARIF, so its
   `results_unreadable` says the worker's output could not be read, and it has no
-  `results_no_run`. An output that is an empty object or an empty string reads as a scan
-  that found nothing.
+  `results_no_run`. The worker writes a list, and an empty list is a scan that found
+  nothing. JSON that is not a list, such as `{}` or `""`, is `results_unreadable` and the
+  row is `ERROR`, where it used to read as a scan that found nothing. Output with
+  nothing in it, or only `null`, is `results_empty`, as it is for the other scanners.
 - gitleaks reads a second report when the scanned tree's `.gitleaksignore` names files
   that it scans again. That report is read at any size, and a missing one is
   `rescan_failed`, not `results_not_written`. A report that is not a JSON object, or has
