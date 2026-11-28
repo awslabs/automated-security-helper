@@ -212,6 +212,112 @@ def test_a_status_and_no_count_never_reads_as_clean(tmp_path, capture, status):
     assert not any("No issues found" in message for message in messages), messages
 
 
+def test_a_finding_count_beyond_the_buckets_is_counted_as_unknown_severity(
+    tmp_path, capture
+):
+    # The file records four findings, a status of FAILED and no severity_counts.
+    document = {"scanner_name": "semgrep", "finding_count": 4, "status": "FAILED"}
+    ctx, files = run_monitor(tmp_path, semgrep_only(document))
+    messages = progress_messages(ctx)
+    assert messages[1] == "semgrep completed source scan: 4 unknown"
+    assert_siblings_unchanged(messages)
+    assert_said_once(
+        capture,
+        ctx,
+        str(files["semgrep"]),
+        "records finding_count 4 beyond its severity buckets, and 4 finding(s) "
+        "were counted as unknown severity",
+    )
+    assert_nothing_else_said(capture, ctx, 1)
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        pytest.param("FAILED", id="upper-case"),
+        pytest.param("failed", id="lower-case"),
+    ],
+)
+def test_a_failed_status_with_no_finding_is_never_announced_as_clean(
+    tmp_path, capture, status
+):
+    document = {"scanner_name": "semgrep", "finding_count": 0, "status": status}
+    ctx, files = run_monitor(tmp_path, semgrep_only(document))
+    messages = progress_messages(ctx)
+    assert messages[1] == (
+        "semgrep completed source scan: its finding counts could not be read "
+        "(status FAILED)"
+    )
+    assert_siblings_unchanged(messages)
+    assert_said_once(capture, ctx, str(files["semgrep"]), "status FAILED")
+    assert_nothing_else_said(capture, ctx, 1)
+
+
+def test_a_finding_count_above_the_buckets_adds_only_what_they_leave_out(
+    tmp_path, capture
+):
+    # ASH's finding_count includes the suppressed findings, so five beside two
+    # high and two suppressed leaves one that no bucket holds.
+    document = {
+        "scanner_name": "semgrep",
+        "finding_count": 5,
+        "severity_counts": {"high": 2, "suppressed": 2},
+    }
+    ctx, files = run_monitor(tmp_path, semgrep_only(document))
+    messages = progress_messages(ctx)
+    assert messages[1] == (
+        "semgrep completed source scan: 2 high, 2 suppressed, 1 unknown"
+    )
+    assert_siblings_unchanged(messages)
+    assert_said_once(
+        capture,
+        ctx,
+        str(files["semgrep"]),
+        "records finding_count 5 beyond its severity buckets, and 1 finding(s) "
+        "were counted as unknown severity",
+    )
+    assert_nothing_else_said(capture, ctx, 1)
+
+
+def test_a_finding_count_that_agrees_with_the_buckets_says_nothing(tmp_path, capture):
+    # The real shape of a file ASH wrote: the count includes the two suppressed
+    # findings, and the total beside the buckets leaves them out.
+    document = {
+        "scanner_name": "semgrep",
+        "finding_count": 6,
+        "status": "FAILED",
+        "severity_counts": {
+            "critical": 1,
+            "high": 2,
+            "low": 1,
+            "suppressed": 2,
+            "total": 4,
+        },
+    }
+    ctx, _files = run_monitor(tmp_path, semgrep_only(document))
+    messages = progress_messages(ctx)
+    assert messages[1] == (
+        "semgrep completed source scan: 1 critical, 2 high, 1 low, 2 suppressed"
+    )
+    assert_siblings_unchanged(messages)
+    assert client_texts(ctx, "warning") == []
+    assert_no_ash_warning(capture)
+
+
+def test_a_finding_count_below_the_buckets_says_nothing(tmp_path, capture):
+    document = {
+        "scanner_name": "semgrep",
+        "finding_count": 1,
+        "severity_counts": {"high": 2},
+    }
+    ctx, _files = run_monitor(tmp_path, semgrep_only(document))
+    messages = progress_messages(ctx)
+    assert messages[1] == "semgrep completed source scan: 2 high"
+    assert_siblings_unchanged(messages)
+    assert client_texts(ctx, "warning") == []
+    assert_no_ash_warning(capture)
+
+
 def test_a_count_object_that_is_empty_text_is_named(tmp_path, capture):
     mutated = with_value_at(MONITOR_DOCUMENTS["semgrep"], "/severity_counts", "")
     ctx, _files = run_monitor(tmp_path, semgrep_only(mutated))
