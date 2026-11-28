@@ -236,18 +236,32 @@ could not be built. When a tool's results file is the problem, the reason says w
 way: the file is larger than ASH reads (`results_too_large`), is empty
 (`results_empty`), holds no SARIF run (`results_no_run`), is not SARIF ASH can read
 (`results_unreadable`), or the tool ended without writing it (`results_not_written`).
-A link or a directory left where the file should be gets none of these. Some scanners
-that read their own file give fewer of them. ferret-scan, snyk-code and trivy-repo read
-a file of any size, so they never give `results_too_large`. syft writes CycloneDX, so
-its `results_unreadable` says the file is not CycloneDX ASH can read, and it gives
-neither `results_too_large` nor `results_no_run`. detect-secrets reads the output of its
-worker, which is not SARIF, so its `results_unreadable` says the worker's output could
-not be read, and it has no `results_no_run`. cdk-nag and cfn-lint judge each template on
-its own and report a template whose result they cannot use as a target no rule was
-evaluated against. A scanner whose tool prints its results to standard output
-(actionlint, cfn-guard, cfn-nag, guarddog, hadolint and npm-audit) has no results file,
-so these reasons do not describe it, except that hadolint gives `results_empty` and
-`results_no_run` for an output that holds nothing or holds no run.
+A directory left where the file should be gets none of these. Some scanners that read
+their own file give fewer of them:
+
+- ferret-scan, snyk-code and trivy-repo read a file of any size, so they never give
+  `results_too_large`. When snyk-code's tool exits 1, which it uses for issues found, a
+  file with no result is named `exit_code_contradicts_output`, not `results_no_run`.
+- syft writes CycloneDX, so its `results_unreadable` says the file is not CycloneDX ASH
+  can read. It gives neither `results_too_large` nor `results_no_run`, and a file that
+  holds only `null` is unreadable to it, not empty.
+- detect-secrets reads the output of its worker, which is not SARIF, so its
+  `results_unreadable` says the worker's output could not be read, and it has no
+  `results_no_run`. An output that is an empty object or an empty string reads as a scan
+  that found nothing.
+- gitleaks reads a second report when the scanned tree's `.gitleaksignore` names files
+  that it scans again. That report is read at any size, a missing one is `rescan_failed`
+  and not `results_not_written`, and one whose `runs` is not a list of runs reads as a
+  scan that found nothing.
+- cdk-nag and cfn-lint give none of these. A template whose result they cannot use is
+  reported as a target no rule was evaluated against, and a cfn-lint file that holds no
+  SARIF run reads as a scan that found nothing.
+- actionlint, cfn-guard, cfn-nag, guarddog and npm-audit read their tool's standard
+  output, so these reasons do not describe them. hadolint reads standard output too, and
+  gives `results_empty` or `results_no_run` when none of it can be used because it holds
+  only white space or holds no run. It gives no reason when the output is only a
+  byte-order mark or `null`.
+
 Some scanners also name the failures of their own checks, such as a
 config file that does not exist or that ASH will not run the tool with, an ignore file
 in the scanned tree, an exclusion the tool cannot express, a directory the tool cannot
