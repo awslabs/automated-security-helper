@@ -257,9 +257,14 @@ their own file give fewer of them:
   nothing in it, or only `null`, is `results_empty`, as it is for the other scanners.
 - gitleaks reads a second report when the scanned tree's `.gitleaksignore` names files
   that it scans again. That report is read at any size, and a missing one is
-  `rescan_failed`, not `results_not_written`. A report that is not a JSON object, or has
-  no `runs` or an empty one, is `results_no_run`. One whose `runs` is not empty and is
-  not a list of runs reads as a scan that found nothing.
+  `rescan_failed`, not `results_not_written`; a re-scan that ran out of time is
+  `timed_out`. A report that is not a JSON object, or has no `runs`, or has `runs` that
+  is empty or not a list, is `results_no_run`. A run that is not an object, or whose
+  `results` is neither a list nor `null`, is `results_unreadable`, and so is a report
+  that is not JSON, not UTF-8 or nested deeper than ASH reads; its sentence says it is
+  the re-scan report that cannot be read. The row is `ERROR` for each of these, whatever
+  the first report found, because the findings that the ignore file hides would
+  otherwise go unreported.
 - cdk-nag and cfn-lint give none of these. A template whose result they cannot use is
   reported as a target no rule was evaluated against, and a cfn-lint file that holds no
   SARIF run reads as a scan that found nothing.

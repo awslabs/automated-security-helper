@@ -7,8 +7,11 @@ finding fails.
 * F05, the re-scan gitleaks makes of the files its ignore file names: the results of
   the re-scan join the first run's before the shared read, so an element of them that
   is out of spec is repaired with the others (the cases of F04). What the re-scan
-  reader refuses on its own is a report with no content and a report with no run,
-  deliberately and with words that say so.
+  reader refuses on its own is a report with no content, a report that is not UTF-8
+  text, is not JSON or is nested deeper than the decoder reads, a report with no run
+  (or whose runs are not a list), and a run that is not an object or whose results
+  are not a list, deliberately and with words that say so. A run with no results
+  found nothing, and is read as it was.
 * F11 (trivy) and F16 (cfn-lint), the second report each tool is run for to learn the
   resource of a finding. One entry that cannot be read costs the resource id of the one
   finding it names. A second report that cannot be read costs the resource ids and
@@ -34,7 +37,11 @@ import pytest
 from hypothesis import given, seed
 from hypothesis import strategies as st
 
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
+    ScannerError,
+)
 from automated_security_helper.plugin_modules.ash_builtin.scanners._trivy_scanner_base import (
     attach_trivy_resources,
     trivy_misconfig_resources,
@@ -590,9 +597,16 @@ def test_an_empty_hadolint_report_is_an_empty_table_and_no_warning(
 
 _GITLEAKS_SARIF = TEST_DATA / "scanners" / "gitleaks" / "gitleaks-8.30.1.sarif"
 
+#: The sentence of ``results_unreadable`` for a re-scan report: it names that report,
+#: not the first run's results file, which was read.
+_RESCAN_UNREADABLE = (
+    "its re-scan report is not SARIF ASH can read, so its findings could not be graded"
+)
 
-def _rescan(work: Path, text: bytes) -> Any:
-    """What the re-scan reader gives for a report file holding *text*."""
+
+def _rescan(work: Path, text: Optional[bytes]) -> Any:
+    """What the re-scan reader gives for a report file holding *text*, or for a re-scan
+    that leaves no report when *text* is None."""
     module = importlib.import_module(f"{BUILTIN}.gitleaks_scanner")
     scanner = module.GitleaksScanner(
         context=_context(work), config=module.GitleaksScannerConfig()
@@ -602,7 +616,8 @@ def _rescan(work: Path, text: bytes) -> Any:
     rescan_dir.mkdir()
 
     def run(**kwargs: Any) -> dict[str, Any]:
-        report.write_bytes(text)
+        if text is not None:
+            report.write_bytes(text)
         return {"returncode": 0}
 
     command = ["gitleaks", "dir", f"--report-path={report.as_posix()}", "."]
@@ -629,23 +644,145 @@ def test_an_empty_rescan_report_is_refused_and_says_so(
 
 @pytest.mark.parametrize(
     "text",
-    [b"{}", b'{"runs": []}', b'{"runs": null}', b"[]", b'"x"', b"5", b"null"],
-    ids=["object", "no-runs", "runs-null", "list", "text", "number", "null"],
+    [
+        b"{}",
+        b'{"runs": []}',
+        b'{"runs": null}',
+        b"[]",
+        b'"x"',
+        b"5",
+        b"null",
+        b'{"runs": "x"}',
+        b'{"runs": 1}',
+        b'{"runs": {"a": 1}}',
+    ],
+    ids=[
+        "object",
+        "no-runs",
+        "runs-null",
+        "list",
+        "text",
+        "number",
+        "null",
+        "runs-text",
+        "runs-number",
+        "runs-object",
+    ],
 )
 def test_a_rescan_report_with_no_run_is_refused_and_says_so(
     text: bytes, work: Callable[[], Path]
 ) -> None:
-    with pytest.raises(ScannerError, match="holds no SARIF run"):
+    with pytest.raises(ScannerError, match="holds no SARIF run") as refusal:
         _rescan(work(), text)
+
+    assert refusal.value.reason is not None
+    assert refusal.value.reason.code == ReasonCode.RESULTS_NO_RUN
 
 
 def test_a_rescan_report_that_is_not_json_is_refused_and_quotes_nothing(
     work: Callable[[], Path],
 ) -> None:
-    with pytest.raises((ScannerError, ValueError)) as refusal:
+    with pytest.raises(ScannerError, match="is not valid JSON") as refusal:
         _rescan(work(), b"{not json " + BAD.encode("utf-8"))
 
     assert BAD not in str(refusal.value)
+    assert refusal.value.reason == FailureReason(
+        ReasonCode.RESULTS_UNREADABLE, _RESCAN_UNREADABLE
+    )
+
+
+def test_a_rescan_report_that_is_not_utf8_is_refused_and_quotes_nothing(
+    work: Callable[[], Path],
+) -> None:
+    with pytest.raises(ScannerError, match="is not UTF-8 text") as refusal:
+        _rescan(work(), b'{"runs": [{"x": "' + BAD.encode("utf-8") + b'\x80"}]}')
+
+    assert BAD not in str(refusal.value)
+    assert refusal.value.reason == FailureReason(
+        ReasonCode.RESULTS_UNREADABLE, _RESCAN_UNREADABLE
+    )
+
+
+def test_a_rescan_report_nested_deeper_than_the_decoder_reads_is_not_called_invalid(
+    work: Callable[[], Path],
+) -> None:
+    """The document is valid JSON, so the refusal does not say it is not."""
+    with pytest.raises(ScannerError, match="nested deeper than ASH reads") as refusal:
+        _rescan(work(), b"[" * 100_000 + b"]" * 100_000)
+
+    assert "not valid JSON" not in str(refusal.value)
+    assert refusal.value.reason == FailureReason(
+        ReasonCode.RESULTS_UNREADABLE, _RESCAN_UNREADABLE
+    )
+
+
+_NOT_AN_OBJECT = "holds a run that is not an object"
+_RESULTS_NOT_A_LIST = "holds a run whose results are not a list"
+
+
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        (b'{"runs": [1]}', _NOT_AN_OBJECT),
+        (b'{"runs": ["x"]}', _NOT_AN_OBJECT),
+        (b'{"runs": [null]}', _NOT_AN_OBJECT),
+        (b'{"runs": [[]]}', _NOT_AN_OBJECT),
+        (b'{"runs": [{"results": []}, 1]}', _NOT_AN_OBJECT),
+        (b'{"runs": [{"results": 5}]}', _RESULTS_NOT_A_LIST),
+        (b'{"runs": [{"results": "x"}]}', _RESULTS_NOT_A_LIST),
+        (b'{"runs": [{"results": {}}]}', _RESULTS_NOT_A_LIST),
+        (b'{"runs": [{"results": false}]}', _RESULTS_NOT_A_LIST),
+        (b'{"runs": [{"results": []}, {"results": 5}]}', _RESULTS_NOT_A_LIST),
+    ],
+    ids=[
+        "run-number",
+        "run-text",
+        "run-null",
+        "run-list",
+        "run-number-after-a-run",
+        "results-number",
+        "results-text",
+        "results-empty-object",
+        "results-false",
+        "results-number-after-a-run",
+    ],
+)
+def test_a_rescan_report_with_a_run_the_merge_cannot_read_is_refused_and_says_so(
+    text: bytes, problem: str, work: Callable[[], Path]
+) -> None:
+    """The merge skipped such a run with nothing said, so the findings the ignore file
+    hides went unreported and the row graded on the first run's alone."""
+    with pytest.raises(ScannerError, match=problem) as refusal:
+        _rescan(work(), text)
+
+    assert refusal.value.reason == FailureReason(
+        ReasonCode.RESULTS_UNREADABLE, _RESCAN_UNREADABLE
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        b'{"runs": [{"tool": {}}]}',
+        b'{"runs": [{"results": null}]}',
+        b'{"runs": [{"results": []}]}',
+    ],
+    ids=["no-results", "results-null", "results-empty"],
+)
+def test_a_rescan_report_with_a_run_that_found_nothing_is_read_whole(
+    text: bytes, work: Callable[[], Path]
+) -> None:
+    assert _rescan(work(), text) == json.loads(text)
+
+
+def test_a_rescan_that_leaves_no_report_is_still_a_failed_rescan(
+    work: Callable[[], Path],
+) -> None:
+    with pytest.raises(ScannerError, match="it wrote no report") as refusal:
+        _rescan(work(), None)
+
+    assert refusal.value.reason is not None
+    assert refusal.value.reason.code == ReasonCode.RESCAN_FAILED
 
 
 # --------------------------------------------------------------------------- #

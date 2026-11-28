@@ -24,7 +24,12 @@ Each test pins one behavior the scanner lacked:
 * the size pre-filter was stricter than gitleaks' whole-megabyte test;
 * a backslash in a URI was read as a separator on POSIX, and only this run's
   output directory was dropped, not an earlier run's ``.ash/ash_output``;
-* an empty re-scan report, or one without a run, was read as no findings.
+* a re-scan report whose ``runs`` is not a list, a run that is not an object, and a run
+  whose results are not a list were skipped by the merge, so the findings the ignore
+  file hides went unreported and the row graded on the first report alone. An empty
+  report, one without a run, one that is not JSON or not UTF-8, and one nested deeper
+  than the decoder reads were already refused, and each now says which way the report
+  is the problem.
 """
 
 from __future__ import annotations
@@ -798,6 +803,81 @@ def test_a_re_scan_report_without_a_run_fails_the_scan(tmp_path, monkeypatch):
     scanner, source = _rescan_writing(tmp_path, monkeypatch, '{"version": "2.1.0"}')
     with pytest.raises(ScannerError, match="no SARIF run"):
         _add_back(scanner, source, _report(), tmp_path)
+
+
+def test_a_re_scan_report_that_is_not_json_fails_the_scan(tmp_path, monkeypatch):
+    """The decoder's error left the re-scan, and the template worded it as a fault of
+    the first run's results file."""
+    scanner, source = _rescan_writing(
+        tmp_path, monkeypatch, '{"version": "2.1.0", "runs": ['
+    )
+    with pytest.raises(ScannerError, match="is not valid JSON"):
+        _add_back(scanner, source, _report(), tmp_path)
+
+
+def test_a_re_scan_report_nested_deeper_than_the_decoder_reads_fails_the_scan(
+    tmp_path, monkeypatch
+):
+    scanner, source = _rescan_writing(
+        tmp_path, monkeypatch, "[" * 100_000 + "]" * 100_000
+    )
+    with pytest.raises(ScannerError, match="nested deeper than ASH reads"):
+        _add_back(scanner, source, _report(), tmp_path)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ['{"runs": "x"}', '{"runs": 1}', '{"runs": {"a": 1}}'],
+    ids=["runs_a_string", "runs_a_number", "runs_an_object"],
+)
+def test_a_re_scan_report_whose_runs_is_not_a_list_fails_the_scan(
+    tmp_path, monkeypatch, text
+):
+    """The merge read it as a report with no run to take a finding from."""
+    scanner, source = _rescan_writing(tmp_path, monkeypatch, text)
+    with pytest.raises(ScannerError, match="no SARIF run"):
+        _add_back(scanner, source, _report(), tmp_path)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"runs": [1]}',
+        '{"runs": [{"results": []}, "x"]}',
+        '{"runs": [{"results": 5}]}',
+        '{"runs": [{"results": {}}]}',
+    ],
+    ids=[
+        "a_run_that_is_a_number",
+        "a_run_that_is_text_after_a_run",
+        "results_a_number",
+        "results_an_empty_object",
+    ],
+)
+def test_a_re_scan_report_with_a_run_the_merge_cannot_read_fails_the_scan(
+    tmp_path, monkeypatch, text
+):
+    """The merge skipped such a run with nothing said, so the findings the ignore file
+    hides went unreported."""
+    scanner, source = _rescan_writing(tmp_path, monkeypatch, text)
+    with pytest.raises(ScannerError, match="holds a run"):
+        _add_back(scanner, source, _report(), tmp_path)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"runs": [{"tool": {}}]}',
+        '{"runs": [{"results": null}]}',
+        '{"runs": [{"results": []}]}',
+    ],
+    ids=["no_results", "results_null", "results_an_empty_list"],
+)
+def test_a_re_scan_report_with_a_run_that_found_nothing_adds_nothing(
+    tmp_path, monkeypatch, text
+):
+    scanner, source = _rescan_writing(tmp_path, monkeypatch, text)
+    assert _add_back(scanner, source, _report(), tmp_path) == []
 
 
 # --------------------------------------------------------------------------- #

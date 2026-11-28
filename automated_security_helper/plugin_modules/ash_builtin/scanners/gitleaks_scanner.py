@@ -254,6 +254,13 @@ RESCAN_DIR_NAME = "gitleaksignore-rescan"
 RESCAN_TREE_DIR = "tree"
 RESCAN_SELF_DIR = "self"
 
+#: The sentence of the ``results_unreadable`` reason for the report of the re-scan.
+#: The code's own sentence says "its results file", and the first run's results file
+#: was read: it is the second report that could not be.
+RESCAN_REPORT_UNREADABLE_SENTENCE = (
+    "its re-scan report is not SARIF ASH can read, so its findings could not be graded"
+)
+
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _BINARY = getattr(os, "O_BINARY", 0)
 
@@ -1524,10 +1531,10 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
                 data = self._run_rescan(
                     final_args, cwd, scan_arg, report, rescan_dir, remaining
                 )
-                rescanned = data.get("runs") if isinstance(data, dict) else None
-                for run in rescanned if isinstance(rescanned, list) else []:
-                    found = run.get("results") if isinstance(run, dict) else None
-                    for result in found if isinstance(found, list) else []:
+                # _run_rescan refused a report whose runs are not objects or whose
+                # results are not a list, so no run is skipped here without a word.
+                for run in data["runs"]:
+                    for result in run.get("results") or []:
                         self._respell_rescan_result(result, scan_path)
                         result_key = key(result)
                         if result_key is None:
@@ -1561,6 +1568,25 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
             reason=FailureReason(
                 ReasonCode.TIMED_OUT,
                 "its re-scan of the files its ignore file names timed out",
+            ),
+        )
+
+    @staticmethod
+    def _rescan_report_unreadable_error(problem: str) -> ScannerError:
+        """The error for a re-scan report ASH cannot read as the SARIF gitleaks writes.
+
+        ``problem`` says what is wrong with the report, in words of ASH's own. The
+        message quotes nothing the report holds and leaves out the decoder's text,
+        which names a position in it and, for bytes that are not UTF-8, one byte.
+        The row's sentence names the re-scan report: the template's says "its
+        results file", and that file was read.
+        """
+        return ScannerError(
+            "gitleaks' report of the re-scan of the files the scanned tree's "
+            f"{IGNORE_FILE_NAME} names {problem}, so it cannot be graded; without "
+            "that run the findings the file hides would go unreported",
+            reason=FailureReason(
+                ReasonCode.RESULTS_UNREADABLE, RESCAN_REPORT_UNREADABLE_SENTENCE
             ),
         )
 
@@ -1895,11 +1921,24 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
         got), a start that failed, an exit code gitleaks does not use for a
         finished run, or no report. Its log is named for ``_describe_scan_failure``.
 
-        An empty report, or one with no run, fails too, as the first run's does
+        A report that cannot be graded fails too, as the first run's does
         (``_read_results_file``, ``scan``): gitleaks' writer always emits a
-        document with a run, so either is a write that did not finish, and
-        reading it as no dropped findings would silently keep what the ignore
-        file hid out of the report.
+        document with a run, so each of these is a write that did not finish, or a
+        file that is not what gitleaks wrote, and reading it as no dropped findings
+        would silently keep what the ignore file hid out of the report. Each
+        refusal says what is wrong with the re-scan report, since the first run's
+        results file was read, and quotes nothing the report holds:
+
+        * ``results_empty``: no bytes, white space, or a byte-order mark alone;
+        * ``results_no_run``: a document that is not an object, or has no ``runs``,
+          an empty ``runs``, or a ``runs`` that is not a list;
+        * ``results_unreadable``: bytes that are not UTF-8, text that is not JSON,
+          JSON nested deeper than ASH reads, a run that is not an object, or a
+          run whose ``results`` is neither absent, ``null`` nor a list.
+
+        A run with no ``results``, or ``null`` for them, found nothing, and the
+        report is returned as it is. What is returned holds only runs that are
+        objects, so the merge reads each one's results without checking them.
 
         Raises:
             ScannerError: the run did not finish, or its report cannot be graded.
@@ -1953,11 +1992,10 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
             )
         try:
             text = report.read_text(encoding="utf-8")
-        except UnicodeDecodeError as error:
+        except UnicodeDecodeError:
             # Bytes that are not UTF-8 are a report this read cannot decode. The main
             # report's read repairs them and notes it; this one has no repair step.
-            # The decoder's error went up with no reason.
-            raise self._results_unreadable_error(error) from error
+            raise self._rescan_report_unreadable_error("is not UTF-8 text") from None
         # A byte-order mark and nothing after it holds nothing, as the template reads
         # a file; json refuses the mark, so it was said to be unreadable.
         if not text.removeprefix(_BYTE_ORDER_MARK).strip():
@@ -1970,8 +2008,20 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
                     "its re-scan report is empty, so there is nothing to grade",
                 ),
             )
-        data = json.loads(text)
-        if not isinstance(data, dict) or not data.get("runs"):
+        try:
+            data = json.loads(text)
+        except RecursionError:
+            # Valid JSON nested deeper than the decoder reads, so it is not called
+            # invalid.
+            raise self._rescan_report_unreadable_error(
+                "is nested deeper than ASH reads"
+            ) from None
+        except ValueError:
+            # json's own error, and the one it raises for a number with more digits
+            # than the interpreter converts.
+            raise self._rescan_report_unreadable_error("is not valid JSON") from None
+        runs = data.get("runs") if isinstance(data, dict) else None
+        if not isinstance(runs, list) or not runs:
             raise ScannerError(
                 "gitleaks' report of the re-scan of the files the scanned tree's "
                 f"{IGNORE_FILE_NAME} names holds no SARIF run, so there is nothing "
@@ -1983,6 +2033,20 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
                     "to grade",
                 ),
             )
+        # The merge reads every run's results. One that is not an object, or whose
+        # results are not a list, would be skipped there with nothing said, and the
+        # findings the ignore file hides would go unreported. A run with no results,
+        # or null for them, found nothing.
+        for run in runs:
+            if not isinstance(run, dict):
+                raise self._rescan_report_unreadable_error(
+                    "holds a run that is not an object"
+                )
+            results = run.get("results")
+            if results is not None and not isinstance(results, list):
+                raise self._rescan_report_unreadable_error(
+                    "holds a run whose results are not a list"
+                )
         return data
 
     def _rescan_env(self, final_args: List[str]) -> Optional[Dict[str, str]]:
