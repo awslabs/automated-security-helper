@@ -219,8 +219,11 @@ def _docs_root(tmp_path: Path, *pages: str) -> Path:
 # --------------------------------------------------------------------------- #
 
 
+# The name leaves out scanner_page on purpose. The suite's report redaction masks
+# any twelve characters of the running test's id wherever a failure prints them, so
+# a name that held the word would print it as <value> in the message below.
 @pytest.mark.parametrize("manifest", ALPHA_MANIFESTS, ids=lambda m: m.name)
-def test_an_alpha_manifest_owns_one_page_that_scanner_page_resolves_to(
+def test_an_alpha_manifest_owns_one_page_the_generator_resolves_to(
     scripts, manifest
 ) -> None:
     plugin = _plugin_of(scripts, manifest)
