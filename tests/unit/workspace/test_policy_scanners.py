@@ -1188,9 +1188,9 @@ def test_an_additive_flag_extends_the_policy_adjusted_default(tmp_path):
 
     for key in ("api", "web"):
         assert _kwargs_for(key)["enabled_scanners"] == [
-            "checkov",
             "bandit",
             "trivy",
+            "checkov",
         ], key
 
 
@@ -1204,7 +1204,7 @@ def test_an_exclusion_wins_over_the_default_and_the_required_names(tmp_path):
     _run_built(
         tmp_path,
         plan,
-        _settings_for(tmp_path, plan, config, excluded_scanners=["trivy"]),
+        _settings_for(tmp_path, plan, config, exclude_scanners=["trivy"]),
     )
 
     for key in ("api", "web"):
@@ -1228,9 +1228,7 @@ def test_an_exclusion_of_the_whole_selection_is_refused_in_config_words(tmp_path
         _run_built(
             tmp_path,
             plan,
-            _settings_for(
-                tmp_path, plan, config, excluded_scanners=["bandit", "trivy"]
-            ),
+            _settings_for(tmp_path, plan, config, exclude_scanners=["bandit", "trivy"]),
         )
 
     assert RecordingOrchestrator.built == []
@@ -1255,7 +1253,10 @@ def test_the_dry_run_check_settles_the_selection_the_run_uses(tmp_path):
     assert settled.selection_origin == _kwargs_for("api")["selection_origin"]
 
 
-def test_without_the_section_the_flags_reach_the_projects_unchanged(tmp_path):
+def test_without_the_section_the_legacy_flag_is_the_whole_selection(tmp_path):
+    """The deprecated ``scanners`` list keeps its meaning when no lower layer
+    names scanners: it is the whole selection, so the policy's required scanner
+    is not added to it, and a name given twice is kept once."""
     _two_projects(tmp_path)
     config = _operator_config(tmp_path, "project_name: operator\n")
     plan = resolve_workspace(
@@ -1265,13 +1266,38 @@ def test_without_the_section_the_flags_reach_the_projects_unchanged(tmp_path):
     _run_built(
         tmp_path,
         plan,
-        _settings_for(
-            tmp_path, plan, config, scanners=["bandit"], add_scanners=["bandit"]
-        ),
+        _settings_for(tmp_path, plan, config, scanners=["bandit", "bandit"]),
     )
 
     for key in ("api", "web"):
-        assert _kwargs_for(key)["enabled_scanners"] == ["bandit", "bandit"], key
+        assert _kwargs_for(key)["enabled_scanners"] == ["bandit"], key
+
+
+def test_without_the_section_the_legacy_flag_beside_an_addition_is_refused(tmp_path):
+    """``scanners`` states the whole selection outside precommit mode and
+    ``add_scanners`` adds to a default set, so the pair has no one meaning: the
+    settle refuses it before any project starts, as the CLI and ``run_ash_scan``
+    refuse it first in their own words."""
+    from automated_security_helper.core.exceptions import ScannerSelectionError
+
+    _two_projects(tmp_path)
+    config = _operator_config(tmp_path, "project_name: operator\n")
+    plan = resolve_workspace(
+        _workspace(tmp_path, ["api", "web"]), default_config=config
+    )
+
+    with pytest.raises(
+        ScannerSelectionError, match="scanners cannot be combined with add_scanners"
+    ):
+        _run_built(
+            tmp_path,
+            plan,
+            _settings_for(
+                tmp_path, plan, config, scanners=["bandit"], add_scanners=["bandit"]
+            ),
+        )
+
+    assert RecordingOrchestrator.built == []
 
 
 def test_a_config_that_does_not_load_refuses_before_any_project_starts(tmp_path):
@@ -1300,7 +1326,16 @@ def _dry_run_cli(tmp_path, monkeypatch, *extra):
     _workspace(root, ["api", "web"])
     config = _operator_config(tmp_path, SELECT_BANDIT)
     monkeypatch.chdir(root)
-    for name in ("ASH_SOURCE_DIR", "ASH_OUTPUT_DIR", "ASH_MODE", "ASH_SCANNERS"):
+    for name in (
+        "ASH_SOURCE_DIR",
+        "ASH_OUTPUT_DIR",
+        "ASH_MODE",
+        "ASH_SCANNERS",
+        "ASH_ONLY_SCANNERS",
+        "ASH_ADD_SCANNERS",
+        "ASH_EXCLUDE_SCANNERS",
+        "ASH_EXCLUDED_SCANNERS",
+    ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("COLUMNS", "400")
     return CliRunner().invoke(

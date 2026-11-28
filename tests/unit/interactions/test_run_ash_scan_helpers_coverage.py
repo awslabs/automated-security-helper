@@ -541,7 +541,11 @@ class TestRunLocalModePrecommit:
 
         _run_local_mode(opts, logger)
 
-        enabled = set(recorded["create_kwargs"][0]["enabled_scanners"])
+        # The engine folds the layers over its registered scanners; this
+        # universe holds the preset and the scanner the run names.
+        universe = (*PRECOMMIT_MODE_SCANNERS, "grype", "trivy")
+        layers = recorded["create_kwargs"][0]["selection_layers"]
+        enabled = set(layers.fold(universe=universe).names)
         # Equal, not a superset: .pre-commit-hooks.yaml is checked against
         # PRECOMMIT_MODE_SCANNERS (tests/unit/test_pre_commit_hooks_manifest.py),
         # so the preset must add exactly that list and nothing beside it.
@@ -564,7 +568,9 @@ class TestRunLocalModePrecommit:
 
         _run_local_mode(opts, logger)
 
-        assert recorded["create_kwargs"][0]["enabled_scanners"] == ["grype"]
+        layers = recorded["create_kwargs"][0]["selection_layers"]
+        universe = (*PRECOMMIT_MODE_SCANNERS, "grype", "trivy")
+        assert layers.fold(universe=universe).names == ["grype"]
 
 
 @pytest.mark.unit

@@ -80,7 +80,9 @@ def _allowlist(
         source_dir=source,
         output_dir=output,
         work_dir=output / ".ash-work",
-        enabled_scanners=layers.fold().names,
+        # As run_ash_scan hands them over: no allowlist, and the layers; the
+        # selection is read back from the engine below.
+        enabled_scanners=[],
         selection_layers=layers,
         config_path=opts.config,
         no_cleanup=True,
@@ -115,7 +117,7 @@ def test_an_additive_flag_extends_the_configured_list(
 ) -> None:
     selected = _allowlist(tmp_path, operator, add_scanners=["checkov"])
 
-    assert selected == ["checkov", "bandit", "trivy"]
+    assert selected == ["bandit", "trivy", "checkov"]
 
 
 def test_without_the_section_a_scan_selects_as_before(tmp_path: Path) -> None:
@@ -204,7 +206,7 @@ def test_both_lists_at_once_are_refused() -> None:
         "A nonempty `scanners` argument of the MCP workspace tool limits every project to those scanners and does not add to the default.",
         "Container mode needs an image built from this ASH release",
         "A trusted config that `extends` a file inside a checkout keeps the selection its own files write, and ignores the one that file writes.",
-        "`ash config lint` warns about a `default_scanners` in a config inside the scanned tree, a key that is not `only` or `add` included, and still exits 0.",
+        "`ash config lint` warns about a `default_scanners` in a config inside the scanned tree, a key that is not `only`, `add` or `exclude` included, and still exits 0.",
         "A selection the host cannot resolve also ends the run with exit 3, before the container starts",
     ],
 )

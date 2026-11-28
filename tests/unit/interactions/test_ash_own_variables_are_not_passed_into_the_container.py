@@ -194,6 +194,8 @@ _KNOWN_DYNAMIC_READS = sorted(
 
 
 def test_every_ash_variable_the_package_reads_is_in_the_exclusion_set():
+    from automated_security_helper.cli import list_parameters
+
     package = Path(run_ash_container.__file__).resolve().parents[1]
     collected, unresolved = _environment_reads(package)
     reads = {name for name in collected if _ASH_NAME.fullmatch(name)}
@@ -202,6 +204,11 @@ def test_every_ash_variable_the_package_reads_is_in_the_exclusion_set():
     # declared environment option name.
     assert "ASH_CONFIG" in reads
     assert len(reads) >= 15, sorted(reads)
+    # The scan engine's list parameters read the variables the registry names
+    # (cli/list_parameters.py). They join the sweep's names, so each one has to be in
+    # the exclusion set whether or not a declaration in the package spells it.
+    reads |= list_parameters.scan_engine_variables()
+    assert {"ASH_ONLY_SCANNERS", "ASH_ADD_SCANNERS", "ASH_EXCLUDE_SCANNERS"} <= reads
     missing = sorted(reads - run_ash_container.CONTAINER_ENV_NOT_PASSED)
     assert missing == [], missing
     # A key the resolution cannot read could be an uncatalogued name, so every

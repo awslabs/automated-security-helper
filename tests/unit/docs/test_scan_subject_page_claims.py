@@ -13,7 +13,8 @@ What is pinned:
   scan, which ``ash scan fs`` refuses; what ``ash scan workspace`` refuses; and the
   workspace file that the page's example names.
 - how-to/migrate-to-scan-subjects.md: the workspace scan without its subject, the three
-  variables that name what a scan scans, and the ``--scanners`` row.
+  variables that name what a scan scans, and the line ``--scanners`` prints, as the
+  introduction, the ``--scanners`` row and the search for deprecation lines give it.
 """
 
 from __future__ import annotations
@@ -116,17 +117,22 @@ _THE_VARIABLES_ARE_TOLD = (
     "`--workspace-config`, takes its place and prints no line."
 )
 
-#: migrate-to-scan-subjects.md: `--scanners`, whose line names no removal release.
+#: migrate-to-scan-subjects.md: `--scanners`, whose line names the release that removes
+#: it, in the introduction, the table and the search for deprecation lines.
 _THE_SCANNERS_ROW = (
     "| `ash scan fs --scanners bandit,semgrep` | "
     "`ash scan fs --only-scanners bandit,semgrep` | `--only-scanners` states the whole "
     "selection, and `--add-scanners` adds scanners to the mode's default set. "
     "`ASH_SCANNERS` is deprecated with `--scanners`. `--scanners` keeps its behavior "
-    "and prints one `DeprecationWarning:` line that names no removal release. |"
+    "and prints one `Deprecated:` line that names its removal in ASH v4.0. |"
 )
-_THE_SCANNERS_LINE_NAMES_NO_RELEASE = (
-    "ASH 4.0 removes the old spellings, and their deprecation lines say so, except the "
-    "line for `--scanners` and `ASH_SCANNERS`, which names no removal release."
+_THE_SCANNERS_LINE_NAMES_ITS_RELEASE = (
+    "ASH 4.0 removes the old spellings, and their deprecation lines say so, the lines "
+    "for `--scanners` and `ASH_SCANNERS` included."
+)
+_THE_SEARCH_FINDS_THE_SCANNERS_LINE = (
+    "The same search finds the other options 3.9 deprecates, such as `--scanners`, "
+    "which prints a `Deprecated:` line naming `--only-scanners` and `--add-scanners`."
 )
 
 
@@ -156,6 +162,9 @@ def _in_an_empty_directory(tmp_path, monkeypatch):
         "ASH_SHARD_INDEX",
         "ASH_SHARD_COUNT",
         "ASH_SCANNERS",
+        "ASH_ONLY_SCANNERS",
+        "ASH_ADD_SCANNERS",
+        "ASH_EXCLUDE_SCANNERS",
         "ASH_EXCLUDED_SCANNERS",
         "ASH_MODE",
         "ASH_IN_CONTAINER",
@@ -389,19 +398,22 @@ def test_the_variables_that_name_what_to_scan_are_told_once_each(engine, monkeyp
         assert _deprecation_lines(result.stderr) == [], result.stderr
 
 
-def test_the_scanners_option_prints_one_line_that_names_no_removal_release(
+def test_the_scanners_option_prints_one_line_that_names_its_removal_release(
     tmp_path, monkeypatch
 ):
-    """migrate-to-scan-subjects.md (the introduction and the ``--scanners`` row).
+    """migrate-to-scan-subjects.md (the introduction, the ``--scanners`` row and the
+    search for deprecation lines).
 
-    ``--scanners`` still selects what it did and prints one ``DeprecationWarning:``
-    line that names ``--only-scanners`` and ``--add-scanners`` and no release.
+    ``--scanners`` still selects what it did and prints one ``Deprecated:`` line on
+    standard error that names ``--only-scanners``, ``--add-scanners`` and the release
+    that removes it, ASH v4.0.
     """
     from automated_security_helper.cli import scan as scan_module
     from automated_security_helper.models.asharp_model import AshAggregatedResults
 
     assert_on_page(MIGRATE, _THE_SCANNERS_ROW)
-    assert_on_page(MIGRATE, _THE_SCANNERS_LINE_NAMES_NO_RELEASE)
+    assert_on_page(MIGRATE, _THE_SCANNERS_LINE_NAMES_ITS_RELEASE)
+    assert_on_page(MIGRATE, _THE_SEARCH_FINDS_THE_SCANNERS_LINE)
     monkeypatch.setenv("COLUMNS", "400")
     monkeypatch.setenv("NO_COLOR", "1")
     forwarded: dict = {}
@@ -427,12 +439,8 @@ def test_the_scanners_option_prints_one_line_that_names_no_removal_release(
         ]
     )
 
-    lines = [
-        line
-        for line in result.output.splitlines()
-        if line.startswith("DeprecationWarning:")
-    ]
+    lines = _deprecation_lines(result.stderr)
     assert len(lines) == 1, result.output
     assert "--only-scanners" in lines[0] and "--add-scanners" in lines[0], lines[0]
-    assert "4.0" not in lines[0], lines[0]
+    assert "ASH v4.0" in lines[0], lines[0]
     assert forwarded["scanners"] == ["bandit"], forwarded

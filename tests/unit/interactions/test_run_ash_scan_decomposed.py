@@ -34,13 +34,13 @@ class TestScanOptionsNormalisesNoneToEmptyList:
         )
         assert opts.scanners == []
 
-    def test_excluded_scanners_none_becomes_empty_list(self):
+    def test_exclude_scanners_none_becomes_empty_list(self):
         from automated_security_helper.interactions.run_ash_scan import ScanOptions
 
         opts = ScanOptions(
-            source_dir=Path("/src"), output_dir=Path("/out"), excluded_scanners=None
+            source_dir=Path("/src"), output_dir=Path("/out"), exclude_scanners=None
         )
-        assert opts.excluded_scanners == []
+        assert opts.exclude_scanners == []
 
     def test_output_formats_none_becomes_empty_list(self):
         from automated_security_helper.interactions.run_ash_scan import ScanOptions

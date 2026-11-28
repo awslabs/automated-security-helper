@@ -776,8 +776,8 @@ _SCAN_FS = re.compile(r"\b(?:ash|ashv3) scan fs\b")
 #: A scan of any subject, or of none: ``--scanners`` is an option of the scan alone.
 _ASH_SCAN = re.compile(r"\b(?:ash|ashv3) scan\b")
 #: The option ``ash scan`` and each of its subjects deprecate for ``--only-scanners``
-#: and ``--add-scanners`` (cli/scan.py prints "DeprecationWarning: --scanners (and
-#: ASH_SCANNERS) is deprecated"), as ``--scanners X`` or ``--scanners=X``. Neither
+#: and ``--add-scanners`` (cli/scan.py prints "Deprecated: `--scanners` is deprecated
+#: and will be removed in ASH v4.0"), as ``--scanners X`` or ``--scanners=X``. Neither
 #: replacement matches it. No other ASH command takes the option, so it is a
 #: deprecated spelling only where its command is a scan: Trivy has an option of the
 #: same name.

@@ -199,11 +199,12 @@ async def test_control_a_selection_a_project_can_run_is_not_refused(
     rather than fabricate a result: the point shown is that the selection was
     not refused as usage, not that a scan succeeds."""
     from automated_security_helper.cli.mcp import workspace as workspace_module
+    from automated_security_helper.workspace.execution import settled_scanner_selection
 
     reached: list = []
 
     def execute(plan, settings, **kwargs: Any):
-        reached.append(settings)
+        reached.append((plan, settings))
         raise RuntimeError("stand-in execution failed")
 
     monkeypatch.setattr(workspace_module, "execute_workspace", execute)
@@ -211,7 +212,11 @@ async def test_control_a_selection_a_project_can_run_is_not_refused(
     response, _ctx = await _scan(workspace, scanners=["bandit"])
 
     assert reached, "the selection never reached the execution"
-    assert tuple(reached[0].enabled_scanners) == ("bandit",), reached[0]
+    # The execution settles the selection it is handed, and the stand-in stands
+    # where that happens, so the settle runs here on what reached it.
+    plan, settings = reached[0]
+    settled = settled_scanner_selection(plan, settings)
+    assert tuple(settled.enabled_scanners) == ("bandit",), settled
     assert response.get("exit_code") != USAGE, response
     # The registry the refusal cells read is the one the tool writes to: a
     # selection that gets through registers its project there.

@@ -1389,13 +1389,14 @@ class TestAssembleRunCommandFlagPassthrough:
         cmd = _run_command(
             tmp_path,
             tmp_path / "out",
-            scanners=["bandit", "semgrep"],
+            only_scanners=["bandit", "semgrep"],
             exclude_scanners=["checkov"],
             output_formats=[ExportFormat.HTML, ExportFormat.CSV],
             config_overrides=["a=1", "b=2"],
             ash_plugin_modules=["my_plugin"],
         )
-        assert cmd.count("--scanners") == 2
+        assert cmd.count("--only-scanners") == 2
+        assert "--scanners" not in cmd
         assert cmd.count("--exclude-scanners") == 1
         assert cmd.count("--output-formats") == 2
         assert cmd.count("--config-overrides") == 2
@@ -1568,7 +1569,7 @@ class TestTheInnerArgvIsAcceptedByTheInnerCli:
             fail_on_findings=False,
             fail_on_incomplete_scanners=True,
             phases=[ExecutionPhase.SCAN],
-            scanners=["bandit"],
+            only_scanners=["bandit"],
             exclude_scanners=["checkov"],
             output_formats=[ExportFormat.HTML],
             config="ash.yaml",
@@ -1640,7 +1641,7 @@ class TestTheInnerArgvIsAcceptedByTheInnerCli:
             fail_on_findings=False,
             fail_on_incomplete_scanners=True,
             phases=[ExecutionPhase.SCAN],
-            scanners=["bandit"],
+            only_scanners=["bandit"],
             output_formats=[ExportFormat.HTML],
             config_overrides=["a=1"],
             strategy=ExecutionStrategy.PARALLEL,

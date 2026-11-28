@@ -98,7 +98,10 @@ print(
 """
 
 
-def _version_run_report(args: tuple[str, ...] = ("--version",)) -> dict:
+def _version_run_report(
+    args: tuple[str, ...] = ("--version",),
+    roots: tuple[str, ...] = FORBIDDEN_AT_VERSION_TIME,
+) -> dict:
     # importing_this_checkout routes the child at this checkout (and exits 86 if
     # ASH still resolves from elsewhere), so the budget measured is this tree's,
     # not an installed copy's — and the child-launch scan in
@@ -108,9 +111,7 @@ def _version_run_report(args: tuple[str, ...] = ("--version",)) -> dict:
         [
             sys.executable,
             "-c",
-            importing_this_checkout(
-                _HARNESS.format(forbidden=FORBIDDEN_AT_VERSION_TIME, args=list(args))
-            ),
+            importing_this_checkout(_HARNESS.format(forbidden=roots, args=list(args))),
         ],
         capture_output=True,
         text=True,
@@ -221,3 +222,82 @@ def test_scan_fs_help_module_count_stays_bounded():
         f"`ash scan fs --help` now loads {report['module_count']} modules "
         f"(ceiling {MODULE_COUNT_CEILING})."
     )
+
+
+#: The registry of the scan engine's list-valued parameters: their spellings, help
+#: and variables. cli/scan.py declares the scanner options from it, so every help of
+#: the scan loads it, and it stays light: the standard library and, of ASH, its
+#: package parents and core.enums at most.
+LIST_PARAMETER_REGISTRY = "automated_security_helper.cli.list_parameters"
+
+#: Every ASH module an import of the registry alone may load.
+REGISTRY_MAY_IMPORT = frozenset(
+    {
+        "automated_security_helper",
+        "automated_security_helper.cli",
+        LIST_PARAMETER_REGISTRY,
+        "automated_security_helper.core",
+        "automated_security_helper.core.enums",
+    }
+)
+
+_REGISTRY_HARNESS = """
+import importlib
+import json
+import sys
+
+importlib.import_module({registry!r})
+print(
+    json.dumps(
+        sorted(
+            name
+            for name in sys.modules
+            if name == "automated_security_helper"
+            or name.startswith("automated_security_helper.")
+        )
+    )
+)
+"""
+
+
+def test_scan_fs_help_loads_the_list_parameter_registry():
+    """`ash scan fs --help` reads its scanner options from the registry.
+
+    The registry is in the help-time closure: the help loads it, and with it the run
+    stays under the module ceiling.
+    """
+    report = _version_run_report(
+        ("scan", "fs", "--help"), roots=(LIST_PARAMETER_REGISTRY,)
+    )
+    assert report["exit_code"] == 0, report["output"]
+    assert report["present"] == [LIST_PARAMETER_REGISTRY], report["present"]
+    assert report["module_count"] <= MODULE_COUNT_CEILING, (
+        f"`ash scan fs --help` now loads {report['module_count']} modules "
+        f"(ceiling {MODULE_COUNT_CEILING})."
+    )
+
+
+def test_the_list_parameter_registry_imports_no_config_module():
+    """The registry is read on every help path, so it imports no config model.
+
+    A child imports the registry alone and lists the ASH modules that came with it.
+    """
+    completed = subprocess.run(  # nosec B603 - fixed argv, no shell
+        [
+            sys.executable,
+            "-c",
+            importing_this_checkout(
+                _REGISTRY_HARNESS.format(registry=LIST_PARAMETER_REGISTRY)
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert completed.returncode == 0, completed.stderr
+    loaded = json.loads(completed.stdout.splitlines()[-1])
+    assert LIST_PARAMETER_REGISTRY in loaded, loaded
+    assert [
+        name for name in loaded if name.startswith("automated_security_helper.config")
+    ] == [], loaded
+    assert set(loaded) <= REGISTRY_MAY_IMPORT, sorted(set(loaded) - REGISTRY_MAY_IMPORT)

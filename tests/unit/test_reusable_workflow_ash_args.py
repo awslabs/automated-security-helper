@@ -59,6 +59,8 @@ What is asserted
 * The step's list of options that take a value is the `ash` group's and `ash scan fs`'s:
   every option that is not a flag or a count, long and short spellings, each taking one
   word. `ash scan fs` takes two the group does not, `--archive` and `--cli-json-input`.
+  Each step's copy is the wrapper table generator's block for that step, so it lists
+  them in the wrapper contract's order (scripts/generate_wrapper_tables.py).
 * Click does read a bare word after the options as a subcommand, and a word after a
   value-taking option as its value (a control on ASH's own CLI).
 * An ASH that has the `fs` subject (3.9 and later) scans the checkout as the path of
@@ -79,10 +81,12 @@ command's own parsing and refusals that are read, and nothing is scanned.
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -98,6 +102,13 @@ from tests.utils.workflow_one_line import COMMAND_TEXT, command_lines, write_hel
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "run-ash-security-scan.yml"
+GENERATOR = REPO_ROOT / "scripts" / "generate_wrapper_tables.py"
+
+#: The steps that carry ASH_VALUE_OPTIONS, and the generated block that writes it.
+VALUE_OPTION_BLOCKS = {
+    "Resolve the base for changed-files-only": "yml-resolve-base-value-options",
+    "Run ASH": "yml-run-ash-value-options",
+}
 
 
 def _steps() -> list[dict]:
@@ -960,6 +971,82 @@ def test_an_archive_in_ash_args_is_refused_beside_the_path_of_fs(tmp_path, monke
     assert argv == _SUBJECT_OPTIONS + ["--archive", "source.zip"], argv
     with pytest.raises(UsageError, match="--archive"):
         _what_the_scan_is_given(argv, monkeypatch)
+
+
+@pytest.fixture(scope="module")
+def wrapper_table_generator():
+    """scripts/generate_wrapper_tables.py, loaded by path as its freshness test does."""
+    name = "generate_wrapper_tables_under_test_by_the_workflow_test"
+    spec = importlib.util.spec_from_file_location(name, GENERATOR)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+        yield module
+    finally:
+        sys.modules.pop(name, None)
+
+
+def _value_option_words() -> dict[str, list[str]]:
+    """Each step's ASH_VALUE_OPTIONS as written, in order, by step name."""
+    words = {}
+    for step in _steps():
+        found = re.findall(
+            r'^\s*ASH_VALUE_OPTIONS="([^"]*)"$',
+            str(step.get("run") or ""),
+            re.MULTILINE,
+        )
+        if found:
+            words[step.get("name")] = found[0].split()
+    return words
+
+
+@pytest.mark.unit
+def test_each_steps_value_options_are_the_contracts_in_its_order():
+    """Each step lists the value options as the wrapper contract does, order included.
+
+    Both copies are generated from the contract: the `ash` group's options that take
+    a value and the scan subjects' (`--archive` and `--cli-json-input`), in one sorted
+    list. So a CLI change reaches them by the generator, and both steps list
+    --base-ref before --baseline, as the contract does.
+    """
+    from automated_security_helper.interactions.wrapper_contract import contract
+
+    facts = contract()
+    expected = sorted({*facts.root_value_options, *facts.scan_subject_value_options})
+    words = _value_option_words()
+
+    assert set(words) == set(VALUE_OPTION_BLOCKS), sorted(words)
+    for step_name in VALUE_OPTION_BLOCKS:
+        assert words[step_name] == expected, step_name
+
+
+@pytest.mark.unit
+def test_each_steps_value_options_are_the_generated_block(wrapper_table_generator):
+    """Each step's ASH_VALUE_OPTIONS line sits between its generated block's markers.
+
+    The generator owns one block per step in the workflow, so ``--check`` reports a
+    stale copy.
+    """
+    from automated_security_helper.interactions.wrapper_contract import contract
+
+    blocks = dict(
+        wrapper_table_generator.BLOCKS.get(
+            ".github/workflows/run-ash-security-scan.yml", ()
+        )
+    )
+    assert set(blocks) == set(VALUE_OPTION_BLOCKS.values()), sorted(blocks)
+    runs = {step.get("name"): str(step.get("run") or "") for step in _steps()}
+    for step_name, block in VALUE_OPTION_BLOCKS.items():
+        rendered = [line.strip() for line in blocks[block](contract())]
+        assert len(rendered) == 1, rendered
+        assert rendered[0].startswith('ASH_VALUE_OPTIONS="'), rendered
+        lines = [line.strip() for line in runs[step_name].splitlines()]
+        begin = f"# BEGIN generated: {block} (scripts/generate_wrapper_tables.py)"
+        end = f"# END generated: {block}"
+        assert lines.count(begin) == 1, (step_name, begin)
+        assert lines.count(end) == 1, (step_name, end)
+        assert lines[lines.index(begin) + 1 : lines.index(end)] == rendered, step_name
 
 
 def _value_spellings() -> list[str]:
