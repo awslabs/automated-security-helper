@@ -1226,8 +1226,11 @@ def _check_support_rows(rows: tuple[object, ...]) -> None:
     """Refuse a ``support`` entry that is not a support-register row.
 
     The field is typed ``object`` so that loading this module does not load the
-    register, which a command line has no use for until a decision reads it.
+    register, which a command line has no use for until a decision reads it. A
+    row that declares no support rows is checked without loading it.
     """
+    if not rows:
+        return
     from automated_security_helper.base.support_register import SupportRow
 
     for row in rows:

@@ -345,13 +345,24 @@ def test_no_builtin_scanner_overrides_the_platform_hook() -> None:
     assert overriding == []
 
 
+#: The one definition that belongs in the tree: the default every scanner inherits.
+_BASE_DEFINITION = "ScannerPluginBase.unsupported_platform_reason"
+
+
 def test_no_builtin_scanner_module_defines_the_platform_hook() -> None:
+    """Scanner classes live beside the base in its own module, so that module is read
+    too, and only the base's own default is let through."""
     sources = _scanner_sources()
     assert len(sources) >= 20, "the walk saw too few modules to mean anything"
+    found = {Path(path).name: hook_definitions(text) for path, text in sources.items()}
+    assert any(_BASE_DEFINITION in names for names in found.values()), (
+        "the walk never reached the base's own definition, so letting it through "
+        "proves nothing"
+    )
     defined = {
-        Path(path).name: found
-        for path, text in sources.items()
-        if (found := hook_definitions(text))
+        name: others
+        for name, names in found.items()
+        if (others := [item for item in names if item != _BASE_DEFINITION])
     }
     assert defined == {}
 
