@@ -551,6 +551,137 @@ def test_a_test_op_at_a_relative_path_a_chosen_base_writes_answers_the_same_for_
         )
 
 
+#: cfn-guard's ``rules_paths``, as a patch names it: the document an op applies to
+#: is dumped by field name.
+RULES = "/scanners/cfn_guard/options/rules_paths"
+
+
+@pytest.mark.parametrize(
+    "from_the_environment",
+    [
+        pytest.param(True, id="chosen-base"),
+        pytest.param(False, id="named-base-control"),
+    ],
+)
+def test_a_client_value_equal_to_a_chosen_bases_relative_path_is_answered_as_another(
+    select_for, tmp_path, monkeypatch, from_the_environment
+):
+    """A profile extends a base, the base writes bandit's ``config_file`` itself as
+    a relative path, and the profile lets a client change ``project_name``. Where a
+    variable names the base (``chosen-base``), the path holds the base's
+    directory, which is part of what the variable gave, so the session copy is
+    refused at bandit's ``config_file``, the place the profile holds the path, for a
+    ``project_name`` equal to that absolute path (the right guess) and for another
+    of its length (the wrong one) alike. Refused where the text first stood, the
+    right guess was refused at ``project_name`` and the wrong one at bandit's option.
+    The control is the profile whose own text names the base: no path there holds a
+    value, so the client's change binds the profile for both."""
+    monkeypatch.setenv("ASH_PROBE_TEAM_BASE", "teams-4c7e/base.yaml")
+    base = tmp_path / "teams-4c7e" / "base.yaml"
+    base.parent.mkdir()
+    base.write_text(
+        "scanners:\n  bandit:\n    options:\n      config_file: lit-2a9f/bandit.yaml\n",
+        encoding="utf-8",
+    )
+    right = os.path.normpath(
+        os.path.join(
+            os.path.realpath(tmp_path), "teams-4c7e", "lit-2a9f", "bandit.yaml"
+        )
+    )
+    wrong = right.replace("2a9f", "0000")
+    extends = (
+        "${ASH_PROBE_TEAM_BASE}" if from_the_environment else "teams-4c7e/base.yaml"
+    )
+    select = select_for(
+        f"extends: {extends}\n" + _runtime_overrides_block("/project_name")
+    )
+
+    def ops_for(guess: str) -> List[Dict[str, Any]]:
+        return [{"op": "replace", "path": "/project_name", "value": guess}]
+
+    # A boolean, so a failure does not print the value.
+    same = _answers_the_same(select, ops_for, right, wrong)
+    assert same, "the response tells a right guess from a wrong one"
+    for guess in (right, wrong):
+        result = select(ops_for(guess))
+        if from_the_environment:
+            assert result["success"] is False, "the profile was written to a session"
+            assert result["error_type"] == "environment_value_in_longer_string"
+            named = "at scanners.bandit.options.config_file," in result["error"]
+            assert named, "the refusal does not name the place the profile holds it"
+        else:
+            assert _is_a_patch_answer(result), "the control: no patch answer"
+            assert result["success"] is True, "the control: the change did not bind"
+
+
+@pytest.mark.parametrize(
+    "entries, op",
+    [
+        pytest.param(
+            ("lit-a1c4/a.guard", "lit-b2d5/b.guard"),
+            "replace",
+            id="a-write-over-the-first-of-two",
+        ),
+        pytest.param(("lit-a1c4/a.guard",), "add", id="an-insert-before-it"),
+    ],
+)
+@pytest.mark.parametrize(
+    "from_the_environment",
+    [
+        pytest.param(True, id="chosen-base"),
+        pytest.param(False, id="named-base-control"),
+    ],
+)
+def test_a_chosen_bases_relative_path_is_refused_where_the_patch_left_it_for_any_guess(
+    select_for, tmp_path, monkeypatch, from_the_environment, entries, op
+):
+    """A base that a variable names (``chosen-base``) writes cfn-guard's
+    ``rules_paths`` itself, as relative paths the load takes from the base's
+    directory. A client's op at the list's first entry writes over the first of two
+    such paths (``a-write-over-the-first-of-two``), or puts an entry before the only
+    one (``an-insert-before-it``). The copy is refused at the second entry either
+    way: there the first path's place holds the client's text, and here the path
+    moved to that entry. The answer is the same for a value equal to the first
+    path (the right guess) and for another of its length (the wrong one). Refused
+    where the text first stood, the right guess was refused at the first entry and
+    the wrong one at the second. The control is the profile whose own text names
+    the base, where the op binds the profile for both."""
+    monkeypatch.setenv("ASH_PROBE_TEAM_BASE", "teams-4c7e/base.yaml")
+    base = tmp_path / "teams-4c7e" / "base.yaml"
+    base.parent.mkdir()
+    base.write_text(
+        "scanners:\n  cfn-guard:\n    options:\n      rules_paths:\n"
+        + "".join(f"        - {entry}\n" for entry in entries),
+        encoding="utf-8",
+    )
+    right = os.path.normpath(
+        os.path.join(os.path.realpath(tmp_path), "teams-4c7e", *entries[0].split("/"))
+    )
+    wrong = right.replace("a1c4", "0000")
+    extends = (
+        "${ASH_PROBE_TEAM_BASE}" if from_the_environment else "teams-4c7e/base.yaml"
+    )
+    select = select_for(
+        f"extends: {extends}\n" + _runtime_overrides_block(RULES, RULES + "/**")
+    )
+
+    def ops_for(guess: str) -> List[Dict[str, Any]]:
+        return [{"op": op, "path": RULES + "/0", "value": guess}]
+
+    # A boolean, so a failure does not print the value.
+    same = _answers_the_same(select, ops_for, right, wrong)
+    assert same, "the response tells a right guess from a wrong one"
+    for guess in (right, wrong):
+        result = select(ops_for(guess))
+        if from_the_environment:
+            assert result["error_type"] == "environment_value_in_longer_string"
+            named = "at scanners.cfn_guard.options.rules_paths.1," in result["error"]
+            assert named, "the refusal does not name the entry the patch left it at"
+        else:
+            assert _is_a_patch_answer(result), "the control: no patch answer"
+            assert result["success"] is True, "the control: the op did not bind"
+
+
 @pytest.mark.parametrize(
     "path, as_op_value, right, wrong",
     [

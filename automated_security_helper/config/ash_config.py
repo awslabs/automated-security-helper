@@ -3251,7 +3251,10 @@ class AshConfig(RedactedSection):
         path that a file whose own path came from the environment wrote itself,
         which is taken from a directory that is part of the value, naming the
         key path and no variable
-        (``environment_record.EnvironmentDirectoryInPath``). A list the field
+        (``environment_record.EnvironmentDirectoryInPath``): in the client's
+        copy (``env_tags`` False) only where the patch left such a path, so a
+        value the client wrote is written whatever it equals, and in any other
+        copy wherever the path stands. A list the field
         made of one reference's text (``output_formats: ${VAR}``) is written as
         that reference, which loads back as the list; one that holds an entry a
         later step appended beside it is refused in the same way. A value read from
@@ -3274,14 +3277,19 @@ class AshConfig(RedactedSection):
 
         config_path = Path(config_path)
         if exclude_unset or (as_written and not env_tags):
-            # The display-only entries of the relative paths a file whose own
-            # path the environment chose wrote itself: nothing was read at their
-            # places, but the directory they hold is part of the value that chose
-            # that file, so a copy that holds one is refused below.
+            # The relative paths a file whose own path the environment chose
+            # wrote itself, by the record's rewrites of them (literal_rewrites
+            # gives one for each display-only entry the load keeps): nothing was
+            # read at their places, but the directory they hold is part of the
+            # value that chose that file, so a copy that holds one is refused
+            # below. A client's patch follows each rewrite to the entry an op
+            # moved it to and drops one whose place an op wrote over
+            # (runtime_patch._ReferencesThroughPatch), which the display-only
+            # entries are not.
             literals = tuple(
-                reference
-                for reference in (self._displayed_environment_references or ())
-                if getattr(reference, "literal", False)
+                rewrite
+                for rewrite in (self._written_references or ())
+                if getattr(rewrite, "literal", False)
             )
             writes_references = as_written and bool(
                 self._environment_references or literals
@@ -3326,7 +3334,14 @@ class AshConfig(RedactedSection):
                         respelled=respelled_from(self),
                     )
                     refuse_a_literal_path_held(
-                        data, literals, self._environment_references
+                        data,
+                        literals,
+                        self._environment_references,
+                        # The client's copy holds the client's values: a path is
+                        # refused there only at the place the patch left it, so
+                        # a value equal to it is the client's text. Every other
+                        # copy holds none, and is refused wherever it stands.
+                        anywhere=env_tags,
                     )
                     left = first_env_scalar(data)
                     if left is not None:

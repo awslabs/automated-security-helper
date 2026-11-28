@@ -1379,27 +1379,50 @@ def record_environment_references(
 
 def refuse_a_literal_path_held(
     data: Any,
-    literals: Sequence[EnvironmentReference],
+    literals: Sequence[Any],
     references: Sequence[EnvironmentReference] = (),
+    *,
+    anywhere: bool = True,
 ) -> None:
     """Raise EnvironmentDirectoryInPath where ``data``, a dump written to be
     loaded again, holds the text the anchoring made of one of ``literals``
-    (``EnvironmentReference.literal``), wherever it sits: a patch can move an
-    entry, and a value a client wrote over the place is not that text.
+    (``EnvironmentReference.literal``, or the record's rewrite of one,
+    ``config_validator.EnvironmentRewrite.literal``), naming the place.
+
+    ``anywhere`` looks for the text at every place of ``data``: for a copy that
+    holds no client's value, where any string equal to such a path came from the
+    configuration's own files. Without it, only each literal's own place is
+    looked at, as the record finds a reference there (see "Where"), for the copy
+    of a profile a client patched: ``literals`` are then where the patch left
+    each path (``runtime_patch._ReferencesThroughPatch`` follows one an op moved
+    and drops one whose place an op wrote over), and a string the client wrote,
+    whatever it equals, is the client's text. Looked for anywhere there, a
+    client's value equal to the path was refused at the client's own key and any
+    other value at the literal's, so the answer told a right guess of a path that
+    holds the variable's text from a wrong one. A literal whose list index its
+    file could not name has no place to look at, and is refused at its own path
+    whatever the list holds.
 
     ``references`` name the keys read from the environment, which the key path
     shows as ``<key>`` (``_Index._key_path``). Entries of ``literals`` that are
     not literals are left out. A string, a path, and the members of a mapping, a
     list, a tuple or a set are looked at; a mapping's keys are not."""
-    texts = {
-        literal.anchored[0] if literal.anchored is not None else literal.resolved
-        for literal in literals
-        if literal.literal
-    }
-    texts.discard("")
-    if not texts:
-        return
     index = _Index(references)
+    held: Dict[Tuple[PathSegment, ...], List[str]] = {}
+    for literal in literals:
+        if not getattr(literal, "literal", False):
+            continue
+        anchored = getattr(literal, "anchored", None)
+        text = anchored[0] if anchored is not None else literal.resolved
+        if not text:
+            continue
+        place = _exact_path(literal.path)
+        if not anywhere and any(isinstance(part, _AnyIndex) for part in place):
+            raise EnvironmentDirectoryInPath(index._key_path(place))
+        held.setdefault(place, []).append(text)
+    if not held:
+        return
+    texts = {text for found in held.values() for text in found}
 
     def walk(node: Any, place: Tuple[PathSegment, ...]) -> None:
         if isinstance(node, dict):
@@ -1414,7 +1437,9 @@ def refuse_a_literal_path_held(
                 walk(member, (*place, _ANY_INDEX))
         else:
             text = os.fspath(node) if isinstance(node, os.PathLike) else node
-            if isinstance(text, str) and text in texts:
+            if isinstance(text, str) and (
+                text in texts if anywhere else text in held.get(place, ())
+            ):
                 raise EnvironmentDirectoryInPath(index._key_path(place))
 
     walk(data, ())

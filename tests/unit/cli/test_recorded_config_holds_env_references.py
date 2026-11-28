@@ -1463,6 +1463,93 @@ def test_a_profile_whose_chosen_base_writes_a_relative_path_is_not_written_to_a_
     assert _files_holding(tmp_path / "mcp-workspaces", "teams-4c7e") == []
 
 
+def test_the_operators_copy_refuses_a_chosen_bases_relative_path_wherever_it_stands(
+    tmp_path, probe_env
+):
+    """The operator's copy of a profile holds no client value, so it is refused
+    wherever it holds the text the anchoring made of a chosen base's relative path,
+    also where the record names another place for that path. A copy decided only
+    by the place the record names would write the path, and with it part of the
+    variable's value, whenever that place were not where the dump holds it. The
+    client's copy alone is decided by place, since only it holds a client's
+    values."""
+    from automated_security_helper.cli.mcp import profile_registry
+    from automated_security_helper.config.environment_record import (
+        EnvironmentValueInPath,
+    )
+
+    probe_env.setenv("ASH_PROBE_TEAM_BASE", "teams-4c7e/base.yaml")
+    _in_a_session_workspace(tmp_path, probe_env)
+    profile = _operator_config(
+        tmp_path, "extends: ${ASH_PROBE_TEAM_BASE}\n", "profile.ash.yaml"
+    )
+    base = tmp_path / "op" / "teams-4c7e" / "base.yaml"
+    base.parent.mkdir()
+    base.write_text(
+        "scanners:\n  checkov:\n    options:\n      config_file: lit-5e2b/checkov.yaml\n",
+        encoding="utf-8",
+    )
+    config = profile_registry.register_profiles([f"probe={profile}"])["probe"].config
+    # The precondition: the record holds one rewrite for the path, which the copy
+    # reads its place from.
+    literals = [r for r in config._written_references if getattr(r, "literal", False)]
+    assert len(literals) == 1, "the precondition: no rewrite records the path"
+    moved = config.model_copy()
+    moved._written_references = [
+        r._replace(path=(*r.path[:-1], "not_its_place"))
+        if getattr(r, "literal", False)
+        else r
+        for r in config._written_references
+    ]
+
+    with pytest.raises(EnvironmentValueInPath) as raised:
+        profile_registry.materialize_session_config("session-moved", moved)
+
+    assert raised.value.key_path == "scanners.checkov.options.config_file"
+    assert _files_holding(tmp_path / "mcp-workspaces", "teams-4c7e") == []
+
+
+def test_a_chosen_bases_path_whose_list_index_is_unknown_is_refused_at_its_list(
+    tmp_path,
+):
+    """Decided by place, as the client's copy is, a relative path a chosen base
+    wrote at a list index its file could not name has no place to look at. It is
+    refused at its own path whatever the list holds: here a list that does not hold
+    it, beside a ``project_name`` that does. The control: with the walk the
+    operator's copy keeps, the text is found where it stands."""
+    from automated_security_helper.config.environment_record import (
+        ENVIRONMENT_VALUE_SHOWN,
+        UNKNOWN_INDEX,
+        EnvironmentDirectoryInPath,
+        EnvironmentReference,
+        refuse_a_literal_path_held,
+    )
+
+    held = os.path.join(os.path.realpath(tmp_path), "teams-4c7e", "lit-9e1f", "p.guard")
+    literal = EnvironmentReference(
+        path=("scanners", "cfn-guard", "options", "rules_paths", UNKNOWN_INDEX),
+        written=f"{ENVIRONMENT_VALUE_SHOWN}/lit-9e1f/p.guard",
+        resolved=held,
+        value="",
+        anchored=(held, ENVIRONMENT_VALUE_SHOWN),
+        literal=True,
+    )
+    data = {
+        "project_name": held,
+        "scanners": {"cfn-guard": {"options": {"rules_paths": ["mine.guard"]}}},
+    }
+
+    with pytest.raises(EnvironmentDirectoryInPath) as by_place:
+        refuse_a_literal_path_held(data, [literal], anywhere=False)
+    assert (
+        by_place.value.key_path == "scanners.cfn_guard.options.rules_paths.<any index>"
+    )
+
+    with pytest.raises(EnvironmentDirectoryInPath) as anywhere:
+        refuse_a_literal_path_held(data, [literal])
+    assert anywhere.value.key_path == "project_name"
+
+
 @pytest.mark.parametrize(
     "client_patched, as_written",
     [
