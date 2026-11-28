@@ -38,6 +38,7 @@ from the shipped built-in package resolved that package, so the built-in roster
 applies to it. A run handed plugin doubles did not, and the roster does not.
 """
 
+import inspect
 import json
 from unittest.mock import MagicMock, patch
 
@@ -521,9 +522,12 @@ def _the_engines_moves(config, operator_modules, plugins=None):
 
     The two moves that do not exist yet are looked up by name: before the change that
     adds them the engine makes none, so the cells that need them see the record as it
-    was, and the controls, which hold before and after, still run.
+    was, and the controls, which hold before and after, still run. The recording is
+    called as the engine calls it, with the modules the scan loads (the operator's,
+    then the others) when it takes them: a function that does not is called as it was.
+    The selection is returned.
     """
-    operator, _ = plugin_modules_by_trust(config, list(operator_modules))
+    operator, others = plugin_modules_by_trust(config, list(operator_modules))
     forget = getattr(
         plugin_module_trust, "forget_dropped_plugin_modules_the_operator_loads", None
     )
@@ -533,7 +537,11 @@ def _the_engines_moves(config, operator_modules, plugins=None):
     selected = drop_untrusted_off_host_plugins(config, offered, list(operator_modules))
     record = getattr(plugin_module_trust, "record_dropped_off_host_plugins", None)
     if record is not None:
-        record(config, offered, selected, None)
+        added = {}
+        if "loaded_modules" in inspect.signature(record).parameters:
+            added["loaded_modules"] = [*operator, *others]
+        record(config, offered, selected, None, **added)
+    return selected
 
 
 def _scan_after_the_engines_moves(
@@ -641,6 +649,86 @@ class TestAnOffHostClassTheEngineLeftOutOfTheScan:
         assert "dropped_plugin_modules" not in facts, (
             "a scan that dropped no class leaves the payload's keys as they were"
         )
+
+
+class TestAnOffHostBaseThatARunningSubclassDerivesFrom:
+    """An off-host base that only a class the scan runs derives from is no loss.
+
+    A package of subclasses imports the off-host class it subclasses, and the scan
+    is offered every class a module binds, so the selection leaves that base out
+    although the operator named only the package of subclasses. The subclass runs and
+    nothing the scan was asked for is lost, so the record, the results, the verdict
+    and the exit status read the scan as complete. Each cell runs the engine's moves
+    over a config from ``resolve_config`` and ends in the functions that decide. The
+    controls are the selection those cells start from, and the same classes when the
+    operator names nothing, so the subclass is left out too.
+    """
+
+    @pytest.fixture
+    def classes(self):
+        kics = _class("KicsScanner", f"{OFF_HOST_MODULE}.kics_scanner")
+        return kics, _class("AcmeKics", ACME_MODULE, kics)
+
+    @pytest.fixture
+    def after_the_moves(self, tmp_path, classes):
+        """The selection and the results of a scan whose operator names the module
+        of the subclass, over a tree whose config names nothing."""
+        kics, acme = classes
+        repo = tmp_path / "repo"
+        repo.mkdir(parents=True)
+        (repo / ".ash.yaml").write_text(_tree_config_naming(), encoding="utf-8")
+        config = resolve_config(source_dir=repo)
+        selected = _the_engines_moves(config, [ACME_MODULE], {"scanner": [kics, acme]})
+        results = _run_phase(
+            tmp_path / "scan", [_scanner_double("only-mine")], config=config
+        )
+        return selected, results
+
+    def test_the_subclass_is_selected_and_the_base_left_out(
+        self, classes, after_the_moves
+    ):
+        """Control, green before and after the change: the selection the cells below
+        start from."""
+        _, acme = classes
+        selected, _ = after_the_moves
+
+        assert selected == {"scanner": [acme]}
+
+    def test_the_scan_records_no_drop_for_the_base(self, after_the_moves):
+        """Red before the change: the base the subclass imports is recorded."""
+        _, results = after_the_moves
+
+        assert not getattr(results.metadata, "dropped_plugin_modules", {})
+
+    def test_the_scan_reads_complete_and_exits_zero_with_the_gate_on(
+        self, tmp_path, after_the_moves
+    ):
+        """Red before the change: the scan exits 1 over plugins that all ran."""
+        _, results = after_the_moves
+
+        assert not scan_incompleteness(results, gate=True)
+        assert _compute_exit_code(results, _options_of(tmp_path, gate=True)) == 0
+        gate_fires, facts = assess_coverage(results)
+        assert gate_fires is False
+        assert not coverage_has_gap(facts)
+
+    def test_a_base_with_no_subclass_the_scan_runs_is_still_a_drop(
+        self, tmp_path, classes
+    ):
+        """Control, green before and after the change: with the operator naming
+        nothing the subclass is left out too, and both are recorded."""
+        kics, acme = classes
+
+        results = _scan_after_the_engines_moves(
+            tmp_path, _tree_config_naming(), plugins={"scanner": [kics, acme]}
+        )
+
+        reason = OFF_HOST_PLUGIN_SENDS[OFF_HOST_MODULE]
+        assert results.metadata.dropped_plugin_modules == {
+            ACME_MODULE: reason,
+            f"{OFF_HOST_MODULE}.kics_scanner": reason,
+        }
+        assert _compute_exit_code(results, _options_of(tmp_path, gate=True)) == 1
 
 
 class TestAModuleTheOperatorAlsoNamesIsNoDrop:

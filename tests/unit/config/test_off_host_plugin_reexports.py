@@ -21,7 +21,10 @@ A class the scan drops is also recorded on the config the scan phase reads,
 under the module that defines it, so the results and the exit status say the
 scan lost it. A package that the tree's config names and the operator also
 names with ``--ash-plugin-modules`` is no drop: the scan imports it as the
-operator's.
+operator's. A base that a package of subclasses only imports is no loss either:
+the operator names the package and its subclasses run, so the base is left out of
+the scan with a warning, as before, and left out of the record, unless a module
+the scan loads lists it.
 
 The re-exporting package is written outside the scanned tree and put on the
 path of a subprocess, because importing a plugin package registers its plugins
@@ -587,6 +590,51 @@ def test_an_environment_read_entry_the_command_line_also_names_is_no_drop(
     assert "SnykCodeScanner" in named["scanners"], named
     assert named["dropped"] == {}, named
     assert unnamed["dropped"] == {"<value>": OFF_HOST_PLUGIN_SENDS[SNYK]}, unnamed
+
+
+@pytest.mark.integration
+def test_a_package_of_subclasses_the_command_line_names_is_no_drop_of_its_bases(
+    tmp_path, site
+):
+    """Red before the change: each off-host base the package imports is recorded.
+
+    The package binds the two off-host classes it subclasses in its namespace, so
+    the scan is offered them and leaves them out, with the warning it always gave.
+    The operator named the package and its two subclasses run, so no class the scan
+    was asked for is lost. With the gate on, a scan that ran every plugin it was
+    asked for would exit 1.
+    """
+    result = _engine(site, _tree(tmp_path, []), cli=[SUBCLASS_PACKAGE])
+
+    assert "DerivedSnykScanner" in result["scanners"], result
+    assert "DerivedS3Reporter" in result["reporters"], result
+    assert "SnykCodeScanner" not in result["scanners"], result
+    assert "S3Reporter" not in result["reporters"], result
+    assert _dropped(result["warnings"], "SnykCodeScanner"), result["warnings"]
+    assert _dropped(result["warnings"], "S3Reporter"), result["warnings"]
+    assert result["dropped"] == {}, result
+
+
+@pytest.mark.integration
+def test_a_base_a_module_the_scan_loads_lists_stays_a_drop_though_a_subclass_runs(
+    tmp_path, site
+):
+    """Control, green before and after the change: the scan asked for the bases.
+
+    The tree's config names the re-exporting package, which lists the two off-host
+    classes, and the command line names the package of subclasses. The subclasses
+    run. The bases are a drop all the same, recorded under the modules that define
+    them, because a module the scan loads lists them.
+    """
+    result = _engine(site, _tree(tmp_path, [PACKAGE]), cli=[SUBCLASS_PACKAGE])
+
+    assert "DerivedSnykScanner" in result["scanners"], result
+    assert "DerivedS3Reporter" in result["reporters"], result
+    assert "SnykCodeScanner" not in result["scanners"], result
+    assert result["dropped"] == {
+        f"{SNYK}.snyk_code_scanner": OFF_HOST_PLUGIN_SENDS[SNYK],
+        f"{AWS}.s3_reporter": OFF_HOST_PLUGIN_SENDS[AWS],
+    }, result
 
 
 @pytest.mark.unit
