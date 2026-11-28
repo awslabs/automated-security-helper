@@ -409,6 +409,64 @@ def test_the_scanner_set_and_names_columns_are_not_named_like_each_other():
     assert "scanner_set" in readme and "scanner_set" in docs
 
 
+def rendered_cell(matrix, selected, header, view):
+    """The cell under ``header`` in the rendered row that holds ``selected``.
+
+    The generator renders the table, as it does for a page and a block, so this reads
+    the text a reader of that view sees.
+    """
+    g = gen()
+    target = g.Target(file=SUPPORT_PAGE, support_page=SUPPORT_PAGE, anchors=True)
+    lines = g.render_table(matrix, view, target)
+
+    def cells(line):
+        return [part.strip() for part in line.strip().strip("|").split("|")]
+
+    heads = cells(lines[0])
+    (row,) = [cells(line) for line in lines[2:] if selected in cells(line)]
+    return row[heads.index(header)]
+
+
+@pytest.mark.parametrize("view_name", ["README", "DOCS"])
+def test_the_local_scanner_set_cell_names_the_machine_it_counts(view_name):
+    m = modes()
+    shared = routes()
+    env = m.mode_environment("local")
+    counted = shared.scanner_set_cell(shared.scanners_for(env))
+    cell = rendered_cell(
+        real_matrices()["run-modes"],
+        "`--mode local`",
+        "Scanner set",
+        getattr(model(), view_name),
+    )
+    assert cell.startswith(f"{counted} on Linux x86-64 with "), cell
+    assert "every tool" in cell, cell
+    for extra in env.provision.extras:
+        assert f"the {extra} extra" in cell, cell
+    for runtime in env.provision.runtimes:
+        assert runtime in cell.lower(), cell
+    assert cell.endswith(" installed"), cell
+
+
+@pytest.mark.parametrize("mode_value", ["precommit", "container", "local", "nix"])
+def test_a_count_that_differs_by_machine_names_the_machine(mode_value):
+    from automated_security_helper.base.scanner_operational_facets import PLATFORMS_ALL
+
+    m = modes()
+    shared = routes()
+    env = m.mode_environment(mode_value)
+    answers = {}
+    for pair in PLATFORMS_ALL:
+        os_name, arch = pair.split("/")
+        other = dataclasses.replace(env, os=os_name, arch=arch)
+        answers[pair] = shared.scanner_set_cell(shared.scanners_for(other))
+    cell = column(real_matrices()["run-modes"], "scanner_set")[mode_value]
+    if len(set(answers.values())) > 1:
+        assert " on Linux x86-64" in cell, (mode_value, answers, cell)
+    else:
+        assert " on " not in cell, (mode_value, cell)
+
+
 # ---------------------------------------------------------------------------
 # Nix systems
 # ---------------------------------------------------------------------------
