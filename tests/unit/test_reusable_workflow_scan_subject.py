@@ -633,6 +633,10 @@ def test_the_scans_exit_status_is_the_steps(tmp_path, helps, release):
         # read as shell text, so both spellings name the directory as it is written.
         ("--source-dir \\-x", "\\-x", "\\-x", []),
         ("--source-dir \\--verbose", "\\--verbose", "\\--verbose", []),
+        # A quote is part of the word too, even one that is never closed; the CDK step,
+        # whose command line is shell text, refuses that one instead.
+        ('--source-dir "svc', '"svc', '"svc', []),
+        ("--source-dir 'svc", "'svc", "'svc", []),
     ],
 )
 def test_a_source_dir_in_ash_args_names_the_directory(

@@ -434,6 +434,83 @@ function endsInBackslash(text: string): boolean {
 }
 
 /**
+ * A quote the shell reads up to the next one of its kind: a double quote, a single
+ * quote, or a backtick, which opens a command substitution.
+ */
+type Quote = '"' | "'" | '`';
+
+/** What the refusals call each quote. */
+const QUOTE_NAMES: Record<Quote, string> = {
+  '"': 'a double quote (")',
+  "'": "a single quote (')",
+  '`': 'a backtick (`)',
+};
+
+/** A text as an sh reads it: see `readAsShell`. */
+interface ShellReading {
+  /** The text with each line continuation, a backslash and the newline after it, taken out. */
+  readonly folded: string;
+  /** The outermost quote the text opens and does not close; absent when it closes them all. */
+  readonly open?: Quote;
+  /** Whether the text holds a `$'` outside quotes, which bash reads as the start of a quote. */
+  readonly dollarQuote: boolean;
+}
+
+/**
+ * Read a text the way an sh reads it, as far as its quotes and line continuations go.
+ *
+ * Outside single quotes a backslash escapes the character after it, and before a
+ * newline it is a line continuation, which the shell removes with the newline. Inside
+ * single quotes every character is itself, a backslash too, up to the next single
+ * quote. Inside double quotes a single quote is itself, and a backtick opens a command
+ * substitution there as it does outside them; the next backtick that no backslash
+ * escapes closes it, whatever quotes come between. A `$(...)` or `${...}` is read by the
+ * rules of the quotes around it: the `)` or `}` that closes one is not the character
+ * that opens it, so a second copy of the text opens it again instead of closing it, and
+ * nothing pairs across the copies. bash also reads a `$'` outside quotes as the start of
+ * an ANSI-C quote that a single quote ends; an sh without that quote reads a `$` and a
+ * single-quoted string, as this reading does, and `dollarQuote` says the text holds one.
+ */
+function readAsShell(text: string): ShellReading {
+  const open: Quote[] = [];
+  let folded = '';
+  let dollarQuote = false;
+  for (let index = 0; index < text.length; index++) {
+    const character = text[index];
+    const inside = open[open.length - 1];
+    if (inside === "'") {
+      if (character === "'") {
+        open.pop();
+      }
+    } else if (character === '\\') {
+      if (text[index + 1] !== '\n') {
+        folded += text.slice(index, index + 2);
+      }
+      index += 1;
+      continue;
+    } else if (inside === '`') {
+      if (character === '`') {
+        open.pop();
+      }
+    } else if (character === '`') {
+      open.push('`');
+    } else if (inside === '"') {
+      if (character === '"') {
+        open.pop();
+      }
+    } else if (character === '"') {
+      open.push('"');
+    } else if (character === "'") {
+      open.push("'");
+    } else if (character === '$' && text[index + 1] === "'") {
+      dollarQuote = true;
+    }
+    folded += character;
+  }
+  return { folded, open: open[0], dollarQuote };
+}
+
+/**
  * A long option, or `--`, as the whole of a value: `--verbose`, `--log-level=INFO`.
  * Written after `--source-dir` it is a directory that was left out, not a directory.
  */
@@ -455,21 +532,43 @@ function isSourceDirAndPlainDirectory(words: string[]): boolean {
 /**
  * The directory text a `--source-dir` names, checked and safe to put after `ash scan fs`.
  *
- * The text is what the caller wrote, trimmed, and goes into the command as written. It
- * is refused when it is empty, when it ends in a backslash (see `endsInBackslash`),
- * when it holds another `--source-dir`, which ASH 3.9 refuses beside the PATH, and
- * when it is written like a long option, which is a directory that was left out. A
- * name that starts with a dash is made `./NAME`, the same directory, because `ash scan
- * fs` would read the bare name as an option. The checks read the word the shell makes,
- * with its quotes and backslashes taken out (`QUOTE_CHARACTERS`) and the space at its
- * ends trimmed, so `"-x"` is written `./"-x"`, `\-x` is written `./\-x`, and
- * `\--verbose` is refused as `--verbose` is. The reusable workflow also gives a dash
- * name as `./NAME`, but its `ash-args` is split on whitespace and never read as shell
- * text, so a quote or a backslash there is part of the name on both spellings.
+ * The text is what the caller wrote, trimmed, and goes into the command as written, once
+ * for each ASH spelling (see `onEitherAsh`). It is refused when it leaves a quote open as
+ * an sh reads it (see `readAsShell`), since that quote would close in the other
+ * spelling's copy and join the two commands into one, and when it holds `$'` outside
+ * quotes, which bash and an sh without that quote read differently. It is refused as well
+ * when it is empty, when it ends in a backslash (see `endsInBackslash`), when it holds
+ * another `--source-dir`, which ASH 3.9 refuses beside the PATH, and when it is written
+ * like a long option, which is a directory that was left out. A name that starts with a
+ * dash is made `./NAME`, the same directory, because `ash scan fs` would read the bare
+ * name as an option. The checks read the word the shell makes, with its line
+ * continuations removed, its quotes and backslashes taken out (`QUOTE_CHARACTERS`) and
+ * the space at its ends trimmed, so `"-x"` is written `./"-x"`, `\-x` is written `./\-x`,
+ * and `\--verbose`, like `-\` and a line break before `-verbose`, is refused as
+ * `--verbose` is. The reusable workflow also gives a dash name as `./NAME`, but its
+ * `ash-args` is split on whitespace and never read as shell text, so a quote or a
+ * backslash there is part of the name on both spellings.
  */
 function sourceDirectoryWord(text: string): string {
   const directory = text.trim();
-  const word = directory.replace(QUOTE_CHARACTERS, '').trim();
+  const reading = readAsShell(directory);
+  if (reading.open !== undefined) {
+    throw new Error(
+      `${SOURCE_DIR_OPTION} in extraScanArguments is followed by ${JSON.stringify(directory)}, ` +
+        `which leaves ${QUOTE_NAMES[reading.open]} open: in the command line the directory is ` +
+        'written once for each ASH spelling, and the shell would close the quote in the second ' +
+        'copy and read both commands as one. Close the quote, or remove it.',
+    );
+  }
+  if (reading.dollarQuote) {
+    throw new Error(
+      `${SOURCE_DIR_OPTION} in extraScanArguments is followed by ${JSON.stringify(directory)}, ` +
+        "which holds $' outside quotes: bash reads $'...' as one quoted string and an sh " +
+        'without that quote reads a $ and a single-quoted string, so the directory would ' +
+        "depend on the shell the build runs. Write it without $'.",
+    );
+  }
+  const word = reading.folded.replace(QUOTE_CHARACTERS, '').trim();
   if (word === '') {
     throw new Error(
       `${SOURCE_DIR_OPTION} in extraScanArguments needs a directory after it: pass ` +
@@ -521,15 +620,19 @@ export interface ExtraScanArguments {
  * The arguments are read one element at a time: `--source-dir` and the directory
  * as two elements, or `--source-dir=DIR` as one, or `--source-dir DIR` as one when
  * DIR is a single word with no quote, backtick, `$` or backslash that does not start
- * with a dash. An element that holds a `--source-dir` among other words, a
- * `--source-dir` with no directory after it, a directory that holds another
- * `--source-dir`, a directory written like a long option (`--verbose`,
- * `\--verbose`) and a directory that ends in a backslash are refused rather than
- * guessed at. A directory name that starts with a dash (`-x`, `"-x"`, `\-x`) is given
+ * with a dash. An element that is none of these and holds a `--source-dir` among other
+ * words, a `--source-dir` with no directory after it, a directory that holds another
+ * `--source-dir`, a directory written like a long option (`--verbose`, `\--verbose`), a
+ * directory that leaves a quote open or holds `$'` outside quotes, and a directory that
+ * ends in an odd number of backslashes are refused rather than guessed at. A directory
+ * name that starts with a dash (`-x`, `"-x"`, `\-x`) is given
  * as `./NAME`, the same directory, since `ash scan fs` would read the bare name as
  * an option; the reusable workflow does the same. The directory is shell text the
  * caller wrote, like every extra argument, and is passed on as written. When several
- * are given, the last one is the directory, as click resolves a repeated option.
+ * are given, the last one is the directory, as click resolves a repeated option. The
+ * other arguments are refused when, joined with spaces as the command line joins them,
+ * they leave a quote open or hold `$'` outside quotes, for the reasons a directory is
+ * (see `sourceDirectoryWord`).
  */
 export function withoutSourceDirectory(extraScanArguments: string[]): ExtraScanArguments {
   let sourceDirectory: string | undefined;
@@ -559,6 +662,23 @@ export function withoutSourceDirectory(extraScanArguments: string[]): ExtraScanA
       directory = words[1];
     }
     sourceDirectory = sourceDirectoryWord(directory);
+  }
+  const reading = readAsShell(rest.join(' '));
+  if (reading.open !== undefined) {
+    throw new Error(
+      `extraScanArguments ${JSON.stringify(rest)} leave ${QUOTE_NAMES[reading.open]} open: in ` +
+        'the command line they are written once for each ASH spelling, and the shell would ' +
+        'close the quote in the second copy and read both commands as one. Close the quote, ' +
+        'or remove it.',
+    );
+  }
+  if (reading.dollarQuote) {
+    throw new Error(
+      `extraScanArguments ${JSON.stringify(rest)} hold $' outside quotes: bash reads $'...' ` +
+        'as one quoted string and an sh without that quote reads a $ and a single-quoted ' +
+        'string, so the command line would depend on the shell the build runs. Write them ' +
+        "without $'.",
+    );
   }
   return { sourceDirectory, rest };
 }
