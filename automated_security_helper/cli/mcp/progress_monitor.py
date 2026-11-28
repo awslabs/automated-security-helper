@@ -381,8 +381,10 @@ async def _handle_terminal_status(
 _MAX_SCANNER_RESULTS_BYTES = 16 * 1024 * 1024
 
 
-def _read_scanner_severity(result_path: Path) -> dict:
-    """Load a scanner's ASH.ScanResults.json and return its severity_counts dict.
+def _read_scanner_severity(result_path: Path) -> Tuple[Optional[dict], Any, Any]:
+    """Load a scanner's ASH.ScanResults.json and return its severity_counts dict
+    (None when the file records none), with the finding_count and the status the
+    file records beside it, as written: the caller reads them.
 
     encoding is explicit for the same reason as in ``cli/report.py``: ASH writes this
     file as UTF-8, and without an encoding text-mode open() uses the locale one,
@@ -424,14 +426,12 @@ def _read_scanner_severity(result_path: Path) -> dict:
             f"{result_path} holds a {type(scanner_data).__name__}, not an object"
         )
     counts = scanner_data.get("severity_counts")
-    if counts is None:
-        return {}
-    if not isinstance(counts, dict):
+    if counts is not None and not isinstance(counts, dict):
         raise ValueError(
             f"severity_counts in {result_path} is a {type(counts).__name__}, "
             "not an object"
         )
-    return counts
+    return counts, scanner_data.get("finding_count"), scanner_data.get("status")
 
 
 class _SummaryNote(NamedTuple):
@@ -553,16 +553,50 @@ def _summary_problem(where: str, note: _SummaryNote) -> str:
     )
 
 
+def _count_beyond_the_buckets(
+    result_path: Path, severity_counts: Dict[str, int], finding_count: Any
+) -> Optional[str]:
+    """Count the findings a file's ``finding_count`` holds beyond its buckets.
+
+    ASH's ``finding_count`` counts every finding of the target, the suppressed
+    ones included, so what it holds beyond all the readable buckets is a finding
+    that no bucket names. The difference is added to the unknown bucket (one the
+    object already holds in any letter case, else a new one), as a total beyond
+    the buckets is in ``_readable_counts``, and the returned text names the file
+    and the number. A count that cannot be read, or that is at or below what the
+    buckets hold, adds nothing and says nothing.
+    """
+    recorded = _count_of(finding_count)
+    if recorded is None:
+        return None
+    beyond = recorded - sum(severity_counts.values())
+    if beyond <= 0:
+        return None
+    unknown_key = next(
+        (key for key in severity_counts if key.lower() == UNKNOWN_SEVERITY),
+        UNKNOWN_SEVERITY,
+    )
+    severity_counts[unknown_key] = severity_counts.get(unknown_key, 0) + beyond
+    return (
+        f"Result file {result_path} records finding_count {recorded} beyond its "
+        f"severity buckets, and {beyond} finding(s) were counted as unknown "
+        "severity"
+    )
+
+
 def _format_scanner_message(
     scanner_name: str,
     target_type: str,
     severity_counts: dict,
     unreadable: Sequence[str] = (),
+    failed: bool = False,
 ) -> str:
     """Build the human-readable progress message for a single completed scanner.
 
     A scanner with a count that could not be read is never "No issues found":
-    the message says which counts were left out.
+    the message says which counts were left out. Nor is one whose file records a
+    status of FAILED and counts no finding: a scanner that failed has findings or
+    has not said what it found, so its counts are named as unread.
     """
     prefix = f"{scanner_name} completed {target_type} scan: "
     finding_count = sum(severity_counts.values())
@@ -574,6 +608,8 @@ def _format_scanner_message(
         return prefix + "; ".join(parts)
     if finding_count > 0:
         return prefix + parts[0]
+    if failed:
+        return f"{prefix}its finding counts could not be read (status FAILED)"
     return f"{prefix}No issues found"
 
 
@@ -632,9 +668,8 @@ async def _process_scanner_result(
     completed_scanners.add(scanner_key)
 
     try:
-        severity_counts, unreadable, summary = _readable_counts(
-            _read_scanner_severity(result_path)
-        )
+        counts, recorded_count, recorded_status = _read_scanner_severity(result_path)
+        severity_counts, unreadable, summary = _readable_counts(counts or {})
         if unreadable:
             unreadable_message = (
                 f"Severity count(s) {', '.join(unreadable)} in {result_path} could "
@@ -646,19 +681,36 @@ async def _process_scanner_result(
                 lambda: ctx.warning(raw_controls_on_one_line(unreadable_message)),  # ty: ignore[deprecated]
                 "Failed to send warning message",
             )
+        notes: List[str] = []
         if summary is not None:
             # The file's summary keys declare findings beyond its buckets (the
             # kept counts hold them as unknown severity) or fewer than them:
             # said once with the file, beside the message that words the counts.
-            summary_message = _summary_problem(f"Result file {result_path}", summary)
-            logger.warning(summary_message)
+            notes.append(_summary_problem(f"Result file {result_path}", summary))
+        beyond = _count_beyond_the_buckets(result_path, severity_counts, recorded_count)
+        if beyond is not None:
+            notes.append(beyond)
+        # A file that says it failed and counts no finding is no clean scan.
+        failed = (
+            isinstance(recorded_status, str)
+            and recorded_status.upper() == "FAILED"
+            and not unreadable
+            and sum(severity_counts.values()) == 0
+        )
+        if failed:
+            notes.append(
+                f"Result file {result_path} records status FAILED and counts no "
+                "finding, so it is not announced as a clean scan"
+            )
+        for note in notes:
+            logger.warning(note)
             connection_alive = await _safe_send(
                 connection_alive,
-                lambda: ctx.warning(raw_controls_on_one_line(summary_message)),  # ty: ignore[deprecated]
+                lambda: ctx.warning(raw_controls_on_one_line(note)),  # ty: ignore[deprecated]
                 "Failed to send warning message",
             )
         message = _format_scanner_message(
-            scanner_name, target_type, severity_counts, unreadable
+            scanner_name, target_type, severity_counts, unreadable, failed
         )
         progress = min(
             len(completed_scanners) / total_scanners_estimate, _PROGRESS_CEILING
