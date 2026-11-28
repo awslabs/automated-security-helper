@@ -22,7 +22,7 @@ What the plugin adds once it is composed in:
   completion handoff.
 - At Build and Test, once per intent, the quality agent runs a full
   `ash scan fs --no-progress`, copies the scanner table into the stage summary
-  for the approval gate, and does not proceed while the scan exits 1 or 2.
+  for the approval gate, and does not proceed until the scan exits 0.
 - In every stage, a short rules file keeps the ASH habits in front of the
   agent: read the exit code, never loosen the gate to pass, never commit
   `.ash/ash_output/`.
