@@ -195,6 +195,16 @@ class TestTheDocsLink:
 
         assert support_docs_link(reference) == link
 
+    def test_the_address_of_the_page_stays_the_page_the_register_names(self):
+        from automated_security_helper.base.support_register import DOCS_PAGE
+        from automated_security_helper.plugin_modules.ash_builtin.reporters.report_content_emitter import (
+            support_docs_link,
+        )
+
+        assert support_docs_link(DOCS_PAGE) == (
+            f"{ASH_DOCS_URL}/{DOCS_PAGE.removesuffix('.md')}/"
+        )
+
     @pytest.mark.parametrize(
         "reference",
         [

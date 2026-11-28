@@ -9,6 +9,7 @@ from typing import Dict, List, Any, Sequence, TYPE_CHECKING
 
 import polars as pl
 
+from automated_security_helper.base.support_register import DOCS_PAGE
 from automated_security_helper.models.flat_vulnerability import (
     FlatVulnerability,
     _extract_snippet_from_message,
@@ -141,13 +142,18 @@ SUPPORT_NOTICES_INTRO = (
     "The notices are listed worst first."
 )
 
-#: A documentation page and section as a support notice names them, relative to the
-#: documentation content root: ``how-to/supported-configurations.md#host-cpu``. Only
-#: this shape becomes an address, so a results file cannot put another scheme or another
-#: host in a link a report prints.
+#: The page of the documentation site every support notice names a section of. Its path
+#: is written out so the docs check can resolve it; a test keeps it the page the support
+#: register names (``DOCS_PAGE``).
+_SUPPORT_DOCS_PAGE_URL = f"{ASH_DOCS_URL}/how-to/supported-configurations/"
+
+#: A support notice's reference to its documentation as the support register writes it:
+#: that page, and a section of it when the notice names one
+#: (``how-to/supported-configurations.md#host-cpu``). Only this shape becomes an
+#: address, so a results file cannot put another page, another scheme or another host
+#: in a link a report prints.
 _SUPPORT_DOCS_REFERENCE = re.compile(
-    r"(?P<page>[A-Za-z0-9][A-Za-z0-9_-]*(?:/[A-Za-z0-9][A-Za-z0-9_-]*)*)\.md"
-    r"(?:#(?P<anchor>[A-Za-z0-9_-]+))?"
+    re.escape(DOCS_PAGE) + r"(?:#(?P<anchor>[A-Za-z0-9_-]+))?"
 )
 
 
@@ -156,14 +162,14 @@ def support_docs_link(reference: str) -> str | None:
 
     ``how-to/supported-configurations.md#host-cpu`` is the section ``host-cpu`` of the
     page the documentation site serves at ``<site>/how-to/supported-configurations/``.
-    A reference that is not a page and a section written that way has no address, and
-    the report prints no link for it.
+    A reference to another page, or written any other way, has no address, and the
+    report prints no link for it.
     """
     match = _SUPPORT_DOCS_REFERENCE.fullmatch(str(reference))
     if match is None:
         return None
-    page = f"{ASH_DOCS_URL}/{match['page']}/"
-    return f"{page}#{match['anchor']}" if match["anchor"] else page
+    anchor = match["anchor"]
+    return _SUPPORT_DOCS_PAGE_URL + (f"#{anchor}" if anchor else "")
 
 
 def support_notice_rows(model: "AshAggregatedResults") -> List[Dict[str, Any]]:
