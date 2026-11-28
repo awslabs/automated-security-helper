@@ -2190,3 +2190,298 @@ def test_control_a_relative_path_the_operator_s_own_file_writes_keeps_its_anchor
     assert not [
         w for w in _warnings(ash_log) if "scanners.trivy-repo.options.module_dir" in w
     ]
+
+
+# ---------------------------------------------------------------------------
+# A file in another checkout over a base that holds a list
+# ---------------------------------------------------------------------------
+#
+# keep_restrictions holds the base to each floor the file wrote by the rules that hold
+# a config that is not the operator's to the operator's. For a list those rules end in
+# a fallback: a list left with nothing takes the operator's. In the keeper the
+# operator's place holds a file that may only narrow. So where the base already holds a
+# list (ASH_CONFIG names a file outside every checkout) and the file's list shares
+# nothing with it, the base took the file's list: a host or a fetching scanner the base
+# never admitted. The base keeps what both lists admit, and its own list where nothing
+# is left.
+
+#: One more path segment below each of LISTS' operator values (a program, for
+#: commands), and a prefix on a third host with the path of P.
+NARROWER = {
+    "remote_url_prefixes": P + "v1",
+    "allowed_command_prefixes": R + "/server",
+}
+OTHER_URL = LISTS["remote_url_prefixes"][1]
+THIRD = "https://third.example.test/tools/"
+
+#: A project name and nothing else.
+REPOSITORY_SILENT = "project_name: repository\n"
+
+ASH_CONFIG_VULN_ONLY = """\
+project_name: operator
+scanners:
+  trivy-repo:
+    options:
+      scanners: [vuln]
+"""
+
+CHECKOUT_MISCONFIG_AND_LICENSE = """\
+project_name: ops
+scanners:
+  trivy-repo:
+    options:
+      scanners: [misconfig, license]
+"""
+
+ASH_CONFIG_P = f"""\
+project_name: operator
+scanners:
+  mcp-config:
+    options:
+      remote_url_prefixes: ['{P}']
+"""
+
+CHECKOUT_OTHER_HOST = f"""\
+project_name: ops
+scanners:
+  mcp-config:
+    options:
+      remote_url_prefixes: ['{OTHER_URL}']
+"""
+
+CHECKOUT_NARROWER_AND_OTHER_HOST = f"""\
+project_name: ops
+scanners:
+  mcp-config:
+    options:
+      remote_url_prefixes: ['{NARROWER["remote_url_prefixes"]}', '{OTHER_URL}']
+"""
+
+ASH_CONFIG_NARROWER_AND_THIRD = f"""\
+project_name: operator
+scanners:
+  mcp-config:
+    options:
+      remote_url_prefixes: ['{NARROWER["remote_url_prefixes"]}', '{THIRD}']
+"""
+
+CHECKOUT_P_AND_OTHER_HOST = f"""\
+project_name: ops
+scanners:
+  mcp-config:
+    options:
+      remote_url_prefixes: ['{P}', '{OTHER_URL}']
+"""
+
+
+def _two_operator_files(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ash_config_text: str,
+    checkout_text: str,
+    repository_text: str,
+    ash_config_in_checkout: bool = False,
+) -> AshConfig:
+    """Resolve the repository's config under two operator files.
+
+    ``ASH_CONFIG`` names a file outside every checkout, or, with
+    *ash_config_in_checkout*, one in a second git checkout. ``trusted_config_path``
+    names a file in a checkout other than the scanned one. The repository's own
+    ``.ash.yaml`` holds *repository_text*.
+    """
+    monkeypatch.delenv("ASH_MCP_ALLOWED_CONFIG_ROOTS", raising=False)
+    base_file = (
+        tmp_path / ("ash-ops" if ash_config_in_checkout else "operator") / "ash.yaml"
+    )
+    if ash_config_in_checkout:
+        mark_git_checkout(base_file.parent)
+    else:
+        base_file.parent.mkdir()
+    base_file.write_text(ash_config_text, encoding="utf-8")
+    monkeypatch.setenv("ASH_CONFIG", str(base_file))
+    ops = tmp_path / "ops"
+    mark_git_checkout(ops)
+    (ops / "ash.yaml").write_text(checkout_text, encoding="utf-8")
+    repository = tmp_path / "repo"
+    mark_git_checkout(repository)
+    (repository / ".ash.yaml").write_text(repository_text, encoding="utf-8")
+    return resolve_config(source_dir=repository, trusted_config_path=ops / "ash.yaml")
+
+
+@pytest.mark.parametrize(
+    ("held", "written"),
+    [
+        pytest.param(["vuln"], ["misconfig", "license"], id="base-holds-vuln"),
+        pytest.param(["misconfig"], ["secret"], id="base-holds-misconfig"),
+    ],
+)
+def test_keep_restrictions_keeps_the_base_s_scanners_list_where_the_source_s_leaves_it_nothing(
+    held: List[str], written: List[str]
+) -> None:
+    from automated_security_helper.config.restrictions_kept import keep_restrictions
+
+    base = _config_with("trivy-repo", "scanners", held)
+    source = _config_with("trivy-repo", "scanners", written)
+
+    keep_restrictions(base, source)
+
+    assert _option(base, "trivy-repo", "scanners") == held
+
+
+@pytest.mark.parametrize("option", LISTS)
+def test_keep_restrictions_keeps_the_base_s_prefix_list_where_the_source_s_shares_none(
+    option: str,
+) -> None:
+    from automated_security_helper.config.restrictions_kept import keep_restrictions
+
+    held, other = LISTS[option]
+    base = _mcp_document({option: held})
+    source = _mcp_document({option: [other]})
+
+    keep_restrictions(base, source)
+
+    assert getattr(_mcp(base), option) == held
+
+
+@pytest.mark.parametrize("option", LISTS)
+def test_keep_restrictions_takes_only_the_source_s_prefixes_under_the_base_s(
+    option: str,
+) -> None:
+    from automated_security_helper.config.restrictions_kept import keep_restrictions
+
+    held, other = LISTS[option]
+    base = _mcp_document({option: held})
+    source = _mcp_document({option: [NARROWER[option], other]})
+
+    keep_restrictions(base, source)
+
+    assert getattr(_mcp(base), option) == [NARROWER[option]]
+
+
+def test_a_file_in_another_checkout_cannot_add_misconfig_to_an_ash_config_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _two_operator_files(
+        tmp_path,
+        monkeypatch,
+        ASH_CONFIG_VULN_ONLY,
+        CHECKOUT_MISCONFIG_AND_LICENSE,
+        REPOSITORY_SILENT,
+    )
+
+    # The default list less misconfig, which the file outside every checkout left out.
+    assert _option(config, "trivy-repo", "scanners") == ["vuln", "secret", "license"]
+
+
+@pytest.mark.parametrize(
+    ("checkout_text", "expected"),
+    [
+        pytest.param(CHECKOUT_OTHER_HOST, [P], id="leaves-it-out"),
+        pytest.param(
+            CHECKOUT_NARROWER_AND_OTHER_HOST,
+            [NARROWER["remote_url_prefixes"]],
+            id="narrows-it",
+        ),
+    ],
+)
+def test_a_file_in_another_checkout_cannot_move_an_ash_config_base_s_prefixes_to_another_host(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ash_log: List[logging.LogRecord],
+    checkout_text: str,
+    expected: List[str],
+) -> None:
+    config = _two_operator_files(
+        tmp_path, monkeypatch, ASH_CONFIG_P, checkout_text, REPOSITORY_SILENT
+    )
+
+    assert _mcp(config).remote_url_prefixes == expected
+    assert not [w for w in _warnings(ash_log) if "remote_url_prefixes" in w]
+
+
+def test_two_operator_files_in_checkouts_narrow_a_prefix_list_to_what_both_admit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The keeper runs for the trusted_config_path file first and for ASH_CONFIG's
+    # second; the second file's list may not replace the first's narrowing.
+    config = _two_operator_files(
+        tmp_path,
+        monkeypatch,
+        ASH_CONFIG_NARROWER_AND_THIRD,
+        CHECKOUT_P_AND_OTHER_HOST,
+        REPOSITORY_SILENT,
+        ash_config_in_checkout=True,
+    )
+
+    assert _mcp(config).remote_url_prefixes == [NARROWER["remote_url_prefixes"]]
+
+
+@pytest.mark.parametrize("option", LISTS)
+def test_control_keep_restrictions_narrows_a_base_list_to_the_entries_under_the_source_s(
+    option: str,
+) -> None:
+    from automated_security_helper.config.restrictions_kept import keep_restrictions
+
+    held, other = LISTS[option]
+    base = _mcp_document({option: held + [other]})
+    source = _mcp_document({option: held})
+
+    keep_restrictions(base, source)
+
+    assert getattr(_mcp(base), option) == held
+
+
+def test_control_keep_restrictions_drops_from_the_base_s_scanners_list_what_the_source_s_lacks() -> (
+    None
+):
+    from automated_security_helper.config.restrictions_kept import keep_restrictions
+
+    base = _loaded({})
+    source = _config_with("trivy-repo", "scanners", ["secret", "license"])
+
+    keep_restrictions(base, source)
+
+    assert _option(base, "trivy-repo", "scanners") == ["secret", "license"]
+
+
+@pytest.mark.parametrize("option", LISTS)
+def test_control_keep_restrictions_takes_the_source_s_list_over_an_empty_base_list(
+    option: str,
+) -> None:
+    from automated_security_helper.config.restrictions_kept import keep_restrictions
+
+    held, _other = LISTS[option]
+    base = _mcp_document(None)
+    source = _mcp_document({option: held})
+
+    keep_restrictions(base, source)
+
+    assert getattr(_mcp(base), option) == held
+
+
+def test_control_keep_restrictions_narrows_an_empty_base_scanners_list_to_the_source_s() -> (
+    None
+):
+    from automated_security_helper.config.restrictions_kept import keep_restrictions
+
+    base = _config_with("trivy-repo", "scanners", [])
+    source = _config_with("trivy-repo", "scanners", ["secret"])
+
+    keep_restrictions(base, source)
+
+    assert _option(base, "trivy-repo", "scanners") == ["secret"]
+
+
+@pytest.mark.parametrize("option", LISTS)
+def test_control_keep_restrictions_leaves_a_base_list_the_source_writes_empty(
+    option: str,
+) -> None:
+    from automated_security_helper.config.restrictions_kept import keep_restrictions
+
+    held, _other = LISTS[option]
+    base = _mcp_document({option: held})
+    source = _mcp_document({option: []})
+
+    keep_restrictions(base, source)
+
+    assert getattr(_mcp(base), option) == held
