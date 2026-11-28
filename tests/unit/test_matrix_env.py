@@ -8,9 +8,10 @@ purpose of each extra), so the module declares them once and these tests bind ea
 declaration to what it describes. A collector that accepted any workflow, any method and
 any extra would pass every positive test below, so the tests first plant what must be
 refused (an install method no channel row names, an extra with no purpose, a runner
-label F2 does not list, a job the reader cannot read) and then show the shipped tree
-passes. The CI evidence is read only through scripts/_ci_matrix.py, and every test that
-plants a change to a workflow edits a copy of it in a temporary tree.
+label the CI matrix reader does not list, a job the reader cannot read) and then show
+the shipped tree passes. The CI evidence is read only through scripts/_ci_matrix.py,
+and every test that plants a change to a workflow edits a copy of it in a temporary
+tree.
 
 Each test imports the script it checks inside the test, so a script that is missing
 fails its own tests and no others.
@@ -282,7 +283,7 @@ def test_declared_status_and_ci_evidence_never_share_a_column(shipped):
 
 
 # ---------------------------------------------------------------------------
-# CI evidence: the cell, the runner labels and F2
+# CI evidence: the cell, the runner labels and the CI matrix reader
 # ---------------------------------------------------------------------------
 
 
