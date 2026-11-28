@@ -7,7 +7,7 @@ selection leaves out is SKIPPED with ``not named by <flag>``, and a selection it
 exclusions cancel, or that names no scanner, is refused naming the flag. Every CLI run
 was named ``--scanners`` there, whichever flag it was given.
 
-Four groups of cells:
+Five groups of cells:
 
 * the names each origin's messages use, read where the scan phase and the refusals
   read them;
@@ -16,7 +16,9 @@ Four groups of cells:
   ``ScanPhase``) with only ``ScanPhase._execute_phase`` replaced, reading the origin
   it was called with, alone and beside the operator's ``default_scanners``;
 * the SKIPPED row a real scan phase writes with the origin a hop handed it;
-* the workspace's refusal, from the settings ``build_project_scan_settings`` makes.
+* the workspace's refusal, from the settings ``build_project_scan_settings`` makes;
+* the ``skipped_reason`` field's description, in the model and in the committed
+  schema generated from it, which says what a row may name.
 
 The controls are ``--scanners``, alone and beside ``--add-scanners``, which keep
 today's wording.
@@ -25,6 +27,7 @@ today's wording.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import List
 from unittest.mock import MagicMock, patch
@@ -32,6 +35,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 import typer
 
+import automated_security_helper
 from automated_security_helper.base.plugin_context import PluginContext
 from automated_security_helper.base.scanner_plugin import (
     ScannerPluginBase,
@@ -51,7 +55,10 @@ from automated_security_helper.core.scanner_selection import (
 from automated_security_helper.core.unified_metrics import (
     populate_metrics_from_unified_source,
 )
-from automated_security_helper.models.asharp_model import AshAggregatedResults
+from automated_security_helper.models.asharp_model import (
+    AshAggregatedResults,
+    ScannerTargetStatusInfo,
+)
 from automated_security_helper.schemas.sarif_schema_model import (
     Run,
     SarifReport,
@@ -375,3 +382,48 @@ def test_a_cli_workspace_refusal_names_the_flag_it_used(
     assert f"drop {allowlist} to run them all." in str(refused.value), str(
         refused.value
     )
+
+
+# ---------------------------------------------------------------------------
+# The field's description
+# ---------------------------------------------------------------------------
+
+
+def _model_skipped_reason() -> str:
+    return ScannerTargetStatusInfo.model_fields["skipped_reason"].description or ""
+
+
+def _schema_skipped_reason() -> str:
+    """Read from the package the code is imported from, as the schema tests read it."""
+    schema_file = Path(automated_security_helper.__file__).parent.joinpath(
+        "schemas", "AshAggregatedResults.json"
+    )
+    schema = json.loads(schema_file.read_text(encoding="utf-8"))
+    properties = schema["$defs"]["ScannerTargetStatusInfo"]["properties"]
+    return properties["skipped_reason"]["description"]
+
+
+SKIPPED_REASON_DESCRIPTIONS = {
+    "model-description": _model_skipped_reason,
+    "committed-schema": _schema_skipped_reason,
+}
+
+
+@pytest.mark.parametrize("source", sorted(SKIPPED_REASON_DESCRIPTIONS))
+@pytest.mark.parametrize(
+    "flag",
+    ["--only-scanners", "--add-scanners", "--scanners"],
+    ids=lambda flag: flag.lstrip("-"),
+)
+def test_the_skipped_reason_field_names_every_flag_a_row_may_name(flag, source):
+    """``--scanners`` is the control; the other two are the flags a CLI scan is
+    given today, which its rows now name."""
+    text = SKIPPED_REASON_DESCRIPTIONS[source]()
+
+    assert re.search(rf"(?<![\w-]){re.escape(flag)}(?![\w-])", text), text
+
+
+def test_the_committed_schema_carries_the_skipped_reason_description():
+    """The schema is written from the model, so a description that differs is a
+    schema that was not generated again."""
+    assert _schema_skipped_reason() == _model_skipped_reason()
