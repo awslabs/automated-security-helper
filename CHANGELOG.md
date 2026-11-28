@@ -177,8 +177,22 @@
   an error is now named by its type. Any other error is logged with the characters
   of its own text, as before unless the error's class defines its own `__format__`.
   A refusal that names a file it could not read, for an error that names that same
-  file, now names an error whose message cannot be rendered by its type and leaves
-  out a second file whose name cannot be rendered, instead of raising.
+  file, now builds its text from the error's message as `str()` renders it and the
+  second file's name as given: a message that cannot be rendered names the error by
+  its type instead of raising, and a second file is left out only when its path
+  cannot be decoded. Where ASH also renders that error with `error_text`, as it does
+  before it refuses a configuration file it could not load and when it shows a
+  refusal raised from that error, that render still raises for an error whose
+  message or second file cannot be rendered, until #1236 makes `error_text` total
+  for such an error.
+
+- **A message built around `error_text`'s result says the error's own words.** An
+  error's `__str__` may return a `str` subclass, and `error_text`, which renders the
+  errors ASH logs and reports, handed that value back when it changed nothing in the
+  text. An f-string formats such a value through the subclass's own `__format__`, and
+  `str.__format__` through its own `__str__`, so a message built around it could say
+  other words, or raise in place of the failure it reports. `error_text` now hands
+  back an exact `str` holding those characters.
 
 - **`ash report` honors every `--config-overrides` spelling of the deduplication
   settings.** An override that sets `global_settings.deduplication.annotate` or

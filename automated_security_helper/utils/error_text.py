@@ -114,11 +114,21 @@ def _own_text(error: BaseException) -> str:
 
     The printers here report an error; one whose message cannot be rendered
     must not replace the error it is reporting with the renderer's own.
+
+    The result is an exact ``str``, so every reader of it gets one. ``__str__``
+    may return a ``str`` subclass, and an f-string formats one through the
+    subclass's own ``__format__``, while ``str.__format__`` with an empty spec
+    calls the subclass's own ``__str__``: either can say other words or raise.
+    Such a result is copied with ``str.__str__``, which takes its characters and
+    calls neither.
     """
     try:
-        return str(error)
+        text = str(error)
     except Exception:  # noqa: BLE001 -- whatever the error's __str__ raised
         return _unrendered(error)
+    if type(text) is not str:
+        text = str.__str__(text)
+    return text
 
 
 def _unrendered(error: BaseException) -> str:
@@ -138,16 +148,11 @@ def own_error_text(error: BaseException) -> str:
     as given, no escape code removed, no value redacted), so an error whose text
     renders gives the characters of ``str(error)``.
 
-    The result is an exact ``str``. ``__str__`` may return a ``str`` subclass, and
-    an f-string formats one through the subclass's own ``__format__``, while
-    ``str.__format__`` with an empty spec calls the subclass's own ``__str__``:
-    either can say other words or raise. Such a result is copied with
-    ``str.__str__``, which takes its characters and calls neither.
+    The result is an exact ``str``: ``__str__`` may return a ``str`` subclass,
+    whose own ``__format__`` or ``__str__`` an f-string would call, and
+    ``_own_text`` copies such a result with ``str.__str__``, which calls neither.
     """
-    text = _own_text(error)
-    if type(text) is not str:
-        text = str.__str__(text)
-    return text
+    return _own_text(error)
 
 
 def _with_carried_values(error: BaseException, values: Iterable[str]) -> List[str]:
@@ -320,22 +325,30 @@ def _described(error: BaseException, values: Iterable[str], counted: bool) -> st
 
 
 def os_error_without_named_file(e: OSError, named: "os.PathLike[str] | str") -> str:
-    """``error_text(e)``, without the OSError's own filename when it names
-    ``named``: a message built around it already names that file
-    (``could not read <file>: ...``), so the error's copy said it twice.
+    """``e``'s text, for a message that already names the file ``named``
+    (``could not read <file>: ...``).
 
-    The rest of Python's own text is kept: the code as Python heads it
-    (``[WinError N]`` where the error carries a Windows error code, ``[Errno N]``
-    otherwise) and the second file of a two-file error (``-> 'other'``), as given.
-    An error whose filename is a file descriptor (an int) names no path, so its
-    text is ``error_text(e)`` as it is.
+    Where the error's filename names ``named`` and it carries a message
+    (``strerror``), the text is built here without that name, so a message built
+    around it does not name the file twice: the code as a head (``[WinError N]``
+    where the error carries a Windows error code, ``[Errno N]`` where it carries an
+    errno, none otherwise), the message as ``str()`` renders it, and for a two-file
+    error the second file's characters as given (``-> 'other'``), between the
+    quotes ``repr`` puts around such a name. The message and the second file's name
+    are copied into an exact ``str`` before they are joined or quoted, so an
+    f-string or ``repr`` there calls no method of a ``str`` subclass. Unlike
+    error_text, nothing here removes an escape code or redacts a value.
 
-    Where the error names ``named`` the text is built here: a ``strerror`` that
-    cannot be rendered (its own ``__str__`` raises) gives the line naming the
-    error by its type, and a second file whose name cannot be rendered is left
-    out, since the caller is reporting a failure and a raise here would replace
-    it; the code that heads the text is rendered without a guard. The branches
-    that return ``error_text(e)`` are only as total as error_text is.
+    A message whose ``str()`` raises gives the line naming the error by its type,
+    and a second file whose path cannot be decoded is left out: the caller is
+    reporting a failure, and a raise here would replace it. The first file's
+    decode is guarded against TypeError alone; the test that picks this branch
+    and the code that heads the text have no guard.
+
+    Every other error's text is ``error_text(e)``: one whose filename is not a
+    path (None, or a file descriptor) or whose decode raises TypeError, one with
+    no message, and one whose filename does not name ``named``. Those branches
+    are only as total as error_text is.
     """
     from pathlib import Path
 
@@ -356,14 +369,20 @@ def os_error_without_named_file(e: OSError, named: "os.PathLike[str] | str") -> 
     else:
         code = ""
     try:
-        text = f"{code}{e.strerror}"
+        message = str(e.strerror)
+        if type(message) is not str:
+            message = str.__str__(message)
     except Exception:  # noqa: BLE001 -- whatever the message's __str__ raised
         return _unrendered(e)
+    text = f"{code}{message}"
     other = e.filename2
     if isinstance(other, (str, bytes, os.PathLike)):
         try:
-            second: Optional[str] = _quoted_as_given(os.fsdecode(other))
-        except Exception:  # noqa: BLE001 -- whatever the second name's text raised
+            given = os.fsdecode(other)
+            if type(given) is not str:
+                given = str.__str__(given)
+            second: Optional[str] = _quoted_as_given(given)
+        except Exception:  # noqa: BLE001 -- whatever the second name's decode raised
             second = None
         if second is not None:
             text = f"{text} -> {second}"

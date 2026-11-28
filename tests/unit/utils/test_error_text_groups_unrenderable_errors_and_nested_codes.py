@@ -253,22 +253,6 @@ def test_a_message_that_cannot_be_rendered_names_the_os_error_by_its_type():
     assert asked == [("__str__", message)], asked
 
 
-@pytest.mark.parametrize("method", ["__str__", "__repr__"])
-def test_a_second_file_that_cannot_be_rendered_is_left_out(method):
-    # Red before the fix: the second file's name was quoted under a guard that
-    # caught TypeError only, and quoting it calls the name's __repr__ and then
-    # its __str__, so a name whose own method raises made it raise that, past the
-    # guard.
-    asked: list = []
-    error = OSError(2, "No such file or directory", "f")
-    error.filename2 = _a_name_that_cannot_be_rendered(method, asked)
-
-    assert os_error_without_named_file(error, "f") == (
-        "[Errno 2] No such file or directory"
-    )
-    assert asked == [(method, error.filename2)], asked
-
-
 class _AnOSErrorWithItsOwnText(OSError):
     """An OSError whose own ``__str__`` returns its one argument as it is."""
 
@@ -297,6 +281,100 @@ def _a_text_of_a_str_subclass(method: str, asked: list, text: str) -> str:
     return _Text(text)
 
 
+def _a_text_whose_format_raises(asked: list, text: str) -> str:
+    """*text*, as an instance of a str subclass whose own ``__format__`` records
+    its call in ``asked`` and raises; its ``__str__`` is ``str``'s."""
+
+    class _Text(str):
+        __slots__ = ()
+
+        def __format__(self, spec: str) -> str:
+            asked.append("__format__")
+            raise ValueError("a planted __format__")
+
+    return _Text(text)
+
+
+@pytest.mark.parametrize(
+    "plant",
+    [
+        pytest.param(None, id="an-exact-str"),
+        pytest.param("__format__", id="a-subclass-whose-format-says-other-words"),
+        pytest.param("__format__ raises", id="a-subclass-whose-format-raises"),
+    ],
+)
+def test_a_message_is_rendered_as_str_renders_it(plant):
+    # Red before the fix: os_error_without_named_file formatted the message in
+    # an f-string, which formats a str subclass through its own __format__. So
+    # the text said that method's words, or, when it raised, named the error by
+    # its type, though str() renders the message.
+    asked: list = []
+    message = "No such file or directory"
+    if plant == "__format__":
+        message = _a_text_of_a_str_subclass(plant, asked, message)
+    elif plant is not None:
+        message = _a_text_whose_format_raises(asked, message)
+    error = OSError(2, message, "a")
+
+    assert os_error_without_named_file(error, "a") == (
+        "[Errno 2] No such file or directory"
+    )
+    assert asked == [], asked
+
+
+@pytest.mark.parametrize(
+    "plant",
+    [
+        pytest.param(None, id="an-exact-str"),
+        pytest.param("__format__", id="a-subclass-whose-format-says-other-words"),
+        pytest.param("__format__ raises", id="a-subclass-whose-format-raises"),
+        pytest.param("__str__", id="a-subclass-whose-str-raises"),
+        pytest.param("__repr__", id="a-subclass-whose-repr-raises"),
+    ],
+)
+def test_a_second_file_is_quoted_from_its_characters(plant):
+    # Red before the fix: the second file's name was quoted with repr, which
+    # calls a str subclass's own __repr__, and in an f-string, which formats
+    # one through its own __format__ (str.__format__ with an empty spec calls
+    # its own __str__). So the text said other words, or left the name out
+    # when one of those raised, though its characters could be quoted as given.
+    asked: list = []
+    name = "f"
+    if plant == "__format__":
+        name = _a_text_of_a_str_subclass(plant, asked, name)
+    elif plant == "__format__ raises":
+        name = _a_text_whose_format_raises(asked, name)
+    elif plant is not None:
+        name = _a_name_that_cannot_be_rendered(plant, asked)
+    error = OSError(2, "No such file or directory", "a")
+    error.filename2 = name
+
+    assert os_error_without_named_file(error, "a") == (
+        "[Errno 2] No such file or directory -> 'f'"
+    )
+    assert asked == [], asked
+
+
+def test_a_second_file_whose_path_cannot_be_decoded_is_left_out():
+    # The control the fix keeps: a second file whose path cannot be decoded
+    # (its __fspath__ raises) is left out, and the text still reports the
+    # failure.
+    asked: list = []
+
+    class _Path:
+        def __fspath__(self) -> str:
+            asked.append("__fspath__")
+            raise ValueError("no path for this name")
+
+    error = OSError(2, "No such file or directory", "a")
+    error.filename2 = _Path()
+
+    assert os_error_without_named_file(error, "a") == (
+        "[Errno 2] No such file or directory"
+    )
+    assert asked == ["__fspath__"], asked
+
+
 @pytest.mark.parametrize(
     "method",
     [
@@ -322,4 +400,112 @@ def test_own_error_text_is_an_exact_str_of_the_errors_characters(method):
 
     assert type(own) is str, type(own)
     assert f"{own}; it is left in place" == "held open; it is left in place"
+    assert asked == [], asked
+
+
+OWN_TEXTS = pytest.mark.parametrize(
+    "method",
+    [
+        pytest.param(None, id="an-exact-str"),
+        pytest.param("__format__", id="a-subclass-whose-format-says-other-words"),
+        pytest.param("__str__", id="a-subclass-whose-str-raises"),
+    ],
+)
+
+
+def _an_error_whose_text_is(method: str | None, asked: list) -> OSError:
+    """An OSError whose own ``__str__`` returns ``held open``: an exact str when
+    ``method`` is None, else the str subclass ``_a_text_of_a_str_subclass``
+    plants ``method`` on."""
+    text = "held open"
+    if method is not None:
+        text = _a_text_of_a_str_subclass(method, asked, text)
+    return _AnOSErrorWithItsOwnText(text)
+
+
+@OWN_TEXTS
+def test_error_text_is_an_exact_str_of_the_errors_characters(method):
+    # Red before the fix: error_text gave back what the error's __str__
+    # returned (_own_text kept it, and _described returns it when nothing in it
+    # is rewritten), here an instance of a str subclass. An f-string formats a
+    # str subclass through its own __format__, and str.__format__ with an empty
+    # spec calls its own __str__, so a message built around the text said other
+    # words or raised.
+    asked: list = []
+
+    shown = error_text(_an_error_whose_text_is(method, asked))
+
+    assert type(shown) is str, type(shown)
+    assert f"{shown}; it is left in place" == "held open; it is left in place"
+    assert asked == [], asked
+
+
+@OWN_TEXTS
+def test_a_text_delegated_for_an_error_naming_no_file_is_an_exact_str(method):
+    # Red before the fix: for an error that names no file (its filename is
+    # None), os_error_without_named_file returns error_text(e), which gave back
+    # what the error's __str__ returned, a str subclass here, for the caller's
+    # f-string to format through the subclass's own methods.
+    asked: list = []
+
+    shown = os_error_without_named_file(_an_error_whose_text_is(method, asked), "f")
+
+    assert type(shown) is str, type(shown)
+    assert f"could not read f: {shown}" == "could not read f: held open"
+    assert asked == [], asked
+
+
+@OWN_TEXTS
+def test_a_text_delegated_for_an_error_naming_another_file_is_an_exact_str(method):
+    # Red before the fix: for an error that names another file,
+    # os_error_without_named_file returns error_text(e), which gave back what
+    # the error's __str__ returned, a str subclass here, for the caller's
+    # f-string to format through the subclass's own methods.
+    asked: list = []
+    error = _an_error_whose_text_is(method, asked)
+    error.strerror = "No such file or directory"
+    error.filename = "other"
+
+    shown = os_error_without_named_file(error, "f")
+
+    assert type(shown) is str, type(shown)
+    assert f"could not read f: {shown}" == "could not read f: held open"
+    assert asked == [], asked
+
+
+@OWN_TEXTS
+def test_log_unexpected_error_logs_the_characters_after_its_context(method):
+    # Red before the fix: log_unexpected_error put error_text's result after the
+    # context in an f-string, and error_text gave back what the error's __str__
+    # returned, a str subclass here, so the f-string called the subclass's own
+    # __format__ (other words) or, through str.__format__, its own __str__ (a
+    # raise out of log_unexpected_error).
+    asked: list = []
+    logger = MagicMock()
+
+    log_unexpected_error(
+        logger, _an_error_whose_text_is(method, asked), context="Error in a tool"
+    )
+
+    (message,), _kwargs = logger.error.call_args
+    assert message == "Error in a tool: held open", message
+    assert asked == [], asked
+
+
+@OWN_TEXTS
+def test_traceback_text_falls_back_to_the_errors_characters(monkeypatch, method):
+    # Red before the fix: when traceback.format_exception fails, traceback_text
+    # builds the error's line with an f-string around _described, which gave
+    # back what the error's __str__ returned, a str subclass here; so the line
+    # said other words, or traceback_text raised inside its fallback.
+    asked: list = []
+    stub = MagicMock(wraps=error_text_module.traceback)
+    stub.format_exception.side_effect = RuntimeError("no traceback for this error")
+    monkeypatch.setattr(error_text_module, "traceback", stub)
+
+    text = traceback_text(_an_error_whose_text_is(method, asked))
+
+    assert text == (
+        "Traceback (most recent call last):\n_AnOSErrorWithItsOwnText: held open\n"
+    )
     assert asked == [], asked
