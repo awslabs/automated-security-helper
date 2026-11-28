@@ -3980,3 +3980,16 @@ def test_the_sessions_are_the_runners_for_lanes_too(fixture_root, monkeypatch):
     findings = dc.check_markers([page], fixture_root)
     line = _line_of(text, "needs=network")
     _assert_reports(findings, "its session runs in lane", line)
+
+
+@pytest.mark.unit
+def test_a_variable_read_after_a_change_of_lane_names_the_lane(fixture_root):
+    """The session a change of lane starts holds only the runner's environment, so a
+    variable the block before it set is empty there, and the finding says why."""
+    text = _lane_page(
+        _echo(body="GREETING=hi"), _echo("run needs=network", 'echo "$GREETING"')
+    )
+    page = _write(fixture_root, "docs/page.md", text)
+    findings = dc.check_session_variables([page], fixture_root)
+    line = _line_of(text, 'echo "$GREETING"')
+    _assert_reports(findings, "because the lane changes", line)
