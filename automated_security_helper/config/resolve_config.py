@@ -95,6 +95,7 @@ from automated_security_helper.config.confinement_remedy import (
 from automated_security_helper.config.operator_paths import (
     SCANNER_RULES_OPTIONS,
     anchor_override_paths,
+    anchor_patch_operations,
     anchor_relative_paths as anchor_document_paths,
     the_operators_files,
 )
@@ -3005,12 +3006,14 @@ def resolve_config(
         config, trusted, tier_two_overrides, list(in_tree), source=tier_two_source
     )
     # The floors read the trusted base with the scanners and converters sections
-    # the operator's own chain files wrote merged over it, for the reason the
-    # reporters view above gives: where those files extend a repository file the
-    # trusted base is the defaults, and the floors replaced what the operator's
-    # own files wrote and named it as the repository's. Only the floors read it;
-    # the steps around them, the provenance record and the operator-paths record
-    # keep the trusted base.
+    # the operator's own chain files wrote, their own patch operations applied,
+    # merged over it, for the reason the reporters view above gives: where those
+    # files extend a repository file the trusted base is the defaults, or
+    # ASH_CONFIG's config, and the floors replaced what the operator's own files
+    # wrote and named it as the repository's; and where the trusted base is the
+    # operator's resolved chain, a section read without its patch would undo the
+    # operator's own patch. Only the floors read it; the steps around them, the
+    # provenance record and the operator-paths record keep the trusted base.
     floors_base = _with_operator_chain_plugins(
         trusted,
         view_chain,
@@ -4486,6 +4489,8 @@ def _operator_chain_sections(
     reads: Dict[Path, Any],
     environment_paths: Collection[Path],
     roots: int = 1,
+    *,
+    patches: bool = False,
 ) -> Dict[str, Any]:
     """The *segment* sections (``scanners`` or ``converters``) the operator's own
     chain files wrote, merged in chain order; empty when those files wrote none.
@@ -4497,6 +4502,15 @@ def _operator_chain_sections(
     onto the spelling *existing* (the keys of the base the sections are merged
     over) holds for it (``section_fold_key``), so it lands on the section the
     plugin reads instead of beside it.
+
+    With *patches*, each file's own ``patch`` operations are applied after its
+    sections, as the chain load applies them after the file: one under
+    ``/<segment>`` through ``_operator_patch_reporters`` with *segment* as its
+    section, one at the whole document by taking that document's *segment* in
+    place of what the walk holds (a ``remove`` there sets nothing), each value
+    anchored from the file's own directory
+    (``operator_paths.anchor_patch_operations``). Without it, for the scanner
+    files view, the sections are read as written.
     """
     from automated_security_helper.config.ash_config import section_fold_key
     from automated_security_helper.config.config_sources import deep_merge
@@ -4506,32 +4520,83 @@ def _operator_chain_sections(
         if isinstance(key, str):
             by_fold.setdefault(section_fold_key(key), key)
 
+    def settle(key: str) -> str:
+        return by_fold.get(section_fold_key(key), key)
+
+    def fold(sections: Dict[str, Any]) -> Dict[str, Any]:
+        folded: Dict[str, Any] = {}
+        for name, section in copy.deepcopy(sections).items():
+            target = settle(name) if isinstance(name, str) else name
+            folded[target] = (
+                deep_merge(folded[target], section) if target in folded else section
+            )
+        return folded
+
     merged: Dict[str, Any] = {}
     # warn=False: the reporters pass over the same chain already named a tree
     # that does not rebuild.
     for file in _operator_chain_occurrences(
         chain, repository_files, reads, environment_paths, warn=False, roots=roots
     ):
-        own = reads.get(Path(file).resolve())
-        if isinstance(own, dict):
-            # As the chain walk read the file for the configuration: each
-            # operator file's relative tool paths taken from its own directory
-            # (config/operator_paths.py). The raw parse held the path as
-            # written, which never equaled the anchored value the scanner
-            # passes, so an operator's relative tool path read as unnamed.
-            own = anchor_document_paths(own, Path(file).resolve().parent)
-        sections = own.get(segment) if isinstance(own, dict) else None
-        if not isinstance(sections, dict):
+        document = reads.get(Path(file).resolve())
+        if not isinstance(document, dict):
             continue
-        folded: Dict[str, Any] = {}
-        for name, section in copy.deepcopy(sections).items():
-            target = name
-            if isinstance(name, str):
-                target = by_fold.get(section_fold_key(name), name)
-            folded[target] = (
-                deep_merge(folded[target], section) if target in folded else section
+        directory = Path(file).resolve().parent
+        # As the chain walk read the file for the configuration: each
+        # operator file's relative tool paths taken from its own directory
+        # (config/operator_paths.py). The raw parse held the path as
+        # written, which never equaled the anchored value the scanner
+        # passes, so an operator's relative tool path read as unnamed.
+        sections = anchor_document_paths(document, directory).get(segment)
+        if isinstance(sections, dict):
+            merged = deep_merge(merged, fold(sections))
+        if patches:
+            merged = _sections_after_owned_patch(
+                merged,
+                segment,
+                anchor_patch_operations(document.get(PATCH_KEY), directory),
+                settle,
+                fold,
             )
-        merged = deep_merge(merged, folded)
+    return merged
+
+
+def _sections_after_owned_patch(
+    merged: Dict[str, Any],
+    segment: str,
+    operations: Any,
+    settle: Callable[[str], str],
+    fold: Callable[[Dict[str, Any]], Dict[str, Any]],
+) -> Dict[str, Any]:
+    """*merged*, the *segment* sections the owned files' walk holds, with one owned
+    file's ``patch`` *operations* applied in order.
+
+    The chain load applies a file's patch to the document that file and its bases
+    made, so the operations come after the file's own sections in the walk.
+    An operation at the whole document replaces that document: an ``add`` or
+    ``replace`` whose value is a mapping leaves the walk holding that value's
+    *segment* (folded as a file's own sections are, and nothing when the value has
+    none), and any other value, or a ``remove``, sets nothing, since a patch cannot
+    remove the whole document. Every other operation goes through
+    ``_operator_patch_reporters`` with *segment* as its section, which sets an
+    ``add`` or ``replace`` at its place, removes a place the walk holds, and drops
+    an operation aimed at a place only a repository file wrote, where the trusted
+    base's value then stands. The operations are the file's own, their values
+    anchored from its directory; the load applied them before, so none refuses
+    here.
+    """
+    for operation in operations if isinstance(operations, list) else ():
+        if not isinstance(operation, dict):
+            continue
+        if operation.get("path") == "":
+            value = operation.get("value")
+            if operation.get("op") in VALUE_WRITING_OPS and isinstance(value, dict):
+                replaced = value.get(segment)
+                merged = fold(replaced) if isinstance(replaced, dict) else {}
+            continue
+        merged = _operator_patch_reporters(
+            merged, [operation], settle, fold, section=segment
+        )
     return merged
 
 
@@ -4643,30 +4708,37 @@ def _with_operator_chain_plugins(
     environment_values: Sequence[str] = (),
 ) -> AshConfig:
     """*trusted* with the ``scanners`` and ``converters`` sections the operator's
-    own chain files wrote merged over it, for the operator's floors.
+    own chain files wrote, their own ``patch`` operations applied, merged over it,
+    for the operator's floors.
 
     The floors (``restrictions_kept.keep_operator_floors``) hold a config that
     is not the operator's to what the operator set. The trusted base is the
-    defaults whenever the operator's own chain extends a repository file
-    (``trusted_base_config``), so it holds nothing the operator's own files
-    wrote, and the floors took the defaults for the operator's values: they
-    replaced what those files wrote and named it as the repository's. This view
-    holds it. The files are the ones the operator reached, as for the reporter
-    view (:func:`_with_operator_chain_reporters`), and their sections are merged
-    over the base's in chain order (``_operator_chain_sections``). What only a
+    defaults, or the config of ASH_CONFIG's file outside every checkout, whenever
+    the operator's own chain extends a repository file (``trusted_base_config``),
+    so it holds nothing the operator's own files wrote, and the floors took the
+    defaults for the operator's values: they replaced what those files wrote and
+    named it as the repository's. This view holds it. The files are the ones the
+    operator reached, as for the reporter view
+    (:func:`_with_operator_chain_reporters`), and their sections are merged over
+    the base's in chain order (``_operator_chain_sections``). What only a
     repository file writes is not in it, so that is held as before.
 
-    It is *trusted* itself when those files wrote no such section, which is
-    every chain with no file of the operator's in it. Otherwise it is a copy, a
-    model and not a dump as ``_ScannerFileView`` is, because the floors replay
-    the operator's overrides onto it and read it with ``get_plugin_config``.
+    It is *trusted* itself when those files wrote or patched no such section,
+    which is every chain with no file of the operator's in it. Otherwise it is a
+    copy, a model and not a dump as ``_ScannerFileView`` is, because the floors
+    replay the operator's overrides onto it and read it with ``get_plugin_config``.
     Each section is merged by itself, so one that fails never empties the view:
     a built-in plugin's typed section is rebuilt with its own class from the
     merge of its dump and the file's section, and one that does not load keeps
     the base's; a plugin's section is merged into the segment's extras, where one
-    the base lacks is added. What is not taken: an owned file's ``patch``
-    operations. A value only such an operation wrote is held as not the
-    operator's, which errs toward the narrower value.
+    the base lacks is added. Each owned file's own ``patch`` operations under the
+    segment, and one at the whole document, are applied to what that file and its
+    bases wrote, anchored as the file's own values are
+    (``_operator_chain_sections`` with *patches*), so where the trusted base is
+    the operator's resolved chain (a workspace overlay, or an MCP client's
+    overrides over the operator's own chain) the view holds the patched value the
+    base holds. An operation aimed at a place only a repository file wrote is left
+    out, and the base's value stands there.
 
     *environment_values* (the resolved configuration's) join the base's, as for
     ``_with_operator_chain_scanners``: a value only an outer chain file's
@@ -4684,6 +4756,7 @@ def _with_operator_chain_plugins(
             reads,
             environment_paths,
             roots=roots,
+            patches=True,
         )
         if written:
             owned[name] = written

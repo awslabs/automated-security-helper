@@ -145,11 +145,13 @@
   config turns it on; trivy-repo's `misconfig` scanner, whose Terraform checks
   fetch the module sources a `.tf` file names, runs only when the operator's
   `scanners` list holds it; trivy's own `scanners` list is the operator's where it
-  leaves `vuln` out, so the vulnerability database is not downloaded; and syft's
-  sdist harvest stays off when the operator turns it off, with `max_sdist_mb` never
-  above the operator's. A value an in-tree config writes that would turn fetching
-  on is ignored with a warning; a delivered config that writes one of these options
-  is refused, as before, unless it writes the operator's own value.
+  leaves `vuln` out, so the vulnerability database is not downloaded (under an
+  operator's own config that extends a file in the scanned tree, where a file there
+  replaced the operator's list, trivy still runs its default set, as before); and
+  syft's sdist harvest stays off when the operator turns it off, with `max_sdist_mb`
+  never above the operator's. A value an in-tree config writes that would turn
+  fetching on is ignored with a warning; a delivered config that writes one of these
+  options is refused, as before, unless it writes the operator's own value.
 - **checkov, grype, syft and the sdist-lock-harvester converter stay off when the
   operator turns them off,** and trivy-repo's `scanners` list loses `vuln` when the
   operator's list lacks it, since each fetches from the network when it runs online.
