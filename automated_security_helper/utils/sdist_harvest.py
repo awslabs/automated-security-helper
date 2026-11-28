@@ -66,6 +66,7 @@ import math
 import re
 import tarfile
 import tomllib
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import (
@@ -88,6 +89,15 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from automated_security_helper.schemas.cyclonedx_bom_1_6_schema import (
         CycloneDXReport,
     )
+
+# An interpreter built without lzma opens no xz sdist at all (tarfile's xzopen
+# refuses one), so there is then no LZMAError for a copy's read to raise.
+try:
+    from lzma import LZMAError
+except ImportError:  # pragma: no cover - interpreters built without lzma
+    _LZMA_READ_ERRORS: Tuple[type[BaseException], ...] = ()
+else:
+    _LZMA_READ_ERRORS = (LZMAError,)
 
 #: The directory, under the harvester's converted output, that every harvested
 #: lockfile lands in: ``sdist-locks/<package-name>/<version>/<lockfile>`` for a
@@ -692,6 +702,21 @@ def _over_the_copy_bounds(
     )
 
 
+#: What one lockfile copy's read can raise once the member walk has read cleanly,
+#: and for which that copy alone is dropped and named: ``tarfile.ReadError`` (a
+#: short read), ``OSError`` (the archive file's own seek or read,
+#: ``gzip.BadGzipFile`` and bz2's data error), ``EOFError`` (a gzip, bz2 or xz
+#: stream cut before its end), ``zlib.error`` (corrupt deflate data) and, when the
+#: interpreter has lzma, ``lzma.LZMAError`` (corrupt xz data).
+_COPY_READ_ERRORS: Tuple[type[BaseException], ...] = (
+    tarfile.ReadError,
+    OSError,
+    EOFError,
+    zlib.error,
+    *_LZMA_READ_ERRORS,
+)
+
+
 def _read_copies(
     archive: tarfile.TarFile,
     basename: str,
@@ -703,8 +728,8 @@ def _read_copies(
     The first and the last are always read; the others are read in archive order
     within MAX_LOCKFILE_COPIES and MAX_LOCKFILE_COPIES_BYTES. A copy whose bytes
     equal an earlier copy's adds nothing and is dropped; each copy that is not
-    read is named. A copy whose read raises ``tarfile.ReadError`` or ``OSError`` is
-    dropped and named, and the other copies are still read.
+    read is named. A copy whose read raises one of ``_COPY_READ_ERRORS`` is dropped
+    and named, and the other copies are still read.
     """
     last = len(usable) - 1
     chosen = {0, last}
@@ -726,12 +751,18 @@ def _read_copies(
         member = usable[index]
         try:
             content = _read_member(archive, member, report)
-        except (tarfile.ReadError, OSError) as error:
+        except _COPY_READ_ERRORS as error:
             # One copy whose read fails is dropped and named, and the other copies
-            # are still read; the line gives the error's type name, never its text.
+            # are still read. The line names the error's type the way a traceback
+            # does (its module, then its name, for a type outside builtins), never
+            # its text.
+            kind = type(error)
+            shown = kind.__qualname__
+            if kind.__module__ not in ("__main__", "builtins"):
+                shown = f"{kind.__module__}.{shown}"
             report.log(
                 f"member '{member.name}' copy {index + 1} is not harvested: "
-                f"reading it raised {type(error).__name__}"
+                f"reading it raised {shown}"
             )
             continue
         if content is None:

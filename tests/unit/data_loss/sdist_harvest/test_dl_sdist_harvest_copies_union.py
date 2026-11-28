@@ -785,7 +785,7 @@ def test_a_middle_copy_whose_read_fails_is_dropped_and_the_others_are_merged(
     assert raised == [2]
     assert written == ["go.sum"]
     assert (out / "go.sum").read_bytes() == GO_ONE + GO_OTHER
-    _assert_the_failed_copy_is_named(capture, GO_NAME, 2, "ReadError")
+    _assert_the_failed_copy_is_named(capture, GO_NAME, 2, "tarfile.ReadError")
 
 
 def test_a_last_copy_whose_read_fails_is_dropped_and_the_others_are_merged(
@@ -819,7 +819,7 @@ def test_a_first_copy_whose_read_fails_is_dropped_and_the_others_are_merged(
     assert raised == [1]
     assert written == ["Cargo.lock"]
     assert (out / "Cargo.lock").read_bytes() == MERGED_CARGO
-    _assert_the_failed_copy_is_named(capture, CARGO_NAME, 1, "ReadError")
+    _assert_the_failed_copy_is_named(capture, CARGO_NAME, 1, "tarfile.ReadError")
 
 
 def test_a_copy_whose_read_fails_leaves_the_other_lockfiles_harvested(
@@ -844,7 +844,7 @@ def test_a_copy_whose_read_fails_leaves_the_other_lockfiles_harvested(
     assert written == ["Cargo.lock", "package-lock.json"]
     assert (out / "Cargo.lock").read_bytes() == CARGO_BOTH
     assert (out / "package-lock.json").read_bytes() == _npm(NPM_BOTH)
-    _assert_the_failed_copy_is_named(capture, CARGO_NAME, 2, "ReadError")
+    _assert_the_failed_copy_is_named(capture, CARGO_NAME, 2, "tarfile.ReadError")
 
 
 def test_an_error_that_is_not_a_read_error_still_leaves_the_harvest(
