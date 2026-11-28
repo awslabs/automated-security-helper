@@ -1317,7 +1317,7 @@ class TestLinksLeavingTheTree:
         _run(scanner, FakeKics(), monkeypatch)
         assert set(_listed(scanner)) == {"link.tf"}
         converted = tmp_path / "out" / "converted"
-        converted.mkdir(parents=True)
+        converted.mkdir(parents=True, exist_ok=True)
         (converted / "x.tf").write_text('resource "aws_s3_bucket" "b" {}\n')
 
         _run(
