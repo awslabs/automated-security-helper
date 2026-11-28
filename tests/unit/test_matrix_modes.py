@@ -1184,16 +1184,28 @@ def test_every_declared_fact_is_consulted_when_the_matrices_are_collected(
     monkeypatch.setattr(m, "_registers", lambda: cached_registers)
     monkeypatch.setattr(m, "read_workflows", lambda _root: cached_workflows)
     assert m.COLLECTOR.collect(context(tree)), "the control must collect first"
-    for where, fact in m.declared_facts():
+    facts = m.declared_facts()
+    for where, fact in facts:
         path = tree / fact.path
         original = path.read_text(encoding="utf-8")
-        path.write_text(original.replace(fact.needle, "gone"), encoding="utf-8")
+        edited = original.replace(fact.needle, "gone")
+        # Two rows can rest on one sentence of one file, so the refusal may name either.
+        broken = [
+            name
+            for name, other in facts
+            if other.path == fact.path and other.needle not in edited
+        ]
+        path.write_text(edited, encoding="utf-8")
         try:
             with pytest.raises(model().ModelError) as error:
                 m.COLLECTOR.collect(context(tree))
         finally:
             path.write_text(original, encoding="utf-8")
-        assert where in str(error.value), (where, str(error.value))
+        assert where in broken, where
+        assert any(name in str(error.value) for name in broken), (
+            where,
+            str(error.value),
+        )
 
 
 def test_the_scanner_registers_that_cannot_be_read_are_refused_naming_the_cause(
