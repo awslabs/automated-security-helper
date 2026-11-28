@@ -40,6 +40,7 @@ from pathlib import Path
 import pytest
 
 from automated_security_helper.core.exceptions import ReasonCode
+from automated_security_helper.utils import cdk_nag_wrapper
 from automated_security_helper.utils.cdk_nag_wrapper import (
     _violations_from_validation_report,
 )
@@ -279,3 +280,18 @@ def test_control_a_directory_at_the_path_keeps_no_code(tmp_path):
         "Could not parse cdk-nag validation report"
     ), failure
     assert _code_of(failure) is None
+
+
+def test_the_wrapper_spells_its_codes_as_the_reason_codes_they_name():
+    """``utils`` may not import ``core``, where ``ReasonCode`` is, so the strings are the
+    wrapper's own and are held equal to the codes here."""
+    assert cdk_nag_wrapper.REPORT_NOT_WRITTEN == ReasonCode.RESULTS_NOT_WRITTEN
+    assert cdk_nag_wrapper.REPORT_EMPTY == ReasonCode.RESULTS_EMPTY
+    assert cdk_nag_wrapper.REPORT_UNREADABLE == ReasonCode.RESULTS_UNREADABLE
+    assert cdk_nag_wrapper.REPORT_NO_RUN == ReasonCode.RESULTS_NO_RUN
+    assert cdk_nag_wrapper.REPORT_FAILURE_CODES == {
+        ReasonCode.RESULTS_NOT_WRITTEN,
+        ReasonCode.RESULTS_EMPTY,
+        ReasonCode.RESULTS_UNREADABLE,
+        ReasonCode.RESULTS_NO_RUN,
+    }

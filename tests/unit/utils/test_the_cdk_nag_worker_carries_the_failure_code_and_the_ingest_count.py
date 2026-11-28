@@ -6,7 +6,7 @@ template, and two parts of it were lost on the way:
 * The reason code of a failure that is the validation report's own. The failure crosses
   as text, so the scanner could not give the template's row the code the report reader
   had chosen. ``failure_code`` now crosses beside it, as the code's string, and is read
-  back as a code only when it names one this build defines.
+  back as a code only when it names one the wrapper gives a failed report.
 * The count of results a template's report held, when the report needed no repair. The
   record's summary is None for a record with no note, the answer sent that None, and the
   parent reads None as no record. So a scan that summed its templates' counts came up
@@ -103,6 +103,9 @@ def test_a_stand_in_response_with_no_code_field_is_answered_with_none():
     [
         pytest.param("not_a_code", id="a string that is no code"),
         pytest.param("RESULTS_EMPTY", id="the name of a code, not its value"),
+        pytest.param(
+            ReasonCode.TIMED_OUT, id="a code of this build the wrapper does not give"
+        ),
         pytest.param("", id="an empty string"),
         pytest.param(7, id="a number"),
         pytest.param(True, id="a boolean"),

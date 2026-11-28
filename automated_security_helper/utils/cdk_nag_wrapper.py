@@ -13,7 +13,6 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Dict, List, Literal, Sequence
 
-from automated_security_helper.core.exceptions import ReasonCode
 from automated_security_helper.schemas.sarif_schema_model import (
     ArtifactContent,
     ArtifactLocation,
@@ -49,6 +48,19 @@ from automated_security_helper.utils.subprocess_utils import (
     lookup_for_scan,
     names_a_location,
     started_from_working_directory,
+)
+
+#: Why a validation report could not be graded, as the strings of the ``ReasonCode``
+#: values the scanner files for it. ``ReasonCode`` lives in ``core``, which ``utils`` may
+#: not import, so this module spells the four it gives and a test holds each equal to
+#: its code.
+REPORT_NOT_WRITTEN = "results_not_written"
+REPORT_EMPTY = "results_empty"
+REPORT_UNREADABLE = "results_unreadable"
+REPORT_NO_RUN = "results_no_run"
+#: Every code this module gives a failure, for a reader that takes one from outside it.
+REPORT_FAILURE_CODES = frozenset(
+    {REPORT_NOT_WRITTEN, REPORT_EMPTY, REPORT_UNREADABLE, REPORT_NO_RUN}
 )
 
 
@@ -87,9 +99,10 @@ class CdkNagWrapperResponse:
     the wrapper's own record of the pack's completed ``validate()`` -- see
     :func:`_build_nag_pack` and :func:`_violations_from_validation_report`.
 
-    ``failure_code`` is the reason code (a ``ReasonCode`` value) that says why the
-    validation report could not be graded, for a failure that is the report's own: no
-    file was written, it holds nothing, it cannot be read, or it names no pack that ran.
+    ``failure_code`` is the reason code (one of ``REPORT_FAILURE_CODES``, each a
+    ``ReasonCode`` value) that says why the validation report could not be graded, for
+    a failure that is the report's own: no file was written, it holds nothing, it
+    cannot be read, or it names no pack that ran.
     It is None for every other failure (the template could not be modeled, no pack was
     registered, a pack reported failure while others evaluated the template, cdk-nag
     could not be imported), and for a response with no failure. It is kept beside
@@ -1165,8 +1178,8 @@ def _unparsable_report_code(error: BaseException, text: str | None) -> str | Non
     if isinstance(error, OSError):
         return None
     if text is not None and not text.removeprefix(_BOM_TEXT).strip():
-        return ReasonCode.RESULTS_EMPTY
-    return ReasonCode.RESULTS_UNREADABLE
+        return REPORT_EMPTY
+    return REPORT_UNREADABLE
 
 
 def _violations_from_validation_report(
@@ -1270,7 +1283,7 @@ def _violations_from_validation_report(
         # nowhere reads as absent above, and is something to look at, so it has no code.
         return {}, _ReportFailure.of(
             reason,
-            None if os.path.lexists(report_path) else ReasonCode.RESULTS_NOT_WRITTEN,
+            None if os.path.lexists(report_path) else REPORT_NOT_WRITTEN,
         )
 
     # What the file held, kept for the code a failed parse is given: an empty file and a
@@ -1297,10 +1310,7 @@ def _violations_from_validation_report(
         # ``null`` is what a file with nothing to say decodes to, as the scanner
         # template reads it; any other value is a document of the wrong kind.
         return {}, _ReportFailure.of(
-            reason,
-            ReasonCode.RESULTS_EMPTY
-            if report is None
-            else ReasonCode.RESULTS_UNREADABLE,
+            reason, REPORT_EMPTY if report is None else REPORT_UNREADABLE
         )
 
     per_pack: Dict[str, List[_NagFinding]] = {}
@@ -1324,7 +1334,7 @@ def _violations_from_validation_report(
             "from it."
         )
         ASH_LOGGER.error(reason)
-        return {}, _ReportFailure.of(reason, ReasonCode.RESULTS_UNREADABLE)
+        return {}, _ReportFailure.of(reason, REPORT_UNREADABLE)
     for plugin_index, plugin_report in enumerate(plugin_reports):
         if not isinstance(plugin_report, Mapping):
             # Said out loud, as every other unreadable piece of the report is: an
@@ -1635,7 +1645,7 @@ def _violations_from_validation_report(
         )
         ASH_LOGGER.error(reason)
         # A report with no pack that ran is this format's report with no run.
-        return per_pack, _ReportFailure.of(reason, ReasonCode.RESULTS_NO_RUN)
+        return per_pack, _ReportFailure.of(reason, REPORT_NO_RUN)
     missing = [
         name
         for name in (expected_plugins or ())

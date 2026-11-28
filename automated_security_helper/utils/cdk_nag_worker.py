@@ -473,19 +473,16 @@ def _replay_logs(answer: Dict[str, Any]) -> None:
 
 
 def _reason_code_named(value: Any) -> Optional[str]:
-    """The ``ReasonCode`` value *value* spells, or None for anything else.
+    """The failure code *value* spells, or None for anything else.
 
-    The child's answer is data, so a value that is not a string, or a string that names
-    no code this build defines (a child of another build), is no code: the template
-    keeps the reason it would have had without one.
+    The child's answer is data, so a value that is not a string, or a string that is none
+    of the codes the wrapper gives a failed report (a child of another build), is no
+    code: the template keeps the reason it would have had without one.
     """
-    from automated_security_helper.core.exceptions import ReasonCode
+    from automated_security_helper.utils.cdk_nag_wrapper import REPORT_FAILURE_CODES
 
-    if not isinstance(value, str):
-        return None
-    for name, code in vars(ReasonCode).items():
-        if name.isupper() and code == value:
-            return code
+    if isinstance(value, str) and value in REPORT_FAILURE_CODES:
+        return value
     return None
 
 
