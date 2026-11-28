@@ -86,7 +86,11 @@ REFUSED_CASES = {
     ),
     "add-unloaded-opt-in": (
         {"add_scanners": ["snyk-code"]},
-        "snyk-code is provided by ash_snyk_plugins, which this run did not load.",
+        (
+            "snyk-code is provided by "
+            "automated_security_helper.plugin_modules.ash_snyk_plugins, "
+            "which this run did not load."
+        ),
     ),
 }
 
