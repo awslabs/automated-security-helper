@@ -757,7 +757,7 @@ Ranges are written in the grammar native to the runtime: `python` uses PEP 440 s
 |-------|-------|--------------|--------|
 | `rule_id` | `mapped` | SARIF result ruleId (the KICS query id, a UUID) |  |
 | `severity` | `mapped` | JSON report queries[].severity (CRITICAL..TRACE), joined to the SARIF result by query_id; the SARIF carries only a rule-level defaultConfiguration.level |  |
-| `file_path` | `mapped` | SARIF result locations[].physicalLocation.artifactLocation.uri |  |
+| `file_path` | `mapped` | SARIF result locations[].physicalLocation.artifactLocation.uri, a path relative to the copy KICS ran in, whose root is the target's own; the converted target's are made absolute under its directory (\_restore_paths) |  |
 | `line_range` | `mapped` | SARIF result locations[].physicalLocation.region.startLine (no endLine is written) |  |
 | `column` | `n/a` |  | KICS regions carry startLine only (captured positive.sarif) |
 | `message` | `mapped` | SARIF result message.text (the actual value, e.g. 'acl' is equal 'public-read') |  |

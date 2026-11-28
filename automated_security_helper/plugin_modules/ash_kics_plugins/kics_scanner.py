@@ -28,10 +28,10 @@ source; no run of KICS used them.
 --disable-full-descriptions --ignore-on-exit=results --exclude-gitignore
 --report-formats=json,sarif --output-name=kics --output-path=<dir>
 --config=<empty stub> --queries-path=<assets>/queries
---libraries-path=<assets>/libraries [--exclude-paths=<ASH output dir>]
---path=<target>``
+--libraries-path=<assets>/libraries --path=.``
 
-It runs with the environment ``kics_environment`` builds (see "What KICS sends"):
+It runs from inside a copy of the target that holds no link (see "The copy"), with
+the environment ``kics_environment`` builds (see "What KICS sends"):
 the operator's, without ``SENTRY_DSN`` and every ``KICS_*`` name, and with
 ``DISABLE_CRASH_REPORT=false`` and ``KICS_DESCRIPTIONS_ENDPOINT=http://127.0.0.1:9``.
 
@@ -63,10 +63,11 @@ Every option is one ``--flag=value`` token, so no path is read as a flag.
   binary. The queries and libraries come from the same release's ``assets``
   directory, installed next to the binary (see "Install"). Without them KICS exits
   126 with "unable to find queries".
-* ``--exclude-paths=<dir>``: KICS walks the whole target, so ASH's own output
-  directory inside the source tree is excluded by absolute path (measured to match).
-* ``--path`` is the target. The working directory is the source directory, so report
-  URIs come out source-relative.
+* ``--path=.``: KICS scans its working directory, which is the copy of the target
+  (see "The copy"). The captures were made the same way, from inside the scanned
+  directory, and their report paths are relative to it, so the paths KICS writes are
+  relative to the copy's root, which is the target's own. ASH's own output directory
+  inside the tree is not copied, so no ``--exclude-paths`` is passed.
 
 What KICS sends
 ---------------
@@ -141,12 +142,56 @@ Terraform file dropped all five findings). KICS 2.1.20 has no flag that turns th
 off, so a scanned repository can hide its own findings from this scanner. ASH
 suppressions are the reported route; the docs page says so.
 
+The copy
+--------
+KICS is not given the scanned directory. ``_stage_target`` copies the target's regular
+files into a new directory under the system temporary directory, and KICS is run from
+inside it with ``--path=.`` (``_subprocess_cwd``). The source target and the converted
+target each get a copy of their own, removed when the run ends, however it ends (the
+``finally`` of ``scan()``). The cost is a copy of the target's regular files on each
+run.
+
+* Copied: every regular file below the target except ASH's own output directories
+  inside it (``_ash_output_dirs_inside``, the directories KICS was once told to
+  exclude by path), at its own path. Each file is read through
+  ``open_in_scanned_tree``, which refuses a file that has a second hard link or is not
+  a regular file, so such a file is left out. A file that a link inside the tree leads
+  to is copied at its own path, which is where the walk finds it.
+* Not copied: a link of any kind, so KICS never sees one. Each is recorded in
+  ``inputs_not_scanned`` with its path below the target and a reason: a link that
+  leaves the target, to a file or to a directory, at any depth and under ASH's output
+  directory too, and a link that stays inside it (outside ASH's output directory),
+  with whether what it leads to is in the copy, where KICS scans it at its own path.
+  A file the copy refuses is recorded the same way, and so is a JSON or YAML file that
+  names a path outside the target (see "What the copy leaves open"). The record does
+  not change the scanner's status.
+* One warning per run (``_left_out_warning``) names each input KICS did not scan and
+  why, up to fifty of them and a count of the rest, every one of which is in
+  ``inputs_not_scanned``, and says how many links inside the tree were scanned at
+  their targets' paths. A virtual environment's interpreter link, a Nix ``result`` link
+  and a Bazel ``bazel-*`` link are described plainly: they are not what KICS scans and
+  nothing needs to change (``_plain_link_kind``).
+* Paths in the reports are the real tree's. KICS is run from inside the copy with
+  ``--path=.``, so the paths it writes in its SARIF and JSON reports are relative to
+  the copy's root, which is the target's own, and no temporary-directory path is in
+  them. The converted target's results are made absolute under the real converted
+  directory, as ASH reads them, and any path in the SARIF that names the copy is
+  mapped back to the target's (``_restore_paths``).
+* The copy follows snyk-code's (``_stage_source``): it is refused when the temporary
+  directory is inside the scanned directory or the output directory; the copies that
+  killed runs left are removed first, when they are this user's, older than the scan
+  timeout (an hour when there is none) and held by no process; the run holds a lock
+  on its own copy for as long as it lives; and a copy that cannot be written (a full
+  disk) is a ``ScannerError``, never a partial scan reported complete. With the
+  sandbox on, the scope that is active while KICS runs names the copy as its scan
+  target, so KICS can read it under the sandbox.
+
 Links leaving the tree
 ----------------------
-KICS can read any link that leaves the target, and ``_refuse_links_leaving`` refuses a
-target holding one, naming the link, before KICS starts. This is a reading of the
-v2.1.20 source (Checkmarx/kics, commit e1f23cad9640f55b963f22a116b04906b8c16ac6), of Go
-go1.25.0 and of Helm v3.19.4, not a run of the tool. Paths are in KICS unless named.
+KICS can read any link that leaves the target, which is why the copy holds none. This
+is a reading of the v2.1.20 source (Checkmarx/kics, commit
+e1f23cad9640f55b963f22a116b04906b8c16ac6), of Go go1.25.0 and of Helm v3.19.4, not a
+run of the tool. Paths are in KICS unless named.
 
 * The scan walk is ``filepath.Walk`` (``pkg/engine/provider/filesystem.go`` L156),
   which does not follow a link (Go ``path/filepath/path.go`` L363 and L418): a link,
@@ -182,9 +227,7 @@ go1.25.0 and of Helm v3.19.4, not a run of the tool. Paths are in KICS unless na
   leaving the tree in a directory that a link below a chart leads to is read under
   that link's name: with ``chart/files`` leading to ``shared``, the link
   ``shared/key.pem`` is read as ``chart/files/key.pem``. The scan walk follows no
-  link (above), so it is Helm's loader that does this, and ``_refuse_links_leaving``
-  puts each link to the rule below at every path Helm can reach it by
-  (``through_directory_links``).
+  link (above), so it is Helm's loader that does this.
 * A path a file names is opened too. The file resolver joins a JSON or YAML string
   value to the directory of the file that holds it and opens the result (``file.go``
   L402, L478 and L483-485). A value such as ``creds/config.json``, in ``t.yaml`` beside
@@ -200,17 +243,38 @@ go1.25.0 and of Helm v3.19.4, not a run of the tool. Paths are in KICS unless na
   does not exclude it, and naming its target does not either. The analyzer's own
   match of a path (``analyzer.go`` L792) comes after the read ``GetExtension`` makes.
 
-A link leaving the target is therefore refused whatever it is: to a file or to a
-directory, of any name or extension, at any depth, in a chart or outside one. ASH
-cannot tell by a link which file a value will name, and the walk's list of extensions
-(first bullet) does not bound what the resolver opens. The refusal does not depend on
-that list or on how KICS compares an extension, and a ``.helmignore`` that would leave
-a link out of a chart does not excuse it, since a value can still name it. No option
-leaves one link out (last bullet). A link that stays inside the target is not
-refused. Because Helm follows a link to a directory, ``_refuse_links_leaving`` still
-asks about every path a link is reached by (``through_directory_links``); with every
-link refused at its own path that adds nothing today, and it keeps a narrower rule
-from missing a link that is read under the name of another.
+A link leaving the target is therefore left out of the copy whatever it is: to a file
+or to a directory, of any name or extension, at any depth, in a chart or outside one.
+ASH cannot tell by a link which file a value will name, and the walk's list of
+extensions (first bullet) does not bound what the resolver opens, so the copy does
+not depend on that list or on how KICS compares an extension, and a ``.helmignore``
+that would leave a link out of a chart does not excuse it. No option leaves one link
+out (last bullet), which is why the links are left out of what KICS is given and not
+named to it. The copy holds no link at all, one that stays inside the target
+included, so Helm's loader follows none and a value such as ``creds/config.json``
+finds no link ``creds``; what such a link leads to inside the target is copied at its
+own path.
+
+What the copy leaves open
+-------------------------
+A path a value names needs no link. The file resolver (fourth bullet above) joins a
+JSON or YAML string value to the directory of the file that holds it, and a value with
+enough ``..`` components then reaches a file outside the copy, which sits among the
+other directories of the temporary directory. ``_names_a_path_outside`` closes what
+ASH can read of this. Before a file whose name ends in ``.json``, ``.yaml`` or
+``.yml`` (compared without regard to case, from the last dot as Go's ``filepath.Ext``
+does) is copied, it is read, and it is left out and listed when a string value in it
+names a path that exists outside the target: the value is joined to the file's
+directory and normalized, once where the file is in the real tree and once where it
+would be in the copy, because KICS opens it in the copy. A value written as an
+absolute path is joined under the directory, as KICS joins it, and so stays inside:
+it is no reason to leave a file out. A key is not a value and is not read. A file
+that ASH cannot parse is copied as it is, and KICS reads it as text and reports its
+own parse error. A file that holds no ``..``, no backslash (a ``.`` escape is
+written with one) and no zero byte is not parsed, since no value in it can climb, and
+a file over 16 MiB is not read at all: it is left out and listed as unchecked. This
+is ASH's reading of the files, not KICS's, so a file KICS parses and ASH does not is
+not covered.
 
 Severity
 --------
@@ -237,29 +301,42 @@ Sandbox
 The strict default: no network, and the baseline environment, plus the two variables
 ``kics_environment`` sets (``DISABLE_CRASH_REPORT`` and
 ``KICS_DESCRIPTIONS_ENDPOINT``), which ``env_names`` names so the sandbox's allowlist
-passes them. No inherited ``KICS_*`` variable and no ``SENTRY_DSN`` is passed.
+passes them. No inherited ``KICS_*`` variable and no ``SENTRY_DSN`` is passed. KICS
+runs in the copy, so the scope active while it runs names the copy as its scan target
+(see "The copy").
 """
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import os
+import posixpath
+import re
+import shutil
+import tempfile
+import time
+from contextlib import ExitStack
 from pathlib import Path
 from typing import (
     Annotated,
     Any,
     ClassVar,
     Dict,
+    Iterator,
     List,
     Literal,
     Mapping,
+    NamedTuple,
     Optional,
+    Sequence,
     Set,
     Tuple,
 )
 
-from pydantic import Field, model_validator
+import yaml
+from pydantic import Field, PrivateAttr, model_validator
 
 from automated_security_helper.base import scanner_operational_facets as opsf
 from automated_security_helper.base.options import ScannerOptionsBase
@@ -278,6 +355,7 @@ from automated_security_helper.core.exceptions import (
     ToolNotProvisionableError,
 )
 from automated_security_helper.models.core import IgnorePathWithReason, ToolArgs
+from automated_security_helper.models.vocab import TargetType
 from automated_security_helper.plugins.decorators import ash_scanner_plugin
 from automated_security_helper.schemas.sarif_schema_model import (
     Kind,
@@ -288,17 +366,22 @@ from automated_security_helper.schemas.sarif_schema_model import (
 from automated_security_helper.utils.download_utils import (
     pinned_tool_install_commands,
 )
-from automated_security_helper.utils.link_exclusions import (
-    LinkLeavingTree,
-    reachable_link_refusal,
-)
+from automated_security_helper.utils.get_scan_set import file_links_leaving_tree
+from automated_security_helper.utils.link_exclusions import inside_tree_directory_links
 from automated_security_helper.utils.log import ASH_LOGGER
 from automated_security_helper.utils.process_env import snapshot_environ
 from automated_security_helper.utils.sandbox.fs_guard import (
     open_for_write,
+    open_for_write_bytes,
     read_bytes_at_most,
 )
 from automated_security_helper.utils.sandbox.policy import SandboxRequirements
+from automated_security_helper.utils.scanned_tree import (
+    REASON_LINK_LEAVES_TREE,
+    REASON_SYMLINK,
+    TreeInputRefused,
+    open_in_scanned_tree,
+)
 from automated_security_helper.utils.subprocess_utils import find_executable
 
 #: Name of the report files KICS writes (``kics.sarif`` and ``kics.json``).
@@ -368,16 +451,17 @@ KICS_ENV_NAMES = (CRASH_REPORT_ENV, DESCRIPTIONS_ENDPOINT_ENV)
 def kics_environment(parent: Mapping[str, str]) -> Dict[str, str]:
     """The environment KICS runs with: ``parent``'s, with its three sends turned off.
 
-    ``SENTRY_DSN`` and every name starting ``KICS_`` are removed first, and then
-    ``DISABLE_CRASH_REPORT`` and ``KICS_DESCRIPTIONS_ENDPOINT`` are set, so the
-    endpoint is not removed with the rest of its prefix. Names are compared in upper
-    case, because Windows folds the case of a variable's name. ``parent`` is not
-    changed.
+    ``SENTRY_DSN``, ``DISABLE_CRASH_REPORT`` and every name starting ``KICS_`` are
+    removed first, in every spelling of their case, and then ``DISABLE_CRASH_REPORT``
+    and ``KICS_DESCRIPTIONS_ENDPOINT`` are set, so the endpoint is not removed with the
+    rest of its prefix and a parent's own value, in whatever case it was written, never
+    stands beside ASH's or replaces it. Names are compared in upper case, because
+    Windows folds the case of a variable's name. ``parent`` is not changed.
     """
     env = {
         name: value
         for name, value in parent.items()
-        if name.upper() != SENTRY_DSN_ENV
+        if name.upper() not in (SENTRY_DSN_ENV, CRASH_REPORT_ENV)
         and not name.upper().startswith(KICS_ENV_PREFIX)
     }
     env[CRASH_REPORT_ENV] = "false"
@@ -385,16 +469,468 @@ def kics_environment(parent: Mapping[str, str]) -> Dict[str, str]:
     return env
 
 
-def kics_reads_link(link: LinkLeavingTree, target: Path) -> bool:
-    """Whether KICS reads ``link``, a link leaving ``target``: every one.
+#: The name every copy's directory under the temporary directory starts with, which is
+#: what a later run's sweep matches on.
+_COPY_PREFIX = "ash-kics-"
 
-    A JSON or YAML value that names a path is joined to the directory of the file that
-    holds it and opened, through a link to a file or to a directory of any name, and a
-    Helm chart's loader follows every link below it. ASH cannot tell by a link, its
-    name or its kind, which file a value in the tree will name, and KICS has no option
-    that leaves one link out. See "Links leaving the tree" in the module docstring.
+#: How old an unheld copy has to be before a sweep removes it, when the scan has no
+#: timeout to go by.
+_UNBOUNDED_SWEEP_AGE_SECONDS = 3600
+
+#: The most of a JSON or YAML file ASH reads to look for a value that names a path
+#: outside the target. A larger file is left out of the copy, listed as unchecked.
+_VALUE_CHECK_LIMIT = 16 * 1024 * 1024
+
+#: The suffixes of the files whose string values KICS' file resolver may join to a
+#: path (see "What the copy leaves open" in the module docstring).
+_VALUE_SUFFIXES = (".json", ".yaml", ".yml")
+
+#: The most inputs the one warning of a run names. The rest are counted there, and
+#: every one is in ``inputs_not_scanned``, which the summary and the reports carry.
+_NAMES_SHOWN = 50
+
+#: A virtual environment's interpreter link: the name of a ``bin`` entry.
+_INTERPRETER_NAME = re.compile(r"(python|pypy)\d*(\.\d+)*")
+
+#: A URI that is not a relative path: it names a scheme or a drive, or starts at the
+#: root.
+_ABSOLUTE_URI = re.compile(r"^(/|[A-Za-z][A-Za-z0-9+.-]*:)")
+
+
+class _LeftOut(NamedTuple):
+    """One input the copy leaves out, as ``inputs_not_scanned`` records it."""
+
+    path: str
+    reason: str
+    #: True for a link that stays inside the target and leads to a file or a
+    #: directory the run scans at its own path: nothing is lost, and the warning
+    #: counts these instead of naming them.
+    scanned_at_its_own_path: bool = False
+
+
+@dataclasses.dataclass(frozen=True)
+class _Copy:
+    """The copy one run of KICS is given, and the target it stands for."""
+
+    #: The copy's directory, where KICS is run.
+    root: Path
+    #: The target the copy was made of, as an absolute path.
+    real: Path
+    #: Whether a finding's path is made absolute under ``real``, as ASH reads the
+    #: results of the converted target.
+    absolute_uris: bool
+
+
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun}" + ("" if number == 1 else "s")
+
+
+def _plain_link_kind(path: str) -> Optional[str]:
+    """What a link that leaves the target is, when it is one of three known kinds.
+
+    A virtual environment's interpreter (``python``, ``python3.12`` or ``pypy3`` in a
+    ``bin`` directory, at any depth), a Nix ``result`` link and a Bazel ``bazel-*``
+    link, the last two at the top of the target, where ``nix build`` and ``bazel`` make
+    them. They lead to an interpreter or to a build's outputs, which is not what KICS
+    scans, so the text for one says that nothing needs to change.
     """
-    return True
+    parts = path.split("/")
+    name = parts[-1]
+    if len(parts) >= 2 and parts[-2] == "bin" and _INTERPRETER_NAME.fullmatch(name):
+        return "a virtual environment's interpreter"
+    if len(parts) == 1 and (name == "result" or name.startswith("result-")):
+        return "a Nix result link"
+    if len(parts) == 1 and name.startswith("bazel-"):
+        return "a Bazel output link"
+    return None
+
+
+def _leaving_link(path: str, is_directory: bool) -> _LeftOut:
+    """A link that leaves the target, and why it is not in the copy."""
+    plain = _plain_link_kind(path)
+    if plain is not None:
+        reason = (
+            f"{REASON_LINK_LEAVES_TREE}; it is {plain}, which is not what KICS "
+            "scans, and nothing needs to change"
+        )
+    elif is_directory:
+        reason = (
+            f"{REASON_LINK_LEAVES_TREE} (a link to a directory); KICS can read any "
+            "link, so it was left out of the copy, and nothing below it was scanned"
+        )
+    else:
+        reason = (
+            f"{REASON_LINK_LEAVES_TREE}; KICS can read any link, so it was left out "
+            "of the copy, and what it leads to was not scanned"
+        )
+    return _LeftOut(path, reason)
+
+
+def _link_inside(path: str, leads_to_a_directory: bool, scanned: bool) -> _LeftOut:
+    """A link that stays inside the target, and what became of what it leads to."""
+    if scanned and leads_to_a_directory:
+        reason = (
+            "a link to a directory inside the scanned directory; KICS scans the "
+            "files below that directory at their own paths, not under this name"
+        )
+    elif scanned:
+        reason = (
+            "a link inside the scanned directory; KICS scans the file it leads to at "
+            "its own path, not under this name"
+        )
+    else:
+        reason = (
+            "a link inside the scanned directory that leads to nothing in the copy, "
+            "so nothing was scanned through it"
+        )
+    return _LeftOut(path, reason, scanned_at_its_own_path=scanned)
+
+
+def _file_left_out(path: str, why: str) -> _LeftOut:
+    """A file that is not in the copy, with ``why`` it is not."""
+    return _LeftOut(path, f"{why}, so it was left out of the copy KICS scans")
+
+
+def _left_out_warning(left_out: Sequence[_LeftOut]) -> Optional[str]:
+    """The one warning of a run, or None when nothing was left out unscanned.
+
+    It names each input the copy left out and KICS did not scan, with the reason, up to
+    ``_NAMES_SHOWN`` of them and a count of the rest, and says how many links inside the
+    target were scanned at their targets' paths. Every input is in
+    ``inputs_not_scanned`` whatever this line shows. Paths are written with ``repr``,
+    so a name holding a control character is read as one.
+    """
+    named = [item for item in left_out if not item.scanned_at_its_own_path]
+    if not named:
+        return None
+    shown = "; ".join(f"{item.path!r}: {item.reason}" for item in named[:_NAMES_SHOWN])
+    text = (
+        "kics was run on a copy of the scanned directory that holds no link. "
+        f"{_count(len(named), 'input')} of the directory "
+        f"{'was' if len(named) == 1 else 'were'} left out of the copy and not "
+        f"scanned: {shown}"
+    )
+    if len(named) > _NAMES_SHOWN:
+        text += (
+            f"; and {len(named) - _NAMES_SHOWN} more, each of them in the scan's "
+            "inputs_not_scanned"
+        )
+    text += "."
+    followed = len(left_out) - len(named)
+    if followed == 1:
+        text += " One link inside the directory was scanned at its target's path."
+    elif followed:
+        text += (
+            f" {followed} links inside the directory were scanned at their targets' "
+            "paths."
+        )
+    return text
+
+
+def _hold(directory: Path) -> int | None:
+    """Lock ``directory`` for as long as this process keeps the returned descriptor.
+
+    The kernel drops the lock when the process ends, however it ends, which is what
+    tells a later run's sweep that the copy is abandoned. None where flock is not
+    available (Windows) or the filesystem refuses it; such a copy is never swept.
+    """
+    try:
+        import fcntl
+    except ImportError:
+        return None
+    try:
+        fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    except OSError:
+        # A directory that cannot be opened for the lock is unlocked, like one flock
+        # refuses, and not raised out of the staging before the copy's removal is
+        # registered, which left the directory behind.
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def _sweep_abandoned_copies(
+    temp_root: Path, older_than: float, *, keep: Sequence[Path] = ()
+) -> None:
+    """Remove the copies a killed run left in ``temp_root``.
+
+    The ``finally`` that removes a copy does not run when the process is killed
+    (SIGKILL, or a SIGTERM with Python's default handling). A copy is removed here only
+    when it is this user's, is a real directory whose name starts with
+    ``_COPY_PREFIX``, was last modified more than ``older_than`` seconds ago, and no
+    process holds its lock (``_hold``). Age alone would not do: a run copying a large
+    tree, then scanning it for up to the scan timeout, keeps a copy longer than either.
+
+    A directory in ``keep``, or one holding a directory in ``keep``, is never removed
+    whatever its name: the scan's own source and output directories can sit under the
+    temporary directory with a name that starts like a copy's, and the name alone does
+    not make them one.
+    """
+    try:
+        import fcntl
+    except ImportError:
+        return
+    kept = [Path(os.path.realpath(path)) for path in keep]
+    now = time.time()
+    try:
+        entries = [e for e in os.scandir(temp_root) if e.name.startswith(_COPY_PREFIX)]
+    except OSError:
+        return
+    for entry in entries:
+        real = Path(os.path.realpath(entry.path))
+        if any(real == held or real in held.parents for held in kept):
+            continue
+        try:
+            fd = os.open(entry.path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError:
+            # Not a directory, a symlink, already gone, or not readable by us.
+            continue
+        try:
+            st = os.fstat(fd)
+            if st.st_uid != os.getuid() or now - st.st_mtime < older_than:
+                continue
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                continue
+            shutil.rmtree(entry.path, ignore_errors=True)
+        finally:
+            os.close(fd)
+
+
+def _copy_stream(source: Any, destination: Any) -> bool:
+    """Copy ``source`` to ``destination``; True when reading the source failed.
+
+    A failed read is the source's problem and leaves the file out; a failed write is
+    raised to the caller.
+    """
+    while True:
+        try:
+            chunk = source.read(1024 * 1024)
+        except OSError:
+            return True
+        if not chunk:
+            return False
+        destination.write(chunk)
+
+
+def _extension(name: str) -> str:
+    """The suffix of ``name`` from its last dot, in lower case, as Go's ``filepath.Ext``
+    has it (``.json`` for a file named ``.json``); empty when there is no dot."""
+    index = name.rfind(".")
+    return name[index:].lower() if index >= 0 else ""
+
+
+def _may_climb(data: bytes) -> bool:
+    """Whether a string value in ``data`` could hold a ``..`` component.
+
+    It can only if the file holds two dots in a row, or a backslash (a double-quoted
+    YAML scalar and a JSON string write a dot as an escape), or a zero byte (a UTF-16
+    or UTF-32 file writes every character with one). A file with none of the three is
+    not parsed.
+    """
+    return b".." in data or b"\\" in data or b"\x00" in data
+
+
+def _json_strings(data: bytes) -> Iterator[str]:
+    """Every string value in the JSON document ``data``, keys left out."""
+    stack: List[Any] = [json.loads(data)]
+    seen: Set[int] = set()
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            yield item
+        elif isinstance(item, (dict, list)):
+            if id(item) in seen:
+                continue
+            seen.add(id(item))
+            stack.extend(item.values() if isinstance(item, dict) else item)
+
+
+def _yaml_strings(data: bytes) -> Iterator[str]:
+    """Every scalar value in the YAML documents ``data``, keys left out.
+
+    The documents are composed, not constructed: a tag such as CloudFormation's
+    ``!Ref`` does not stop the read, and an alias leads to the node it names, which is
+    read once however many times it is named.
+    """
+    seen: Set[int] = set()
+    for root in yaml.compose_all(data, Loader=yaml.SafeLoader):
+        stack: List[Any] = [root]
+        while stack:
+            node = stack.pop()
+            if node is None or id(node) in seen:
+                continue
+            seen.add(id(node))
+            if isinstance(node, yaml.ScalarNode):
+                yield str(node.value)
+            elif isinstance(node, yaml.SequenceNode):
+                stack.extend(node.value)
+            elif isinstance(node, yaml.MappingNode):
+                stack.extend(value for _key, value in node.value)
+
+
+def _climbs_out(value: str, directory: str, root: str) -> bool:
+    """Whether ``value``, joined to ``directory`` and normalized, is a path outside
+    ``root`` that exists.
+
+    The join is Go's ``filepath.Join``: a value written as an absolute path is joined
+    under the directory, and ``..`` is resolved by the text before the path is opened.
+    """
+    joined = os.path.normpath(directory + os.sep + value)
+    inside = joined == root or joined.startswith(root.rstrip(os.sep) + os.sep)
+    return not inside and os.path.exists(joined)
+
+
+def _names_a_path_outside(data: bytes, relative: str, roots: Sequence[str]) -> bool:
+    """Whether a string value in the JSON or YAML file ``data`` names a path that
+    exists outside the target.
+
+    ``relative`` is the file's path below the target, and ``roots`` are the
+    directories it can be below: the target, and the copy KICS opens it in. A file
+    ASH cannot parse is not judged: it is copied as it is. See "What the copy leaves
+    open" in the module docstring.
+    """
+    if not _may_climb(data):
+        return False
+    directory = posixpath.dirname(relative)
+    try:
+        values = (
+            _json_strings(data)
+            if _extension(posixpath.basename(relative)) == ".json"
+            else _yaml_strings(data)
+        )
+        for value in values:
+            if ".." not in value:
+                continue
+            for root in roots:
+                here = os.path.join(root, *directory.split("/")) if directory else root
+                if _climbs_out(value, here, root):
+                    return True
+    except (yaml.YAMLError, ValueError, RecursionError):
+        return False
+    return False
+
+
+def _copy_file(
+    source: Any, destination: Path, relative: str, roots: Sequence[str]
+) -> Optional[str]:
+    """Copy the open file ``source`` to ``destination``, unless it must be left out.
+
+    Returns None once the file is copied, or the reason it was left out: it names a
+    path outside the target (``_names_a_path_outside``), it is too large to check for
+    that, or it could not be read. A JSON or YAML file is read whole to be checked, up
+    to ``_VALUE_CHECK_LIMIT``; any other file is streamed.
+
+    Raises:
+        OSError: ``destination`` could not be written, a full disk for one. The caller
+            fails the scan: KICS must not report a partial tree as a complete one.
+    """
+    if _extension(posixpath.basename(relative)) in _VALUE_SUFFIXES:
+        try:
+            data = source.read(_VALUE_CHECK_LIMIT + 1)
+        except OSError:
+            return "it could not be read"
+        if len(data) > _VALUE_CHECK_LIMIT:
+            return (
+                f"it is over {_VALUE_CHECK_LIMIT // (1024 * 1024)} MiB, so ASH did "
+                "not check whether it names a path outside the scanned directory"
+            )
+        if _names_a_path_outside(data, relative, roots):
+            return "it names a path outside the scanned directory"
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with open_for_write_bytes(destination) as handle:
+            handle.write(data)
+        return None
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with open_for_write_bytes(destination) as handle:
+        unreadable = _copy_stream(source, handle)
+    if unreadable:
+        destination.unlink(missing_ok=True)
+        return "it could not be read"
+    return None
+
+
+def _map_strings(document: Any, replace: Any) -> None:
+    """Replace each string in ``document``, a parsed JSON value, by ``replace(string)``.
+
+    In place and without recursion, so a deeply nested report cannot exhaust the stack.
+    """
+    stack: List[Any] = [document]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            for key, value in item.items():
+                if isinstance(value, str):
+                    item[key] = replace(value)
+                elif isinstance(value, (dict, list)):
+                    stack.append(value)
+        elif isinstance(item, list):
+            for index, value in enumerate(item):
+                if isinstance(value, str):
+                    item[index] = replace(value)
+                elif isinstance(value, (dict, list)):
+                    stack.append(value)
+
+
+def _restore_paths(document: Dict[str, Any], copy: _Copy) -> None:
+    """Give a parsed KICS SARIF report the paths of the real tree.
+
+    KICS runs from inside the copy with ``--path=.``, so the paths it writes are
+    relative to the copy's root, which is the target's own, and name no temporary
+    directory. A string that does name the copy, written either way the copy's
+    directory can be spelled, is changed to name the target all the same. The converted
+    target's locations are then made absolute under its directory, as ASH reads them.
+    """
+    real = copy.real.as_posix()
+    spellings = tuple(
+        dict.fromkeys(
+            (copy.root.as_posix(), Path(os.path.realpath(copy.root)).as_posix())
+        )
+    )
+
+    def name_the_target(text: str) -> str:
+        for spelling in spellings:
+            text = text.replace(spelling, real)
+        return text
+
+    _map_strings(document, name_the_target)
+    if copy.absolute_uris:
+        _make_locations_absolute(document, real)
+
+
+def _make_locations_absolute(document: Dict[str, Any], real: str) -> None:
+    """Join the target's directory to each result location's relative path.
+
+    The converted target's results are read by ASH as absolute paths under its work
+    directory (``place_converted_results``), where a relative path would read as one
+    in the source tree.
+    """
+    for run in document.get("runs") or []:
+        if not isinstance(run, dict):
+            continue
+        for result in run.get("results") or []:
+            if not isinstance(result, dict):
+                continue
+            for key in ("locations", "relatedLocations"):
+                for location in result.get(key) or []:
+                    physical = (
+                        location.get("physicalLocation")
+                        if isinstance(location, dict)
+                        else None
+                    )
+                    artifact = (
+                        physical.get("artifactLocation")
+                        if isinstance(physical, dict)
+                        else None
+                    )
+                    uri = artifact.get("uri") if isinstance(artifact, dict) else None
+                    if isinstance(uri, str) and uri and not _ABSOLUTE_URI.match(uri):
+                        artifact["uri"] = posixpath.normpath(posixpath.join(real, uri))
 
 
 class KicsScannerConfigOptions(ScannerOptionsBase):
@@ -448,7 +984,9 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
         file_path=FacetDecl(
             state=FacetState.MAPPED,
             native_field="SARIF result locations[].physicalLocation."
-            "artifactLocation.uri",
+            "artifactLocation.uri, a path relative to the copy KICS ran in, whose "
+            "root is the target's own; the converted target's are made absolute "
+            "under its directory (_restore_paths)",
         ),
         line_range=FacetDecl(
             state=FacetState.MAPPED,
@@ -594,10 +1132,12 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
                     opsf.TargetKind.DOCKERFILES,
                 ),
                 tool_type=ScannerToolType.IAC,
-                selection="KICS walks the whole target itself and picks the "
-                "files of the platforms it reads (Terraform, CloudFormation, "
-                "Kubernetes, Ansible, OpenAPI, Pulumi, ARM, Dockerfile, Compose "
-                "and others); nothing_to_scan_reason is None",
+                selection="KICS walks a copy of the target that holds no link "
+                "(_stage_target) and picks the files of the platforms it reads "
+                "(Terraform, CloudFormation, Kubernetes, Ansible, OpenAPI, "
+                "Pulumi, ARM, Dockerfile, Compose and others); every link and "
+                "file the copy leaves out is named in inputs_not_scanned; "
+                "nothing_to_scan_reason is None",
                 covers_note="a community scanner; it declares no covers display string",
             ),
             runtime=opsf.RuntimeFacet(
@@ -685,6 +1225,12 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
         env_names=KICS_ENV_NAMES
     )
 
+    #: The copy the run in progress is given (``_stage_target``); None between runs.
+    _staged: Optional[_Copy] = PrivateAttr(default=None)
+    #: What removes the copy: its directory, the lock on it and the sandbox grant for
+    #: it (``_release_copy``).
+    _copy_cleanup: ExitStack = PrivateAttr(default_factory=ExitStack)
+
     def model_post_init(self, context: Any) -> None:
         if self.config is None:
             self.config = KicsScannerConfig()
@@ -769,8 +1315,15 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
     def _build_arguments(
         self, target: Path, output_dir: Path, config_stub: Path, assets: Path
     ) -> List[str]:
-        """The full KICS argv for one target. Every option is one token."""
-        args: List[str] = [
+        """The full KICS argv for one target. Every option is one token.
+
+        KICS is run from inside the copy of ``target`` (``_stage_target``) and told to
+        scan ``.``, so ``target`` is not in the argument list: the copy's root is the
+        target's own, and no temporary directory is named in the argv, in the
+        invocation record or in a report. ASH's output directory inside ``target`` is
+        not in the copy, so no ``--exclude-paths`` is passed.
+        """
+        return [
             self.command or "kics",
             *self.subcommands,
             "--no-progress",
@@ -788,52 +1341,248 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
             f"--config={config_stub.as_posix()}",
             f"--queries-path={(assets / 'queries').as_posix()}",
             f"--libraries-path={(assets / 'libraries').as_posix()}",
+            "--path=.",
         ]
-        target_abs = Path(os.path.abspath(target))
-        for relative in self._ash_output_dirs_inside(target):
-            excluded = Path(os.path.normpath(target_abs / relative))
-            # A comma would split the value into two paths.
-            if "," not in excluded.as_posix():
-                args.append(f"--exclude-paths={excluded.as_posix()}")
-        args.append(f"--path={self._scan_path(target)}")
-        return args
 
-    def _scan_path(self, target: Path) -> str:
-        """``.`` for the source (the subprocess's working directory), else absolute."""
-        if Path(target).absolute() == self._source_dir().absolute():
-            return "."
-        return Path(target).absolute().as_posix()
+    # ------------------------------------------------------------------
+    # The copy
+    # ------------------------------------------------------------------
+
+    def _stage_target(self, target: Path, target_type: str) -> _Copy:
+        """Copy the regular files of ``target`` into a new directory, and return it.
+
+        KICS can read any link that leaves the target and has no option that leaves one
+        out (see "Links leaving the tree" in the module docstring), so it is not given
+        the target but a copy that holds no link, the way snyk-code is given one
+        (``SnykCodeScanner._stage_source``).
+
+        What the walk finds, the same walk the other scanners make (it enters no link to
+        a directory):
+
+        * a regular file is copied at its own path, ASH's own output directories inside
+          the target (``_ash_output_dirs_inside``) left out, and read through
+          ``open_in_scanned_tree``, so a file with a second hard link or one that is not
+          a regular file is not copied. A JSON or YAML file that names a path outside
+          the target is not copied either (``_names_a_path_outside``), and none is read
+          over ``_VALUE_CHECK_LIMIT``. Each of these is recorded;
+        * a link that leaves the target, to a file or to a directory, is recorded,
+          wherever it is, ASH's output directory included;
+        * a link that stays inside the target is recorded outside ASH's output
+          directory, with whether what it leads to is in the copy, where KICS scans it
+          at its own path.
+
+        The records are ``inputs_not_scanned``, and the one warning of a run names each
+        input KICS did not scan (``_left_out_warning``).
+
+        The copy lives under the system temporary directory, outside the scanned
+        directory and the output directory, as snyk-code's does. ``_copy_cleanup``
+        removes it, releases its lock and, under a sandbox, drops the grant that lets
+        KICS read it. A killed run skips that, so each run first removes the copies
+        killed runs left (``_sweep_abandoned_copies``).
+
+        Raises:
+            ScannerError: The temporary directory is inside the scanned directory or the
+                output directory, or the copy could not be written (a full disk, say).
+                KICS would otherwise scan part of the tree and report a complete scan.
+        """
+        from automated_security_helper.utils.sandbox.scope import (
+            SandboxScope,
+            active_scope,
+            sandbox_scope,
+        )
+
+        real = Path(os.path.abspath(target))
+        output = Path(self.context.output_dir)
+        temp_root = Path(os.path.realpath(tempfile.gettempdir()))
+        for name, directory in (
+            ("scanned directory", real),
+            ("output directory", output),
+        ):
+            inside = Path(os.path.realpath(directory))
+            if temp_root == inside or inside in temp_root.parents:
+                raise ScannerError(
+                    "kics makes its copy of the scanned directory under the temporary "
+                    f"directory {temp_root}, which is inside the {name}. Set TMPDIR "
+                    "to a directory outside both."
+                )
+        _sweep_abandoned_copies(
+            temp_root,
+            older_than=self._effective_scan_timeout() or _UNBOUNDED_SWEEP_AGE_SECONDS,
+            # Never the scan's own directories, whatever they are named.
+            keep=(real, output),
+        )
+        root = Path(tempfile.mkdtemp(prefix=_COPY_PREFIX))
+        # Registered first, so it is released last: the copy is removed while the lock
+        # still says it is in use.
+        held = _hold(root)
+        if held is not None:
+            self._copy_cleanup.callback(os.close, held)
+        self._copy_cleanup.callback(shutil.rmtree, root, ignore_errors=True)
+
+        files: List[str] = []
+        leaving_directory_links: List[str] = []
+        leaving_file_links = set(
+            file_links_leaving_tree(
+                real, all_files=files, directory_links=leaving_directory_links
+            )
+        )
+        output_directories = [
+            relative.as_posix() for relative in self._ash_output_dirs_inside(real)
+        ]
+
+        def in_output_directory(name: str) -> bool:
+            return any(
+                name == directory or name.startswith(f"{directory}/")
+                for directory in output_directories
+            )
+
+        left_out: List[_LeftOut] = []
+        left_out.extend(_leaving_link(name, True) for name in leaving_directory_links)
+        inside_file_links: List[str] = []
+        copied: Set[str] = set()
+        roots = (os.fspath(real), os.fspath(root))
+        for name in sorted(files):
+            if name in leaving_file_links:
+                left_out.append(_leaving_link(name, False))
+                continue
+            if in_output_directory(name):
+                continue
+            try:
+                source = open_in_scanned_tree(real / name, real)
+            except TreeInputRefused as refusal:
+                if refusal.reason == REASON_SYMLINK:
+                    inside_file_links.append(name)
+                else:
+                    left_out.append(_file_left_out(name, refusal.reason))
+                continue
+            except OSError as error:
+                left_out.append(
+                    _file_left_out(
+                        name, f"it could not be opened ({type(error).__name__})"
+                    )
+                )
+                continue
+            with source:
+                try:
+                    why = _copy_file(source, root / name, name, roots)
+                except OSError as error:
+                    # Said without the error's own text: it names the copy's path.
+                    raise ScannerError(
+                        "kics could not write its copy of the scanned directory "
+                        f"({error.strerror or type(error).__name__}), so KICS was "
+                        "not run on a partial tree"
+                    ) from error
+            if why is None:
+                copied.add(name)
+            else:
+                left_out.append(_file_left_out(name, why))
+
+        # Links inside the target are judged against the files the copy holds: KICS
+        # scans what one leads to at its own path only if that is in the copy.
+        copied_directories: Set[str] = set()
+        for name in copied:
+            parent = posixpath.dirname(name)
+            while parent and parent not in copied_directories:
+                copied_directories.add(parent)
+                parent = posixpath.dirname(parent)
+        real_resolved = Path(os.path.realpath(real))
+        for name in inside_file_links:
+            try:
+                leads_to = (
+                    Path(os.path.realpath(real / name))
+                    .relative_to(real_resolved)
+                    .as_posix()
+                )
+            except (OSError, ValueError):
+                leads_to = ""
+            left_out.append(_link_inside(name, False, leads_to in copied))
+        for name, leads_to in inside_tree_directory_links(real).items():
+            if not in_output_directory(name):
+                left_out.append(
+                    _link_inside(name, True, leads_to in copied_directories)
+                )
+
+        left_out.sort()
+        self.inputs_not_scanned = [
+            {"path": item.path, "reason": item.reason} for item in left_out
+        ]
+        warning = _left_out_warning(left_out)
+        if warning is not None:
+            self._plugin_log(warning, target_type=target_type, level=logging.WARNING)
+        self._plugin_log(
+            f"Scanning a copy of {_count(len(copied), 'file')} of the {target_type} "
+            f"directory; {_count(len(left_out), 'input')} in inputs_not_scanned.",
+            target_type=target_type,
+            level=logging.DEBUG,
+        )
+
+        scope = active_scope()
+        if isinstance(scope, SandboxScope):
+            # Under a sandbox KICS may read its scan target; make that the copy.
+            self._copy_cleanup.enter_context(
+                sandbox_scope(dataclasses.replace(scope, scan_target=root))
+            )
+        self._staged = _Copy(
+            root=root, real=real, absolute_uris=target_type == "converted"
+        )
+        return self._staged
+
+    def _release_copy(self) -> None:
+        """Remove the copy, release its lock and drop its sandbox grant, if there is one.
+
+        Safe to call again. A failure to remove is logged and left to the sweep of a
+        later run: it must not replace the scan's own result or error.
+        """
+        self._staged = None
+        try:
+            self._copy_cleanup.close()
+        except Exception as error:
+            self._plugin_log(
+                "kics could not remove its copy of the scanned directory "
+                f"({type(error).__name__}); a later run removes it.",
+                level=logging.WARNING,
+            )
 
     # ------------------------------------------------------------------
     # The scan
     # ------------------------------------------------------------------
 
-    def _refuse_links_leaving(self, target: Path) -> None:
-        """Refuse a target holding a link leaving it.
+    def scan(
+        self,
+        target: Path,
+        target_type: TargetType,
+        global_ignore_paths: List[IgnorePathWithReason] | None = None,
+        config: Any = None,
+        *args: Any,
+        **kwargs: Any,
+    ) -> Any:
+        """The template scan, with the copy KICS ran on removed however the scan ends.
 
-        KICS can read any such link, and it has no option that leaves one out (see
-        "Links leaving the tree" in the module docstring). The links come from
-        ``links_leaving_target``, which reads no ignore file and finds a link to a
-        file or to a directory at any depth. ``--exclude-paths`` for ASH's output
-        directory is passed as before, and does not excuse a link inside it, since
-        KICS's analyzer reads through links under an excluded directory.
+        ``_execute_scan`` makes the copy (``_stage_target``), and the template has no
+        hook that runs after the report is read, so the removal is here, where a
+        finding, a failure and a raise all pass. ``inputs_not_scanned`` is reset first,
+        per target: one instance scans the source and then the converted target, and a
+        run that returns before it makes a copy (an empty tree, a missing dependency)
+        must not report the last target's inputs as its own.
+        """
+        self.inputs_not_scanned = []
+        try:
+            return super().scan(
+                target, target_type, global_ignore_paths, config, *args, **kwargs
+            )
+        finally:
+            self._release_copy()
+
+    def _subprocess_cwd(self, results_dir: Path) -> Path | None:
+        """The copy: KICS scans its working directory (``--path=.``).
 
         Raises:
-            ScannerError: Naming the first such link, in path order. KICS is then not
-                run on ``target``.
+            ScannerError: There is no copy. KICS then runs nowhere, and never in the
+                scanned directory with ``--path=.``, which would give it the links.
         """
-        refusal = reachable_link_refusal(
-            target,
-            "kics",
-            "kics opens any path a JSON or YAML value in the tree names, through a "
-            "link of any name, to a file or to a directory, and follows every link "
-            "inside a Helm chart. It has no option that leaves one link out. Rename "
-            "or remove the link, or use --exclude-scanners kics.",
-            kics_reads_link,
-            through_directory_links=True,
-        )
-        if refusal is not None:
-            raise ScannerError(refusal)
+        if self._staged is None:
+            raise ScannerError("kics has no copy of the scanned directory to run in")
+        return self._staged.root
 
     def _execute_scan(
         self,
@@ -843,6 +1592,12 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
     ) -> Tuple[List[str], Path, Optional[Dict[str, str]]]:
         """Resolve the argv, the environment and the SARIF report path for one KICS run.
 
+        KICS is run on a copy of ``target`` that holds no link (``_stage_target``),
+        from inside it (``_subprocess_cwd``). No target is refused for its links: the
+        ones the copy leaves out are recorded in ``inputs_not_scanned``. The copy is
+        made last, after the binary and its assets are found and the report paths are
+        set, the one step here that costs anything; ``scan()`` removes it.
+
         The environment is the operator's with KICS' own sends turned off
         (``kics_environment``). It is the environment the tool starts from. With the
         sandbox on, only the variables the sandbox lists reach the tool (see the
@@ -850,17 +1605,13 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
 
         ``global_ignore_paths`` is not translated into KICS options: it is applied to
         every scanner's SARIF by ``apply_suppressions_to_sarif``.
-
-        A target holding a link that leaves it is refused first, before the binary and
-        its assets are looked for, with no exit code (``_refuse_links_leaving``).
         """
-        self._refuse_links_leaving(target)
         if self.results_dir is None:
             raise ScannerError("KicsScanner has no results directory")
         # The base keeps the worst exit code across the source and converted runs.
         self.exit_code = 0
         assets = self._assets_dir()
-        # Absolute: the working directory is the source directory.
+        # Absolute: the output path names the real output directory.
         output_dir = Path(self.results_dir).absolute().joinpath(target_type)
         output_dir.mkdir(exist_ok=True, parents=True)
         results_file = output_dir / f"{REPORT_NAME}.sarif"
@@ -868,6 +1619,7 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
         results_file.unlink(missing_ok=True)
         (output_dir / f"{REPORT_NAME}.json").unlink(missing_ok=True)
         stub = self._empty_config(output_dir)
+        self._stage_target(target, target_type)
         final_args = self._build_arguments(target, output_dir, stub, assets)
         self._plugin_log(
             f"Running: {' '.join(final_args)}",
@@ -877,14 +1629,21 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
         return final_args, results_file, kics_environment(snapshot_environ())
 
     def _read_results_file(self, results_file: Path) -> Optional[Dict[str, Any]]:
-        """Refuse the report of a run KICS did not finish (any exit but 0)."""
+        """Refuse the report of a run KICS did not finish (any exit but 0).
+
+        The report of a run that finished is given the real tree's paths
+        (``_restore_paths``) before anything else reads it.
+        """
         if self.exit_code not in self.success_exit_codes:
             raise ScannerError(
                 f"kics exited {self.exit_code}; with --ignore-on-exit=results it "
                 "exits 0 when it ran to completion (whatever it found), so this run "
                 "failed"
             )
-        return super()._read_results_file(results_file)
+        report = super()._read_results_file(results_file)
+        if isinstance(report, dict) and self._staged is not None:
+            _restore_paths(report, self._staged)
+        return report
 
     def _describe_scan_failure(
         self,
@@ -1016,5 +1775,4 @@ __all__ = [
     "RULE_LEVEL_FALLBACK",
     "SENTRY_DSN_ENV",
     "kics_environment",
-    "kics_reads_link",
 ]

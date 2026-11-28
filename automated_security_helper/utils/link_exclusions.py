@@ -20,7 +20,10 @@ allows (``get_scan_set.file_links_leaving_tree`` is the walk they share):
   ``--exclude`` cannot name one path (see ``_grep_scanner_base._execute_scan``).
 * snyk-code uploads what it reads and has no option that names one path, so it
   refuses a target holding any such link (``links_leaving_refusal``).
-* credsweeper, dependency-check, ggshield, gosec, kics, kingfisher, polaris and
+* kics reads any link and has no option that names one, so it is run on a copy of its
+  target that holds no link (``KicsScanner._stage_target``), and each link or file
+  the copy leaves out is recorded in the scanner's ``inputs_not_scanned``.
+* credsweeper, dependency-check, ggshield, gosec, kingfisher, polaris and
   secretlint are kept off a link by what their tool does with it. Each scanner
   module states its tool's rule and cites the tool's source at the pinned version
   (file and line). That is a reading of the source, not a measurement of a run. A
@@ -30,12 +33,12 @@ allows (``get_scan_set.file_links_leaving_tree`` is the walk they share):
   under a directory the tool is itself told to skip is not put to the rule at its
   own path (``links_leaving_target``), since the tool never opens what is in that
   directory.
-  Four of those tools follow a link to a directory inside the tree: kics through
-  Helm's loader, gosec through the go command's import paths, dependency-check
-  through the paths its npm analyzers build, and kingfisher through a ``.git`` link
-  its search for repositories tests. The walk does not enter such a link, so a link
-  leaving the tree in a directory that one of them leads to is read under the name of
-  that link as well. For those four the tool's rule is put to the link at every path
+  Three of those tools follow a link to a directory inside the tree: gosec through
+  the go command's import paths, dependency-check through the paths its npm
+  analyzers build, and kingfisher through a ``.git`` link its search for
+  repositories tests. The walk does not enter such a link, so a link leaving the
+  tree in a directory that one of them leads to is read under the name of that link
+  as well. For those three the tool's rule is put to the link at every path
   it can be reached by (``reachable_link_refusal`` with
   ``through_directory_links``, built on ``inside_tree_directory_links``). That
   includes a link under a skipped directory: the tool's option for skipping reaches
@@ -347,9 +350,10 @@ def windows_host() -> bool:
     one of those rules and does not call this function. It takes a junction for a link
     to a directory by the test ``get_scan_set`` makes of each directory entry
     (``os.path.isjunction``, or the reparse tag where Python has no such function, on
-    Windows alone). So on Windows gosec, kics, dependency-check and kingfisher judge a
+    Windows alone). So on Windows gosec, dependency-check and kingfisher judge a
     link reached through a junction inside the tree as they judge one reached through
-    a symlink.
+    a symlink, and kics lists a junction that stays inside the tree as it lists a
+    symlink to a directory.
     """
     return sys.platform == "win32"
 

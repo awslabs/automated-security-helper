@@ -69,11 +69,15 @@ Links leaving the tree
     ``_refuse_links_leaving`` refuses a target for either, naming it, before the
     tool starts:
 
-    * The ``.secretlintignore`` of the scan root, which is read with ``readFileSync``
-      and no file-type check (``walker/src/ignore-stack.ts`` L123 and L150-151,
-      ``walk.ts`` L267-268). A link there that leaves the tree is read as ignore
-      rules, which can hide a finding. The working directory's file is read in a run
-      on another directory too, so the source directory's is checked as well.
+    * The ``.secretlintignore`` of each directory the walk visits, which is read with
+      ``readFileSync`` and no file-type check (``walker/src/ignore-stack.ts`` L123 and
+      L150-151, ``walk.ts`` L267-268), as the "Ignore files" section above says. A
+      link of that name that leaves the tree, at any depth, is read as ignore rules,
+      which can hide a finding, so a target holding one is refused
+      (``secretlint_reads_link``, compared without regard to case, over the walk the
+      other scanners make: ``reachable_link_refusal``). The working directory's file
+      is read in a run on another directory too, so the source directory's is checked
+      as well.
     * The glob ASH passes. A glob that names an existing path is read as that path
       (``walk.ts`` L167-169, L436-438 and L494-511), stat-ed through links and then
       read or walked, so a directory or a link named ``**`` that holds an entry
@@ -136,7 +140,11 @@ from automated_security_helper.schemas.sarif_schema_model import (
     PropertyBag,
     SarifReport,
 )
-from automated_security_helper.utils.link_exclusions import link_refusal_text
+from automated_security_helper.utils.link_exclusions import (
+    LinkLeavingTree,
+    link_refusal_text,
+    reachable_link_refusal,
+)
 from automated_security_helper.utils.log import ASH_LOGGER
 from automated_security_helper.utils.sandbox.policy import SandboxRequirements
 from automated_security_helper.utils.scan_output_dirs import committed_output_files
@@ -180,6 +188,18 @@ def ignore_file_is_a_link_leaving(directory: Path) -> bool:
     """
     path = Path(directory) / IGNORE_FILE_NAME
     return os.path.islink(path) and not resolves_inside(path, directory)
+
+
+def secretlint_reads_link(link: LinkLeavingTree, target: Path) -> bool:
+    """Whether Secretlint reads ``link``, a link leaving ``target``.
+
+    It reads a link that is named ``.secretlintignore``, at any depth, as the ignore
+    rules of the directory that holds it. The name is compared without regard to
+    case, as the filesystem may find the file under another spelling and ASH does not
+    ask which kind this is. Every other link is dropped by Secretlint's walker (see
+    "Links leaving the tree" in the module docstring).
+    """
+    return link.name.casefold() == IGNORE_FILE_NAME
 
 
 def scan_glob_names_a_path(target: Path) -> bool:
@@ -479,33 +499,35 @@ class SecretlintScanner(ScannerPluginBase[SecretlintScannerConfig]):
 
         Secretlint drops every link it walks. Two reads still go through one (see
         "Links leaving the tree" in the module docstring): the ``.secretlintignore``
-        of the scan root, and a glob that names an existing path. The first is looked
-        for in ``target`` and in the source directory, whose ignore file is read when
-        the target is another directory.
+        of each directory, and a glob that names an existing path. The first is looked
+        for below ``target`` at any depth, in one walk that finds each link leaving it
+        (``reachable_link_refusal``), and in the source directory, whose ignore file
+        is read when the target is another directory.
 
         Raises:
-            ScannerError: Naming the link, or the path the glob would be read as.
-                Secretlint is then not run on ``target``.
+            ScannerError: Naming the first link in path order, or the path the glob
+                would be read as. Secretlint is then not run on ``target``.
         """
-        here = Path(target).absolute()
-        for directory in dict.fromkeys((here, self._source_dir().absolute())):
-            if ignore_file_is_a_link_leaving(directory):
-                shown = (
-                    IGNORE_FILE_NAME
-                    if directory == here
-                    else (directory / IGNORE_FILE_NAME).as_posix()
+        because = (
+            "secretlint reads the .secretlintignore of a scanned directory through a "
+            "link, as ignore rules, and rules from outside the tree could hide "
+            "findings. Remove the link, or use --exclude-scanners secretlint."
+        )
+        refusal = reachable_link_refusal(
+            target, "secretlint", because, secretlint_reads_link
+        )
+        if refusal is not None:
+            raise ScannerError(refusal)
+        source = self._source_dir().absolute()
+        if source != Path(target).absolute() and ignore_file_is_a_link_leaving(source):
+            raise ScannerError(
+                link_refusal_text(
+                    target,
+                    "secretlint",
+                    (source / IGNORE_FILE_NAME).as_posix(),
+                    because,
                 )
-                raise ScannerError(
-                    link_refusal_text(
-                        target,
-                        "secretlint",
-                        shown,
-                        "secretlint reads the .secretlintignore of a scanned "
-                        "directory through a link, as ignore rules, and rules from "
-                        "outside the tree could hide findings. Remove the link, or "
-                        "use --exclude-scanners secretlint.",
-                    )
-                )
+            )
         if scan_glob_names_a_path(target):
             raise ScannerError(
                 f"Not running secretlint on {Path(target).as_posix()}: '**/*' exists "
@@ -723,4 +745,5 @@ __all__ = [
     "SecretlintScannerConfigOptions",
     "ignore_file_is_a_link_leaving",
     "scan_glob_names_a_path",
+    "secretlint_reads_link",
 ]
