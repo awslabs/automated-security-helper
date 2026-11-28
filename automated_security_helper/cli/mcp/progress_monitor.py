@@ -137,7 +137,7 @@ def _build_findings_summary(severity_counts: dict) -> str:
     )
 
 
-def _findings_in(final_results: dict) -> Tuple[int, dict, List[str], Optional[str]]:
+def _findings_in(final_results: dict) -> Tuple[int, dict, List[str], List[str]]:
     """The finding count and per-severity counts of a ``mcp_get_scan_results`` reply.
 
     The reply carries the aggregated results' ``summary_stats``: its
@@ -146,8 +146,10 @@ def _findings_in(final_results: dict) -> Tuple[int, dict, List[str], Optional[st
     ``severity_counts``, which is what this monitor used to read, so every
     completed scan was announced as having no findings whatever it found.
 
-    ``total`` is read when it is a whole number of zero or more; otherwise the
-    non-suppressed severities are summed, which is how the model derives it.
+    ``total`` is read when it is a whole number of zero or more and not below
+    the non-suppressed findings the buckets hold; otherwise the non-suppressed
+    severities are summed, which is how the model derives it. A total below that
+    sum cannot be a count of the findings, since the buckets hold more.
 
     The third item names what could not be read, so a count that is missing
     from the summary is never announced as a clean scan. A reply that records
@@ -155,24 +157,26 @@ def _findings_in(final_results: dict) -> Tuple[int, dict, List[str], Optional[st
     ``severity_counts`` nor a ``total``) names that among its problems: only a
     recorded count that reads zero is a clean scan.
 
-    The fourth item is the text for summary keys of ``severity_counts`` (a
-    ``total`` or an ``actionable`` count) that declare findings beyond the
-    buckets, or fewer than them, or None. It is not one of the problems: those
-    counts were read, and the findings beyond the buckets are in the counts
-    returned, as unknown severity.
+    The fourth item is the texts for counts that were read and disagree with the
+    buckets: summary keys of ``severity_counts`` (a ``total`` or an
+    ``actionable`` count) that declare findings beyond the buckets, or fewer
+    than them, and a ``total`` of ``summary_stats`` below them. They are not
+    among the problems: those counts were read, the findings beyond the buckets
+    are in the counts returned, as unknown severity, and the buckets are
+    counted whatever a total below them says.
     """
     problems: List[str] = []
-    summary_note: Optional[str] = None
+    notes: List[str] = []
     stats = final_results.get("summary_stats")
     if stats is None:
         problems.append("the reply records no summary_stats")
-        return 0, {}, problems, None
+        return 0, {}, problems, notes
     if not isinstance(stats, dict):
         problems.append(f"summary_stats is a {type(stats).__name__}, not an object")
-        return 0, {}, problems, None
+        return 0, {}, problems, notes
     if stats.get("severity_counts") is None and stats.get("total") is None:
         problems.append("summary_stats records neither severity_counts nor total")
-        return 0, {}, problems, None
+        return 0, {}, problems, notes
     raw_counts = stats.get("severity_counts")
     severity_counts: Dict[str, int] = {}
     if raw_counts is not None:
@@ -189,8 +193,8 @@ def _findings_in(final_results: dict) -> Tuple[int, dict, List[str], Optional[st
                     "are not non-negative whole numbers"
                 )
             if summary is not None:
-                summary_note = _summary_problem(
-                    "severity_counts of summary_stats", summary
+                notes.append(
+                    _summary_problem("severity_counts of summary_stats", summary)
                 )
     total = stats.get("total")
     if total is not None and (
@@ -201,13 +205,22 @@ def _findings_in(final_results: dict) -> Tuple[int, dict, List[str], Optional[st
             "the severities were summed instead"
         )
         total = None
+    bucket_sum = sum(
+        count
+        for severity, count in severity_counts.items()
+        if str(severity).lower() != "suppressed"
+    )
     if total is None:
-        total = sum(
-            count
-            for severity, count in severity_counts.items()
-            if str(severity).lower() != "suppressed"
+        total = bucket_sum
+    elif total < bucket_sum:
+        # Said on its own, as the summary keys are: the total was read, and the
+        # findings the buckets hold are counted, never announced as fewer.
+        notes.append(
+            f"total of summary_stats ({total}) is below the {bucket_sum} "
+            "finding(s) its severity buckets hold; the buckets are counted"
         )
-    return total, severity_counts, problems, summary_note
+        total = bucket_sum
+    return total, severity_counts, problems, notes
 
 
 async def _handle_scan_completed(
@@ -257,9 +270,7 @@ async def _handle_scan_completed(
             "Failed to send completion warning",
         )
 
-    findings_count, severity_counts, problems, summary_note = _findings_in(
-        final_results
-    )
+    findings_count, severity_counts, problems, notes = _findings_in(final_results)
 
     if problems:
         unreadable_message = (
@@ -273,14 +284,15 @@ async def _handle_scan_completed(
             "Failed to send completion warning",
         )
 
-    if summary_note is not None:
+    for note in notes:
         # Summary keys that declare findings beyond the buckets, or fewer than
-        # them: said on their own, since those counts were read, and the counts
-        # sent below already hold what the buckets leave out.
-        logger.warning(summary_note)
+        # them, and a total below them: said on their own, since those counts
+        # were read, and the counts sent below already hold what the buckets
+        # leave out.
+        logger.warning(note)
         connection_alive = await _safe_send(
             connection_alive,
-            lambda: ctx.warning(raw_controls_on_one_line(summary_note)),  # ty: ignore[deprecated]
+            lambda: ctx.warning(raw_controls_on_one_line(note)),  # ty: ignore[deprecated]
             "Failed to send completion warning",
         )
 
