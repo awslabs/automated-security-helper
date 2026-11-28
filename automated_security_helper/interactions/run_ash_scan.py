@@ -126,6 +126,7 @@ from automated_security_helper.interactions.run_ash_container import (
     container_build_refusal,
     container_input_refusal,
     container_output_dir_refusal,
+    container_revision_refusal,
     container_was_started,
     oci_wrapper_refusal,
     run_ash_container,
@@ -4472,6 +4473,18 @@ def _run_container_mode(
             if build_refusal is not None:
                 secho(build_refusal[1], fg=typer.colors.RED)
                 sys.exit(build_refusal[0])
+        # A release tag before v3.9.0 installs an ASH that cannot run the command
+        # the scan inside is given, so the scan is refused here, before the image
+        # is built and whether or not the host IDs could be read. A build with
+        # --no-run takes any revision.
+        revision_refusal = container_revision_refusal(
+            build=opts.build,
+            run=opts.run,
+            ash_revision_to_install=opts.ash_revision_to_install,
+        )
+        if revision_refusal is not None:
+            secho(revision_refusal[1], fg=typer.colors.RED)
+            sys.exit(revision_refusal[0])
         # An OCI_RUNNER_WRAPPER ASH will not run (a relative path, or a ~ with no
         # usable home) is refused here too, before the previous run's output is
         # cleared below; run_ash_container refuses it for a caller that reaches it
