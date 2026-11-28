@@ -102,6 +102,11 @@ def _collisions(capture):
     return [text for text in _messages(capture) if "gives key" in text]
 
 
+def _wholes(capture):
+    """The lines that name a copy harvested whole, as an overflow lockfile."""
+    return [text for text in _messages(capture) if "is harvested whole in" in text]
+
+
 def test_a_cargo_lock_whose_last_copy_is_a_subset_keeps_every_package(
     tmp_path, capture
 ):
@@ -339,4 +344,66 @@ def test_colliding_keys_past_the_limit_are_counted(tmp_path, capture):
         SUBJECT,
         f"{extra} more lock keys given more than one record were counted but not "
         "logged one by one",
+    )
+
+
+def test_a_later_copy_of_another_lockfile_version_is_harvested_whole(tmp_path, capture):
+    version_one = (
+        b'{"lockfileVersion": 1, "dependencies": {"left-pad": {"version": "1.1.3"}}}\n'
+    )
+
+    written, out = _harvest(tmp_path, "package-lock.json", _npm(NPM_BOTH), version_one)
+
+    assert written == ["overflow-1/package-lock.json", "package-lock.json"]
+    assert (out / "package-lock.json").read_bytes() == _npm(NPM_BOTH)
+    assert (out / "overflow-1" / "package-lock.json").read_bytes() == version_one
+    (whole,) = _wholes(capture)
+    assert whole.endswith(
+        "is harvested whole in overflow-1/package-lock.json: "
+        "its lockfileVersion is not copy 1's"
+    )
+
+
+def test_a_later_package_lock_that_is_not_json_is_harvested_whole(tmp_path, capture):
+    written, out = _harvest(
+        tmp_path, "package-lock.json", _npm(NPM_BOTH), b"not json\n"
+    )
+
+    assert written == ["overflow-1/package-lock.json", "package-lock.json"]
+    assert (out / "package-lock.json").read_bytes() == _npm(NPM_BOTH)
+    assert (out / "overflow-1" / "package-lock.json").read_bytes() == b"not json\n"
+    (whole,) = _wholes(capture)
+    assert whole.endswith(
+        "is harvested whole in overflow-1/package-lock.json: "
+        "it is not a package-lock.json the harvest can read (JSONDecodeError)"
+    )
+
+
+def test_a_first_cargo_lock_that_is_not_toml_keeps_the_later_copy_beside_it(
+    tmp_path, capture
+):
+    written, out = _harvest(tmp_path, "Cargo.lock", b"not toml [\n", CARGO_ONE)
+
+    assert written == ["Cargo.lock", "overflow-1/Cargo.lock"]
+    assert (out / "Cargo.lock").read_bytes() == b"not toml [\n"
+    assert (out / "overflow-1" / "Cargo.lock").read_bytes() == CARGO_ONE
+    (whole,) = _wholes(capture)
+    assert whole.endswith(
+        "copy 2 is harvested whole in overflow-1/Cargo.lock: "
+        "copy 1 is not a Cargo.lock the harvest can read (TOMLDecodeError)"
+    )
+
+
+def test_cargo_packages_that_do_not_read_back_are_harvested_whole(tmp_path, capture):
+    static_array = b'version = 3\npackage = [{ name = "a", version = "1.0.0" }]\n'
+
+    written, out = _harvest(tmp_path, "Cargo.lock", static_array, CARGO_ONE)
+
+    assert written == ["Cargo.lock", "overflow-1/Cargo.lock"]
+    assert (out / "Cargo.lock").read_bytes() == static_array
+    assert (out / "overflow-1" / "Cargo.lock").read_bytes() == CARGO_ONE
+    (whole,) = _wholes(capture)
+    assert whole.endswith(
+        "is harvested whole in overflow-1/Cargo.lock: its packages could not be "
+        "merged into one Cargo.lock that reads back the same"
     )

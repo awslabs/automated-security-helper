@@ -758,8 +758,13 @@ def _overflow_whole(
     why: str,
     later: _CappedWarnings,
 ) -> None:
-    """Name *copy* as not harvested: its packages cannot be merged into the lockfile."""
-    later.log(f"member '{copy.member.name}' copy {copy.number} is not harvested: {why}")
+    """Add *copy*, as it is, as the next overflow lockfile of *basename*, and name it."""
+    name = overflow_lockfile_name(len(files), basename)
+    files.append((name, copy.content))
+    later.log(
+        f"member '{copy.member.name}' copy {copy.number} is harvested whole in "
+        f"{name}: {why}"
+    )
 
 
 def _unmerged(
@@ -1183,9 +1188,9 @@ def harvest_lockfiles_from_sdist(
     it, Cargo.lock's tables and go.sum's lines appended and package-lock.json's
     keys added. What the lockfile cannot hold is written beside it as an overflow
     lockfile (``OVERFLOW_DIR_PREFIX``): a later copy's record at a
-    package-lock.json key the lockfile holds with another record. A later copy
-    that cannot be merged is named and not harvested. Every later copy at that
-    path is named, and so is a copy that cannot be read. Content is written to
+    package-lock.json key the lockfile holds with another record, and a later
+    copy that cannot be merged, as it is. Every later copy at that path is named,
+    and so is a copy that cannot be read. Content is written to
     ``destination/<basename>`` and ``destination/overflow-<n>/<basename>`` --
     paths built here, never one from the archive -- so no member path can place a
     byte anywhere else. ``extractall`` is never called.

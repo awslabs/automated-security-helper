@@ -272,19 +272,9 @@ def test_the_unmodified_manifests_are_all_read_without_a_report(work, capture):
     assert_no_ash_warning(capture)
 
 
-def test_an_overflow_lockfile_belongs_to_the_directory_that_holds_its_manifest(
-    work, capture
-):
-    overflow = _manifest_path(work, *BAD).parent / "overflow-1" / "package-lock.json"
-    overflow.parent.mkdir()
-    write_text(overflow, "{}\n")
-    location = "/" + overflow.relative_to(work).as_posix()
-
-    found = harvest_manifests_under(work)
-
-    assert _view(found) == _view(GOOD)
-    assert _harvest_owner_of(location) == BAD
-    report = CycloneDXReport.model_validate(
+def _report_with_a_package_at(location):
+    """An SBOM model with one npm package, located where syft lists it."""
+    return CycloneDXReport.model_validate(
         {
             "bomFormat": "CycloneDX",
             "specVersion": "1.6",
@@ -303,6 +293,43 @@ def test_an_overflow_lockfile_belongs_to_the_directory_that_holds_its_manifest(
             ],
         }
     )
+
+
+def test_a_manifest_in_an_overflow_directory_is_not_read_and_stamps_nothing(
+    tmp_path, capture
+):
+    work = tmp_path / "work"
+    overflow = work / "sdist-lock-harvester" / HARVEST_DIR_NAME / "p" / "1.0"
+    overflow = overflow / "overflow-1"
+    overflow.mkdir(parents=True)
+    write_text(overflow / HARVEST_MANIFEST_NAME, _good("p", "1.0").to_json() + "\n")
+    write_text(overflow / "package-lock.json", "{}\n")
+    location = "/" + (overflow / "package-lock.json").relative_to(work).as_posix()
+
+    assert harvest_manifests_under(work) == {}
+    report = _report_with_a_package_at(location)
+
+    assert stamp_harvested_components(report, work) == 0
+    (component,) = report.components
+    assert not [
+        prop for prop in component.properties if prop.name == PROPERTY_SDIST_SHA256
+    ]
+    assert_no_ash_warning(capture)
+
+
+def test_an_overflow_lockfile_belongs_to_the_directory_that_holds_its_manifest(
+    work, capture
+):
+    overflow = _manifest_path(work, *BAD).parent / "overflow-1" / "package-lock.json"
+    overflow.parent.mkdir()
+    write_text(overflow, "{}\n")
+    location = "/" + overflow.relative_to(work).as_posix()
+
+    found = harvest_manifests_under(work)
+
+    assert _view(found) == _view(GOOD)
+    assert _harvest_owner_of(location) == BAD
+    report = _report_with_a_package_at(location)
     assert stamp_harvested_components(report, work) == 1
     (component,) = report.components
     stamped = {prop.name: prop.value for prop in component.properties}
