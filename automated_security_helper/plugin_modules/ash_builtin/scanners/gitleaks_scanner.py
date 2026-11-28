@@ -1488,10 +1488,10 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
                 data = self._run_rescan(
                     final_args, cwd, scan_arg, report, rescan_dir, remaining
                 )
-                rescanned = data.get("runs") if isinstance(data, dict) else None
-                for run in rescanned if isinstance(rescanned, list) else []:
-                    found = run.get("results") if isinstance(run, dict) else None
-                    for result in found if isinstance(found, list) else []:
+                # _run_rescan refused a report whose runs are not objects or whose
+                # results are not a list, so no run is skipped here without a word.
+                for run in data["runs"]:
+                    for result in run.get("results") or []:
                         self._respell_rescan_result(result, scan_path)
                         result_key = key(result)
                         if result_key is None:
@@ -1522,6 +1522,19 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
             "gitleaks timed out re-scanning the files the scanned "
             f"tree's {IGNORE_FILE_NAME} names: scan_timeout "
             f"({timeout}s) covers every re-scan run"
+        )
+
+    @staticmethod
+    def _rescan_report_unreadable_error(problem: str) -> ScannerError:
+        """The error for a re-scan report ASH cannot read as the SARIF gitleaks writes.
+
+        ``problem`` says what is wrong with the report, in words of ASH's own, and
+        the message quotes nothing the report holds.
+        """
+        return ScannerError(
+            "gitleaks' report of the re-scan of the files the scanned tree's "
+            f"{IGNORE_FILE_NAME} names {problem}, so it cannot be graded; without "
+            "that run the findings the file hides would go unreported"
         )
 
     @staticmethod
@@ -1840,11 +1853,21 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
         got), a start that failed, an exit code gitleaks does not use for a
         finished run, or no report. Its log is named for ``_describe_scan_failure``.
 
-        An empty report, or one with no run, fails too, as the first run's does
+        A report that cannot be graded fails too, as the first run's does
         (``_read_results_file``, ``scan``): gitleaks' writer always emits a
-        document with a run, so either is a write that did not finish, and
-        reading it as no dropped findings would silently keep what the ignore
-        file hid out of the report.
+        document with a run, so each of these is a write that did not finish, or
+        a file that is not what gitleaks wrote, and reading it as no dropped
+        findings would silently keep what the ignore file hid out of the report:
+
+        * no bytes, or white space alone;
+        * a document that is not an object, or has no ``runs``, an empty ``runs``,
+          or a ``runs`` that is not a list;
+        * a run that is not an object;
+        * a run whose ``results`` is present and is not a list.
+
+        A run with no ``results``, or ``null`` for them, found nothing, and the
+        report is returned as it is. What is returned holds only runs that are
+        objects, so the merge reads each one's results without checking them.
 
         Raises:
             ScannerError: the run did not finish, or its report cannot be graded.
@@ -1900,13 +1923,28 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
                 "without that run the findings the file hides would go unreported"
             )
         data = json.loads(text)
-        if not isinstance(data, dict) or not data.get("runs"):
+        runs = data.get("runs") if isinstance(data, dict) else None
+        if not isinstance(runs, list) or not runs:
             raise ScannerError(
                 "gitleaks' report of the re-scan of the files the scanned tree's "
                 f"{IGNORE_FILE_NAME} names holds no SARIF run, so there is nothing "
                 "to grade; without that run the findings the file hides would go "
                 "unreported"
             )
+        # The merge reads every run's results. One that is not an object, or whose
+        # results are not a list, would be skipped there with nothing said, and the
+        # findings the ignore file hides would go unreported. A run with no results,
+        # or null for them, found nothing.
+        for run in runs:
+            if not isinstance(run, dict):
+                raise self._rescan_report_unreadable_error(
+                    "holds a run that is not an object"
+                )
+            results = run.get("results")
+            if results is not None and not isinstance(results, list):
+                raise self._rescan_report_unreadable_error(
+                    "holds a run whose results are not a list"
+                )
         return data
 
     def _rescan_env(self, final_args: List[str]) -> Optional[Dict[str, str]]:
