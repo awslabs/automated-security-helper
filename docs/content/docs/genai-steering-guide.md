@@ -67,7 +67,7 @@ When the ASH MCP server is connected, a scan takes three steps:
 | Final status | Meaning | What to do |
 |--------------|---------|------------|
 | `completed` | Every selected scanner ran. | Read the results. |
-| `incomplete` | The scan finished and its results are readable, but a selected scanner did not run or did not finish, or a content database was too old. | Read the results, report `incomplete_scanners` and `stale_content_databases`, and say the coverage is partial. |
+| `incomplete` | The scan finished and its results are readable, but a selected scanner did not run or did not finish, a plugin module that a config in the scanned tree named was dropped, or a content database was too old. | Read the results, report `incomplete_scanners`, `dropped_plugin_modules` (when present) and `stale_content_databases`, and say the coverage is partial. |
 | `failed` | The scan crashed, left no readable results, or ran longer than the server allows. | Report `error_message`. |
 | `cancelled` | The scan was canceled. | Say so. |
 
@@ -1550,7 +1550,7 @@ ash --source-dir . --scanners detect-secrets --offline --no-progress
 | Exit code | Meaning |
 |-----------|---------|
 | 0 | No actionable findings, or the config does not fail on findings. |
-| 1 | The scan is incomplete: a scanner was MISSING or ended in ERROR, a converter failed, a rule could not be evaluated, a content database was too old, or ASH itself failed. |
+| 1 | The scan is incomplete: a scanner was MISSING or ended in ERROR, a converter failed, a plugin module that a config in the scanned tree named was dropped, a rule could not be evaluated, a content database was too old, or ASH itself failed. |
 | 2 | Actionable findings. |
 | 3 | The config is invalid. |
 | 4 | A workspace definition or workspace policy is invalid. |

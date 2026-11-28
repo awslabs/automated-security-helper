@@ -1701,8 +1701,9 @@ def merge_shard_results(
     operator listed the shards in. ``converter_results`` rows are combined across
     shards instead; see :func:`_merge_converter_rows`. So is
     ``metadata.plugin_load_errors``, every shard's modules that failed to import
-    (``plugins.loader.combined_plugin_load_errors``). The ``report_id`` is the
-    exception: see :func:`_union_report_id`.
+    (``plugins.loader.combined_plugin_load_errors``), and so is
+    ``metadata.dropped_plugin_modules``, every shard's plugin modules ASH dropped
+    from a config. The ``report_id`` is the exception: see :func:`_union_report_id`.
 
     Args:
         loaded: (path, results) pairs, in any order.
@@ -1806,6 +1807,14 @@ def merge_shard_results(
     # as one that loaded.
     merged.metadata.plugin_load_errors = combined_plugin_load_errors(
         shard.metadata.plugin_load_errors for _, shard, _ in shards
+    )
+    # Every shard's drops, combined the same way (module to text, one entry per
+    # module, each distinct reason kept in shard order): each shard resolves its own
+    # config, so a module ASH dropped in one shard's is a package whose plugins that
+    # shard never ran, whatever the others loaded, and the merged results have to
+    # read incomplete on it.
+    merged.metadata.dropped_plugin_modules = combined_plugin_load_errors(
+        shard.metadata.dropped_plugin_modules for _, shard, _ in shards
     )
     # Every shard's requested names that matched no scanner, united and sorted
     # (reference/output-files.md: "`ash merge` records the names of all the

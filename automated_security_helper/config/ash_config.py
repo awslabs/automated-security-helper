@@ -2579,6 +2579,14 @@ class AshConfig(RedactedSection):
 
     # Internal field to track config resolution warnings (not serialized)
     _resolution_warnings: List[str] = PrivateAttr(default_factory=list)
+    # The ``ash_plugin_modules`` entries ``confine_plugin_modules`` dropped from this
+    # config, each as (the module as the file wrote it, an entry the file read from
+    # the environment shown as ``<value>``; the reason the warning gives). The warning
+    # is all the drop used to leave: the scan phase copies this record into the
+    # results' metadata (``dropped_plugin_modules``), where the completeness verdict
+    # reads it, so a scan that lost a package's plugins no longer reads as complete.
+    # Not serialized, and no config file can set it.
+    _dropped_plugin_modules: List[Tuple[str, str]] = PrivateAttr(default_factory=list)
     # The sections of one plugin name this config has already said a lookup
     # reads one of (get_plugin_config), so a lookup repeated for each use of a
     # section warns once.

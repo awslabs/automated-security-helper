@@ -597,6 +597,9 @@ class _ProjectRun:
     #: The project's ``metadata.plugin_load_errors``, for the workspace results'
     #: own: the modules its scan could not import, with the error.
     plugin_load_errors: Dict[str, str] = field(default_factory=dict)
+    #: The project's ``metadata.dropped_plugin_modules``, for the workspace results'
+    #: own: the plugin modules its config named and ASH dropped, with the reason.
+    dropped_plugin_modules: Dict[str, str] = field(default_factory=dict)
     #: An orchestrator ran for this project this run, so what is under
     #: ``projects/<key>`` is this run's output and the cross-project masking
     #: rewrites it: a finished scan's, a scan that raised after writing its
@@ -1331,7 +1334,7 @@ def _recorded_scanner_thresholds(
 
 
 def _coverage_fields(results: Any) -> Dict[str, Any]:
-    """The six ``WorkspaceProjectResult`` coverage fields, from one read of *results*.
+    """The seven ``WorkspaceProjectResult`` coverage fields, from one read of *results*.
 
     The read is ``scan_incompleteness(results, gate=True)``, the object
     ``_compute_exit_code`` asks the same questions of, so a project's outcome and
@@ -1348,6 +1351,11 @@ def _coverage_fields(results: Any) -> Dict[str, Any]:
     the same object and dropped here, so a project that exits 1 alone on a rule
     that raised, or on a tool ASH could not stop, passed inside a workspace.
 
+    ``dropped_plugin_modules`` is the gated arm for a plugin module the project's
+    config named and ASH dropped (``metadata.dropped_plugin_modules``): populated
+    here whatever the gate says, like ``incomplete_scanners``, and decided into
+    ``scan_incomplete`` by the gate where ``_scan_one_project`` reads it.
+
     Imported inside the function because ``run_ash_scan`` imports this module for
     workspace mode; a module-level import closes that into a cycle.
     """
@@ -1363,6 +1371,7 @@ def _coverage_fields(results: Any) -> Dict[str, Any]:
         "no_scanner_ran": coverage.no_scanner_ran,
         "unevaluated_rules": list(coverage.unevaluated_rules),
         "unstoppable_tools": dict(coverage.could_not_stop),
+        "dropped_plugin_modules": dict(coverage.dropped_plugin_modules),
     }
 
 
@@ -1738,11 +1747,12 @@ def _reduce_project_scan(
     # SUCCESS, while `ash --source-dir P` on the same project exited 1 -- the
     # workspace layer mirrored only the threshold pass.
     #
-    # One scan_incompleteness read, taken inside _coverage_fields, supplies six
+    # One scan_incompleteness read, taken inside _coverage_fields, supplies seven
     # coverage fields below (the names, the display details, the partial-audit names,
-    # the set-level "nothing ran" answer, the rules no scanner could evaluate and the
-    # tools ASH could not stop), so they cannot disagree with each other or with
-    # what _compute_exit_code reads.
+    # the set-level "nothing ran" answer, the rules no scanner could evaluate, the
+    # tools ASH could not stop and the plugin modules a config named and ASH
+    # dropped), so they cannot disagree with each other or with what
+    # _compute_exit_code reads.
     coverage_fields = _coverage_fields(results)
     incomplete = coverage_fields["incomplete_scanners"]
     # The set-level question is not implied by the per-entry list. The per-entry
@@ -1910,12 +1920,16 @@ def _reduce_project_scan(
         # and neither is subject to the policy-scanner exclusion above, because a
         # rule that raised reports nothing about compliance with it and a tool still
         # running may write into this project's output after the verdict read it,
-        # whichever config asked for the scanner.
+        # whichever config asked for the scanner. A plugin module the project's
+        # config named and ASH dropped is a gated arm, with the incomplete scanners
+        # and converters: _compute_exit_code fails `ash --source-dir P` on it only
+        # while fail_on_incomplete_scanners is on.
         scan_incomplete=(
             (
                 bool(gating_incomplete)
                 or measured_nothing
                 or bool(incomplete_conversions)
+                or bool(coverage_fields["dropped_plugin_modules"])
             )
             and fail_on_incomplete
         )
@@ -1934,6 +1948,10 @@ def _reduce_project_scan(
         secret_values=exposed_secret_values(results),
         plugin_load_errors=dict(
             getattr(getattr(results, "metadata", None), "plugin_load_errors", None)
+            or {}
+        ),
+        dropped_plugin_modules=dict(
+            getattr(getattr(results, "metadata", None), "dropped_plugin_modules", None)
             or {}
         ),
         output_written=True,
@@ -3233,6 +3251,14 @@ def execute_workspace(
         # In workspace-file order, as the projects are written.
         plugin_load_errors=combined_plugin_load_errors(
             collected[project.key].plugin_load_errors
+            for project in plan.projects
+            if project.key in collected
+        ),
+        # The projects' drops, combined as the load errors are (the function reads
+        # any module-to-text records): the project blocks say whose config dropped
+        # which module, and this is the workspace's own record of the set.
+        dropped_plugin_modules=combined_plugin_load_errors(
+            collected[project.key].dropped_plugin_modules
             for project in plan.projects
             if project.key in collected
         ),

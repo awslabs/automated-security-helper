@@ -1815,7 +1815,7 @@ def _project_coverage(
                 "detail": str(details.get(name, status)),
             }
         )
-    return {
+    coverage: Dict[str, Any] = {
         "incomplete_scanners": rows,
         "no_scanner_ran": bool(outcome.no_scanner_ran),
         "incomplete_converters": [
@@ -1832,6 +1832,15 @@ def _project_coverage(
             ).items()
         ],
     }
+    # In the payload only when a plugin module was dropped, as a single scan's
+    # payload has it (``ScanIncompleteness.to_payload``): a project that dropped
+    # nothing keeps the keys its coverage has always had.
+    dropped = getattr(outcome, "dropped_plugin_modules", None) or {}
+    if dropped:
+        coverage["dropped_plugin_modules"] = [
+            {"module": module, "reason": reason} for module, reason in dropped.items()
+        ]
+    return coverage
 
 
 #: Declared ``WorkspaceProjectResult`` fields deliberately withheld from the MCP

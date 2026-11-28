@@ -1287,7 +1287,12 @@ def parse_aggregated_results(
 
 
 def coverage_has_gap(coverage: Optional[Dict[str, Any]]) -> bool:
-    """Whether a coverage payload (``ScanIncompleteness.to_payload()``) names a gap."""
+    """Whether a coverage payload (``ScanIncompleteness.to_payload()``) names a gap.
+
+    ``dropped_plugin_modules`` is a key a payload has only when a plugin module was
+    dropped, so a payload without it, one an older ASH wrote included, names no gap
+    for it.
+    """
     if not coverage:
         return False
     return bool(
@@ -1297,6 +1302,7 @@ def coverage_has_gap(coverage: Optional[Dict[str, Any]]) -> bool:
         or coverage.get("unevaluated_rules")
         or coverage.get("stale_content_databases")
         or coverage.get("could_not_stop")
+        or coverage.get("dropped_plugin_modules")
     )
 
 

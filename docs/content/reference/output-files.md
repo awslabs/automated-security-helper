@@ -212,8 +212,10 @@ lines is `app.py|B602|*|*`. Entries that set package or symbol fields have more 
 `execution_discrepancy_report`, `shard` (set by `--shard-index`), `expected_scanners`,
 `requested_scanners_not_run` (the names in `--scanners` or `ASH_SCANNERS` that matched no
 scanner, or `null` when every name matched or no list was given; `ash merge` records the
-names of all the shards), `plugin_load_errors` (plugin groups that failed to import), and
-`changed_files_only`
+names of all the shards), `plugin_load_errors` (plugin groups that failed to import),
+`dropped_plugin_modules` (the plugin modules that a config file in the scanned tree or a
+git checkout named and ASH dropped, each with the reason; written only when there is one),
+and `changed_files_only`
 (`true` when `--changed-files-only` filtered the findings, `false` on a full scan,
 including one that fell back to a full scan).
 

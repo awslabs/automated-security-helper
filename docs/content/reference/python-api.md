@@ -39,7 +39,7 @@ The scan also writes its usual output directory, here `.ash/ash_output` under th
 |---|---|
 | exit code 0 | returns an `AshAggregatedResults`, the model that `ash_aggregated_results.json` holds ([Output files](output-files.md)) |
 | actionable findings (exit code 2) | raises `SystemExit(2)`, with no results attached |
-| incomplete scan: a scanner MISSING, ERROR, or with lost targets, no scanner ran, a converter that lost inputs, a rule that could not be evaluated, or a stale content database | raises `ScanIncompleteExit`, a `SystemExit` with code 1 whose `incompleteness` says why and whose `results` holds the model |
+| incomplete scan: a scanner MISSING, ERROR, or with lost targets, no scanner ran, a converter that lost inputs, a plugin module dropped from a config in the scanned tree, a rule that could not be evaluated, or a stale content database | raises `ScanIncompleteExit`, a `SystemExit` with code 1 whose `incompleteness` says why and whose `results` holds the model |
 | other errors (exit code 1) | raises `SystemExit(1)` |
 | a configuration that cannot be used or is invalid, as for [`ash scan`](exit-codes.md#scan): a `config` path or an `ASH_CONFIG` that names no readable file, a config file that does not parse or does not validate, or an override that does not validate (exit code 3) | raises `SystemExit(3)` |
 | a scanner selection that selects nothing: no name in `scanners` matches a scanner, or every name in `scanners` is also in `exclude_scanners` (exit code 5) | raises `SystemExit(5)` before any scanner runs |
@@ -71,7 +71,7 @@ except SystemExit as stopped:
     results = None
 ```
 
-When bandit is not installed, this prints `incomplete: (('bandit', 'MISSING'),)`. `incompleteness.scanners` lists `(name, status)` pairs; `incompleteness.converters` lists `(name, reason)` pairs; `incompleteness.stale_content_databases` lists the databases past their age bound; `incompleteness.unevaluated_rules` lists the rules that could not be evaluated; and `incompleteness.no_scanner_ran` is `True` when no scanner reached a verdict, as when every scanner was skipped. ASH also prints its incomplete-scan message, even with `quiet=True`.
+When bandit is not installed, this prints `incomplete: (('bandit', 'MISSING'),)`. `incompleteness.scanners` lists `(name, status)` pairs; `incompleteness.converters` lists `(name, reason)` pairs; `incompleteness.dropped_plugin_modules` lists `(module, reason)` pairs for the plugin modules that a config in the scanned tree or a git checkout named and ASH dropped; `incompleteness.stale_content_databases` lists the databases past their age bound; `incompleteness.unevaluated_rules` lists the rules that could not be evaluated; and `incompleteness.no_scanner_ran` is `True` when no scanner reached a verdict, as when every scanner was skipped. ASH also prints its incomplete-scan message, even with `quiet=True`.
 
 A scanner name that matches no scanner stops the call before any scanner runs, so a misspelled name is never reported as a clean scan:
 

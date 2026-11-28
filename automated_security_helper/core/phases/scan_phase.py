@@ -2679,6 +2679,21 @@ class ScanPhase(EnginePhase):
             if load_errors:
                 aggregated_results.metadata.plugin_load_errors = dict(load_errors)
 
+            # The plugin modules this run's config named and ASH dropped
+            # (confine_plugin_modules), in the results as the load errors are. The
+            # drop used to leave a warning and nothing else, so a scan that lost a
+            # package's plugins read as complete; scan_incompleteness reads this
+            # record. Written only when something was dropped.
+            from automated_security_helper.config.plugin_module_trust import (
+                dropped_plugin_modules_of,
+            )
+
+            dropped_modules = dropped_plugin_modules_of(
+                getattr(self.plugin_context, "config", None)
+            )
+            if dropped_modules:
+                aggregated_results.metadata.dropped_plugin_modules = dropped_modules
+
             # A scanner-region module that failed to import gets a row, so that import
             # loss reaches the exit code and not only a log line.
             #

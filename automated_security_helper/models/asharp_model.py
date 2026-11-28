@@ -1035,6 +1035,28 @@ class ReportMetadata(StrippedRecordModel):
             ),
         ),
     ]
+    # Built as plugin_load_errors is (set where the scan builds its results, carried
+    # by `ash merge` and by the workspace results, written to a results file and read
+    # back), and written only when there is something to record, as
+    # `suppressions_ignored` is: a scan whose config named no module ASH dropped
+    # writes the keys it always has.
+    dropped_plugin_modules: Annotated[
+        Dict[str, str],
+        Field(
+            default_factory=dict,
+            exclude_if=lambda value: not value,
+            description=(
+                "Plugin modules that a config file in the scanned tree or a git "
+                "checkout named and ASH dropped, each mapped to why it was not "
+                "loaded. The key is the module as the file wrote it (an entry the "
+                "file read from the environment is shown as `<value>`). Non-empty "
+                "means the run is missing the plugins of those modules, and with "
+                "`fail_on_incomplete_scanners` on the scan reads as incomplete. "
+                "Absent when nothing was dropped. `ash merge` records every shard's "
+                "drops, each module once."
+            ),
+        ),
+    ]
     # Declared for the reasons the `shard` field above states. The scan set decides
     # what detect-secrets, cfn-nag, cdk-nag, cfn-lint, cfn-guard, actionlint, zizmor,
     # npm-audit and the converters read, and nothing in their own results says a

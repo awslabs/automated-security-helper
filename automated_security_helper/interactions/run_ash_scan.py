@@ -168,6 +168,7 @@ from automated_security_helper.utils.scan_completeness import (  # noqa: F401
     incomplete_converters as incomplete_converters,
     incomplete_scanner_reason as incomplete_scanner_reason,
     incomplete_scanners as incomplete_scanners,
+    plugin_modules_dropped as plugin_modules_dropped,
     scan_incompleteness as scan_incompleteness,
     scanner_statuses as scanner_statuses,
     scanners_that_could_not_stop as scanners_that_could_not_stop,
@@ -591,8 +592,16 @@ def print_incompleteness_message(
     unevaluated_rules: Sequence[str] = (),
     missing_reasons: Optional[Dict[str, str]] = None,
     could_not_stop: Sequence[tuple[str, str]] = (),
+    dropped_plugin_modules: Sequence[tuple[str, str]] = (),
 ) -> None:
     """Explain an exit code of 1 in terms of what actually caused it.
+
+    *dropped_plugin_modules* is ``ScanIncompleteness.dropped_plugin_modules``: the
+    (module, reason) pairs for plugin modules that a config the operator did not
+    write named and ASH did not load. Each is printed on its own line, with the three
+    ways the operator loads the module, alongside whatever else was recorded, since
+    the scanner arm's advice (install the tool) does not cover a module that was
+    never loaded.
 
     *nothing_to_scan* is the log line's own text for scanners SKIPPED with no
     file to scan (``nothing_to_scan_message`` with ``accept_remedy=False``), or
@@ -644,6 +653,12 @@ def print_incompleteness_message(
     each named by their arm,
     not by the exception line of a scan that did not finish, which is printed
     only when nothing at all was recorded: exit 1 with no results.
+
+    ``dropped_plugin_modules`` is printed alongside as well, ahead of the scanner
+    arm, because the scanner arm's advice (install the tool) does not cover a module
+    that was never loaded. It is behind the completeness gate, so declining the gate
+    clears it, and the gate flag is named beside it only when nothing ungated (a tool
+    ASH could not stop, a rule, a stale database) fails the run too.
 
     A MISSING row is followed by its recorded reason when *missing_reasons* has one
     (``ScanIncompleteness.missing_reasons``). When every MISSING row has one, the
@@ -705,6 +720,32 @@ def print_incompleteness_message(
         )
         for _record in stale_database_records:
             print(f"  [red]{escape_markup(_record.message())}[/red]")
+    if dropped_plugin_modules:
+        # Behind the gate, so declining it clears the exit: the flag is offered only
+        # when nothing ungated fails the run too. The module is the repository's
+        # config text and the reason is ASH's, so both are escaped for the console.
+        print(
+            "\n[bold red]ERROR (1) Exiting because "
+            f"{len(dropped_plugin_modules)} plugin module(s) named in a config the "
+            "operator did not write were not loaded, so the plugins in them did not "
+            "run[/bold red]"
+        )
+        for _module, _reason in dropped_plugin_modules:
+            print(f"  [red]{escape_markup(_module)}: {escape_markup(_reason)}[/red]")
+        print(
+            "[yellow]A config file inside the scanned tree or any git checkout may "
+            "not load a plugin package that sends data off the host, so the scan "
+            "ran without the plugins in it. To load them, name the module where the "
+            "repository cannot: "
+            + ways_out(
+                "pass --ash-plugin-modules (or set ASH_PLUGIN_MODULES)",
+                "pass --config-overrides 'ash_plugin_modules+=[\"<module>\"]'",
+                "list it in a config file outside every git checkout and the "
+                "scanned directory, passed with --config",
+                *accept_partial,
+            )
+            + ".[/yellow]"
+        )
     if incomplete_scanner_rows:
         # "did not run" would be false for the coverage case: that scanner ran,
         # reported a status, and could not read some of its targets. Sending an
@@ -888,7 +929,12 @@ def print_incompleteness_message(
                 )
                 + ". A converter with nothing to convert never reports here.[/yellow]"
             )
-    elif not stale_database_records and not unevaluated_rules and not could_not_stop:
+    elif (
+        not stale_database_records
+        and not unevaluated_rules
+        and not could_not_stop
+        and not dropped_plugin_modules
+    ):
         print("[bold red]ERROR (1) Exiting due to exception during ASH scan[/bold red]")
 
 
@@ -6676,6 +6722,40 @@ def _compute_exit_code(
             )
             failing = True
 
+        # A plugin module that a config the operator did not write (a file inside
+        # the scanned tree or a git checkout) named and ASH dropped, because its
+        # plugins send data off the host (config/plugin_module_trust.py). Dropping
+        # it is right, and the scan that follows is not a whole one: the plugins in
+        # that module never ran, so what they would have found is absent from the
+        # results, and every other signal reads clean. The drop was only a warning
+        # until this arm.
+        #
+        # Behind fail_on_incomplete_scanners, with the arms above and for the same
+        # reason: it is the question "did what I asked for actually run", and an
+        # operator who declined the gate has accepted a partial scan, so the one
+        # escape hatch covers this half too (the summary still names the module, as
+        # a note). Ahead of the fail_on_findings early return below, like the arms
+        # above: turning findings-gating off is not asking to be told nothing about
+        # plugins that never ran.
+        #
+        # 1, matching the arms above. The module is the config's text as the file
+        # wrote it, and the reason is ASH's; the whole message is shown, once, and
+        # logged as text.
+        dropped_modules = list(incompleteness.dropped_plugin_modules)
+        if dropped_modules:
+            ASH_LOGGER.error(
+                shown_on_one_line(
+                    f"Scan incomplete: {len(dropped_modules)} plugin module(s) named "
+                    "in a config the operator did not write were not loaded, so the "
+                    "plugins in them did not run: "
+                    + ", ".join(
+                        f"{module} ({reason})" for module, reason in dropped_modules
+                    )
+                ),
+                extra=NO_MARKUP,
+            )
+            failing = True
+
     # A rule that raised instead of reaching a verdict, which no other gate can see.
     #
     # NOT behind fail_on_incomplete_scanners, and that is the whole point of it being
@@ -7040,11 +7120,31 @@ def display_path(path: Path | str) -> str:
     return (path.relative_to(cwd) if path.is_relative_to(cwd) else path).as_posix()
 
 
+def _dropped_modules_a_declined_gate_let_pass(
+    results: Optional[AshAggregatedResults],
+    opts: ScanOptions,
+    config_fail_on_incomplete_scanners: Optional[bool],
+) -> List[Tuple[str, str]]:
+    """The plugin modules ASH dropped from a config, for a run that declined the gate.
+
+    With ``fail_on_incomplete_scanners`` on, a dropped module is an exit-1 cause
+    (``_compute_exit_code``) and the exit message names it. With the gate off the
+    run passes as it always has, and the summary names the module as a note, so a
+    run that accepted a partial scan is still told what was left out.
+    """
+    if results is None or _resolve_fail_on_incomplete_scanners(
+        results, opts, config_fail_on_incomplete_scanners
+    ):
+        return []
+    return plugin_modules_dropped(results)
+
+
 def _print_summary(
     results: Optional[AshAggregatedResults],
     opts: ScanOptions,
     scan_start_time: float,
     actionable_findings: int,
+    dropped_plugin_modules: Sequence[tuple[str, str]] = (),
 ) -> None:
     scan_duration = time.time() - scan_start_time
     duration_str = format_duration(scan_duration)
@@ -7078,6 +7178,37 @@ def _print_summary(
                         )
                     )
                 print("")
+
+        if dropped_plugin_modules:
+            # The module is the repository's config text, so each line goes through
+            # _print_text, which reads no markup in it.
+            print("")
+            _print_text(
+                (
+                    (
+                        f"Note: {len(dropped_plugin_modules)} plugin module(s) named "
+                        "in a config the operator did not write were not loaded, so "
+                        "the plugins in them did not run. "
+                        "fail_on_incomplete_scanners is off, so this does not fail "
+                        "the scan:"
+                    ),
+                    "yellow",
+                )
+            )
+            for _module, _reason in dropped_plugin_modules:
+                _print_text((f"  {_module}: {_reason}", "yellow"))
+            _print_text(
+                (
+                    (
+                        "To load them, pass --ash-plugin-modules, pass "
+                        "--config-overrides 'ash_plugin_modules+=[\"<module>\"]', or "
+                        "list them in a config file outside every git checkout and "
+                        "the scanned directory, passed with --config."
+                    ),
+                    "yellow",
+                )
+            )
+            print("")
 
         print(
             f"\n[cyan]=== ASH Scan Completed in {duration_str}: Next Steps ===[/cyan]"
@@ -7965,7 +8096,15 @@ def _run_with_options(
     )
 
     if opts.show_summary:
-        _print_summary(results, opts, scan_start_time, actionable_findings)
+        _print_summary(
+            results,
+            opts,
+            scan_start_time,
+            actionable_findings,
+            dropped_plugin_modules=_dropped_modules_a_declined_gate_let_pass(
+                results, opts, config_fail_on_incomplete_scanners
+            ),
+        )
 
         if exit_code == 2 and not opts.quiet:
             print_exit_code_legend(opts, actionable_findings)
@@ -8008,6 +8147,7 @@ def _run_with_options(
             unevaluated_rules=list(_incompleteness.unevaluated_rules),
             missing_reasons=dict(_incompleteness.missing_reasons),
             could_not_stop=list(_incompleteness.could_not_stop),
+            dropped_plugin_modules=list(_incompleteness.dropped_plugin_modules),
         )
 
     if exit_code == 1 and results is not None and _incompleteness:

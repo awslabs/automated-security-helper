@@ -73,9 +73,12 @@ snyk code test --help
 
 The Snyk Code plugin is not loaded by default. Its scanner sends the scanned source
 to Snyk with your Snyk token, so only the operator running ASH can load it. A config
-file inside the scanned tree, such as the repository's own `.ash.yaml`, cannot:
-an `ash_plugin_modules` entry there that names the package, or a module inside it,
-is ignored with a warning naming the entry.
+file inside the scanned tree or any git checkout, such as the repository's own
+`.ash.yaml`, cannot: an `ash_plugin_modules` entry there that names the package, or
+a module inside it, is dropped with a warning, and the scan reports itself
+incomplete, naming the entry. A config an MCP client delivers with such an entry is
+refused whole under the server's default policy
+([What a delivered config cannot set](../../../how-to/mcp-server.md#what-a-delivered-config-cannot-set)).
 
 Load it with `--ash-plugin-modules`:
 
@@ -94,9 +97,10 @@ export ASH_PLUGIN_MODULES=automated_security_helper.plugin_modules.ash_snyk_plug
 
 A repository's own config cannot load the package, or select the scanner through
 another installed package that lists or imports it: the scanner is selected only
-when `--ash-plugin-modules`, `ASH_PLUGIN_MODULES`, `--config-overrides` or a config
-file outside every git checkout and the scanned directory loads this package or the
-package that lists it.
+when `--ash-plugin-modules`, `ASH_PLUGIN_MODULES`,
+`--config-overrides 'ash_plugin_modules+=["automated_security_helper.plugin_modules.ash_snyk_plugins"]'`
+or a config file outside every git checkout and the scanned directory, passed with
+`--config`, loads this package or the package that lists it.
 
 A config file outside every git checkout and the scanned directory, passed with
 `--config`, can list it too:

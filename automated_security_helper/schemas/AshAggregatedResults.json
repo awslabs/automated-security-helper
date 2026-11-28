@@ -17924,6 +17924,14 @@
           "description": "Description of the tool/scan",
           "title": "Description"
         },
+        "dropped_plugin_modules": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Plugin modules that a config file in the scanned tree or a git checkout named and ASH dropped, each mapped to why it was not loaded. The key is the module as the file wrote it (an entry the file read from the environment is shown as `<value>`). Non-empty means the run is missing the plugins of those modules, and with `fail_on_incomplete_scanners` on the scan reads as incomplete. Absent when nothing was dropped. `ash merge` records every shard's drops, each module once.",
+          "title": "Dropped Plugin Modules",
+          "type": "object"
+        },
         "execution_discrepancy_report": {
           "additionalProperties": true,
           "description": "Discrepancy report for ASH execution",
@@ -27687,6 +27695,14 @@
           "title": "Display Label",
           "type": "string"
         },
+        "dropped_plugin_modules": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Plugin modules that a config file in this project's tree or a git checkout named and ASH dropped, each mapped to why it was not loaded, as the project's own results record them in metadata.dropped_plugin_modules. The project's plugins from those modules did not run. Populated whether or not the completeness gate is on, for the same reason incomplete_scanners is: with fail_on_incomplete_scanners on, such a module fails the project (scan_incomplete), as `ash --source-dir P` exits 1 on it. Empty in a workspace file written before the field existed.",
+          "title": "Dropped Plugin Modules",
+          "type": "object"
+        },
         "duration_seconds": {
           "default": 0.0,
           "description": "Wall clock spent on this project.",
@@ -27838,7 +27854,7 @@
         },
         "scan_incomplete": {
           "default": false,
-          "description": "Whether the completeness facts above fail this project -- the incomplete scanners or converters it names, or having run no scanner at all. Stored rather than derived from them for the same reason exceeds_threshold is: fail_on_incomplete_scanners can be off, in which case a project has scanners that did not run and still passes. Always true for an unevaluated rule or a tool ASH could not stop: no setting silences those in `ash --source-dir P` either. A stale content database under a fail policy fails the project too, except when its scanner is one only the workspace policy added and policy_scanners_gate is off: then it is still listed in stale_content_databases but does not decide this flag, as that scanner's MISSING tool does not.",
+          "description": "Whether the completeness facts above fail this project -- the incomplete scanners or converters it names, a plugin module its config named and ASH dropped, or having run no scanner at all. Stored rather than derived from them for the same reason exceeds_threshold is: fail_on_incomplete_scanners can be off, in which case a project has scanners that did not run and still passes. Always true for an unevaluated rule or a tool ASH could not stop: no setting silences those in `ash --source-dir P` either. A stale content database under a fail policy fails the project too, except when its scanner is one only the workspace policy added and policy_scanners_gate is off: then it is still listed in stale_content_databases but does not decide this flag, as that scanner's MISSING tool does not.",
           "title": "Scan Incomplete",
           "type": "boolean"
         },

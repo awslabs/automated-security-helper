@@ -1764,6 +1764,7 @@ class WorkspaceAggregator:
         project_name: Optional[str] = None,
         secret_value_shapes: Optional[Sequence[Any]] = None,
         plugin_load_errors: Optional[Mapping[str, str]] = None,
+        dropped_plugin_modules: Optional[Mapping[str, str]] = None,
     ) -> Path:
         """Stream the unified results file and return its path.
 
@@ -1781,6 +1782,10 @@ class WorkspaceAggregator:
         ``metadata.plugin_load_errors``), written to ``metadata`` when there are
         any. The completeness gate reads a module missing from it as one that
         loaded.
+
+        ``dropped_plugin_modules`` are the plugin modules any project's config named
+        and ASH dropped (each project's ``metadata.dropped_plugin_modules``, combined
+        the same way), written to ``metadata`` when there are any.
         """
         payload = self.results_payload(
             exit_code,
@@ -1810,6 +1815,8 @@ class WorkspaceAggregator:
             metadata["ignore_file_exclusions"] = ignore_file_exclusions
         if plugin_load_errors:
             metadata["plugin_load_errors"] = dict(plugin_load_errors)
+        if dropped_plugin_modules:
+            metadata["dropped_plugin_modules"] = dict(dropped_plugin_modules)
 
         header: Dict[str, Any] = {
             "name": f"ASH Workspace Scan: {project_name or Path(self.plan.workspace_root).name}",

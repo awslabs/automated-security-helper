@@ -167,12 +167,25 @@ class PluginModuleReferenceError(RuntimeError):
 #: ``SERVICE_UPLOAD``, ``PACKAGE_METADATA``, ``ISSUER_VERIFICATION`` or
 #: ``VENDOR_REPORT``. A row declares a send whether or not ASH turns it off (kics,
 #: and dependency-check's telemetry). A fetch of a resource that ASH, the tool or the
-#: operator chose sends nothing from the scan and is not read. Two fetches ask for
-#: resources the scanned repository names and are not read either: trivy-repo's
-#: module sources and the dependencies guarddog's ``verify`` downloads, so
-#: ``ash_trivy_plugins`` and ``ash_guarddog_plugins`` are not listed. The test also
-#: checks that each text names the sends its package declares. A text holds no
-#: parenthesis and no comma: it is shown as ``'<module>' (<text>)``, and the entries
+#: operator chose sends nothing from the scan and is not read.
+#:
+#: Two fetches ask for resources the scanned repository names, and the derivation
+#: does not read them either, so ``ash_trivy_plugins`` and ``ash_guarddog_plugins``
+#: are not listed: trivy-repo's module sources and the dependencies guarddog's
+#: ``verify`` downloads. They are not left out for being off by default and settable
+#: only by the operator, because neither is both. guarddog's ``verify`` is off by
+#: default and a client's config may not set it, but guarddog has no entry in
+#: ``OPERATOR_ONLY_SCANNER_OPTIONS`` and its scanner reads ``verify`` as written, so a
+#: config in the scanned tree can turn it on. trivy-repo fetches module sources in its
+#: default scan (``misconfig`` is in the default ``scanners``); a client's config may
+#: not change that set, and a config in the scanned tree can, because trivy-repo has
+#: no operator-only entry either, unlike the builtin trivy scanner's ``scanners``.
+#: dependency-check's ``PACKAGE_METADATA``, a request of the same kind, is listed.
+#: Whether either package joins the table is a decision about those two fetches, which
+#: this comment does not make. The test holds each statement about the two packages to
+#: the code (``test_neither_excluded_package_is_off_by_default_and_operator_only``),
+#: and also checks that each text names the sends its package declares. A text holds
+#: no parenthesis and no comma: it is shown as ``'<module>' (<text>)``, and the entries
 #: of one warning are joined with commas.
 OFF_HOST_PLUGIN_SENDS: Dict[str, str] = {
     "automated_security_helper.plugin_modules.ash_aws_plugins": (
@@ -939,7 +952,16 @@ def confine_plugin_modules(
     original_entries = list(getattr(config, "ash_plugin_modules", []) or [])
     listed = split_plugin_modules(getattr(config, "ash_plugin_modules", []))
     kept: List[str] = list(listed) if rootless_checked else []
+    # What the warning names, as ``'<module>' (<reason>)``, and the same entries as
+    # (module, reason) pairs for the config to keep (``AshConfig._dropped_plugin_modules``).
     refused: List[str] = []
+    dropped: List[Tuple[str, str]] = []
+
+    def refuse(name: str, reason: str) -> None:
+        label = shown.get(name, name)
+        refused.append(f"'{label}' ({reason})")
+        dropped.append((label, reason))
+
     # Once for the whole list: every name below is judged against the same
     # import state, and the lookup of each would drop the caches again.
     to_judge = [] if rootless_checked else listed
@@ -955,16 +977,11 @@ def confine_plugin_modules(
             kept.append(name)
             continue
         if named_modules_only:
-            refused.append(
-                f"'{shown.get(name, name)}' (the operator's configuration "
-                "does not name it)"
-            )
+            refuse(name, "the operator's configuration does not name it")
             continue
         package = off_host_package(name)
         if package is not None and package not in trusted_names:
-            refused.append(
-                f"'{shown.get(name, name)}' ({OFF_HOST_PLUGIN_SENDS[package]})"
-            )
+            refuse(name, OFF_HOST_PLUGIN_SENDS[package])
             continue
         reason = refusal_reason(
             name,
@@ -977,7 +994,7 @@ def confine_plugin_modules(
         if reason is None:
             kept.append(name)
         else:
-            refused.append(f"'{shown.get(name, name)}' ({reason})")
+            refuse(name, reason)
     # The operator's off-host plugin packages stay loaded whatever the config's
     # own list says: a config the operator did not write may not turn off the
     # operator's off-host reporters (config/reporter_trust.py), and a list that
@@ -1046,6 +1063,8 @@ def confine_plugin_modules(
         config.ash_plugin_modules = kept
         if planned_references is not None:
             _apply_carried_module_references(config, planned_references)
+    # After the swap, so a refusal above leaves the config as it was, record and all.
+    _record_dropped_plugin_modules(config, dropped)
     if not refused:
         return
     # The names and paths are the repository's: the whole message is shown, once
@@ -1148,6 +1167,46 @@ def confine_plugin_modules(
         ),
         extra=NO_MARKUP,
     )
+
+
+def _record_dropped_plugin_modules(
+    config: "AshConfig", dropped: Sequence[Tuple[str, str]]
+) -> None:
+    """Keep each (module, reason) of ``dropped`` on ``config``, once, in the order given.
+
+    ``AshConfig._dropped_plugin_modules`` is what the scan phase copies into the
+    results' metadata, so a drop that was only warned about still reaches the
+    completeness verdict. A config confined twice for the same entries, as one
+    ``resolve_config`` followed by ``confine_to_trusted_base`` does, records an entry
+    once, so the scan names it once. A config that is no ``AshConfig`` (a test's
+    stand-in) gets the list set on it.
+    """
+    if not dropped:
+        return
+    recorded = getattr(config, "_dropped_plugin_modules", None)
+    if recorded is None:
+        recorded = []
+        config._dropped_plugin_modules = recorded
+    for pair in dropped:
+        if pair not in recorded:
+            recorded.append(pair)
+
+
+def dropped_plugin_modules_of(config: object) -> Dict[str, str]:
+    """What ``config`` dropped, as ``metadata.dropped_plugin_modules`` holds it.
+
+    Module to reason, in the order the config's file wrote the modules. Every entry a
+    file read from the environment is shown as ``<value>`` (``shown_module_names``),
+    so several drops can share one key: their reasons are joined with ``"; "``, each
+    distinct one once, so no drop is lost. Empty for a config that dropped nothing,
+    and for one that has no record at all.
+    """
+    reasons: Dict[str, List[str]] = {}
+    for module, reason in getattr(config, "_dropped_plugin_modules", None) or ():
+        seen = reasons.setdefault(module, [])
+        if reason not in seen:
+            seen.append(reason)
+    return {module: "; ".join(seen) for module, seen in reasons.items()}
 
 
 def _carried_module_references(

@@ -11,7 +11,7 @@ On every command, a command-line usage error exits 5: an unknown option, subcomm
 | Code | Condition |
 |---|---|
 | 0 | No actionable findings; or findings, with `fail_on_findings` off. With `fail_on_incomplete_scanners` off, also an incomplete scan, including one in which no selected scanner had a file to scan. Also `--version`, and `--workspace` with `--dry-run`. |
-| 1 | The scan is incomplete: a selected scanner ended ERROR or MISSING or lost some of its targets, no scanner ran (every selected scanner was SKIPPED, also when none of them had a file to scan), or a converter failed (with `fail_on_incomplete_scanners` on, the default) |
+| 1 | The scan is incomplete: a selected scanner ended ERROR or MISSING or lost some of its targets, no scanner ran (every selected scanner was SKIPPED, also when none of them had a file to scan), a converter failed, or a plugin module that a config in the scanned tree or a git checkout named was dropped (with `fail_on_incomplete_scanners` on, the default) |
 | 1 | A rule could not be evaluated, or a scanner tool ASH could not stop (also with `fail_on_incomplete_scanners` off) |
 | 1 | A content database is past its age bound, with `content_db_staleness: fail` (the default). A scanner that passed against that database is recorded ERROR, and one that failed its threshold stays FAILED. This row sets the code for both, also with `fail_on_incomplete_scanners` off. |
 | 1 | A report file a reporter is about to write, such as `reports/ash.sarif`, is a link ([Output files](output-files.md#links)) |
@@ -111,7 +111,7 @@ ASH stops at the first of these that applies:
 
 1. A usage error in the command line itself, such as an unknown option, an invalid value, or a missing required option: 5.
 2. A check before scanning: the shard and workspace options, workspace resolution, the source directory, an output directory that is a link or is reached through one, then an output directory that is not a directory, cannot be entered or written, or has a file on the way to it, `--use-existing`, `--output-formats`, an output directory that cannot be created for another reason, such as a parent directory that cannot be written, the config, then the scanner selection, which ASH checks when the scan phase starts. Each exits as the table above says: 3, 4 or 5, except `--use-existing` with no results to use, which exits 1 as the table says, and which is checked before `--output-formats` and the config, so a command that also carries one of those mistakes reports the missing results first.
-3. With `fail_on_incomplete_scanners` on: a selected scanner ERROR, MISSING, or with lost targets; then no scanner ran; then a failed converter: 1.
+3. With `fail_on_incomplete_scanners` on: a selected scanner ERROR, MISSING, or with lost targets; then no scanner ran; then a failed converter; then a plugin module that a config in the scanned tree or a git checkout named and ASH dropped: 1.
 4. A rule could not be evaluated, or a scanner tool ASH could not stop: 1.
 5. A stale content database under `content_db_staleness: fail`: 1.
 6. `fail_on_findings` off: 0.

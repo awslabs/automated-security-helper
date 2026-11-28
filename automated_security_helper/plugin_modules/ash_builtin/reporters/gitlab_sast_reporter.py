@@ -823,8 +823,9 @@ class GitLabSASTReporter(ReporterPluginBase[GitLabSASTReporterConfig]):
         object's truth value, never re-derived from the messages: a report that
         asked only "did every scanner complete" said ``success`` for a scan
         that exited 1 because a rule was not evaluated, a converter did not
-        run, a content database was stale or a tool could not be stopped, and
-        would drift again at the next arm the exit code grows.
+        run, a plugin module was dropped, a content database was stale or a tool
+        could not be stopped, and would drift again at the next arm the exit
+        code grows.
 
         Guarded, the import included, because a model this cannot read, or a
         scan module that cannot be imported, is not a reason to lose the
@@ -905,6 +906,17 @@ class GitLabSASTReporter(ReporterPluginBase[GitLabSASTReporterConfig]):
                     "value": (
                         f"Converter {name} did not complete ({reason}); the "
                         "inputs it would have converted were not scanned."
+                    ),
+                }
+            )
+        for module, reason in facts.dropped_plugin_modules:
+            messages.append(
+                {
+                    "level": "warn",
+                    "value": (
+                        f"Plugin module {module} was not loaded ({reason}); the "
+                        "plugins in it did not run, so what they would have found "
+                        "is absent from this report."
                     ),
                 }
             )
