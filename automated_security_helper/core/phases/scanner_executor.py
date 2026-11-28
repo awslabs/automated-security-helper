@@ -768,6 +768,27 @@ def _recorded_reason(
     )
 
 
+#: The kept flags of a run that something outside the scanner ended: its tool died
+#: on a signal ASH did not send, or the run was cancelled. A results file the tool
+#: did not leave is what such an ending leaves behind.
+_RUN_ENDED_FROM_OUTSIDE = frozenset({"signaled", "cancelled"})
+
+#: The codes of a reason a raise site records when the tool's results file is the
+#: problem: too large, empty, holding no run, not written, not readable.
+#: ``ReasonCode`` defines ``results_unreadable`` only. A code is a plain string, and
+#: a plugin may define its own, so the others are named as strings and read the same
+#: way.
+_RESULTS_FILE_CODES = frozenset(
+    {
+        "results_too_large",
+        "results_empty",
+        "results_no_run",
+        ReasonCode.RESULTS_UNREADABLE,
+        "results_not_written",
+    }
+)
+
+
 def _failure_reason(
     error: BaseException, scanner_plugin: Any, values: Iterable[str]
 ) -> FailureReason | None:
@@ -782,12 +803,17 @@ def _failure_reason(
     1. a recorded timeout;
     2. a recorded spawn failure;
     3. an output ASH could not record, when no flag says the run did not finish;
-    4. the reason a raise site recorded on the error or on what it was raised
+    4. the flag of a run that a signal ASH did not send ended, or that was
+       cancelled, when the reason a raise site recorded says the results file is
+       the problem (too large, empty, holding no run, not written, not readable):
+       the file is what the ending left behind, so the ending is the cause. Any
+       other reason a raise site recorded is read next, as before;
+    5. the reason a raise site recorded on the error or on what it was raised
        from (``reason_of``), redacted with the run's environment values as every
        plugin-sourced text is;
-    5. the flag of a run that did not finish;
-    6. an exit code the scanner does not accept;
-    7. a plugin that called ``sys.exit``.
+    6. the flag of a run that did not finish;
+    7. an exit code the scanner does not accept;
+    8. a plugin that called ``sys.exit``.
 
     None when nothing says: the reports then read the failure's first sentence,
     as they do for an error recorded before reasons existed.
@@ -802,7 +828,11 @@ def _failure_reason(
     if kept is None and _post_run_error(scanner_plugin) is not None:
         return FailureReason(ReasonCode.OUTPUT_NOT_RECORDED)
     recorded = _recorded_reason(error, values)
-    if recorded is not None:
+    if recorded is not None and not (
+        kept is not None
+        and kept[0] in _RUN_ENDED_FROM_OUTSIDE
+        and recorded.code in _RESULTS_FILE_CODES
+    ):
         return recorded
     if kept is not None:
         return _kept_flag_reason(kept, scanner_plugin, None, values)

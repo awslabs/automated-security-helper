@@ -11,7 +11,9 @@ scanner, and the scan phase through its own recorders:
 
 - the failure handler, in the order its headline reads the run's recorded facts: a
   timeout, a tool that never started, an output ASH could not record (when the run
-  kept no flag: a kept flag leads it), the reason a
+  kept no flag: a kept flag leads it), the flag of a run a signal ended or that was
+  cancelled (when the reason a raise site recorded says the results file is the
+  problem: the file is what the ending left behind), the reason a
   raise site recorded (on the error or on what it was raised from), the flag of a
   run that did not finish, an exit code the scanner does not accept, a plugin that
   called ``sys.exit``; and nothing, when nothing says;
@@ -332,6 +334,31 @@ _UNFINISHED_RUNS = [
     ),
 ]
 
+#: The unfinished runs something outside the scanner ended, which a results file
+#: reason raised after them does not outrank.
+_ENDED_FROM_OUTSIDE = [
+    run for run in _UNFINISHED_RUNS if run[0] in ("signaled", "cancelled")
+]
+
+#: The codes a raise site records when the tool's results file is the problem.
+#: ``results_unreadable`` is ASH's own; the others are plain strings, as a code is.
+_RESULTS_FILE_CODES = [
+    ReasonCode.RESULTS_UNREADABLE,
+    "results_too_large",
+    "results_empty",
+    "results_no_run",
+    "results_not_written",
+]
+
+
+def _results_file_error(code):
+    """What a scanner raises when it reads the results file its tool left and finds
+    the problem *code* names."""
+    return ScannerError(
+        "could not read the results file",
+        reason=FailureReason(code, "its results file is not there to read"),
+    )
+
 
 class TestAFailureTheHandlerCatches:
     def test_a_recorded_timeout_is_the_reason(self, tmp_path):
@@ -451,6 +478,121 @@ class TestAFailureTheHandlerCatches:
         row = _one_row(context, scanner)
 
         _assert_reason(row, code, sentence)
+
+    @pytest.mark.parametrize(
+        "post_run_error", [False, True], ids=["no record failure", "a record failure"]
+    )
+    @pytest.mark.parametrize("results_code", _RESULTS_FILE_CODES)
+    @pytest.mark.parametrize("flag, code, sentence", _ENDED_FROM_OUTSIDE)
+    def test_an_ending_from_outside_outranks_a_results_file_reason_raised_after_it(
+        self, tmp_path, flag, code, sentence, results_code, post_run_error
+    ):
+        """A run a signal ended, or that was cancelled, leaves no results file, and
+        the scanner then raises that the file is missing, empty or unreadable. That
+        is the ending's consequence, so the row names the ending."""
+        context = _context(tmp_path)
+        records = {"_scan_kept_flag": (flag, "the run was ended")}
+        if post_run_error:
+            records["_scan_post_run_error"] = "the output file could not be written"
+        scanner = _scanner(
+            context, _results_file_error(results_code), after_scan=_records(**records)
+        )
+
+        row = _one_row(context, scanner)
+
+        _assert_reason(row, code, sentence)
+
+    @pytest.mark.parametrize("results_code", _RESULTS_FILE_CODES)
+    def test_control_without_the_ending_the_results_file_reason_stands(
+        self, tmp_path, results_code
+    ):
+        """The same error with no flag kept: the file is the cause, and the row says
+        so, so the ending is what changes the answer above."""
+        context = _context(tmp_path)
+
+        row = _one_row(context, _scanner(context, _results_file_error(results_code)))
+
+        assert _why(row) == (
+            results_code,
+            "its results file is not there to read",
+        ), _why(row)
+
+    @pytest.mark.parametrize(
+        "other_code",
+        [
+            ReasonCode.PATTERN_TIME_LIMIT,
+            ReasonCode.CONFIG_FILE_MISSING,
+            ReasonCode.TOOL_NOT_USABLE,
+            # Names that sit beside the five and are not among them.
+            ReasonCode.RESULTS_NOT_MERGED,
+            ReasonCode.RESULT_UNGRADABLE,
+        ],
+    )
+    @pytest.mark.parametrize("flag, code, sentence", _ENDED_FROM_OUTSIDE)
+    def test_control_any_other_reason_a_raise_site_recorded_still_outranks_the_ending(
+        self, tmp_path, flag, code, sentence, other_code
+    ):
+        context = _context(tmp_path)
+        recorded = ScannerError(
+            "refused", reason=FailureReason(other_code, "its setup was refused")
+        )
+        scanner = _scanner(
+            context,
+            recorded,
+            after_scan=_records(_scan_kept_flag=(flag, "the run was ended")),
+        )
+
+        row = _one_row(context, scanner)
+
+        assert _why(row) == (other_code, "its setup was refused"), _why(row)
+
+    @pytest.mark.parametrize("results_code", _RESULTS_FILE_CODES)
+    @pytest.mark.parametrize("flag", ["timed_out", "result_rejected"])
+    def test_control_a_flag_the_ruling_does_not_cover_leaves_the_results_file_first(
+        self, tmp_path, flag, results_code
+    ):
+        """Only a signal and a cancel outrank a results file reason. A timeout kept
+        as a flag, and a result ASH rejected, keep the order they had: the reason
+        the raise site recorded leads."""
+        context = _context(tmp_path)
+        scanner = _scanner(
+            context,
+            _results_file_error(results_code),
+            after_scan=_records(_scan_kept_flag=(flag, "the run was ended")),
+        )
+
+        row = _one_row(context, scanner)
+
+        assert _why(row) == (
+            results_code,
+            "its results file is not there to read",
+        ), _why(row)
+
+    @pytest.mark.parametrize("flag", ["signaled", "cancelled"])
+    def test_control_a_recorded_timeout_still_leads_an_ending_and_a_results_file_reason(
+        self, tmp_path, flag
+    ):
+        context = _context(tmp_path)
+        scanner = _scanner(
+            context,
+            _results_file_error(ReasonCode.RESULTS_UNREADABLE),
+            after_scan=_records(
+                _scan_timed_out_after=30.0,
+                _scan_kept_flag=(flag, "the run was ended"),
+            ),
+        )
+
+        row = _one_row(context, scanner)
+
+        _assert_reason(
+            row, ReasonCode.TIMED_OUT, "it timed out after '30' s and was killed"
+        )
+
+    def test_the_codes_an_ending_outranks_are_the_five_results_file_codes(self):
+        assert scanner_executor._RESULTS_FILE_CODES == frozenset(_RESULTS_FILE_CODES)
+        assert scanner_executor._RUN_ENDED_FROM_OUTSIDE == frozenset(
+            {"signaled", "cancelled"}
+        )
 
     def test_the_reason_a_raise_site_recorded_is_the_reason(self, tmp_path):
         context = _context(tmp_path)
@@ -1843,6 +1985,27 @@ class TestTheControls:
 
         monkeypatch.setattr(scanner_executor, "_timed_out_after", lambda plugin: None)
         row = _one_row(context, killed_tool())
+
+        assert row.error_reason_code == ReasonCode.RESULTS_UNREADABLE, _why(row)
+
+    def test_without_the_results_file_codes_the_missing_file_would_lead_the_ending(
+        self, tmp_path, monkeypatch
+    ):
+        context = _context(tmp_path)
+
+        def ended_tool():
+            return _scanner(
+                context,
+                _results_file_error(ReasonCode.RESULTS_UNREADABLE),
+                after_scan=_records(_scan_kept_flag=("signaled", "the run was ended")),
+            )
+
+        assert _one_row(context, ended_tool()).error_reason_code == (
+            ReasonCode.DID_NOT_FINISH
+        )
+
+        monkeypatch.setattr(scanner_executor, "_RESULTS_FILE_CODES", frozenset())
+        row = _one_row(context, ended_tool())
 
         assert row.error_reason_code == ReasonCode.RESULTS_UNREADABLE, _why(row)
 
