@@ -3213,13 +3213,13 @@ global_settings:
       reason: "The container.env file ASH writes, under a temporary directory it has checked is outside the source and output trees, to hand its own variables to the container runner; a write of ASH's file, not a read of a dotenv."
     - rule_id: threat-filesystem-destruction
       path: deploy/cdk-constructs/test/ash-scan-step.test.ts
-      line_start: 367
-      line_end: 367
+      line_start: 513
+      line_end: 513
       reason: "'main; rm -rf /' is an input the test asserts is rejected at synth."
     - rule_id: threat-filesystem-read
       path: deploy/cdk-constructs/test/ash-scan-step.test.ts
-      line_start: 362
-      line_end: 362
+      line_start: 508
+      line_end: 508
       reason: "file:///etc/passwd is an input the test asserts is rejected as non-https."
     - rule_id: threat-filesystem-destruction
       path: tests/snapshot/test_snapshot_normalizer.py
