@@ -19,7 +19,11 @@ turns a matched row into text:
 The upgrade paths a notice offers carry commands in the CLI text only. A command can
 name the interpreter by its path under the user's home, so it is never in a log record
 or in the results, which are shared. Each command is built from the Typer app's own
-declarations, so a renamed command or option changes the notice with no edit here.
+declarations, so a renamed command or option changes the notice with no edit here. This
+module is in the engine layer, which does not import the CLI, so the CLI hands the
+declarations over (``cli/support_notice_commands.py``, registered when ``cli.main`` is
+imported). A run that did not start from the CLI app prints its notices without the
+commands that need them.
 
 This module imports nothing heavy at the top. The express client reaches it on a host
 without express, before the CLI is imported, and a scan binds its sink before polars is.
@@ -47,6 +51,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "COMMAND_BUILDERS",
+    "CliDeclarations",
     "Emitter",
     "LogEmitter",
     "SupportNoticeSink",
@@ -59,6 +64,7 @@ __all__ = [
     "installed_version",
     "nix_on_windows_text",
     "raise_row",
+    "register_cli_declarations",
     "render_cli",
     "render_log_line",
     "render_polyfill_line",
@@ -283,14 +289,53 @@ def render_polyfill_line(evaluations: Iterable[Evaluation]) -> str:
 # ---------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class CliDeclarations:
+    """What a notice's commands read from the CLI, as the CLI gives it.
+
+    *root* builds a fresh click root of the Typer app, so a builder reads it without
+    changing the shared one. *scan_function* and *image_build_function* are the
+    functions that the scan command and the container build command run: a builder
+    finds a command by its function, so a renamed command is still found.
+    *container_group_name* is the name the app gives the group of container commands.
+    """
+
+    root: Callable[[], Any]
+    scan_function: Any
+    image_build_function: Any
+    container_group_name: str | None
+
+
+_CLI_DECLARATIONS: Callable[[], CliDeclarations] | None = None
+
+
+def register_cli_declarations(
+    provider: Callable[[], CliDeclarations] | None,
+) -> None:
+    """Take the CLI's declarations from *provider*, or take none with None.
+
+    This module is in the engine layer, which does not import the CLI, so the CLI
+    gives it *provider* when ``cli.main`` is imported, in
+    ``cli/support_notice_commands.py``. *provider* is called each time a command is
+    built, so it reads the app as it is then; until a command is built it imports
+    nothing.
+    """
+    global _CLI_DECLARATIONS
+    _CLI_DECLARATIONS = provider
+
+
+def _cli() -> CliDeclarations:
+    """The CLI's declarations now. Raises when the CLI has given none, which every
+    builder takes as a command it cannot build."""
+    if _CLI_DECLARATIONS is None:
+        raise LookupError("the CLI has not handed over its declarations")
+    return _CLI_DECLARATIONS()
+
+
 def _cli_root() -> Any:
     """A fresh click root of the real Typer app. The builders read it, and a test
     replaces this to plant a renamed option or command."""
-    import typer.main
-
-    from automated_security_helper.cli.main import app
-
-    return typer.main.get_command(app)
+    return _cli().root()
 
 
 def _program_name(root: Any) -> str:
@@ -362,10 +407,9 @@ def _command_line(root: Any, path: list[str], options: list[tuple[str, str]]) ->
 
 def _scan_line(*wanted: tuple[str, str]) -> tuple[str, ...]:
     """``ash scan`` with each wanted ``(parameter, value)`` as its option."""
-    from automated_security_helper.cli.scan import run_ash_scan_cli_command
-
+    scan_function = _cli().scan_function
     root = _cli_root()
-    found = _visible_command_for(root.commands, run_ash_scan_cli_command)
+    found = _visible_command_for(root.commands, scan_function)
     if found is None:
         return ()
     name, command = found
@@ -380,24 +424,15 @@ def _scan_line(*wanted: tuple[str, str]) -> tuple[str, ...]:
 
 def _container_build_line() -> tuple[str, ...]:
     """``ash container build``, named by the group and the command the app declares."""
-    from automated_security_helper.cli.image import build_ash_image_cli_command
-    from automated_security_helper.cli.main import _LAZY_SUBCOMMANDS
-
-    root = _cli_root()
-    group_name = next(
-        (
-            name
-            for name, target in _LAZY_SUBCOMMANDS.items()
-            if target == ("automated_security_helper.cli.container", "container_app")
-        ),
-        None,
-    )
+    declarations = _cli()
+    group_name = declarations.container_group_name
     if group_name is None:
         return ()
+    root = _cli_root()
     group = root.commands.get(group_name)
     if group is None or not hasattr(group, "commands"):
         return ()
-    found = _visible_command_for(group.commands, build_ash_image_cli_command)
+    found = _visible_command_for(group.commands, declarations.image_build_function)
     if found is None:
         return ()
     return (_command_line(root, [group_name, found[0]], []),)

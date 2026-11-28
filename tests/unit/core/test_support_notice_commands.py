@@ -88,6 +88,14 @@ def _no_ash_variables_steer_the_parse(monkeypatch):
             monkeypatch.delenv(name)
 
 
+@pytest.fixture(autouse=True)
+def _the_app_has_handed_over_its_declarations():
+    """The notices read the CLI through what ``cli.main`` registers when it is
+    imported, so a case that builds a command from the real app imports it first. A
+    case that wants none unregisters them itself."""
+    importlib.import_module("automated_security_helper.cli.main")
+
+
 def facts_for_path(path: sr.UpgradePath) -> sr.HostFacts:
     """Facts on which *path* is offered: the first token of each fact it needs."""
     needs = {name: tokens[0] for name, tokens in path.available_when.constraints()}
@@ -228,6 +236,99 @@ class TestTheBuildersReadTheApp:
         (line,) = n.command_lines(path, facts_for_path(path))
 
         assert line.startswith("ash-renamed scan ")
+
+
+class TestTheCliHandsItsDeclarationsOver:
+    """The notice module is in the engine layer and does not import the CLI layer
+    (``tests/unit/test_layer_dag_boundaries.py`` holds the layers), so what its
+    builders read from the app comes through ``register_cli_declarations``."""
+
+    def test_importing_the_app_registers_them(self):
+        from automated_security_helper.cli.scan import run_ash_scan_cli_command
+
+        declarations = notices()._cli()
+
+        assert declarations.scan_function is run_ash_scan_cli_command
+        assert declarations.container_group_name == "container"
+        assert declarations.root().name == ASH
+
+    def test_the_root_is_a_fresh_one_each_time(self):
+        declarations = notices()._cli()
+
+        assert declarations.root() is not declarations.root()
+
+    def test_the_notice_module_names_no_module_of_the_cli_layer(self):
+        """The edge ``core`` -> ``cli`` stays out, in a function as at the top."""
+        import ast
+        from pathlib import Path
+
+        tree = ast.parse(Path(notices().__file__).read_text(encoding="utf-8"))
+        named = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                named.extend(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                named.append(node.module or "")
+                named.extend(f"{node.module}.{alias.name}" for alias in node.names)
+
+        assert not [
+            name for name in named if name.startswith("automated_security_helper.cli")
+        ], named
+
+    def test_without_them_a_command_that_needs_the_app_gives_none(self, monkeypatch):
+        n = notices()
+        monkeypatch.setattr(n, "_CLI_DECLARATIONS", None)
+        needing_the_app = [
+            path
+            for path in paths_with_a_builder()
+            if path.command_builder != "polars-compat-runtime"
+        ]
+        assert needing_the_app
+
+        for path in needing_the_app:
+            assert n.command_lines(path, facts_for_path(path)) == (), path.id
+
+    def test_without_them_a_command_that_needs_no_app_is_still_built(self, monkeypatch):
+        n = notices()
+        monkeypatch.setattr(n, "_CLI_DECLARATIONS", None)
+        monkeypatch.setattr(n, "installed_version", lambda name: "9.8.7")
+        path = sr.REGISTER.path("polars-compat-runtime")
+
+        (line,) = n.command_lines(path, facts_for_path(path))
+
+        assert "polars[rtcompat]==9.8.7" in line
+
+    def test_without_them_a_notice_still_says_what_it_found_and_why(self, monkeypatch):
+        n = notices()
+        monkeypatch.setattr(n, "_CLI_DECLARATIONS", None)
+        facts = sr.settle(
+            replace(sr.REFERENCE_FACTS, run_mode="container", sandbox_mode="auto")
+        )
+        (evaluation,) = [
+            item
+            for item in sr.REGISTER.evaluate(facts, "ash")
+            if item.row.id == "host.sandbox.not-applied-in-container"
+        ]
+
+        text = n.render_cli(evaluation)
+
+        assert evaluation.row.message in text
+        assert not [
+            line for line in text.splitlines() if line.strip().startswith("ash ")
+        ]
+
+    def test_a_provider_that_raises_gives_no_command_and_stops_nothing(
+        self, monkeypatch
+    ):
+        n = notices()
+
+        def broken():
+            raise RuntimeError("the app could not be read")
+
+        monkeypatch.setattr(n, "_CLI_DECLARATIONS", broken)
+        path = sr.REGISTER.path("mode-local")
+
+        assert n.command_lines(path, facts_for_path(path)) == ()
 
 
 class TestThePolarsCompatibilityRuntime:
