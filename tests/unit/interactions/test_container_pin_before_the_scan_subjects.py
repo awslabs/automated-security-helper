@@ -449,3 +449,28 @@ def test_the_pin_help_of_a_scan_names_the_release_line_it_needs(path):
     ]
 
     assert _PIN_HELP in " ".join((option.help or "").split())
+
+
+#: What the help of `ash container build`'s --ash-revision-to-install says about the
+#: revision: the build also scans in the image it builds unless --no-run is given.
+_BUILD_PIN_HELP = (
+    "Without `--no-run` the build also runs a scan, which needs one from this ASH's "
+    "release line: the scan inside the container is `ash scan fs` or "
+    "`ash scan workspace`, which an ASH before 3.9 does not have, and a release tag "
+    "before v3.9.0 is refused before the image is built. With `--no-run` the image "
+    "is built from such a tag, since no scan runs in it."
+)
+
+
+def test_the_pin_help_of_container_build_names_the_refusal_and_no_run():
+    """`ash container build` declares the option itself, and without --no-run it
+    scans in the image it builds, so its help says a release tag before v3.9.0 is
+    refused for that scan and that --no-run takes one."""
+    command = typer.main.get_command(app)
+    for name in ("container", "build"):
+        command = command.commands[name]
+    [option] = [
+        param for param in command.params if param.name == "ash_revision_to_install"
+    ]
+
+    assert _BUILD_PIN_HELP in " ".join((option.help or "").split())
