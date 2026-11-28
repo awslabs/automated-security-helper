@@ -3478,3 +3478,387 @@ def test_control_an_index_operation_applies_where_an_owned_base_wrote_the_list_l
 
     assert _mcp(config).remote_url_prefixes == [THIRD, OTHER_URL]
     assert not [w for w in _warnings(ash_log) if "remote_url_prefixes" in w]
+
+
+#: Bases of the operator's own over the repository's file: one that writes nothing,
+#: one that extends a.yaml first, one that extends a.yaml after it, and one whose own
+#: patch removes the list the repository's file wrote.
+OWNED_OVER_THE_REPOSITORY = "extends: repo/.ash.yaml\n"
+
+OWNED_OVER_A_THEN_THE_REPOSITORY = "extends: [a.yaml, repo/.ash.yaml]\n"
+
+OWNED_OVER_THE_REPOSITORY_THEN_A = "extends: [repo/.ash.yaml, a.yaml]\n"
+
+OWNED_OVER_THE_REPOSITORY_REMOVES_ITS_LIST = """\
+extends: repo/.ash.yaml
+patch:
+  - op: remove
+    path: /scanners/mcp-config/options/remote_url_prefixes
+"""
+
+#: Where the repository's file sits under one of the operator's own bases: beside
+#: a.yaml, or below a base that extends a.yaml first.
+UNDER_AN_OWNED_BASE = [
+    pytest.param(
+        {"b.yaml": OWNED_OVER_THE_REPOSITORY}, ["a.yaml", "b.yaml"], id="beside-it"
+    ),
+    pytest.param(
+        {"b.yaml": OWNED_OVER_A_THEN_THE_REPOSITORY}, ["b.yaml"], id="below-it"
+    ),
+]
+
+#: The operator's own patch writes P alone at the list, at the mapping above it, or
+#: as the whole document, and then adds THIRD at the list's second index; or writes P
+#: and THIRD at the list and then removes its first entry.
+OWN_PATCH_WRITES_THE_LIST_THEN_ADDS_THIRD = f"""\
+patch:
+  - op: replace
+    path: /scanners/mcp-config/options/remote_url_prefixes
+    value: ['{P}']
+  - op: add
+    path: /scanners/mcp-config/options/remote_url_prefixes/1
+    value: '{THIRD}'
+"""
+
+OWN_PATCH_WRITES_THE_OPTIONS_THEN_ADDS_THIRD = f"""\
+patch:
+  - op: replace
+    path: /scanners/mcp-config/options
+    value:
+      remote_url_prefixes: ['{P}']
+  - op: add
+    path: /scanners/mcp-config/options/remote_url_prefixes/1
+    value: '{THIRD}'
+"""
+
+OWN_PATCH_WRITES_THE_DOCUMENT_THEN_ADDS_THIRD = f"""\
+patch:
+  - op: replace
+    path: ""
+    value:
+      project_name: operator
+      scanners:
+        mcp-config:
+          options:
+            remote_url_prefixes: ['{P}']
+  - op: add
+    path: /scanners/mcp-config/options/remote_url_prefixes/1
+    value: '{THIRD}'
+"""
+
+OWN_WRITES_THEN_AN_INDEX_ADD = [
+    pytest.param(OWN_PATCH_WRITES_THE_LIST_THEN_ADDS_THIRD, id="the-list"),
+    pytest.param(OWN_PATCH_WRITES_THE_OPTIONS_THEN_ADDS_THIRD, id="a-mapping-above-it"),
+    pytest.param(OWN_PATCH_WRITES_THE_DOCUMENT_THEN_ADDS_THIRD, id="the-document"),
+]
+
+OWN_PATCH_WRITES_THE_LIST_THEN_REMOVES_ITS_FIRST = f"""\
+patch:
+  - op: replace
+    path: /scanners/mcp-config/options/remote_url_prefixes
+    value: ['{P}', '{THIRD}']
+  - op: remove
+    path: /scanners/mcp-config/options/remote_url_prefixes/0
+"""
+
+#: The operator's own patch after a.yaml's P: it adds THIRD at the list's second
+#: index.
+OWN_PATCH_ADDS_THIRD_SECOND = f"""\
+patch:
+  - op: add
+    path: /scanners/mcp-config/options/remote_url_prefixes/1
+    value: '{THIRD}'
+"""
+
+#: Repository files that leave no list in the document they resolve to: their own
+#: patch rewrites the options mapping without one, removes the list they wrote, tests
+#: the mapping, or replaces their whole document with one that writes no scanners.
+REPOSITORY_PATCH_REWRITES_THE_OPTIONS = """\
+project_name: repository
+scanners:
+  mcp-config:
+    options: {}
+patch:
+  - op: add
+    path: /scanners/mcp-config/options
+    value:
+      require_local: true
+"""
+
+REPOSITORY_PATCH_REMOVES_ITS_LIST = f"""\
+project_name: repository
+scanners:
+  mcp-config:
+    options:
+      remote_url_prefixes: ['{OTHER_URL}']
+patch:
+  - op: remove
+    path: /scanners/mcp-config/options/remote_url_prefixes
+"""
+
+REPOSITORY_PATCH_TESTS_THE_OPTIONS = """\
+project_name: repository
+scanners:
+  mcp-config:
+    options: {}
+patch:
+  - op: test
+    path: /scanners/mcp-config/options
+    value: {}
+"""
+
+REPOSITORY_PATCH_REPLACES_ITS_DOCUMENT = f"""\
+project_name: repository
+scanners:
+  mcp-config:
+    options:
+      remote_url_prefixes: ['{OTHER_URL}']
+patch:
+  - op: replace
+    path: ""
+    value:
+      project_name: repository
+"""
+
+REPOSITORY_FILES_THAT_LEAVE_NO_LIST = [
+    pytest.param(
+        REPOSITORY_PATCH_REWRITES_THE_OPTIONS, id="rewrites-the-mapping-above-it"
+    ),
+    pytest.param(REPOSITORY_PATCH_REMOVES_ITS_LIST, id="removes-its-list"),
+    pytest.param(REPOSITORY_PATCH_TESTS_THE_OPTIONS, id="tests-the-mapping-above-it"),
+    pytest.param(REPOSITORY_PATCH_REPLACES_ITS_DOCUMENT, id="replaces-its-document"),
+]
+
+#: Repository files that write the list last in three more ways: by their own
+#: sections and then their own index operation, by their own patch, and by a base of
+#: their own (repo/base.yaml, REPOSITORY_OTHER_AND_THIRD's text).
+REPOSITORY_THIRD_ADDS_OTHER_FIRST = f"""\
+project_name: repository
+scanners:
+  mcp-config:
+    options:
+      remote_url_prefixes: ['{THIRD}']
+patch:
+  - op: add
+    path: /scanners/mcp-config/options/remote_url_prefixes/0
+    value: '{OTHER_URL}'
+"""
+
+REPOSITORY_PATCH_WRITES_OTHER_AND_THIRD = f"""\
+project_name: repository
+scanners: {{}}
+patch:
+  - op: add
+    path: /scanners/mcp-config
+    value:
+      options:
+        remote_url_prefixes: ['{OTHER_URL}', '{THIRD}']
+"""
+
+REPOSITORY_OVER_ITS_OWN_BASE = """\
+project_name: repository
+extends: base.yaml
+"""
+
+REPOSITORY_FILES_THAT_WRITE_THE_LIST_LAST = [
+    pytest.param(
+        {"repo/.ash.yaml": REPOSITORY_THIRD_ADDS_OTHER_FIRST},
+        id="its-own-index-operation",
+    ),
+    pytest.param(
+        {"repo/.ash.yaml": REPOSITORY_PATCH_WRITES_OTHER_AND_THIRD}, id="its-own-patch"
+    ),
+    pytest.param(
+        {
+            "repo/.ash.yaml": REPOSITORY_OVER_ITS_OWN_BASE,
+            "repo/base.yaml": REPOSITORY_OTHER_AND_THIRD,
+        },
+        id="its-own-base",
+    ),
+]
+
+
+@pytest.mark.parametrize(("owned", "extends"), UNDER_AN_OWNED_BASE)
+def test_an_index_operation_cannot_empty_an_owned_list_a_repository_file_under_an_owned_base_replaced(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ash_log: List[logging.LogRecord],
+    owned: Dict[str, str],
+    extends: List[str],
+) -> None:
+    """The repository's list reaches the operator's file through a base of its own,
+    and the chain load removes that list's first entry; the operator's own list, P
+    alone, is the floor the rest of it is held to."""
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    monkeypatch.delenv("ASH_MCP_ALLOWED_CONFIG_ROOTS", raising=False)
+    repository, operator = _own_file_over(
+        tmp_path,
+        {"a.yaml": SIBLING_P, **owned, "repo/.ash.yaml": REPOSITORY_OTHER_AND_THIRD},
+        extends,
+        OWN_PATCH_REMOVES_THE_FIRST_PREFIX,
+    )
+
+    config = resolve_config(config_path=operator, source_dir=repository)
+
+    assert _mcp(config).remote_url_prefixes == [P]
+    named = [w for w in _warnings(ash_log) if "remote_url_prefixes" in w]
+    assert len(named) == 1, _warnings(ash_log)
+
+
+@pytest.mark.parametrize("own_text", OWN_WRITES_THEN_AN_INDEX_ADD)
+def test_an_index_operation_after_the_operator_s_own_write_of_the_list_applies_to_that_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ash_log: List[logging.LogRecord],
+    own_text: str,
+) -> None:
+    """The operator's own patch writes the list before it indexes it, so the chain
+    load adds THIRD to the operator's own list, which the floor keeps whole."""
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    monkeypatch.delenv("ASH_MCP_ALLOWED_CONFIG_ROOTS", raising=False)
+    repository, operator = _own_file_over(
+        tmp_path,
+        {"repo/.ash.yaml": REPOSITORY_OTHER_HOST},
+        ["repo/.ash.yaml"],
+        own_text,
+    )
+
+    config = resolve_config(config_path=operator, source_dir=repository)
+
+    assert _mcp(config).remote_url_prefixes == [P, THIRD]
+    assert not [w for w in _warnings(ash_log) if "remote_url_prefixes" in w]
+
+
+def test_the_floors_view_holds_what_an_index_remove_after_the_operator_s_own_write_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The chain load removes P from the list the operator's own patch wrote, so the
+    floors' view, which a config held to the floors is narrowed to, holds THIRD
+    alone. The resolved list cannot show it: the chain's own list is THIRD alone."""
+    import yaml
+
+    from automated_security_helper.config.resolve_config import (
+        _operator_chain_sections,
+    )
+
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    monkeypatch.delenv("ASH_MCP_ALLOWED_CONFIG_ROOTS", raising=False)
+    repository, operator = _own_file_over(
+        tmp_path,
+        {"a.yaml": SIBLING_P, "repo/.ash.yaml": REPOSITORY_OTHER_HOST},
+        ["a.yaml", "repo/.ash.yaml"],
+        OWN_PATCH_WRITES_THE_LIST_THEN_REMOVES_ITS_FIRST,
+    )
+    config = resolve_config(config_path=operator, source_dir=repository)
+    # The premise: the chain load holds THIRD alone.
+    assert _mcp(config).remote_url_prefixes == [THIRD]
+    # The chain in the order the load reads it, each file after its bases.
+    chain = [tmp_path / "a.yaml", repository / ".ash.yaml", operator]
+    reads = {
+        path.resolve(): yaml.safe_load(path.read_text(encoding="utf-8"))
+        for path in chain
+    }
+
+    sections = _operator_chain_sections(
+        "scanners", [], chain, [chain[1]], reads, [], patches=True
+    )
+
+    assert sections["mcp-config"]["options"]["remote_url_prefixes"] == [THIRD]
+
+
+@pytest.mark.parametrize("repository_text", REPOSITORY_FILES_THAT_LEAVE_NO_LIST)
+def test_an_index_operation_applies_where_a_repository_file_s_own_patch_leaves_no_list(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ash_log: List[logging.LogRecord],
+    repository_text: str,
+) -> None:
+    """The repository's file leaves no list in the document it resolves to, so the
+    chain load adds THIRD to a.yaml's list, the operator's own, which the floor keeps
+    whole."""
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    monkeypatch.delenv("ASH_MCP_ALLOWED_CONFIG_ROOTS", raising=False)
+    repository, operator = _own_file_over(
+        tmp_path,
+        {"a.yaml": SIBLING_P, "repo/.ash.yaml": repository_text},
+        ["a.yaml", "repo/.ash.yaml"],
+        OWN_PATCH_ADDS_THIRD_SECOND,
+    )
+
+    config = resolve_config(config_path=operator, source_dir=repository)
+
+    assert _mcp(config).remote_url_prefixes == [P, THIRD]
+    assert not [w for w in _warnings(ash_log) if "remote_url_prefixes" in w]
+
+
+def test_control_an_index_operation_applies_where_an_owned_file_under_an_owned_base_wrote_the_list_last(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ash_log: List[logging.LogRecord]
+) -> None:
+    """Under the operator's own base the repository's list comes first and a.yaml's
+    replaces it, so the operation indexes the operator's own list."""
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    monkeypatch.delenv("ASH_MCP_ALLOWED_CONFIG_ROOTS", raising=False)
+    repository, operator = _own_file_over(
+        tmp_path,
+        {
+            "a.yaml": SIBLING_P_AND_OTHER_HOST,
+            "b.yaml": OWNED_OVER_THE_REPOSITORY_THEN_A,
+            "repo/.ash.yaml": REPOSITORY_OTHER_HOST,
+        },
+        ["b.yaml"],
+        OWN_PATCH_REPLACES_THE_FIRST_PREFIX,
+    )
+
+    config = resolve_config(config_path=operator, source_dir=repository)
+
+    assert _mcp(config).remote_url_prefixes == [THIRD, OTHER_URL]
+    assert not [w for w in _warnings(ash_log) if "remote_url_prefixes" in w]
+
+
+def test_control_an_index_operation_applies_where_an_owned_base_s_own_patch_removed_its_repository_base_s_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ash_log: List[logging.LogRecord]
+) -> None:
+    """b.yaml's own patch removes the list its repository base wrote, so a.yaml's
+    list, the operator's own, is the one the operation indexes."""
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    monkeypatch.delenv("ASH_MCP_ALLOWED_CONFIG_ROOTS", raising=False)
+    repository, operator = _own_file_over(
+        tmp_path,
+        {
+            "a.yaml": SIBLING_P_AND_OTHER_HOST,
+            "b.yaml": OWNED_OVER_THE_REPOSITORY_REMOVES_ITS_LIST,
+            "repo/.ash.yaml": REPOSITORY_THIRD_HOST,
+        },
+        ["a.yaml", "b.yaml"],
+        OWN_PATCH_REPLACES_THE_FIRST_PREFIX,
+    )
+
+    config = resolve_config(config_path=operator, source_dir=repository)
+
+    assert _mcp(config).remote_url_prefixes == [THIRD, OTHER_URL]
+    assert not [w for w in _warnings(ash_log) if "remote_url_prefixes" in w]
+
+
+@pytest.mark.parametrize("repository_files", REPOSITORY_FILES_THAT_WRITE_THE_LIST_LAST)
+def test_control_an_index_operation_is_left_out_where_a_repository_file_wrote_the_list_last(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ash_log: List[logging.LogRecord],
+    repository_files: Dict[str, str],
+) -> None:
+    """The repository's list replaces a.yaml's in the chain load, so the operation
+    indexes it; the operator's own list, P alone, is the floor."""
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    monkeypatch.delenv("ASH_MCP_ALLOWED_CONFIG_ROOTS", raising=False)
+    repository, operator = _own_file_over(
+        tmp_path,
+        {"a.yaml": SIBLING_P, **repository_files},
+        ["a.yaml", "repo/.ash.yaml"],
+        OWN_PATCH_REMOVES_THE_FIRST_PREFIX,
+    )
+
+    config = resolve_config(config_path=operator, source_dir=repository)
+
+    assert _mcp(config).remote_url_prefixes == [P]
+    named = [w for w in _warnings(ash_log) if "remote_url_prefixes" in w]
+    assert len(named) == 1, _warnings(ash_log)
