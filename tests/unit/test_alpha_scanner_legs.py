@@ -7,7 +7,9 @@
 ``ASH_SCANNERS``. The container action loads and checks whatever it names, so a
 alpha scanner reaches the leg by being listed in the image, and which registry
 serves a plugin plays no part. These tests pin that, and the betterleaks pieces that
-ride on it: the container leg, the nix entry and the sandbox-parity leg.
+ride on it: the container leg, the nix entry and the sandbox-parity leg. The
+sandbox-parity job also runs the ggshield offline test, and the last test pins the
+steps that make it run there.
 """
 
 import importlib.util
@@ -26,6 +28,8 @@ NIX = ROOT / ".github/actions/validate-nix/action.yml"
 FLAKE = ROOT / "flake.nix"
 UNIFIED = ROOT / ".github/workflows/ash-unified-ci.yml"
 BETTERLEAKS_MODULE = "automated_security_helper.plugin_modules.ash_betterleaks_plugins"
+GGSHIELD_MODULE = "automated_security_helper.plugin_modules.ash_ggshield_plugins"
+GGSHIELD_TEST = "tests/integration/scanners/test_ggshield_walk_and_config_offline.py"
 
 
 @pytest.fixture(scope="module")
@@ -214,3 +218,34 @@ class TestSandboxParityLeg:
         assert "betterleaks" not in names, (
             "#1173 took betterleaks out of the denial filter after the #1132 fix"
         )
+
+    def test_parity_runs_the_ggshield_offline_test_where_a_skip_is_a_failure(self):
+        """The ggshield integration module runs on the Linux legs of the parity job.
+
+        Its tests skip without unshare, ggshield or the pinned version, and fail
+        instead where ASH_REQUIRE_REAL_SCANNER_TESTS is set. Without these steps
+        every job would skip them and nothing would run them.
+        """
+        job = yaml.safe_load(UNIFIED.read_text())["jobs"]["sandbox-scanner-parity"]
+        steps = job["steps"]
+
+        def only(*needles):
+            found = [
+                index
+                for index, step in enumerate(steps)
+                if all(needle in str(step.get("run", "")) for needle in needles)
+            ]
+            assert len(found) == 1, (needles, found)
+            return found[0]
+
+        probe = only("unshare -rn", "apparmor_restrict_unprivileged_userns")
+        install = only("ash dependencies install --tool ggshield", GGSHIELD_MODULE)
+        run = only(GGSHIELD_TEST, "--run-integration")
+        assert probe < install < run
+        for index in (probe, install, run):
+            assert steps[index].get("if") == "runner.os == 'Linux'", steps[index]
+        for option in ("--no-cov", "-p no:randomly", "-n 0"):
+            assert option in steps[run]["run"], option
+        assert steps[run]["env"]["ASH_REQUIRE_REAL_SCANNER_TESTS"] == "1"
+        # The job holds no GitGuardian key: the test gives ggshield a dummy one.
+        assert "GITGUARDIAN" not in str(steps)
