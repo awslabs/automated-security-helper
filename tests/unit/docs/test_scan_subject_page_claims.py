@@ -172,7 +172,8 @@ def _one_line(text: str) -> str:
 
 
 def _deprecation_lines(text: str) -> list[str]:
-    return [line for line in text.splitlines() if line.startswith("Deprecated:")]
+    prefixes = ("Deprecated:", "DeprecationWarning:")
+    return [line for line in text.splitlines() if line.startswith(prefixes)]
 
 
 @pytest.fixture(autouse=True)
@@ -205,6 +206,18 @@ def engine(monkeypatch):
         scan_group,
         "run_ash_scan_cli_command",
         lambda *args, **kwargs: calls.append(kwargs),
+    )
+    return calls
+
+
+@pytest.fixture
+def no_scan(monkeypatch):
+    """Replace the scan entry point with a recorder, so reaching it is visible."""
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        "automated_security_helper.cli.scan.run_ash_scan",
+        lambda **kwargs: calls.append(kwargs),
+        raising=True,
     )
     return calls
 
@@ -344,7 +357,7 @@ def _held_to_the_cli(
     return problems
 
 
-def test_the_page_says_what_a_sharded_workspace_scan_exits(tmp_path):
+def test_the_page_says_what_a_sharded_workspace_scan_exits(tmp_path, no_scan):
     """scale-large-repos.md (What sharding does not do).
 
     Every clause of the page, as committed, that names a workspace scan and a shard
@@ -363,9 +376,10 @@ def test_the_page_says_what_a_sharded_workspace_scan_exits(tmp_path):
 
     assert not problems, "\n".join(problems)
     assert any(claim.exits for claim in claims), claims
+    assert no_scan == [], no_scan
 
 
-def test_the_page_says_what_a_workspace_scan_given_a_directory_exits(tmp_path):
+def test_the_page_says_what_a_workspace_scan_given_a_directory_exits(tmp_path, no_scan):
     """scale-large-repos.md (Scan a multi-project workspace, the exit code).
 
     Every clause of the page, as committed, that names a workspace scan and
@@ -389,6 +403,7 @@ def test_the_page_says_what_a_workspace_scan_given_a_directory_exits(tmp_path):
         for code in claim.exits
     }
     assert deprecated == {WorkspaceExitCode.WORKSPACE_ERROR}, claims
+    assert no_scan == [], no_scan
 
 
 def test_the_page_reader_reads_one_claim_from_each_clause():
@@ -464,7 +479,7 @@ def test_an_option_before_a_subcommand_goes_to_the_command_it_names(tmp_path):
         pytest.param(["--workspace-config", "policy.yaml"], id="workspace-config"),
     ],
 )
-def test_the_options_of_a_workspace_scan_need_a_workspace(given):
+def test_the_options_of_a_workspace_scan_need_a_workspace(given, no_scan):
     """exit-codes.md (`ash scan`, code 4).
 
     Given to the deprecated form with no subject, which has no workspace, each option
@@ -482,6 +497,7 @@ def test_the_options_of_a_workspace_scan_need_a_workspace(given):
     text = _one_line(on_fs.output)
     assert "No such option" in text, text
     assert given[0] in text, text
+    assert no_scan == [], no_scan
 
 
 def test_a_workspace_file_that_does_not_exist_is_the_workspace_error():
@@ -582,6 +598,18 @@ def test_the_variables_that_name_what_to_scan_are_told_once_each(engine, monkeyp
     file_line, policy_line = _deprecation_lines(workspace.stderr)
     assert "`ASH_WORKSPACE` " in file_line, file_line
     assert "`ASH_WORKSPACE_CONFIG` " in policy_line, policy_line
+    assert directory.exit_code == 0, directory.output
+    assert workspace.exit_code == 0, workspace.output
+    handed = [
+        (call.get("source_dir"), call.get("workspace"), call.get("workspace_config"))
+        for call in engine
+    ]
+    assert handed == [
+        ("/from/env", None, None),
+        (None, "dev.code-workspace", "policy.yaml"),
+        ("given", None, None),
+        (None, "given.code-workspace", "given.yaml"),
+    ], engine
     for result in given:
         assert result.exit_code == 0, result.output
         assert _deprecation_lines(result.stderr) == [], result.stderr
