@@ -47,7 +47,7 @@ ash scan fs . --only-scanners detect-secrets --offline --no-progress
 ash scan fs . --exclude-scanners trivy,grype
 ```
 
-Both options take a comma-separated list or can be repeated, and the `ASH_EXCLUDED_SCANNERS` environment variable sets `--exclude-scanners` too. `--only-scanners` has no environment variable of its own, and it cannot be combined with `--add-scanners` or with the deprecated `--scanners` and its `ASH_SCANNERS` variable. `--add-scanners` adds names to the selection the mode and the config give instead of replacing it ([Choose which scanners run by default](configure.md#default-scanners)). How they combine with the config:
+Both options take a comma-separated list or can be repeated, and the `ASH_EXCLUDED_SCANNERS` environment variable sets `--exclude-scanners` too. `--only-scanners` has no environment variable of its own, and it cannot be combined with `--add-scanners` or with the deprecated `--scanners` and its `ASH_SCANNERS` variable. `--add-scanners` adds scanners to the default set of `--mode precommit`, or to the operator's `default_scanners.only`; with neither, the scanners it names are the whole selection ([Choose which scanners run by default](configure.md#default-scanners)). How they combine with the config:
 
 - A scanner runs only when it is enabled in the config, named by `--only-scanners` (when given), and not named by `--exclude-scanners`.
 - `--only-scanners` cannot run a scanner the config disables. To turn one back on for a run, override the config: `--config-overrides scanners.bandit.enabled=true`.
