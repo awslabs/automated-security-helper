@@ -85,18 +85,23 @@ def _discover_external_scanner_plugin_packages() -> list:
         # empty is not fatal, and must not be: the vendored packages are loaded
         # either way. The loss is said, though: the library does not say which
         # distribution broke, so the warning names the read and its cost, and the
-        # traceback (where the distribution shows) goes to the debug log. The
-        # error's own text can carry a value read from the environment, so only
-        # its type is in the warning.
+        # traceback's frames go to the debug log. The error's own text can carry a
+        # value read from the environment or from the metadata, so neither line
+        # writes it: each names only the error's type.
         ASH_LOGGER.warning(
             "Could not read the installed distributions' metadata "
             f"({type(error).__name__}), so scanner plugins installed as "
             "ash_*_plugins distributions are left out of this scanner list; the "
             "plugin packages ASH ships are listed as usual"
         )
-        from automated_security_helper.utils.error_text import traceback_text
+        import traceback
 
-        ASH_LOGGER.debug(traceback_text(error), extra=NO_MARKUP)
+        ASH_LOGGER.debug(
+            "Traceback (most recent call last):\n"
+            + "".join(traceback.format_tb(error.__traceback__))
+            + type(error).__name__,
+            extra=NO_MARKUP,
+        )
         pkg_dist = {}
 
     # A distribution whose metadata carries no readable Name appears here as
