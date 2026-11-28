@@ -107,8 +107,10 @@ from typing import (
 if TYPE_CHECKING:
     from automated_security_helper.utils.cdk_nag_wrapper import CdkNagWrapperResponse
 
-#: Bumped when the request or response shape changes, so a stale child is refused.
-#: 2 added ``scan_root`` to the options.
+#: Bumped when the request or response changes in a way the other side must act on, so
+#: a stale child is refused: 2 added ``scan_root`` to the options. A key the other side
+#: reads with ``.get`` and may ignore, such as the answer's ``ingest``, does not bump
+#: it: a reader that does not know the key does without it.
 PROTOCOL_VERSION = 2
 
 _WORK_DIR_NAME = ".cdk-nag-worker"
