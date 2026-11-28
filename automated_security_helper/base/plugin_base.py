@@ -1746,17 +1746,22 @@ class PluginBase(UVToolMixin, BaseModel):
         self._scan_timed_out_after = None
 
     def clear_scan_exit_code(self) -> None:
-        """Put ``exit_code`` back to the value a plugin starts with, so the code of
-        the previous target's tool is not read as this target's.
+        """Set ``exit_code`` to None, "no tool has run for this target yet", so the
+        code of the previous target's tool is not read as this target's.
 
         The ``scan()`` the base classes provide sets ``exit_code`` at the start of
         every run, but a scanner that overrides ``scan()`` may not, and its code
         then outlives the target it belongs to: a later target that fails before
         its tool starts would be read as having exited with it, and the code folds
-        with the largest of the run's (``_folded_exit_code``). ``ScannerExecutor``
-        calls this before each ``scan()``, beside the other ``clear_*`` methods.
+        with the largest of the run's (``_folded_exit_code``). It is None and not
+        the 0 a plugin is created with, because a 0 is a code a tool returned: the
+        scanner's row takes the code of its ERROR targets before any other
+        (``tool_exit_code``), so a target whose tool never ran would show a 0 that
+        outranks the real code another target's tool returned.
+        ``ScannerExecutor`` calls this before each ``scan()``, beside the other
+        ``clear_*`` methods.
         """
-        self.exit_code = 0
+        self.exit_code = None
 
     @property
     def unevaluated_targets(self) -> List[str]:

@@ -1564,7 +1564,7 @@ class TestAPreviousTargetsExitCodeIsNotThisTargets:
             [_the_tool_exits_with(2, _sarif()), _fails_before_its_tool_starts],
         )
 
-        assert second.exit_code != 2, second.exit_code
+        assert second.exit_code is None, second.exit_code
 
     def test_control_a_target_whose_own_tool_exits_with_a_rejected_code_is_charged_it(
         self, tmp_path
@@ -1600,14 +1600,15 @@ class TestAPreviousTargetsExitCodeIsNotThisTargets:
         assert first.error_reason_code == ReasonCode.EXIT_CODE_REJECTED, _why(first)
 
     def test_the_plugin_is_reset_by_the_method_the_executor_calls(self, tmp_path):
-        """``clear_scan_exit_code`` puts the code back to the value a plugin starts
-        with, and the executor calls it beside the other ``clear_*`` methods."""
+        """``clear_scan_exit_code`` sets the code to None, "no tool has run for this
+        target", and not to the 0 a plugin is created with, which is a code a tool
+        returned. The executor calls it beside the other ``clear_*`` methods."""
         plugin = _scanner(_context(tmp_path))
         plugin.exit_code = 7
 
         plugin.clear_scan_exit_code()
 
-        assert plugin.exit_code == 0
+        assert plugin.exit_code is None
 
     def test_without_the_reset_the_stale_code_is_read(self, tmp_path, monkeypatch):
         """The control for the cases above: take the reset away, and the row of the
@@ -1751,9 +1752,10 @@ class TestTheScannerLevelDecisionKeepsItsAnswerAfterTheReset:
         )
 
         # The scanner-level code is the first target's, as it was before the reset;
-        # the second target's own row is not charged with it.
+        # the second target's own row carries no code at all: its tool never ran, so
+        # a 0 there would be a code nothing returned.
         assert _scanner_level_code(rows) == 2
-        assert rows[1].exit_code != 2, rows[1].exit_code
+        assert rows[1].exit_code is None, rows[1].exit_code
 
     def test_the_largest_code_of_one_targets_runs_is_kept_inside_that_target(
         self, tmp_path
