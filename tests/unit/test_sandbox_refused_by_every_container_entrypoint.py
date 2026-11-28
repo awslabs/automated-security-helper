@@ -54,7 +54,6 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 import pytest
 
 from automated_security_helper.core.constants import ASH_EXIT_USAGE_ERROR
-from automated_security_helper.core.enums import SandboxMode
 from tests.unit.test_base_image_override_reaches_every_build_entrypoint import (
     _REQUIRES_BASH,
 )
@@ -479,9 +478,11 @@ class TestTheBashEntrypoint:
         wrapper go through the real CLI, and its overrides through resolve_config
         over that repository, as the scan in the image would resolve them. Without
         the wrapper's flag the same resolution gives the repository's mode, so the
-        file is read.
+        file is read. sandbox.mode is a SandboxMode member, so it is compared as one:
+        ``str()`` of a ``(str, Enum)`` member is ``SandboxMode.off``, not its name.
         """
         from automated_security_helper.config.resolve_config import resolve_config
+        from automated_security_helper.core.enums import SandboxMode
 
         proc, _ = _run_ash(tmp_path, *command, build_status=0)
         calls = _argv_lists(tmp_path)
@@ -497,10 +498,8 @@ class TestTheBashEntrypoint:
         resolved = resolve_config(source_dir=repository, config_overrides=overrides)
         without_the_flag = resolve_config(source_dir=repository, config_overrides=[])
 
-        # The member's value, the spelling the mode is written and dumped with:
-        # str() of a SandboxMode reads SandboxMode.off, so it is not compared.
-        assert SandboxMode(resolved.sandbox.mode).value == "off", overrides
-        assert SandboxMode(without_the_flag.sandbox.mode).value == "landlock"
+        assert resolved.sandbox.mode is SandboxMode.off, overrides
+        assert without_the_flag.sandbox.mode is SandboxMode.landlock
 
     def test_a_double_dash_after_the_command_leaves_the_sandbox_off(self, tmp_path):
         """--sandbox off goes right after the command, ahead of the caller's words.
@@ -2246,10 +2245,7 @@ class TestThePowerShellConfigCarryAsText:
 
         start = text.index("$envConfigReal = $null try {")
         handler = text.index("} catch {", start)
-        assert (
-            text.index("[System.IO.Path]::IsPathRooted($envConfigGiven)", start)
-            < handler
-        )
+        assert text.index("Test-AshRootedPath $envConfigGiven", start) < handler
         assert text.index("Resolve-AshRealPath $envConfigAbsolute", start) < handler
         refusal = text[handler : handler + 260]
         assert "$global:LASTEXITCODE = $refusalExitCode" in refusal, refusal

@@ -16,7 +16,7 @@
           "symbol": "version_output"
         }
       ],
-      "sha256": "bc3a2e1873bc84ed9766e42e2ad22d38cfb8825554509836cf133dc2427bfd39"
+      "sha256": "80b46768f7304dac2ce4c94a39d6ab7fb1e70a4b9f91cccffd1043ee9d8d950e"
     },
     "automated_security_helper/cli/dependencies.py": {
       "created": "2026-11-25T17:03:21Z",
@@ -26,7 +26,7 @@
           "symbol": "_run_declared_install_command"
         }
       ],
-      "sha256": "be4006aca3875599f78b47033ebd4558a35a20831aefff2f7e65534218cd3912"
+      "sha256": "bf8b6c50a9d0c0c39309916be5ef9a6b903f558a9197c6ddfba219cadf4df013"
     },
     "automated_security_helper/cli/mcp/__init__.py": {
       "created": "2026-11-25T17:03:33Z",
@@ -46,7 +46,7 @@
           "symbol": "_validate_zip_member"
         }
       ],
-      "sha256": "92bc88e49bdafbbce881fcd85fa21edc47769d7bc08cd8ac04215dc110e5a62a"
+      "sha256": "c281239a910c1d2818ebfbe2e8eadf16c62838c5fd55d0c870b49fa1f12d630f"
     },
     "automated_security_helper/interactions/run_ash_container.py": {
       "created": "2026-11-25T17:02:59Z",
@@ -56,7 +56,7 @@
           "symbol": "_write_env_file"
         }
       ],
-      "sha256": "3f9dbf5ccc443a385a94936c870f768605a0350a657d6c69c92162880bd10376"
+      "sha256": "f3c70f8ce08f05da4a2e2596565281f00e2b7dc6630fdac09c6a74bdff56979b"
     },
     "automated_security_helper/interactions/run_ash_nix.py": {
       "created": "2026-11-25T17:03:24Z",
@@ -76,7 +76,7 @@
           "symbol": "NpmAuditScanner._probe_npm_version"
         }
       ],
-      "sha256": "361c6ec58e5f8d0af33a76ed0610588f962024be794721162d0b7205770f00e4"
+      "sha256": "5c2fa1ac345989fe0c0e0569f7f16b8b2dff4c6ffcfc6a6d68f53392bd012405"
     },
     "automated_security_helper/utils/content_db_refresh.py": {
       "created": "2026-11-25T17:03:23Z",
@@ -194,7 +194,7 @@
           "symbol": "TestPlantedPayload.test_link_whose_target_escapes_the_artifact_is_rejected"
         }
       ],
-      "sha256": "25accaee4851d1a27f198df4b86a770f2ba6e4f4a348389ed66587c2d47ece01"
+      "sha256": "775a9e037993fb46b73de8b5c1238ff3fc19564cf475c8c4f523e2b4c131526f"
     },
     "tests/unit/test_defense_in_depth.py": {
       "created": "2026-11-25T17:03:07Z",
@@ -214,7 +214,7 @@
           "symbol": "TestOnlyAllowlistedHttpsUrlsAreFetched.test_a_url_outside_the_allowlist_is_refused_unopened"
         }
       ],
-      "sha256": "489753523d3df6299649fb8b016fc41ff909bbc4f171eaee4a5fba415ef6f9c0"
+      "sha256": "108124b9b96c30a324037e0cfc5c1f2facc0e91ab88b5727af2d01712152a407"
     },
     "tests/unit/utils/test_opengrep_pinned_download.py": {
       "created": "2026-11-25T17:03:10Z",
