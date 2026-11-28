@@ -157,8 +157,14 @@ def tool_notes():
 
 def _text(tool_notes, tool: str) -> str:
     notes = tool_notes[tool]
+    # A caveat is a string, or a dict the generator prints, as its ``text``, while
+    # the server returns the keys the dict needs.
+    caveats = [
+        caveat["text"] if isinstance(caveat, dict) else caveat
+        for caveat in notes.get("caveats", [])
+    ]
     return "\n".join(
-        [notes.get("intro", ""), *notes.get("caveats", [])]
+        [notes.get("intro", ""), *caveats]
         + [note.get("notes", "") for note in notes.get("params", {}).values()]
     )
 
