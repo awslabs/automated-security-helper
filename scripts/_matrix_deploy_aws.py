@@ -98,7 +98,9 @@ CONSTRUCT_SOURCE = "deploy/cdk-constructs/src/ash-scan-step.ts"
 CONSTRUCT_TYPES = "deploy/cdk-constructs/src/types.ts"
 
 #: CloudFormation accepts a template body of at most this many bytes in a request. A
-#: larger template is uploaded to S3 and launched from its URL.
+#: larger template is uploaded to S3 and launched from its URL. The number is cited to
+#: deploy/cdk/README.md ("inline-template-limit" in CITED), and ``_check_registry``
+#: refuses a value that differs from the one that sentence states.
 INLINE_TEMPLATE_BYTES = 51_200
 QUOTAS_URL = (
     "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/"
@@ -170,6 +172,7 @@ CONSTRUCT_PROPS = "ASHScanStepProps"
 INSTALL_MODE_ENUM = "ASHInstallMode"
 NOT_MEASURED = "not measured"
 NOT_DECLARED = "not declared"
+DESCRIBED = "described in words"
 NO_DEPLOYMENT = "no deployment recorded"
 NOT_PUBLISHED = "not published (private package)"
 
@@ -194,8 +197,10 @@ class Cited:
 
     ``kind`` is where the sentence is shown: ``distribution`` (the image cell of every
     target), ``evidence`` (the evidence cell of the targets in ``applies_to``),
-    ``limit`` (a row of the limits table) or ``mode`` (the install-mode row named in
-    ``applies_to``). ``needles`` are phrases ``path`` must still contain.
+    ``limit`` (a row of the limits table), ``mode`` (the install-mode row named in
+    ``applies_to``) or ``constant`` (shown nowhere: it is the source of a number this
+    module holds, and ``_check_registry`` refuses a number that differs from it).
+    ``needles`` are phrases ``path`` must still contain.
     """
 
     key: str
@@ -215,6 +220,22 @@ CITED = (
         needles=(
             "Every target builds the ASH container image into your own ECR repository.",
             "them pull a prebuilt image, because there is no public one to pull",
+        ),
+    ),
+    Cited(
+        key="inline-template-limit",
+        kind="constant",
+        text=(
+            "CloudFormation caps a template body in a request at 51,200 bytes, and a "
+            "template read from a URL at 1 MB"
+        ),
+        path="deploy/cdk/README.md",
+        needles=(
+            (
+                "CloudFormation caps an inline `aws cloudformation create-stack "
+                "--template-body` at **51,200 bytes**"
+            ),
+            "Upload those to a bucket and launch by URL, where the ceiling is 1 MB.",
         ),
     ),
     Cited(
@@ -370,7 +391,7 @@ def _check_registry() -> None:
     ]
     targets = {target.key for target in TARGETS}
     for fact in CITED:
-        if fact.kind not in ("distribution", "evidence", "limit", "mode"):
+        if fact.kind not in ("distribution", "evidence", "limit", "mode", "constant"):
             problems.append(
                 f"cited fact {fact.key!r} has the unknown kind {fact.kind!r}"
             )
@@ -381,6 +402,13 @@ def _check_registry() -> None:
                     f"cited fact {fact.key!r} applies to {unknown or 'no target'}, "
                     "which is not a registered target"
                 )
+    limit = next((f for f in CITED if f.key == "inline-template-limit"), None)
+    stated = " ".join(limit.needles) if limit else ""
+    if f"{INLINE_TEMPLATE_BYTES:,} bytes" not in stated:
+        problems.append(
+            "cited fact 'inline-template-limit' does not state the "
+            f"{INLINE_TEMPLATE_BYTES:,} bytes that INLINE_TEMPLATE_BYTES holds"
+        )
     for target in TARGETS:
         texts = [
             f.key for f in CITED if f.kind == "evidence" and target.key in f.applies_to
@@ -1040,18 +1068,17 @@ def read_module(root: Path, name: str) -> ModuleFacts:
 
 @dataclass(frozen=True)
 class ConstructProperty:
-    """One property of the construct's props interface."""
+    """One optional property of the construct's props interface.
+
+    ``default`` is the code the property's doc comment gives after ``@default``, with
+    quotes taken off a string, or None when the comment has no such tag. ``described``
+    is True when the comment gives the default in words (``@default - a pinned tag``),
+    which the docs checks do not compare and this table does not copy.
+    """
 
     name: str
-    optional: bool
     default: str | None
-
-
-_TS_TOKEN = re.compile(
-    r"/\*\*(?P<doc>.*?)\*/"
-    r"|^[ \t]*(?:readonly[ \t]+)?(?P<name>[A-Za-z_$][\w$]*)(?P<optional>\?)?[ \t]*:",
-    re.DOTALL | re.MULTILINE,
-)
+    described: bool
 
 
 def _braced(text: str, start: int, what: str) -> str:
@@ -1064,29 +1091,35 @@ def _braced(text: str, start: int, what: str) -> str:
     return text[start : index - 1]
 
 
-def interface_properties(text: str, interface: str) -> list[ConstructProperty]:
-    """The properties of a TypeScript interface, with the text of each ``@default`` tag."""
-    start = re.search(rf"\binterface\s+{re.escape(interface)}\b[^{{]*{{", text)
-    if start is None:
-        raise ModelError(f"{CONSTRUCT_SOURCE} declares no interface {interface}")
-    body = _braced(text, start.end(), f"the interface {interface}")
-    properties = []
-    doc = None
-    for token in _TS_TOKEN.finditer(body):
-        if token.group("doc") is not None:
-            doc = token.group("doc")
-            continue
-        tag = re.search(r"@default[ \t]+(.+)", doc) if doc else None
-        doc = None
-        properties.append(
-            ConstructProperty(
-                name=token.group("name"),
-                optional=bool(token.group("optional")),
-                default=tag.group(1).strip() if tag else None,
-            )
+def construct_properties(root: Path) -> list[ConstructProperty]:
+    """The optional properties of the construct's props interface, in source order.
+
+    The properties come from ``typescript_section`` in scripts/docs_checks.py, the
+    reader the docs' own options tables use, so this table and those agree on which
+    properties exist and what their comments state. A property without a ``?`` is
+    required, has no value to show when unset, and is left out.
+    """
+    section, problem = _docs_checks().typescript_section(
+        f"typescript:{CONSTRUCT_SOURCE}:{CONSTRUCT_PROPS}", Path(root)
+    )
+    if section is None:
+        raise ModelError(
+            problem or f"{CONSTRUCT_SOURCE}: {CONSTRUCT_PROPS} cannot be read"
         )
-    if not properties:
-        raise ModelError(f"the interface {interface} declares no properties")
+    properties = []
+    for name, spec in section.keys.items():
+        if spec.required:
+            continue
+        if not spec.compare:
+            properties.append(ConstructProperty(name, None, True))
+            continue
+        written = getattr(spec.default, "text", spec.default)
+        if written is not None and not (isinstance(written, str) and written):
+            raise ModelError(
+                f"{CONSTRUCT_SOURCE}: the default of {name} is not code text the "
+                "collector can show"
+            )
+        properties.append(ConstructProperty(name, written, False))
     return properties
 
 
@@ -1169,7 +1202,7 @@ def read_construct(root: Path) -> ConstructFacts:
         node=version_words(node),
         peers={PEER_COLUMNS[name]: version_words(spec) for name, spec in peers.items()},
         modes=tuple(modes),
-        properties=tuple(interface_properties(source, CONSTRUCT_PROPS)),
+        properties=tuple(construct_properties(root)),
     )
 
 
@@ -1624,10 +1657,11 @@ PROPERTY_COLUMNS = (
     _value_column(
         "value",
         "Value when unset",
-        r"`[^`]+`|[a-z][A-Za-z0-9 ,.'-]*",
-        "The text after @default in the property's doc comment: a value or a code "
-        "expression in a code span, or the words the comment gives. A property with "
-        "no @default says not declared.",
+        rf"`[^`]+`|{NOT_DECLARED}|{DESCRIBED}",
+        "The text after @default in the property's doc comment, as a code span: a "
+        "value, or a code expression such as an enumeration member. A comment that "
+        f"gives the default in words reads {DESCRIBED}, and one with no @default "
+        f"reads {NOT_DECLARED}.",
     ),
 )
 
@@ -2119,10 +2153,10 @@ def _construct_matrix(construct: ConstructFacts) -> Matrix:
 
 
 def _property_value(prop: ConstructProperty) -> str:
+    if prop.described:
+        return DESCRIBED
     if prop.default is None:
         return NOT_DECLARED
-    if prop.default.startswith("-"):
-        return prop.default[1:].strip()
     return f"`{prop.default}`"
 
 
@@ -2137,7 +2171,6 @@ def _properties_matrix(construct: ConstructFacts) -> Matrix:
             },
         )
         for prop in construct.properties
-        if prop.optional
     ]
     return Matrix(
         name="cdk-construct-properties",
@@ -2149,6 +2182,13 @@ def _properties_matrix(construct: ConstructFacts) -> Matrix:
             "The optional properties of the construct's props interface, with the "
             "value its source states when a property is left unset. A property the "
             "interface requires has no such value and is not listed."
+        ),
+        notes=(
+            (
+                "A property whose comment gives the default in words, such as a "
+                "pinned release or none, reads described in words: the docs checks "
+                "do not compare such a default, and this table does not copy it."
+            ),
         ),
     )
 
