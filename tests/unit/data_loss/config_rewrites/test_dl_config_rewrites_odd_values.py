@@ -23,9 +23,19 @@ from tests.unit.data_loss.dl_kit.dl_mutations import (
     write_text,
     yaml_text_with_lone_surrogate_at,
 )
-from tests.unit.data_loss.dl_kit.dl_oracle import assert_bytes_unchanged
+from tests.unit.data_loss.dl_kit.dl_oracle import (
+    assert_bytes_unchanged,
+    assert_not_echoed,
+)
 
 pytestmark = pytest.mark.unit
+
+# Two shapes an echo of the value could take besides the character itself: the
+# escaped spelling that a console or repr writes for a lone surrogate, and the
+# replacement character that a lossy decode writes for bytes it cannot read.
+# Both are built from ASCII source.
+ESCAPED_LONE_SURROGATE = LONE_SURROGATE.encode("unicode_escape").decode("ascii")
+REPLACEMENT_CHARACTER = chr(0xFFFD)
 
 THREE = [
     ("B101", "src/one.py", "reviewed one"),
@@ -53,8 +63,10 @@ def _with_surrogate_in_the_third_reason(text: str) -> str:
 
 
 def test_update_refuses_a_lone_surrogate_value_by_name_and_writes_nothing(cfg):
-    """The model reads a string as UTF-8 to strip it, and a lone surrogate is not
-    UTF-8: the override is refused whole, naming the key and not the value."""
+    """AshConfig sets str_strip_whitespace in its model_config (ash_config.py), the
+    strip refuses a lone surrogate in a str field, and project_name is one: the
+    override is refused whole, naming the key and not the value. A suppression's
+    reason is on a model with no strip, which the two cases below show."""
     write_text(cfg, COMMENTED_CONFIG)
     before = cfg.read_bytes()
     result = run_config(
@@ -63,7 +75,13 @@ def test_update_refuses_a_lone_surrogate_value_by_name_and_writes_nothing(cfg):
     assert isinstance(result.exception, SystemExit), result.output
     assert result.exit_code == 3, result.output
     assert "project_name" in result.output, result.output
+    # The runner decodes the output as UTF-8 with replacement, so the character
+    # itself can never be in it. An echo would show as the escaped spelling (the
+    # console writes a lone surrogate that way, as repr does) or as the
+    # replacement character, and the spelling's hex digits may be either case.
     assert LONE_SURROGATE not in result.output
+    assert_not_echoed([result.output.lower()], ESCAPED_LONE_SURROGATE)
+    assert_not_echoed([result.output], REPLACEMENT_CHARACTER)
     assert_bytes_unchanged(cfg, before)
 
 
