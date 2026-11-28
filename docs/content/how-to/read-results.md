@@ -268,6 +268,13 @@ their own file give fewer of them:
 - cdk-nag and cfn-lint give none of these. A template whose result they cannot use is
   reported as a target no rule was evaluated against, and a cfn-lint file that holds no
   SARIF run reads as a scan that found nothing.
+- semgrep and opengrep also write a list of the files they scanned, which is not the
+  results file. When that list is missing, empty, not JSON, nested deeper than ASH
+  reads, larger than 64 MiB, not a regular file, without a `paths` object, or cannot be
+  read, and the SARIF holds no result, the row is `ERROR` with `nothing_scanned`: an
+  empty report beside a list that cannot be read does not show that anything was
+  scanned. A report that holds a result keeps its findings and its status, and ASH logs
+  one warning.
 - actionlint, cfn-guard, cfn-nag, guarddog and npm-audit read their tool's standard
   output, so these reasons do not describe them. A cfn-nag report that holds no SARIF
   run is a template no rule was evaluated against (`not_evaluated`), and a guarddog

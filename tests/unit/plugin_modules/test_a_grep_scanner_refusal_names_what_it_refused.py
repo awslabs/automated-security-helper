@@ -21,6 +21,7 @@ from automated_security_helper.config.ash_config import AshConfig
 from automated_security_helper.core.exceptions import (
     DEFAULT_SENTENCES,
     ReasonCode,
+    ScannerError,
     reason_of,
 )
 from automated_security_helper.plugin_modules.ash_builtin.scanners import (
@@ -82,8 +83,11 @@ def _scanner(name, tmp_path, monkeypatch, **options):
 
 
 def _refusal(scanner, tmp_path):
-    """What the scan-time guard raises for the reason construction recorded."""
-    with pytest.raises(Exception) as raised:
+    """What the scan-time guard raises for the reason construction recorded.
+
+    Only the scanner's own error counts: any other exception is a different
+    failure and reaches the test as itself, not as a refusal with no reason."""
+    with pytest.raises(ScannerError) as raised:
         scanner._execute_scan(
             target=tmp_path / "source", target_type="source", global_ignore_paths=[]
         )
@@ -118,7 +122,14 @@ class TestEachSetterRecordsItsOwnCode:
         monkeypatch.setenv(CACHE_ENV[name], str(cache))
         scanner._process_config_options()
 
+        # The reason that names the cache in the tree, not the one for a missing
+        # cache: both are filed under the same code, so the code cannot tell them
+        # apart.
         assert scanner.dependency_unavailable_reason
+        assert (
+            "a rule cache inside the scanned tree"
+            in scanner.dependency_unavailable_reason
+        )
         assert _code_of(_refusal(scanner, tmp_path)) == (
             ReasonCode.OFFLINE_RULE_CACHE_UNUSABLE
         )
@@ -202,8 +213,12 @@ class TestAReasonSomeoneElseSetsIsNotFiledUnderAnotherCode:
         scanner._record_unavailable("its rules are refused", ReasonCode.OPTION_REFUSED)
         scanner.dependency_unavailable_reason = "a later writer's own reason"
 
-        code = _code_of(_refusal(scanner, tmp_path))
+        refusal = _refusal(scanner, tmp_path)
 
+        # The text raised is the reason now set, not the one the code was recorded
+        # with: the refusal names what the scanner declines for today.
+        assert str(refusal) == "a later writer's own reason"
+        code = _code_of(refusal)
         assert code == ReasonCode.RUN_FAILED, code
 
     def test_the_code_is_the_one_recorded_with_the_current_reason(

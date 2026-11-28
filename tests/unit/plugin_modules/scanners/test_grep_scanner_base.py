@@ -240,7 +240,8 @@ _SAMPLE_SARIF: dict = {
 
 def _run_post_scan_pipeline(scanner, target: Path, sarif_dict: dict) -> dict:
     """Run scan() with _run_subprocess monkey-patched to drop a SARIF file
-    on disk, then return the resulting SarifReport as a dict."""
+    on disk, and the list of scanned files both tools write beside it, then
+    return the resulting SarifReport as a dict."""
     target.mkdir(parents=True, exist_ok=True)
     (target / "x.py").write_text("# placeholder\n")
 
@@ -255,6 +256,16 @@ def _run_post_scan_pipeline(scanner, target: Path, sarif_dict: dict) -> dict:
         captured["kwargs"] = kwargs
         results_file = Path(results_dir) / "results_sarif.sarif"
         results_file.write_text(json.dumps(sarif_dict))
+        # The tools list the files they scanned in the file --json-output names.
+        # A run that left an empty report and no such list is refused as a scan of
+        # nothing, so a stand-in for a tool that scanned a file writes it too.
+        for word in command:
+            if str(word).startswith("--json-output="):
+                Path(str(word).split("=", 1)[1]).write_text(
+                    json.dumps(
+                        {"paths": {"scanned": [str(target / "x.py")], "skipped": []}}
+                    )
+                )
         self.exit_code = 0
         return None
 

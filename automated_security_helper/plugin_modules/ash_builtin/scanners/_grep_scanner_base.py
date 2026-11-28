@@ -1287,15 +1287,22 @@ class GrepScannerBase(ScannerPluginBase[C], Generic[C]):
         gave none (``NO_SKIP_REASON``). None scanned otherwise means nothing below
         the target is in a language the rules cover, or every such file is one the
         tool's own defaults or ASH's exclusions leave out, which the executor grades
-        SKIPPED (``targets_attempted`` 0). An absent or unreadable paths file leaves
-        the count unset (no claim).
+        SKIPPED (``targets_attempted`` 0). A paths file that cannot be read leaves
+        the count unset (no claim) and is warned about once
+        (``_note_an_unreadable_paths_file``). With no result in the SARIF either,
+        nothing says the tool scanned a file, and the scan is refused: only a
+        readable list reaches the refusals above, so an empty report beside a list
+        that was never written would otherwise be graded PASSED.
 
         Raises:
             ScannerError: When ``--exclude`` patterns left out every file the tool
                 found, when the tool could not parse or did not read a file it
-                found, or when it skipped a file for an unknown reason.
+                found, when it skipped a file for an unknown reason, or when its
+                paths file cannot be read and its SARIF holds no result.
         """
-        paths = _read_paths_output(final_args)
+        paths, unreadable = _read_paths_output(final_args)
+        if unreadable is not None:
+            self._note_an_unreadable_paths_file(unreadable, sarif_report, target)
         if paths is not None:
             scanned = paths.get("scanned")
             skipped = paths.get("skipped")
@@ -1467,6 +1474,44 @@ class GrepScannerBase(ScannerPluginBase[C], Generic[C]):
                 )
         return super()._post_process_sarif(sarif_report, final_args, target)
 
+    def _note_an_unreadable_paths_file(
+        self, problem: str, sarif_report, target: Path
+    ) -> None:
+        """Warn once that the tool's list of scanned files cannot be read, and refuse
+        the scan when its SARIF holds no result either.
+
+        ``problem`` is the cause ``_read_paths_output`` named, and the warning says
+        it in words: no path of the file and nothing from inside it. A SARIF with a
+        result in it proves the tool scanned something, so its findings and status
+        stand. One with no result, beside a list that cannot be read, is a scan of
+        nothing as far as ASH can tell, and graded as it was it would read as a
+        clean one. It is refused under the code the other refusals of a scan of
+        nothing use (``nothing_scanned``), in a sentence that names what could not
+        be read.
+
+        Raises:
+            ScannerError: When the SARIF holds no result.
+        """
+        phrase = _PATHS_FILE_PROBLEMS.get(problem, "could not be read")
+        self._plugin_log(
+            f"The list of the files {self.command} scanned {phrase}, so ASH cannot "
+            "tell how many it scanned.",
+            level=logging.WARNING,
+            target_type=self._scan_target_type,
+        )
+        if _holds_a_result(sarif_report):
+            return
+        raise ScannerError(
+            f"{self.command}'s list of the files it scanned {phrase} and its SARIF "
+            "report holds no result, so its result says nothing about the files "
+            f"below {Path(target).as_posix()}.",
+            reason=FailureReason(
+                ReasonCode.NOTHING_SCANNED,
+                f"its tool's list of the files it scanned {phrase}, so its result "
+                "with no finding says nothing about the files it was given",
+            ),
+        )
+
 
 #: The ``--config`` spellings that name the tools' rule registry rather than a path:
 #: ``auto``, and the ``p/<ruleset>`` and ``r/<rule-id>`` registry entries. A file or
@@ -1637,6 +1682,26 @@ _PATHS_OUTPUT_FLAG = "--json-output"
 #: The largest scanned-paths JSON read.
 _PATHS_OUTPUT_READ_LIMIT = 64 * 1024 * 1024
 
+#: Why the file named by ``--json-output`` cannot be read, by the cause
+#: ``_read_paths_output`` gives, as the words that finish "the list of the files it
+#: scanned ..." in the log line and in the row's reason. They hold no path and
+#: nothing from the file.
+_PATHS_FILE_PROBLEMS: Dict[str, str] = {
+    "missing": "is missing",
+    "unreadable": "could not be read",
+    "not_a_file": "is not a regular file",
+    "too_large": "is too large to read",
+    "empty": "is empty",
+    "too_deep": "is nested too deeply to read",
+    "not_json": "is not JSON",
+    "no_paths": "holds no paths object",
+}
+
+
+def _holds_a_result(sarif_report: Any) -> bool:
+    """Whether any run of ``sarif_report`` lists a result."""
+    return any(run.results for run in sarif_report.runs)
+
 
 def _skip_reason(entry: dict) -> str:
     """The lowercased ``reason`` of one ``paths.skipped`` entry, or
@@ -1650,12 +1715,19 @@ def _skip_reason(entry: dict) -> str:
     return str(reason).lower()
 
 
-def _read_paths_output(final_args: List[str]) -> Optional[dict]:
-    """The ``paths`` object of the ``--json-output`` file named in ``final_args``.
+def _read_paths_output(
+    final_args: List[str],
+) -> Tuple[Optional[dict], Optional[str]]:
+    """The ``paths`` object of the ``--json-output`` file named in ``final_args``,
+    and why there is none.
 
-    None when no such flag was passed, or the file is missing, not a regular file,
-    larger than _PATHS_OUTPUT_READ_LIMIT, or not the JSON the tools write. Opened
-    without following a link at its name.
+    ``(paths, None)`` when the file holds one. ``(None, None)`` when no such flag
+    was passed: nothing was asked of the tool, so nothing is missing. ``(None,
+    cause)`` when the flag was passed and the file cannot be read, with ``cause`` a
+    key of ``_PATHS_FILE_PROBLEMS``: the file is missing, cannot be opened or read,
+    is not a regular file, is larger than _PATHS_OUTPUT_READ_LIMIT, is empty, is
+    nested deeper than the decoder reads, is not JSON, or is JSON with no ``paths``
+    object. Opened without following a link at its name.
     """
     import json
     import stat
@@ -1663,22 +1735,39 @@ def _read_paths_output(final_args: List[str]) -> Optional[dict]:
     prefix = f"{_PATHS_OUTPUT_FLAG}="
     named = [arg[len(prefix) :] for arg in final_args if str(arg).startswith(prefix)]
     if not named:
-        return None
+        return None, None
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     try:
         fd = os.open(named[-1], flags)
+    except FileNotFoundError:
+        return None, "missing"
     except OSError:
-        return None
+        return None, "unreadable"
     try:
         with os.fdopen(fd, "rb") as handle:
             status = os.fstat(handle.fileno())
-            if (
-                not stat.S_ISREG(status.st_mode)
-                or status.st_size > _PATHS_OUTPUT_READ_LIMIT
-            ):
-                return None
-            data = json.loads(handle.read().decode("utf-8", errors="replace"))
-    except (OSError, ValueError):
-        return None
+            if not stat.S_ISREG(status.st_mode):
+                return None, "not_a_file"
+            if status.st_size > _PATHS_OUTPUT_READ_LIMIT:
+                return None, "too_large"
+            raw = handle.read()
+    except IsADirectoryError:
+        # A directory opens for reading on POSIX hosts; wrapping it as a file object
+        # is what refuses it.
+        return None, "not_a_file"
+    except OSError:
+        return None, "unreadable"
+    if not raw.strip():
+        return None, "empty"
+    try:
+        data = json.loads(raw.decode("utf-8", errors="replace"))
+    except RecursionError:
+        # Nested past what the decoder reads: a read that could not be made, as a
+        # syntax error is, and not a crash of the scan.
+        return None, "too_deep"
+    except ValueError:
+        return None, "not_json"
     paths = data.get("paths") if isinstance(data, dict) else None
-    return paths if isinstance(paths, dict) else None
+    if not isinstance(paths, dict):
+        return None, "no_paths"
+    return paths, None

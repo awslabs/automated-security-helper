@@ -318,6 +318,18 @@ def _rows(
         for path in paths:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding="utf-8")
+        if name in ("semgrep", "opengrep"):
+            # A tool that scanned a file leaves the list of what it scanned beside
+            # its report; an empty report with no list says nothing about what was
+            # scanned, and the scanner refuses it.
+            for part in (str(word) for word in command):
+                if part.startswith("--json-output="):
+                    listed = Path(part.split("=", 1)[1])
+                    listed.parent.mkdir(parents=True, exist_ok=True)
+                    listed.write_text(
+                        json.dumps({"paths": {"scanned": ["app.py"], "skipped": []}}),
+                        encoding="utf-8",
+                    )
         response = {
             "returncode": exit_code,
             "stdout": "",
