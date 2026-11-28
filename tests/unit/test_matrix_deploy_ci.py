@@ -1371,6 +1371,30 @@ def test_the_real_recipes_with_every_tool_and_runtime_miss_no_built_in_scanner()
         assert cells_of(recipes, kind)["scanner_set"] == "all built-in", kind
 
 
+def test_the_real_recipe_cells_follow_the_runner_census_of_their_pages():
+    m = collector_module()
+    checks = m._docs_checks()
+    recipes = real_matrices()["ci-recipes"]
+
+    for kind, system in m.CI_SYSTEMS.items():
+        if not system.recipe:
+            continue
+        page = checks.parse_page(REPO_ROOT / system.guide, REPO_ROOT)
+        line = m._recipe_block(page, kind).fence_line
+        census = checks.ci_runner_census([page])
+        on_a_leg = any(
+            entry.line == line for entries in census.legs.values() for entry in entries
+        )
+        unrun = any(entry.line == line for entry in census.runner_none)
+        cell = cells_of(recipes, kind)["tested"]
+        if unrun:
+            assert cell == NOT_RUN, kind
+        elif on_a_leg:
+            assert cell.startswith("tested on pull_request"), kind
+        else:
+            assert cell == "not tested", kind
+
+
 def test_the_real_facts_all_hold_in_the_tree():
     m = collector_module()
 

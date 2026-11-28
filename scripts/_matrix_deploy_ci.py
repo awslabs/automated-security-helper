@@ -6,11 +6,13 @@ generator runs, and a fact the code no longer supports fails the run instead of 
 on a page. The collector reads files and runs no workflow.
 
 * ``ci-systems``: one row for every member of ``CI_KINDS`` in the docs checks. The local
-  runner, the events it emulates and whether the docs examples run come from
-  ``CI_RUNNERS`` and ``CI_EVENTS`` there. Whether ASH's own CI tests a runner is read
-  from the Docs CI Runners workflow through the matrix reader (``_ci_matrix.py``): the
-  legs it creates on pull requests. A kind with no local runner (Azure Pipelines and the
-  YAML Jenkins definition) reads "static checks only".
+  runner and the events it emulates come from ``CI_RUNNERS`` and ``CI_EVENTS`` there.
+  Whether the docs examples run comes from the docs checks' runner census
+  (``ci_runner_census``) of the guide pages: a pipeline on a runner's leg is run, and
+  one its marker leaves to no runner is read by the static checks only. Whether ASH's
+  own CI tests a runner is read from the Docs CI Runners workflow through the matrix
+  reader (``_ci_matrix.py``): the legs it creates on pull requests. A kind with no local
+  runner reads "static checks only": Azure Pipelines and the YAML Jenkins definition.
 * ``reusable-workflows``: one row for every workflow under .github/workflows whose
   ``on:`` holds ``workflow_call``. Inputs and defaults are read with the docs checks'
   ``github_inputs_section``, the runner label is looked up in the matrix reader's
@@ -21,6 +23,17 @@ on a page. The collector reads files and runs no workflow.
   Python, extras, tools and runtimes come from the block through the docs checks' page
   and command parsers, and the scanner set from the install-route reader
   (``_install_routes.py``), whose scanner-set renderer is called here and not copied.
+  Whether ASH's CI runs the pipeline is the census's answer for that block: one marked
+  as run by no runner reads "documented, not run in ASH's CI", and one on a runner's leg
+  is judged by the workflow's legs for its page.
+
+What runs
+---------
+Which pipelines run is for the docs checks to say, and this file asks them.
+``ci_runner_census`` puts each CI block on the legs of its kind's runners, finds that
+its marker leaves it to no runner, or finds that its kind has no local runner. The
+recipe's tested cell and the docs examples cell are read from that answer. This file
+does not read a block's runner marker itself and keeps no copy of the census's rules.
 
 Where a cell comes from
 -----------------------
@@ -398,6 +411,82 @@ def tested_cell(
     return f"{cell}, path-filtered" if evidence.path_filtered else cell
 
 
+# --- what the runner census says runs -------------------------------------------------
+
+#: How the census classes a CI block: on the legs of its kind's runners, left to no
+#: runner by its marker, or of a kind with no local runner.
+RUNS = "runs"
+NOT_RUN = "not run"
+STATIC_ONLY = "static only"
+#: The tested cell of a pipeline a page shows and no runner runs.
+NOT_RUN_CELL = "documented, not run in ASH's CI"
+
+
+@dataclass(frozen=True)
+class BlockRun:
+    """How the census classes one CI block, and the runners whose legs run it."""
+
+    kind: str
+    state: str
+    runners: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class DocsRuns:
+    """The docs checks' runner census of the guide pages: one record for each CI block,
+    by its page and its fence line."""
+
+    blocks: Mapping[tuple[str, int], BlockRun]
+
+    def of_block(self, page: str, line: int) -> BlockRun:
+        """The census's record of the CI block fenced at ``line`` of ``page``."""
+        found = self.blocks.get((page, line))
+        if found is None:
+            raise ModelError(
+                f"the runner census holds no CI block at {page}:{line}, so what runs it "
+                "is unknown"
+            )
+        return found
+
+    def of_kind(self, kind: str) -> str | None:
+        """RUNS when a block of the kind is on a runner's leg, else NOT_RUN when a block
+        of the kind is left to no runner, else None."""
+        states = {block.state for block in self.blocks.values() if block.kind == kind}
+        if RUNS in states:
+            return RUNS
+        return NOT_RUN if NOT_RUN in states else None
+
+
+def read_docs_runs(pages: Sequence[Any]) -> DocsRuns:
+    """The docs checks' runner census of ``pages``, as one record for each CI block."""
+    census = _docs_checks().ci_runner_census(list(pages))
+    blocks: dict[tuple[str, int], BlockRun] = {}
+    for (runner, page), entries in census.legs.items():
+        for entry in entries:
+            known = blocks.get((page, entry.line))
+            runners = (*known.runners, runner) if known is not None else (runner,)
+            blocks[(page, entry.line)] = BlockRun(entry.kind, RUNS, runners)
+    for state, entries in (
+        (NOT_RUN, census.runner_none),
+        (STATIC_ONLY, census.static_only),
+    ):
+        for entry in entries:
+            blocks[(entry.page, entry.line)] = BlockRun(entry.kind, state, ())
+    return DocsRuns(blocks)
+
+
+def recipe_tested_cell(run: BlockRun, evidence: RunnerEvidence, page: str) -> str:
+    """The "Tested in CI" cell of a recipe, from how the census classes its pipeline.
+
+    A pipeline no runner runs reads "documented, not run in ASH's CI". Otherwise the
+    runners whose legs run it are judged by the workflow's legs for ``page``
+    (``tested_cell``), and a pipeline of a kind with no local runner reads "not tested".
+    """
+    if run.state == NOT_RUN:
+        return NOT_RUN_CELL
+    return tested_cell(run.runners, evidence, page=page)
+
+
 # --- cell forms ---------------------------------------------------------------------
 
 _OS_WORDS = {"linux": "Linux", "macos": "macOS", "windows": "Windows"}
@@ -503,6 +592,10 @@ _SYSTEM_PHRASES = {
         "the docs checks name a local runner for the CI system, and the workflow has no "
         "leg for it on a pull request."
     ),
+    NOT_RUN_CELL: (
+        "every pipeline the guide page shows for the CI system is marked as run by no "
+        "runner, so only the static checks read them and nothing in ASH's CI runs them."
+    ),
     "not tested": (
         "the CI system has no local runner, so nothing in ASH's CI runs its pipelines."
     ),
@@ -513,6 +606,10 @@ _RECIPE_PHRASES = {
     "tested on <event>": (
         "the workflow has a leg on that event for every local runner of the CI system "
         "on this recipe's page."
+    ),
+    NOT_RUN_CELL: (
+        "the recipe's pipeline is marked as run by no runner, so only the static checks "
+        "read it and nothing in ASH's CI runs it."
     ),
 }
 
@@ -609,8 +706,9 @@ def _systems_columns(display: Mapping[str, CiSystem]) -> tuple[Column, ...]:
             kind=VALUE,
             pattern="run by its local runner|static checks only",
             source=(
-                "Run by its local runner when CI_RUNNERS lists one for the kind. "
-                "Otherwise only the static checks read the pipelines."
+                "Run by its local runner when CI_RUNNERS lists one for the kind and the "
+                "docs checks' runner census puts one of its pipelines on that runner's "
+                "leg. Otherwise only the static checks read the pipelines."
             ),
         ),
         Column(
@@ -620,7 +718,9 @@ def _systems_columns(display: Mapping[str, CiSystem]) -> tuple[Column, ...]:
             kind=STATE,
             source=(
                 "The Docs CI Runners workflow, read through the matrix reader: its "
-                "legs on a pull request, for each local runner of the kind."
+                "legs on a pull request, for each local runner of the kind. When the "
+                "runner census leaves every pipeline of the kind to no runner, the cell "
+                "says they are documented and not run."
             ),
         ),
     )
@@ -629,10 +729,17 @@ def _systems_columns(display: Mapping[str, CiSystem]) -> tuple[Column, ...]:
 def systems_matrix(
     registries: Registries,
     evidence: RunnerEvidence,
+    docs: DocsRuns,
     display: Mapping[str, CiSystem] | None = None,
     facts: Mapping[str, Sequence[Cited]] | None = None,
 ) -> Matrix:
-    """The CI systems matrix: a row for each CI kind, in the display table's order."""
+    """The CI systems matrix: a row for each CI kind, in the display table's order.
+
+    The docs examples of a kind with a local runner run when the census puts one of its
+    pipelines on a runner's leg. When it puts none there and a pipeline of the kind is
+    left to no runner, the examples are read by the static checks only, and the tested
+    cell says they are documented and not run.
+    """
     display = CI_SYSTEMS if display is None else display
     facts = FACTS if facts is None else facts
     _check_kinds(registries, display)
@@ -640,15 +747,16 @@ def systems_matrix(
     for kind, system in display.items():
         runners = tuple(registries.runners.get(kind, ()))
         events = tuple(registries.events.get(kind, ()))
+        state = docs.of_kind(kind) if runners else None
+        examples = "run by its local runner" if state == RUNS else "static checks only"
+        tested = NOT_RUN_CELL if state == NOT_RUN else tested_cell(runners, evidence)
         cells = {
             "system": kind,
             "label": system.label,
             "runner": _code_list(runners),
             "events": _code_list(events),
-            "docs_examples": "run by its local runner"
-            if runners
-            else "static checks only",
-            "tested": tested_cell(runners, evidence),
+            "docs_examples": examples,
+            "tested": tested,
         }
         rows.append(Row(key=kind, cells=cells, anchor=kind, page=system.guide))
     cited = [
@@ -664,8 +772,9 @@ def systems_matrix(
         intro=(
             "One row for every CI system the docs checks know. The documented "
             "pipelines of a system with a local runner are run by that runner in the "
-            f"{evidence.workflow} workflow. A system with none has its pipelines read "
-            "by the static checks only."
+            f"{evidence.workflow} workflow, except the ones a page marks as run by no "
+            "runner. A system with no local runner has its pipelines read by the "
+            "static checks only."
         ),
         notes=_notes(_used(rows, "tested"), _SYSTEM_PHRASES, cited),
     )
@@ -981,7 +1090,9 @@ def _recipe_columns() -> tuple[Column, ...]:
             kind=STATE,
             source=(
                 "The Docs CI Runners workflow, read through the matrix reader: its "
-                "legs on a pull request for this page and each local runner of the kind."
+                "legs on a pull request for this page and each local runner of the kind. "
+                "A pipeline the runner census leaves to no runner is documented and "
+                "not run."
             ),
         ),
     )
@@ -1258,23 +1369,30 @@ def _scanners() -> _Scanners:
     return _Scanners()
 
 
+def _read_guides(root: Path, display: Mapping[str, CiSystem]) -> dict[str, Any]:
+    """Every guide page of the display table, parsed once, by repository path."""
+    checks = _docs_checks()
+    return {
+        guide: checks.parse_page(root / guide, root)
+        for guide in dict.fromkeys(system.guide for system in display.values())
+    }
+
+
 def _read_recipes(
     root: Path,
     display: Mapping[str, CiSystem],
-    registries: Registries,
     evidence: RunnerEvidence,
     facts: Mapping[str, Sequence[Cited]],
     scanners: _Scanners,
+    guides: Mapping[str, Any],
+    docs: DocsRuns,
 ) -> list[RecipeInput]:
-    checks = _docs_checks()
-    pages: dict[str, Any] = {}
     inputs = []
     for kind, system in display.items():
         if not system.recipe:
             continue
-        if system.guide not in pages:
-            pages[system.guide] = checks.parse_page(root / system.guide, root)
-        block = _recipe_block(pages[system.guide], kind)
+        page = guides[system.guide]
+        block = _recipe_block(page, kind)
         if block is None:
             raise ModelError(
                 f"{system.guide} holds no complete {kind} pipeline, which CI_SYSTEMS "
@@ -1307,8 +1425,8 @@ def _read_recipes(
                     tools=read["tools"],
                     runtimes=runtimes,
                 ),
-                tested=tested_cell(
-                    tuple(registries.runners.get(kind, ())), evidence, page=system.guide
+                tested=recipe_tested_cell(
+                    docs.of_block(page.rel, block.fence_line), evidence, system.guide
                 ),
             )
         )
@@ -1603,7 +1721,9 @@ def deploy_ci_matrices(
             raise ModelError("cited facts that no longer hold: " + "; ".join(failures))
         _check_guides(root, display, workflows)
         evidence = read_runner_evidence(root)
-        systems = systems_matrix(registries, evidence, display, facts)
+        guides = _read_guides(root, display)
+        docs = read_docs_runs(list(guides.values()))
+        systems = systems_matrix(registries, evidence, docs, display, facts)
         loaded = _load_workflows(ci, root)
         found = _reusable_found(ci, loaded)
         _check_workflow_totality(found, workflows, internal)
@@ -1612,7 +1732,7 @@ def deploy_ci_matrices(
             _read_workflows(ci, root, loaded, found, workflows, facts, scanners)
         )
         recipes = recipes_matrix(
-            _read_recipes(root, display, registries, evidence, facts, scanners)
+            _read_recipes(root, display, evidence, facts, scanners, guides, docs)
         )
         _check_fact_keys(facts, (systems, reusable, recipes))
     except ci.CiMatrixError as error:
