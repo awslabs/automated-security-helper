@@ -1698,7 +1698,7 @@ def run_ash_scan_cli_command(
         str | None,
         typer.Option(
             rich_help_panel="Container",
-            help="ASH branch, tag or full commit id to install in the container image for usage during containerized scans",
+            help="ASH branch, tag or full commit id to install in the container image for usage during containerized scans. A scan needs one from this ASH's release line: the scan inside the container is `ash scan fs` or `ash scan workspace`, which an ASH before 3.9 does not have, and a release tag before v3.9.0 is refused before the image is built.",
         ),
     ] = None,
     custom_containerfile: Annotated[
