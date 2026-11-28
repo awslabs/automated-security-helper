@@ -284,12 +284,16 @@ def test_the_wrapper_starts_every_buildah_and_podman_call(char):
     assert outcome["returncode"] == 0, outcome["stderr"]
     launches = _container_launches(char)
     assert [
-        (launch.dispatch["tool"], launch.dispatch["via"], launch.argv[:2])
+        (
+            launch.dispatch["tool"],
+            launch.dispatch["via"],
+            [char.normalizer.text(word) for word in launch.argv[:2]],
+        )
         for launch in launches
     ] == [
-        ("buildah", ["sudo"], ["sudo", "-E"]),
-        ("podman", ["sudo"], ["sudo", "-E"]),
-        ("podman", ["sudo"], ["sudo", "-E"]),
+        ("buildah", ["sudo"], ["<BIN>/sudo", "-E"]),
+        ("podman", ["sudo"], ["<BIN>/sudo", "-E"]),
+        ("podman", ["sudo"], ["<BIN>/sudo", "-E"]),
     ]
     assert [launch.argv[3:5] for launch in launches] == [
         ["build", "--layers"],

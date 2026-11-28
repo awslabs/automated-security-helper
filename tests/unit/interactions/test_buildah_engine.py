@@ -107,7 +107,7 @@ def podman_answers() -> Dict[str, int]:
     return {"exit": 0}
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def commands(
     monkeypatch, tmp_path, installed, asked_for, podman_answers
 ) -> List[List[str]]:
@@ -115,6 +115,10 @@ def commands(
 
     Each exits 0, except ``image exists``, which exits as ``podman_answers`` says and,
     as ``run_cmd_direct`` does under ``check=True``, raises when that is not 0.
+
+    Applied to every test of the module, so that none looks for a program on the
+    host's PATH: a host that has buildah, or a runner stub on its PATH, would answer
+    a lookup this module means to answer from ``installed``.
     """
     seen: List[List[str]] = []
 
