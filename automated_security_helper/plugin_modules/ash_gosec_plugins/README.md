@@ -24,10 +24,15 @@ ash dependencies install \
   --tool gosec
 ```
 
-This installs the pinned gosec release. It does not install Go. gosec also needs the
-project's module dependencies in the local module cache (or a `vendor/` directory);
-ASH does not run `go mod download`, and a scan whose packages fail to load fails
-instead of passing as clean.
+This installs the pinned gosec release. It does not install Go. ASH runs the `go`
+command that gosec starts with `GOPROXY=off`, `GOSUMDB=off`, `GOTOOLCHAIN=local` and
+`GOENV=off`, and without `GOPRIVATE` or `GONOPROXY`, so a scan downloads nothing,
+online or offline. gosec needs the project's module dependencies in the local module
+cache already (run `go mod download` in the module before the scan) or in a `vendor/`
+directory (`go mod vendor`); ASH runs neither. A scan whose packages fail to load
+fails, with a message that names both, instead of passing as clean. `go env -w`
+settings are not read, so a `GOMODCACHE` set only that way has to be set in the
+environment, and a `go` line newer than the installed Go needs that Go installed.
 
 ## Configuration
 
@@ -56,12 +61,17 @@ directory is refused unless a name in its path below its module root (the direct
 the nearest `go.mod`) cannot be part of an import path, since ASH cannot tell which
 packages are imported. A link leaving the tree in a directory that another link inside
 the tree leads to is judged under that link's name too, and the error then names the
-path the `go` command reaches it by. The names the `go` command looks up (`go.mod`,
+path the `go` command reaches it by. A `go.work` anywhere in the tree, or a `go.mod`
+with a local `replace` (a right side that is a file path, such as `./x`), names module
+directories by file path, so ASH then refuses every link to a directory that leaves the
+tree, whatever its name. The names the `go` command looks up (`go.mod`,
 `go.sum`, `go.work`, `go.work.sum` and `vendor/modules.txt`) are compared without
 regard to case, since a case-insensitive volume opens `GO.MOD` for `go.mod`. A link to
 any other file is not opened by
 the `go` command, so ASH leaves it alone (a header that a cgo file includes is read by
-the C compiler under any name, which ASH does not cover).
+the C compiler under any name, which ASH does not cover, and neither does it cover a
+local `replace` whose path leaves the tree with no link at all, such as
+`replace m => ../elsewhere`).
 
 ## Severity
 

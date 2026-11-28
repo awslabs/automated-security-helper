@@ -35,8 +35,8 @@ Severity
 
 Links leaving the tree
     gosec walks ``./...`` itself and then has the Go toolchain read, so a link
-    matters in two ways, and ``_refuse_links_leaving`` refuses a target holding
-    either, naming the link, before gosec starts. Read from gosec v2.30.0 (commit
+    matters in the ways below, and ``_refuse_links_leaving`` refuses a target holding
+    any of them, naming the link, before gosec starts. Read from gosec v2.30.0 (commit
     5eb1d104) and Go go1.26.0 (the walk and go/build re-read at go1.27.3, which builds
     the release binary), not run. Paths below are in those repositories, and
     ``cmd/go`` is Go's.
@@ -98,6 +98,29 @@ Links leaving the tree
       import path holds ``my files``. ``_refuse_links_leaving`` puts each link to the
       rule above at every path an import can take to it
       (``through_directory_links``).
+    * A ``use`` line in a ``go.work`` names a module directory by file path, and so
+      does the right side of a ``replace`` in a ``go.mod`` when it is one: it starts
+      with ``./``, ``../`` or ``/``, or the same with a backslash, or with a drive
+      such as ``C:`` (the test ``modfile.IsDirectoryPath`` makes), after an optional
+      ``"`` or backquote. The go command reads the directory the path names, so a
+      link to a directory leaving the tree is read under any name once a directive
+      names it: ``use ./x@v1`` or ``replace m => ./x@v1`` reads a link ``x@v1``,
+      which no import path can spell. ASH does not follow the paths. When the target
+      holds, at any depth, a file named ``go.work`` (compared without regard to case,
+      as the other names are) or a ``go.mod`` with such a ``replace`` (a one-line
+      directive or a line of a ``replace (`` block, after a ``//`` comment is cut
+      off), it refuses every link to a directory that leaves the tree, whatever its
+      path (``_names_module_directories``). A ``go.mod`` is read as text, only
+      where it is a regular file and not a link, and up to ``_GO_MOD_READ_LIMIT``
+      bytes; one that cannot be read, is longer, is not UTF-8 or is a link counts as
+      holding such a ``replace``, since ASH refuses rather than guesses (a ``go.mod``
+      link that leaves the tree is refused by name in any case). The files are found
+      with the walk the links come from, which follows no link, and ASH's own output
+      directories are left out. A link to a file is judged by its name as before.
+      Read from Go's module reference (go.dev/ref/mod), not run. What it does not
+      cover: a local ``replace`` whose path leaves the tree with no link at all
+      (``replace m => ../elsewhere``) makes the go command read outside the tree,
+      and no link rule can see it.
 
     gosec has no option that names one path (``-exclude-dir`` names a directory by
     regular expression and drops its whole package), so a link it reads cannot be
@@ -106,12 +129,34 @@ Links leaving the tree
 
 Offline
     gosec makes no network call itself, but it loads packages through the Go
-    toolchain, which needs the module dependencies in the local module cache (or a
-    vendor directory). Where they are missing the packages fail to load and the scan
-    fails; ASH does not run ``go mod download``.
+    toolchain, and the go command fetches: modules from ``GOPROXY``, and from the
+    version control repository a module path names for a module that ``GONOPROXY``
+    matches (``GOPRIVATE`` sets it by default) whatever ``GOPROXY`` says; their
+    checksums from ``GOSUMDB``; and a newer toolchain than the installed one when
+    ``GOTOOLCHAIN`` allows it. It also reads the settings ``go env -w`` saved
+    (``GOENV``). ASH starts gosec with the environment ``gosec_environment`` builds,
+    as it does for KICS: ``GOPROXY=off``, ``GOSUMDB=off``, ``GOTOOLCHAIN=local`` and
+    ``GOENV=off``, ``GOPRIVATE`` and ``GONOPROXY`` removed, every other variable kept,
+    and names compared in upper case. So a scan downloads nothing, online or offline.
+
+    The module dependencies have to be in the local module cache already (run
+    ``go mod download`` in the module before the scan) or vendored
+    (``go mod vendor``); ASH runs neither. Where they are not, the packages fail to
+    load, gosec exits 1 with no findings, and the scan fails with a message that names
+    both remedies and is never a clean scan. ``go env -w`` settings are not read, so a
+    ``GOMODCACHE`` set only that way has to be set in the environment instead, and a
+    ``go`` line newer than the installed Go needs that Go installed. If only some
+    packages fail to load and gosec still reports findings, ASH does not mark the scan
+    incomplete: gosec's SARIF does not say which packages it skipped.
+
+    Go's own telemetry upload runs only when the operator has turned it on with
+    ``go telemetry on``; no environment variable turns it off, and ASH leaves that
+    setting to the operator.
 
 Sandbox
-    The strict default (no network, baseline environment). Grants for ``GOPATH``,
+    The strict default (no network, baseline environment). The sandbox gives gosec no
+    network, so the environment ``gosec_environment`` builds matters for a run that is
+    not sandboxed, and the declaration stays as it is. Grants for ``GOPATH``,
     ``GOMODCACHE`` and the Go toolchain wait for the sandbox grant gates.
 """
 
@@ -119,9 +164,21 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import string
 from pathlib import Path
-from typing import Any, ClassVar, Dict, List, Literal, Optional, Set, Tuple
+from typing import (
+    Any,
+    ClassVar,
+    Dict,
+    List,
+    Literal,
+    Mapping,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 
 from typing import Annotated
 
@@ -154,8 +211,11 @@ from automated_security_helper.utils.download_utils import (
 from automated_security_helper.utils.link_exclusions import (
     LinkLeavingTree,
     reachable_link_refusal,
+    walked_files,
 )
 from automated_security_helper.utils.log import ASH_LOGGER
+from automated_security_helper.utils.process_env import snapshot_environ
+from automated_security_helper.utils.sandbox.fs_guard import read_bytes_at_most
 from automated_security_helper.utils.sandbox.policy import SandboxRequirements
 from automated_security_helper.utils.subprocess_utils import find_executable
 from automated_security_helper.utils.tool_downloads import downloadable_tools
@@ -222,6 +282,10 @@ def _can_be_an_import_path_element(element: str) -> bool:
 
 #: The file the go command takes as the mark of a module's root.
 GO_MOD = "go.mod"
+
+#: The file the go command takes as a workspace: its ``use`` lines name module
+#: directories by file path.
+GO_WORK = "go.work"
 
 #: The directory the go command reads vendored imports from, and the file in it that
 #: it opens by name.
@@ -295,6 +359,134 @@ def gosec_reads_link(link: LinkLeavingTree, target: Path) -> bool:
     # go/build matches a source suffix against the name as the directory lists it, so
     # it is compared as written: ``x.GO`` is no Go source.
     return name.endswith(GO_BUILD_SOURCE_SUFFIXES)
+
+
+#: The most of a ``go.mod`` that ``_names_module_directories`` reads to look for a local
+#: ``replace``. No real module file comes near it, and a longer one is taken for one that
+#: holds a local ``replace``: ASH refuses rather than guesses.
+_GO_MOD_READ_LIMIT = 1 << 20
+
+#: The arrow of a ``replace`` directive and a right side that is a file path: after an
+#: optional opening quote or backquote it starts with ``./``, ``../``, ``/`` or the same
+#: with a backslash, or with a drive such as ``C:``. The go command takes such a path
+#: for a module directory and anything else for a module path (the test
+#: ``modfile.IsDirectoryPath`` makes).
+_LOCAL_REPLACE = re.compile(
+    r"=>"  # the arrow, which only a replace directive holds
+    r"\s*[\"`]?"  # an opening quote or backquote
+    r"(?:\.{1,2}[/\\]|[/\\]|[A-Za-z]:)"  # ./  ../  .\  ..\  /  \  or a drive
+)
+
+
+def _without_comment(line: str) -> str:
+    """``line`` up to a ``//`` comment, which the go command reads to the line's end.
+
+    A ``//`` inside a quoted string (``"..."``, where a backslash escapes the next
+    character) or a raw string (backquotes) is no comment.
+    """
+    quote = ""
+    index = 0
+    while index < len(line):
+        character = line[index]
+        if quote:
+            if character == quote:
+                quote = ""
+            elif character == "\\" and quote == '"':
+                index += 1
+        elif character in '"`':
+            quote = character
+        elif line.startswith("//", index):
+            return line[:index]
+        index += 1
+    return line
+
+
+def _holds_a_local_replace(text: str) -> bool:
+    """Whether the go.mod ``text`` has a ``replace`` whose right side is a file path.
+
+    The arrow and what follows it are looked for on each line once its comment is cut
+    off, which finds a one-line directive and each line of a ``replace (`` block alike,
+    and finds none in a comment.
+    """
+    return any(
+        _LOCAL_REPLACE.search(_without_comment(line)) for line in text.split("\n")
+    )
+
+
+def _go_mod_holds_a_local_replace(path: Path) -> bool:
+    """Whether the go.mod at ``path`` holds a local ``replace``; True when ASH cannot tell.
+
+    The file is read as UTF-8 text through ``read_bytes_at_most``, which opens no link at
+    the name and refuses anything but a regular file, for up to ``_GO_MOD_READ_LIMIT``
+    bytes. One that cannot be read, is longer or is not UTF-8 counts as holding one,
+    since ASH refuses rather than guesses.
+    """
+    try:
+        raw = read_bytes_at_most(path, _GO_MOD_READ_LIMIT + 1)
+        if len(raw) > _GO_MOD_READ_LIMIT:
+            return True
+        text = raw.decode("utf-8")
+    except (OSError, ValueError):
+        return True
+    return _holds_a_local_replace(text)
+
+
+def _names_module_directories(
+    target: Path, skip_directories: Sequence[Path] = ()
+) -> bool:
+    """Whether ``target`` holds a file that names module directories by file path.
+
+    That is a file named ``go.work``, whose ``use`` lines do, at any depth and in any
+    case, or a ``go.mod`` with a local ``replace``. Either lets the go command read a
+    link to a directory under any name (see "Links leaving the tree" in the module
+    docstring). The files are those the link walk finds (``walked_files``), which
+    follows no link and reads no ignore file; what is under ``skip_directories``, ASH's
+    own output directories, relative to ``target``, is left out, as it is not the
+    tree's own.
+    """
+    skipped = [Path(directory).as_posix() for directory in skip_directories]
+    files, _links = walked_files(target)
+    for relative in files:
+        if any(relative.startswith(f"{directory}/") for directory in skipped):
+            continue
+        name = relative.rsplit("/", 1)[-1].casefold()
+        if name == GO_WORK:
+            return True
+        if name == GO_MOD and _go_mod_holds_a_local_replace(Path(target) / relative):
+            return True
+    return False
+
+
+#: What ``gosec_environment`` sets for the go command gosec starts: no proxy, no
+#: checksum database, no toolchain download and no saved ``go env -w`` settings.
+GOSEC_ENVIRONMENT: Dict[str, str] = {
+    "GOPROXY": "off",
+    "GOSUMDB": "off",
+    "GOTOOLCHAIN": "local",
+    "GOENV": "off",
+}
+
+#: The lists of modules the go command fetches from their version control repository
+#: whatever ``GOPROXY`` says: ``GONOPROXY``, which ``GOPRIVATE`` sets by default.
+#: ``gosec_environment`` removes both.
+GOSEC_REMOVED_ENVIRONMENT = ("GOPRIVATE", "GONOPROXY")
+
+
+def gosec_environment(parent: Mapping[str, str]) -> Dict[str, str]:
+    """The environment gosec runs with: ``parent``'s, with the go command's fetches off.
+
+    Every name that is ``GOPROXY``, ``GOSUMDB``, ``GOTOOLCHAIN``, ``GOENV``,
+    ``GOPRIVATE`` or ``GONOPROXY`` in upper case is removed first, and then
+    ``GOPROXY=off``, ``GOSUMDB=off``, ``GOTOOLCHAIN=local`` and ``GOENV=off`` are set.
+    Names are compared in upper case, because Windows folds the case of a variable's
+    name. ``parent`` is not changed.
+    """
+    replaced = {*GOSEC_ENVIRONMENT, *GOSEC_REMOVED_ENVIRONMENT}
+    env = {
+        name: value for name, value in parent.items() if name.upper() not in replaced
+    }
+    env.update(GOSEC_ENVIRONMENT)
+    return env
 
 
 class GosecScannerConfigOptions(ScannerOptionsBase):
@@ -469,11 +661,18 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
                 offline_strategy=OfflineStrategy.BUNDLED,
                 sandbox_network=opsf.SandboxNetwork.NONE,
                 source=(
-                    "gosec_scanner.py offline_strategy, sandbox_requirements; module "
-                    "header (Offline): gosec makes no network call, ASH passes no "
-                    "-ai-api-* flag and never runs `go mod download`; the module "
-                    "dependencies must already be in the local module cache or a "
-                    "vendor directory"
+                    "gosec_scanner.py gosec_environment, offline_strategy, "
+                    "sandbox_requirements; module header (Offline): gosec makes no "
+                    "network call, ASH passes no -ai-api-* flag and never runs `go "
+                    "mod download`, and the go command gosec starts runs with the "
+                    "environment gosec_environment builds (GOPROXY=off, GOSUMDB=off, "
+                    "GOTOOLCHAIN=local, GOENV=off, with GOPRIVATE and GONOPROXY "
+                    "removed), so it fetches no module, checksum or toolchain; the "
+                    "module dependencies must already be in the local module cache or "
+                    "a vendor directory. Go's own telemetry upload runs only when the "
+                    "operator has turned it on with `go telemetry on`; no environment "
+                    "variable turns it off, and ASH leaves that setting to the "
+                    "operator"
                 ),
             ),
             output=opsf.OutputFacet(
@@ -634,10 +833,24 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
         links come from ``links_leaving_target``, which reads no ignore file and finds
         a link to a file or to a directory at any depth.
 
+        A link to a directory that no import path can spell is read all the same when
+        a ``go.work`` or a ``go.mod`` with a local ``replace`` names module
+        directories by file path. That is looked for only when the first pass met a
+        link to a directory leaving the tree and let it go, since the tree is walked
+        again to find the files (``_names_module_directories``); then every link to
+        a directory leaving the tree is refused, whatever its path.
+
         Raises:
             ScannerError: Naming the first such link. gosec is then not run on
                 ``target``.
         """
+        met_a_directory_link = False
+
+        def reads(link: LinkLeavingTree, root: Path) -> bool:
+            nonlocal met_a_directory_link
+            met_a_directory_link = met_a_directory_link or link.is_directory
+            return gosec_reads_link(link, root)
+
         refusal = reachable_link_refusal(
             target,
             "gosec",
@@ -646,9 +859,27 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
             "vendor/modules.txt, and builds an imported package through a link to a "
             "directory. gosec has no option that leaves one out. Remove or rename the "
             "link, or use --exclude-scanners gosec.",
-            gosec_reads_link,
+            reads,
             through_directory_links=True,
         )
+        if (
+            refusal is None
+            and met_a_directory_link
+            and _names_module_directories(
+                target, self._output_dirs_inside_target(target)
+            )
+        ):
+            refusal = reachable_link_refusal(
+                target,
+                "gosec",
+                "gosec loads packages through the go command, and this tree holds a "
+                "go.work or a go.mod with a local replace, which names module "
+                "directories by file path (a use line, or the right side of a "
+                "replace), so the go command reads a link to a directory under any "
+                "name. gosec has no option that leaves one out. Remove or rename the "
+                "link, or use --exclude-scanners gosec.",
+                lambda link, root: link.is_directory,
+            )
         if refusal is not None:
             raise ScannerError(refusal)
 
@@ -666,6 +897,11 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
         A target holding a link that leaves it and that gosec's toolchain reads is
         refused before anything else, with no exit code (``_refuse_links_leaving``).
         A link the toolchain does not read does not stop the scan.
+
+        The third element is the environment gosec starts with, and the go command it
+        starts: ``gosec_environment`` over a snapshot of the operator's, which the
+        template takes for the child's whole environment, not an addition to the
+        parent's.
         """
         self._refuse_links_leaving(target)
         if self.results_dir is None:
@@ -685,7 +921,7 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
             target_type=target_type,
             level=logging.DEBUG,
         )
-        return final_args, results_file, None
+        return final_args, results_file, gosec_environment(snapshot_environ())
 
     def _read_results_file(self, results_file: Path) -> Optional[Dict[str, Any]]:
         """Refuse a run gosec did not finish, and exit 1 with nothing to show for it."""
@@ -702,7 +938,14 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
                     "gosec exited 1 but reported no findings: it exits 1 for a "
                     "processing error too (for example packages that did not load "
                     "because of missing module dependencies), so the scan is not "
-                    "treated as clean"
+                    "treated as clean. ASH runs the go command with GOPROXY=off and "
+                    "GOTOOLCHAIN=local and reads no `go env -w` settings (GOENV=off), "
+                    "so the module dependencies must already be in the module cache "
+                    "(run `go mod download` in the module before the scan) or "
+                    "vendored (`go mod vendor`). A `go` line in go.mod that is newer "
+                    "than the installed Go needs that Go installed, and a GOMODCACHE "
+                    "set only with `go env -w` must be set in the environment "
+                    "instead"
                 )
         return data
 
@@ -806,6 +1049,7 @@ __all__ = [
     "GosecScannerConfig",
     "GosecScannerConfigOptions",
     "SUCCESS_EXIT_CODES",
+    "gosec_environment",
     "gosec_reads_link",
     "severity_for",
 ]

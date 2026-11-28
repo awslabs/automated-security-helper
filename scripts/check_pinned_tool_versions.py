@@ -134,9 +134,16 @@ Known limitations
   That happens when a release is yanked or demoted after it was pinned, and it is a
   reason to look, not something this script can decide.
 * A module pin is read from its module's source as literals. A global that is missing,
-  is built when the module is imported, or has another shape than the pin needs is
-  refused (exit 2), not guessed at. A tool a plugin pins in its module, with no license
-  entry and no ``MODULE_PINS`` row, is not looked at: nothing here names it.
+  is built when the module is imported, has another shape than the pin needs, or that
+  the module's own code binds a second time, changes in place, imports or declares
+  ``global`` (``_module_literal`` lists each form) is refused (exit 2), not guessed
+  at. So is a digest table that is empty, holds a value that is not 64 hexadecimal
+  characters or is not keyed by exactly the asset file names. The reader does not
+  follow another name for a table (``COPY = ASSETS``) changed through the copy, a
+  function the module calls while it is imported, or a class body, which runs then
+  too; a test imports each declared module and compares every global with what was
+  read. A tool a plugin pins in its module, with no license entry and no
+  ``MODULE_PINS`` row, is not looked at: nothing here names it.
 * A lookup that fails (network, rate limit, renamed project) is reported as
   ``error`` and exits 2 whatever the flags. A pin whose upstream could not be read
   has not been shown to be current, and reporting it as current would be the
@@ -198,7 +205,7 @@ import urllib.request
 from dataclasses import dataclass, replace
 from pathlib import Path
 from http.client import HTTPMessage
-from typing import IO, Any, Callable, Iterable
+from typing import IO, Any, Callable, Iterable, Iterator
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_ROOT = REPO_ROOT / "automated_security_helper"
@@ -433,42 +440,260 @@ class _ModuleValues:
     executable_digests: dict[str, str]
 
 
+# The methods that change a dict, a list or a set where it is. ``__setitem__``,
+# ``__delitem__`` and ``__ior__`` are what ``NAME[key] = value``, ``del NAME[key]`` and
+# ``NAME |= value`` call, written out.
+_MUTATING_METHODS = frozenset(
+    {
+        "update",
+        "setdefault",
+        "pop",
+        "popitem",
+        "clear",
+        "append",
+        "extend",
+        "insert",
+        "remove",
+        "sort",
+        "reverse",
+        "__setitem__",
+        "__delitem__",
+        "__ior__",
+    }
+)
+
+# What a name bound in any way but the one plain assignment is, by the node that holds
+# it. A name bound by ``del`` is told apart by its context, before this table is read.
+_BINDING_FORMS: dict[type, str] = {
+    ast.Assign: "an assignment inside a block",
+    ast.AnnAssign: "an assignment inside a block",
+    ast.AugAssign: "an augmented assignment",
+    ast.NamedExpr: "an assignment expression",
+    ast.For: "a for loop target",
+    ast.AsyncFor: "a for loop target",
+    ast.withitem: "a with target",
+    ast.Tuple: "an unpacking target",
+    ast.List: "an unpacking target",
+    ast.Starred: "an unpacking target",
+}
+
+
+def _chain_root(node: ast.expr) -> str | None:
+    """The name a chain of ``.attr`` and ``[key]`` accesses starts at, if it starts at one."""
+    while isinstance(node, (ast.Attribute, ast.Subscript)):
+        node = node.value
+    return node.id if isinstance(node, ast.Name) else None
+
+
+def _written_through(target: ast.expr) -> Iterator[ast.expr]:
+    """The parts of an assignment target that write into an object, not to a plain name."""
+    if isinstance(target, (ast.Tuple, ast.List)):
+        for element in target.elts:
+            yield from _written_through(element)
+    elif isinstance(target, ast.Starred):
+        yield from _written_through(target.value)
+    elif not isinstance(target, ast.Name):
+        yield target
+
+
+class _ModuleNameUses(ast.NodeVisitor):
+    """Every way the code a module runs when it is imported binds or changes one name.
+
+    The walk enters the statements of the module and the blocks in them (``if``,
+    ``try``, ``with``, ``for``, ``while``, ``match``) and the expressions in all of
+    them, comprehensions included, since an assignment expression in one binds in the
+    module. It does not enter the body of a ``def``, ``async def``, ``lambda`` or
+    ``class``. What a definition evaluates when it runs (a decorator, a default value,
+    a base class) is read, and so is the name it binds. ``found`` collects
+    ``(line, form)`` for each use that leaves the value ``name`` ends with in doubt.
+    ``allowed`` holds the target nodes of the one plain assignment, which is not one.
+    """
+
+    def __init__(
+        self, name: str, parents: dict[ast.AST, ast.AST], allowed: set[ast.Name]
+    ) -> None:
+        self.name = name
+        self.parents = parents
+        self.allowed = allowed
+        self.found: list[tuple[int, str]] = []
+
+    def _use(self, node: ast.AST, form: str) -> None:
+        self.found.append((getattr(node, "lineno", 0), form))
+
+    def _visit_each(self, expressions: Iterable[ast.expr | None]) -> None:
+        for expression in expressions:
+            if expression is not None:
+                self.visit(expression)
+
+    def _changed_in_place(self, node: ast.Subscript | ast.Attribute, kind: str) -> None:
+        if (
+            isinstance(node.ctx, (ast.Store, ast.Del))
+            and _chain_root(node) == self.name
+        ):
+            verb = "store" if isinstance(node.ctx, ast.Store) else "delete"
+            self._use(node, f"{kind} {verb}")
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if node.id != self.name or node in self.allowed:
+            return
+        if isinstance(node.ctx, ast.Del):
+            self._use(node, "a del statement")
+        elif isinstance(node.ctx, ast.Store):
+            parent = self.parents.get(node)
+            self._use(node, _BINDING_FORMS.get(type(parent), "a binding"))
+
+    def visit_Subscript(self, node: ast.Subscript) -> None:
+        self._changed_in_place(node, "a subscript")
+        self.generic_visit(node)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        self._changed_in_place(node, "an attribute")
+        self.generic_visit(node)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        function = node.func
+        if (
+            isinstance(function, ast.Attribute)
+            and function.attr in _MUTATING_METHODS
+            and _chain_root(function.value) == self.name
+        ):
+            self._use(node, f"a call of .{function.attr}()")
+        self.generic_visit(node)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        if node.value is None:
+            # ``NAME: annotation`` declares the name and binds nothing.
+            self.visit(node.annotation)
+        else:
+            self.generic_visit(node)
+
+    def visit_Import(self, node: ast.Import) -> None:
+        # ``import a.b`` binds ``a``; ``import a.b as c`` binds ``c``.
+        if any((a.asname or a.name.split(".")[0]) == self.name for a in node.names):
+            self._use(node, "an import")
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        if any((a.asname or a.name) == self.name for a in node.names):
+            self._use(node, "an import")
+
+    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
+        if node.name == self.name:
+            self._use(node, "an except clause")
+        self.generic_visit(node)
+
+    def visit_MatchAs(self, node: ast.MatchAs) -> None:
+        if node.name == self.name:
+            self._use(node, "a match pattern")
+        self.generic_visit(node)
+
+    visit_MatchStar = visit_MatchAs
+
+    def visit_MatchMapping(self, node: ast.MatchMapping) -> None:
+        if node.rest == self.name:
+            self._use(node, "a match pattern")
+        self.generic_visit(node)
+
+    def visit_comprehension(self, node: ast.comprehension) -> None:
+        # The loop variable of a comprehension is the comprehension's own and never the
+        # module's, but a target that writes into an object (``for NAME[k] in ...``)
+        # still changes it.
+        self.visit(node.iter)
+        self._visit_each(_written_through(node.target))
+        self._visit_each(node.ifs)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        if node.name == self.name:
+            self._use(node, "a def statement")
+        self._visit_each(node.decorator_list)
+        self._visit_each([*node.args.defaults, *node.args.kw_defaults])
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        self._visit_each([*node.args.defaults, *node.args.kw_defaults])
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        if node.name == self.name:
+            self._use(node, "a class statement")
+        self._visit_each(node.decorator_list)
+        self._visit_each(node.bases)
+        self._visit_each(keyword.value for keyword in node.keywords)
+
+
 def _module_literal(tool: str, spec: ModulePin, tree: ast.Module, name: str) -> Any:
     """The value of module-level ``name`` in ``tree``, which must be one literal.
 
-    A name that is bound more than once, or by an augmented assignment, is refused:
-    the module's source does not say which value the import ends with, and a pin read
-    wrong is as bad as one skipped.
+    What gives the name its value is one plain assignment directly in the module,
+    ``NAME = <literal>`` or ``NAME: <annotation> = <literal>``. The name is refused
+    when anything else in the code the module runs when it is imported (its statements
+    and the blocks of ``if``, ``elif``, ``else``, ``try``, ``except``, ``finally``,
+    ``with``, ``for``, ``while`` and ``match`` in them, but not the body of a ``def``,
+    ``async def``, ``lambda`` or ``class``)
+
+    * binds it again: a second assignment, one inside a block, an augmented
+      assignment, an unpacking or starred target, a ``for`` target, ``with ... as``,
+      ``except ... as``, an assignment expression (``:=``), a ``del``, a ``def`` or
+      ``class`` of that name, a ``match`` capture, or an import (``from x import
+      NAME``, ``from x import y as NAME``, ``import x as NAME``);
+    * writes into or deletes from the object it names (``NAME[key] = ...``,
+      ``NAME[key] += ...``, ``del NAME[key]``, ``NAME.attr = ...``, also through a
+      longer chain such as ``NAME[a][b] = ...``);
+    * calls a method that changes it where it is (``update``, ``setdefault``, ``pop``,
+      ``popitem``, ``clear``, ``append``, ``extend``, ``insert``, ``remove``,
+      ``sort``, ``reverse``, ``__setitem__``, ``__delitem__`` or ``__ior__``);
+
+    or when a ``global NAME`` or ``nonlocal NAME`` statement names it anywhere in the
+    module, a function that rebinds it included. The module's source then does not say
+    which value the import ends with, and a pin read wrong is as bad as one skipped.
+    A read, in a function body or at module level (``ASSETS.get(key)``), is not a
+    change. A comprehension's own loop variable is not the module's name.
+
+    What it does not follow: another name for the same object (``COPY = NAME``)
+    changed through the copy, a function called while the module is imported, a class
+    body (which runs then too), a star import and a write through ``globals()``. A test
+    imports each declared module and compares every global with what this returns.
     """
-    # The value each statement binds to ``name``; None for an augmented assignment,
-    # which has no value of its own to read.
-    bound: list[ast.expr | None] = []
+    plain: list[tuple[ast.stmt, ast.expr]] = []
+    allowed: set[ast.Name] = set()
     for statement in tree.body:
         targets: list[ast.expr]
-        value: ast.expr | None
         if isinstance(statement, ast.Assign):
             targets, value = list(statement.targets), statement.value
         elif isinstance(statement, ast.AnnAssign) and statement.value is not None:
             targets, value = [statement.target], statement.value
-        elif isinstance(statement, ast.AugAssign):
-            targets, value = [statement.target], None
         else:
             continue
-        if any(isinstance(t, ast.Name) and t.id == name for t in targets):
-            bound.append(value)
-    if not bound:
+        names = [t for t in targets if isinstance(t, ast.Name) and t.id == name]
+        if names:
+            plain.append((statement, value))
+            allowed.update(names)
+    parents = {
+        child: parent
+        for parent in ast.walk(tree)
+        for child in ast.iter_child_nodes(parent)
+    }
+    uses = _ModuleNameUses(name, parents, allowed)
+    uses.visit(tree)
+    found = uses.found
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Global, ast.Nonlocal)) and name in node.names:
+            found.append((node.lineno, f"a {type(node).__name__.lower()} statement"))
+    if len(plain) > 1:
+        found.append((plain[1][0].lineno, "a second assignment"))
+    if not plain and not found:
         raise PinEnumerationError(
             f"{spec.file} has no module-level {name}, so the {tool} pin would go "
             "unchecked. Teach MODULE_PINS the new name, or restore it."
         )
-    node = bound[0]
-    if len(bound) > 1 or node is None:
+    if found:
+        line, form = min(found)
         raise PinEnumerationError(
             f"{spec.file}: {name} is not assigned once as a plain literal, so this "
-            f"script cannot tell what value the {tool} pin ends with"
+            f"script cannot tell what value the {tool} pin ends with ({form}, "
+            f"line {line})"
         )
     try:
-        return ast.literal_eval(node)
+        return ast.literal_eval(plain[0][1])
     except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError) as exc:
         raise PinEnumerationError(
             f"{spec.file}: {name} is not a literal, so this script cannot read the "
@@ -482,6 +707,59 @@ def _string_table(value: Any) -> bool:
     )
 
 
+# A SHA256 digest: 64 hexadecimal characters of either case, and nothing else.
+# ``_copy_steps`` searches the tree for each pinned digest and turns a 64-character one
+# into the ``sha256-<base64>`` string nix writes, with ``bytes.fromhex``; a value of
+# another length would be searched for as it stands, and one with a character that is
+# not hexadecimal would stop that step.
+_SHA256 = re.compile(r"[0-9a-fA-F]{64}")
+
+
+def _refuse_digest_table(
+    tool: str,
+    spec: ModulePin,
+    name: str,
+    table: dict[str, str],
+    asset_names: Iterable[str],
+) -> None:
+    """Refuse a digest table that is not one digest for each asset file name.
+
+    A table that is empty, that leaves out an asset or names one that is not an asset,
+    or that holds a value which is not a SHA256 is still a table of strings, and a
+    bump would be told to replace it as it stands. Each is refused, in that order,
+    naming the global and what is wrong with it.
+
+    Raises:
+        PinEnumerationError: for each of the three.
+    """
+    if not table:
+        raise PinEnumerationError(
+            f"{spec.file}: {name} is empty, so this script has no digest of the {tool} "
+            "pin's downloads to check against"
+        )
+    wanted, present = set(asset_names), set(table)
+    missing = sorted(wanted - present)
+    extra = sorted(present - wanted)
+    if missing or extra:
+        differences = []
+        if missing:
+            differences.append(f"missing: {', '.join(missing)}")
+        if extra:
+            differences.append(f"extra: {', '.join(extra)}")
+        raise PinEnumerationError(
+            f"{spec.file}: {name} is not keyed by the asset file names in "
+            f"{spec.assets} ({'; '.join(differences)}), so this script cannot tell "
+            f"which digest belongs to which download of the {tool} pin"
+        )
+    malformed = [key for key, digest in table.items() if not _SHA256.fullmatch(digest)]
+    if malformed:
+        raise PinEnumerationError(
+            f"{spec.file}: {name} holds a value that is not 64 hexadecimal characters "
+            f"(for {', '.join(malformed)}), so it is not a SHA256 digest of the {tool} "
+            "pin's downloads"
+        )
+
+
 def _read_module_pin(tool: str, spec: ModulePin, path: Path) -> _ModuleValues:
     """What the module at ``path`` pins for ``tool``, read from its source.
 
@@ -491,8 +769,10 @@ def _read_module_pin(tool: str, spec: ModulePin, path: Path) -> _ModuleValues:
 
     Raises:
         PinEnumerationError: when the file cannot be read, a named global is missing
-            or is not a literal of the shape the pin needs. A pin this script cannot
-            read is refused, not skipped.
+            or is not a literal of the shape the pin needs, or a digest table is
+            empty, is not keyed by exactly the asset file names, or holds a value
+            that is not a SHA256. A pin this script cannot read is refused, not
+            skipped.
     """
     try:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -528,17 +808,20 @@ def _read_module_pin(tool: str, spec: ModulePin, path: Path) -> _ModuleValues:
             and all(isinstance(name, str) for name in v.values())
         ),
     )
+    asset_names = tuple(assets.values())
     digests = "a table of SHA256 digests by asset file name"
     archive_digests = literal(spec.archive_digests, digests, _string_table)
-    executable_digests: dict[str, str] = (
-        literal(spec.executable_digests, digests, _string_table)
-        if spec.executable_digests
-        else {}
-    )
+    _refuse_digest_table(tool, spec, spec.archive_digests, archive_digests, asset_names)
+    executable_digests: dict[str, str] = {}
+    if spec.executable_digests:
+        executable_digests = literal(spec.executable_digests, digests, _string_table)
+        _refuse_digest_table(
+            tool, spec, spec.executable_digests, executable_digests, asset_names
+        )
     return _ModuleValues(
         version=version,
         release_base=release_base,
-        assets=tuple(assets.values()),
+        assets=asset_names,
         archive_digests=archive_digests,
         executable_digests=executable_digests,
     )
