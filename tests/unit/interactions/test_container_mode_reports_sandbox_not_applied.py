@@ -1483,12 +1483,12 @@ class TestTheRefusalIsForContainerModeOnly:
 # Spellings of an override that sets sandbox.extra_read_paths, or touches something
 # else. Whether resolve_config replays one onto the trusted base is observable: an
 # in-tree config's grants are replaced by the trusted base's, so the path survives
-# only if the override reached that base.
+# only if the override reached that base. An append onto the whole section
+# (sandbox+=) is refused, so it has no replay to compare: its own test is below.
 _OVERRIDE_SPELLINGS = [
     'sandbox.extra_read_paths=["/opt/rules"]',
     'sandbox.extra_read_paths+=["/opt/rules"]',
     'sandbox={"extra_read_paths": ["/opt/rules"]}',
-    'sandbox+={"extra_read_paths": ["/opt/rules"]}',
     "global_settings.severity_threshold=HIGH",
 ]
 
@@ -1508,10 +1508,12 @@ def test_the_fallbacks_override_selection_matches_resolve_config(
     """``_sandbox_overrides`` repeats resolve_config's filter; this keeps them equal.
 
     Both copies select an override for the sandbox by the same expression. Until
-    they share one function, this compares them over these spellings. Dropping the
-    ``+`` handling on either side makes them disagree on ``sandbox+=``. A key
-    spelled with a capital S is refused by the apply (its own test below, with
-    the whitespace refusals), so it has no replay to compare here.
+    they share one function, this compares them over these spellings. The ``+``
+    handling of the section's own key is measured by
+    test_an_append_onto_the_sandbox_mapping_is_refused_and_changes_nothing below:
+    ``sandbox+=`` is refused by the apply, so it has no replay to compare here. A
+    key spelled with a capital S is refused by the apply as well (its own test
+    below, with the whitespace refusals), so it has no replay to compare either.
     """
     from automated_security_helper.config.resolve_config import resolve_config
     from automated_security_helper.interactions.run_ash_scan import _sandbox_overrides
@@ -1558,6 +1560,52 @@ def test_a_respelled_sandbox_segment_is_refused_and_not_selected(tmp_path, monke
     assert "'Sandbox'" in str(refused.value), str(refused.value)
     assert "'sandbox'" in str(refused.value), str(refused.value)
     assert _sandbox_overrides([spelling]) == []
+
+
+@pytest.mark.unit
+def test_an_append_onto_the_sandbox_mapping_is_refused_and_changes_nothing(
+    tmp_path, monkeypatch
+):
+    """``sandbox+=`` appends to a list, and the section is a mapping, so it is
+    refused: resolve_config names the key and says the section holds a mapping,
+    and never repeats the value. The fallback still selects the override, replays
+    it onto its own base and meets the same refusal, so neither side treats it as
+    applied, and the section is the same after the refused override as before."""
+    from automated_security_helper.config.ash_config import AshConfig
+    from automated_security_helper.config.resolve_config import (
+        apply_config_overrides,
+        resolve_config,
+    )
+    from automated_security_helper.core.exceptions import ASHConfigValidationError
+    from automated_security_helper.interactions.run_ash_scan import _sandbox_overrides
+
+    spelling = 'sandbox+={"extra_read_paths": ["/opt/rules"]}'
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    project = tmp_path / "repo"
+    project.mkdir(parents=True)
+    config = project / ".ash.yaml"
+    written = 'project_name: repo\nsandbox:\n  extra_read_paths: ["/in/tree"]\n'
+    config.write_text(written, encoding="utf-8")
+
+    with pytest.raises(ASHConfigValidationError) as refused:
+        resolve_config(
+            config_path=config, source_dir=project, config_overrides=[spelling]
+        )
+    assert "'sandbox+'" in str(refused.value), str(refused.value)
+    assert "holds a mapping, not a list" in str(refused.value), str(refused.value)
+    assert "/opt/rules" not in str(refused.value), str(refused.value)
+    assert config.read_text(encoding="utf-8") == written
+
+    assert _sandbox_overrides([spelling]) == [spelling]
+
+    loaded = AshConfig()
+    before = loaded.model_dump()["sandbox"]
+    with pytest.raises(ASHConfigValidationError) as replayed:
+        apply_config_overrides(loaded, [spelling])
+    assert "'sandbox+'" in str(replayed.value), str(replayed.value)
+    assert "holds a mapping, not a list" in str(replayed.value), str(replayed.value)
+    assert "/opt/rules" not in str(replayed.value), str(replayed.value)
+    assert loaded.model_dump()["sandbox"] == before
 
 
 @pytest.mark.unit
