@@ -73,6 +73,44 @@ class TestExclusivityIsRefusedBeforeAnyWork:
         assert result.exit_code == ASH_EXIT_USAGE_ERROR
         assert "ASH_SOURCE_DIR" in result.output
 
+    @pytest.mark.parametrize(
+        "image_options",
+        [
+            pytest.param(("--image", IMAGE_REF), id="image"),
+            pytest.param(("--image-archive", "image.tar"), id="image-archive"),
+            pytest.param(("--image-layout", "layout"), id="image-layout"),
+        ],
+    )
+    def test_an_image_beside_the_path_names_the_path(self, tmp_path, image_options):
+        # fs names the directory with its PATH argument, and the PATH reaches the
+        # engine as the source_dir it refuses beside an image, so the engine's words
+        # would name --source-dir, which nobody typed. The refusal names the PATH.
+        with patch("automated_security_helper.cli.scan.run_ash_scan") as run:
+            result = _scan("fs", str(tmp_path), *image_options)
+        assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
+        assert run.call_count == 0
+        assert (
+            f"{image_options[0]} cannot be combined with the PATH argument: "
+            "one scan has one subject" in result.output
+        ), result.output
+        assert "cannot be combined with --source-dir" not in result.output
+
+    def test_an_image_beside_the_path_and_ash_source_dir_names_the_path(
+        self, tmp_path, monkeypatch
+    ):
+        # The PATH replaces ASH_SOURCE_DIR, so the variable is not the scan's other
+        # subject: the refusal names the PATH that was typed, not the variable.
+        monkeypatch.setenv("ASH_SOURCE_DIR", str(tmp_path))
+        with patch("automated_security_helper.cli.scan.run_ash_scan") as run:
+            result = _scan("fs", str(tmp_path), "--image", IMAGE_REF)
+        assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
+        assert run.call_count == 0
+        assert (
+            "--image cannot be combined with the PATH argument: one scan has one subject"
+            in result.output
+        ), result.output
+        assert "cannot be combined with ASH_SOURCE_DIR" not in result.output
+
     def test_an_image_beside_a_workspace_is_refused(self, tmp_path):
         workspace = tmp_path / "dev.code-workspace"
         workspace.write_text('{"folders": [{"path": "."}]}', encoding="utf-8")
