@@ -12,6 +12,10 @@ What is pinned here:
   stdout, with the exit code unchanged: bare ``ash [options]``, ``ash scan
   [options]`` with no subject, and ``--source-dir`` on ``fs``. A workspace scan with
   no subject prints its own line, which the file named above pins.
+* ``ash scan`` with no subject and an option that names an image or a clone
+  (``--image``, ``--image-archive``, ``--image-layout``, ``--source-git``), the form
+  the image page gives, prints no line: such a scan is a subject of its own, and the
+  line would send it to ``ash scan fs``. Bare ``ash`` with one still prints its line.
 * A subject may follow options, as ``ash --output-dir out scan fs .`` hands the
   root's option on in front of it.
 * Two different directories, one as the argument and one with ``--source-dir``,
@@ -177,6 +181,46 @@ def test_scan_without_subject_and_with_source_dir_prints_one_line_not_two():
     result = _invoke(["scan", "--source-dir", ".", *FAILS_FAST])
 
     assert len(_deprecation_lines(result.stderr)) == 1, result.stderr
+
+
+#: The first image scan the image page gives
+#: (docs/content/how-to/scan-container-images.md).
+DOCUMENTED_IMAGE_SCAN = ["scan", "--image", "registry.example.com/team/app:1.2.3"]
+#: What the engine prints for ``FAILS_FAST``, after the place the line prints.
+SHARD_REFUSAL = "--shard-index requires --shard-count"
+
+
+@pytest.fixture
+def no_scope_variables(monkeypatch):
+    """A scope variable of the host is refused beside an image before the shard check,
+    and a row would then stop short of the place the line prints."""
+    for name in (
+        "ASH_SOURCE_DIR",
+        "ASH_STAGED",
+        "ASH_CHANGED_FILES_ONLY",
+        "ASH_BASELINE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_the_documented_image_scan_prints_no_subject_less_line(no_scope_variables):
+    """``ash scan --image REF`` is how the image page scans an image. An image is a
+    subject of its own, which ``ash scan`` has no name for yet, so the subject-less
+    line, whose advice (``ash scan fs <path>``) would turn the scan into a directory
+    scan, is not printed for it.
+
+    The control is the subject-less directory scan, which still prints the line, so
+    the empty answer is not the line having stopped printing. Both run the real engine
+    to its shard check, which comes after the place the line prints."""
+    control = _invoke(["scan", *FAILS_FAST])
+    result = _invoke([*DOCUMENTED_IMAGE_SCAN, *FAILS_FAST])
+
+    assert control.exit_code == ASH_EXIT_USAGE_ERROR, control.output
+    (line,) = _deprecation_lines(control.stderr)
+    assert NO_SUBJECT_LINE in line, control.stderr
+    assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
+    assert SHARD_REFUSAL in result.output, result.output
+    assert _deprecation_lines(result.output) == [], result.output
 
 
 def test_a_subject_may_follow_options():
