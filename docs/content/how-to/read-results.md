@@ -213,9 +213,10 @@ that left the scanner out, or what it had nothing to scan, as in
 the cause in one short sentence that names no path (it is `null` in the two cases
 described below), and `error_reason_code` gives its
 kind as a short code, such as `timed_out`, `could_not_start`, `exit_code_rejected`,
-`no_result` or `config_file_missing`. The row's `exit_code` is the tool's
-exit code, the highest over its targets, the start-failure code 127 for a tool that
-could not start as asked, or `null` when no tool ran.
+`no_result` or `config_file_missing`. The row's `exit_code` is the tool's exit code
+(the highest among its `ERROR` targets, else the highest over all its targets), the
+start-failure code 127 for a tool that could not start as asked, or `null` when no
+tool ran.
 
 The HTML, Markdown and text reports list the same reasons under their scanner table, as
 "Scanners that did not run", with the scanners that share a reason on one line. The
@@ -242,17 +243,21 @@ in `it failed on 2 of its 3 target(s)`. A scan that crashed is not one of those:
 counts it kept before it stopped say nothing of why, so with no sentence to show its
 reason is `its run failed`.
 
-An `ERROR` row has a `null` `error_reason` and `error_reason_code` in two cases. In the
-first, the scanner's recorded failure already opens with a sentence the report can show,
-as the failure of a scan that raised with no reason of its own does, or one in a results
-file written before ASH recorded reasons. The report lists the first sentence of that
-failure, the row keeps no copy of it, and no sentence made from the scanner's counts
-takes its place: how many targets failed does not say what failed them. In the second,
-nothing says why: no reason was recorded, no recorded error has a sentence to show, and
-the counts and statuses the row was graded from say nothing either. The scanner is not
-listed. A reason or sentence that would show a path, or is longer than 200 characters,
-is not listed. A scanner in `ERROR` only because its content database is stale is
-reported under its own heading.
+An `ERROR` row takes the reason the scan recorded. With none recorded, the counts and
+statuses the row was graded from give the reason when they say why, unless the
+scanner's recorded failure already opens with a sentence the report can show. An
+`ERROR` row with no recorded reason has a `null` `error_reason` and `error_reason_code`
+in two cases. In the first, that sentence is there: the failure of a scan that raised
+with no reason of its own has one when nothing recorded about its run says why, and so
+does a failure in a results file written before ASH recorded reasons. The report
+lists the first sentence of that failure, the row keeps no copy of it, and no sentence
+made from the scanner's counts takes its place: how many targets failed does not say
+what failed them. In the second, nothing says why: no recorded error has a sentence to
+show, the counts and statuses the row was graded from say nothing either, and ASH has
+no note that the scanner was queued and never completed. The scanner is not listed. A
+reason or sentence that would show a path, or is longer than 200 characters, is not
+listed. A scanner in `ERROR` only because its content database is stale is reported
+under its own heading.
 
 To read the results from a script:
 

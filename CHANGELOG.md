@@ -111,6 +111,11 @@
   and Bitbucket configuration frameworks, every time it starts, whichever frameworks
   run. Each is now left out of checkov's environment in an offline scan and when its
   framework does not run, and a framework that runs online gets its token as before.
+- **A `scan()` override starts each target at `exit_code` `None`, not 0.** ASH clears
+  the plugin's `exit_code` before every `scan()`. An override that does not set the
+  code itself must fold the codes of its runs with `worse_exit_code`, from
+  `automated_security_helper.base.plugin_base`, which takes `None`, or reset the code
+  itself: `max(self.exit_code, code)` raises a `TypeError` on the first run.
 
 ### Maintenance
 
@@ -284,13 +289,14 @@
   scanner that could not be built), and bandit, betterleaks, opengrep, semgrep, trivy and
   zizmor, with the content database update, name the failures of their own checks, such
   as a config file that does not exist. An ERROR row in `ash_aggregated_results.json`
-  and `ash.flat.json` carries it as `error_reason`, one sentence with no path in it, and
-  `error_reason_code`, its kind as a short code, when the scan recorded one or the counts
-  and statuses the scanner was graded from say why. Both are `null` when the scanner's
-  recorded failure already opens with a sentence the report can show (the report lists
-  the first sentence of that failure, as before, and the row keeps no copy of it) and
-  when nothing says why. The paths, stderr and details that follow that sentence are
-  left out; they stay in `ash.log` and in the `errors` of the scanner's entries in
+  and `ash.flat.json` carries `error_reason`, one sentence with no path in it, and
+  `error_reason_code`, its kind as a short code. A reason the scan recorded is the
+  row's. With none recorded, both are `null` when the scanner's recorded failure opens
+  with a sentence the report can show (the report lists the first sentence of that
+  failure, as before, and the row keeps no copy of it). Otherwise the counts and
+  statuses the scanner was graded from give the reason when they say why, and both are
+  `null` when nothing says why. The paths, stderr and details that follow that sentence
+  are left out; they stay in `ash.log` and in the `errors` of the scanner's entries in
   `ash_aggregated_results.json`. A reason or
   sentence that would show a path or is longer than 200 characters is not listed, and a
   scanner in ERROR only for a stale content database stays under its own heading. The
