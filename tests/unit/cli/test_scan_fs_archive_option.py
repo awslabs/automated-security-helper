@@ -13,7 +13,9 @@ What is pinned here:
   tree.
 * ``--archive`` is refused beside the PATH argument, ``--source-dir``, the git options,
   the image options, ``--staged``, ``--use-existing`` and ``--changed-files-only``,
-  each refusal naming both options, before anything is extracted.
+  each refusal naming both options, before anything is extracted. A scope that
+  ASH_STAGED or ASH_CHANGED_FILES_ONLY asked for is refused naming the variable.
+* ``--archive FILE`` may come before the subject, ``ash scan --archive FILE fs``.
 * An archive the source-archive rules refuse prints the rules' own message and exits
   with the usage-error code. A problem with the disk exits 1.
 * ``ASH_SOURCE_DIR`` is ambient: the archive replaces it.
@@ -509,6 +511,56 @@ def test_the_archive_is_refused_beside_a_directory_a_json_document_names(
     assert engine.calls == []
 
 
+#: The scopes an archive cannot be scanned in that a variable can ask for, each with the
+#: option it sets.
+SCOPE_VARIABLES = [
+    pytest.param("ASH_STAGED", "--staged", id="ASH_STAGED"),
+    pytest.param(
+        "ASH_CHANGED_FILES_ONLY", "--changed-files-only", id="ASH_CHANGED_FILES_ONLY"
+    ),
+]
+
+
+@pytest.mark.parametrize(("variable", "option"), SCOPE_VARIABLES)
+def test_a_scope_its_variable_asks_for_is_refused_naming_the_variable(
+    engine, scratch, tmp_path, monkeypatch, variable, option
+):
+    """The command line names no such option, so the refusal names the variable, as
+    the engine's own refusals of the two options do (cli/scan.py), and how to scan the
+    archive."""
+    monkeypatch.setenv(variable, "true")
+    archive = _zip(tmp_path / "source.zip", {"app.py": "x = 1\n"})
+
+    result = _invoke(["scan", "fs", "--archive", str(archive)])
+
+    text = _one_line(result.output)
+    assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
+    assert f"Error: {variable} is set, and {CANNOT_BE_COMBINED} {option}:" in text
+    assert f"Unset {variable} to scan the archive." in text, text
+    assert engine.calls == []
+    assert list(scratch.iterdir()) == [], "nothing is extracted for a refused command"
+
+
+@pytest.mark.parametrize(("variable", "option"), SCOPE_VARIABLES)
+@pytest.mark.parametrize("exported", [False, True], ids=["unset", "exported"])
+def test_a_scope_typed_beside_the_archive_is_refused_naming_the_option(
+    engine, scratch, tmp_path, monkeypatch, variable, option, exported
+):
+    """The control: a typed option is named as it was typed, whether its variable is
+    exported or not, since click reads the command line before the environment."""
+    if exported:
+        monkeypatch.setenv(variable, "true")
+    archive = _zip(tmp_path / "source.zip", {"app.py": "x = 1\n"})
+
+    result = _invoke(["scan", "fs", option, "--archive", str(archive)])
+
+    text = _one_line(result.output)
+    assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
+    assert f"Error: {CANNOT_BE_COMBINED} {option}:" in text, text
+    assert variable not in text, text
+    assert engine.calls == []
+
+
 # --------------------------------------------------------------------------- #
 # Only `fs` takes it
 # --------------------------------------------------------------------------- #
@@ -534,6 +586,96 @@ def test_the_option_is_refused_by_the_subjects_that_do_not_take_it(tmp_path):
     assert "No such option" in _one_line(workspace.output)
     assert no_subject.exit_code == ASH_EXIT_USAGE_ERROR, no_subject.output
     assert "No such option" in _one_line(no_subject.output)
+
+
+@pytest.mark.parametrize(
+    ("words", "quiet"),
+    [
+        pytest.param(["scan", "--archive", "{zip}", "fs"], False, id="before-fs"),
+        pytest.param(
+            ["--quiet", "scan", "--archive", "{zip}", "fs"],
+            True,
+            id="before-fs-after-a-root-option",
+        ),
+        pytest.param(["scan", "--archive={zip}", "fs"], False, id="joined-before-fs"),
+        pytest.param(["scan", "fs", "--archive", "{zip}"], False, id="after-fs"),
+    ],
+)
+def test_the_option_may_be_given_before_the_subject(
+    engine, scratch, tmp_path, words, quiet
+):
+    """The group reads the words before the subject with every option its commands
+    take, so the archive given before ``fs`` is never read as the subject. Read with the
+    options of the form with no subject alone, the archive was the first word, and the
+    line ran as that form, which has no such option. The joined spelling and the option
+    given after ``fs`` are the controls that always worked."""
+    archive = _zip(tmp_path / "source.zip", {"app.py": "x = 1\n"})
+
+    result = _invoke([word.format(zip=archive) for word in words])
+
+    assert result.exit_code == 0, result.output
+    assert "No such option" not in result.output, result.output
+    assert "Deprecated:" not in result.stderr, result.stderr
+    (call,) = engine.calls
+    assert engine.trees == [{"app.py": "x = 1\n"}]
+    assert call["ctx"].meta[SCAN_NOUN_META] == scan_group.DEFAULT_SUBJECT
+    assert call["quiet"] is quiet
+
+
+@pytest.mark.parametrize(
+    ("words", "subject", "flag"),
+    [
+        pytest.param(
+            ["scan", "--dry-run", "workspace", "dev.code-workspace"],
+            scan_group.WORKSPACE_SUBJECT,
+            "dry_run",
+            id="a-workspace-flag-before-workspace",
+        ),
+        pytest.param(
+            ["scan", "--staged", "fs"],
+            scan_group.DEFAULT_SUBJECT,
+            "staged",
+            id="a-directory-flag-before-fs",
+        ),
+    ],
+)
+def test_a_flag_before_the_subject_takes_no_value(monkeypatch, words, subject, flag):
+    """The controls for the reading of the words before the subject: a flag that one
+    subject declares and the other lacks, given before the subject that declares it,
+    is read as a flag, so the word after it is still the subject. ``--dry-run`` is a
+    workspace option ``fs`` lacks; ``--staged`` reads one directory, which
+    ``workspace`` lacks."""
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        scan_group,
+        "run_ash_scan_cli_command",
+        lambda *args, **kwargs: calls.append(kwargs),
+    )
+
+    result = _invoke(words)
+
+    assert result.exit_code == 0, result.output
+    (call,) = calls
+    assert call["ctx"].meta[SCAN_NOUN_META] == subject
+    assert call[flag] is True
+
+
+def test_a_root_option_is_judged_against_fs_when_the_archive_comes_first(
+    engine, scratch, tmp_path
+):
+    """The root hands its options to the command the words after ``scan`` name, read
+    as the group reads them, so with the archive before ``fs`` that command is ``fs``,
+    which has no ``--dry-run``: the root refuses the option, not the archive."""
+    archive = _zip(tmp_path / "source.zip", {"app.py": "x = 1\n"})
+
+    result = _invoke(["--dry-run", "scan", "--archive", str(archive), "fs"])
+
+    text = _one_line(result.output)
+    assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
+    assert "does not take --dry-run" in text, text
+    assert "or run 'ash scan workspace <file>' with it." in text, text
+    assert "No such option" not in text, text
+    assert engine.calls == []
 
 
 def test_the_fs_skeleton_lists_the_key_and_the_other_skeletons_do_not():

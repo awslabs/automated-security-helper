@@ -19,7 +19,9 @@ those two rows were added.
 
 The second half pins the hints ASH prints, its help text and the markdown it ships in
 the package: each one names the spelling that does not warn, so following a hint never
-leads to a deprecation line. Each of those rows failed before the hint moved. The
+leads to a deprecation line. Each of those rows failed before the hint moved, except
+the rows that run the scan a refused root option is sent to: they cover every option
+of the root, and only those for a deprecated or a workspace option failed. The
 markdown check also refuses a top-level ``ash diff`` or ``ash trend``: both live under
 ``ash results`` and never had a top-level spelling, so the CLI answers those words with
 a usage error.
@@ -710,7 +712,8 @@ def test_the_shard_index_help_says_to_recombine_the_shards_with_results_merge():
 def test_an_option_a_command_does_not_take_is_refused_pointing_at_scan_fs():
     """A scan option given before a command that has no such option is refused. The
     refusal used to advise leaving the command out, which is the bare root, a form
-    that warns."""
+    that warns, and then to run ``ash scan fs`` with ``--scanners``, which warns as
+    well: it names the options that replace it."""
     from automated_security_helper.core.constants import ASH_EXIT_USAGE_ERROR
 
     result = _invoke(["--scanners", "bandit", "results", "report"])
@@ -718,8 +721,295 @@ def test_an_option_a_command_does_not_take_is_refused_pointing_at_scan_fs():
     text = _one_line(result.output)
     assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
     assert "'ash results report' does not take --scanners" in text, text
-    assert "or run 'ash scan fs' with it." in text, text
+    assert (
+        "or run 'ash scan fs' with --only-scanners or --add-scanners, which replace "
+        "--scanners."
+    ) in text, text
     assert "leave out" not in text, text
+
+
+#: The CLI's own command tree, read once.
+_ROOT = typer.main.get_command(app)
+#: The command the rows below give the root's options to. It takes almost none of the
+#: scan's options, so nearly every option of the root is refused before it.
+_RESULTS_REPORT = _ROOT.commands["results"].commands["report"]
+
+
+def _spellings(param) -> set:
+    return {*param.opts, *param.secondary_opts}
+
+
+def _takes(command, param) -> bool:
+    """Whether *command* takes the root's *param* as the root decides it (cli/main.py,
+    ``_options_for_subcommand``): by name, or by a spelling they share."""
+    return any(
+        own.name == param.name or _spellings(own) & _spellings(param)
+        for own in command.params
+    )
+
+
+#: Every option of the root that ``ash results report`` does not take, read from the
+#: CLI, so an option the scan gains has its row. Typer's completion options act when
+#: they are parsed and are no option of the scan.
+_REFUSED_BEFORE_REPORT = [
+    param
+    for param in _ROOT.params
+    if param.param_type_name == "option"
+    and param.expose_value
+    and not param.is_eager
+    and not _takes(_RESULTS_REPORT, param)
+]
+
+
+def _given(param) -> List[str]:
+    """*param* as a command line gives it: its first long spelling, and a value its
+    type takes."""
+    spelling = next(opt for opt in param.opts if opt.startswith("--"))
+    if param.is_flag:
+        return [spelling]
+    choices = getattr(param.type, "choices", None)
+    if choices:
+        return [spelling, str(getattr(choices[0], "value", choices[0]))]
+    if param.type.name.startswith(("integer", "float")):
+        return [spelling, "1"]
+    return [spelling, "src"]
+
+
+@pytest.fixture
+def scan_stops_at_its_entry(monkeypatch, tmp_path) -> List[dict]:
+    """A scan that makes every check the CLI makes before it scans, then records its
+    arguments instead of scanning. A ``--source-git`` clone is a directory of the test's
+    own, and the variable ``--allow-in-tree-tools`` sets for the process is put back."""
+    from automated_security_helper.utils.subprocess_utils import (
+        ALLOW_IN_TREE_TOOLS_ENV,
+    )
+
+    calls: List[dict] = []
+    monkeypatch.setattr(
+        "automated_security_helper.cli.scan.run_ash_scan",
+        lambda **kwargs: calls.append(kwargs),
+        raising=True,
+    )
+    monkeypatch.setattr(
+        "automated_security_helper.cli.scan._clone_git_source",
+        lambda ctx, url, ref, depth: str(tmp_path / "src"),
+        raising=True,
+    )
+    # Inside the container the scan does not print its --scanners line.
+    monkeypatch.delenv("ASH_IN_CONTAINER", raising=False)
+    monkeypatch.setenv(ALLOW_IN_TREE_TOOLS_ENV, "0")
+    return calls
+
+
+#: The scan a refusal tells the reader to run instead, and what to give it: ``it`` or
+#: ``them`` for the options as they were typed, or the spellings to give in their place.
+_RUN_INSTEAD = re.compile(
+    r"or run '(?P<command>ash scan [^']+)'(?: with (?P<what>[^.]+))?\."
+)
+#: What the reader types for each placeholder of the command a refusal names.
+_PLACEHOLDERS = {"<path>": "src"}
+
+
+def _named_spellings(what: str) -> List[str]:
+    """The spellings *what* tells the reader to give: the first of two offered as
+    alternatives, and never the one they replace."""
+    offered = re.sub(r", which replaces? --[\w-]+", "", what)
+    offered = re.sub(r"(--[\w-]+) or --[\w-]+", r"\1", offered)
+    return re.findall(r"--[\w-]+", offered)
+
+
+def _run_instead(text: str, given: List[str], tmp_path: Path) -> List[str]:
+    """The command line the refusal *text* names, as a reader would type it: a
+    directory for ``<path>``, a workspace file for ``<file>`` (one that is not there,
+    which the workspace scan refuses once its options are read), and each option it
+    names given a value its type takes."""
+    match = _RUN_INSTEAD.search(text)
+    assert match, f"the refusal names no scan to run: {text}"
+    words = match["command"].split()[1:]
+    placeholders = {**_PLACEHOLDERS, "<file>": _missing_workspace_file(tmp_path)}
+    argv = [placeholders.get(word, word) for word in words]
+    what = match["what"]
+    if what in ("it", "them"):
+        return [*argv, *given]
+    subject = _ROOT.commands["scan"].commands[words[1]]
+    for spelling in _named_spellings(what or ""):
+        owners = [param for param in subject.params if spelling in _spellings(param)]
+        assert owners, f"'ash scan {words[1]}' has no {spelling}: {text}"
+        argv += [spelling, *_given(owners[0])[1:]]
+    return argv
+
+
+#: What a command line that names an option its command does not take is told.
+_USAGE_ERRORS_ABOUT_AN_OPTION = (
+    "No such option",
+    "does not take",
+    "only applies in workspace mode",
+    "unexpected extra argument",
+    "Missing argument",
+)
+
+
+@pytest.mark.parametrize(
+    "param",
+    _REFUSED_BEFORE_REPORT,
+    ids=[param.name for param in _REFUSED_BEFORE_REPORT],
+)
+def test_the_scan_a_refused_root_option_is_sent_to_takes_it_without_a_warning(
+    param, tmp_path, isolated, scan_stops_at_its_entry
+):
+    """The rule of this file's second half, for every option of the root: the refusal
+    names a scan to run with the option, and that scan takes it, under a spelling that
+    prints no deprecation line. ``--scanners`` goes as the options that replace it,
+    ``--source-dir`` as the PATH argument of ``ash scan fs``, and the workspace options,
+    which ``ash scan fs`` does not take, to ``ash scan workspace``."""
+    from automated_security_helper.core.constants import ASH_EXIT_USAGE_ERROR
+
+    given = _given(param)
+
+    refused = _invoke([*given, "results", "report"])
+
+    text = _one_line(refused.output)
+    assert refused.exit_code == ASH_EXIT_USAGE_ERROR, refused.output
+    assert f"'ash results report' does not take {given[0]}" in text, text
+
+    result = _invoke(_run_instead(text, given, tmp_path))
+
+    assert _deprecation_lines(result.stderr) == [], result.stderr
+    assert _deprecation_lines(result.stdout) == [], result.stdout
+    shown = _one_line(result.output)
+    for usage_error in _USAGE_ERRORS_ABOUT_AN_OPTION:
+        assert usage_error not in shown, shown
+
+
+#: Every option of the root a scan subject does not take, with the subject, read from
+#: the CLI: the workspace options before ``fs``, the directory options before
+#: ``workspace``.
+_REFUSED_BEFORE_A_SUBJECT = [
+    pytest.param(subject, param, id=f"{subject}-{param.name}")
+    for subject, command in sorted(_ROOT.commands["scan"].commands.items())
+    for param in _ROOT.params
+    if param.param_type_name == "option"
+    and param.expose_value
+    and not param.is_eager
+    and not _takes(command, param)
+]
+
+
+@pytest.mark.parametrize(("subject", "param"), _REFUSED_BEFORE_A_SUBJECT)
+def test_a_root_option_a_subject_refuses_is_sent_where_it_runs_without_a_warning(
+    subject, param, tmp_path, isolated, scan_stops_at_its_entry
+):
+    """The same rule when the command that refuses the option is a scan subject: the
+    refusal never names that subject, and the scan it names takes the option without a
+    deprecation line. When no other subject takes it, the refusal names no scan."""
+    from automated_security_helper.core.constants import ASH_EXIT_USAGE_ERROR
+
+    given = _given(param)
+    target = "src" if subject == "fs" else _missing_workspace_file(tmp_path)
+
+    refused = _invoke([*given, "scan", subject, target])
+
+    text = _one_line(refused.output)
+    assert refused.exit_code == ASH_EXIT_USAGE_ERROR, refused.output
+    assert f"'ash scan {subject}' does not take {given[0]}" in text, text
+    assert f"or run 'ash scan {subject}" not in text, text
+    if "or run 'ash scan" not in text:
+        assert "drop it or give it after a subcommand that takes it." in text, text
+        return
+
+    result = _invoke(_run_instead(text, given, tmp_path))
+
+    assert _deprecation_lines(result.stderr) == [], result.stderr
+    assert _deprecation_lines(result.stdout) == [], result.stdout
+    shown = _one_line(result.output)
+    for usage_error in _USAGE_ERRORS_ABOUT_AN_OPTION:
+        assert usage_error not in shown, shown
+
+
+@pytest.mark.parametrize(
+    ("args", "named", "hint"),
+    [
+        pytest.param(
+            ["--workspace", "w.code-workspace", "--dry-run", "results", "report"],
+            "'ash results report' does not take --workspace, --dry-run,",
+            "or run 'ash scan workspace <file>' with --dry-run.",
+            id="the-workspace-file-and-a-workspace-option",
+        ),
+        pytest.param(
+            ["--workspace", "w.code-workspace", "scan", "fs", "src"],
+            "'ash scan fs' does not take --workspace,",
+            "or run 'ash scan workspace <file>'.",
+            id="the-workspace-file-before-scan-fs",
+        ),
+        pytest.param(
+            ["--dry-run", "scan", "--mode", "local", "fs", "src"],
+            "'ash scan fs' does not take --dry-run, given before it "
+            "(see 'ash scan fs --help')",
+            "or run 'ash scan workspace <file>' with it.",
+            id="a-workspace-option-before-a-subject-named-after-an-option",
+        ),
+        pytest.param(
+            ["--baseline", "b.json", "scan", "workspace", "w.code-workspace"],
+            "'ash scan workspace' does not take --baseline,",
+            "or run 'ash scan fs' with it.",
+            id="a-directory-option-before-scan-workspace",
+        ),
+    ],
+)
+def test_a_refused_root_option_is_sent_to_the_subject_that_takes_it(
+    args, named, hint, tmp_path, isolated
+):
+    """The scan the refusal names is the subject that takes the options, never the
+    command that refused them, and the refusal names the subject a scan option was
+    judged against, also when options came before the subject's name."""
+    from automated_security_helper.core.constants import ASH_EXIT_USAGE_ERROR
+
+    result = _invoke(args)
+
+    text = _one_line(result.output)
+    assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
+    assert named in text, text
+    assert hint in text, text
+
+
+@pytest.mark.parametrize(
+    ("args", "named", "them"),
+    [
+        pytest.param(
+            ["--dry-run", "--baseline", "b.json", "results", "report"],
+            "'ash results report' does not take --dry-run, --baseline,",
+            "them",
+            id="options-no-one-subject-takes",
+        ),
+        pytest.param(
+            [
+                "--workspace",
+                "a.code-workspace",
+                "scan",
+                "workspace",
+                "b.code-workspace",
+            ],
+            "'ash scan workspace' does not take --workspace,",
+            "it",
+            id="the-workspace-file-before-the-subject-that-replaces-it",
+        ),
+    ],
+)
+def test_a_refusal_names_no_scan_when_no_other_subject_takes_the_options(
+    args, named, them, tmp_path, isolated
+):
+    """No subject takes ``--dry-run`` and ``--baseline`` together, and the subject that
+    takes the place of ``--workspace`` is the one that refused it: the refusal names no
+    scan rather than one that refuses the options too."""
+    from automated_security_helper.core.constants import ASH_EXIT_USAGE_ERROR
+
+    result = _invoke(args)
+
+    text = _one_line(result.output)
+    assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
+    assert named in text, text
+    assert f"drop {them} or give {them} after a subcommand that takes {them}." in text
+    assert "or run 'ash scan" not in text, text
 
 
 def test_the_merge_warning_about_ignore_paths_names_scan_fs(monkeypatch):
