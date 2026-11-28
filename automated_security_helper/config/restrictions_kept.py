@@ -34,10 +34,14 @@ let a file the repository wrote set, because they cannot widen anything:
   check it turns on or a prefix list it narrows, trivy-repo's ``scanners`` without
   ``misconfig`` or ``vuln``, guarddog's ``verify`` or syft's sdist harvest off, a
   lower ``max_sdist_mb``. The base is held to each the way a config that is not the
-  operator's is held to the base, except that a list never takes the file's: a prefix
-  list keeps what both lists admit, trivy-repo's ``scanners`` keeps the base's entries
-  the file's list leaves in, and where nothing is left the base keeps its own list.
-  So the base only narrows. The options that choose rather than restrict (trivy-repo's
+  operator's is held to the base, except for the lists. A prefix list keeps what both
+  lists admit, takes the file's over an empty base list, which admits every address,
+  and keeps the base's own where the two share nothing. trivy-repo's ``scanners``
+  keeps the base's entries less ``misconfig`` and ``vuln`` where the file's list lacks
+  them; where that leaves nothing it takes the file's entries less those two where
+  the base's list lacks them, and where that leaves nothing too the base keeps its
+  own list. So the base never admits an address it did not admit, or gains
+  ``misconfig`` or ``vuln``. The options that choose rather than restrict (trivy-repo's
   ``module_dir``, actionlint's programs, cfn-guard's
   ``rules_paths``, trivy's ``scanners``) are not kept: a file in a checkout cannot
   choose them for the base.
@@ -141,10 +145,12 @@ Limits
   not. When the extended file is in the scanned tree, nothing of that chain is kept
   for the base, which is the defaults or ``ASH_CONFIG``'s config; the floors' view
   gives the operator's own values only where that chain is the configuration's own.
-- Where a file in another checkout writes a prefix list or trivy-repo's ``scanners``
-  list that shares nothing with the base's, the base keeps its own list, so that
-  file's narrowing of the list is lost: an empty list would admit every address, or
-  give trivy its own default.
+- Where a file in another checkout writes a prefix list that shares nothing with the
+  base's, the base keeps its own list, so that file's narrowing of the list is lost:
+  an empty list would admit every address. The same holds for trivy-repo's
+  ``scanners`` where both lists hold nothing but ``misconfig`` and ``vuln`` and share
+  neither, such as a file's ``[misconfig]`` or ``[]`` over a base's ``[vuln]``: the
+  only list both admit is empty, and an empty list gives trivy its own default.
 - The floors' view applies each of the operator's own chain files' ``patch``
   operations under ``/scanners`` and ``/converters``, and one at the whole document,
   to what that file and its own bases wrote, as the chain load applies them, and the
@@ -270,9 +276,13 @@ def _keep_floors(base: "AshConfig", source: "AshConfig") -> None:
 
     The floors run with *base* in the config's place and what *source* wrote in the
     operator's place, with ``narrow_only`` set, so every rule only narrows *base*.
-    The list rules never take *source*'s list: a prefix list keeps the addresses both
-    lists admit, trivy-repo's ``scanners`` the base's entries *source*'s list leaves
-    in, and where nothing is left *base* keeps its own. The floors are: a plugin
+    A prefix list keeps the addresses both lists admit, takes *source*'s over an
+    empty one, which admits every address, and stays *base*'s own where the two
+    share nothing. trivy-repo's ``scanners`` drops from *base*'s list each of
+    ``misconfig`` and ``vuln`` that *source*'s list lacks; where that leaves nothing
+    it takes *source*'s entries less those two where *base*'s list lacks them, and
+    where that leaves nothing too it stays *base*'s own, so *base* never gains
+    either. The floors are: a plugin
     turned off, ``offline: true``, an mcp-config check turned on or a prefix list
     narrowed, trivy-repo's ``scanners`` without ``misconfig`` or ``vuln``, guarddog's
     ``verify`` or syft's sdist harvest off, a lower ``max_sdist_mb``. Only what
@@ -588,9 +598,11 @@ def _turn_off(
 #: list replaces any other list the config holds; where it holds them all, or the
 #: operator sets none, the config's list is left to the scanner. With ``narrow_only``
 #: (the keeper in ``keep_restrictions``, where the operator's place holds a file that
-#: may only narrow), the prefix rules keep the entries both lists admit and
-#: ``KEPT_OUT`` keeps the config's own entries; where nothing is left the config's own
-#: list stands, never the other's.
+#: may only narrow), the prefix rules keep the entries both lists admit, take the
+#: file's over an empty config list and keep the config's own where nothing is left;
+#: ``KEPT_OUT`` keeps the config's entries its rule leaves, else the file's entries
+#: less the members the config's list lacks, else the config's own list, so it never
+#: adds a member.
 TRUE_NARROWS = "true-narrows"
 FALSE_NARROWS = "false-narrows"
 URL_PREFIXES = "url-prefixes"
@@ -900,13 +912,16 @@ def _kept_out(
     A list left with nothing takes the operator's: an empty list gives trivy no
     choice, and it then reads its environment, its config file or its own default.
     With *narrow_only* the operator's list is a file that may not choose, so a list
-    left with nothing keeps ``current``, unless ``current`` is empty.
+    left with nothing takes that file's entries less the ``members`` ``current``
+    lacks, and where that leaves nothing too keeps ``current``: either way it never
+    holds a member ``current`` lacks.
     """
     dropped = {member for member in members if member not in operator}
     kept = [entry for entry in current if entry not in dropped]
-    if kept:
-        return kept
-    return list(current) if narrow_only and current else list(operator)
+    if kept or not narrow_only:
+        return kept or list(operator)
+    lacking = {member for member in members if member not in current}
+    return [entry for entry in operator if entry not in lacking] or list(current)
 
 
 def _narrowed(

@@ -175,9 +175,11 @@
   lowered archive limits. It now also keeps the plugins the file turns off, a scanner
   it sets `offline: true`, the mcp-config checks it turns on and the prefix lists it
   narrows, trivy-repo's `scanners` without `misconfig` or `vuln`, guarddog's `verify`
-  and syft's sdist harvest off, and a lower `max_sdist_mb`. A prefix list or
-  trivy-repo `scanners` list it narrows keeps only what its list and the base's both
-  admit; where the two share nothing, the base keeps its own list. A looser value
+  and syft's sdist harvest off, and a lower `max_sdist_mb`. A prefix list it narrows
+  keeps only what its list and the base's both admit, and where the two share nothing
+  the base keeps its own list. The base's trivy-repo `scanners` list never gains
+  `misconfig` or `vuln` from it, and loses each one its list leaves out unless both
+  lists hold nothing but those two and share neither. A looser value
   there, and its trivy-repo `module_dir`, actionlint programs, cfn-guard `rules_paths`
   and trivy `scanners` list, still need a config file outside every checkout or
   `--config-overrides`.
