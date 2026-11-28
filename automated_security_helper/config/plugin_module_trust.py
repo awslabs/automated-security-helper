@@ -178,8 +178,10 @@ class PluginModuleReferenceError(RuntimeError):
 #: ``OPERATOR_ONLY_SCANNER_OPTIONS`` and its scanner reads ``verify`` as written, so a
 #: config in the scanned tree can turn it on. trivy-repo fetches module sources in its
 #: default scan (``misconfig`` is in the default ``scanners``); a client's config may
-#: not change that set, and a config in the scanned tree can, because trivy-repo has
-#: no operator-only entry either, unlike the builtin trivy scanner's ``scanners``.
+#: not change that set, and a config in the scanned tree can: trivy-repo has no entry
+#: in ``OPERATOR_ONLY_SCANNER_OPTIONS`` either, and its scanner reads ``scanners`` as
+#: written, where the builtin trivy scanner keeps its ``scanners`` only when the
+#: operator set them (``_honor_scanner_set`` in scanners/trivy_scanner.py).
 #: dependency-check's ``PACKAGE_METADATA``, a request of the same kind, is listed.
 #: Whether either package joins the table is a decision about those two fetches, which
 #: this comment does not make. The test holds each statement about the two packages to
