@@ -11,7 +11,11 @@ scenario cases of ``test_scanner_own_failures_name_a_reason`` reach the other
 
 The validator is called on a stand-in with no context, since a scanner built through
 its constructor raises earlier, in ``ScannerPluginBase.model_post_init``, from a file
-whose raise sites record no reason yet (the lint's pending list).
+whose raise sites record no reason yet (the lint's pending list). Pydantic does not
+run a stand-in, so the claim that the error comes out unwrapped is read two more
+ways: ``ScannerError`` is neither a ``ValueError`` nor an ``AssertionError``, and a
+minimal ``PluginBase`` subclass built through its constructor with no context raises
+``ScannerError`` and not a ``ValidationError``.
 """
 
 from __future__ import annotations
@@ -45,6 +49,21 @@ def _refusal() -> ScannerError:
 class TestTheValidatorThatRefusesAPluginWithNoContext:
     def test_it_raises_a_scanner_error_not_a_wrapped_one(self):
         assert type(_refusal()) is ScannerError
+
+    def test_it_is_not_a_kind_of_error_pydantic_wraps(self):
+        assert not issubclass(ScannerError, (ValueError, AssertionError))
+
+    def test_built_through_pydantic_it_is_still_a_scanner_error(self):
+        class _Bare(PluginBase):
+            """The smallest plugin: the base's validators and nothing else."""
+
+        with pytest.raises(ScannerError) as raised:
+            _Bare(context=None)
+
+        assert type(raised.value) is ScannerError
+        reason = reason_of(raised.value)
+        assert reason is not None, "the error carries no reason"
+        assert reason.code == ReasonCode.NO_PLUGIN_CONTEXT
 
     def test_it_carries_the_no_plugin_context_reason_with_a_short_sentence(self):
         reason = reason_of(_refusal())
