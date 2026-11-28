@@ -123,37 +123,12 @@ class _Scripted(ScannerPluginBase):
         return outcome
 
 
-class _Wrapping(_Scripted):
-    """A scanner that re-raises what its tool step raised under its own text, as the
-    scan template's wrapper does: the reason is on the error it caught, which the
-    new error keeps as its ``__context__``."""
-
-    def scan(
-        self,
-        target,
-        target_type=None,
-        global_ignore_paths=None,
-        config=None,
-        *args,
-        **kwargs,
-    ):
-        try:
-            raise ScannerError(
-                "the tool step failed",
-                reason=FailureReason(
-                    ReasonCode.RESULTS_UNREADABLE,
-                    "its results file is not SARIF ASH can read",
-                ),
-            )
-        except ScannerError:
-            raise ScannerError("the wrapper's own text, which has no reason")
-
-
 class _Chained(_Scripted):
-    """A scanner that re-raises what its tool step raised, chained as ``mode`` says:
-    ``implicit`` (raised inside the handler, so the first error is the context),
-    ``explicit`` (``raise ... from`` the first error) or ``suppressed``
-    (``raise ... from None``)."""
+    """A scanner that re-raises what its tool step raised under its own text, as the
+    scan template's wrapper does, chained as ``mode`` says: ``implicit`` (raised
+    inside the handler, so the error it caught is the new one's ``__context__``,
+    where the reason is found), ``explicit`` (``raise ... from`` the first error) or
+    ``suppressed`` (``raise ... from None``)."""
 
     mode: str = "implicit"
 
@@ -320,6 +295,28 @@ def _refuse_sandbox(monkeypatch, refusal, grades_missing):
     monkeypatch.setattr(
         scanner_executor, "sandbox_refusal_grades_missing", lambda _: grades_missing
     )
+
+
+def _as_the_executor_calls_it(stub):
+    """*stub* itself: the executor passes everything to the pass by keyword."""
+    return stub
+
+
+def _with_the_report_by_position(stub):
+    """*stub* as it would be reached if the executor passed the report by position."""
+
+    def forwarded(*, sarif_report, **kwargs):
+        return stub(sarif_report, **kwargs)
+
+    return forwarded
+
+
+#: How a stand-in for the suppression pass is reached. Each raises its own error
+#: whichever way the report arrives.
+_PASS_CALLS = [
+    pytest.param(_as_the_executor_calls_it, id="by keyword"),
+    pytest.param(_with_the_report_by_position, id="by position"),
+]
 
 
 _UNFINISHED_RUNS = [
@@ -618,7 +615,7 @@ class TestAFailureTheHandlerCatches:
     def test_a_reason_on_what_the_error_was_raised_from_is_found(self, tmp_path):
         context = _context(tmp_path)
 
-        row = _one_row(context, _scanner(context, cls=_Wrapping))
+        row = _one_row(context, _scanner(context, cls=_Chained))
 
         _assert_reason(
             row,
@@ -899,11 +896,12 @@ class TestAGradingStepThatRecordedItsOwnReason:
         assert any("could not be graded" in error for error in row.errors), row.errors
         assert not isinstance(row.raw_results, SarifReport), type(row.raw_results)
 
+    @pytest.mark.parametrize("called", _PASS_CALLS)
     @pytest.mark.parametrize(
         "chained", [False, True], ids=["on the error", "on what it was raised from"]
     )
     def test_a_reason_a_grading_step_recorded_is_the_reason(
-        self, tmp_path, monkeypatch, chained
+        self, tmp_path, monkeypatch, chained, called
     ):
         context = _context(tmp_path)
         recorded = ScannerError(
@@ -914,12 +912,14 @@ class TestAGradingStepThatRecordedItsOwnReason:
             ),
         )
 
-        def failing(**kwargs):
+        def failing(*args, **kwargs):
             if chained:
                 raise RuntimeError("the pass wrapped what failed") from recorded
             raise recorded
 
-        monkeypatch.setattr(scanner_executor, "apply_suppressions_to_sarif", failing)
+        monkeypatch.setattr(
+            scanner_executor, "apply_suppressions_to_sarif", called(failing)
+        )
 
         row = _one_row(context, _scanner(context, _sarif()))
 
@@ -930,8 +930,9 @@ class TestAGradingStepThatRecordedItsOwnReason:
         )
         assert "/somewhere" not in row.error_reason
 
+    @pytest.mark.parametrize("called", _PASS_CALLS)
     def test_a_recorded_sentence_is_redacted_with_the_runs_values(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, called
     ):
         _plugin_values(monkeypatch, CANARY)
         context = _context(tmp_path)
@@ -942,10 +943,12 @@ class TestAGradingStepThatRecordedItsOwnReason:
             ),
         )
 
-        def failing(**kwargs):
+        def failing(*args, **kwargs):
             raise recorded
 
-        monkeypatch.setattr(scanner_executor, "apply_suppressions_to_sarif", failing)
+        monkeypatch.setattr(
+            scanner_executor, "apply_suppressions_to_sarif", called(failing)
+        )
 
         row = _one_row(context, _scanner(context, _sarif()))
 
@@ -958,8 +961,9 @@ class TestAGradingStepThatRecordedItsOwnReason:
         assert is_short_reason(redacted), redacted
         assert row.error_reason == redacted, row.error_reason
 
+    @pytest.mark.parametrize("called", _PASS_CALLS)
     def test_control_without_the_runs_values_the_grading_sentence_keeps_the_value(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, called
     ):
         _plugin_values(monkeypatch)
         context = _context(tmp_path)
@@ -970,10 +974,12 @@ class TestAGradingStepThatRecordedItsOwnReason:
             ),
         )
 
-        def failing(**kwargs):
+        def failing(*args, **kwargs):
             raise recorded
 
-        monkeypatch.setattr(scanner_executor, "apply_suppressions_to_sarif", failing)
+        monkeypatch.setattr(
+            scanner_executor, "apply_suppressions_to_sarif", called(failing)
+        )
 
         row = _one_row(context, _scanner(context, _sarif()))
 
@@ -984,7 +990,7 @@ class TestAGradingStepThatRecordedItsOwnReason:
     ):
         context = _context(tmp_path)
 
-        def failing(**kwargs):
+        def failing(*args, **kwargs):
             raise ValueError("the pass failed on /somewhere/x")
 
         monkeypatch.setattr(scanner_executor, "apply_suppressions_to_sarif", failing)
@@ -1670,26 +1676,28 @@ def _two_targets(context):
     ]
 
 
+def _two_target_rows(context, steps):
+    """The rows one scanner gives for two targets, each running one of *steps*."""
+    scanner = _scanner(context, cls=_TargetByTarget)
+    scanner.steps = list(steps)
+    rows = _executor(context)._execute_scanner(
+        "scripted", scanner, _two_targets(context)
+    )
+    assert len(rows) == 2, rows
+    return rows
+
+
 class TestAPreviousTargetsExitCodeIsNotThisTargets:
     """The failure reason reads the plugin's ``exit_code``, which a scan() that does
     not reset it carries from the target before, so a target that failed before its
     tool started was reported as having exited with the last target's code."""
-
-    def _rows(self, context, steps):
-        scanner = _scanner(context, cls=_TargetByTarget)
-        scanner.steps = list(steps)
-        rows = _executor(context)._execute_scanner(
-            "scripted", scanner, _two_targets(context)
-        )
-        assert len(rows) == 2, rows
-        return rows
 
     def test_a_target_that_fails_before_its_tool_starts_is_not_charged_the_last_code(
         self, tmp_path
     ):
         context = _context(tmp_path)
 
-        _, second = self._rows(
+        _, second = _two_target_rows(
             context,
             [_the_tool_exits_with(2, _sarif()), _fails_before_its_tool_starts],
         )
@@ -1703,7 +1711,7 @@ class TestAPreviousTargetsExitCodeIsNotThisTargets:
     ):
         context = _context(tmp_path)
 
-        _, second = self._rows(
+        _, second = _two_target_rows(
             context,
             [_the_tool_exits_with(2, _sarif()), _fails_before_its_tool_starts],
         )
@@ -1715,7 +1723,7 @@ class TestAPreviousTargetsExitCodeIsNotThisTargets:
     ):
         context = _context(tmp_path)
 
-        _, second = self._rows(
+        _, second = _two_target_rows(
             context,
             [
                 _the_tool_exits_with(2, _sarif()),
@@ -1733,7 +1741,7 @@ class TestAPreviousTargetsExitCodeIsNotThisTargets:
     def test_control_the_first_target_is_charged_its_own_code(self, tmp_path):
         context = _context(tmp_path)
 
-        first, _ = self._rows(
+        first, _ = _two_target_rows(
             context,
             [
                 _the_tool_exits_with(2, ScannerError("the results file is missing")),
@@ -1760,7 +1768,7 @@ class TestAPreviousTargetsExitCodeIsNotThisTargets:
         context = _context(tmp_path)
         monkeypatch.setattr(PluginBase, "clear_scan_exit_code", lambda self: None)
 
-        _, second = self._rows(
+        _, second = _two_target_rows(
             context,
             [_the_tool_exits_with(2, _sarif()), _fails_before_its_tool_starts],
         )
@@ -1812,21 +1820,12 @@ class TestTheScannerLevelDecisionKeepsItsAnswerAfterTheReset:
     target's code: the cases below pin that it does not move it otherwise.
     """
 
-    def _rows(self, context, steps):
-        scanner = _scanner(context, cls=_TargetByTarget)
-        scanner.steps = list(steps)
-        rows = _executor(context)._execute_scanner(
-            "scripted", scanner, _two_targets(context)
-        )
-        assert len(rows) == 2, rows
-        return rows
-
     def test_target_one_rejected_and_target_two_clean_the_scanner_still_reads_the_reject(
         self, tmp_path
     ):
         context = _context(tmp_path)
 
-        rows = self._rows(
+        rows = _two_target_rows(
             context,
             [
                 _the_tool_runs_and_exits_with(
@@ -1850,7 +1849,7 @@ class TestTheScannerLevelDecisionKeepsItsAnswerAfterTheReset:
         context = _context(tmp_path)
         monkeypatch.setattr(PluginBase, "clear_scan_exit_code", lambda self: None)
 
-        _, second = self._rows(
+        _, second = _two_target_rows(
             context,
             [
                 _the_tool_runs_and_exits_with(
@@ -1865,7 +1864,7 @@ class TestTheScannerLevelDecisionKeepsItsAnswerAfterTheReset:
     def test_both_targets_rejecting_the_scanner_reads_the_larger_code(self, tmp_path):
         context = _context(tmp_path)
 
-        rows = self._rows(
+        rows = _two_target_rows(
             context,
             [
                 _the_tool_runs_and_exits_with(
@@ -1885,7 +1884,7 @@ class TestTheScannerLevelDecisionKeepsItsAnswerAfterTheReset:
     ):
         context = _context(tmp_path)
 
-        rows = self._rows(
+        rows = _two_target_rows(
             context,
             [
                 _the_tool_runs_and_exits_with(
@@ -1909,7 +1908,7 @@ class TestTheScannerLevelDecisionKeepsItsAnswerAfterTheReset:
         ``scan()`` runs its tool several times for one target."""
         context = _context(tmp_path)
 
-        _, second = self._rows(
+        _, second = _two_target_rows(
             context,
             [
                 _the_tool_runs_and_exits_with(0, then=_sarif()),
@@ -1930,14 +1929,14 @@ class TestTheControls:
         self, tmp_path, monkeypatch
     ):
         context = _context(tmp_path)
-        assert _why(_one_row(context, _scanner(context, cls=_Wrapping)))[0] == (
+        assert _why(_one_row(context, _scanner(context, cls=_Chained)))[0] == (
             ReasonCode.RESULTS_UNREADABLE
         )
 
         monkeypatch.setattr(
             scanner_executor, "reason_of", lambda error: getattr(error, "reason", None)
         )
-        row = _one_row(context, _scanner(context, cls=_Wrapping))
+        row = _one_row(context, _scanner(context, cls=_Chained))
 
         assert row.status == ScannerStatus.ERROR
         assert _why(row) == (None, None), _why(row)
