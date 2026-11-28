@@ -870,7 +870,10 @@ def client_file_denials(
     with nothing recorded (the documents a check reads before the scan, the
     validator and the workspace resolver) is filled here the same way, from the
     references ``rules.base`` read, and judged as filled, so every judge of a
-    copy applies one rule (``_filled_copy``).
+    copy applies one rule (``_filled_copy``). The restrict-only check of the
+    ``sandbox`` lists reads the same references: an entry the fill put in for the
+    operator's own reference is the operator's, not a widening
+    (``_the_operators_own_entry``).
 
     Raises:
         ASHConfigPolicyUnreadableError: A file is delivered and ``rules`` are
@@ -931,8 +934,20 @@ def client_file_denials(
         # Always: the restrict-only check only adds refusals, and an operator's
         # own list may deny one sandbox key (replace_default_denied_paths) and
         # leave the others to this check.
+        widened = _with_own_patch(judged, rules.base)
         denials.extend(
-            _widenings(_with_own_patch(judged, rules.base), rules.base, root)
+            _widenings(
+                widened,
+                rules.base,
+                root,
+                # A place that holds the operator's own reference is unchanged
+                # here as it is above. The references name entries of the
+                # document as the fill left it, so a document whose own ``patch``
+                # ops were applied over the base, which can move an entry, has
+                # none.
+                own_references=own if widened is judged else (),
+                document_path=path,
+            )
         )
         if denials:
             found.append((_as_reached(path, names), denials))
@@ -1189,6 +1204,55 @@ def _environment_entry_label(entry: Any, position: int) -> str:
     return entry_variable_name(entry) or f"entry number {position}"
 
 
+def _the_operators_own_entry(
+    base: AshConfig,
+    own_references: Sequence[Any],
+    document_path: Optional[Path],
+) -> Callable[[str, int], bool]:
+    """A test, ``holds(name, position)``, of whether entry ``position`` of the
+    ``sandbox`` list ``name`` is one the operator's own reference gave the copy.
+
+    A client's copy of the operator's profile holds each value the profile read
+    from the environment as the reference text, and the load fills the
+    operator's value in (``_filled_copy``). That entry is the value as the
+    environment gave it, and the load may have changed it before the trusted
+    config held it: a relative path is taken from the profile's directory
+    (``operator_paths``). Compared as text it is not the trusted entry, and it
+    reads as one the client added.
+
+    It is judged by its place, as ``config_document_denials`` judges a denied
+    leaf: the entry is the operator's own when the trusted config recorded the
+    same reference at the same place and the fill read that reference there
+    (``runtime_patch._holds_the_operators_reference``), whatever the load made of
+    the value. An entry the client wrote out itself is no such reference, so it
+    is judged by its text and the absence of a refusal tells it nothing.
+    ``own_references`` and ``document_path`` are what ``client_file_denials``
+    passes ``config_document_denials``; with none, no entry is the operator's.
+    """
+    from automated_security_helper.config.runtime_patch import (
+        _as_json,
+        _environment_read_texts,
+        _holds_the_operators_reference,
+        _own_reference_texts,
+        known_plugin_keys,
+    )
+
+    own_texts = _own_reference_texts(own_references, document_path)
+    if not own_texts:
+        return lambda _name, _position: False
+    environment_texts = _environment_read_texts(
+        base, _as_json(base.model_dump(mode="json", by_alias=True))
+    )
+    plugin_keys = known_plugin_keys(base)
+
+    def holds(name: str, position: int) -> bool:
+        return _holds_the_operators_reference(
+            f"/sandbox/{name}/{position}", environment_texts, own_texts, plugin_keys
+        )
+
+    return holds
+
+
 def _widenings(
     document: Any,
     base: AshConfig,
@@ -1196,6 +1260,8 @@ def _widenings(
     *,
     sandbox: bool = True,
     modules: bool = True,
+    own_references: Sequence[Any] = (),
+    document_path: Optional[Path] = None,
 ) -> List[Any]:
     """What a delivered ``document`` asks for under ``sandbox`` and ``ash_plugin_modules``
     beyond the trusted ``base``.
@@ -1205,6 +1271,20 @@ def _widenings(
     restrict-only, accepting a value that is equal or tighter. A value that asks
     for more used to be dropped by those limits with only a log line; it is now
     a denial, so the file is refused like any other that sets a denied field.
+
+    Each reason is returned to the client that delivered ``document`` and names
+    what it holds. Every entry a reason names is redacted with the values the
+    trusted config read from the environment, as the sandbox mode is, so an
+    entry equal to one of them does not return it.
+
+    ``own_references`` are the references the fill read in the client's patched
+    copy of the operator's profile at ``document_path`` (``client_file_denials``).
+    An ``extra_read_paths`` entry one of them gave the copy is the operator's own,
+    not one the client added, even where the load changed the value after reading
+    it and the trusted config holds the other string
+    (``_the_operators_own_entry``). Only that list is read so: it is the one whose
+    entries the load changes (a relative path is taken from the profile's
+    directory).
     """
     from automated_security_helper.config.config_validator import redact_values
     from automated_security_helper.config.plugin_module_trust import (
@@ -1216,6 +1296,20 @@ def _widenings(
     from automated_security_helper.config.runtime_patch import DocumentDenial, _walk
     from automated_security_helper.utils.error_text import config_environment_values
 
+    # Every reason below is returned to the client that delivered the document,
+    # and an entry it names can be a value the server's config read from the
+    # environment: the operator's own value in a patched copy, or one a client
+    # wrote out to see whether it is refused. So each entry is shown redacted,
+    # as the sandbox mode is.
+    environment_values = config_environment_values(base)
+
+    def shown(text: str) -> str:
+        return redact_values(text, environment_values)
+
+    def quoted(entries: Sequence[str]) -> str:
+        return ", ".join(shown(entry) for entry in entries)
+
+    holds_own = _the_operators_own_entry(base, own_references, document_path)
     found: List[Any] = []
     trusted = base.sandbox
     present, section = _walk(document, ["sandbox"])
@@ -1232,7 +1326,7 @@ def _widenings(
                     DocumentDenial(
                         "sandbox.network_scanners",
                         "/sandbox/network_scanners",
-                        f"gives a network to {', '.join(extra)}, which the "
+                        f"gives a network to {quoted(extra)}, which the "
                         "server's sandbox settings do not",
                         False,
                     )
@@ -1252,15 +1346,23 @@ def _widenings(
             )
         listed, paths = _walk(section, ["extra_read_paths"])
         if listed and isinstance(paths, list):
+            # An entry that holds the operator's own reference is the entry the
+            # trusted config configures it to, not text to compare: the load
+            # takes a relative path from the profile's directory, so the trusted
+            # list holds the anchored path where the copy holds the value as the
+            # environment gave it.
             extra = [
-                str(path) for path in paths if path not in trusted.extra_read_paths
+                str(path)
+                for position, path in enumerate(paths)
+                if path not in trusted.extra_read_paths
+                and not holds_own("extra_read_paths", position)
             ]
             if extra:
                 found.append(
                     DocumentDenial(
                         "sandbox.extra_read_paths",
                         "/sandbox/extra_read_paths",
-                        f"lets scanners read {', '.join(extra)}, which the "
+                        f"lets scanners read {quoted(extra)}, which the "
                         "server's sandbox settings do not",
                         False,
                     )
@@ -1275,7 +1377,7 @@ def _widenings(
                     DocumentDenial(
                         "sandbox.read_path_scanners",
                         "/sandbox/read_path_scanners",
-                        f"lets {', '.join(extra)} read the host paths their own "
+                        f"lets {quoted(extra)} read the host paths their own "
                         "options ask for, which the server's sandbox settings do not",
                         False,
                     )
@@ -1288,7 +1390,7 @@ def _widenings(
                     DocumentDenial(
                         "sandbox.env_scanners",
                         "/sandbox/env_scanners",
-                        f"passes {', '.join(extra)} the environment variables "
+                        f"passes {quoted(extra)} the environment variables "
                         "their own options ask for, which the server's sandbox "
                         "settings do not",
                         False,
@@ -1322,9 +1424,7 @@ def _widenings(
             # The server's mode can be a value its config read from the
             # environment, and this reason is returned to the client. Named by
             # its value: the repr of a member is not the mode's spelling.
-            server_mode = redact_values(
-                repr(SandboxMode(trusted.mode).value), config_environment_values(base)
-            )
+            server_mode = shown(repr(SandboxMode(trusted.mode).value))
             found.append(
                 DocumentDenial(
                     "sandbox.mode",
@@ -1344,11 +1444,14 @@ def _widenings(
                 continue
             package = off_host_package(name)
             if package is not None and package not in trusted_names:
-                refused.append(f"{name!r} ({OFF_HOST_PLUGIN_SENDS[package]})")
+                refused.append(
+                    f"{shown(repr(name))} ({OFF_HOST_PLUGIN_SENDS[package]})"
+                )
                 continue
             reason = refusal_reason(name, scanned_root, invalidate_caches=False)
             if reason is not None:
-                refused.append(f"{name!r} ({reason})")
+                # The reason can name where the module is, which is a host path.
+                refused.append(f"{shown(repr(name))} ({shown(reason)})")
         if refused:
             found.append(
                 DocumentDenial(
