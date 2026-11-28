@@ -110,22 +110,6 @@ def _one_line(text: str) -> str:
     return " ".join(text.split())
 
 
-@pytest.fixture(autouse=True)
-def _clear_ash_env(monkeypatch):
-    """A variable of the host would name a directory, a file, a policy or a changed-files
-    scope for a row that names none."""
-    for name in (
-        "ASH_SOURCE_DIR",
-        "ASH_OUTPUT_DIR",
-        "ASH_CONFIG",
-        "ASH_WORKSPACE",
-        "ASH_WORKSPACE_CONFIG",
-        "ASH_CHANGED_FILES_ONLY",
-        "ASH_BASE_REF",
-    ):
-        monkeypatch.delenv(name, raising=False)
-
-
 class _EngineStub:
     """Stands in for the engine behind the subjects: records what it was handed."""
 

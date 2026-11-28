@@ -103,12 +103,6 @@ def _zip_whose_second_member_is_damaged(path: Path) -> Path:
     return path
 
 
-@pytest.fixture(autouse=True)
-def _clear_ash_env(monkeypatch):
-    for name in ("ASH_SOURCE_DIR", "ASH_OUTPUT_DIR", "ASH_CONFIG"):
-        monkeypatch.delenv(name, raising=False)
-
-
 @pytest.fixture
 def scratch(tmp_path, monkeypatch) -> Path:
     """The directory the temporary tree of an extraction is made under. It holds
