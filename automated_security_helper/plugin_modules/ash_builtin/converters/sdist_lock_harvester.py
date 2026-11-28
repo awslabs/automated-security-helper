@@ -1024,27 +1024,27 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
             # records each lock file has always had, keeping its flagged packages
             # in the order the lock files were walked. Nothing is harvested until
             # every lock file is read, so the directories can be named from all
-            # the lock entries. A lock file that cannot be read or parsed is
-            # recorded as a failed input, and the walk goes on with the next one.
+            # the lock entries. A lock file that cannot be checked, read or parsed
+            # is recorded as a failed input, and the walk goes on with the next one.
             flagged_by_lock: List[List[FlaggedPackage]] = []
             for lock_file in lock_files:
-                if Path(lock_file).is_dir():
-                    continue
-                ignored_by = self._ignored_by(lock_file, ignore_paths)
-                if ignored_by is not None:
-                    ASH_LOGGER.debug(
-                        f"Skipping harvest of ignored path: {lock_file} due to "
-                        f"global ignore_path '{ignored_by.path}' with reason "
-                        f"'{ignored_by.reason}'",
-                        extra=NO_MARKUP,
-                    )
-                    continue
                 from automated_security_helper.utils.scanned_tree import (
                     relative_display,
                 )
 
                 display = relative_display(lock_file, self.context.source_dir)
                 try:
+                    if Path(lock_file).is_dir():
+                        continue
+                    ignored_by = self._ignored_by(lock_file, ignore_paths)
+                    if ignored_by is not None:
+                        ASH_LOGGER.debug(
+                            f"Skipping harvest of ignored path: {lock_file} due to "
+                            f"global ignore_path '{ignored_by.path}' with reason "
+                            f"'{ignored_by.reason}'",
+                            extra=NO_MARKUP,
+                        )
+                        continue
                     handle = self.open_source_file(lock_file)
                     with handle:
                         lock_bytes = handle.read()
@@ -1057,12 +1057,12 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
                     self.record_refused_input(refused)
                     continue
                 except Exception as error:
-                    # Anything else one lock file raises (a file the user cannot
-                    # read, a document the TOML parser gives up on) leaves out
-                    # that lock file only. Exception, not BaseException: a request
-                    # to stop the run still stops it. The record names the type
-                    # only, as a failed harvest does: an error's text can quote
-                    # the file or its path.
+                    # Anything else one lock file raises (a path the user cannot
+                    # search, a file the user cannot read, a document the TOML
+                    # parser gives up on) leaves out that lock file only.
+                    # Exception, not BaseException: a request to stop the run
+                    # still stops it. The record names the type only, as a failed
+                    # harvest does: an error's text can quote the file or its path.
                     self.record_failed_input(
                         lock_file,
                         f"{display} could not be read or parsed "

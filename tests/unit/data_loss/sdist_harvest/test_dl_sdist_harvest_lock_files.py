@@ -1,10 +1,10 @@
-"""A lock file the harvest cannot read or parse.
+"""A lock file the harvest cannot check, read or parse.
 
-One lock file among three cannot be opened, or holds a document the TOML parser
-gives up on. The other two are still read and harvested, and the one is recorded
-once as a failed input, at error level, with the type of the error and its own path
-and nothing taken from the file or from the error's text. A request to stop the run
-is no input's failure and still stops it.
+One lock file among three cannot be told from a directory, cannot be opened, or
+holds a document the TOML parser gives up on. The other two are still read and
+harvested, and the one is recorded once as a failed input, at error level, with the
+type of the error and its own path and nothing taken from the file or from the
+error's text. A request to stop the run is no input's failure and still stops it.
 """
 
 import errno
@@ -63,11 +63,13 @@ def _over_nested(depth):
     It holds a key of more than *depth* parts, then arrays nested *depth* deep. A
     parser that limits the parts of a key gives up at the key and one that does not
     gives up at the arrays, so each parser gives up on one of the two lines. The
-    canary is the arrays' key: a message that quoted the file would show it.
+    canary is a comment on the first line, so every parser has read it before it
+    gives up: a record that echoed the error's text or quoted the head of the file
+    would show it.
     """
     key = ".".join(["part"] * (depth + 1))
     nested = "[" * depth + "]" * depth
-    return f"version = 1\n\n{key} = 1\n{CANARY} = {nested}\n"
+    return f"# {CANARY}\nversion = 1\n\n{key} = 1\nnested = {nested}\n"
 
 
 def _walked(second):
@@ -98,6 +100,27 @@ def _fail_the_open(monkeypatch, path, error):
         return real_open(candidate, root, **kwargs)
 
     monkeypatch.setattr(converter_plugin, "open_in_scanned_tree", open_or_fail)
+    return raised
+
+
+def _fail_the_directory_check(monkeypatch, path, error):
+    """Make ``Path.is_dir`` raise *error* for *path*, and for no other path.
+
+    Before Python 3.13 the stat behind it lets a PermissionError out for a path
+    below a directory the user may list and may not search, and the scan set still
+    lists such a file. Injected, the row holds on every interpreter and for any user.
+    Returns the paths whose check raised, so a row can check that it fired.
+    """
+    real_is_dir = Path.is_dir
+    raised = []
+
+    def is_dir_or_fail(self, *args, **kwargs):
+        if self == path:
+            raised.append(self)
+            raise error
+        return real_is_dir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "is_dir", is_dir_or_fail)
     return raised
 
 
@@ -189,6 +212,24 @@ def test_an_unreadable_lock_file_is_one_failed_input_and_the_rest_are_harvested(
     second = tmp_path / "src" / SECOND
     denied = PermissionError(errno.EACCES, f"Permission denied {CANARY}", SECOND)
     raised = _fail_the_open(monkeypatch, second, denied)
+
+    results = converter.convert()
+
+    assert raised == [second]
+    _assert_the_first_and_third_are_harvested(converter, results, served)
+    _assert_the_second_is_one_failed_input(converter, capture, "PermissionError")
+    assert not harvest_dir(converter, "betapkg", "2.0.0").exists()
+
+
+def test_a_directory_check_that_fails_is_one_failed_input_and_the_rest_are_harvested(
+    tmp_path, monkeypatch, capture
+):
+    served = _served()
+    lock_files = _walked(_lock_of("betapkg", "2.0.0", BETA))
+    converter = harvester(tmp_path, monkeypatch, lock_files, served=served)
+    second = tmp_path / "src" / SECOND
+    denied = PermissionError(errno.EACCES, f"Permission denied {CANARY}", SECOND)
+    raised = _fail_the_directory_check(monkeypatch, second, denied)
 
     results = converter.convert()
 
