@@ -1951,14 +1951,37 @@ class TestTheTemplateNamesAMissingResultsFileOnlyWhenItIsOne:
 
         assert reason is None
 
-    def test_an_error_that_already_names_a_reason_gets_no_second_one(self, tmp_path):
+    def test_an_absent_file_error_that_already_names_a_reason_gets_no_second_one(
+        self, tmp_path
+    ):
+        """The one error that reaches the guard is a missing-file error that carries a
+        reason: a ``ScannerError`` is no ``FileNotFoundError``, so it returns None
+        before the guard is read, and a test over one passes with the guard gone.
+        Here the error is the absence of a file, the tool started, and the results
+        path is empty, so the only thing that stops ``results_not_written`` is the
+        reason already on the chain."""
         scanner = _template_scanner(tmp_path)
         named = ScannerError("x", reason=FailureReason(ReasonCode.TIMED_OUT))
+        missing = FileNotFoundError(2, "No such file")
+        missing.__cause__ = named
 
-        reason = scanner._scan_failure_reason(named, tmp_path / "absent.sarif", True)
+        reason = scanner._scan_failure_reason(missing, tmp_path / "absent.sarif", True)
 
         assert reason is None
-        assert reason_of(named) == FailureReason(ReasonCode.TIMED_OUT)
+        assert reason_of(missing) == FailureReason(ReasonCode.TIMED_OUT)
+
+    def test_control_the_same_absent_file_error_with_no_reason_on_it_gets_one(
+        self, tmp_path
+    ):
+        """The same call over the same path, with no reason on the chain, is the case
+        the template names ``results_not_written``: the guard above is what differs."""
+        scanner = _template_scanner(tmp_path)
+        missing = FileNotFoundError(2, "No such file")
+        missing.__cause__ = ValueError("an error that names no reason")
+
+        reason = scanner._scan_failure_reason(missing, tmp_path / "absent.sarif", True)
+
+        assert reason == FailureReason(ReasonCode.RESULTS_NOT_WRITTEN)
 
     def test_the_file_error_a_scan_raises_keeps_its_text_and_type_with_the_reason(
         self, tmp_path, monkeypatch
