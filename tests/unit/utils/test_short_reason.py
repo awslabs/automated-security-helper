@@ -125,7 +125,9 @@ class TestWhatLooksLikeALocalPath:
 class TestAFileUriIsAPath:
     """``file:///home/me/x``, ``file:/etc/x`` and ``file:///C:/x`` name a local path
     whose every start follows a colon or a slash, so the leading-character rule that
-    lets ``https://...`` through let them through as well."""
+    lets ``https://...`` through let them through as well. So do ``file:~/notes`` and
+    the same scheme behind the ``+`` of a version-control URL
+    (``git+file:///home/me/x``)."""
 
     FORMS = [
         "file:///home/me/x",
@@ -134,6 +136,8 @@ class TestAFileUriIsAPath:
         "file:C:/x",
         "FILE:///home/me/x",
         "file:\\\\host\\share",
+        "git+file:///home/me/x",
+        "file:~/notes",
     ]
 
     @pytest.mark.parametrize("uri", FORMS)
