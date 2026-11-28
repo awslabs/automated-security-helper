@@ -9,7 +9,8 @@ helper, a runner label the workflow reader does not list, a cited fact whose nee
 its file. They then hold each family to the enumeration it is built from (the run mode
 enum, the sandbox mode enum, the manifest's hook ids, the flake's systems) and to the
 shared scanner-set renderer, and check what the second sources and the README budget
-need.
+need. A last section plants every other refusal a reader makes, and requires the
+collection itself to consult every cited fact.
 
 Every test imports the script it checks inside the test, so a script that is missing
 fails its own tests and no others. The tests that read the real tree read it at the
@@ -20,11 +21,13 @@ that plant a defect, so the checkout itself is never written.
 from __future__ import annotations
 
 import ast
+import dataclasses
 import functools
 import importlib.util
 import re
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -38,6 +41,8 @@ NIX_WORKFLOW = ".github/workflows/ash-install-methods.yml"
 FLAKE = "flake.nix"
 HOOKS = ".pre-commit-hooks.yaml"
 POWERSHELL_HELPER = "utils/ash_helpers.ps1"
+PRE_COMMIT_SH = ".github/actions/validate-install/pre-commit.sh"
+RUN_CONTAINER_PY = "automated_security_helper/interactions/run_ash_container.py"
 
 MATRIX_NAMES = (
     "run-modes",
@@ -1144,3 +1149,571 @@ def test_collecting_twice_gives_the_same_rows():
         assert [dict(row.cells) for row in again[name].rows] == [
             dict(row.cells) for row in matrix.rows
         ], name
+
+
+# ---------------------------------------------------------------------------
+# Refusals: what each reader stops instead of rendering
+# ---------------------------------------------------------------------------
+#
+# A reader that met a shape it does not know and rendered a row anyway would publish a
+# wrong table. The tests above plant the shapes the plan names. These plant the rest,
+# one for each refusal a reader makes, so that a refusal that is deleted, or one whose
+# message cannot be built, fails a test and not a reader of the page.
+
+RUN_HOOKS_TEMPLATE = (
+    "${{ matrix.python-version == '3.12' && contains(fromJSON('LABELS'), matrix.os) }}"
+)
+HOOK_BODY = "  entry: ashv3 --mode=precommit\n  language: python\n"
+TWIN_HEAD = "kept for configurations that use this id\n"
+TWIN_ENTRY = "  entry: ashv3 --mode=precommit --staged\n"
+OCI_RUNNERS = '_OCI_RUNNER_CANDIDATES = ["finch", "docker", "nerdctl", "podman"]'
+
+
+@functools.lru_cache(maxsize=1)
+def registers():
+    """The scanner registers of this checkout, read once for the tests that use them."""
+    return routes().Registers.read()
+
+
+def test_every_declared_fact_is_consulted_when_the_matrices_are_collected(
+    tree, monkeypatch
+):
+    m = modes()
+    cached_registers = registers()
+    cached_workflows = m.read_workflows(tree)
+    monkeypatch.setattr(m, "_registers", lambda: cached_registers)
+    monkeypatch.setattr(m, "read_workflows", lambda _root: cached_workflows)
+    assert m.COLLECTOR.collect(context(tree)), "the control must collect first"
+    for where, fact in m.declared_facts():
+        path = tree / fact.path
+        original = path.read_text(encoding="utf-8")
+        path.write_text(original.replace(fact.needle, "gone"), encoding="utf-8")
+        try:
+            with pytest.raises(model().ModelError) as error:
+                m.COLLECTOR.collect(context(tree))
+        finally:
+            path.write_text(original, encoding="utf-8")
+        assert where in str(error.value), (where, str(error.value))
+
+
+def test_the_scanner_registers_that_cannot_be_read_are_refused_naming_the_cause(
+    monkeypatch,
+):
+    shared = routes()
+
+    def unreadable():
+        raise shared.RouteError("a scanner class cannot be loaded")
+
+    monkeypatch.setattr(shared.Registers, "read", staticmethod(unreadable))
+    with pytest.raises(model().ModelError) as error:
+        modes().read_mode_inputs(REPO_ROOT)
+    assert "the scanner registers cannot be read" in str(error.value)
+    assert "a scanner class cannot be loaded" in str(error.value)
+
+
+# -- the workflow evidence ---------------------------------------------------
+
+
+def test_an_event_with_no_word_is_refused_by_the_evidence_phrase():
+    with pytest.raises(model().ModelError) as error:
+        modes().evidence_phrase([obs("CI", "schedule", "ubuntu-latest")])
+    assert "schedule" in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "files",
+    [{}, {"other.yml": "name: Other\non: push\njobs: {}\n"}],
+    ids=["no workflow", "a workflow with no validator"],
+)
+def test_a_tree_whose_workflows_run_no_validator_is_refused(tmp_path, files):
+    folder = tmp_path / ".github" / "workflows"
+    folder.mkdir(parents=True)
+    for name, text in files.items():
+        (folder / name).write_text(text, encoding="utf-8")
+    with pytest.raises(model().ModelError) as error:
+        modes().read_workflows(tmp_path)
+    assert "no workflow under .github/workflows" in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "name: Broken\non: push\njobs: []\n# ./.github/actions/validate-nix\n",
+        b"\xff\xfe ./.github/actions/validate-nix",
+    ],
+    ids=["a workflow the reader refuses", "a workflow that is not text"],
+)
+def test_a_workflow_that_names_a_validator_and_cannot_be_read_is_refused_naming_it(
+    tmp_path, content
+):
+    folder = tmp_path / ".github" / "workflows"
+    folder.mkdir(parents=True)
+    path = folder / "broken.yml"
+    if isinstance(content, bytes):
+        path.write_bytes(content)
+    else:
+        path.write_text(content, encoding="utf-8")
+    with pytest.raises(model().ModelError) as error:
+        modes().read_workflows(tmp_path)
+    assert "broken.yml" in str(error.value)
+
+
+@pytest.mark.parametrize("labels", ["[a]", "[1]", '[""]', '["windows-latest", 2]'])
+def test_run_hooks_runner_labels_that_are_not_a_list_of_names_are_refused(labels):
+    expression = RUN_HOOKS_TEMPLATE.replace("LABELS", labels)
+    with pytest.raises(model().ModelError) as error:
+        modes().run_hooks_holds(expression, {"os": "windows-latest"})
+    assert "runner labels" in str(error.value)
+
+
+def test_an_empty_list_of_runner_labels_runs_the_hooks_nowhere():
+    expression = RUN_HOOKS_TEMPLATE.replace("LABELS", "[]")
+    cell = {"os": "windows-latest", "python-version": "3.12"}
+    assert modes().run_hooks_holds(expression, cell) is False
+
+
+def test_a_validate_install_step_with_a_method_expression_of_its_own_is_refused():
+    step = {"with": {"method": "${{ inputs.method }}"}}
+    with pytest.raises(model().ModelError) as error:
+        modes()._runs_hooks(step, {"os": "windows-latest"})
+    assert "inputs.method" in str(error.value)
+
+
+def test_a_validate_install_step_runs_the_hooks_for_the_pre_commit_method_only():
+    m = modes()
+    guard = RUN_HOOKS_TEMPLATE.replace("LABELS", '["windows-latest"]')
+    leg = {"os": "windows-latest", "python-version": "3.12", "method": "pre-commit"}
+    step = {"with": {"method": "${{ matrix.method }}", "pre-commit-run-hooks": guard}}
+    assert m._runs_hooks(step, leg) is True
+    assert m._runs_hooks(step, {**leg, "method": "python-local"}) is False
+    assert m._runs_hooks({"with": {"method": "pre-commit"}}, leg) is False
+    assert m._runs_hooks({}, leg) is False
+
+
+# -- run modes ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "assignment",
+    [
+        '_OCI_RUNNER_CANDIDATES = "docker"',
+        "_OCI_RUNNER_CANDIDATES = []",
+        '_OCI_RUNNER_CANDIDATES = ["docker", 3]',
+        '_OCI_RUNNER_CANDIDATES = ["docker", ""]',
+    ],
+)
+def test_a_container_runtime_list_that_is_not_a_list_of_names_is_refused(
+    tree, assignment
+):
+    edit(tree, RUN_CONTAINER_PY, OCI_RUNNERS, assignment)
+    with pytest.raises(model().ModelError) as error:
+        modes().read_mode_inputs(tree, registers())
+    assert "_OCI_RUNNER_CANDIDATES" in str(error.value)
+
+
+def test_the_container_row_follows_the_order_of_the_runtimes_the_code_lists(tree):
+    edit(
+        tree,
+        RUN_CONTAINER_PY,
+        OCI_RUNNERS,
+        '_OCI_RUNNER_CANDIDATES = ["podman", "finch"]',
+    )
+    inputs = {item.value: item for item in modes().read_mode_inputs(tree, registers())}
+    assert inputs["container"].needs.endswith("podman or finch, tried in that order")
+
+
+def test_a_run_mode_with_no_provisioning_recipe_is_refused_naming_it(monkeypatch):
+    m = modes()
+    monkeypatch.delitem(m._MODE_PROVISIONS, "nix")
+    with pytest.raises(model().ModelError) as error:
+        m.read_mode_inputs(REPO_ROOT, registers())
+    assert "'nix'" in str(error.value)
+    assert "_MODE_PROVISIONS" in str(error.value)
+
+
+def test_declared_facts_for_a_mode_the_enumeration_lost_are_refused_naming_it(
+    monkeypatch,
+):
+    m = modes()
+    monkeypatch.setitem(m._MODE_FACTS, "remote", m._MODE_FACTS["nix"])
+    with pytest.raises(model().ModelError) as error:
+        m.read_mode_inputs(REPO_ROOT, registers())
+    assert "remote" in str(error.value)
+
+
+def test_a_refusal_of_the_scanner_reader_is_refused_naming_the_mode(monkeypatch):
+    shared = routes()
+
+    def failing(env, regs=None):
+        raise shared.RouteError("the register has no row for it")
+
+    monkeypatch.setattr(shared, "scanners_for", failing)
+    with pytest.raises(model().ModelError) as error:
+        modes().read_mode_inputs(REPO_ROOT, registers())
+    assert "the register has no row for it" in str(error.value)
+    assert "run mode" in str(error.value)
+
+
+def test_a_mode_for_which_the_reader_names_no_scanner_is_refused(monkeypatch):
+    shared = routes()
+    monkeypatch.setattr(
+        shared, "scanner_names", lambda _availability: shared.Names((), ())
+    )
+    with pytest.raises(model().ModelError) as error:
+        modes().read_mode_inputs(REPO_ROOT, registers())
+    assert "names no scanner" in str(error.value)
+
+
+def test_the_nix_sentence_about_the_cdk_extra_is_refused_when_the_reader_drops_it():
+    m = modes()
+
+    def availability(*reasons):
+        return SimpleNamespace(
+            rows=[SimpleNamespace(scanner="cdk-nag", reason=text) for text in reasons]
+        )
+
+    m._expect_nix_cdk(availability("it needs the cdk extra, which the shell lacks"))
+    for refused in (
+        availability("it is not installed"),
+        availability(),
+        availability("the cdk extra", "the cdk extra"),
+    ):
+        with pytest.raises(model().ModelError) as error:
+            m._expect_nix_cdk(refused)
+        assert "cdk-nag" in str(error.value)
+
+
+# -- the flake ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "fragment"),
+    [
+        ('let note = "never closed;\n', "a string that is never closed"),
+        ("let note = ''never closed;\n", "a string that is never closed"),
+        ('let note = "${ never closed', "an interpolation that is never closed"),
+        ("let /* never closed\n", "a comment that is never closed"),
+    ],
+)
+def test_a_flake_that_leaves_a_string_an_interpolation_or_a_comment_open_is_refused(
+    text, fragment
+):
+    with pytest.raises(model().ModelError) as error:
+        modes().flake_systems(text)
+    assert fragment in str(error.value)
+    assert "flake.nix: line 1" in str(error.value)
+
+
+def test_a_flake_refusal_names_the_line_the_open_string_began_on():
+    with pytest.raises(model().ModelError) as error:
+        modes().flake_systems('let\n  a = 1;\n  note = "never closed;\n')
+    assert "flake.nix: line 3" in str(error.value)
+
+
+def test_a_flake_systems_binding_through_an_attribute_path_is_refused():
+    with pytest.raises(model().ModelError) as error:
+        modes().flake_systems('{ lib.systems = [ "x86_64-linux" ]; }')
+    assert "attribute path" in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("text", "fragment"),
+    [
+        ("systems =", "the end of the file"),
+        ('systems = [ "x86_64-linux"', "never closed"),
+        ('systems = [ "x86_64-linux" ]', "the end of the file"),
+    ],
+)
+def test_a_flake_cut_off_inside_the_systems_binding_is_refused(text, fragment):
+    with pytest.raises(model().ModelError) as error:
+        modes().flake_systems(text)
+    assert fragment in str(error.value)
+
+
+def test_the_flake_lexer_reads_strings_and_comments_inside_an_interpolation():
+    text = (
+        'note = "${ builtins.toString "}" # } is not the end\n'
+        '  }";\n'
+        'systems = [ "x86_64-linux" ];\n'
+    )
+    assert modes().flake_systems(text) == ("x86_64-linux",)
+
+
+def test_a_quoted_systems_name_is_the_binding_too():
+    text = '{ "systems" = [ "x86_64-linux" ]; }'
+    assert modes().flake_systems(text) == ("x86_64-linux",)
+
+
+def test_a_runner_label_is_a_machine_of_one_nix_system():
+    m = modes()
+    assert m._runner_system("ubuntu-latest") == "x86_64-linux"
+    assert m._runner_system("ubuntu-24.04-arm") == "aarch64-linux"
+    assert m._runner_system("macos-15") == "aarch64-darwin"
+    assert m._runner_system("windows-latest") is None
+
+
+def test_a_runner_architecture_with_no_nix_word_is_refused(monkeypatch):
+    reader = ci_matrix()
+    monkeypatch.setitem(
+        reader.RUNNER_LABELS,
+        "ubuntu-riscv",
+        reader.RunnerLabel("ubuntu-riscv", "linux", "riscv64", None),
+    )
+    with pytest.raises(model().ModelError) as error:
+        modes()._runner_system("ubuntu-riscv")
+    assert "riscv64" in str(error.value)
+
+
+def test_a_nix_leg_on_a_system_the_flake_does_not_declare_is_refused_naming_it(tree):
+    flake = (
+        "{ outputs = { self }: let\n"
+        '  systems = [ "x86_64-linux" "aarch64-linux" ];\n'
+        "in { }; }\n"
+    )
+    (tree / FLAKE).write_text(flake, encoding="utf-8")
+    with pytest.raises(model().ModelError) as error:
+        modes().read_nix_inputs(tree)
+    assert "aarch64-darwin" in str(error.value)
+    assert FLAKE in str(error.value)
+
+
+# -- the wrappers ------------------------------------------------------------
+
+
+def test_a_script_that_cannot_be_read_is_refused_naming_it(tmp_path, tree):
+    m = modes()
+    with pytest.raises(model().ModelError) as error:
+        m.shebang_of(tmp_path, "missing.sh")
+    assert "missing.sh" in str(error.value)
+    (tree / "ash").unlink()
+    with pytest.raises(model().ModelError) as error:
+        m.read_wrapper_inputs(tree)
+    assert "ash" in str(error.value)
+
+
+# -- the sandbox -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("source", "fragment"),
+    [
+        ("ARCHES = {\n", "cannot be read as Python"),
+        ("OTHER = 1\n", "has no top-level assignment of ARCHES"),
+        ("ARCHES: dict\n", "has no top-level assignment of ARCHES"),
+        ("ARCHES = {}\nARCHES = {}\n", "assigns ARCHES more than once"),
+        ("ARCHES = [1, 2]\n", "ARCHES is not a table of architectures"),
+        ("ARCHES = {}\n", "ARCHES is not a table of architectures"),
+        ("ARCHES = {'x86_64': 1}\n", "is not a tuple that starts with the audit"),
+        ("ARCHES = {'x86_64': ()}\n", "is not a tuple that starts with the audit"),
+        ("ARCHES = {'x86_64': ('a',)}\n", "is not a tuple that starts with the audit"),
+        ("ARCHES = {1: (1,)}\n", "is not a tuple that starts with the audit"),
+    ],
+)
+def test_the_architecture_reader_refuses_what_is_not_a_table(
+    tmp_path, source, fragment
+):
+    planted = tmp_path / "landlock_exec.py"
+    planted.write_text(source, encoding="utf-8")
+    with pytest.raises(model().ModelError) as error:
+        modes().read_seccomp_arches(planted)
+    assert fragment in str(error.value)
+
+
+def test_the_architecture_reader_refuses_a_file_that_is_not_there(tmp_path):
+    with pytest.raises(model().ModelError) as error:
+        modes().read_seccomp_arches(tmp_path / "gone.py")
+    assert "gone.py" in str(error.value)
+
+
+def test_a_backend_no_sandbox_mode_selects_is_refused_naming_it(monkeypatch):
+    from automated_security_helper.utils.sandbox import backends
+
+    monkeypatch.setitem(backends.BACKENDS, "gvisor", backends.BACKENDS["bwrap"])
+    with pytest.raises(model().ModelError) as error:
+        modes().read_backend_inputs()
+    assert "gvisor" in str(error.value)
+
+
+def test_a_backend_with_no_declared_requirement_is_refused_naming_it(monkeypatch):
+    m = modes()
+    monkeypatch.delitem(m._BACKEND_FACTS, "firejail")
+    with pytest.raises(model().ModelError) as error:
+        m.read_backend_inputs()
+    assert "firejail" in str(error.value)
+
+
+def test_an_auto_order_that_names_no_backend_is_refused(monkeypatch):
+    from automated_security_helper.utils.sandbox import backends
+
+    monkeypatch.setitem(
+        backends.AUTO_ORDER, "linux", (*backends.AUTO_ORDER["linux"], "gvisor")
+    )
+    with pytest.raises(model().ModelError) as error:
+        modes().read_backend_inputs()
+    assert "AUTO_ORDER for linux" in str(error.value)
+    assert "gvisor" in str(error.value)
+
+
+def test_a_platform_the_table_has_no_word_for_is_refused_naming_it():
+    m = modes()
+    planted = m.BackendInput(
+        name="plan9fs", platforms=("plan9",), architectures=(), needs="a plan", auto=()
+    )
+    with pytest.raises(model().ModelError) as error:
+        m.sandbox_matrix([planted])
+    assert "plan9" in str(error.value)
+
+
+# -- the pre-commit hooks ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("manifest", "fragment"),
+    [
+        ("id: ash\n", "is not a list of hooks"),
+        ("[]\n", "is not a list of hooks"),
+        ("- ash\n", "hook 1 is not a mapping"),
+        ("- name: no id\n" + HOOK_BODY, "hook 1 has no usable id (None)"),
+        ("- id: Ash_Hook\n" + HOOK_BODY, "no usable id ('Ash_Hook')"),
+        ("- id: ash\n" + HOOK_BODY + "- id: ash\n" + HOOK_BODY, "'ash' is given twice"),
+        ("- id: ash\n  language: python\n", "the hook 'ash' has no entry"),
+        (
+            "- id: ash\n  entry: ashv3 --mode=precommit\n",
+            "the hook 'ash' has no language",
+        ),
+        ("- id: ash\n  entry: ''\n  language: python\n", "the hook 'ash' has no entry"),
+        (
+            "- id: ash\n" + HOOK_BODY + "  additional_dependencies: .[cdk]\n",
+            "not a list of names",
+        ),
+        (
+            "- id: ash\n" + HOOK_BODY + "  additional_dependencies: [1]\n",
+            "not a list of names",
+        ),
+        ("- id: [unclosed\n", "not valid YAML"),
+    ],
+)
+def test_a_hook_manifest_the_reader_cannot_use_is_refused(tree, manifest, fragment):
+    (tree / HOOKS).write_text(manifest, encoding="utf-8")
+    with pytest.raises(model().ModelError) as error:
+        modes().read_hook_inputs(tree)
+    assert fragment in str(error.value)
+
+
+def test_a_twin_hook_the_check_runs_is_refused(tree):
+    path = tree / PRE_COMMIT_SH
+    script = path.read_text(encoding="utf-8")
+    path.write_text(script + '\nrun_hook ash-simple-scan "$clean"\n', encoding="utf-8")
+    with pytest.raises(model().ModelError) as error:
+        modes().read_hook_inputs(tree)
+    assert "ash-simple-scan" in str(error.value)
+    assert "twin" in str(error.value)
+
+
+def test_a_hook_the_check_runs_and_the_manifest_lacks_is_refused(tree):
+    path = tree / PRE_COMMIT_SH
+    script = path.read_text(encoding="utf-8")
+    path.write_text(script + '\nrun_hook ash-ghost "$clean"\n', encoding="utf-8")
+    with pytest.raises(model().ModelError) as error:
+        modes().read_hook_inputs(tree)
+    assert "ash-ghost" in str(error.value)
+    assert "does not define" in str(error.value)
+
+
+def test_a_declared_check_for_a_hook_the_manifest_lost_is_refused(tree, monkeypatch):
+    m = modes()
+    monkeypatch.setitem(m._HOOK_CHECKS, "ash-ghost", m._HOOK_CHECKS["ash"])
+    with pytest.raises(model().ModelError) as error:
+        m.read_hook_inputs(tree)
+    assert "ash-ghost" in str(error.value)
+    assert "no longer defines" in str(error.value)
+
+
+def test_a_twin_of_a_hook_the_manifest_lacks_is_refused(tree, monkeypatch):
+    m = modes()
+    twin = dataclasses.replace(m._HOOK_CHECKS["ash-simple-scan"], twin_of="ash-ghost")
+    monkeypatch.setitem(m._HOOK_CHECKS, "ash-simple-scan", twin)
+    with pytest.raises(model().ModelError) as error:
+        m.read_hook_inputs(tree)
+    assert "ash-ghost" in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "key"),
+    [
+        (
+            TWIN_HEAD + TWIN_ENTRY,
+            TWIN_HEAD + TWIN_ENTRY.replace("--staged", "--staged --quiet"),
+            "entry",
+        ),
+        (
+            TWIN_HEAD + TWIN_ENTRY + "  language: python\n",
+            TWIN_HEAD + TWIN_ENTRY + "  language: system\n",
+            "language",
+        ),
+        (
+            "  pass_filenames: false\n  args: []\n# `language: python`, not",
+            "  pass_filenames: true\n  args: []\n# `language: python`, not",
+            "pass_filenames",
+        ),
+    ],
+)
+def test_a_twin_that_differs_from_its_original_is_refused_naming_the_key(
+    tree, old, new, key
+):
+    edit(tree, HOOKS, old, new)
+    with pytest.raises(model().ModelError) as error:
+        modes().read_hook_inputs(tree)
+    assert f"their {key} differ" in str(error.value)
+
+
+def test_a_mode_with_no_declared_host_needs_is_refused_naming_it(tree, monkeypatch):
+    m = modes()
+    monkeypatch.delitem(m._HOOK_NEEDS, "precommit")
+    with pytest.raises(model().ModelError) as error:
+        m.read_hook_inputs(tree)
+    assert "'precommit'" in str(error.value)
+    assert "_HOOK_NEEDS" in str(error.value)
+
+
+# -- the state phrases and the registry --------------------------------------
+
+
+def test_a_state_phrase_no_note_explains_is_refused(monkeypatch):
+    m = modes()
+    notes = {key: text for key, text in m._STATE_NOTES.items() if key != m.UNTESTED}
+    monkeypatch.setattr(m, "_STATE_NOTES", notes)
+    with pytest.raises(model().ModelError) as error:
+        m.nix_matrix(m.read_nix_inputs(REPO_ROOT))
+    assert m.UNTESTED in str(error.value)
+
+
+def _registry_with(tmp_path, text):
+    folder = tmp_path / "registry"
+    folder.mkdir()
+    (folder / "_matrix_destinations.py").write_text(text, encoding="utf-8")
+    return folder
+
+
+@pytest.mark.parametrize(
+    ("text", "fragment"),
+    [
+        ("PAGES = {}\n", "PAGES is not a tuple of entries"),
+        ("PAGES = ({'file': 'x.md'},)\n", "a PAGES entry has no sections"),
+        ("PAGES = ('x',)\n", "a PAGES entry has no sections"),
+        ("PAGES = ({'sections': 'run-modes'},)\n", "a PAGES entry has no sections"),
+        ("BLOCKS = ()\n", "has no top-level assignment of PAGES"),
+        ("PAGES = (\n", "cannot be read as Python"),
+    ],
+)
+def test_a_registry_the_collector_cannot_read_is_refused(tmp_path, text, fragment):
+    folder = _registry_with(tmp_path, text)
+    with pytest.raises(model().ModelError) as error:
+        modes().ModesCollector(registry_directory=folder).second_sources()
+    assert fragment in str(error.value)
+
+
+def test_a_section_that_is_not_a_name_is_left_out_of_what_a_page_renders(tmp_path):
+    folder = _registry_with(tmp_path, "PAGES = ({'sections': ('run-modes', 7)},)\n")
+    sources = modes().ModesCollector(registry_directory=folder).second_sources()
+    assert [source.matrix for source in sources] == ["run-modes"]
