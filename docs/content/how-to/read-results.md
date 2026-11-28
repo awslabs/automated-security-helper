@@ -295,7 +295,10 @@ do not list it. It shows in three places:
 - The SARIF ASH writes. The repair is a warning notification on the scanner's run, and a
   warning fails no scan. A bill of materials has no run, so syft's repairs are in the
   other two places only.
-- `ash.log`. One warning per scanner and target.
+- `ash.log`. One warning each time a scanner runs on a target, so one per scanner and
+  target. zizmor can audit a target in several batches and logs one warning per batch,
+  each counting only that batch. The record in the results JSON is the target's total
+  over its batches.
 
 Each repair is named by kind and by where it was, as field names and list positions. The
 record never holds a value from the report, a path, a host or a user name.
@@ -305,8 +308,13 @@ cannot repair without guessing, such as a missing message or a severity level th
 does not allow, ASH leaves that one result out and keeps the rest of the report. For
 syft's bill of materials the part left out is a component, and the line says so. A
 report that is damaged outside its results, such as a run that names no tool, is still
-refused whole: the scanner is `ERROR` and its row carries no `output_left_out` record,
-since nothing of the report was kept. The `output_left_out` record counts a result left
+refused whole: the scanner is `ERROR`. When the scan itself fails on such a report, the
+row carries no `output_left_out` record, since nothing of the report was kept.
+cfn-guard, cfn-lint, cfn-nag and hadolint read a report for each template or chunk of
+templates, and refuse only that one report: its templates are recorded as not
+evaluated, and the record of the other reports they read stays. A report that ASH's own
+grading refuses after the scan returned keeps its record as well. The
+`output_left_out` record counts a result left
 out under `left_out`; a scanner that audits one target in several batches or lockfiles
 has one record for the target. The text, Markdown and HTML reports list one line for
 each such scanner, under "Scanner output ASH could not read", whatever its status is and
@@ -321,14 +329,17 @@ Scanner output ASH could not read:
 A result that is left out may have been the only finding, or the only one at or above the
 threshold, so the rest of the report cannot show the scan was clean. ASH grades the row
 the way it grades a target no rule was evaluated against. A `PASSED` or `SKIPPED` row
-becomes `ERROR`, with `error_reason_code` set to `output_left_out` and the same sentence
-as its `error_reason`. A `FAILED` row stays `FAILED`: its findings are real, and the line
-says what else was lost. A scanner whose report only needed repairs keeps the status its
-findings give.
+becomes `ERROR`, with `error_reason_code` set to `output_left_out`. Its `error_reason` is
+the sentence of the first target that left results out, the source target's before the
+converted target's, so it is the line's sentence when only one target did. When both
+did, the line gives the total over both and the `error_reason` gives that one target's
+own counts. A `FAILED` row stays `FAILED`: its findings are real, and the line says what
+else was lost. A scanner whose report only needed repairs keeps the status its findings
+give.
 
 The reason code for this is `output_left_out`: ASH left out some results its tool
 reported, which it could not read. An `ERROR` row with this code is also listed under
-"Scanners that did not run", with the same sentence.
+"Scanners that did not run", with its `error_reason`.
 
 ## The `ash results` command group {#results-group}
 

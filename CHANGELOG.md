@@ -258,9 +258,10 @@
   cdk-nag and actionlint, and checkov's JSON side report) keep a finding whose
   advisory title is not text, whose link is not absolute, whose line is below 1 or
   whose file name is not valid Unicode. Each repair is counted by kind and by where it
-  was (field names and list positions, never a value, a path or a name), said once per
-  target in a warning in the log, and carried as a warning notification on the
-  scanner's run in the SARIF ASH writes, which fails no scan. An SBOM has no run, so
+  was (field names and list positions, never a value, a path or a name), said in a
+  warning in the log each time a scanner runs on a target (zizmor, which can audit a
+  target in several batches, logs one per batch), and carried as a warning
+  notification on the scanner's run in the SARIF ASH writes, which fails no scan. An SBOM has no run, so
   syft's repairs are in the log and on the scanner's record. A part that would change
   what a finding says or how severe it is (a level, a kind, a suppression, a message, a
   component's type or name) is not guessed at: the report is refused as before, and
@@ -285,7 +286,9 @@
   the line is one total over the scanner's targets that left results out. The scanner's
   `output_left_out` record in `ash_aggregated_results.json` holds the counts by kind and
   where the parts were, as field names and list positions, never a value or a path. A
-  report that is refused whole leaves no such record. Repairs that keep every finding
+  scan that fails on a report it refuses whole leaves no such record; cfn-guard,
+  cfn-lint, cfn-nag and hadolint refuse only the one template's or chunk's report they
+  could not read, and keep the record of the others. Repairs that keep every finding
   change no status and are not listed in the human reports.
 
 - **`Invoke-ASH` now matches `./ash` and the `ash` CLI on two container-run details.**
