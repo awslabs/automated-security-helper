@@ -2747,15 +2747,11 @@ def _parse_text_by_format(path: Path, text: str) -> Any:
     if is_json_file(path):
         return _json_document(text)
     if is_toml_file(path):
+        # A file truncated to nothing, or left with only comments, parses to an
+        # empty document. This parser says nothing of it: the chain walk does
+        # (``_report_no_settings``), where it knows whether the file is the root
+        # or a base and how the walk names it.
         document = _toml_document(path, text)
-        if isinstance(document, dict) and not document and not is_pyproject(path):
-            # A file truncated to nothing, or left with only comments, parses
-            # and loads the defaults. The settings it held are gone, so say so
-            # (a pyproject.toml without an ash table has its own refusal).
-            _log_merge_report(
-                f"{describe_config_path(path)} holds no settings, so the "
-                "defaults apply."
-            )
         try:
             return _resolve_toml_env(document)
         except ASHConfigSourceError as exc:
@@ -3665,8 +3661,9 @@ class _Dropped:
     count: int = 0
     total: int = 0
     positions: Tuple[int, ...] = ()
-    #: A spelling folded away: the one left out, the one read, and the keys the
-    #: left-out value set (empty when it is not a mapping).
+    #: A spelling folded away: the one left out, the one read, and the keys of
+    #: the left-out mapping that are lost (those the one read does not set, or
+    #: sets to another value); empty when the left-out value is not a mapping.
     spelling: str = ""
     kept: str = ""
     keys: Tuple[str, ...] = ()
@@ -3683,6 +3680,13 @@ def _fold(
     ``pairs`` holds each spelling the document writes with its value. The
     spellings a whole setting leaves out are appended to ``found``, except one
     that sets nothing or sets what the spelling the model reads sets.
+
+    When the spelling left out and the one read both hold a mapping, the model
+    still reads every key of the first that the second sets to the same value,
+    so only the other keys are left out: those the read mapping lacks and those
+    it sets to another value. They are the keys the report names, in the order
+    the left-out mapping writes them, and a mapping with none leaves nothing
+    out. A key is compared as written, with the value it holds.
     """
     if setting.whole:
         if found is not None and len(pairs) > 1:
@@ -3694,9 +3698,18 @@ def _fold(
                     or (isinstance(value, dict) and not value)
                 ):
                     continue
-                keys = (
-                    tuple(str(key) for key in value) if isinstance(value, dict) else ()
-                )
+                if isinstance(value, dict) and isinstance(kept_value, dict):
+                    keys = tuple(
+                        str(key)
+                        for key, held in value.items()
+                        if key not in kept_value or kept_value[key] != held
+                    )
+                    if not keys:
+                        continue
+                elif isinstance(value, dict):
+                    keys = tuple(str(key) for key in value)
+                else:
+                    keys = ()
                 found.append(
                     _Dropped(
                         where + (setting.written,),
@@ -4044,6 +4057,41 @@ def _report_chain_drops(
                 f"{remedy}."
             )
         _log_merge_report(_redacted_report(text, values))
+
+
+def _report_no_settings(
+    state: "_ChainState", file: Path, extended_by: Optional[Path] = None
+) -> None:
+    """Say that a TOML file of the chain holds no settings: it is empty, or
+    holds only comments.
+
+    The settings it held are gone, so the walk says so. It names the file as it
+    names every file of the chain (``state.shown``), so a base whose path came
+    from the environment is ``<value>`` and the path the variable chose is not
+    printed.
+
+    What is left depends on where the file stands. A root that holds nothing
+    leaves the defaults. A base that holds nothing adds no setting, and the
+    settings of the file that extends it (``extended_by``) still apply, so the
+    defaults are not what is read there. ``extended_by`` is None for the root.
+
+    Nothing is said while the literal reader walks the chain
+    (``_report_chain_drops``): that reads the files as written, for a record or
+    a rewrite, and no scan reads its result. The text goes through
+    ``_log_merge_report``, which logs a text once while one resolution runs, so
+    a file the walk reads twice is reported once.
+    """
+    if state.reader is read_config_file_literally:
+        return
+    if extended_by is None:
+        text = f"{state.shown(file)} holds no settings, so the defaults apply."
+    else:
+        text = (
+            f"Base config {state.shown(file)}, extended by "
+            f"{state.shown(extended_by)}, holds no settings, so it adds none "
+            "and the settings of the file that extends it apply."
+        )
+    _log_merge_report(text)
 
 
 def _unescape(segment: str) -> str:
@@ -5484,6 +5532,18 @@ def _resolve(
         held_text = state.texts.get(real)
         if held_text is not None and text_reads_the_environment(parsed_as, held_text):
             raise _environment_read_refusal(state.shown(real))
+
+    if (
+        isinstance(data, dict)
+        and not data
+        and is_toml_file(parsed_as)
+        and not is_pyproject(parsed_as)
+    ):
+        # A TOML file truncated to nothing, or left with only comments, parses
+        # and loads no setting (a pyproject.toml without an ash table has its
+        # own refusal). Said here, not where the file is parsed, so it is named
+        # as every file of this walk is, and as a root or as a base.
+        _report_no_settings(state, real, stack[-1] if stack else None)
 
     # Each known plugin's section keyed by its declared spelling, before this
     # file's references are recorded and before the merge below: the record,
