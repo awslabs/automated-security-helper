@@ -1,13 +1,10 @@
 """Builders for out-of-spec input: one element of a valid fixture made wrong.
 
-Pure functions. Nothing here reaches the network or starts a process; the only
-I/O is write_text and write_bytes. Import by dotted path:
+The builders are pure. write_text, write_bytes and example_dir (a new directory
+under tmp_path) are the only I/O; nothing here reaches the network or starts a
+process. Import by dotted path:
 
     from tests.unit.data_loss.dl_kit.dl_mutations import json_text_with_repeated_member
-
-Never write a backslash-u or backslash-x escape in this lane's sources with the
-Write tool (it turns the escape into the character): build such text with
-chr() and bytes([...]), or with json_escape_of.
 """
 
 import copy

@@ -12,14 +12,14 @@ logger at WARNING into caplog. Plain caplog sees nothing from that logger.
 import logging
 import operator
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
+from typing import Any, Callable, Iterable, Mapping, NoReturn, Optional, Sequence
 
 import pytest
 
 from tests.unit.data_loss.dl_kit.dl_mutations import CANARY
 
 
-def _fail(message: str) -> None:
+def _fail(message: str) -> NoReturn:
     raise AssertionError(message)
 
 
@@ -65,7 +65,6 @@ def assert_ash_warning_naming(capture: Any, *needles: str) -> logging.LogRecord:
         "no WARNING or higher record from the ash logger names "
         f"{list(needles)!r}; seen: {_seen(found)}"
     )
-    raise AssertionError  # unreachable; keeps the return type honest
 
 
 def assert_not_echoed(texts: Iterable[str], value: str = CANARY) -> None:
