@@ -41,7 +41,7 @@
       DeprecationWarning: 'ash report' is deprecated and is removed in 4.0. Use 'ash results report' instead; 'ash report' keeps its current behavior until then.
       Usage: ash [OPTIONS] COMMAND [ARGS]...
       Try 'ash --help' for help.
-      Error: 'ash report' does not take --source-dir, given before it (see 'ash report --help'). Options given before a subcommand are passed to it only when it takes them: drop it, give it after a subcommand that takes it, or run 'ash scan fs' with it.
+      Error: 'ash report' does not take --source-dir, given before it (see 'ash report --help'). Options given before a subcommand are passed to it only when it takes them: drop it, give it after a subcommand that takes it, or run 'ash scan fs <path>'.
   
     ''',
     'stdout': '',
