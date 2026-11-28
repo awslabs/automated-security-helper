@@ -137,9 +137,13 @@ def _resolve_scan_params(argv: list[str]) -> dict[str, Any]:
 
 
 #: What the gate's probe of ``ash scan --help`` is answered with: an ASH that has
-#: the completeness option. test_codecommit_gate_completeness_probe.py covers the
-#: other answers.
-SCAN_HELP = "  --fail-on-incomplete-scanners / --no-fail-on-incomplete-scanners\n"
+#: the completeness option and ``--no-honor-ignore-files``, as this repository's
+#: does. test_codecommit_gate_completeness_probe.py covers the other answers, and
+#: section 4 below an ASH that has the first and not the second.
+SCAN_HELP = (
+    "  --fail-on-incomplete-scanners / --no-fail-on-incomplete-scanners\n"
+    "  --honor-ignore-files / --no-honor-ignore-files\n"
+)
 
 
 def _capture_argv(gate, monkeypatch, tmp_path) -> list[list[str]]:
@@ -1324,3 +1328,96 @@ def test_the_deployed_cdk_gate_turns_the_trees_ignore_files_off(tmp_path):
                 if isinstance(node, ast.Constant) and isinstance(node.value, str)
             }
         assert "--no-honor-ignore-files" in argv_strings, (name, sorted(argv_strings))
+
+
+#: An ``ash scan`` with the completeness option and without
+#: ``--no-honor-ignore-files``, as ASH's commits between the two options have. Those
+#: still collect an option they do not know, so the gate's flag would be dropped
+#: without an error and the pull request's own ignore files would still choose what
+#: is scanned.
+SCAN_HELP_WITHOUT_IGNORE_FILES = (
+    "  --fail-on-incomplete-scanners / --no-fail-on-incomplete-scanners\n"
+)
+
+
+def _answer_help_without_the_ignore_file_option(gate, monkeypatch) -> None:
+    """Answer the help probe without ``--no-honor-ignore-files``; fail on a scan.
+
+    ``pytest.fail`` is load-bearing, as in the refused extra arg test above:
+    ``handler`` absorbs an ``Exception`` from the scan, and ``Failed`` is not one.
+    The variables that point the scan at another config or extra arguments are
+    cleared, so a value inherited from the environment cannot refuse it first.
+    """
+
+    def _fake_run(argv, cwd=None, env=None):
+        if list(argv) == ["ash", "scan", "--help"]:
+            return SimpleNamespace(
+                returncode=0, stdout=SCAN_HELP_WITHOUT_IGNORE_FILES, stderr=""
+            )
+        pytest.fail(f"the scan ran on an ASH without --no-honor-ignore-files: {argv}")
+
+    monkeypatch.setattr(gate, "_run", _fake_run)
+    for name in ("ASH_BASE_CONFIG_SSM_PARAMETER", "ASH_CONFIG", "ASH_SCAN_EXTRA_ARGS"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_an_ash_without_the_ignore_file_option_is_refused_before_it_scans(
+    gate, monkeypatch, tmp_path
+):
+    """An image that would drop the option is refused, naming it, before any scan."""
+    _answer_help_without_the_ignore_file_option(gate, monkeypatch)
+    monkeypatch.setattr(gate, "WORK_ROOT", tmp_path / "ash-gate")
+
+    with pytest.raises(RuntimeError, match="--no-honor-ignore-files"):
+        gate.run_scan(tmp_path / "src", "low", True)
+
+
+def test_that_refusal_reaches_the_pull_request_naming_the_option_and_revokes(
+    gate, monkeypatch, tmp_path
+):
+    """The refusal takes the completeness check's path: comment, error, REVOKE."""
+    client = _FakeCodeCommit()
+    monkeypatch.setattr(
+        gate.boto3,
+        "client",
+        lambda service, *a, **k: (
+            client
+            if service == "codecommit"
+            else pytest.fail(f"unexpected boto3 client requested: {service}")
+        ),
+    )
+    monkeypatch.setattr(gate, "WORK_ROOT", tmp_path / "ash-gate")
+    monkeypatch.setattr(gate, "clone_source", lambda *a, **k: tmp_path / "src")
+    _answer_help_without_the_ignore_file_option(gate, monkeypatch)
+    monkeypatch.setenv("ASH_MANAGE_APPROVAL_STATE", "true")
+    monkeypatch.setenv("AWS_REGION", "us-east-1")
+
+    result = gate.handler(
+        {
+            "detail": {
+                "pullRequestId": "7",
+                "repositoryNames": ["repo"],
+                "sourceCommit": "a" * 40,
+                "destinationCommit": "b" * 40,
+                "sourceReference": "refs/heads/feature",
+                "revisionId": "rev-1",
+            }
+        },
+        object(),
+    )
+
+    assert result["outcome"] == "error", result
+    assert [call["approvalState"] for call in client.approval_calls] == ["REVOKE"]
+    body = client.comments[0]["content"]
+    assert "--no-honor-ignore-files" in body, body
+
+
+def test_control_an_ash_with_both_options_scans(gate, monkeypatch, tmp_path):
+    """Control: an ASH whose help lists both options is scanned."""
+    assert "--fail-on-incomplete-scanners" in SCAN_HELP
+    assert "--no-honor-ignore-files" in SCAN_HELP
+    captured = _capture_argv(gate, monkeypatch, tmp_path)
+
+    gate.run_scan(tmp_path / "src", "low", True)
+
+    assert len(captured) == 1, captured

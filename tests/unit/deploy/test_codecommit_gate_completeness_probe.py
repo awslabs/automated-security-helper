@@ -42,13 +42,17 @@ GATE_PATH = (
 )
 
 FLAG = "--fail-on-incomplete-scanners"
+#: This repository's ASH lists both options the gate asks for. An ASH without
+#: ``--no-honor-ignore-files`` is tested in test_codecommit_gate_fails_closed.py.
 HELP_WITH_FLAG = (
     f"Usage: ash scan [OPTIONS]\n  --source-dir PATH\n  {FLAG} / --no-{FLAG[2:]}\n"
+    "  --honor-ignore-files / --no-honor-ignore-files\n"
 )
 HELP_WITHOUT_FLAG = "Usage: ash scan [OPTIONS]\n  --source-dir PATH\n  --config PATH\n"
 #: What rich prints when colour is forced: each dash of an option name styled apart.
 HELP_COLOURED = (
     "\x1b[1;36m-\x1b[0m\x1b[1;36m-fail\x1b[0m\x1b[1;36m-on-incomplete-scanners\x1b[0m\n"
+    "\x1b[1;36m-\x1b[0m\x1b[1;36m-no\x1b[0m\x1b[1;36m-honor-ignore-files\x1b[0m\n"
 )
 
 
