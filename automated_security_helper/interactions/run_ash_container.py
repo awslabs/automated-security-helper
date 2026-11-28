@@ -4720,14 +4720,69 @@ def container_input_refusal(
     return None
 
 
-#: Why a non-empty deprecated ``scanners`` list is refused at the container
-#: hand-off: run_ash_scan hands the names over as only_scanners or add_scanners
-#: (legacy_scanner_spelling), spelled for the meaning they have on the host, and
-#: the scan inside would print the deprecation line a second time for --scanners.
+#: Why the runner command builder refuses a non-empty deprecated ``scanners``
+#: list: its callers hand the names over as only_scanners or add_scanners
+#: (legacy_scanner_spelling, _legacy_scanners_as_flags), spelled for the meaning
+#: they have on the host, and the scan inside would print the deprecation line a
+#: second time for --scanners.
 _LEGACY_SCANNERS_REFUSAL = (
     "The container hand-off never forwards --scanners: pass the names as "
     "only_scanners or add_scanners."
 )
+
+
+def _legacy_scanners_as_flags(
+    scanners: List[str],
+    only_scanners: List[str] | None,
+    add_scanners: List[str] | None,
+    *,
+    source_dir: str | Path,
+    output_dir: str | Path,
+    config: str | None,
+    config_overrides: List[str],
+) -> tuple[List[str] | None, List[str] | None]:
+    """``(only_scanners, add_scanners)`` that carry a direct caller's deprecated list.
+
+    ``run_ash_container(scanners=[...])`` handed the names to the inner scan in
+    3.8.0. The inner scan is not handed ``--scanners`` now (it would print the
+    deprecation line a second time), so the names cross as the flag that keeps the
+    meaning they have on the host, as Nix mode's inner argv spells them
+    (``run_ash_scan.legacy_scanner_spelling``, over the options of this call):
+    ``--add-scanners`` when the host's ``default_scanners`` names scanners, which
+    the list then adds to, and ``--only-scanners`` otherwise, where it is the
+    whole selection. Beside ``only_scanners`` or ``add_scanners`` the list is
+    refused, in the words ``run_ash_scan`` uses for each pair. An empty list
+    carries nothing.
+    """
+    if not scanners:
+        return only_scanners, add_scanners
+    if only_scanners is not None:
+        raise ValueError(
+            "only_scanners cannot be combined with scanners, which is deprecated: "
+            "only_scanners already states the whole selection."
+        )
+    if add_scanners:
+        raise ValueError(
+            "scanners cannot be combined with add_scanners: scanners is deprecated "
+            "and states the whole selection outside precommit mode. Use "
+            "only_scanners for the whole selection, or move every name to "
+            "add_scanners."
+        )
+    # Imported in the call: run_ash_scan imports this module when it loads.
+    from automated_security_helper.interactions.run_ash_scan import (
+        ScanOptions,
+        legacy_scanner_spelling,
+    )
+
+    options = ScanOptions(
+        source_dir=Path(source_dir),
+        output_dir=Path(output_dir),
+        config=config,
+        config_overrides=list(config_overrides),
+    )
+    if legacy_scanner_spelling(options) == "--add-scanners":
+        return only_scanners, list(scanners)
+    return list(scanners), add_scanners
 
 
 @_reading_chain_files_once
@@ -5474,10 +5529,19 @@ def run_ash_container(
         config_overrides = []
     if scanners is None:
         scanners = []
-    # Refused before anything is built: the container hand-off never forwards the
-    # deprecated list (_LEGACY_SCANNERS_REFUSAL).
-    if scanners:
-        raise ValueError(_LEGACY_SCANNERS_REFUSAL)
+    # Before anything is built: the inner scan is never handed --scanners, so the
+    # deprecated list crosses as the flag that keeps its meaning on the host, and
+    # beside only_scanners or add_scanners it is refused (_legacy_scanners_as_flags).
+    only_scanners, add_scanners = _legacy_scanners_as_flags(
+        scanners,
+        only_scanners,
+        add_scanners,
+        source_dir=source_dir,
+        output_dir=output_dir,
+        config=config,
+        config_overrides=config_overrides,
+    )
+    scanners = []
     if exclude_scanners is None:
         exclude_scanners = []
     if output_formats is None:
