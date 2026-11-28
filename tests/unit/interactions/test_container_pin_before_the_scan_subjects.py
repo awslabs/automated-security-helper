@@ -10,6 +10,12 @@ pin named, and no runner command is started. A build that runs no scan (``--no-r
 none, so neither is refused. A branch, a full commit id, ``LOCAL`` and a version
 without the ``v`` of a release tag are not judged: only their build says which ASH
 they hold.
+
+An image built from such a revision that rejects the command still ends at the usage
+error of the scan inside (exit 2 with no results file, reported as exit 3). That
+advice names the ``--ash-revision-to-install`` the image was built from, and calls
+the refused word a command or an option, since the word a 3.8 image refuses is the
+subject ``fs``.
 """
 
 from __future__ import annotations
@@ -288,3 +294,131 @@ def test_a_workspace_scan_pinned_before_3_9_is_refused_too(
     assert ended.value.code == 3
     assert container_calls == [], "the scan went on to build the image and run it"
     assert _refusal("v3.8.0") in _words(capsys.readouterr().out)
+
+
+#: The command the stand-in container was given: the subject an ASH before 3.9
+#: lacks, and no mark of a newer ASH.
+_INNER = (
+    "/nonexistent/ash-test/docker",
+    "run",
+    "--rm",
+    "automated-security-helper:non-root",
+    "ash",
+    "scan",
+    "fs",
+    "/src",
+    "--output-dir",
+    "/out",
+)
+
+#: The rebuild advice of a run whose image no pin built, as it was before.
+_REBUILD = (
+    "Rebuild the image from this ASH (run without --no-build, or rebuild the image "
+    "ASH_IMAGE_NAME names)."
+)
+
+#: The cause when no mark names the refused word.
+_A_COMMAND_OR_OPTION = (
+    "the image may be from an older ASH that does not accept a command or option "
+    "this ASH passes it"
+)
+
+
+def _rebuild_from(revision: str) -> str:
+    """The rebuild advice of a run whose image ``revision`` built."""
+    return (
+        f"Rebuild the image from this ASH: --ash-revision-to-install {revision} built "
+        "it, so leave the option out, or pin a revision from this ASH's release line."
+    )
+
+
+@pytest.fixture
+def usage_error(monkeypatch) -> Dict[str, Any]:
+    """The container starts and exits 2 without a results file, which is how an
+    older ASH's command line rejects the arguments it was given."""
+    seen: Dict[str, Any] = {"args": list(_INNER), "calls": []}
+
+    def stand_in(**kwargs):
+        seen["calls"].append(kwargs)
+        return create_completed_process(
+            args=list(seen["args"]),
+            returncode=2,
+            stdout="",
+            stderr="Usage: ash ...\n",
+        )
+
+    monkeypatch.setattr(ras, "run_ash_container", stand_in)
+    return seen
+
+
+@pytest.mark.parametrize(
+    "revision",
+    [
+        pytest.param("main", id="a-branch"),
+        pytest.param("release/3.8", id="a-branch-of-an-older-line"),
+    ],
+)
+def test_the_usage_error_names_the_pin_the_image_was_built_from(revision, usage_error):
+    """Not a release tag, so not refused up front: the image is built, rejects the
+    command, and the advice names the pin and says what to pin instead, not only to
+    run without --no-build, which this run already did."""
+    result = _invoke(*_SCAN_FS, "--ash-revision-to-install", revision)
+
+    [call] = usage_error["calls"]
+    assert call["build"] is True
+    assert result.exit_code == 3, result.output
+    words = _words(result.output)
+    assert _rebuild_from(revision) in words
+    assert _A_COMMAND_OR_OPTION in words
+    assert _REBUILD not in words
+
+
+def test_the_usage_error_names_the_mark_and_the_pin(usage_error):
+    """A mark a newer ASH passes is still named as the cause, and the pin that
+    built the image as the remedy."""
+    usage_error["args"] = [*_INNER, rac.CONFIG_FROM_SCANNED_REPOSITORY_FLAG]
+
+    result = _invoke(*_SCAN_FS, "--ash-revision-to-install", "main")
+
+    assert result.exit_code == 3, result.output
+    words = _words(result.output)
+    assert (
+        "the image was built from an older ASH that does not accept "
+        f"{rac.CONFIG_FROM_SCANNED_REPOSITORY_FLAG}, which this ASH passes it"
+    ) in words
+    assert _rebuild_from("main") in words
+
+
+def test_without_a_pin_the_usage_error_calls_the_refused_word_a_command_or_option(
+    usage_error,
+):
+    """The word an image before 3.9 refuses is the subject ``fs``, not an option."""
+    result = _invoke(*_SCAN_FS, "--no-build")
+
+    assert result.exit_code == 3, result.output
+    words = _words(result.output)
+    assert _A_COMMAND_OR_OPTION in words
+    assert _REBUILD in words
+    assert "--ash-revision-to-install" not in words
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        pytest.param(("--ash-revision-to-install", "LOCAL"), id="LOCAL-is-this-ash"),
+        pytest.param(
+            ("--no-build", "--ash-revision-to-install", "main"),
+            id="no-build-installs-no-pin",
+        ),
+    ],
+)
+def test_a_pin_that_built_no_image_of_another_ash_is_not_named(argv, usage_error):
+    """Control: LOCAL builds this ASH's own source tree, and --no-build builds
+    nothing, so neither image was built from a pin, and the advice is the rebuild it
+    gives with none."""
+    result = _invoke(*_SCAN_FS, *argv)
+
+    assert result.exit_code == 3, result.output
+    words = _words(result.output)
+    assert _REBUILD in words
+    assert "built it, so leave the option out" not in words
