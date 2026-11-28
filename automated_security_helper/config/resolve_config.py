@@ -4919,9 +4919,9 @@ def trusted_base_config(
     that config was the base. A file in a checkout other than the scanned one
     also keeps what it sets that only restricts (``keep_restrictions``: a
     lowered archive limit, a no-usage-data scanner option, a network list as a
-    limit, each operator floor it narrows); a file an MCP client delivered keeps
-    nothing, so its base is the
-    defaults and the mode. *default_outside* says the same of ASH_CONFIG's
+    limit, each operator floor it narrows, a list only to what both lists admit); a
+    file an MCP client delivered keeps nothing, so its base is the defaults and the
+    mode. *default_outside* says the same of ASH_CONFIG's
     file, which *default_in_tree* counts although the trees hold none of it
     (it is in a checkout, or delivered): the base is the defaults with the
     mode ASH_CONFIG's config set, and with its restrictions unless

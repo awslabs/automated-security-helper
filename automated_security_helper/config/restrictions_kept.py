@@ -34,8 +34,11 @@ let a file the repository wrote set, because they cannot widen anything:
   check it turns on or a prefix list it narrows, trivy-repo's ``scanners`` without
   ``misconfig`` or ``vuln``, guarddog's ``verify`` or syft's sdist harvest off, a
   lower ``max_sdist_mb``. The base is held to each the way a config that is not the
-  operator's is held to the base, so it only narrows. The options that choose rather
-  than restrict (trivy-repo's ``module_dir``, actionlint's programs, cfn-guard's
+  operator's is held to the base, except that a list never takes the file's: a prefix
+  list keeps what both lists admit, trivy-repo's ``scanners`` keeps the base's entries
+  the file's list leaves in, and where nothing is left the base keeps its own list.
+  So the base only narrows. The options that choose rather than restrict (trivy-repo's
+  ``module_dir``, actionlint's programs, cfn-guard's
   ``rules_paths``, trivy's ``scanners``) are not kept: a file in a checkout cannot
   choose them for the base.
 Every other setting of the file falls to the defaults with its grants.
@@ -130,9 +133,16 @@ Limits
   settings (the file's own sandbox section, the operator's overrides) do not
   carry a private attribute. An operator override of ``network_scanners``
   replaces the limit, as an override replaces the other base values.
-- An operator file outside every checkout whose chain extends a file inside one is a
-  file in a checkout for the base (``trusted_base_config``), so only what its chain
-  writes that narrows is kept; a looser value its own file writes is not.
+- An operator file outside every checkout whose chain extends a file in another
+  checkout is a file in a checkout for the base (``trusted_base_config``), so only
+  what its chain writes that narrows is kept; a looser value its own file writes is
+  not. When the extended file is in the scanned tree, nothing of that chain is kept
+  for the base, which is the defaults or ``ASH_CONFIG``'s config; the floors' view
+  gives the operator's own values only where that chain is the configuration's own.
+- Where a file in another checkout writes a prefix list or trivy-repo's ``scanners``
+  list that shares nothing with the base's, the base keeps its own list, so that
+  file's narrowing of the list is lost: an empty list would admit every address, or
+  give trivy its own default.
 - The operator's own chain files' ``patch`` operations are not read for the floors,
   so a floored value only such an operation wrote is held as not the operator's,
   which errs toward the narrower value. A chain the configuration does not hold
@@ -250,16 +260,19 @@ def _keep_floors(base: "AshConfig", source: "AshConfig") -> None:
     """Hold *base* to each operator floor *source* wrote, in the direction that narrows.
 
     The floors run with *base* in the config's place and what *source* wrote in the
-    operator's place, so every rule only narrows *base*: a plugin turned off,
-    ``offline: true``, an mcp-config check turned on or a prefix list narrowed,
-    trivy-repo's ``scanners`` without ``misconfig`` or ``vuln``, guarddog's ``verify``
-    or syft's sdist harvest off, a lower ``max_sdist_mb``. Only what *source* wrote
-    counts, because *base* can be the config of ``ASH_CONFIG`` and a default the file
-    never wrote must not lower what that file set. The options that choose rather
-    than restrict (``OPERATOR_SET``, ``OPERATOR_LIST``) are left out: carried, they
-    would become the trusted base's values, which ``set_by_operator`` takes as the
-    operator's, so a file in a checkout would choose them. The names the steps return
-    are not wanted: nothing is warned about here.
+    operator's place, with ``narrow_only`` set, so every rule only narrows *base*.
+    The list rules never take *source*'s list: a prefix list keeps the addresses both
+    lists admit, trivy-repo's ``scanners`` the base's entries *source*'s list leaves
+    in, and where nothing is left *base* keeps its own. The floors are: a plugin
+    turned off, ``offline: true``, an mcp-config check turned on or a prefix list
+    narrowed, trivy-repo's ``scanners`` without ``misconfig`` or ``vuln``, guarddog's
+    ``verify`` or syft's sdist harvest off, a lower ``max_sdist_mb``. Only what
+    *source* wrote counts, because *base* can be the config of ``ASH_CONFIG`` and a
+    default the file never wrote must not lower what that file set. The options that
+    choose rather than restrict (``OPERATOR_SET``, ``OPERATOR_LIST``) are left out:
+    carried, they would become the trusted base's values, which ``set_by_operator``
+    takes as the operator's, so a file in a checkout would choose them. The names the
+    steps return are not wanted: nothing is warned about here.
     """
     from automated_security_helper.config.client_scanner_exclusions import (
         _scanner_sections,
@@ -278,10 +291,14 @@ def _keep_floors(base: "AshConfig", source: "AshConfig") -> None:
         for key, section in _scanner_sections(source, scanner):
             written = _written(source, key, section, parts, floor)
             if written is not _MISSING:
-                _hold_floor(base, [], scanner, option, floor, written, extra)
+                _hold_floor(
+                    base, [], scanner, option, floor, written, extra, narrow_only=True
+                )
     for key, section in _plugin_sections(source.scanners):
         if _wrote_offline(source, key, section):
-            _hold_floor(base, [], key, "offline", _OFFLINE, True, extra)
+            _hold_floor(
+                base, [], key, "offline", _OFFLINE, True, extra, narrow_only=True
+            )
 
 
 def _wrote_off(config: "AshConfig", kind: PluginKind, key: str, section: Any) -> bool:
@@ -555,7 +572,11 @@ def _turn_off(
 #: the operator's. ``LOWEST``: the lower of the two numbers. ``OPERATOR_LIST``: where
 #: the operator's list leaves out one of the values the floor names, the operator's
 #: list replaces any other list the config holds; where it holds them all, or the
-#: operator sets none, the config's list is left to the scanner.
+#: operator sets none, the config's list is left to the scanner. With ``narrow_only``
+#: (the keeper in ``keep_restrictions``, where the operator's place holds a file that
+#: may only narrow), the prefix rules keep the entries both lists admit and
+#: ``KEPT_OUT`` keeps the config's own entries; where nothing is left the config's own
+#: list stands, never the other's.
 TRUE_NARROWS = "true-narrows"
 FALSE_NARROWS = "false-narrows"
 URL_PREFIXES = "url-prefixes"
@@ -646,12 +667,15 @@ def _hold_floor(
     floor: Floor,
     operator: Any,
     extra: Any,
+    narrow_only: bool = False,
 ) -> List[str]:
     """Hold ``option`` of each section the config has for ``scanner`` to the floor.
 
-    ``operator`` is the operator's value. A scanner the config has no section for
-    gets one, in ``extra`` (the config's plugin scanners), when the floor changes
-    the default. Returns the names of the values the config wrote that it changed.
+    ``operator`` is the operator's value, or, from ``keep_restrictions``, what a file
+    that may only narrow wrote; *narrow_only* says which (``_floored``). A scanner the
+    config has no section for gets one, in ``extra`` (the config's plugin scanners),
+    when the floor changes the default. Returns the names of the values the config
+    wrote that it changed.
     """
     from automated_security_helper.config.client_scanner_exclusions import (
         _scanner_sections,
@@ -660,7 +684,7 @@ def _hold_floor(
     parts = option.split(".")
     sections = _scanner_sections(config, scanner)
     if not sections:
-        new = _floored(floor, operator, copy.deepcopy(floor.default))
+        new = _floored(floor, operator, copy.deepcopy(floor.default), narrow_only)
         if new is not _UNCHANGED and isinstance(extra, dict):
             extra[scanner] = {"options": _nested(parts, copy.deepcopy(new))}
         return []
@@ -683,7 +707,7 @@ def _hold_floor(
         current = _typed(floor, raw)
         if current is _MISSING:
             continue
-        new = _floored(floor, operator, current)
+        new = _floored(floor, operator, current, narrow_only)
         if new is _UNCHANGED:
             continue
         wrote = (
@@ -811,24 +835,28 @@ def _nested(parts: Sequence[str], value: Any) -> Dict[str, Any]:
     return value
 
 
-def _floored(floor: Floor, operator: Any, current: Any) -> Any:
+def _floored(
+    floor: Floor, operator: Any, current: Any, narrow_only: bool = False
+) -> Any:
     """The value the config's ``current`` becomes under the operator's floor.
 
     ``_UNCHANGED`` when ``current`` already meets it. Values are compared as a
-    config file spells them, so that 1 is not True.
+    config file spells them, so that 1 is not True. *narrow_only* changes only the
+    list rules (``_narrowed``, ``_kept_out``): the other rules narrow in either
+    direction.
     """
     if floor.rule == TRUE_NARROWS:
         new: Any = bool(operator) or bool(current)
     elif floor.rule == FALSE_NARROWS:
         new = bool(operator) and bool(current)
     elif floor.rule == URL_PREFIXES:
-        new = _narrowed(list(current), list(operator), _url_under)
+        new = _narrowed(list(current), list(operator), _url_under, narrow_only)
     elif floor.rule == COMMAND_PREFIXES:
-        new = _narrowed(list(current), list(operator), _command_under)
+        new = _narrowed(list(current), list(operator), _command_under, narrow_only)
     elif floor.rule == OPERATOR_SET:
         new = current if _empty(operator) else copy.deepcopy(operator)
     elif floor.rule == KEPT_OUT:
-        new = _kept_out(floor.members, list(current), list(operator))
+        new = _kept_out(floor.members, list(current), list(operator), narrow_only)
     elif floor.rule == LOWEST:
         new = min(operator, current)
     elif floor.rule == OPERATOR_LIST:
@@ -848,34 +876,51 @@ def _empty(value: Any) -> bool:
 
 
 def _kept_out(
-    members: FrozenSet[str], current: List[str], operator: List[str]
+    members: FrozenSet[str],
+    current: List[str],
+    operator: List[str],
+    narrow_only: bool = False,
 ) -> List[str]:
     """``current`` without the ``members`` the operator's list lacks.
 
     A list left with nothing takes the operator's: an empty list gives trivy no
     choice, and it then reads its environment, its config file or its own default.
+    With *narrow_only* the operator's list is a file that may not choose, so a list
+    left with nothing keeps ``current``, unless ``current`` is empty.
     """
     dropped = {member for member in members if member not in operator}
     kept = [entry for entry in current if entry not in dropped]
-    return kept or list(operator)
+    if kept:
+        return kept
+    return list(current) if narrow_only and current else list(operator)
 
 
 def _narrowed(
     current: List[str],
     operator: List[str],
     under: Callable[[str, Sequence[str]], bool],
+    narrow_only: bool = False,
 ) -> List[str]:
     """A prefix list held to the operator's.
 
     An operator list that is empty accepts any list. A list that is empty, or has
     no entry under the operator's, takes the operator's: left empty it would turn
-    the scanner's check off.
+    the scanner's check off. With *narrow_only* the operator's list is a file that
+    may only narrow ``current``: the result also keeps the operator's entries under
+    one of ``current``'s prefixes, so it holds the addresses both lists admit, and
+    where they admit none in common ``current`` stands, so it never admits an
+    address ``current`` did not.
     """
     if not operator:
         return current
     if not current:
         return list(operator)
     kept = [entry for entry in current if under(entry, operator)]
+    if narrow_only:
+        kept += [
+            entry for entry in operator if entry not in kept and under(entry, current)
+        ]
+        return kept or current
     return kept or list(operator)
 
 
