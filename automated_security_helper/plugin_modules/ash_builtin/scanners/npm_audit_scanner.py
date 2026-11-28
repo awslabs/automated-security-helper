@@ -1695,8 +1695,11 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
         record: Dict[str, Any] = {
             "package": str(package),
             "id": advisory.get("id"),
+            # The title and the url are the tool's values as they are, a zero or an
+            # empty list included. The rule reads a null or an empty one as absent
+            # and notes any other value that is not text or not a link.
             "title": advisory.get("title"),
-            "url": advisory.get("url") or "",
+            "url": advisory.get("url"),
             "severity": advisory.get("severity") or "moderate",
             "cvss": advisory.get("cvss")
             if isinstance(advisory.get("cvss"), dict)
@@ -1747,8 +1750,9 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
         record: Dict[str, Any] = {
             "package": str(package),
             "id": advisory_id,
+            # As the v1 builder keeps them: the tool's values, whatever their kind.
             "title": children.get("Issue"),
-            "url": children.get("URL") or "",
+            "url": children.get("URL"),
             "severity": children.get("Severity") or "moderate",
             "cvss": {},
             "cwe": [],
@@ -2004,7 +2008,9 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
         # and merging those would report each version under another's range.
         merged: Dict[tuple[str, str], Dict[str, Any]] = {}
         for record in records:
-            key = (str(record["id"] or record["url"]), record["package"])
+            # Only a grouping: a record with neither an id nor a url is the empty key,
+            # whatever kind of value its url was written as.
+            key = (str(record["id"] or record["url"] or ""), record["package"])
             if key not in merged:
                 merged[key] = record
                 continue
@@ -2088,15 +2094,25 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
             pkg_name = record["package"]
             severity = str(record["severity"])
             level = _SEVERITY_LEVEL.get(severity, Level.warning.value)
-            # A truthy title that is not text (a number, a list) is the advisory's
-            # id, as the npm path reads it, and noted.
+            # Only a null or an empty title is absent, and is worded for the package.
+            # Any other value that is not text (a number, a zero, a list, an empty
+            # list, false) is the advisory's id, as the npm path reads it, and noted.
+            candidate = (
+                f"Vulnerability in {pkg_name}"
+                if record["title"] in (None, "")
+                else record["title"]
+            )
             title = self._ingest_record.text_or(
-                record["title"] or f"Vulnerability in {pkg_name}",
+                candidate,
                 vuln_id,
                 ("advisories", "*", "title"),
                 code="title_not_text",
                 rule_id=vuln_id,
             )
+            # The link as the messages show it: nothing when the tool left it out (a
+            # null or an empty one), else the value the tool wrote, one that is not a
+            # link included, which is noted where the rule is made.
+            shown_url = "" if record["url"] is None else str(record["url"])
             score = _usable_cvss_score(record["cvss"])
             grade = {} if score is not None else _grade_properties(severity)
             if vuln_id not in rules_dict:
@@ -2120,7 +2136,7 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
                         text=f"Vulnerability in {pkg_name}: {title}"
                     ),
                     helpUri=self._ingest_record.url_or_none(
-                        record["url"] or None,
+                        record["url"],
                         ("advisories", "*", "url"),
                         rule_id=vuln_id,
                     ),
@@ -2152,7 +2168,7 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
                         record["vulnerable_versions"],
                         pkg_name,
                         title,
-                        record["url"],
+                        shown_url,
                     )
                     continue
                 per_copy = dict(extra)
@@ -2165,7 +2181,7 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
                     level=level,
                     message=Message(
                         root=Message1(
-                            text=f"{title} in {pkg_name} {record['vulnerable_versions']}. {record['url']}"
+                            text=f"{title} in {pkg_name} {record['vulnerable_versions']}. {shown_url}"
                         )
                     ),
                     locations=[_advisory_location(lockfile, pkg_name)],
@@ -3049,12 +3065,14 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
                             name=f"npm-audit-{vuln_id}",
                             shortDescription=MultiformatMessageString(text=title),
                             fullDescription=MultiformatMessageString(text=description),
-                            # Unset for an advisory without a URL: the model
-                            # types helpUri as a URL and refused "". And for one
-                            # whose URL is not a link ("N/A", a relative path),
-                            # which refused the whole report, noted.
+                            # Unset for an advisory without a URL (a null or an
+                            # empty one): the model types helpUri as a URL and
+                            # refused "". And for one whose URL is not a link
+                            # ("N/A", a relative path, a number, a zero, false, an
+                            # empty list or object), which refused the whole
+                            # report, noted.
                             helpUri=self._ingest_record.url_or_none(
-                                via.get("url") or None,
+                                via.get("url"),
                                 (*via_place, "url"),
                                 rule_id=vuln_id,
                             ),

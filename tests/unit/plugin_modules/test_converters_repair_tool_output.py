@@ -157,15 +157,22 @@ def _rule(report: SarifReport, rule_id: str) -> Any:
     return rule
 
 
-#: Values that are not text, each of them a value and not an absent one: the empty and
-#: zero kinds are in the list because they are falsy, and a falsy value used to be
-#: emptied before the conversion saw it.
-_NOT_TEXT = [
-    pytest.param(5, id="int"),
+#: Falsy values of the wrong kind, each of them a value and not an absent one: a zero,
+#: false, an empty list and an empty object. Only a null and an empty string are
+#: absent. A falsy value used to be emptied before the conversion saw it.
+_FALSY_NOT_TEXT = [
     pytest.param(0, id="zero"),
     pytest.param(False, id="false"),
-    pytest.param(["a", "list"], id="list"),
     pytest.param([], id="empty-list"),
+    pytest.param({}, id="empty-object"),
+]
+
+#: Values that are not text, each of them a value and not an absent one, the falsy
+#: ones included.
+_NOT_TEXT = [
+    pytest.param(5, id="int"),
+    pytest.param(["a", "list"], id="list"),
+    *_FALSY_NOT_TEXT,
 ]
 
 
@@ -212,7 +219,8 @@ def test_npm_an_advisory_whose_title_is_null_or_empty_is_named_by_its_id_and_is_
 
 
 @pytest.mark.parametrize(
-    "url", ["N/A", "/advisories/GHSA-vc8w", 5, ["https://a.example"]]
+    "url",
+    ["N/A", "/advisories/GHSA-vc8w", 5, ["https://a.example"], *_FALSY_NOT_TEXT],
 )
 def test_npm_an_advisory_whose_url_is_not_a_link_keeps_the_advisory_without_it(
     tmp_path, url
@@ -291,6 +299,237 @@ def test_npm_the_yarn_and_pnpm_records_are_repaired_the_same_way(tmp_path):
         "advisories/*/title",
         "advisories/*/url",
     ]
+
+
+# The yarn and pnpm readers share one rule loop over three shapes of report: npm's v1
+# advisories (pnpm writes the document, yarn 2 and 3 write it too, and yarn 1 writes one
+# event for each advisory), and the lines of yarn 4, whose ``Issue`` and ``URL`` are the
+# others' ``title`` and ``url``. Each case reads one report of one shape: lodash, with
+# its title or its url as the case says, and minimist as the tool writes it.
+
+_LODASH_ID = "GHSA-aaaa-bbbb-cccc"
+_LODASH_TITLE = "lodash can be tricked"
+_LODASH_URL = f"https://github.com/advisories/{_LODASH_ID}"
+_MINIMIST_ID = "GHSA-xvch-5gv4-984h"
+_MINIMIST_TITLE = "Prototype pollution in minimist"
+_MINIMIST_URL = f"https://github.com/advisories/{_MINIMIST_ID}"
+_YARN_AND_PNPM = ["pnpm", "yarn1", "yarn4"]
+
+#: A field the tool does not write, as against one it writes as null or empty.
+_NOT_WRITTEN = object()
+_ABSENT = [
+    pytest.param(None, id="null"),
+    pytest.param("", id="empty"),
+    pytest.param(_NOT_WRITTEN, id="not-written"),
+]
+
+
+def _written(fields: dict[str, Any]) -> dict[str, Any]:
+    """*fields* as a tool writes them: a field it does not write is left out."""
+    return {name: value for name, value in fields.items() if value is not _NOT_WRITTEN}
+
+
+def _v1_advisory(
+    advisory_id: int, module: str, version: str, fields: dict[str, Any]
+) -> dict[str, Any]:
+    """One npm v1 advisory as pnpm and yarn 1 write it, with *fields* as given."""
+    return _written(
+        {
+            "id": advisory_id,
+            "module_name": module,
+            "severity": "high",
+            "vulnerable_versions": "<9.9.9",
+            "patched_versions": ">=9.9.9",
+            "cwe": "CWE-79",
+            "findings": [{"version": version, "paths": [f".>{module}"]}],
+            **fields,
+        }
+    )
+
+
+def _yarn_1_stdout(*advisories: dict[str, Any]) -> str:
+    """What ``yarn audit --json`` prints: an event for each advisory, then the summary
+    that closes every report."""
+    events: list[dict[str, Any]] = [
+        {"type": "auditAdvisory", "data": {"advisory": advisory}}
+        for advisory in advisories
+    ]
+    summary = {"vulnerabilities": {"high": len(advisories)}}
+    events.append({"type": "auditSummary", "data": summary})
+    return "".join(json.dumps(event) + "\n" for event in events)
+
+
+def _yarn_4_line(
+    advisory_id: int, module: str, version: str, fields: dict[str, Any]
+) -> str:
+    """One line of ``yarn npm audit --json`` (yarn 4), with *fields* under its names."""
+    names = {"title": "Issue", "url": "URL"}
+    children = _written(
+        {
+            "ID": advisory_id,
+            "Severity": "high",
+            "Vulnerable Versions": "<9.9.9",
+            "Tree Versions": [version],
+            "Dependents": ["app@workspace:."],
+            **{names[name]: value for name, value in fields.items()},
+        }
+    )
+    return json.dumps({"value": module, "children": children}) + "\n"
+
+
+def _audit_of(shape: str, **lodash: Any) -> dict[str, Any]:
+    """The report one tool writes for lodash and minimist, lodash with the title and
+    url the case gives it (``_NOT_WRITTEN`` leaves a field out)."""
+    lodash_fields = {"title": _LODASH_TITLE, "url": _LODASH_URL, **lodash}
+    minimist_fields = {"title": _MINIMIST_TITLE, "url": _MINIMIST_URL}
+    if shape == "pnpm":
+        return {
+            "advisories": {
+                "1": _v1_advisory(1, "lodash", "4.17.20", lodash_fields),
+                "2": _v1_advisory(2, "minimist", "1.2.5", minimist_fields),
+            },
+            "metadata": {"vulnerabilities": {"high": 2}},
+        }
+    if shape == "yarn1":
+        major, returncode = 1, 8
+        stdout = _yarn_1_stdout(
+            _v1_advisory(1, "lodash", "4.17.20", lodash_fields),
+            _v1_advisory(2, "minimist", "1.2.5", minimist_fields),
+        )
+    else:
+        major, returncode = 4, 1
+        lines = [
+            _yarn_4_line(1, "lodash", "4.17.20", lodash_fields),
+            _yarn_4_line(2, "minimist", "1.2.5", minimist_fields),
+        ]
+        stdout = "".join(lines)
+    report, reason = NpmAuditScanner._parse_yarn_audit(
+        major, {"stdout": stdout, "stderr": "", "returncode": returncode}
+    )
+    assert reason is None, reason
+    assert report is not None
+    return report
+
+
+def _rule_titled(report: SarifReport, title: str) -> Any:
+    (rule,) = [
+        r
+        for r in report.runs[0].tool.driver.rules or []
+        if r.shortDescription is not None and r.shortDescription.text == title
+    ]
+    return rule
+
+
+def _result_of(report: SarifReport, rule_id: str) -> Result:
+    (result,) = [r for r in report.runs[0].results if r.ruleId == rule_id]
+    return result
+
+
+def _generic_titles(report: SarifReport) -> list[str]:
+    """The ids of the rules whose title is the words a missing title gets."""
+    return [
+        r.id
+        for r in report.runs[0].tool.driver.rules or []
+        if r.shortDescription is not None
+        and r.shortDescription.text.startswith("Vulnerability in ")
+    ]
+
+
+def _minimist_reads_as_written(report: SarifReport) -> None:
+    """The advisory beside the damaged one is as the tool wrote it: its title, its link
+    and the message that names both."""
+    rule = _rule(report, _MINIMIST_ID)
+    assert rule.shortDescription.text == _MINIMIST_TITLE
+    assert str(rule.helpUri) == _MINIMIST_URL
+    assert _result_of(report, _MINIMIST_ID).message.root.text == (
+        f"{_MINIMIST_TITLE} in minimist <9.9.9. {_MINIMIST_URL}"
+    )
+
+
+@pytest.mark.parametrize("shape", _YARN_AND_PNPM)
+@pytest.mark.parametrize("title", _FALSY_NOT_TEXT)
+def test_npm_a_falsy_title_of_a_yarn_or_pnpm_advisory_is_noted_and_the_advisory_kept(
+    tmp_path, shape, title
+):
+    """A zero, false, an empty list or an empty object is a title the tool wrote, so it
+    is noted as a number is, and the rule is named by the advisory's id. It was read as
+    no title: the rule said "Vulnerability in lodash" and nothing was noted."""
+    report = NpmAuditScanner.convert_results(_audit_of(shape, title=title), tmp_path)
+
+    assert len(report.runs[0].results) == 2
+    assert _rule(report, _LODASH_ID).shortDescription.text == _LODASH_ID
+    assert _generic_titles(report) == []
+    summary = _ingest_of(report)
+    assert summary is not None
+    assert summary["repaired"] == 1 and summary["left_out"] == 0
+    assert summary["changes"] == [
+        {"action": "rewritten", "code": "title_not_text", "count": 1}
+    ]
+    assert [e["pointer"] for e in summary["elements"]] == ["advisories/*/title"]
+    assert summary["elements"][0]["rule_id"] == _LODASH_ID
+    _minimist_reads_as_written(report)
+
+
+@pytest.mark.parametrize("shape", _YARN_AND_PNPM)
+@pytest.mark.parametrize("url", _FALSY_NOT_TEXT)
+def test_npm_a_falsy_url_of_a_yarn_or_pnpm_advisory_is_noted_and_the_advisory_kept(
+    tmp_path, shape, url
+):
+    """A zero, false, an empty list or an empty object is a link the tool wrote, so it
+    is noted as a number is, and the rule has no link. It was read as no link: nothing
+    was noted."""
+    report = NpmAuditScanner.convert_results(_audit_of(shape, url=url), tmp_path)
+
+    assert len(report.runs[0].results) == 2
+    # The rule id is the url's last segment, and a value that is not a link gives
+    # none, so the advisory is found by its title.
+    assert _rule_titled(report, _LODASH_TITLE).helpUri is None
+    assert _generic_titles(report) == []
+    summary = _ingest_of(report)
+    assert summary is not None
+    assert summary["repaired"] == 1 and summary["left_out"] == 0
+    assert summary["changes"] == [
+        {"action": "dropped", "code": "url_not_absolute", "count": 1}
+    ]
+    assert [e["pointer"] for e in summary["elements"]] == ["advisories/*/url"]
+    _minimist_reads_as_written(report)
+
+
+@pytest.mark.parametrize("shape", _YARN_AND_PNPM)
+@pytest.mark.parametrize("title", _ABSENT)
+def test_npm_a_yarn_or_pnpm_advisory_with_no_title_is_named_for_its_package(
+    tmp_path, shape, title
+):
+    """A title that is null, empty or not written is a missing one: the rule says what
+    the advisory is for its package, and nothing was repaired, so nothing is noted."""
+    report = NpmAuditScanner.convert_results(_audit_of(shape, title=title), tmp_path)
+
+    assert len(report.runs[0].results) == 2
+    assert _generic_titles(report) == [_LODASH_ID]
+    assert _rule(report, _LODASH_ID).shortDescription.text == "Vulnerability in lodash"
+    assert _ingest_of(report) is None
+    assert not report.runs[0].invocations[0].toolExecutionNotifications
+    _minimist_reads_as_written(report)
+
+
+@pytest.mark.parametrize("shape", _YARN_AND_PNPM)
+@pytest.mark.parametrize("url", _ABSENT)
+def test_npm_a_yarn_or_pnpm_advisory_with_no_url_has_no_link_and_is_no_repair(
+    tmp_path, shape, url
+):
+    """A link that is null, empty or not written is a missing one: the rule has no link
+    and the message ends at the range, with no word where the link would be."""
+    report = NpmAuditScanner.convert_results(_audit_of(shape, url=url), tmp_path)
+
+    assert len(report.runs[0].results) == 2
+    rule = _rule_titled(report, _LODASH_TITLE)
+    assert rule.helpUri is None
+    assert _result_of(report, rule.id).message.root.text.rstrip() == (
+        f"{_LODASH_TITLE} in lodash <9.9.9."
+    )
+    assert _ingest_of(report) is None
+    assert not report.runs[0].invocations[0].toolExecutionNotifications
+    _minimist_reads_as_written(report)
 
 
 def test_npm_every_lockfile_is_kept_and_a_place_is_named_by_its_lockfile_number(
