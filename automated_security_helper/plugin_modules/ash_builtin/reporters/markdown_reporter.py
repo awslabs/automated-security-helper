@@ -29,6 +29,11 @@ from automated_security_helper.utils.converter_refusals import (
 from automated_security_helper.plugin_modules.ash_builtin.reporters.report_content_emitter import (
     SUMMARY_BELOW_THRESHOLD,
     SUMMARY_POLICY_NOT_GATING,
+    SUMMARY_SUPPORT_NOTICES,
+    SUPPORT_LEVEL_LABELS,
+    SUPPORT_LEVEL_POLYFILLED,
+    SUPPORT_NOTICES_INTRO,
+    SUPPORT_PATH_GROUPS,
     OutcomeTone,
     ReportContentEmitter,
     coverage_shortfall_text,
@@ -288,9 +293,53 @@ def outcome_markdown(summary: Dict[str, Any]) -> str:
     )
 
 
+def _support_notices_markdown(notices: list[Dict[str, Any]]) -> list[str]:
+    """The "Configuration support" section, as the parts ``coverage_markdown`` joins.
+
+    One bullet per notice, in the order the summary lists them (worst first): the
+    level, the sentence, what ASH found, the ways out on this machine and elsewhere,
+    and the link to the documentation. A group with no way out is left out, and so is
+    a link the notice has no address for. A polyfilled notice names no way out, so it
+    is one line. Every sentence comes from the results file, so each is shown on one
+    line and kept literal in Markdown.
+    """
+    parts = ["### Configuration support\n", f"{SUPPORT_NOTICES_INTRO}\n"]
+    for notice in notices:
+        label = SUPPORT_LEVEL_LABELS[notice["level"]]
+        message = _text(shown_on_one_line(notice["message"]))
+        found = notice["found"]
+        link = notice["docs_link"]
+        if notice["level"] == SUPPORT_LEVEL_POLYFILLED:
+            line = f"- **{label}:** {message}"
+            if found:
+                line += f" Found: {_text(shown_on_one_line(found))}"
+            if link:
+                line += f" [Details]({link})"
+            parts.append(line)
+            continue
+        parts.append(f"- **{label}:** {message}")
+        if found:
+            parts.append(f"  - Found: {_text(shown_on_one_line(found))}")
+        for key, heading in SUPPORT_PATH_GROUPS:
+            if notice[key]:
+                parts.append(f"  - {heading}:")
+                parts.extend(
+                    f"    - {_text(shown_on_one_line(way_out))}"
+                    for way_out in notice[key]
+                )
+        if link:
+            parts.append(f"  - [Details]({link})")
+    parts.append("")
+    return parts
+
+
 def coverage_markdown(summary: Dict[str, Any]) -> str:
     """Keep coverage facts visible regardless of report detail options."""
     parts = []
+    # The run's own record of a configuration ASH supports only in part comes
+    # first: it is the reason to read the rest of the report with care.
+    if summary.get(SUMMARY_SUPPORT_NOTICES):
+        parts.extend(_support_notices_markdown(summary[SUMMARY_SUPPORT_NOTICES]))
     # A scanner's name can be a results file's text (``ash report`` renders one
     # a repository committed): shown on one line, then kept literal in Markdown.
     if summary["shortfalls"]:

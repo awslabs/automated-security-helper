@@ -27,10 +27,15 @@ from automated_security_helper.utils.ui_theme import FOOTER_CREDIT
 from automated_security_helper.plugin_modules.ash_builtin.reporters.report_content_emitter import (
     SUMMARY_BELOW_THRESHOLD,
     SUMMARY_POLICY_NOT_GATING,
+    SUPPORT_LEVEL_LABELS,
+    SUPPORT_LEVEL_POLYFILLED,
+    SUPPORT_NOTICES_INTRO,
+    SUPPORT_PATH_GROUPS,
     ReportContentEmitter,
     coverage_shortfall_text,
     deduplicated_summary_text,
     refuse_negative_limit,
+    support_notice_rows,
 )
 from automated_security_helper.utils.display_text import escape_controls
 from automated_security_helper.core.unified_metrics import (
@@ -122,14 +127,60 @@ class TextReporterConfig(ReporterPluginConfigBase):
     options: TextReporterConfigOptions = TextReporterConfigOptions()
 
 
+def _support_notices_text(notices: list[dict]) -> list[str]:
+    """The CONFIGURATION SUPPORT section, as lines.
+
+    One entry per notice, worst first as the summary lists them: the level, the
+    sentence, what ASH found, the ways out on this machine and elsewhere, and the
+    link to the documentation. A group with no way out is left out, and so is a link
+    the notice has no address for. A polyfilled notice names no way out, so it is one
+    line. Each line is the results file's text and is shown whole, on one line, so a
+    control character or a CI command in it is written out and not acted on.
+    """
+    lines = ["CONFIGURATION SUPPORT", "---------------------", SUPPORT_NOTICES_INTRO]
+    for notice in notices:
+        label = SUPPORT_LEVEL_LABELS[notice["level"]].upper()
+        found = notice["found"]
+        link = notice["docs_link"]
+        if notice["level"] == SUPPORT_LEVEL_POLYFILLED:
+            line = f"- [{label}] {notice['message']}"
+            if found:
+                line += f" Found: {found}"
+            if link:
+                line += f" Details: {link}"
+            lines.append(str(shown_on_one_line(line)))
+            continue
+        lines.append(str(shown_on_one_line(f"- [{label}] {notice['message']}")))
+        if found:
+            lines.append(str(shown_on_one_line(f"    Found: {found}")))
+        for key, heading in SUPPORT_PATH_GROUPS:
+            if notice[key]:
+                lines.append(f"    {heading}:")
+                lines.extend(
+                    str(shown_on_one_line(f"      - {way_out}"))
+                    for way_out in notice[key]
+                )
+        if link:
+            lines.append(f"    Details: {link}")
+    lines.append("")
+    return lines
+
+
 def _coverage_sections(model: "AshAggregatedResults") -> list[str]:
     """The sections that say what the scan did not examine, as lines.
 
-    Inputs a scanner found and did not scan, stale content databases, and
-    converter inputs nobody read. No scanner status carries them, so they stay
-    in the report whether or not its summary tables are on.
+    The configuration the scan ran on when ASH supports it only in part, inputs
+    a scanner found and did not scan, stale content databases, and converter
+    inputs nobody read. No scanner status carries them, so they stay in the
+    report whether or not its summary tables are on.
     """
     lines: list[str] = []
+
+    # The run's own record of a configuration ASH supports only in part: it is
+    # the reason to read the rest of the report with care, so it comes first.
+    support_notices = support_notice_rows(model)
+    if support_notices:
+        lines.extend(_support_notices_text(support_notices))
 
     # See the matching section in the markdown reporter: no status value says
     # which input went unexamined.
