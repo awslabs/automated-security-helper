@@ -64,14 +64,16 @@ class OutputLeftOut(RecordModel):
 
     ``repaired`` counts parts dropped or rewritten with their finding kept;
     ``left_out`` counts whole results ASH could not read, which the report does
-    not hold. ``sentence`` is the one line the reports show when ``left_out`` is
+    not hold, and is never more than ``results_read``, the results the report
+    held. ``sentence`` is the one line the reports show when ``left_out`` is
     above zero, with no value or path in it.
     """
 
     model_config = ConfigDict(hide_input_in_errors=True)
 
     # Strict: a count that is a string or a float is not a count, and a record
-    # with one is read as no record (the executor's coercing reader).
+    # with one does not validate (the executor's coercing reader says what its
+    # row is graded as then).
     results_read: int = Field(default=0, strict=True, ge=0)
     repaired: int = Field(default=0, strict=True, ge=0)
     left_out: int = Field(default=0, strict=True, ge=0)
@@ -82,6 +84,31 @@ class OutputLeftOut(RecordModel):
     # components of a bill of materials where it counts results of a report.
     format_name: Literal["SARIF", "CycloneDX"] = "SARIF"
     sentence: str | None = None
+
+    @model_validator(mode="after")
+    def _no_more_left_out_than_was_read(self) -> "OutputLeftOut":
+        """Refuse a record that leaves out more results than it says it read.
+
+        The line the reports show tells how many results were left out of how
+        many the tool reported, and a count left out above the count read gives
+        it no total to tell them against. The executor's reader does not keep
+        such a record: it grades the row as one that left results out and stores
+        none.
+        """
+        if self.left_out > self.results_read:
+            raise ValueError("a record cannot leave out more results than it read")
+        return self
+
+
+def _is_text(value: object) -> bool:
+    """Whether *value* is a string with something in it besides white space.
+
+    The test the readers of a reason apply before they show it
+    (``utils.short_reason.is_short_reason`` needs ``text.strip()``), so a part of
+    a reason that fails it is a part the readers treat as absent. The container
+    holds and records a reason by the same test.
+    """
+    return isinstance(value, str) and bool(value.strip())
 
 
 class ScanResultsContainer(BaseModel):
@@ -219,18 +246,20 @@ class ScanResultsContainer(BaseModel):
 
     @model_validator(mode="after")
     def _a_half_reason_is_no_reason(self) -> "ScanResultsContainer":
-        """Clear ``error_reason`` and ``error_reason_code`` unless both are set.
+        """Clear ``error_reason`` and ``error_reason_code`` when only one is set.
 
         ``record_error_reason`` assigns the two together, but a container built with
         ``model_validate`` from a one-key dict (a per-target report read back, or a
         hand-built one) holds half a pair, and the readers treat half a pair as no
         reason. Clearing it here keeps the promise that the two are never apart for
-        every way a container is built. A plain assignment runs no validator, which
-        is why ``record_error_reason`` also takes a full pair over a half one. The
-        cleared fields leave the set of fields set, so an ``exclude_unset`` dump does
-        not carry them.
+        every way a container is built. A part is set when it is a string with text
+        in it, as the readers read it, so a blank string beside a code is half a pair
+        too. A plain assignment runs no validator, which is why
+        ``record_error_reason`` also takes a full pair over a half one. The cleared
+        fields leave the set of fields set, so an ``exclude_unset`` dump does not
+        carry them.
         """
-        if (self.error_reason is None) != (self.error_reason_code is None):
+        if _is_text(self.error_reason) != _is_text(self.error_reason_code):
             self.error_reason = None
             self.error_reason_code = None
             self.model_fields_set.discard("error_reason")
@@ -260,7 +289,11 @@ class ScanResultsContainer(BaseModel):
     # report needed either, so every other scanner's serialized report keeps its
     # exact shape (the per-target dump excludes unset fields). Rendered by the
     # reports as "Scanner output ASH could not read" when ``left_out`` is above
-    # zero (unified_metrics.output_left_out).
+    # zero (unified_metrics.output_left_out). Unset for a scanner whose claim of
+    # results left out is no record the model can hold (a count that is not a
+    # count, or more left out than read): the row is graded as one that left
+    # results out, with the code's default sentence, and keeps no record
+    # (``core.phases.scanner_executor._output_ingest_record``).
     output_left_out: OutputLeftOut | None = None
 
     def add_metadata(self, key: str, value: Any) -> None:
@@ -308,20 +341,19 @@ class ScanResultsContainer(BaseModel):
         the one ``core.unified_metrics.recorded_error`` reads), and a later one is
         what followed from it. The code and the sentence are assigned together, so
         a report never holds the one without the other. Half a pair (one field set
-        by a direct assignment, which runs no validator) is no reason, so a later
-        full pair replaces it; only a full pair keeps the first reason. A code or a
-        sentence that is not a non-empty string records nothing.
+        by a direct assignment, which runs no validator) is no reason, and neither
+        is a pair with a blank part, so a later full pair replaces it; only a full
+        pair keeps the first reason. A code or a sentence that is not a string with
+        text in it (the test the readers apply, ``_is_text``) records nothing.
 
         The caller says what is fit to show: the executor passes the two parts of
         a ``core.exceptions.FailureReason``, which holds no path. The reports
         check the sentence again when they show it, since a results file read back
         is not trusted.
         """
-        if self.error_reason_code is not None and self.error_reason is not None:
+        if _is_text(self.error_reason_code) and _is_text(self.error_reason):
             return
-        if not (
-            isinstance(code, str) and code and isinstance(sentence, str) and sentence
-        ):
+        if not (_is_text(code) and _is_text(sentence)):
             return
         self.error_reason_code = code
         self.error_reason = sentence

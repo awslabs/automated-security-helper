@@ -43,6 +43,7 @@ from automated_security_helper.core.exceptions import (
     ReasonCode,
     ScannerError,
     ToolNotProvisionableError,
+    is_reason_code,
 )
 from automated_security_helper.utils.error_text import ESCAPE_CODES as _ESCAPE_CODES
 from automated_security_helper.utils.error_text import (
@@ -1060,6 +1061,11 @@ class PluginBase(UVToolMixin, BaseModel):
     # no rule ran against them, whatever the failure type. See unevaluated_targets.
     _unevaluated_targets: List[str] = PrivateAttr(default_factory=list)
 
+    # Why the result for the first of those targets that came with a reason could
+    # not be graded, as a ReasonCode value (a plain string), or None when no target
+    # came with one. See unevaluated_target_reason.
+    _unevaluated_target_reason: str | None = PrivateAttr(default=None)
+
     # Why ASH could not record the output of this plugin's most recent tool run,
     # or None. See scan_post_run_error.
     _scan_post_run_error: str | None = PrivateAttr(default=None)
@@ -1770,15 +1776,41 @@ class PluginBase(UVToolMixin, BaseModel):
         """
         return list(self._unevaluated_targets)
 
-    def clear_unevaluated_targets(self) -> None:
-        """Forget the previous run's unevaluated targets, so one target's failures
-        are not charged to the next. ``ScannerExecutor`` calls this before each
-        ``scan()``."""
-        self._unevaluated_targets = []
+    @property
+    def unevaluated_target_reason(self) -> str | None:
+        """The reason code kept for this run's unevaluated targets, or None.
 
-    def record_unevaluated_target(self, name: str | Path) -> None:
-        """Name one target of the current run that the tool never evaluated."""
+        The code is a ``ReasonCode`` value and says why the result for a target
+        could not be graded. ``record_unevaluated_target`` keeps the first one a
+        run gives, as a row keeps the first reason filed on it. ``ScannerExecutor``
+        files it as the row's code, in place of ``not_evaluated``, under the
+        sentence that counts the targets; the row's error lines still name each
+        target. None when no target was recorded with a code.
+        """
+        return self._unevaluated_target_reason
+
+    def clear_unevaluated_targets(self) -> None:
+        """Forget the previous run's unevaluated targets and the reason kept for
+        them, so one target's failures are not charged to the next.
+        ``ScannerExecutor`` calls this before each ``scan()``."""
+        self._unevaluated_targets = []
+        self._unevaluated_target_reason = None
+
+    def record_unevaluated_target(
+        self, name: str | Path, reason: str | None = None
+    ) -> None:
+        """Name one target of the current run that the tool never evaluated.
+
+        ``reason`` is the ``ReasonCode`` that says why this target's result could
+        not be graded, for a caller that knows it. The first one a run records is
+        the one kept, whatever a later target gives. A ``reason`` that is None, or
+        is not written as a reason code (``is_reason_code``), keeps nothing, and a
+        run that keeps none is reported with the code ``not_evaluated``. Either way
+        the row's sentence is the one that counts the targets.
+        """
         self._unevaluated_targets.append(str(name))
+        if self._unevaluated_target_reason is None and is_reason_code(reason):
+            self._unevaluated_target_reason = reason
 
     @property
     def scan_spawn_failure(self) -> str | None:
@@ -2242,6 +2274,7 @@ class PluginBase(UVToolMixin, BaseModel):
         "_scan_post_run_error",
         "_scan_kept_flag",
         "_unevaluated_targets",
+        "_unevaluated_target_reason",
     )
 
     def _run_unrecorded(

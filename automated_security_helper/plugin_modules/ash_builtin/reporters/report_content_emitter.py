@@ -487,12 +487,18 @@ class ReportContentEmitter:
                     # for every other status.
                     "missing_reason": metrics.missing_reason,
                     "skipped_reason": metrics.skipped_reason,
-                    # Why an ERROR scanner failed and the kind of failure it was, the
-                    # same two strings as its scanner_results row in
-                    # ash_aggregated_results.json. None for every other status, and
-                    # for an ERROR row whose cause nothing recorded. The reports for
-                    # people show the sentence only after get_scanners_not_run has
-                    # checked it again.
+                    # Why an ERROR scanner failed and the kind of failure it was: the
+                    # reason the scan recorded for it or, when none was recorded and
+                    # no recorded error gives a sentence, the one derived from its
+                    # counts and statuses. A scanner_results row in
+                    # ash_aggregated_results.json written by a scan or a merge holds
+                    # the same two strings; a file written before reasons were
+                    # recorded holds None there until it is rebuilt, which ash report
+                    # does not do. None for every other status, for an ERROR
+                    # row whose recorded error gives a sentence the reports list
+                    # instead, and for one whose cause nothing recorded and nothing
+                    # derives. The reports for people show the sentence only after
+                    # get_scanners_not_run has checked it again.
                     "error_reason": reason_fit_to_copy[0],
                     "error_reason_code": reason_fit_to_copy[1],
                     # Seconds the scanner took; None, in a report for people, when
@@ -599,14 +605,17 @@ class ReportContentEmitter:
     def _error_reason(self, result: Dict[str, Any]) -> Optional[str]:
         """The short reason an ERROR scanner is listed with, or None.
 
-        *result* is the scanner's row of :meth:`get_scanner_results`. Its recorded
+        *result* is the scanner's row of :meth:`get_scanner_results`. Its
         ``error_reason`` is shown when it is still a short reason: this is where a
         results file's text first reaches a reader, so it is held to the rule the
         scan phase writes by (``utils/short_reason.py``) here too, and a recorded
         sentence that names a local path, or is not one printable line, is not
-        shown. Otherwise the first sentence of the first error the scanner's
-        reports record, which is how a results file written before reasons were
-        recorded is read, and an error nobody gave a reason.
+        shown. The row has one when the scan recorded it or, when none was recorded
+        and no recorded error gives a sentence the reports list, when the scanner's
+        counts and statuses say why (a derived one). Otherwise the first sentence of
+        the first error the scanner's reports record, which is how an error nobody
+        gave a reason for is listed, a results file written before reasons were
+        recorded included.
         """
         recorded = result.get("error_reason")
         if is_short_reason(recorded):

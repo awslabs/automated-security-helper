@@ -16,6 +16,14 @@ an unevaluated target:
 - a FAILED row stays FAILED, since its findings are real, and the line is shown;
 - repairs that kept every finding change no status.
 
+A claim that results were left out is never read as no claim because of what sits
+beside it. The count is read before the rest of the record is validated: a record
+that does not validate keeps the count (and the count read, when it is one), without
+its changes and elements, and a count that is not a count, or is more than the count
+read, grades the row the same way with the code's default sentence and keeps no
+record. The record keeps only the actions, codes, pointers and rule ids ASH writes,
+so no string the plugin chose reaches the row or its dump.
+
 The text, Markdown and HTML reports list one line per scanner, whatever its
 status, under "Scanner output ASH could not read". Repairs are not listed.
 
@@ -33,6 +41,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from pydantic import ValidationError
 
 from automated_security_helper.base.plugin_context import PluginContext
 from automated_security_helper.config.default_config import get_default_config
@@ -78,6 +87,9 @@ from automated_security_helper.utils.short_reason import is_short_reason
 pytestmark = pytest.mark.unit
 
 HEADING = "Scanner output ASH could not read"
+
+# What a row says for a claim that results were left out when no record can say more.
+DEFAULT_SENTENCE = DEFAULT_SENTENCES[ReasonCode.OUTPUT_LEFT_OUT]
 
 TEMPLATE = """Resources:
   MyRole:
@@ -153,14 +165,17 @@ def _context(tmp_path) -> PluginContext:
     )
 
 
-def _row(tmp_path, monkeypatch, response, *, record=None, plain_record=None):
+def _row(
+    tmp_path, monkeypatch, response, *, record=None, plain_record=None, attempted=None
+):
     """One executor row for a cfn-nag run of one template.
 
     *response* is what the tool's invocation answers. With *record*, the scanner
     reports that :class:`IngestRecord` once its scan returns, as a scanner that
     isolated an unreadable result would. With *plain_record*, the plugin's
     ``output_ingest_record`` is that value as it is, for a plugin that exposes it
-    in another shape.
+    in another shape. With *attempted*, the scanner reports that many targets
+    attempted once its scan returns, so 0 is a scanner that evaluated nothing.
     """
     context = _context(tmp_path)
     scanner = CfnNagScanner(context=context, config=CfnNagScannerConfig())
@@ -193,12 +208,15 @@ def _row(tmp_path, monkeypatch, response, *, record=None, plain_record=None):
     with patch.object(
         CfnNagScanner, "validate_plugin_dependencies", autospec=True, return_value=True
     ):
-        if record is not None:
+        if record is not None or attempted is not None:
             original = scanner.scan
 
             def scan_and_report(*args, **kwargs):
                 report = original(*args, **kwargs)
-                scanner._ingest_record = record
+                if attempted is not None:
+                    scanner.targets_attempted = attempted
+                if record is not None:
+                    scanner._ingest_record = record
                 return report
 
             monkeypatch.setattr(scanner, "scan", scan_and_report)
@@ -287,19 +305,11 @@ class TestTheRowIsGradedOnWhatWasLeftOut:
 
     @pytest.mark.parametrize(
         "plain",
-        [
-            "not a mapping",
-            ["left_out", 1],
-            {"left_out": "3", "repaired": 0, "results_read": 4},
-            {"left_out": 1.0, "repaired": 0, "results_read": 4},
-            {"left_out": True, "repaired": 0, "results_read": 4},
-            {"left_out": -1, "repaired": 0, "results_read": 4},
-            {"left_out": 1, "changes": "not a list"},
-            {"left_out": 1, "changes": [{"action": "left_out", "code": 5, "count": 1}]},
-            MagicMock(),
-        ],
+        ["not a mapping", ["left_out", 1], ("left_out", 1), 7, MagicMock()],
+        ids=["a-string", "a-list", "a-tuple", "a-number", "a-mock"],
     )
     def test_a_record_of_the_wrong_shape_is_ignored(self, tmp_path, monkeypatch, plain):
+        """Only a mapping can claim anything; any other value is no claim."""
         row = _row(tmp_path, monkeypatch, CLEAN, plain_record=plain)
 
         assert row.status == ScannerStatus.PASSED, (row.status, row.errors)
@@ -347,21 +357,15 @@ class TestTheRowIsGradedOnWhatWasLeftOut:
         )
         assert row.output_left_out.format_name == "CycloneDX"
 
-    def test_a_record_naming_another_format_is_no_record(self, tmp_path, monkeypatch):
-        plain = {"results_read": 5, "left_out": 1, "format_name": "Other"}
-
-        row = _row(tmp_path, monkeypatch, CLEAN, plain_record=plain)
-
-        assert row.status == ScannerStatus.PASSED, (row.status, row.errors)
-        assert row.output_left_out is None
-
     def test_control_without_the_reader_the_row_stays_passed(
         self, tmp_path, monkeypatch
     ):
         """The grading case can fail: with the record reader answering nothing,
         the same run reads PASSED and carries no field."""
         monkeypatch.setattr(
-            scanner_executor, "_output_ingest_record", lambda plugin: None
+            scanner_executor,
+            "_output_ingest_record",
+            lambda plugin: scanner_executor._OutputClaim(),
         )
 
         row = _row(tmp_path, monkeypatch, CLEAN, record=_record(left_out=1))
@@ -369,14 +373,462 @@ class TestTheRowIsGradedOnWhatWasLeftOut:
         assert row.status == ScannerStatus.PASSED
         assert row.output_left_out is None
 
+    def test_control_a_claim_no_record_can_hold_grades_the_row_only_through_the_reader(
+        self, tmp_path, monkeypatch
+    ):
+        """The claim of a count that is not a count is graded because the reader
+        says so: with the reader answering nothing, the same run reads PASSED."""
+        monkeypatch.setattr(
+            scanner_executor,
+            "_output_ingest_record",
+            lambda plugin: scanner_executor._OutputClaim(),
+        )
 
-def _two_rows(tmp_path, monkeypatch, record):
+        row = _row(tmp_path, monkeypatch, CLEAN, plain_record={"left_out": "3"})
+
+        assert row.status == ScannerStatus.PASSED, (row.status, row.errors)
+        assert row.output_left_out is None
+        assert row.error_reason_code is None
+
+
+# A count of results left out that is not a count, so no record can hold the claim.
+NOT_A_COUNT = {
+    "a-string": "3",
+    "an-empty-string": "",
+    "a-float": 1.0,
+    "true": True,
+    "false": False,
+    "a-negative-number": -1,
+    "none": None,
+    "a-list": [1],
+    "a-mapping": {"count": 1},
+}
+
+# One result left out of five read, and a part of the record that is not as a
+# record writes it.
+KEPT_COUNT = {
+    "another-format": {"results_read": 5, "left_out": 1, "format_name": "Other"},
+    "repairs-that-are-not-a-count": {
+        "results_read": 5,
+        "left_out": 1,
+        "repaired": "two",
+    },
+    "an-unlisted-count-below-zero": {
+        "results_read": 5,
+        "left_out": 1,
+        "elements_not_listed": -1,
+    },
+    "changes-that-are-not-a-list": {
+        "results_read": 5,
+        "left_out": 1,
+        "changes": "not a list",
+    },
+    "a-change-with-a-code-that-is-not-text": {
+        "results_read": 5,
+        "left_out": 1,
+        "changes": [{"action": "left_out", "code": 5, "count": 1}],
+    },
+    "elements-that-are-not-a-list": {
+        "results_read": 5,
+        "left_out": 1,
+        "elements": "not a list",
+    },
+    "everything-else-unreadable": {
+        "results_read": 5,
+        "left_out": 1,
+        "repaired": "x",
+        "changes": [5, "six"],
+        "elements": [None],
+        "elements_not_listed": "y",
+        "format_name": 3,
+    },
+}
+
+# Nothing left out, so no claim, whether or not the rest of the record validates.
+NO_CLAIM = {
+    "a-zero-count-and-repairs-that-are-not-a-count": {
+        "left_out": 0,
+        "repaired": "two",
+        "results_read": 4,
+    },
+    "no-count-and-a-results-read-that-is-not-a-count": {
+        "repaired": 2,
+        "results_read": "4",
+    },
+    "a-zero-count-and-another-format": {
+        "left_out": 0,
+        "format_name": "Other",
+        "results_read": 4,
+    },
+}
+
+# More left out than read, or no count of what was read to set it against.
+MORE_THAN_READ = {
+    "no-count-of-results-read": {"left_out": 1},
+    "fewer-read-than-left-out": {"results_read": 2, "left_out": 3},
+    "fewer-read-than-its-changes-say": {
+        "results_read": 2,
+        "left_out": 3,
+        "changes": [
+            {"action": "left_out", "code": "result_unreadable:missing", "count": 3}
+        ],
+    },
+    "a-count-of-results-read-that-is-not-a-count": {
+        "results_read": "5",
+        "left_out": 1,
+    },
+}
+
+
+def _a_record_as_ash_writes_it() -> dict:
+    """A plugin's record of one result left out of four, every part as ASH writes it."""
+    return {
+        "results_read": 4,
+        "repaired": 0,
+        "left_out": 1,
+        "changes": [
+            {"action": "left_out", "code": "result_unreadable:missing", "count": 1}
+        ],
+        "elements": [
+            {
+                "action": "left_out",
+                "code": "result_unreadable:missing",
+                "pointer": "runs/0/results/0",
+                "rule_id": "F38",
+            }
+        ],
+        "elements_not_listed": 0,
+    }
+
+
+def _what_the_record_added(row) -> str:
+    """The parts of a row that a record writes to, as its results file holds them."""
+    dump = row.model_dump(exclude_unset=True, mode="json")
+    parts = ("output_left_out", "error_reason", "error_reason_code", "errors")
+    return json.dumps({key: dump.get(key) for key in parts})
+
+
+class TestAClaimThatResultsWereLeftOutIsNeverReadAsNoClaim:
+    """The count of results left out is read before the rest of the record is
+    validated, so a count that cannot be stored, or a part of the record that
+    cannot, never turns a claim that results were lost into a clean row."""
+
+    @pytest.mark.parametrize(
+        "left_out", list(NOT_A_COUNT.values()), ids=list(NOT_A_COUNT)
+    )
+    def test_a_count_that_is_not_a_count_grades_the_row_and_keeps_no_record(
+        self, tmp_path, monkeypatch, left_out
+    ):
+        plain = {"left_out": left_out, "repaired": 0, "results_read": 4}
+
+        row = _row(tmp_path, monkeypatch, CLEAN, plain_record=plain)
+
+        assert row.status == ScannerStatus.ERROR, (row.status, row.errors)
+        assert row.error_reason_code == ReasonCode.OUTPUT_LEFT_OUT
+        assert row.error_reason == DEFAULT_SENTENCE
+        assert row.output_left_out is None
+
+    def test_a_failed_row_stays_failed_and_shows_the_default_line(
+        self, tmp_path, monkeypatch
+    ):
+        row = _row(tmp_path, monkeypatch, FOUND, plain_record={"left_out": "3"})
+
+        assert row.status == ScannerStatus.FAILED, (row.status, row.errors)
+        assert row.error_reason_code is None
+        assert row.output_left_out is None
+        assert any(DEFAULT_SENTENCE in str(error) for error in row.errors), row.errors
+
+    @pytest.mark.parametrize("plain", list(KEPT_COUNT.values()), ids=list(KEPT_COUNT))
+    def test_the_count_is_kept_when_the_rest_of_the_record_cannot_be(
+        self, tmp_path, monkeypatch, plain
+    ):
+        row = _row(tmp_path, monkeypatch, CLEAN, plain_record=plain)
+
+        assert row.status == ScannerStatus.ERROR, (row.status, row.errors)
+        assert row.error_reason_code == ReasonCode.OUTPUT_LEFT_OUT
+        assert row.error_reason == DEFAULT_SENTENCE
+        record = row.output_left_out
+        assert record is not None
+        assert (record.left_out, record.results_read) == (1, 5)
+        assert record.repaired == 0
+        assert record.changes == []
+        assert record.elements == []
+        assert record.format_name == "SARIF"
+        assert record.sentence == DEFAULT_SENTENCE
+
+    @pytest.mark.parametrize("plain", list(NO_CLAIM.values()), ids=list(NO_CLAIM))
+    def test_control_a_record_that_left_nothing_out_and_does_not_validate_is_no_claim(
+        self, tmp_path, monkeypatch, plain
+    ):
+        row = _row(tmp_path, monkeypatch, CLEAN, plain_record=plain)
+
+        assert row.status == ScannerStatus.PASSED, (row.status, row.errors)
+        assert row.output_left_out is None
+        assert row.error_reason_code is None
+
+
+class TestARecordKeepsOnlyWhatAnIngestRecordWrites:
+    """The row keeps the actions, codes, pointers and rule ids a record writes, as
+    ``IngestRecord`` reads them back, and nothing a plugin chose: a string of its
+    own in any of those places is dropped with the change or element that holds it,
+    and reaches neither the row nor its dump."""
+
+    @pytest.mark.parametrize(
+        ("section", "field"),
+        [
+            ("changes", "action"),
+            ("changes", "code"),
+            ("elements", "action"),
+            ("elements", "code"),
+            ("elements", "pointer"),
+            ("elements", "rule_id"),
+        ],
+    )
+    def test_a_string_the_plugin_chose_never_reaches_the_row(
+        self, tmp_path, monkeypatch, section, field
+    ):
+        planted = f"{tmp_path}/plugin-chose-this"
+        plain = _a_record_as_ash_writes_it()
+        plain[section][0][field] = planted
+
+        row = _row(tmp_path, monkeypatch, CLEAN, plain_record=plain)
+
+        assert row.status == ScannerStatus.ERROR, (row.status, row.errors)
+        record = row.output_left_out
+        assert record is not None
+        assert (record.left_out, record.results_read) == (1, 4)
+        assert getattr(record, section) == []
+        if section == "elements":
+            assert record.elements_not_listed == 1
+        assert str(tmp_path) not in _what_the_record_added(row)
+
+    def test_a_string_planted_in_every_part_leaves_none_on_the_row(
+        self, tmp_path, monkeypatch
+    ):
+        planted = f"{tmp_path}/plugin-chose-this"
+        plain = {
+            "results_read": 4,
+            "repaired": 0,
+            "left_out": 1,
+            "changes": [{"action": planted, "code": planted, "count": 1}],
+            "elements": [
+                {
+                    "action": planted,
+                    "code": planted,
+                    "pointer": planted,
+                    "rule_id": planted,
+                }
+            ],
+            "sentence": planted,
+        }
+
+        row = _row(tmp_path, monkeypatch, CLEAN, plain_record=plain)
+
+        assert row.status == ScannerStatus.ERROR, (row.status, row.errors)
+        assert row.error_reason == DEFAULT_SENTENCE
+        record = row.output_left_out
+        assert record is not None
+        assert (record.left_out, record.results_read) == (1, 4)
+        assert record.sentence == DEFAULT_SENTENCE
+        assert str(tmp_path) not in _what_the_record_added(row)
+
+    def test_a_format_name_the_plugin_chose_never_reaches_the_row(
+        self, tmp_path, monkeypatch
+    ):
+        planted = f"{tmp_path}/plugin-chose-this"
+        plain = {"results_read": 4, "left_out": 1, "format_name": planted}
+
+        row = _row(tmp_path, monkeypatch, CLEAN, plain_record=plain)
+
+        assert row.status == ScannerStatus.ERROR, (row.status, row.errors)
+        record = row.output_left_out
+        assert record is not None
+        assert (record.left_out, record.results_read) == (1, 4)
+        assert record.format_name == "SARIF"
+        assert str(tmp_path) not in _what_the_record_added(row)
+
+    @pytest.mark.parametrize(
+        ("plain", "sentence"),
+        [
+            ({"results_read": 4, "repaired": 2, "left_out": 0}, None),
+            ({"results_read": 4, "left_out": 1}, DEFAULT_SENTENCE),
+        ],
+        ids=["repairs-alone", "a-result-left-out"],
+    )
+    def test_a_sentence_the_plugin_wrote_is_not_taken(
+        self, tmp_path, monkeypatch, plain, sentence
+    ):
+        planted = f"{tmp_path}/plugin-chose-this"
+
+        row = _row(
+            tmp_path, monkeypatch, CLEAN, plain_record={**plain, "sentence": planted}
+        )
+
+        assert row.output_left_out is not None
+        assert row.output_left_out.sentence == sentence
+        assert str(tmp_path) not in _what_the_record_added(row)
+
+    def test_the_kinds_of_change_are_capped_as_the_elements_are(
+        self, tmp_path, monkeypatch
+    ):
+        plain = {
+            "results_read": 100,
+            "left_out": 60,
+            "changes": [
+                {"action": "left_out", "code": f"kind_{n}", "count": 1}
+                for n in range(60)
+            ],
+            "elements": [
+                {
+                    "action": "left_out",
+                    "code": f"kind_{n}",
+                    "pointer": f"runs/0/results/{n}",
+                    "rule_id": None,
+                }
+                for n in range(60)
+            ],
+        }
+
+        row = _row(tmp_path, monkeypatch, CLEAN, plain_record=plain)
+
+        record = row.output_left_out
+        assert record is not None
+        assert len(record.changes) == 50
+        assert len(record.elements) == 50
+        assert record.elements_not_listed == 10
+
+    def test_control_what_ash_wrote_is_kept_as_it_was_written(
+        self, tmp_path, monkeypatch
+    ):
+        written = _record(left_out=2, repaired=1)
+        with written.scoped("template 2"):
+            written.note(
+                "left_out",
+                "result_unreadable:enum",
+                ["runs", 0, "results", 5],
+                rule_id="F39",
+            )
+        summary = written.summary()
+
+        row = _row(tmp_path, monkeypatch, CLEAN, plain_record=summary)
+
+        record = row.output_left_out
+        assert record is not None
+        assert (record.left_out, record.repaired, record.results_read) == (3, 1, 12)
+        assert [change.model_dump() for change in record.changes] == summary["changes"]
+        assert [e.model_dump() for e in record.elements] == summary["elements"]
+        assert record.elements_not_listed == 0
+
+
+class TestARowNothingWasEvaluatedFor:
+    """A scanner that attempted no target reads SKIPPED, and SKIPPED is no more a
+    clean result than PASSED is when a result was left out."""
+
+    def test_control_a_clean_run_that_attempted_nothing_is_skipped(
+        self, tmp_path, monkeypatch
+    ):
+        row = _row(tmp_path, monkeypatch, CLEAN, attempted=0)
+
+        assert row.status == ScannerStatus.SKIPPED, (row.status, row.errors)
+        assert row.output_left_out is None
+
+    def test_a_result_left_out_turns_skipped_into_error(self, tmp_path, monkeypatch):
+        row = _row(
+            tmp_path, monkeypatch, CLEAN, record=_record(left_out=1), attempted=0
+        )
+
+        assert row.status == ScannerStatus.ERROR, (row.status, row.errors)
+        assert row.error_reason_code == ReasonCode.OUTPUT_LEFT_OUT
+        assert row.error_reason.startswith("ASH left out 1 of the 12 results")
+
+    def test_a_claim_no_record_can_hold_turns_skipped_into_error(
+        self, tmp_path, monkeypatch
+    ):
+        row = _row(
+            tmp_path,
+            monkeypatch,
+            CLEAN,
+            plain_record={"left_out": "3"},
+            attempted=0,
+        )
+
+        assert row.status == ScannerStatus.ERROR, (row.status, row.errors)
+        assert row.error_reason_code == ReasonCode.OUTPUT_LEFT_OUT
+        assert row.error_reason == DEFAULT_SENTENCE
+        assert row.output_left_out is None
+
+
+class TestARecordNeverLeavesOutMoreThanItRead:
+    """A record that leaves out more results than it says it read, or says nothing
+    of what it read, is a claim the row is graded on and no record can hold."""
+
+    @pytest.mark.parametrize(
+        "plain", list(MORE_THAN_READ.values()), ids=list(MORE_THAN_READ)
+    )
+    def test_the_row_is_graded_and_keeps_no_record(self, tmp_path, monkeypatch, plain):
+        row = _row(tmp_path, monkeypatch, CLEAN, plain_record=plain)
+
+        assert row.status == ScannerStatus.ERROR, (row.status, row.errors)
+        assert row.error_reason_code == ReasonCode.OUTPUT_LEFT_OUT
+        assert row.error_reason == DEFAULT_SENTENCE
+        assert row.output_left_out is None
+
+    def test_a_violation_read_once_with_two_constructs_left_out_keeps_no_record(
+        self, tmp_path, monkeypatch
+    ):
+        """cdk-nag counts a violation once among the results it read and each
+        construct it cites that cannot be placed once among those left out, so one
+        violation citing two such constructs leaves out more than was read. The row
+        is graded like any other that left results out, with the code's default
+        sentence, and holds no record of it."""
+        record = IngestRecord()
+        record.results_read = 1
+        for index in range(2):
+            record.note(
+                "left_out",
+                "result_unreadable:missing",
+                ["pluginReports", 0, "violations", 0, "violatingConstructs", index],
+                rule_id="AwsSolutions-IAM5",
+            )
+        assert (record.results_read, record.left_out) == (1, 2)
+
+        row = _row(tmp_path, monkeypatch, CLEAN, record=record)
+
+        assert row.status == ScannerStatus.ERROR, (row.status, row.errors)
+        assert row.error_reason_code == ReasonCode.OUTPUT_LEFT_OUT
+        assert row.error_reason == DEFAULT_SENTENCE
+        assert row.output_left_out is None
+
+    def test_control_as_many_left_out_as_read_is_a_record(self, tmp_path, monkeypatch):
+        plain = {
+            "results_read": 3,
+            "left_out": 3,
+            "changes": [
+                {"action": "left_out", "code": "result_unreadable:missing", "count": 3}
+            ],
+        }
+
+        row = _row(tmp_path, monkeypatch, CLEAN, plain_record=plain)
+
+        assert row.status == ScannerStatus.ERROR, (row.status, row.errors)
+        record = row.output_left_out
+        assert record is not None
+        assert (record.left_out, record.results_read) == (3, 3)
+        assert row.error_reason == (
+            "ASH left out 3 of the 3 results its tool reported, which it could not "
+            "read (a required field missing)."
+        )
+
+
+def _two_rows(tmp_path, monkeypatch, record, *, plain_for_source=None):
     """Two executor rows for one cfn-nag instance: source, which leaves *record*
     behind as a scanner that isolated an unreadable result would, then converted,
     whose scan returns early, as a scanner's own ``scan()`` does when it has
     nothing to audit. The scan is bound on the instance, which the class wrapper
     that starts a record for each target never saw, so the executor's own reset
-    is what keeps the source's record off the converted row."""
+    is what keeps the source's record off the converted row. With
+    *plain_for_source*, the plugin's ``output_ingest_record`` is that value while
+    the source is the last target scanned, and nothing once the converted one is."""
     context = _context(tmp_path)
     scanner = CfnNagScanner(context=context, config=CfnNagScannerConfig())
 
@@ -393,18 +845,29 @@ def _two_rows(tmp_path, monkeypatch, record):
     )
     original = scanner.scan
     answered: list = []
+    scanned: list = []
 
     def scan(target, target_type, *args, **kwargs):
+        scanned.append(target_type)
         if target_type == "source":
             report = original(target, target_type, *args, **kwargs)
             answered.append(report)
-            scanner._ingest_record = record
+            if record is not None:
+                scanner._ingest_record = record
             return report
         scanner.targets_attempted = 1
         scanner.targets_failed = 0
         return answered[0]
 
     monkeypatch.setattr(scanner, "scan", scan)
+    if plain_for_source is not None:
+        monkeypatch.setattr(
+            CfnNagScanner,
+            "output_ingest_record",
+            property(
+                lambda self: plain_for_source if scanned[-1:] == ["source"] else None
+            ),
+        )
     with patch.object(
         CfnNagScanner, "validate_plugin_dependencies", autospec=True, return_value=True
     ):
@@ -442,6 +905,23 @@ class TestAScanThatReturnsEarlyLeavesNoRecordOnItsTarget:
         assert converted.error_reason_code != ReasonCode.OUTPUT_LEFT_OUT
         assert converted.status != ScannerStatus.ERROR, converted.errors
 
+    def test_the_converted_row_does_not_carry_the_source_targets_unusable_claim(
+        self, tmp_path, monkeypatch
+    ):
+        """A claim no record can hold is graded on the target that made it: the
+        converted row, whose scan made none, stays as its own scan left it."""
+        rows = _two_rows(
+            tmp_path, monkeypatch, None, plain_for_source={"left_out": "3"}
+        )
+
+        source = rows["source"]
+        assert source.status == ScannerStatus.ERROR, source.errors
+        assert source.error_reason == DEFAULT_SENTENCE
+        converted = rows["converted"]
+        assert converted.output_left_out is None
+        assert converted.error_reason_code != ReasonCode.OUTPUT_LEFT_OUT
+        assert converted.status != ScannerStatus.ERROR, converted.errors
+
 
 class TestTheCodeAndTheField:
     def test_the_code_has_a_default_sentence_that_is_short(self):
@@ -468,6 +948,35 @@ class TestTheCodeAndTheField:
         container = ScanResultsContainer.model_validate({"scanner_name": "x"})
 
         assert container.output_left_out is None
+
+
+class TestAnOutputRecordNeverLeavesOutMoreThanItRead:
+    def test_a_record_that_leaves_out_more_than_it_read_does_not_validate(self):
+        with pytest.raises(ValidationError):
+            OutputLeftOut.model_validate({"results_read": 2, "left_out": 3})
+
+    def test_a_record_that_leaves_out_a_result_with_none_read_does_not_validate(self):
+        with pytest.raises(ValidationError):
+            OutputLeftOut.model_validate({"left_out": 1})
+
+    def test_a_container_cannot_hold_such_a_record(self):
+        with pytest.raises(ValidationError):
+            ScanResultsContainer.model_validate(
+                {
+                    "scanner_name": "x",
+                    "output_left_out": {"results_read": 2, "left_out": 3},
+                }
+            )
+
+    def test_control_as_many_left_out_as_read_validates(self):
+        record = OutputLeftOut.model_validate({"results_read": 3, "left_out": 3})
+
+        assert (record.results_read, record.left_out) == (3, 3)
+
+    def test_control_repairs_alone_validate_with_nothing_read(self):
+        record = OutputLeftOut.model_validate({"repaired": 2})
+
+        assert (record.results_read, record.left_out, record.repaired) == (0, 0, 2)
 
 
 def _model(

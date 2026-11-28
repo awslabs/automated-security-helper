@@ -8,6 +8,7 @@ import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import (
@@ -40,6 +41,7 @@ from automated_security_helper.core.exceptions import (
     FailureReason,
     ReasonCode,
     ScannerError,
+    is_reason_code,
     reason_of,
 )
 from automated_security_helper.models.asharp_model import (
@@ -51,7 +53,15 @@ from automated_security_helper.models.scan_results_container import (
     OutputLeftOut,
     ScanResultsContainer,
 )
-from automated_security_helper.schemas.scanner_output_ingest import IngestRecord
+from automated_security_helper.schemas.scanner_output_ingest import (
+    _ACTIONS,
+    _CODE,
+    _MAX_POINTER,
+    _RULE_ID,
+    IngestRecord,
+    _known_names,
+    _scope_label,
+)
 from automated_security_helper.utils.scan_output_dirs import (
     drop_results_in_ash_output_dirs,
     place_converted_results,
@@ -168,6 +178,52 @@ def _file_reason(container: ScanResultsContainer, reason: FailureReason) -> None
     (``ScanResultsContainer.record_error_reason``).
     """
     container.record_error_reason(reason.code, reason.sentence)
+
+
+#: A row's reason as ``(code, sentence)``; a field the row has not set is None.
+_ReasonPair = Tuple[Optional[str], Optional[str]]
+
+
+def _reason_on(container: ScanResultsContainer) -> _ReasonPair:
+    """The reason on *container* as its ``(code, sentence)`` pair."""
+    return container.error_reason_code, container.error_reason
+
+
+def _code_filed_since(
+    container: ScanResultsContainer, before: _ReasonPair
+) -> Optional[str]:
+    """The code of the reason *container* took after its reason read *before*, or None.
+
+    The first reason filed on a row stays, so a filing that finds one already there
+    changes nothing and this answers None. Only a code the row did not have and has
+    because of what ran since comes back, never another cause's.
+    """
+    after = _reason_on(container)
+    return after[0] if after != before else None
+
+
+def _clear_the_accounting_reason(
+    container: ScanResultsContainer, accounting_code: Optional[str]
+) -> None:
+    """Clear the reason the per-target accounting put on *container*, so a timeout's
+    can be filed in its place.
+
+    The accounting (the targets no rule was evaluated against, a result ASH left out
+    of the report) runs before a timeout is graded, and the first reason filed stays,
+    so its code would sit in front of the timeout's. A tool that was killed has no
+    result that can be graded and leaves targets unevaluated, so the timeout is taken
+    as the cause and the accounting as what follows from it. A target that failed for
+    a reason of its own (a results file that could not be read) is replaced too: its
+    error line stays on the row, and the row's one reason is the timeout's.
+
+    *accounting_code* is the code the accounting put on the row in this pass, or None
+    when it put none. The row is cleared only while it still carries that code, so a
+    row that is ERROR for another cause (a stale content database) keeps that cause's
+    reason. The error lines the accounting added are not touched.
+    """
+    if accounting_code is not None and container.error_reason_code == accounting_code:
+        container.error_reason_code = None
+        container.error_reason = None
 
 
 def _refuse_to_grade(
@@ -893,6 +949,34 @@ def _unevaluated_targets(scanner_plugin: Any) -> List[str]:
     return []
 
 
+def _unevaluated_target_reason(scanner_plugin: Any) -> str | None:
+    """The reason code the plugin kept for its unevaluated targets, or None.
+
+    Coerced like ``_unevaluated_targets``: a plugin is an arbitrary object, and a
+    MagicMock answers any attribute with another mock. A reason code is a plain
+    string (``ReasonCode`` is a set of constants, not a type), so only a string
+    written as one counts (``is_reason_code``); anything else is no claim.
+    """
+    value = getattr(scanner_plugin, "unevaluated_target_reason", None)
+    return value if is_reason_code(value) else None
+
+
+def _unevaluated_reason(scanner_plugin: Any, count: int) -> FailureReason:
+    """Why a row whose tool never evaluated *count* of its targets is ERROR.
+
+    The sentence counts the targets and never names them: they are the plugin's own
+    text and can be paths, and the row's error lines name them, redacted. The code is
+    the one the plugin kept for them, when it kept one, so the row says what went
+    wrong with a target's result; otherwise ``not_evaluated``. The kept code's own
+    sentence is not used. It speaks for the whole run ("so there is nothing to
+    grade"), which is false when the run graded other targets.
+    """
+    code = _unevaluated_target_reason(scanner_plugin) or ReasonCode.NOT_EVALUATED
+    return FailureReason(
+        code, f"no rule was evaluated against {count} of its target(s)"
+    )
+
+
 def _missing_reason_after_scan(
     scanner_plugin: Any,
     scanner_name: str,
@@ -1026,6 +1110,10 @@ def _inputs_not_scanned(obj: Any) -> List[InputNotScanned]:
 #: The most elements a scanner's output record names (the record's own bound).
 _OUTPUT_ELEMENTS_NAMED = 50
 
+#: The most kinds of change it keeps, cut at the same bound: a record ASH writes
+#: holds a few kinds, each one ASH defines.
+_OUTPUT_CHANGES_KEPT = _OUTPUT_ELEMENTS_NAMED
+
 #: The keys of an output record this reader takes from the plugin. ``sentence`` is
 #: not one: the executor writes it, from the record's counts.
 _OUTPUT_RECORD_KEYS = (
@@ -1039,26 +1127,184 @@ _OUTPUT_RECORD_KEYS = (
 )
 
 
-def _output_ingest_record(obj: Any) -> OutputLeftOut | None:
-    """What the plugin says ASH changed or left out reading its report, or None.
+@dataclass(frozen=True)
+class _OutputClaim:
+    """What a scanner plugin's output record says, as the executor reads it.
+
+    ``record`` is the record the row keeps, or None. ``unusable`` is True when the
+    plugin claimed that results were left out and no record can hold the claim (the
+    count is not a count, or is more than the count read): the row is graded like
+    one whose record left results out, with the code's default sentence, and keeps
+    no record. A claim that left nothing out, or none, has neither.
+    """
+
+    record: OutputLeftOut | None = None
+    unusable: bool = False
+
+
+def _is_a_record_count(value: object) -> bool:
+    """Whether *value* is a count a record may hold: an int that is not a bool and
+    is not negative."""
+    return type(value) is int and value >= 0
+
+
+def _is_a_written_pointer(pointer: object) -> bool:
+    """Whether *pointer* is one ``IngestRecord`` writes.
+
+    That is any scope labels (``template 3: ``), then ``(document)`` or the places
+    of a path through the report's own structure joined by ``/``: list positions,
+    the field names the format defines, and ``*`` for any other key. A path, a host
+    or a name from the report is none of these, so an element that carries one is
+    not one ASH wrote.
+    """
+    if not (
+        isinstance(pointer, str)
+        and pointer.isprintable()
+        and len(pointer) <= _MAX_POINTER
+    ):
+        return False
+    *scopes, place = pointer.split(": ")
+    if any(_scope_label(scope) != scope for scope in scopes):
+        return False
+    if place == "(document)":
+        return True
+    known = _known_names()
+    return all(
+        token == "*" or token in known or (token.isascii() and token.isdigit())
+        for token in place.split("/")
+    )
+
+
+def _kept_changes(value: object) -> List[Dict[str, Any]]:
+    """The changes of a plugin's record that ``IngestRecord.from_summary`` would read.
+
+    A change is kept when its action is one a record writes, its code is written as
+    a record's codes are, and its count is one or more; anything else is not, so a
+    string the plugin chose cannot reach the row as a code. At most
+    ``_OUTPUT_CHANGES_KEPT`` are kept.
+    """
+    kept: List[Dict[str, Any]] = []
+    for change in value if isinstance(value, list) else []:
+        if not isinstance(change, dict):
+            continue
+        action, code = change.get("action"), change.get("code")
+        count = change.get("count")
+        if (
+            isinstance(action, str)
+            and action in _ACTIONS
+            and isinstance(code, str)
+            and _CODE.fullmatch(code)
+            and type(count) is int
+            and count >= 1
+        ):
+            kept.append({"action": action, "code": code, "count": count})
+    return kept[:_OUTPUT_CHANGES_KEPT]
+
+
+def _kept_elements(value: object) -> Tuple[List[Dict[str, Any]], int]:
+    """The elements of a plugin's record that ``IngestRecord.from_summary`` would
+    read, and how many it holds that are not kept.
+
+    An element is kept when its action and code are written as a change's are, its
+    pointer is one ``IngestRecord`` writes (``_is_a_written_pointer``) and its rule
+    id is none or a plain identifier. The pointer, the code and the rule id are
+    shown as they are, so each is one ASH built and never text the plugin chose.
+    """
+    kept: List[Dict[str, Any]] = []
+    unlisted = 0
+    for element in value if isinstance(value, list) else []:
+        if not isinstance(element, dict):
+            unlisted += 1
+            continue
+        action, code = element.get("action"), element.get("code")
+        pointer, rule = element.get("pointer"), element.get("rule_id")
+        if (
+            isinstance(action, str)
+            and action in _ACTIONS
+            and isinstance(code, str)
+            and _CODE.fullmatch(code)
+            and _is_a_written_pointer(pointer)
+            and (rule is None or (isinstance(rule, str) and _RULE_ID.fullmatch(rule)))
+        ):
+            kept.append(
+                {"action": action, "code": code, "pointer": pointer, "rule_id": rule}
+            )
+        else:
+            unlisted += 1
+    return kept, unlisted
+
+
+def _record_of_the_count(value: Dict[str, Any], left_out: int) -> OutputLeftOut | None:
+    """The record kept for a claim of *left_out* results whose record does not validate.
+
+    The count, and the count of results read when the plugin gave one, with nothing
+    else; None when that does not validate either (more left out than read).
+    """
+    parts: Dict[str, Any] = {"left_out": left_out}
+    read = value.get("results_read")
+    if _is_a_record_count(read):
+        parts["results_read"] = read
+    try:
+        return OutputLeftOut.model_validate(parts)
+    except Exception:
+        return None
+
+
+def _output_ingest_record(obj: Any) -> _OutputClaim:
+    """What the plugin says ASH changed or left out reading its report.
 
     Coerced at the boundary like ``_inputs_not_scanned``: the plugin is an
     arbitrary object (a MagicMock answers any attribute with another mock), so
-    only a dict of the shape ``scanner_output_ingest.IngestRecord.summary``
-    writes counts, and a dict of any other shape is no claim. The sentence the
-    reports show is written here, for a record that left a result out, from its
-    counts: the kinds of what was left out and how many, never a value, a path or
-    a name from the report.
+    only a dict counts, and a value of any other shape is no claim. Of a dict, the
+    count of results left out is read first, before the rest is validated, so that
+    a claim that results were lost is never read as no claim for what sits beside
+    it. A count that is present and is not a count (a string, a float, a bool, a
+    negative number) is a claim no record can hold: the claim is ``unusable`` and
+    there is no record. A positive count whose record does not validate is kept as
+    a record of that count, with the count of results read when that is a count, and
+    without changes or elements; when that does not validate either, because more
+    were left out than read, the claim is ``unusable``. A record that leaves
+    nothing out and does not validate is no claim.
+
+    A record keeps only what ``IngestRecord.from_summary`` would read from it, and
+    only the pointers it writes (``_kept_changes``, ``_kept_elements``), so no
+    string the plugin chose reaches the row. The sentence the reports show is
+    written here, for a record that left a result out, from its counts: the kinds
+    of what was left out and how many, never a value, a path or a name from the
+    report.
     """
     value = getattr(obj, "output_ingest_record", None)
     if not isinstance(value, dict):
-        return None
-    try:
-        record = OutputLeftOut.model_validate(
-            {key: value[key] for key in _OUTPUT_RECORD_KEYS if key in value}
+        return _OutputClaim()
+    left_out = value.get("left_out", 0)
+    if not _is_a_record_count(left_out):
+        ASH_LOGGER.warning(
+            f"Scanner plugin {type(obj).__name__} reported an output record whose "
+            "left_out is not a count, so its row is graded as one that left results "
+            "out."
         )
+        return _OutputClaim(unusable=True)
+    parts = {key: value[key] for key in _OUTPUT_RECORD_KEYS if key in value}
+    parts["changes"] = _kept_changes(value.get("changes"))
+    parts["elements"], unlisted = _kept_elements(value.get("elements"))
+    record: OutputLeftOut | None
+    try:
+        record = OutputLeftOut.model_validate(parts)
     except Exception:
-        return None
+        record = None
+        unlisted = 0
+    if record is None:
+        if left_out == 0:
+            return _OutputClaim()
+        record = _record_of_the_count(value, left_out)
+        if record is None:
+            ASH_LOGGER.warning(
+                f"Scanner plugin {type(obj).__name__} reported an output record "
+                "that leaves out more results than it reports having read, so its "
+                "row is graded as one that left results out."
+            )
+            return _OutputClaim(unusable=True)
+    record.elements_not_listed += unlisted
     if len(record.elements) > _OUTPUT_ELEMENTS_NAMED:
         record.elements_not_listed += len(record.elements) - _OUTPUT_ELEMENTS_NAMED
         record.elements = record.elements[:_OUTPUT_ELEMENTS_NAMED]
@@ -1080,7 +1326,24 @@ def _output_ingest_record(obj: Any) -> OutputLeftOut | None:
             ReasonCode.OUTPUT_LEFT_OUT, left_out_only.sentence() or ""
         )
         record.sentence = reason.sentence
-    return record
+    return _OutputClaim(record)
+
+
+def _left_out_reason(
+    record: OutputLeftOut | None, unusable: bool
+) -> Optional[FailureReason]:
+    """Why a row whose scanner says it left results out is not a clean one, or None.
+
+    The record's own sentence when it left some out, and the code's default
+    sentence for a claim no record could hold (``_OutputClaim.unusable``): a claim
+    that results were lost is not read as the absence of one because it cannot be
+    stored.
+    """
+    if record is not None and record.left_out > 0:
+        return FailureReason(ReasonCode.OUTPUT_LEFT_OUT, record.sentence or "")
+    if unusable:
+        return FailureReason(ReasonCode.OUTPUT_LEFT_OUT)
+    return None
 
 
 def _non_negative_int_attr(obj: Any, name: str) -> int:
@@ -1729,6 +1992,10 @@ class ScannerExecutor:
                 # (a timeout) and the unevaluated targets on the row, so the blocks
                 # after grading do not name them twice.
                 cause_recorded = False
+                # Whether the scanner's output record claimed that results were
+                # left out in a way no record can hold (_output_ingest_record):
+                # the row is graded as one that left results out and keeps none.
+                output_claim_unusable = False
                 # The timeout flag a per-target scanner kept while recording the
                 # timed-out target itself (_recorded_the_timed_out_target): the
                 # raise is skipped for it, and the grading below makes the row
@@ -2858,9 +3125,10 @@ class ScannerExecutor:
                         # assigned only when the plugin reports it, so a scanner
                         # that changed nothing keeps its serialized report as it
                         # was. The grading below acts on a result left out.
-                        output_record = _output_ingest_record(scanner_plugin)
-                        if output_record is not None:
-                            container.output_left_out = output_record
+                        output_claim = _output_ingest_record(scanner_plugin)
+                        if output_claim.record is not None:
+                            container.output_left_out = output_claim.record
+                        output_claim_unusable = output_claim.unusable
 
                     # A scan with no database had nothing to match against, so its
                     # zero findings are not a result. ERROR whatever the staleness
@@ -2929,6 +3197,11 @@ class ScannerExecutor:
                                     container,
                                     FailureReason(ReasonCode.CONTENT_DATABASE_STALE),
                                 )
+                    # The row's reason before the per-target accounting below
+                    # (the unevaluated targets and the results left out), so the
+                    # timeout branches after it know which code, if any, the
+                    # accounting put there and can replace that one alone.
+                    reason_before_accounting = _reason_on(container)
                     # A target the scanner's tool never evaluated is not a clean
                     # result either, whatever the failure type: a scanner that
                     # names unevaluated targets keeps the evaluated targets'
@@ -2976,15 +3249,16 @@ class ScannerExecutor:
                             container.status = ScannerStatus.ERROR
                     if unevaluated and container.status == ScannerStatus.ERROR:
                         # A count and never the names: they are the plugin's own
-                        # text and can be paths. A row already ERROR for another
-                        # cause keeps that cause's reason (the first one filed).
+                        # text and can be paths, and the error lines above name
+                        # them. The code is the one the scanner kept for these
+                        # targets, when it kept one: it says what went wrong with
+                        # a target's result, and the sentence stays the count, which
+                        # is true when other targets were graded. A row already
+                        # ERROR for another cause keeps that cause's reason (the
+                        # first one filed).
                         _file_reason(
                             container,
-                            FailureReason(
-                                ReasonCode.NOT_EVALUATED,
-                                "no rule was evaluated against "
-                                f"{len(unevaluated)} of its target(s)",
-                            ),
+                            _unevaluated_reason(scanner_plugin, len(unevaluated)),
                         )
                     # A result ASH could not read and left out of the report is
                     # not a clean result either: a scanner whose only (or only
@@ -2993,16 +3267,18 @@ class ScannerExecutor:
                     # PASSED and SKIPPED become ERROR, FAILED stays FAILED (its
                     # findings are real and the line says what else was lost), and
                     # repairs that kept every finding change no status. The reason
-                    # is the record's sentence, which holds counts and kinds only.
-                    left_out_record = (
-                        container.output_left_out
+                    # is the record's sentence, which holds counts and kinds only,
+                    # or the code's default sentence for a claim that results were
+                    # left out which no record could hold: it is graded the same
+                    # way, and keeps no record.
+                    left_out_reason = (
+                        _left_out_reason(
+                            container.output_left_out, output_claim_unusable
+                        )
                         if scan_called and not cause_recorded
                         else None
                     )
-                    if left_out_record is not None and left_out_record.left_out > 0:
-                        left_out_reason = FailureReason(
-                            ReasonCode.OUTPUT_LEFT_OUT, left_out_record.sentence or ""
-                        )
+                    if left_out_reason is not None:
                         container.add_error(left_out_reason.sentence)
                         if container.status in (
                             ScannerStatus.PASSED,
@@ -3020,6 +3296,16 @@ class ScannerExecutor:
                     # status: a row already ERROR for another cause keeps the
                     # timeout among its reasons, and a MISSING row keeps MISSING
                     # (its tool did not run as a tool) with the line beside it.
+                    #
+                    # The accounting above may have filed its own reason first,
+                    # and the first reason filed stays. Both branches clear the
+                    # code it put on this row, and only that code, before they
+                    # file theirs: a killed tool leaves its targets without a
+                    # result, so the timeout is why, and the error lines the
+                    # accounting wrote stay in the row's errors.
+                    accounting_reason_code = _code_filed_since(
+                        container, reason_before_accounting
+                    )
                     timed_out_after = (
                         _timed_out_after(scanner_plugin)
                         if scan_called and not cause_recorded
@@ -3059,6 +3345,9 @@ class ScannerExecutor:
                                 # timeout is the cause, so it takes the place.
                                 container.error_reason_code = None
                                 container.error_reason = None
+                            _clear_the_accounting_reason(
+                                container, accounting_reason_code
+                            )
                             _file_reason(
                                 container,
                                 _timeout_reason(
@@ -3091,6 +3380,9 @@ class ScannerExecutor:
                         )
                         if container.status != ScannerStatus.MISSING:
                             container.status = ScannerStatus.ERROR
+                            _clear_the_accounting_reason(
+                                container, accounting_reason_code
+                            )
                             _file_reason(
                                 container,
                                 _kept_flag_reason(

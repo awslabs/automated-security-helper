@@ -302,11 +302,20 @@ reason is `its run failed`.
 
 An `ERROR` row has a `null` `error_reason` when nothing recorded a reason, as in a
 results file written before ASH recorded them, or when a scanner's error gave none. The
-report then lists the first sentence of the scanner's recorded failure instead, and that
-sentence is listed over one made from the scanner's counts: how many targets failed does
-not say what failed them. A scanner with neither is not listed. A reason or sentence
-that would show a path, or is longer than 200 characters, is not listed. A scanner in `ERROR` only because its content
-database is stale is reported under its own heading.
+reports then build one, from the first of these that applies. The first sentence of the
+scanner's recorded failure comes first, and it is listed over one made from the scanner's
+counts: how many targets failed does not say what failed them. When the scanner has no
+recorded failure to quote, the reports use what its record shows: `its run failed` for a
+crash, `its recorded target counts cannot be read`, `no result was recorded for it`, or
+the counts sentence above. `ash report` lists the result in the text, Markdown and HTML
+reports and in `scanner_metrics` of the flat JSON report, and leaves the results file it
+read as it was. A scan and `ash merge` write the reason made from the record onto the
+row, so the file they write holds it. A row whose reports list the scanner's own
+recorded sentence keeps `null`. A scanner whose record shows a status, no crash, usable
+counts and no failed target, and whose recorded failure gives no sentence, is not
+listed. A reason or sentence that would show a path, or is longer than 200 characters,
+is not listed. A scanner in `ERROR` only because its content database is stale is
+reported under its own heading.
 
 To read the results from a script:
 
@@ -389,9 +398,26 @@ own counts. A `FAILED` row stays `FAILED`: its findings are real, and the line s
 else was lost. A scanner whose report only needed repairs keeps the status its findings
 give.
 
+A claim that results were left out which ASH cannot record is graded the same way. That
+is a count that is not a non-negative whole number, or one larger than the number of
+results the scanner says it read. A `PASSED` or `SKIPPED` row becomes `ERROR` with
+`output_left_out`, its `error_reason` is the general form of that sentence, "ASH left out
+some results its tool reported, which it could not read", and it keeps no
+`output_left_out` record, so the scanner is not listed under "Scanner output ASH could
+not read". A `FAILED` row stays `FAILED`.
+
 The reason code for this is `output_left_out`: ASH left out some results its tool
 reported, which it could not read. An `ERROR` row with this code is also listed under
-"Scanners that did not run", with its `error_reason`.
+"Scanners that did not run", with its `error_reason`. When the scanner's tool also timed
+out in the same pass, the row's reason is the timeout's (`timed_out`, or
+`could_not_stop`), and the line about the left-out results stays in the row's `errors`.
+A row that is `ERROR` for another cause keeps that cause's reason.
+
+An `ERROR` row makes the scan exit 1 by default: `fail_on_incomplete_scanners` is on, and
+a scanner that is `ERROR` or `MISSING` makes the scan incomplete (see
+[Set the gate](set-the-gate.md#incomplete)). So a result left out of a report that would
+otherwise have passed fails the scan. A result left out of a `FAILED` row does not change
+the exit code its findings give.
 
 ## The `ash results` command group {#results-group}
 

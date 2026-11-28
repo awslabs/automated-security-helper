@@ -21277,7 +21277,7 @@
             }
           ],
           "default": null,
-          "description": "Why the scanner is ERROR, in one short sentence that names no path. Recorded by the scan or derived for an ERROR row, and None on every other row, including an ERROR row of a results file written before reasons were recorded.",
+          "description": "Why the scanner is ERROR, in one short sentence that names no path. Recorded by the scan, or derived from the row's counts and statuses when the results are rebuilt, for an ERROR row whose cause was recorded or can be derived. None on every other row, on an ERROR row whose recorded error already gives a sentence the reports list in its place, and on an ERROR row whose cause nothing recorded and nothing derives. A results file written before reasons were recorded holds None on its ERROR rows until the results are rebuilt.",
           "title": "Error Reason"
         },
         "error_reason_code": {

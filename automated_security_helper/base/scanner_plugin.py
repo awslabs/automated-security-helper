@@ -2279,13 +2279,15 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         template's read, where a document that is not valid JSON, or is nested
         deeper than the decoder reads, raises; the template's ingest, where JSON
         that is not SARIF raises; and the reads of scanners that override
-        ``scan()`` (snyk-code, trivy-repo, ferret-scan's too-deep document and
-        gitleaks' re-scan report). The row says ``results_unreadable`` each time,
-        which is what the results page tells a reader a results file that is the
-        problem looks like. ``error_text`` names the field and the problem and
-        quotes no input value, so a value the tool wrote into the file does not
-        reach the row. The decoder's own text names a position and, for bytes that
-        are not UTF-8, one byte.
+        ``scan()`` (snyk-code, trivy-repo and ferret-scan's too-deep document).
+        The row says ``results_unreadable`` each time, which is what the results
+        page tells a reader a results file that is the problem looks like.
+        gitleaks' re-scan report is not one of them: its refusals say it is the
+        re-scan report that cannot be read, because the main results file was
+        read. ``error_text`` names the field and the problem and quotes no input
+        value, so a value the tool wrote into the file does not reach the row.
+        The decoder's own text names a position and, for bytes that are not
+        UTF-8, one byte.
         """
         return ScannerError(
             "its results file is not SARIF ASH can read, so its findings could "
