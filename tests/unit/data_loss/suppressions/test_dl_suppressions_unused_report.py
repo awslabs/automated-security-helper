@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
+import yaml
 
 from automated_security_helper.base.plugin_context import PluginContext
 from automated_security_helper.config.ash_config import AshConfig
@@ -269,26 +270,14 @@ def _lint_inputs(tmp_path: Path):
 
 
 def test_the_report_carries_the_scope_of_an_unused_scoped_entry(tmp_path):
+    from automated_security_helper.config.resolve_config import resolve_config
+
     config_path = _lint_inputs(tmp_path)
-    config = AshConfig.model_validate(
-        {
-            "project_name": "demo",
-            "global_settings": {
-                "suppressions": [
-                    {"rule_id": RULE, "path": STACK, "reason": "wildcard everywhere"},
-                    {
-                        "rule_id": RULE,
-                        "path": STACK,
-                        "reason": "wildcard on one resource",
-                        "resource_id": "Stack/NoSuchThing/Resource",
-                    },
-                    {"rule_id": "B101", "path": "src/a.py", "reason": "test asserts"},
-                ]
-            },
-        }
-    )
+    # The report's config is the file's own, loaded as a scan loads it, so its
+    # entries are the ones the fix edits and not a copy written beside the file.
+    config = resolve_config(config_path=config_path, source_dir=tmp_path)
     context = PluginContext(
-        source_dir=tmp_path / "source",
+        source_dir=tmp_path,
         output_dir=tmp_path / "output",
         work_dir=tmp_path / "work",
         config=config,
@@ -301,6 +290,7 @@ def test_the_report_carries_the_scope_of_an_unused_scoped_entry(tmp_path):
     unused = report["unused_suppressions"][0]
     assert unused["resource_id"] == "Stack/NoSuchThing/Resource"
     assert unused["scope"]["resource_id"] == "Stack/NoSuchThing/Resource"
+    on_file = yaml.safe_load(config_path.read_text(encoding="utf-8"))
 
     report_path = write_text(tmp_path / "unused-suppressions.json", json.dumps(report))
     fixed, issues, _ = ConfigLinter.fix_unused_suppressions(
@@ -313,6 +303,17 @@ def test_the_report_carries_the_scope_of_an_unused_scoped_entry(tmp_path):
     assert "      reason: wildcard everywhere" in lines
     assert "      reason: test asserts" in lines
     assert not any(line.strip() == "reason: wildcard on one resource" for line in lines)
+    # The text read back as the config loader reads it: the unscoped twin keeps
+    # its own fields, with no resource_id, and the one entry gone is the unused one.
+    kept = yaml.safe_load(fixed)["global_settings"]["suppressions"]
+    assert kept == [
+        {"rule_id": RULE, "path": STACK, "reason": "wildcard everywhere"},
+        {"rule_id": "B101", "path": "src/a.py", "reason": "test asserts"},
+    ]
+    # The control: taking the used twin out instead would leave these two, and
+    # the check above tells that outcome from the right one.
+    written = on_file["global_settings"]["suppressions"]
+    assert [written[1], written[2]] != kept
 
 
 def test_an_engine_scoped_unused_entry_reports_engine_names_only(tmp_path):
