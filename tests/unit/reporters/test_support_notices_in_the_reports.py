@@ -14,7 +14,11 @@ import re
 import pytest
 
 from automated_security_helper.config.default_config import get_default_config
-from automated_security_helper.models.asharp_model import AshAggregatedResults
+from automated_security_helper.core.enums import ScannerStatus
+from automated_security_helper.models.asharp_model import (
+    AshAggregatedResults,
+    ScannerTargetStatusInfo,
+)
 from automated_security_helper.plugin_modules.ash_aws_plugins.bedrock_summary_reporter import (
     BedrockSummaryReporter,
 )
@@ -51,6 +55,7 @@ from tests.unit.reporters._support_notice_report_helpers import (
     SANDBOX_MESSAGE,
     clean_model,
     cpu_notice,
+    polyfill_notice,
     three_notices_model,
     with_notices,
 )
@@ -137,6 +142,18 @@ def _html(model, context):
     return HtmlReporter(context=context).report(model)
 
 
+#: What a polyfill that recorded something ASH read says on its one line.
+FOUND_BY_THE_POLYFILL = "bubblewrap 0.9.0"
+
+
+def _with_a_scanner_that_did_not_run(model):
+    """*model* with a scanner whose dependencies are missing, which a report names."""
+    model.scanner_results["npm-audit"] = ScannerTargetStatusInfo(
+        status=ScannerStatus.MISSING, dependencies_satisfied=False, duration=0.0
+    )
+    return model
+
+
 class TestMarkdown:
     def test_the_section_lists_every_notice_worst_first(self):
         summary = _summary(three_notices_model())
@@ -168,11 +185,35 @@ class TestMarkdown:
         # Nothing is nested under it: it is the last line of the section.
         assert section.splitlines()[-1] == expected
 
+    def test_a_polyfilled_notice_keeps_what_it_found_on_its_line(self):
+        model = with_notices(
+            clean_model(), polyfill_notice(found=FOUND_BY_THE_POLYFILL)
+        )
+
+        section = coverage_markdown(_summary(model))
+
+        assert section.splitlines()[-1] == (
+            f"- **Polyfilled:** {POLYFILL_MESSAGE} "
+            f"Found: {FOUND_BY_THE_POLYFILL} [Details]({POLYFILL_LINK})"
+        )
+
     def test_a_group_with_no_path_is_left_out(self):
         section = coverage_markdown(_summary(three_notices_model()))
 
         assert section.count(ON_THIS_MACHINE) == 2
         assert section.count(ELSEWHERE) == 1
+
+    def test_the_section_comes_before_the_other_coverage_notices(self):
+        model = with_notices(
+            _with_a_scanner_that_did_not_run(clean_model()), cpu_notice()
+        )
+
+        report = coverage_markdown(_summary(model))
+
+        assert "Scanners needing attention" in report
+        assert report.index("### Configuration support") < report.index(
+            "Scanners needing attention"
+        )
 
     def test_the_section_is_not_called_a_warning_or_a_list_of_paths(self):
         report = coverage_markdown(_summary(three_notices_model()))
@@ -236,6 +277,30 @@ class TestText:
             f"- [POLYFILLED] {POLYFILL_MESSAGE} Details: {POLYFILL_LINK}"
         ]
         assert lines[-2].startswith("- [POLYFILLED]")
+
+    def test_a_polyfilled_notice_keeps_what_it_found_on_its_line(self):
+        model = with_notices(
+            clean_model(), polyfill_notice(found=FOUND_BY_THE_POLYFILL)
+        )
+
+        lines = _coverage_sections(model)
+
+        assert lines[-2] == (
+            f"- [POLYFILLED] {POLYFILL_MESSAGE} "
+            f"Found: {FOUND_BY_THE_POLYFILL} Details: {POLYFILL_LINK}"
+        )
+
+    def test_the_section_comes_before_the_other_coverage_sections(self, monkeypatch):
+        monkeypatch.setattr(
+            "automated_security_helper.plugin_modules.ash_builtin.reporters"
+            ".text_reporter.inputs_not_scanned",
+            lambda model: [("bandit", "a.py", "too large")],
+        )
+
+        lines = _coverage_sections(three_notices_model())
+
+        assert "INPUTS NOT SCANNED" in lines
+        assert lines.index("CONFIGURATION SUPPORT") < lines.index("INPUTS NOT SCANNED")
 
     def test_a_supported_run_has_no_section(self, test_plugin_context):
         report = _text(clean_model(), test_plugin_context)
@@ -303,10 +368,37 @@ class TestHtml:
         assert html.escape(POLYFILL_MESSAGE) in item.group(1)
         assert f'<a href="{POLYFILL_LINK}">Details</a>' in item.group(1)
 
+    def test_a_polyfilled_notice_keeps_what_it_found_in_its_item(
+        self, test_plugin_context
+    ):
+        model = with_notices(
+            clean_model(), polyfill_notice(found=FOUND_BY_THE_POLYFILL)
+        )
+
+        report = _html(model, test_plugin_context)
+
+        item = re.search(r"<li><strong>Polyfilled:</strong>(.*?)</li>", report)
+        assert item is not None
+        assert "<ul>" not in item.group(1)
+        assert f" Found: {FOUND_BY_THE_POLYFILL}" in item.group(1)
+
     def test_the_notice_sits_in_the_masthead_with_the_others(self, test_plugin_context):
         report = _html(three_notices_model(), test_plugin_context)
 
         assert report.index(HTML_SECTION_OPEN) < report.index('<a href="#findings">')
+
+    def test_the_notice_comes_before_the_other_coverage_notices(
+        self, test_plugin_context
+    ):
+        model = with_notices(
+            _with_a_scanner_that_did_not_run(clean_model()), cpu_notice()
+        )
+
+        report = _html(model, test_plugin_context)
+
+        other = "<h3>Scanners needing attention</h3>"
+        assert other in report
+        assert report.index(HTML_SECTION_OPEN) < report.index(other)
 
     def test_a_supported_run_has_no_notice(self, test_plugin_context):
         report = _html(clean_model(), test_plugin_context)
@@ -331,7 +423,11 @@ class TestHtml:
 
         report = _html(model, test_plugin_context)
 
-        assert "javascript:" not in report
+        # The scan metadata at the foot of the page dumps what the results hold, the
+        # reference included, as escaped text. What must not exist is a link to it.
+        assert HTML_SECTION_OPEN in report
+        assert 'href="javascript' not in report
+        assert ">Details</a>" not in report
 
 
 class TestTheOtherReportsThatShareTheSection:

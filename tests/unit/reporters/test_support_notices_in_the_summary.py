@@ -7,6 +7,8 @@ unsupported level moves the outcome: a polyfill, a loss, and a notice about one 
 move nothing.
 """
 
+from types import SimpleNamespace
+
 import pytest
 
 from automated_security_helper.core.constants import ASH_DOCS_URL
@@ -17,6 +19,7 @@ from automated_security_helper.models.asharp_model import (
 )
 from automated_security_helper.plugin_modules.ash_builtin.reporters.report_content_emitter import (
     ReportContentEmitter,
+    support_notice_rows,
 )
 from tests.unit.reporters._support_notice_report_helpers import (
     ARM64_HOST,
@@ -154,6 +157,19 @@ class TestTheRows:
         model = with_notices(clean_model(), cpu_notice(docs="javascript:run(1)"))
 
         assert _summary(model)["support_notices"][0]["docs_link"] is None
+
+
+class TestTheRecordedEntries:
+    def test_a_dict_is_read_and_an_entry_the_model_refuses_is_left_out(self):
+        recorded = [{"id": "host.cpu.not-a-notice"}, cpu_notice().model_dump()]
+        model = SimpleNamespace(metadata=SimpleNamespace(support_notices=recorded))
+
+        rows = support_notice_rows(model)
+
+        assert [row["id"] for row in rows] == ["host.cpu.below-polars-runtime"]
+
+    def test_a_model_with_no_record_has_no_rows(self):
+        assert support_notice_rows(SimpleNamespace(metadata=SimpleNamespace())) == []
 
 
 class TestTheDocsLink:
