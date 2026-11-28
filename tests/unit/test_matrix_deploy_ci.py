@@ -8,16 +8,18 @@ each kind on its page). A collector that built rows from whatever it found would
 every positive test below, so the tests plant what must change a cell or be refused: a
 fixture page whose GitLab block names another Python, a recipe with one tool taken out, a
 CI kind or a ``workflow_call`` workflow with no row, a cited fact whose needle is gone, a
-``runs-on`` label that F2's table does not list. Each plant has a control beside it that
-shows the same tree passing, so a refusal is the plant's and not the fixture's.
+``runs-on`` label that the runner-label table does not list. Each plant has a control
+beside it that shows the same tree passing, so a refusal is the plant's and not the
+fixture's.
 
 The fixtures are small trees in a temporary directory. The collector is given a small
 registry and display table to read them against, so a fixture holds two CI kinds, not
 seven, and a test that wants the real tree reads REPO_ROOT instead.
 
-The pure parts need no ASH. The readers load the scanner registers through DI-U1's
-``scripts/_install_routes.py`` for the scanner-set cells, so the tests that read a recipe
-or a scan workflow run where ASH is installed, as the install-route tests do.
+The pure parts need no ASH. The readers load the scanner registers through the
+install-route reader, ``scripts/_install_routes.py``, for the scanner-set cells, so the
+tests that read a recipe or a scan workflow run where ASH is installed, as the
+install-route tests do.
 
 Each test imports the script it checks inside the test, so a script that is missing
 fails its own tests and no others.
@@ -548,7 +550,7 @@ def test_the_docs_runner_workflow_must_run_on_pull_requests(tmp_path):
         build(m, plant(tmp_path, {RUNNERS: on_push}))
 
 
-def test_a_runs_on_label_with_no_runner_labels_entry_fails_through_f2(tmp_path):
+def test_a_runs_on_label_with_no_runner_labels_entry_is_refused(tmp_path):
     m, md = collector_module(), model()
     build(m, plant(tmp_path / "control"))  # ubuntu-latest is in the table
 
@@ -1012,8 +1014,8 @@ def test_the_second_sources_stay_dormant_until_a_page_renders_the_matrix():
 
 
 def test_the_collector_compares_only_the_matrices_the_real_registry_renders():
-    """Publishing is another unit's: until a page names a section, nothing is compared,
-    and the day a page does, the comparison starts with no edit here."""
+    """Which pages exist is the registry's to say: until a page names a section, nothing
+    is compared, and the day a page does, the comparison starts with no edit here."""
     m = collector_module()
     page_sections = {
         name

@@ -335,7 +335,7 @@ class RunnerEvidence:
 
 
 def read_runner_evidence(root: Path) -> RunnerEvidence:
-    """The legs of the Docs CI Runners workflow on pull requests, read with F2."""
+    """The Docs CI Runners legs on pull requests, read with the matrix reader."""
     ci = _ci_matrix()
     path = Path(root) / DOCS_RUNNERS_WORKFLOW
     try:
@@ -1188,7 +1188,7 @@ def _read_block(kind: str, block: Any, root: Path) -> dict[str, Any]:
 
 
 class _Scanners:
-    """DI-U1's reader, loaded once: the registers, and the cells they give for a host."""
+    """The install-route reader, loaded once, with the cells it gives for a host."""
 
     def __init__(self) -> None:
         self.routes = _routes()
@@ -1719,9 +1719,9 @@ class _DeployCiCollector:
         """The independent inventories, for each matrix a page of the registry renders.
 
         A second source compares the committed page with an inventory, and the gate
-        counts a source whose matrix no page renders as a failure. Publishing is
-        another unit's, so until a page names a matrix its source is not offered, and
-        the day a page does, the comparison starts with no edit here.
+        counts a source whose matrix no page renders as a failure. The registry says
+        which pages exist, so until a page names a matrix its source is not offered,
+        and the day a page does, the comparison starts with no edit here.
         """
         registered = self._registered()
         sources = []
