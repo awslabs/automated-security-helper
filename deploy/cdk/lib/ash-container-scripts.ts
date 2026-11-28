@@ -772,6 +772,22 @@ exec "$@"
  * refuses the scan, through the same comment-and-REVOKE path as the offline
  * refusal below, rather than falling back to defaults the operator did not choose.
  *
+ * THE SCAN INCLUDES WHAT THE REPOSITORY'S IGNORE FILES LIST
+ * ---------------------------------------------------------
+ * By default ASH leaves out of its scan set the files that a `.gitignore` or `.ignore`
+ * in the scanned tree matches, with two exceptions: it keeps a `*.template.json` file
+ * unless the file is under a directory the root `.gitignore` excludes, and it still
+ * walks such a directory when it is a CDK cloud assembly (named `cdk.out`, or holding
+ * `cdk.out` and `manifest.json` files), all but its `asset.*` directories, so the
+ * templates in it are kept. Here the pull request writes those ignore files. So the
+ * argv passes `--no-honor-ignore-files` on every scan, which outvotes
+ * `honor_ignore_files` in the base config: a file the pull request commits and
+ * lists in its own ignore files is still scanned. ASH's own exclusions (`.git`,
+ * its output directory) still apply, semgrep and opengrep keep the default
+ * exclusions ASH passes them, and `global_settings.ignore_paths` in the base
+ * config is how an operator leaves a path's findings out. ASH's markdown summary,
+ * which the comment carries, says the ignore files were not honored.
+ *
  * AN INCOMPLETE SCAN IS AN ERROR, AND AN ASH THAT CANNOT SAY SO IS REFUSED
  * -----------------------------------------------------------------------
  * The scan passes `--fail-on-incomplete-scanners`, so a run in which a selected
@@ -1074,8 +1090,10 @@ def handler(event, context):
     if checkout.returncode != 0:
         raise RuntimeError("could not check out %s: %s" % (source_commit, checkout.stderr))
 
+    # The pull request writes the tree's .gitignore and .ignore files, so they do
+    # not choose what is scanned; see the .ts note on ignore files.
     argv = ["ash", "scan", "--source-dir", source_dir, "--output-dir", output_dir,
-            "--config", config_path, COMPLETENESS_FLAG,
+            "--config", config_path, COMPLETENESS_FLAG, "--no-honor-ignore-files",
             "--no-progress", "--simple", "--compact-report"]
     if os.environ.get("ASH_CHANGED_FILES_ONLY", "false") == "true":
         # Diff against the pull request's destination commit, which is what the
