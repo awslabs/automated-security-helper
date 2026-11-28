@@ -3199,7 +3199,11 @@ def test_control_an_owned_patch_aimed_at_a_repository_list_is_left_to_the_reposi
 # write of its place before the operation left: a base's subtree, the file's own
 # sections or an earlier operation of its patch. Where that write is a repository
 # file's, wherever it sits under the file, the operation is left out of the view and
-# the list the operator's own files wrote stands.
+# the list the operator's own files wrote stands. A key a repository file wrote
+# counts wherever it reads as the list's with every - as _, since the chain load
+# can join such a key onto the list's own key where that key is already merged;
+# an owned file's key counts only where it is the list's key or one uniform
+# respelling of it.
 
 #: A base of the operator's own that turns grype off.
 SIBLING_GRYPE_OFF = """\

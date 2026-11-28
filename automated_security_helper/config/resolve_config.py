@@ -4601,7 +4601,17 @@ def _operator_chain_sections(
         # order, then the file's own sections, then applies its own patch, and a
         # list replaces the one before it whole, so the last of those writes
         # decides. *operations*, where given, stands for the file's own patch.
-        # Each file is read from its own document.
+        # Each file is read from its own document. A key a repository file wrote
+        # counts where it reads as the place's step with every ``-`` as ``_``,
+        # which takes in every key the load can join there. An owned file's counts
+        # only where it matches as a pointer's step resolves: the load lands an
+        # owned key spelled with both separators on that same spelling where an
+        # earlier file wrote it, beside the list, and read wide it would count as
+        # the list's. Where an owned key so spelled is joined onto the list after a
+        # repository file's write, or a repository key so spelled is kept beside
+        # the list after an owned write, the answer is therefore the repository's,
+        # and the view holds the owned list as it stood before the operation
+        # (``_sections_hold``).
         index, bases = node
         writer: Optional[bool] = None
         for base in bases:
@@ -4611,16 +4621,18 @@ def _operator_chain_sections(
         document = document_of(index)
         if not isinstance(document, dict):
             return writer
-        mine = index not in owned
+        by_repository = index not in owned
         sections = document.get(segment)
-        if isinstance(sections, dict) and _sections_hold(fold(sections), place):
-            writer = mine
+        if isinstance(sections, dict) and _sections_hold(
+            fold(sections), place, by_repository
+        ):
+            writer = by_repository
         if operations is None:
             operations = document.get(PATCH_KEY)
         for operation in operations if isinstance(operations, list) else ():
-            left = _place_after(operation, place, segment, settle, fold)
+            left = _place_after(operation, place, segment, settle, fold, by_repository)
             if left is not None:
-                writer = mine if left else None
+                writer = by_repository if left else None
         return writer
 
     def resolved(node: _ExtendsNode) -> Dict[str, Any]:
@@ -4667,20 +4679,39 @@ def _operator_chain_sections(
     return merged
 
 
-def _sections_hold(sections: Any, steps: Sequence[str]) -> bool:
-    """Whether *sections* hold a value at *steps*, each step matched as a patch
-    pointer's step is (``config_sources._resolve_dict_key``)."""
+def _sections_hold(
+    sections: Any, steps: Sequence[str], by_repository: bool = False
+) -> bool:
+    """Whether *sections* hold a value at *steps*. A key matches a step as a patch
+    pointer's step resolves to it (``config_sources._resolve_dict_key``: the step as
+    written, or with every ``-`` as ``_``, or with every ``_`` as ``-``). With
+    *by_repository*, for what a repository file wrote, a key also matches a step
+    wherever the two read the same with every ``-`` as ``_``. The chain load joins
+    a merged file's key by respelling that key, not the step (``deep_merge``): the
+    key can land only on a key already merged that is the key itself, or the key
+    with every ``-`` as ``_``, or with every ``_`` as ``-``, so a key spelled with
+    both separators reaches a prefix list's own key only where that key is already
+    merged. The match with *by_repository* takes in every key the load can join to
+    the place."""
     from automated_security_helper.config.config_sources import _resolve_dict_key
 
-    node = sections
-    for step in steps:
-        if not isinstance(node, dict):
-            return False
-        key = _resolve_dict_key(node, step)
-        if key not in node:
-            return False
-        node = node[key]
-    return True
+    if not steps:
+        return True
+    if not isinstance(sections, dict):
+        return False
+    step, rest = steps[0], steps[1:]
+    keys = [_resolve_dict_key(sections, step)]
+    if by_repository:
+        wanted = step.replace("-", "_")
+        keys += [
+            key
+            for key in sections
+            if isinstance(key, str) and key.replace("-", "_") == wanted
+        ]
+    return any(
+        key in sections and _sections_hold(sections[key], rest, by_repository)
+        for key in keys
+    )
 
 
 def _pointer_steps(
@@ -4717,6 +4748,7 @@ def _place_after(
     segment: str,
     settle: Callable[[str], str],
     fold: Callable[[Dict[str, Any]], Dict[str, Any]],
+    by_repository: bool = False,
 ) -> Optional[bool]:
     """What one ``patch`` *operation* leaves at *place* under ``/<segment>``: True
     where it writes a value there (an ``add`` or ``replace`` at *place*, at a place
@@ -4724,7 +4756,11 @@ def _place_after(
     where it leaves none (a ``remove`` at or above *place*, or such an ``add`` or
     ``replace`` whose value does not hold it), and None where it leaves *place* as
     it was (a ``test``, an operation at another place, or one inside the list
-    there). A step matches as a pointer's step does, ``-`` and ``_`` alike."""
+    there). The operation's pointer steps are compared with *place*'s with every
+    ``-`` read as ``_``, which is wider than the chain load's own step match, the
+    step as written or with one uniform respelling (``_resolve_dict_key``); a key of
+    its value matches as ``_sections_hold`` matches it, with *by_repository* where
+    the operation is a repository file's."""
     if not isinstance(operation, dict):
         return None
     name = operation.get("op")
@@ -4733,7 +4769,9 @@ def _place_after(
         if name not in VALUE_WRITING_OPS:
             return None
         sections = value.get(segment) if isinstance(value, dict) else None
-        return isinstance(sections, dict) and _sections_hold(fold(sections), place)
+        return isinstance(sections, dict) and _sections_hold(
+            fold(sections), place, by_repository
+        )
     steps = _pointer_steps(operation, segment, settle)
     if (
         steps is None
@@ -4749,8 +4787,10 @@ def _place_after(
     if name not in VALUE_WRITING_OPS:
         return None
     if not steps:
-        return isinstance(value, dict) and _sections_hold(fold(value), place)
-    return _sections_hold(value, place[len(steps) :])
+        return isinstance(value, dict) and _sections_hold(
+            fold(value), place, by_repository
+        )
+    return _sections_hold(value, place[len(steps) :], by_repository)
 
 
 def _sections_after_owned_patch(
@@ -4771,16 +4811,24 @@ def _sections_after_owned_patch(
     an ``add`` or ``replace`` whose value is a mapping leaves *merged* holding that
     value's *segment* (folded as a file's own sections are, and nothing when the
     value has none), and any other value, or a ``remove``, sets nothing, since a
-    patch cannot remove the whole document. An index operation is left out where
-    *replaced*, given the place of the list it indexes and the operations before
-    it, names that list: in the chain load the last write of that place before
-    the operation is then a repository file's, so the list the owned files wrote
-    stands. Every other operation goes through
-    ``_operator_patch_reporters`` with *segment* as its section, which sets an
-    ``add`` or ``replace`` at its place, making the missing mappings on the way,
-    removes a place *merged* holds, and leaves out a ``remove`` of a place it does
-    not hold and an index operation into a list it does not hold, where the trusted
-    base's value then stands. The operations are the file's own, their values
+    patch cannot remove the whole document. An index operation, one whose pointer
+    has an ASCII-digit step after the section key, is left out where *replaced*,
+    given the place of the list it indexes and the operations before it, names
+    that list: where, in the chain load, the last write of that place before the
+    operation is a repository file's, a key a repository file wrote counting
+    wherever it reads as the list's with every ``-`` as ``_``, and an owned file's
+    only where it is the list's key or one uniform respelling of it. The list the
+    owned files wrote then stands. The same reading leaves the operation out where
+    an owned key spelled with both separators is joined onto the list after a
+    repository file's write, or a repository key so spelled, written after the
+    owned files' last write of the list, is kept beside it; the owned list then
+    stands as it was before the operation. Every other operation, an append at
+    ``-`` included, goes through ``_operator_patch_reporters`` with *segment* as
+    its section, which sets an ``add`` or ``replace`` at its place, making the
+    missing mappings on the way, removes a place *merged* holds, and leaves out a
+    ``remove`` of a place it does not hold and an index operation or an append
+    into a list it does not hold, where the trusted base's value then stands. The
+    operations are the file's own, their values
     anchored from its directory; the load applied them before, so none refuses
     here.
     """
@@ -4948,11 +4996,18 @@ def _with_operator_chain_plugins(
     values are, so where the trusted base is the operator's resolved chain (a
     workspace overlay, or an MCP client's overrides over the operator's own chain)
     the view holds the patched value the base holds. A ``remove`` of a place only a
-    repository file wrote is left out, and the base's value stands there, and so is
-    an index operation where, in the chain load, the last write of the list's place
-    before it is a repository file's, in any base's subtree, so the owned files'
-    list stands; a non-index ``add`` or ``replace`` there sets the operation's own
-    value.
+    repository file wrote is left out, as is an index operation where, in the chain
+    load, the last write of the list's place before it is a repository file's, in
+    any base's subtree, a key a repository file wrote counting wherever it reads as
+    the list's with every ``-`` as ``_``, and an owned file's only where it is the
+    list's key or one uniform respelling of it; the base's value, or the owned
+    files' list, then stands there. That reading also leaves an index operation out
+    where an owned key spelled with both separators is joined onto the list after a
+    repository file's write, or a repository key so spelled, written after the
+    owned files' last write of the list, is kept beside it; the owned files' list
+    then stands as it was before the operation. An append at ``-`` is not an index
+    operation and applies to the owned list, and a non-index ``add`` or ``replace``
+    there sets the operation's own value.
 
     *environment_values* (the resolved configuration's) join the base's, as for
     ``_with_operator_chain_scanners``: a value only an outer chain file's

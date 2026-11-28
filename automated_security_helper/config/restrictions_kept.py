@@ -155,11 +155,23 @@ Limits
   operations under ``/scanners`` and ``/converters``, and one at the whole document,
   to what that file and its own bases wrote, as the chain load applies them, and the
   file that extends it then merges that result over its earlier bases'. A ``remove``
-  of a place only a repository file wrote is left out, so the trusted base's value
-  stands there, and so is an index operation where the last write of the list's
-  place before it, in the chain load, is a repository file's, wherever it sits
-  under that file, so the operator's own list stands; a non-index ``add`` or
-  ``replace`` there sets the operation's own value. A chain the
+  of a place only a repository file wrote is left out, as is an index operation
+  where the last write of the list's place before it, in the chain load, is a
+  repository file's, wherever it sits under that file, a key a repository file
+  wrote counting wherever it reads as the list's with every ``-`` as ``_``, and an
+  owned file's only where it is the list's key or one uniform respelling of it;
+  the trusted base's value, or the operator's own list, then stands there. An
+  append at ``-`` is not an index operation and applies to the operator's own
+  list, and a non-index ``add`` or ``replace`` there sets the operation's own
+  value. That reading of a key has a cost: where an owned file's key spelled with
+  both separators is joined onto the list after a repository file's write, or a
+  repository file's key so spelled, written after the operator's own last write of
+  the list, is kept beside it, the operator's own index operation is left out
+  though the chain load applies it to the operator's list. The floor is then that
+  list as it stood before the operation, and the warning names the setting where
+  that changes the config's list: an entry the operation put in can be dropped,
+  and where no entry of the config's list is under the floor, as after a replace of
+  the list's only entry, the config takes the entry the operation took out. A chain the
   configuration does not hold (``trusted_config_path``'s,
   or ``ASH_CONFIG``'s when a repository config is selected) adds nothing beyond the
   trusted base, which is the defaults, or ``ASH_CONFIG``'s config, when that chain
