@@ -29,20 +29,20 @@ phases:
         ASH_PROBE_HELP="$(ash scan fs --help 2>&1)" || ASH_PROBE_STATUS=$?
         case "$ASH_PROBE_STATUS:$ASH_PROBE_HELP" in
           0:*"scan fs"*)
-            ASH_SCAN_FS=yes
+            SCAN_FS=yes
             echo "ash: scanning with 'ash scan fs': its help names 'scan fs'" >&2 ;;
           0:*)
-            ASH_SCAN_FS=no
+            SCAN_FS=no
             echo "ash: scanning with the older spelling: the help of 'ash scan fs --help' does not name 'scan fs', as an ASH older than 3.9 answers" >&2 ;;
           *:*"unexpected extra argument"*"fs"*|*:*"No such command"*"fs"*)
-            ASH_SCAN_FS=no
+            SCAN_FS=no
             echo "ash: scanning with the older spelling: this ASH refused the word 'fs', as an ASH older than 3.9 does" >&2 ;;
           *)
             echo "ash: could not tell whether this ASH has 'ash scan fs': 'ash scan fs --help' exited $ASH_PROBE_STATUS without saying it refused 'fs', so no spelling is chosen by guess. The end of its output:" >&2
             printf '%s\n' "$ASH_PROBE_HELP" | tail -n 20 >&2
             exit 70 ;;
         esac
-        if [ "$ASH_SCAN_FS" = yes ]; then
+        if [ "$SCAN_FS" = yes ]; then
           ash scan fs --mode container --build-target ci --no-progress --output-dir .ash/ash_output
         else
           ash --mode container --build-target ci --no-progress --output-dir .ash/ash_output

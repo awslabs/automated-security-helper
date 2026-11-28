@@ -323,14 +323,14 @@ ASH_PROBE_STATUS=0
 ASH_PROBE_HELP="$(ash scan fs --help 2>&1)" || ASH_PROBE_STATUS=$?
 case "$ASH_PROBE_STATUS:$ASH_PROBE_HELP" in
   0:*"scan fs"*)
-    ASH_SCAN_FS=yes
+    SCAN_FS=yes
     echo "ash: scanning with 'ash scan fs'" >&2 ;;
   *)
     echo "ash: could not tell whether this ASH has 'ash scan fs'" >&2
     printf '%s\\n' "$ASH_PROBE_HELP" | tail -n 20 >&2
     exit 1 ;;
 esac
-if [ "$ASH_SCAN_FS" = yes ]; then
+if [ "$SCAN_FS" = yes ]; then
   {scan}
 else
   {legacy}
