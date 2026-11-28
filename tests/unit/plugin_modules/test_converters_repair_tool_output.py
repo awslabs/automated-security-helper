@@ -464,7 +464,9 @@ def test_guarddog_a_file_path_that_is_not_text_is_left_out(file_path):
     # The risk has no place now, so the match it used to account for is reported as
     # the match it is: nothing is lost, and one finding may be added.
     assert len(results) >= len(_guarddog(_GUARDDOG))
-    assert _changes(record) == {("rewritten", "field_not_text"): 1}
+    # The file path is left out, so it is dropped; 0 and [] are falsy but are values
+    # that are not text, so they are noted like the others.
+    assert _changes(record) == {("dropped", "field_not_text"): 1}
     assert _pointers(record) == ["risks/0/file_path"]
     # No place to point at: the finding is on the package.
     first = results[0].locations[0].physicalLocation.root
