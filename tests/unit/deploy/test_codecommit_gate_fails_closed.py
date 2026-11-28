@@ -31,7 +31,10 @@ test exist at all, which is the point the review made.
 
 from __future__ import annotations
 
+import ast
 import importlib.util
+import json
+import os
 import pathlib
 import sys
 from types import ModuleType, SimpleNamespace
@@ -247,6 +250,14 @@ def test_a_refusal_names_the_offending_token(gate, monkeypatch, tmp_path):
         ),
         ("--fail-on-findings", "the same, in the other direction"),
         (
+            "--no-honor-ignore-files",
+            "the gate passes it; a repeat is one edit away from the other polarity",
+        ),
+        (
+            "--honor-ignore-files",
+            "would let the tree's own ignore files choose what is scanned",
+        ),
+        (
             "--min-severity critical",
             "would raise the floor so medium findings stop failing",
         ),
@@ -372,8 +383,6 @@ _NARROWING_FLAGS = [
     ("--use-existing", "answers from a prior results file instead of scanning"),
     ("--no-use-existing", "the other polarity of the same option"),
     ("--changed-files-only", "drops findings outside a git diff from the verdict"),
-    ("--honor-ignore-files", "outvotes a base config that turns ignore files off"),
-    ("--no-honor-ignore-files", "the other polarity of the same option"),
     (
         "--config-from-scanned-repository",
         "the gate's config loses what only an operator's file may set",
@@ -772,6 +781,7 @@ def test_the_gates_own_options_are_resolved_last(gate, monkeypatch, tmp_path):
         "--min-severity",
         "--no-fail-on-findings",
         "--fail-on-incomplete-scanners",
+        "--no-honor-ignore-files",
     ):
         assert argv.index(owned) > last_extra, (
             f"{owned} is emitted before the operator's extra args, so a repeat of it in "
@@ -783,6 +793,7 @@ def test_the_gates_own_options_are_resolved_last(gate, monkeypatch, tmp_path):
     assert params["fail_on_incomplete_scanners"] is True
     assert params["fail_on_findings"] is False
     assert params["min_severity"] == "medium"
+    assert params["honor_ignore_files"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -1067,3 +1078,249 @@ def test_cdk_and_terraform_gates_both_revoke_on_a_non_pass():
     assert "leaving approval state unchanged" not in terraform, (
         "the leave-untouched branch is back; that is the defect this test exists for"
     )
+
+
+# ---------------------------------------------------------------------------
+# 4. The pull request's own ignore files do not choose what is scanned
+# ---------------------------------------------------------------------------
+
+
+def test_the_scan_argv_turns_the_trees_ignore_files_off(gate, monkeypatch, tmp_path):
+    """ASH leaves out what the tree's .gitignore and .ignore match, with two exceptions.
+
+    The pull request under judgment writes those files, so under ASH's default it
+    would choose part of what the gate scans. Resolved through the real CLI, as the
+    completeness flag is above, because a flag in argv can still resolve otherwise.
+
+    The exceptions: ASH keeps a ``*.template.json`` file unless the file is under a
+    directory the root .gitignore excludes, and it still walks such a directory for
+    its templates when it is a CDK cloud assembly, such as ``cdk.out``.
+    """
+    captured = _capture_argv(gate, monkeypatch, tmp_path)
+
+    gate.run_scan(tmp_path / "src", "low", True)
+
+    params = _resolve_scan_params(captured[0])
+    assert params["honor_ignore_files"] is False, (
+        "the scanned tree's own ignore files decide which of its files ASH scans; "
+        f"argv={captured[0]}"
+    )
+
+
+#: A committed file that the pull request's own ignore files list, three ways: a
+#: directory the root .gitignore lists, a file the root .ignore lists, and a file a
+#: .gitignore in a subdirectory lists, which applies to its own directory.
+_LISTED_BY_THE_TREE = [
+    pytest.param(
+        {".gitignore": "vendor/\n", "vendor/lib.py": "x = 1\n"},
+        "vendor/lib.py",
+        id="root-gitignore",
+    ),
+    pytest.param(
+        {".ignore": "*.log\n", "debug.log": "x\n"},
+        "debug.log",
+        id="root-ignore",
+    ),
+    pytest.param(
+        {"app/.gitignore": "local.py\n", "app/local.py": "x = 1\n"},
+        "app/local.py",
+        id="nested-gitignore",
+    ),
+]
+
+
+@pytest.mark.parametrize("tree, listed", _LISTED_BY_THE_TREE)
+def test_a_file_the_repositorys_ignore_files_list_is_scanned_and_reported(
+    gate, monkeypatch, tmp_path, tree, listed
+):
+    """A file the pull request commits and lists in its own ignore files is scanned.
+
+    The real ``handler`` runs, with the clone, CodeCommit and ``ash`` replaced. The
+    replacement ``ash`` resolves the gate's argv through the real CLI, builds the
+    scan set with ASH's own ``scan_set`` from the resolved setting, as ``ash scan``
+    does, and writes the results file's ``ignore_file_exclusions`` record from that
+    walk. So the file is in the scan set only when the gate's argv turns the tree's
+    ignore files off, and the comment reports what ASH recorded.
+    """
+    from automated_security_helper.utils.get_scan_set import scan_set
+
+    source = tmp_path / "src"
+    for name, text in {"app.py": "x = 1\n", **tree}.items():
+        path = source / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    scanned: List[str] = []
+
+    def _fake_run(argv, cwd=None, env=None):
+        argv = list(argv)
+        if argv == ["ash", "scan", "--help"]:
+            return SimpleNamespace(returncode=0, stdout=SCAN_HELP, stderr="")
+        params = _resolve_scan_params(argv)
+        exclusions: Dict[str, Any] = {}
+        found = scan_set(
+            source=argv[argv.index("--source-dir") + 1],
+            exclusions=exclusions,
+            honor_ignore_files=params["honor_ignore_files"],
+        )
+        for name in found:
+            relative = os.path.relpath(os.path.join(source, name), source)
+            scanned.append(pathlib.PurePath(relative).as_posix())
+        output = pathlib.Path(argv[argv.index("--output-dir") + 1])
+        output.mkdir(parents=True, exist_ok=True)
+        results = {
+            "metadata": {
+                "summary_stats": {"critical": 0, "high": 0, "medium": 0},
+                "ignore_file_exclusions": exclusions,
+            }
+        }
+        (output / gate.RESULTS_FILENAME).write_text(
+            json.dumps(results), encoding="utf-8"
+        )
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    client = _FakeCodeCommit()
+    monkeypatch.setattr(
+        gate.boto3,
+        "client",
+        lambda service, *a, **k: (
+            client
+            if service == "codecommit"
+            else pytest.fail(f"unexpected boto3 client requested: {service}")
+        ),
+    )
+    monkeypatch.setattr(gate, "WORK_ROOT", tmp_path / "ash-gate")
+    monkeypatch.setattr(gate, "clone_source", lambda *a, **k: source)
+    monkeypatch.setattr(gate, "_run", _fake_run)
+    for name in ("ASH_BASE_CONFIG_SSM_PARAMETER", "ASH_CONFIG", "ASH_SCAN_EXTRA_ARGS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("AWS_REGION", "us-east-1")
+
+    gate.handler(
+        {
+            "detail": {
+                "pullRequestId": "7",
+                "repositoryNames": ["repo"],
+                "sourceCommit": "a" * 40,
+                "destinationCommit": "b" * 40,
+                "sourceReference": "refs/heads/feature",
+                "revisionId": "rev-1",
+            }
+        },
+        object(),
+    )
+
+    assert listed in scanned, (
+        f"{listed} is committed, and the pull request's own ignore files left it out "
+        f"of ASH's scan set: {sorted(scanned)}"
+    )
+    body = client.comments[0]["content"]
+    assert "files were not applied" in body, body
+
+
+def test_the_comment_says_the_repositorys_ignore_files_were_not_applied(gate):
+    """With the tree's ignore files off, ASH records that they left nothing out.
+
+    ``excluded_file_count`` then counts only ignore files the caller named, which is
+    none for ``ash scan``, and ASH keeps no list of what they would have left out,
+    so the comment says what was recorded and names no file.
+    """
+    body = gate.build_comment(
+        "pass",
+        None,
+        "low",
+        0,
+        "a" * 40,
+        "",
+        10000,
+        ignore_files={
+            "honored": False,
+            "excluded_file_count": 0,
+            "by_ignore_file": {},
+            "output_dir_file_count": 0,
+        },
+    )
+
+    assert "`.gitignore` and `.ignore` files were not applied" in body, body
+
+
+def test_the_comment_reports_the_count_when_ignore_files_were_applied(gate):
+    """An ASH that applied them anyway shows up as a count of the files left out."""
+    body = gate.build_comment(
+        "pass",
+        None,
+        "low",
+        0,
+        "a" * 40,
+        "",
+        10000,
+        ignore_files={"honored": True, "excluded_file_count": 3},
+    )
+
+    assert "files left 3 file(s) out of this scan" in body, body
+
+
+def test_a_results_file_without_the_ignore_file_record_adds_no_line(gate):
+    """Results that ASH releases before the record wrote get no ignore-file line."""
+    body = gate.build_comment("pass", None, "low", 0, "a" * 40, "", 10000)
+
+    assert ".gitignore" not in body, body
+
+
+def test_the_ignore_file_record_is_read_from_the_results_file(gate, tmp_path):
+    """The record is returned as ASH wrote it."""
+    record = {
+        "honored": False,
+        "excluded_file_count": 0,
+        "by_ignore_file": {},
+        "output_dir_file_count": 0,
+    }
+    (tmp_path / gate.RESULTS_FILENAME).write_text(
+        json.dumps({"metadata": {"ignore_file_exclusions": record}}), encoding="utf-8"
+    )
+
+    assert gate.read_ignore_file_exclusions(tmp_path) == record
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(None, id="missing"),
+        pytest.param("not json", id="not-json"),
+        pytest.param("[]", id="list"),
+        pytest.param(
+            '{"metadata": {"ignore_file_exclusions": {"honored": "false"}}}',
+            id="honored-not-bool",
+        ),
+    ],
+)
+def test_an_unreadable_ignore_file_record_adds_no_line(gate, tmp_path, content):
+    """Display only, as the severity table is: no record, no line, no error."""
+    if content is not None:
+        (tmp_path / gate.RESULTS_FILENAME).write_text(content, encoding="utf-8")
+
+    assert gate.read_ignore_file_exclusions(tmp_path) is None
+
+
+def test_the_deployed_cdk_gate_turns_the_trees_ignore_files_off(tmp_path):
+    """The CDK gate, as each committed template deploys it, passes the same option.
+
+    Read from the handler module the image build writes, not from the TypeScript,
+    for the reason ``_deployed_cdk_gate_handlers`` gives. The two gates have to
+    agree on what a pull request may choose about its own scan.
+    """
+    handlers = _deployed_cdk_gate_handlers(tmp_path)
+    assert handlers, "no committed template deploys the CDK gate handler"
+    for name, module in handlers.items():
+        tree = ast.parse(pathlib.Path(module.__file__).read_text(encoding="utf-8"))
+        argv_strings: set[str] = set()
+        for assign in ast.walk(tree):
+            if not isinstance(assign, ast.Assign):
+                continue
+            if not any(getattr(t, "id", None) == "argv" for t in assign.targets):
+                continue
+            argv_strings |= {
+                node.value
+                for node in ast.walk(assign.value)
+                if isinstance(node, ast.Constant) and isinstance(node.value, str)
+            }
+        assert "--no-honor-ignore-files" in argv_strings, (name, sorted(argv_strings))
