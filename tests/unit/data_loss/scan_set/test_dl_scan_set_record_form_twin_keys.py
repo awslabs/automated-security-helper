@@ -134,10 +134,17 @@ def _warned_once_about_the_extra_names(capture) -> None:
     _needles(capture, "2 extra field names of _Bag")
 
 
-def test_two_extra_field_names_keep_the_later_value_and_are_reported(capture):
-    bag = _Bag.model_construct(
-        name="x", alpha=1, **{RAW: "earlier-" + CANARY, TWIN: "later"}, omega=3
-    )
+@pytest.mark.parametrize(
+    "twin_first", [False, True], ids=["raw-then-twin", "twin-then-raw"]
+)
+def test_two_extra_field_names_keep_the_later_value_and_are_reported(
+    capture, twin_first
+):
+    earlier = "earlier-" + CANARY
+    names = {RAW: earlier, TWIN: "later"}
+    if twin_first:
+        names = {TWIN: earlier, RAW: "later"}
+    bag = _Bag.model_construct(name="x", alpha=1, **names, omega=3)
     expected = {"name": "x", "alpha": 1, TWIN: "later", "omega": 3}
 
     # The bag itself is left as it is and each dump or read puts a copy in the
@@ -168,12 +175,16 @@ def test_two_members_of_a_set_are_held_once_and_reported(capture):
     _needles(capture, "2 members of one set")
 
 
+@pytest.mark.parametrize(
+    "held_first", [False, True], ids=["spelled-then-held", "held-then-spelled"]
+)
 def test_two_keys_that_read_back_as_one_name_keep_the_later_value_and_are_reported(
-    capture,
+    capture, held_first
 ):
     spelled = "k" + CANARY + json_escape_of(chr(0xDCE9))
     held = "k" + CANARY + chr(0xDCE9)
-    document = {"alpha": 1, spelled: "earlier-" + CANARY, held: "later", "omega": 3}
+    first, second = (held, spelled) if held_first else (spelled, held)
+    document = {"alpha": 1, first: "earlier-" + CANARY, second: "later", "omega": 3}
 
     result = undecodables_of_texts(document)
 
@@ -192,15 +203,19 @@ def test_two_keys_that_read_back_as_one_name_keep_the_later_value_and_are_report
 @dl_settings(uses_tmp_path=True)
 @given(
     siblings=sibling_lists(st.from_regex(r"[a-z]{1,8}", fullmatch=True)),
-    where=st.integers(min_value=0, max_value=10),
+    swap=st.booleans(),
+    data=st.data(),
 )
 def test_every_sibling_survives_wherever_the_colliding_pair_sits(
-    capture, siblings, where
+    capture, siblings, swap, data
 ):
     capture.clear()
-    position = where % (len(siblings) + 1)
+    position = data.draw(st.integers(min_value=0, max_value=len(siblings)))
     items = [(name, index) for index, name in enumerate(siblings)]
-    items[position:position] = [(RAW, "earlier"), (TWIN, "later")]
+    pair = [(RAW, "earlier"), (TWIN, "later")]
+    if swap:
+        pair = [(TWIN, "earlier"), (RAW, "later")]
+    items[position:position] = pair
 
     result = texts_of_undecodable(dict(items))
 

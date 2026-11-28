@@ -78,7 +78,10 @@ def test_the_scan_set_keeps_the_directory_the_nested_negation_re_includes(
     ]
 
 
-def test_the_walk_reaches_the_directory_the_nested_negation_re_includes(tmp_path):
+def test_the_walk_reaches_the_directory_the_nested_negation_re_includes(
+    tmp_path, monkeypatch
+):
+    no_process(monkeypatch, tmp_path)
     tree = build_tree(tmp_path / "tree", FILES)
 
     _ignore_files, all_files = gss._collect_ignorefiles_and_all_files(
@@ -90,33 +93,93 @@ def test_the_walk_reaches_the_directory_the_nested_negation_re_includes(tmp_path
     assert "build/out.txt" not in names
 
 
+# A root rule that excludes build/, and a negation below the root that cannot be
+# compiled. The pre-pass leaves the negation out, so it still prunes a/build, whose
+# ignore file the cases below record and make unreadable (or missing).
+NESTED_FILES = {
+    ".gitignore": "build/\n",
+    "a/.gitignore": "!bad-?\n",
+    "a/app.py": "print('app')\n",
+    "a/build/.gitignore": "*.tmp\n",
+    "a/build/gen.py": "GEN = 1\n",
+}
+
+
+def _a_build_was_not_walked(opened):
+    """Nothing opened a/build/.gitignore, so the walk never entered a/build."""
+    assert opened == [], (
+        f"a/build was walked: {opened} opened; a negation that cannot be compiled "
+        "must not stop the pre-pass from pruning a/build"
+    )
+
+
 def test_a_nested_negation_that_cannot_be_compiled_stops_no_pruning(
     tmp_path, monkeypatch
 ):
-    tree = build_tree(
-        tmp_path / "tree",
-        {
-            ".gitignore": "build/\n",
-            "a/.gitignore": "!bad-?\n",
-            "a/app.py": "print('app')\n",
-            "a/build/.gitignore": "*.tmp\n",
-            "a/build/gen.py": "GEN = 1\n",
-        },
-    )
+    tree = build_tree(tmp_path / "tree", NESTED_FILES)
     refusing_glob(monkeypatch, "bad-?")
     real_open = gss.open_in_scanned_tree
+    opened: list[str] = []
 
     def unreadable_inside_build(path, root):
         if Path(path).as_posix().endswith("a/build/.gitignore"):
+            opened.append(Path(path).as_posix())
             raise PermissionError("not readable")
         return real_open(path, root)
 
     monkeypatch.setattr(gss, "open_in_scanned_tree", unreadable_inside_build)
 
+    # Walked, a/build/.gitignore is opened by the pre-pass (which passes over the
+    # error) and by the full-spec reader (which lets this one out). Either way it is
+    # recorded, so the check below does not rest on the error escaping.
+    try:
+        scanned = _scan(monkeypatch, tmp_path, tree)
+    except PermissionError:
+        scanned = None
+
+    _a_build_was_not_walked(opened)
+    assert scanned is not None
+    assert "a/app.py" in scanned
+    assert "a/build/gen.py" not in scanned
+
+
+def test_the_no_pruning_check_names_a_build_directory_the_walk_enters(
+    tmp_path, monkeypatch
+):
+    """Control for the test above: a negation that does compile, handed to the
+    pre-pass for a/, makes the walk enter a/build. Both readers pass over a missing
+    ignore file, so the scan still ends and the root rule still drops
+    a/build/gen.py; the check is what names the directory."""
+    tree = build_tree(tmp_path / "tree", NESTED_FILES)
+    refusing_glob(monkeypatch, "bad-?")
+    opened: list[str] = []
+    real_open = gss.open_in_scanned_tree
+
+    def missing_inside_build(path, root):
+        if Path(path).as_posix().endswith("a/build/.gitignore"):
+            opened.append(Path(path).as_posix())
+            raise FileNotFoundError("gone")
+        return real_open(path, root)
+
+    monkeypatch.setattr(gss, "open_in_scanned_tree", missing_inside_build)
+    forced_root = build_tree(tmp_path / "forced", {".gitignore": "!build/\n"})
+    forced = gss._negation_rules_in(forced_root / ".gitignore", forced_root)
+    real_rules = gss._negation_rules_in
+
+    def with_a_negation_that_compiles(ignore_file, scan_root):
+        rules = real_rules(ignore_file, scan_root)
+        if Path(ignore_file).parent.name == "a":
+            return [*rules, *forced]
+        return rules
+
+    monkeypatch.setattr(gss, "_negation_rules_in", with_a_negation_that_compiles)
+
     scanned = _scan(monkeypatch, tmp_path, tree)
 
     assert "a/app.py" in scanned
     assert "a/build/gen.py" not in scanned
+    with pytest.raises(AssertionError, match="a/build/.gitignore"):
+        _a_build_was_not_walked(opened)
 
 
 # The root rules exclude build/, and a negation in a file the root reads cannot be
@@ -297,8 +360,9 @@ def test_an_ignore_file_inside_a_re_included_cloud_assembly_is_not_applied(
 
 
 def test_the_full_spec_alone_keeps_the_directory_the_nested_negation_re_includes(
-    tmp_path,
+    tmp_path, monkeypatch
 ):
+    no_process(monkeypatch, tmp_path)
     tree = build_tree(tmp_path / "tree", FILES)
     everything = [str(tree / name) for name in FILES if os.path.exists(tree / name)]
     lines = gss.get_ash_ignorespec_lines(

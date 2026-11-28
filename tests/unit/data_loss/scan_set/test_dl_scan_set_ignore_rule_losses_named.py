@@ -45,6 +45,25 @@ def _scan(monkeypatch, tmp_path, tree, **kwargs):
     return relative_names(tree, scan_set(source=str(tree), output=str(out), **kwargs))
 
 
+def _link_or_skip(source: Path, target: Path) -> None:
+    """Hard-link *target* to *source*, or skip the test where the file system under
+    tmp_path makes no hard link."""
+    try:
+        os.link(source, target)
+    except OSError as error:
+        pytest.skip(f"the file system under tmp_path makes no hard link: {error}")
+
+
+def _follow_ups(capture):
+    """The warnings that name files a skipped negation or ignore file may have
+    brought back."""
+    return [
+        record.getMessage()
+        for record in ash_warnings(capture)
+        if "brings back" in record.getMessage()
+    ]
+
+
 def _negation_tree(tmp_path: Path) -> Path:
     return build_tree(
         tmp_path / "tree",
@@ -114,13 +133,12 @@ def test_control_a_nested_negation_brings_its_file_back(tmp_path, monkeypatch, c
     assert_no_ash_warning(capture)
 
 
-@pytest.mark.skipif(not hasattr(os, "link"), reason="the platform has no hard links")
 def test_an_ignore_file_with_a_second_hard_link_names_the_files_it_leaves_out(
     tmp_path, monkeypatch, capture
 ):
     tree = _hard_link_tree(tmp_path)
     (tree / "docs").mkdir()
-    os.link(tree / "sub" / ".gitignore", tree / "docs" / "ignore-copy.txt")
+    _link_or_skip(tree / "sub" / ".gitignore", tree / "docs" / "ignore-copy.txt")
 
     scanned = _scan(monkeypatch, tmp_path, tree, write_lists=True)
 
@@ -147,8 +165,7 @@ def test_an_ignore_file_with_a_second_hard_link_names_the_files_it_leaves_out(
 
 
 @pytest.mark.skipif(
-    sys.platform == "win32" or not hasattr(os, "link"),
-    reason="a Windows name cannot hold a colon, and the platform needs hard links",
+    sys.platform == "win32", reason="a Windows name cannot hold a colon"
 )
 def test_a_hard_linked_ignore_file_in_a_directory_named_with_a_colon_and_space(
     tmp_path, monkeypatch, capture
@@ -166,7 +183,7 @@ def test_a_hard_linked_ignore_file_in_a_directory_named_with_a_colon_and_space(
         },
     )
     (tree / "docs").mkdir()
-    os.link(tree / directory / ".gitignore", tree / "docs" / "ignore-copy.txt")
+    _link_or_skip(tree / directory / ".gitignore", tree / "docs" / "ignore-copy.txt")
 
     scanned = _scan(monkeypatch, tmp_path, tree)
 
@@ -186,7 +203,6 @@ def test_a_hard_linked_ignore_file_in_a_directory_named_with_a_colon_and_space(
     assert "a.log" not in record.getMessage()
 
 
-@pytest.mark.skipif(not hasattr(os, "link"), reason="the platform has no hard links")
 def test_a_directory_pruned_below_an_ignore_file_with_a_second_hard_link_is_named(
     tmp_path, monkeypatch, capture
 ):
@@ -201,7 +217,7 @@ def test_a_directory_pruned_below_an_ignore_file_with_a_second_hard_link_is_name
         },
     )
     (tree / "docs").mkdir()
-    os.link(tree / "a" / ".gitignore", tree / "docs" / "ignore-copy.txt")
+    _link_or_skip(tree / "a" / ".gitignore", tree / "docs" / "ignore-copy.txt")
 
     scanned = _scan(monkeypatch, tmp_path, tree)
 
@@ -311,6 +327,13 @@ def test_pin_a_positive_rule_that_cannot_be_compiled_costs_only_itself(
 
     assert scanned == [".gitignore", "BAD-1.txt", "app.py"]
     assert_ash_warning_naming(capture, "Skipped ignore rule")
+    # A skipped positive rule leaves nothing out, so nothing is said about files it
+    # may have brought back.
+    assert _follow_ups(capture) == [], _follow_ups(capture)
+    # Control: a skipped negation does leave files out, and the same view names them.
+    refusing_glob(monkeypatch, "keep-?")
+    _scan(monkeypatch, tmp_path, _negation_tree(tmp_path / "control"))
+    assert _follow_ups(capture), "no follow-up was seen for a skipped negation"
 
 
 @pytest.mark.skipif(
