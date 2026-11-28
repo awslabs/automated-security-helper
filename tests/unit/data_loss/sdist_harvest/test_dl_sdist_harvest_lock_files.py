@@ -5,6 +5,9 @@ holds a document the TOML parser gives up on. The other two are still read and
 harvested, and the one is recorded once as a failed input, at error level, with the
 type of the error and its own path and nothing taken from the file or from the
 error's text. A request to stop the run is no input's failure and still stops it.
+
+A lock file that an ignore path names is left out before it is checked, so a check
+that fails for it is no failed input: the operator told the harvest to skip it.
 """
 
 import errno
@@ -16,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from automated_security_helper.base import converter_plugin
+from automated_security_helper.models.core import IgnorePathWithReason
 from automated_security_helper.utils.sdist_harvest import HARVEST_MANIFEST_NAME
 from tests.unit.data_loss.dl_kit.dl_mutations import CANARY
 from tests.unit.data_loss.dl_kit.dl_oracle import (
@@ -236,6 +240,34 @@ def test_a_directory_check_that_fails_is_one_failed_input_and_the_rest_are_harve
     assert raised == [second]
     _assert_the_first_and_third_are_harvested(converter, results, served)
     _assert_the_second_is_one_failed_input(converter, capture, "PermissionError")
+    assert not harvest_dir(converter, "betapkg", "2.0.0").exists()
+
+
+def test_a_directory_check_that_fails_on_an_ignored_lock_file_is_not_reported(
+    tmp_path, monkeypatch, capture
+):
+    """An ignore path names the second lock file's directory and its check raises.
+
+    The scan set does not apply the ignore paths, so the harvest still walks the
+    ignored lock file. The ignore match comes before the directory check, so the
+    check is not made for it: no failed input and no warning, and the first and
+    the third lock files are harvested.
+    """
+    served = _served()
+    lock_files = _walked(_lock_of("betapkg", "2.0.0", BETA))
+    converter = harvester(tmp_path, monkeypatch, lock_files, served=served)
+    converter.context.config.global_settings.ignore_paths = [
+        IgnorePathWithReason(path="second/", reason="third-party code")
+    ]
+    second = tmp_path / "src" / SECOND
+    denied = PermissionError(errno.EACCES, f"Permission denied {CANARY}", SECOND)
+    _fail_the_directory_check(monkeypatch, second, denied)
+
+    results = converter.convert()
+
+    assert converter.failed_inputs == []
+    assert_no_ash_warning(capture)
+    _assert_the_first_and_third_are_harvested(converter, results, served)
     assert not harvest_dir(converter, "betapkg", "2.0.0").exists()
 
 

@@ -1034,8 +1034,10 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
 
                 display = relative_display(lock_file, self.context.source_dir)
                 try:
-                    if Path(lock_file).is_dir():
-                        continue
+                    # The ignore match is first. It reads no file, while the
+                    # directory check can raise for a lock file the operator told
+                    # ASH to skip (before Python 3.13, PermissionError for a file
+                    # below a directory the user may list and may not search).
                     ignored_by = self._ignored_by(lock_file, ignore_paths)
                     if ignored_by is not None:
                         ASH_LOGGER.debug(
@@ -1044,6 +1046,8 @@ class SdistLockHarvester(ConverterPluginBase[SdistLockHarvesterConverterConfig])
                             f"'{ignored_by.reason}'",
                             extra=NO_MARKUP,
                         )
+                        continue
+                    if Path(lock_file).is_dir():
                         continue
                     handle = self.open_source_file(lock_file)
                     with handle:
