@@ -466,7 +466,9 @@ def markdown_for_release(text: str, version: str) -> str:
     say, for that older release, that the subject is gone. The one exception is the
     entry of one of this repository's hooks (HOOK_ENTRIES_BEFORE_THE_SUBJECTS), which
     is swapped wherever it stands, since it is a quoted line of the manifest of the
-    release the page pins and not a spelling.
+    release the page pins and not a spelling. Prose that is true for some releases
+    only, such as a sentence that calls an option deprecated, goes in a release
+    section, since nothing here rewrites it.
 
     A template that is not Markdown has no code spans to find, so none of its commands
     is rewritten; test_version_template_release_spellings.py fails when one holds a

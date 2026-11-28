@@ -417,9 +417,7 @@ def test_the_page_reader_reads_one_claim_from_each_clause():
     command line two exits. The text of a fenced block is not read.
     """
     deprecated = ("scan", "--workspace")
-    first = (
-        "The deprecated `--workspace` option and `--source-dir` together also exit 4"
-    )
+    first = "The `--workspace` option and `--source-dir` together also exit 4"
     second = "`ash scan --workspace` takes no `--source-dir`, so it exits 5 instead."
     sharded = "`ash scan workspace` with `--shard-index` or `--shard-count` exits 5."
 
