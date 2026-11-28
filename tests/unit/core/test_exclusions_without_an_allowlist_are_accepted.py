@@ -73,7 +73,7 @@ def test_the_control_a_cancelled_selection_is_refused(project, monkeypatch):
     reached, result = _scan(
         project,
         monkeypatch,
-        "--add-scanners",
+        "--only-scanners",
         "bandit",
         "--exclude-scanners",
         "bandit",

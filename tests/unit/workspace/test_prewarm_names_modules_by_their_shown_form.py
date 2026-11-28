@@ -149,7 +149,9 @@ class TestARealWorkspaceRunNamesAnEnvReadEntryMasked:
                     "--no-progress",
                     "--output-dir",
                     "out",
-                    "--add-scanners",
+                    # bandit alone, which the project's config disables, so no
+                    # tool starts (--add-scanners would run every enabled one).
+                    "--only-scanners",
                     "bandit",
                 ],
             )
@@ -222,7 +224,9 @@ class TestEveryProjectEngineNamesTheModuleByTheRunsMap:
                     "--no-progress",
                     "--output-dir",
                     "out",
-                    "--add-scanners",
+                    # bandit alone, which each project's config disables, so no
+                    # tool starts (--add-scanners would run every enabled one).
+                    "--only-scanners",
                     "bandit",
                 ],
             )

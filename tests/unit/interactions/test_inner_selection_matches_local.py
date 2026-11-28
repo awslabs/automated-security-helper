@@ -54,10 +54,15 @@ FLAGS = {
     "exclude": "--exclude-scanners",
 }
 
-#: Host selections and the set a local run of them selects.
+#: Host selections and the set a local run of them selects. add-unregistered
+#: adds a name nothing registers beside one that resolves, which every run
+#: accepts.
 CASES = {
     "add": ({"add_scanners": ["stub-beta"]}, set(UNIVERSE)),
-    "add-unregistered": ({"add_scanners": [UNREGISTERED]}, set(UNIVERSE)),
+    "add-unregistered": (
+        {"add_scanners": ["stub-beta", UNREGISTERED]},
+        set(UNIVERSE),
+    ),
     "add-and-exclude": (
         {"add_scanners": ["stub-beta"], "exclude": ["stub-beta"]},
         {"stub-alpha", "stub-gamma"},
@@ -65,9 +70,25 @@ CASES = {
     "only": ({"only_scanners": ["stub-beta"]}, {"stub-beta"}),
 }
 
-#: The cases a workspace dry run can take: its registry check refuses a name
-#: nothing registers.
-DRY_RUN_CASES = {name: CASES[name] for name in ("add", "add-and-exclude", "only")}
+#: The cases a workspace dry run can take: its registry check refuses an
+#: addition that names nothing registered (REFUSED_CASES).
+DRY_RUN_CASES = {
+    name: CASES[name] for name in ("add", "add-unregistered", "add-and-exclude", "only")
+}
+
+#: Host selections a local run refuses before it starts, and words of the
+#: refusal: an addition that names no registered scanner, and one that names a
+#: scanner ASH ships whose module the run did not load.
+REFUSED_CASES = {
+    "add-nothing-registered": (
+        {"add_scanners": [UNREGISTERED]},
+        f"None of the requested scanners exist: {UNREGISTERED}.",
+    ),
+    "add-unloaded-opt-in": (
+        {"add_scanners": ["snyk-code"]},
+        "snyk-code is provided by ash_snyk_plugins, which this run did not load.",
+    ),
+}
 
 
 def _argv_for(options: Dict[str, Any]) -> List[str]:
@@ -282,8 +303,8 @@ class TestTheInnerScanSelectsWhatALocalRunSelects:
 
     @pytest.mark.parametrize("case", list(DRY_RUN_CASES))
     def test_workspace_dry_run(self, probe, monkeypatch, case):
-        """For add and add-and-exclude the dry run's settled set equals the local
-        one; only is the control. The dry run's set is read from
+        """For add, add-unregistered and add-and-exclude the dry run's settled set
+        equals the local one; only is the control. The dry run's set is read from
         ``settled_scanner_selection`` as its pre-check calls it."""
         from automated_security_helper.models.workspace import WorkspaceExitCode
         from automated_security_helper.workspace import execution
@@ -317,6 +338,93 @@ class TestTheInnerScanSelectsWhatALocalRunSelects:
         assert settled, "the dry run settled no selection"
         assert local == expected
         assert _settled_set(settled[-1]) == local
+
+
+# --------------------------------------------------------------------------- #
+# An addition a local run refuses is refused by every hand-off
+# --------------------------------------------------------------------------- #
+
+
+class TestTheInnerScanRefusesWhatALocalRunRefuses:
+    """An addition a local run refuses is refused by every hand-off, in the
+    same words: the container's and nix's inner scan, and the workspace's
+    pre-check in its run and its dry run, before any project starts."""
+
+    @staticmethod
+    def _refused(probe, options: Dict[str, Any], expected: str) -> str:
+        from automated_security_helper.core.constants import ASH_EXIT_USAGE_ERROR
+        from tests.utils.stub_scanner_registry import refusal_text, words
+
+        refusal = probe.local_refusal(**options)
+        text = words(refusal_text(refusal))
+        assert refusal.code == ASH_EXIT_USAGE_ERROR, text
+        assert expected in text, text
+        return text
+
+    @pytest.mark.parametrize("case", list(REFUSED_CASES))
+    def test_container(self, probe, container, case):
+        options, expected = REFUSED_CASES[case]
+        run = _container_run(container, probe, _argv_for(options), None)
+
+        inner = self._refused(probe, _inner_options(_inner_argv(run)), expected)
+
+        assert inner == self._refused(probe, options, expected)
+
+    @pytest.mark.parametrize("case", list(REFUSED_CASES))
+    def test_nix(self, probe, case):
+        options, expected = REFUSED_CASES[case]
+        argv = _nix_argv(probe, **dict(options))
+
+        inner = self._refused(probe, _inner_options(argv), expected)
+
+        assert inner == self._refused(probe, options, expected)
+
+    @pytest.mark.parametrize("case", list(REFUSED_CASES))
+    def test_workspace(self, probe, case):
+        from automated_security_helper.core.exceptions import ScannerSelectionError
+        from automated_security_helper.workspace.execution import (
+            refuse_unresolvable_scanner_selection,
+        )
+        from tests.utils.stub_scanner_registry import words
+
+        options, expected = REFUSED_CASES[case]
+        root = probe.tmp_path / "ws"
+        root.mkdir()
+        plan = _workspace(root)
+        settled = _settled(root, plan, **dict(options))
+
+        with pytest.raises(ScannerSelectionError) as refused:
+            refuse_unresolvable_scanner_selection(plan, settled)
+
+        assert expected in words(str(refused.value))
+        self._refused(probe, options, expected)
+
+    @pytest.mark.parametrize("case", list(REFUSED_CASES))
+    def test_workspace_dry_run(self, probe, monkeypatch, case):
+        from automated_security_helper.core.constants import ASH_EXIT_USAGE_ERROR
+        from tests.utils.stub_scanner_registry import (
+            clean_command_line,
+            invoke_scan,
+            words,
+        )
+
+        options, expected = REFUSED_CASES[case]
+        root = probe.tmp_path / "ws"
+        root.mkdir()
+        _workspace(root)
+        clean_command_line(monkeypatch, root)
+        result = invoke_scan(
+            "workspace",
+            "dev.code-workspace",
+            "--output-dir",
+            "out",
+            "--dry-run",
+            *_argv_for(options),
+        )
+
+        assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
+        assert expected in words(result.output), result.output
+        self._refused(probe, options, expected)
 
 
 # --------------------------------------------------------------------------- #

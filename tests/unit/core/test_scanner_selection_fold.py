@@ -17,8 +17,10 @@ exclude, left at least one, and added no other name. Every other fold is handed
 over as the explicit list it was before the command line's exclusions, which
 travel beside it: a list a layer stated stays a list even when it names every
 scanner, an exclusion that takes out every scanner is still refused by the
-engine as a selection that cancels itself, and a name nothing registers reaches
-the scan phase, which reports it as it always has.
+engine as a selection that cancels itself, a name nothing registers beside a
+name that resolves reaches the scan phase, which reports it as it always has,
+and an addition that names nothing registered is refused before the run, as it
+was when it was the whole selection.
 
 Two kinds of test sit here. The pure ones fold ``ListEdit`` layers over a stub
 universe, or convert a fold with ``engine_allowlist``; the engine-level ones run
@@ -235,6 +237,24 @@ class TestTheFold:
         assert set(_keys(restored.names)) == set(UNIVERSE)
         assert restored.origin == "cli+operator"
 
+    def test_the_additions_are_kept_apart_when_no_layer_states_a_list(self):
+        """What the engine judges on its own: the command line's additions less
+        its exclusions, over the registered scanners alone."""
+        folded = _layers(
+            cli=_edit(add=("stub-beta", UNREGISTERED), exclude=("stub-beta",))
+        ).fold(UNIVERSE)
+
+        assert _keys(folded.requested_additions) == [UNREGISTERED]
+
+    def test_a_stated_list_keeps_no_additions_apart(self):
+        """Beside a stated list the additions are judged with it, in the whole
+        explicit allowlist."""
+        folded = _layers(
+            mode_default=("stub-alpha",), cli=_edit(add=(UNREGISTERED,))
+        ).fold(UNIVERSE)
+
+        assert folded.requested_additions == ()
+
 
 # --------------------------------------------------------------------------- #
 # engine_allowlist: what the engine is handed for a fold
@@ -344,10 +364,24 @@ class TestTheEngineIsHandedTheFoldedSelection:
         assert probe.allowlist() == []
 
     def test_an_unregistered_add_is_handed_over_by_name(self, probe):
-        """The engine is handed every scanner plus stub-delta, so the scan phase
-        reports the name that matched nothing."""
-        assert probe.local(add_scanners=[UNREGISTERED]) == set(UNIVERSE)
+        """Beside a name that resolves, an addition nothing registers is handed
+        over by name: the engine is handed every scanner plus stub-delta, so the
+        scan phase reports the name that matched nothing."""
+        assert probe.local(add_scanners=["stub-beta", UNREGISTERED]) == set(UNIVERSE)
         assert set(probe.allowlist()) == {*UNIVERSE, UNREGISTERED}
+
+    def test_an_unregistered_add_is_refused_before_the_run(self, probe):
+        """An addition that names no registered scanner is refused before the
+        run, as it was when it was the whole selection: judged beside the
+        registered scanners the fold adds it to, it would run all of them."""
+        from tests.utils.stub_scanner_registry import refusal_text, words
+
+        refusal = probe.local_refusal(add_scanners=[UNREGISTERED])
+
+        assert refusal.code == ASH_EXIT_USAGE_ERROR, refusal_text(refusal)
+        assert f"None of the requested scanners exist: {UNREGISTERED}." in words(
+            refusal_text(refusal)
+        )
 
     def test_an_operator_add_reaches_the_engine(self, probe):
         """An operator add reaches the engine beside every scanner."""

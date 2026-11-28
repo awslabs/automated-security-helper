@@ -1,7 +1,8 @@
 """Every list-valued parameter of the ``ash`` command tree is a registry row or exempt.
 
-The scan engine's list-valued parameters follow one standard: their spellings, help,
-environment variables and parser come from one registry, cli/list_parameters.py. A
+The scan engine's list-valued parameters follow one standard: their spellings, help
+and environment variables come from one registry, cli/list_parameters.py, and their
+values go through one parser, core/scanner_selection.py's split_values. A
 list-valued parameter (an option with ``multiple=True``, or any parameter whose
 ``nargs`` is not 1) that is not the spelling of a registry row on the scan engine's
 commands is one of the registry's exemptions, with a reason from ``ExemptionReason``
@@ -86,6 +87,28 @@ def _spellings_by_path(click_tree) -> dict:
     return by_path
 
 
+def _uncovered(click_tree, rows, exemptions, scan_engine: str) -> list:
+    """The (path, spellings) of each list-valued parameter nothing covers.
+
+    A parameter is covered on a scan-engine command by a row's spelling, and on any
+    command by an exemption that names it there.
+    """
+    row_spellings = {spelling for row in rows for spelling in row.all_spellings()}
+    uncovered = []
+    for path, param in click_tree:
+        spellings = _spellings(param)
+        if path in SCAN_ENGINE_PATHS and spellings & row_spellings:
+            continue
+        if any(
+            exemption.spelling in spellings
+            and path in _scope(exemption.commands, scan_engine)
+            for exemption in exemptions
+        ):
+            continue
+        uncovered.append((path, sorted(spellings)))
+    return uncovered
+
+
 @pytest.fixture(scope="module")
 def click_tree() -> list:
     """Every (command path, parameter) pair whose parameter is list-valued.
@@ -136,30 +159,40 @@ def test_every_list_valued_parameter_has_a_registry_row_or_an_exemption(click_tr
         ("ash scan", "--exclude-scanners"),
         ("ash scan workspace", "--add-scanners"),
         ("ash merge", "--results"),
-        ("ash results trend", "FILES"),
+        ("ash results trend", "files"),
         ("ash suppress verify", "--config"),
     ):
         assert spelling in walked.get(path, set()), (path, spelling, sorted(walked))
 
-    row_spellings = {
-        spelling for row in LIST_PARAMETERS for spelling in row.all_spellings()
-    }
-    uncovered = []
-    for path, param in click_tree:
-        spellings = _spellings(param)
-        if path in SCAN_ENGINE_PATHS and spellings & row_spellings:
-            continue
-        if any(
-            exemption.spelling in spellings
-            and path in _scope(exemption.commands, SCAN_ENGINE)
-            for exemption in EXEMPTIONS
-        ):
-            continue
-        uncovered.append((path, sorted(spellings)))
+    uncovered = _uncovered(click_tree, LIST_PARAMETERS, EXEMPTIONS, SCAN_ENGINE)
     assert uncovered == [], (
         "list-valued parameters that are neither a registry row's spelling on a "
         f"scan-engine command nor an exemption of their command: {uncovered}"
     )
+
+
+def test_control_a_parameter_whose_exemption_is_removed_is_uncovered(click_tree):
+    """Control: the check names a parameter once its exemption is gone.
+
+    With the exemption of ``ash config update --set`` removed from a copy of the
+    list, the check names that option and nothing else, so it reads every parameter
+    the walk found, and the test above passes because each one is covered.
+    """
+    from automated_security_helper.cli.list_parameters import (
+        EXEMPTIONS,
+        LIST_PARAMETERS,
+        SCAN_ENGINE,
+    )
+
+    kept = [exemption for exemption in EXEMPTIONS if exemption.spelling != "--set"]
+    assert len(kept) == len(EXEMPTIONS) - 1, "the --set exemption is not in the list"
+
+    uncovered = _uncovered(click_tree, LIST_PARAMETERS, kept, SCAN_ENGINE)
+
+    assert [path for path, spellings in uncovered if "--set" in spellings] == [
+        "ash config update"
+    ], uncovered
+    assert all("--set" in spellings for _path, spellings in uncovered), uncovered
 
 
 def test_every_exemption_names_a_list_valued_parameter_that_exists(click_tree):
@@ -298,3 +331,24 @@ def test_every_scan_engine_command_reads_the_scanner_variables(click_tree):
         for path in SCAN_ENGINE_PATHS
         for flag, names in want.items()
     }
+
+
+def test_the_cli_and_the_scan_engine_split_lists_with_one_parser():
+    """The CLI and ``run_ash_scan`` split a list with the same function.
+
+    The parser lives below the CLI, in core/scanner_selection.py, so the scan engine
+    imports it with no import into the CLI. A copy of the parser in the engine would
+    keep tests/unit/test_layer_dag_boundaries.py green too, so this test holds both
+    callers to the one function object.
+    """
+    import importlib
+
+    from automated_security_helper.core.scanner_selection import split_values
+
+    cli_scan = importlib.import_module("automated_security_helper.cli.scan")
+    engine = importlib.import_module(
+        "automated_security_helper.interactions.run_ash_scan"
+    )
+
+    assert cli_scan.split_values is split_values
+    assert engine.split_values is split_values

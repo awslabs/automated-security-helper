@@ -730,7 +730,7 @@ class TestNamesASHDoesNotKnow:
                     "src",
                     "--output-dir",
                     "out",
-                    "--add-scanners",
+                    "--only-scanners",
                     "bandit",
                     "--exclude-scanners",
                     "bandit",
@@ -746,7 +746,7 @@ class TestNamesASHDoesNotKnow:
         "selection, fragment",
         [
             pytest.param(
-                ["--add-scanners", "bandit", "--exclude-scanners", "bandit"],
+                ["--only-scanners", "bandit", "--exclude-scanners", "bandit"],
                 "cancels itself",
                 id="canceled",
             ),
@@ -754,6 +754,11 @@ class TestNamesASHDoesNotKnow:
                 ["--add-scanners", "not-a-real-scanner"],
                 "None of the requested scanners exist",
                 id="unknown",
+            ),
+            pytest.param(
+                ["--add-scanners", "snyk-code"],
+                "ash_snyk_plugins, which this run did not load",
+                id="unloaded-opt-in",
             ),
         ],
     )
@@ -848,7 +853,7 @@ class TestWorkspaceScannerSelection:
 
     def test_a_selection_that_cancels_itself(self, workspace):
         result = self._scan(
-            workspace, "--add-scanners", "bandit", "--exclude-scanners", "bandit"
+            workspace, "--only-scanners", "bandit", "--exclude-scanners", "bandit"
         )
 
         assert result.exit_code == USAGE_ERROR_EXIT, result.output
@@ -864,6 +869,7 @@ class TestWorkspaceScannerSelection:
             ("--add-scanners", "Bandit,SEMGREP"),
             ("--add-scanners", "bandit,not-a-scanner"),
             ("--add-scanners", "bandit,semgrep", "--exclude-scanners", "semgrep"),
+            ("--add-scanners", "bandit", "--exclude-scanners", "bandit"),
         ],
         ids=[
             "comma-list",
@@ -873,6 +879,7 @@ class TestWorkspaceScannerSelection:
             "mixed-case-list",
             "partly-unknown",
             "list-minus-one",
+            "add-and-exclude-one-name",
         ],
     )
     def test_a_selection_a_single_scan_accepts_reaches_the_projects(
@@ -909,12 +916,12 @@ class TestWorkspaceScannerSelection:
         "selection, fragment",
         [
             (
-                ("--add-scanners", "bandit", "--exclude-scanners", "bandit,semgrep"),
+                ("--only-scanners", "bandit", "--exclude-scanners", "bandit,semgrep"),
                 "cancels itself",
             ),
             (
                 (
-                    "--add-scanners",
+                    "--only-scanners",
                     "bandit,semgrep",
                     "--exclude-scanners",
                     "semgrep, bandit",
@@ -922,11 +929,11 @@ class TestWorkspaceScannerSelection:
                 "cancels itself",
             ),
             (
-                ("--add-scanners", "BANDIT", "--exclude-scanners", "bandit"),
+                ("--only-scanners", "BANDIT", "--exclude-scanners", "bandit"),
                 "cancels itself",
             ),
             (
-                ("--add-scanners", "bandit", "--exclude-scanners", "BANDIT"),
+                ("--only-scanners", "bandit", "--exclude-scanners", "BANDIT"),
                 "cancels itself",
             ),
             (
@@ -1151,7 +1158,7 @@ class TestTheSelectionPreCheckJudgesOnlyThisWorkspacesPlugins:
         """The self-cancelling selection's refusal shares the engine's wording,
         reasoning sentence included."""
         result, _ = self._scan(
-            workspace, "--add-scanners", "bandit", "--exclude-scanners", "bandit"
+            workspace, "--only-scanners", "bandit", "--exclude-scanners", "bandit"
         )
 
         output = _plain(result.output)
@@ -1282,7 +1289,7 @@ class TestWorkspaceDryRunRefusesTheSameSelections:
 
     def test_a_selection_that_cancels_itself_is_refused(self, workspace):
         result = self._dry_run(
-            workspace, "--add-scanners", "bandit", "--exclude-scanners", "bandit"
+            workspace, "--only-scanners", "bandit", "--exclude-scanners", "bandit"
         )
 
         output = _plain(result.output)

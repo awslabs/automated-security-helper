@@ -103,7 +103,9 @@ def _scan_args(debug: bool) -> List[str]:
         "src",
         "--output-dir",
         "shard",
-        "--add-scanners",
+        # detect-secrets alone: --add-scanners would run every enabled
+        # scanner beside it, and most of those start a tool.
+        "--only-scanners",
         "detect-secrets",
         "--no-fail-on-incomplete-scanners",
         "--shard-index",

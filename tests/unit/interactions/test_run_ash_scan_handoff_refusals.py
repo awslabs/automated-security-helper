@@ -17,10 +17,13 @@ carry out:
   ``excluded_scanners``, would scan with its exclusions dropped. The old name is
   refused by name, and the new one is kept.
 - The container hand-off never forwards the deprecated ``--scanners``: the host
-  hands those names over as ``only_scanners`` or ``add_scanners``. A name in
-  ``scanners`` is refused with a ValueError before the runner command is built and
-  before an image is built. An empty list, which every existing caller passes, is
-  accepted.
+  hands those names over as ``only_scanners`` or ``add_scanners``, and so does
+  ``run_ash_container`` for a direct caller
+  (tests/unit/interactions/test_run_ash_container_carries_the_deprecated_list.py),
+  which refuses the list beside ``only_scanners`` with a ValueError before an image
+  is built. The runner command builder refuses a name in ``scanners`` with a
+  ValueError before it reads anything. An empty list, which every existing caller
+  passes, is accepted.
 
 An empty ``only_scanners`` or ``add_scanners`` is refused in
 tests/unit/cli/test_empty_only_list_refused.py. Its check of an empty deprecated
@@ -500,9 +503,12 @@ class TestTheContainerHandOffRefusesTheDeprecatedList:
     def test_run_ash_container_refuses_a_name_before_any_image_build(
         self, tmp_path, container_steps, no_process_starts
     ):
-        """run_ash_container refuses a name in scanners with the same plain
-        ValueError before it builds anything, so a direct caller is refused before
-        an image build rather than after it.
+        """run_ash_container refuses a name in scanners beside only_scanners with a
+        plain ValueError, in run_ash_scan's words for the pair, before it builds
+        anything, so a direct caller is refused before an image build rather than
+        after it. A name in scanners alone is handed over as only_scanners or
+        add_scanners instead
+        (tests/unit/interactions/test_run_ash_container_carries_the_deprecated_list.py).
 
         Nothing can start here: the runner lookup, the revision, the Dockerfile
         and the host IDs are stand-ins, the image builds, the container run and the
@@ -510,10 +516,12 @@ class TestTheContainerHandOffRefusesTheDeprecatedList:
         before a child exists.
         """
         with pytest.raises(ValueError) as raised:
-            _run_container(tmp_path, scanners=["stub-beta"])
+            _run_container(
+                tmp_path, only_scanners=["stub-alpha"], scanners=["stub-beta"]
+            )
 
         assert type(raised.value) is ValueError, repr(raised.value)
-        assert str(raised.value) == CONTAINER_REFUSES_LEGACY
+        assert str(raised.value) == ONLY_BESIDE_LEGACY
         assert container_steps == {"builds": [], "containers": [], "commands": []}
         assert no_process_starts == []
 
@@ -524,8 +532,8 @@ class TestTheContainerHandOffRefusesTheDeprecatedList:
         """Control: with scanners left at its default or empty, the run passes
         every check before the build and reaches the image build once, where the
         test's recorder stops it. The result is a run that was not started, and no
-        container ran. So the stand-ins carry a run to the build, and a name in
-        scanners is what the refusal above stops.
+        container ran. So the stand-ins carry a run to the build, and the pair is
+        what the refusal above stops.
 
         Nothing can start here, as in the test above.
         """
