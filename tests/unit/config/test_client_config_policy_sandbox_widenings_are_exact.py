@@ -11,19 +11,35 @@
 * With ``network_scanners`` unset, a scanner's declared need decides whether a
   delivered list may name it. When two classes declare one scanner name, the
   answer does not depend on the order they are found in.
+* Every reason is returned to the client, so each entry it names is redacted
+  with the values the server's config read from the environment, as the mode
+  is: ``network_scanners``, ``extra_read_paths``, ``read_path_scanners``,
+  ``env_scanners`` and ``ash_plugin_modules``.
+* A client's patched copy of the operator's profile holds a value the profile
+  read from the environment as the reference text, and the load fills the
+  operator's value in. That entry is the operator's own, so it is not a
+  widening, even when the load changed the value after reading it (a relative
+  path is taken from the profile's directory, so the trusted config holds the
+  anchored path and the copy holds the value as the environment gave it). A
+  refusal beside it names what the client added and nothing the operator's
+  config read. An entry that is not at the place the profile read the
+  reference (a client put one ahead of it, or the document's own patch ops
+  moved it) is judged by its text, with the operator's value redacted.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
-from typing import List
+from typing import List, Tuple
 
 import pytest
 
 from automated_security_helper.base import scanner_plugin
 from automated_security_helper.config import client_config_policy as ccp
 from automated_security_helper.config.ash_config import AshConfig
+from automated_security_helper.config.operator_paths import not_delivered_by_a_client
+from automated_security_helper.config.resolve_config import load_config_file_for_run
 from automated_security_helper.utils.sandbox.policy import SandboxRequirements
 
 pytestmark = pytest.mark.unit
@@ -146,3 +162,284 @@ def test_two_classes_with_one_scanner_name_give_one_answer(
     server = SimpleNamespace(network_scanners=None)
 
     assert ccp._scanner_gets_network("zz-twin-scanner", server) is gets_a_network
+
+
+# ---------------------------------------------------------------------------
+# What a reason quotes
+# ---------------------------------------------------------------------------
+
+#: A value the server's config read from the environment. Each case below is a
+#: delivered file that holds it as an entry of one list a reason names: the
+#: denial it draws, the document, and what the reason says before the entry.
+_ENVIRONMENT_VALUE = "ash-canary-w4k7-widen"
+
+_QUOTED_ENTRIES = [
+    pytest.param(
+        "sandbox.network_scanners",
+        {"sandbox": {"network_scanners": [_ENVIRONMENT_VALUE]}},
+        "gives a network to ",
+        id="network_scanners",
+    ),
+    pytest.param(
+        "sandbox.extra_read_paths",
+        {"sandbox": {"extra_read_paths": [_ENVIRONMENT_VALUE]}},
+        "lets scanners read ",
+        id="extra_read_paths",
+    ),
+    pytest.param(
+        "sandbox.read_path_scanners",
+        {"sandbox": {"read_path_scanners": [_ENVIRONMENT_VALUE]}},
+        "lets ",
+        id="read_path_scanners",
+    ),
+    pytest.param(
+        "sandbox.env_scanners",
+        {"sandbox": {"env_scanners": [_ENVIRONMENT_VALUE]}},
+        "passes ",
+        id="env_scanners",
+    ),
+    pytest.param(
+        "ash_plugin_modules",
+        {"ash_plugin_modules": [_ENVIRONMENT_VALUE]},
+        "adds ",
+        id="ash_plugin_modules",
+    ),
+]
+
+
+def _server_that_read(value: str) -> ccp.ClientConfigRules:
+    """Rules whose trusted config read ``value`` from the environment and gives
+    ``bandit`` a network."""
+    base = AshConfig.model_validate(
+        {"sandbox": {"mode": "auto", "network_scanners": ["bandit"]}}
+    )
+    base._environment_values = [value]
+    return ccp.rules_from(base)
+
+
+@pytest.mark.parametrize(("key", "document", "opening"), _QUOTED_ENTRIES)
+def test_a_reason_does_not_quote_an_entry_that_is_a_value_read_from_the_environment(
+    key: str, document: dict, opening: str, tmp_path: Path
+) -> None:
+    """The reason goes back to the client, as the one for the mode does, so an entry
+    that equals a value the server's config read is shown redacted."""
+    refusals = _refusals(document, _server_that_read(_ENVIRONMENT_VALUE), tmp_path)
+
+    assert [refused for refused, _ in refusals] == [key], refusals
+    reason = refusals[0][1]
+    assert reason.startswith(opening), reason
+    assert _ENVIRONMENT_VALUE not in reason, reason
+
+
+@pytest.mark.parametrize(("key", "document", "opening"), _QUOTED_ENTRIES)
+def test_control_a_reason_names_an_entry_that_is_no_value_read_from_the_environment(
+    key: str, document: dict, opening: str, tmp_path: Path
+) -> None:
+    """The same files against a server that read some other value: the refusal is
+    the same and names the entry, so the redaction above is of the value and not
+    of every entry."""
+    refusals = _refusals(
+        document, _server_that_read("an-unrelated-value-q3zz"), tmp_path
+    )
+
+    assert [refused for refused, _ in refusals] == [key], refusals
+    assert _ENVIRONMENT_VALUE in refusals[0][1], refusals
+
+
+# ---------------------------------------------------------------------------
+# The operator's own entry in a client's patched copy of a profile
+# ---------------------------------------------------------------------------
+
+#: The variable an operator's profile reads a read grant from, the reference the
+#: profile writes for it, and a relative value for it, which the load takes from
+#: the profile's directory.
+_GRANT_VARIABLE = "ASH_WIDEN_GRANT"
+_GRANT_REFERENCE = "${ASH_WIDEN_GRANT}"
+_RELATIVE_GRANT = "ash-canary-w4k7-grants/dir"
+#: An entry a client adds to the list beside the operator's.
+_ADDED_ENTRY = "/srv/client-added-q7x9/data"
+
+
+def _the_operators_grant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> Tuple[AshConfig, str]:
+    """The trusted config of a profile whose one read grant is ``_GRANT_REFERENCE``,
+    read as ``value``, and the entry that config holds for it.
+
+    The profile is read as the MCP server reads a registered profile: it sits
+    outside the workspace root, so it is the operator's and its relative paths are
+    taken from its directory. A relative ``value`` is held as that anchored path.
+    The config recorded the reference it read, which is what the check of a
+    patched copy compares the copy's entries with.
+    """
+    monkeypatch.setenv(_GRANT_VARIABLE, value)
+    monkeypatch.setenv("ASH_MCP_WORKSPACE_ROOT", str(tmp_path / "ash-mcp"))
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    profile = tmp_path / "operator" / "profile.yaml"
+    profile.parent.mkdir()
+    profile.write_text(
+        "sandbox:\n  extra_read_paths:\n    - " + _GRANT_REFERENCE + "\n",
+        encoding="utf-8",
+    )
+    _, config = load_config_file_for_run(
+        profile, anchor_relative_paths=not_delivered_by_a_client
+    )
+    held = (
+        value if Path(value).is_absolute() else str((profile.parent / value).resolve())
+    )
+    assert config.sandbox.extra_read_paths == [held], "the control: the load's entry"
+    assert len(config._environment_references) == 1, (
+        "the control: it read the reference"
+    )
+    return config, held
+
+
+def _the_copy_path(tmp_path: Path) -> Path:
+    """Where the server writes a session's copy of a profile a client patched:
+    ``client-config/ash.yaml`` in the session's directory below the workspace root."""
+    return tmp_path / "ash-mcp" / "session-a" / "client-config" / "ash.yaml"
+
+
+def _denials_for_the_copy(
+    base: AshConfig, tmp_path: Path, entries: List[str]
+) -> List[Tuple[Path, list]]:
+    """What ``client_file_denials`` finds in a copy of the profile whose read grants
+    are ``entries``, read as the check made before a scan reads it: the copy holds
+    the references as text, and the check fills them from ``base``."""
+    return ccp.client_file_denials(
+        {_the_copy_path(tmp_path): {"sandbox": {"extra_read_paths": entries}}},
+        ccp.rules_from(base),
+        scanned_root=tmp_path,
+        all_delivered=True,
+    )
+
+
+def test_the_operators_own_relative_grant_is_not_a_widening_in_a_patched_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The trusted config holds the grant taken from the profile's directory. The
+    copy holds the reference, and the fill puts the value as the environment gave
+    it, which is not that entry as a string. It is the operator's own value at the
+    place the profile read it, and the client chose nothing there."""
+    base, _ = _the_operators_grant(tmp_path, monkeypatch, _RELATIVE_GRANT)
+
+    found = _denials_for_the_copy(base, tmp_path, [_GRANT_REFERENCE])
+
+    assert found == [], found
+
+
+def test_control_the_operators_own_absolute_grant_is_not_a_widening_in_a_patched_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An absolute value is not changed by the load, so the filled entry equals the
+    trusted one."""
+    base, _ = _the_operators_grant(
+        tmp_path, monkeypatch, str(tmp_path / "operator-grants")
+    )
+
+    assert _denials_for_the_copy(base, tmp_path, [_GRANT_REFERENCE]) == []
+
+
+def test_a_refusal_beside_the_operators_own_relative_grant_names_the_added_entry_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The client adds an entry beside the operator's own grant. The refusal names
+    the entry it added, and neither its reason nor the message the client gets
+    holds the value the operator's profile read from the environment."""
+    base, _ = _the_operators_grant(tmp_path, monkeypatch, _RELATIVE_GRANT)
+
+    found = _denials_for_the_copy(base, tmp_path, [_GRANT_REFERENCE, _ADDED_ENTRY])
+
+    [(refused, denials)] = found
+    assert [denial.key for denial in denials] == ["sandbox.extra_read_paths"], found
+    message = ccp.denied_fields_message(refused, denials)
+    assert _ADDED_ENTRY in message, message
+    assert _RELATIVE_GRANT not in message, message
+
+
+def test_control_a_refusal_beside_the_operators_own_absolute_grant_names_the_added_entry_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    value = str(tmp_path / "operator-grants")
+    base, _ = _the_operators_grant(tmp_path, monkeypatch, value)
+
+    found = _denials_for_the_copy(base, tmp_path, [_GRANT_REFERENCE, _ADDED_ENTRY])
+
+    [(refused, denials)] = found
+    assert [denial.key for denial in denials] == ["sandbox.extra_read_paths"], found
+    message = ccp.denied_fields_message(refused, denials)
+    assert _ADDED_ENTRY in message, message
+    assert value not in message, message
+
+
+def test_control_the_grant_written_out_where_the_profile_read_it_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy that writes the value itself holds no reference of the operator's at
+    that place, so the fill reads nothing, the entry is not the trusted one and it
+    is refused. The absence of a refusal never tells a client that its guess was
+    right."""
+    base, _ = _the_operators_grant(tmp_path, monkeypatch, _RELATIVE_GRANT)
+
+    found = _denials_for_the_copy(base, tmp_path, [_RELATIVE_GRANT])
+
+    assert [denial.key for _, denials in found for denial in denials] == [
+        "sandbox.extra_read_paths"
+    ], found
+
+
+def test_an_entry_ahead_of_the_operators_own_grant_is_judged_by_its_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An entry a client puts ahead of the operator's moves the operator's reference
+    to another place than the one the profile read it at, so the entry there is not
+    recognized as the operator's. Both are judged by their text: the refusal names
+    the client's entry, and the operator's value is shown redacted."""
+    base, _ = _the_operators_grant(tmp_path, monkeypatch, _RELATIVE_GRANT)
+
+    found = _denials_for_the_copy(base, tmp_path, [_ADDED_ENTRY, _GRANT_REFERENCE])
+
+    [(refused, denials)] = found
+    assert [denial.key for denial in denials] == ["sandbox.extra_read_paths"], found
+    message = ccp.denied_fields_message(refused, denials)
+    assert _ADDED_ENTRY in message, message
+    assert _RELATIVE_GRANT not in message, message
+
+
+def test_the_operators_references_name_no_entry_of_a_document_its_patch_ops_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check reads a document with its own ``patch`` ops applied, and an op can
+    put an entry where the operator's own reference was. The references name the
+    entries of the document as it was filled, so they name none of the entries it
+    reads, and each is judged by its text: the refusal names the entry the ops put
+    there, and the operator's value is shown redacted."""
+    base, _ = _the_operators_grant(tmp_path, monkeypatch, _RELATIVE_GRANT)
+    patched = {"sandbox": {"extra_read_paths": [_ADDED_ENTRY, _RELATIVE_GRANT]}}
+    monkeypatch.setattr(ccp, "_with_own_patch", lambda _document, _base: patched)
+
+    found = _denials_for_the_copy(base, tmp_path, [_GRANT_REFERENCE])
+
+    [(refused, denials)] = found
+    assert [denial.key for denial in denials] == ["sandbox.extra_read_paths"], found
+    message = ccp.denied_fields_message(refused, denials)
+    assert _ADDED_ENTRY in message, message
+    assert _RELATIVE_GRANT not in message, message
+
+
+def test_control_a_real_absolute_widening_is_refused_by_name_beside_a_trusted_entry(
+    tmp_path: Path,
+) -> None:
+    trusted = "/srv/operator-grants/ca"
+    rules = ccp.rules_from(
+        AshConfig.model_validate({"sandbox": {"extra_read_paths": [trusted]}})
+    )
+
+    refusals = _refusals(
+        {"sandbox": {"extra_read_paths": [trusted, _ADDED_ENTRY]}}, rules, tmp_path
+    )
+
+    assert [key for key, _ in refusals] == ["sandbox.extra_read_paths"], refusals
+    reason = refusals[0][1]
+    assert _ADDED_ENTRY in reason, reason
+    assert trusted not in reason, reason

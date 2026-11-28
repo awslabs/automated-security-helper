@@ -21,16 +21,26 @@ environment value.
 The route is ``mcp_select_profile`` with ``patch_ops`` and then the real
 ``_run_scan_async`` up to config resolution, as tests/unit/cli/mcp/
 test_select_profile_patch_is_the_clients.py drives it.
+
+A profile's ``sandbox.extra_read_paths`` is judged the same way. A relative entry
+is taken from the profile's directory when the profile is loaded, so the session's
+copy holds the entry as that anchored path and the copy scans. A relative value read
+from the environment cannot be written to the copy as its reference, so the profile
+is refused when it is bound, without the value. The restrict-only check of a copy
+that does hold the operator's own reference for a grant is pinned in
+test_client_config_policy_sandbox_widenings_are_exact.py.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from typing import Any, Callable, Dict, List
 from unittest.mock import patch
 
 import pytest
+import yaml
 
 from automated_security_helper.cli.mcp.profile_registry import (
     clear_all_session_state,
@@ -485,3 +495,82 @@ def test_validate_config_refuses_the_copy_where_it_holds_no_reference_of_the_pro
     errors = _policy_errors_of_validate_config(bound, monkeypatch, references=False)
 
     assert [error["field"] for error in errors] == [_REGION_KEY], errors
+
+
+_RELATIVE_GRANT = "ash-grants-q7x9/dir"
+
+
+def _grant_profile(entry: str) -> str:
+    """An operator profile whose one sandbox read grant is ``entry``, and which lets
+    a client patch ``project_name``. The mode is the one the sandbox tests of
+    tests/unit/cli/mcp/test_select_profile_patch_is_the_clients.py give their
+    profile."""
+    return (
+        "project_name: operator\n"
+        "sandbox:\n"
+        "  mode: firejail\n"
+        "  extra_read_paths:\n"
+        f"    - {entry}\n"
+        "global_settings:\n"
+        "  mcp:\n"
+        "    runtime_overrides:\n"
+        "      enabled: true\n"
+        "      allowed_paths:\n"
+        "        - /project_name\n"
+    )
+
+
+def test_the_patched_copy_scans_with_a_relative_grant_the_profile_wrote_as_text(
+    server,
+) -> None:
+    """The profile's read grant is a relative path, which the load takes from the
+    profile's directory. The session's copy holds that anchored path, so the copy
+    is not a widening, the scan resolves, and the resolved config holds the
+    operator's anchored entry."""
+    _register(server["operator"], _grant_profile(_RELATIVE_GRANT))
+    bound = _bind([{"op": "replace", "path": "/project_name", "value": "patched"}])
+    anchored = str((server["operator"] / _RELATIVE_GRANT).resolve())
+
+    copy = yaml.safe_load(Path(bound).read_text(encoding="utf-8"))
+    assert copy["sandbox"]["extra_read_paths"] == [anchored], "the control: the copy"
+    outcome = _scan_outcome(server["target"])
+
+    assert isinstance(outcome, AshConfig), outcome
+    assert outcome.project_name == "patched"
+    assert list(outcome.sandbox.extra_read_paths) == [anchored]
+
+
+def test_control_the_patched_copy_scans_with_an_absolute_grant(server) -> None:
+    """An absolute grant is not changed by the load: the copy holds it as written."""
+    grant = str(server["operator"] / "grants")
+    _register(server["operator"], _grant_profile(grant))
+    _bind([{"op": "replace", "path": "/project_name", "value": "patched"}])
+
+    outcome = _scan_outcome(server["target"])
+
+    assert isinstance(outcome, AshConfig), outcome
+    assert outcome.project_name == "patched"
+    assert list(outcome.sandbox.extra_read_paths) == [grant]
+
+
+def test_a_relative_grant_read_from_the_environment_is_refused_at_the_bind_without_its_value(
+    server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The load takes such a value from the profile's directory, so the session's copy
+    could not hold it as the reference that read it. The profile is refused before
+    anything is bound, and the refusal does not return the value, so a profile like
+    this never reaches the check of a patched copy."""
+    from automated_security_helper.cli.mcp_tools import mcp_select_profile
+
+    monkeypatch.setenv("ASH_X35_GRANT", _RELATIVE_GRANT)
+    _register(server["operator"], _grant_profile("${ASH_X35_GRANT}"))
+
+    result = mcp_select_profile(
+        "op",
+        session_id=SESSION,
+        patch_ops=[{"op": "replace", "path": "/project_name", "value": "patched"}],
+    )
+
+    assert result["success"] is False, result
+    assert _RELATIVE_GRANT not in json.dumps(result), result
+    assert resolve_session_config_path(SESSION) is None
