@@ -21,6 +21,15 @@ pinned to an older one) comes back different when the template is rendered for t
 release the doc pins, so the next ``generate`` would write something other than the doc
 it was converted from. That refusal is a failure of the run, and the template stays as
 it was.
+
+``--overwrite`` never replaces a template that holds a release marker. A render leaves
+out the text of every release section the page's release is not in, and every marker
+line, so a page holds the text of one release only, and the template written from it
+renders back to the page without the text of the other releases. The render-back check
+alone let ``convert --overwrite`` delete every since-3.9.0 section of the pre-commit
+page's template. The refusal names the template and the line of its first marker, and
+it too fails the run. A marker inside a fenced block is code: the page keeps it, and it
+refuses nothing.
 """
 
 from __future__ import annotations
@@ -285,3 +294,172 @@ def test_a_refused_overwrite_fails_the_convert_run(tmp_path, monkeypatch, capsys
     assert module.main() == 1
     assert template.read_text(encoding="utf-8") == HAND_EDITED_TEMPLATE
     assert "were not converted to templates" in capsys.readouterr().err
+
+
+SINCE = "<!-- release: since 3.9.0 -->"
+BEFORE = "<!-- release: before 3.9.0 -->"
+END = "<!-- release: end -->"
+
+#: A template with a release section on each side of 3.9.0. Its first marker is line 3.
+SECTIONED_TEMPLATE = (
+    f"pip install git+https://github.com/awslabs/{REPO}.git@v{{{{VERSION}}}}\n"
+    "\n"
+    f"{SINCE}\n"
+    "Text for 3.9.0 and every later release.\n"
+    f"{END}\n"
+    f"{BEFORE}\n"
+    "Text for every release before 3.9.0.\n"
+    f"{END}\n"
+)
+PRE_COMMIT_PAGE = REPO_ROOT / "docs" / "content" / "how-to" / "pre-commit.md"
+PRE_COMMIT_TEMPLATE = PRE_COMMIT_PAGE.with_name("pre-commit.md.template")
+
+
+def _marker_refusal(template: Path, line: int, marker: str) -> str:
+    """How the refusal to replace ``template`` starts when its line ``line`` is the
+    release marker ``marker``."""
+    return (
+        f"Error: not replacing {template}: line {line} of it is a release marker "
+        f"({marker})."
+    )
+
+
+def _sectioned_page_and_template(root: Path, release: str) -> tuple[Path, Path]:
+    """README.md as the render of SECTIONED_TEMPLATE for ``release``, and that template
+    beside it."""
+    page = VersionTemplateManager(root).render(SECTIONED_TEMPLATE, release)
+    doc = root / "README.md"
+    doc.write_text(page, encoding="utf-8")
+    template = root / "README.md.template"
+    template.write_text(SECTIONED_TEMPLATE, encoding="utf-8")
+    return doc, template
+
+
+@pytest.mark.parametrize("release", ["3.8.0", "3.9.0"])
+def test_overwrite_refuses_a_template_that_holds_a_release_section(
+    release, tmp_path, capsys
+):
+    # Red before: the page holds the text of the one release it was rendered for, so
+    # the template written from it rendered back to the page and convert replaced the
+    # template: the other release's section and every marker were gone.
+    doc, template = _sectioned_page_and_template(tmp_path, release)
+
+    result = VersionTemplateManager(tmp_path).convert_file(doc, overwrite=True)
+
+    assert result is module.FileResult.FAILED
+    assert template.read_text(encoding="utf-8") == SECTIONED_TEMPLATE
+    out = capsys.readouterr().out
+    assert _marker_refusal(template, 3, SINCE) in out
+    assert "would lose the text of every other release" in out
+    assert "Created template" not in out
+
+
+def test_overwrite_refuses_a_template_with_a_marker_a_render_refuses(tmp_path, capsys):
+    """A marker that is none of the three forms is read as a marker, as a render reads
+    it: the template cannot be rendered at all, and replacing it would drop the section
+    its author opened."""
+    doc = tmp_path / "README.md"
+    doc.write_text(DOC, encoding="utf-8")
+    unreadable = "<!-- release: after 3.9.0 -->"
+    kept = f"{HAND_EDITED_TEMPLATE}{unreadable}\nText for later releases.\n{END}\n"
+    template = tmp_path / "README.md.template"
+    template.write_text(kept, encoding="utf-8")
+
+    result = VersionTemplateManager(tmp_path).convert_file(doc, overwrite=True)
+
+    assert result is module.FileResult.FAILED
+    assert template.read_text(encoding="utf-8") == kept
+    assert _marker_refusal(template, 4, unreadable) in capsys.readouterr().out
+
+
+def test_a_refused_overwrite_of_a_sectioned_template_fails_the_convert_run(
+    tmp_path, monkeypatch, capsys
+):
+    _doc, template = _sectioned_page_and_template(tmp_path, "3.8.0")
+    original_init = VersionTemplateManager.__init__
+
+    def init(self, project_root):
+        original_init(self, project_root)
+        self.target_files = ["README.md"]
+
+    monkeypatch.setattr(VersionTemplateManager, "__init__", init)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "version_template_manager.py",
+            "convert",
+            "--overwrite",
+            "--project-root",
+            str(tmp_path),
+        ],
+    )
+
+    assert module.main() == 1
+    assert template.read_text(encoding="utf-8") == SECTIONED_TEMPLATE
+    captured = capsys.readouterr()
+    assert _marker_refusal(template, 3, SINCE) in captured.out
+    assert "were not converted to templates" in captured.err
+
+
+def test_overwrite_keeps_the_pre_commit_template_and_its_release_sections(
+    tmp_path, capsys
+):
+    """The page this was found on. pre-commit.md pins one release and its template
+    holds the text of each side of 3.9.0, so a template converted from the page would
+    keep the text of one side only."""
+    source = PRE_COMMIT_TEMPLATE.read_text(encoding="utf-8")
+    first_marker = next(
+        (number, line)
+        for number, line in enumerate(source.split("\n"), start=1)
+        if line.startswith("<!-- release:")
+    )
+    doc = tmp_path / "pre-commit.md"
+    doc.write_text(PRE_COMMIT_PAGE.read_text(encoding="utf-8"), encoding="utf-8")
+    template = tmp_path / "pre-commit.md.template"
+    template.write_text(source, encoding="utf-8")
+
+    result = VersionTemplateManager(tmp_path).convert_file(doc, overwrite=True)
+
+    # Red before: the overwrite went through (DONE), since the page renders back.
+    assert result is module.FileResult.FAILED
+    assert template.read_text(encoding="utf-8") == source
+    assert _marker_refusal(template, *first_marker) in capsys.readouterr().out
+
+
+def test_overwrite_replaces_a_template_whose_markers_sit_in_a_fenced_block(tmp_path):
+    """The control for the refusal: a marker inside a fenced block is code. A render
+    keeps it, so the page holds it and the template written from the page does too."""
+    fenced = (
+        f"pip install git+https://github.com/awslabs/{REPO}.git@v{{{{VERSION}}}}\n"
+        "\n"
+        "```markdown\n"
+        f"{SINCE}\n"
+        "text for 3.9.0 and every later release\n"
+        f"{END}\n"
+        "```\n"
+    )
+    manager = VersionTemplateManager(tmp_path)
+    doc = tmp_path / "README.md"
+    doc.write_text(manager.render(fenced, "3.8.0"), encoding="utf-8")
+    template = tmp_path / "README.md.template"
+    template.write_text(fenced, encoding="utf-8")
+
+    assert manager.convert_file(doc, overwrite=True) is module.FileResult.DONE
+    assert template.read_text(encoding="utf-8") == fenced
+
+
+def test_overwrite_replaces_a_template_without_a_marker_from_the_same_page(tmp_path):
+    """The control for the refusal: the same page, beside a template that holds no
+    release marker, is converted as it was before."""
+    doc, template = _sectioned_page_and_template(tmp_path, "3.8.0")
+    template.write_text(HAND_EDITED_TEMPLATE, encoding="utf-8")
+
+    result = VersionTemplateManager(tmp_path).convert_file(doc, overwrite=True)
+
+    assert result is module.FileResult.DONE
+    assert template.read_text(encoding="utf-8") == (
+        f"pip install git+https://github.com/awslabs/{REPO}.git@v{{{{VERSION}}}}\n"
+        "\n"
+        "Text for every release before 3.9.0.\n"
+    )
