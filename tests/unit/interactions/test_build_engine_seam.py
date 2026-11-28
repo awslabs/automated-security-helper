@@ -859,7 +859,10 @@ class TestEveryMemberIsResolvedOrRefusedByName:
     @pytest.mark.parametrize(
         "engine", list(BuildEngine), ids=[engine.name for engine in BuildEngine]
     )
-    def test_each_member(self, engine, lookups):
+    def test_each_member(self, engine, lookups, installed):
+        # A host with every program a member might start, so a member that needs
+        # one finds it.
+        installed.update({"buildah", "podman"})
         refusal = rac.build_engine_refusal(engine)
 
         if refusal is None:

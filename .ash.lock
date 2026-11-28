@@ -56,7 +56,7 @@
           "symbol": "_write_env_file"
         }
       ],
-      "sha256": "666c55ccc247d9995818d7837293f5be3c0e6bf1d66afa3d3974471bf42530a8"
+      "sha256": "86093bca4e1d0a086835ad6d3b68556cbaa6f09007d5ffad31962a43d258e4d4"
     },
     "automated_security_helper/interactions/run_ash_nix.py": {
       "created": "2026-11-25T17:03:24Z",
