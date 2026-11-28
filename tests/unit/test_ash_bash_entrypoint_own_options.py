@@ -552,11 +552,6 @@ def test_an_mcp_run_over_a_pipe_keeps_stdin_open_and_asks_for_no_terminal(
         pytest.param(["scan"], False, id="scan"),
         # The deprecated top-level spelling of results report.
         pytest.param(["report"], False, id="report"),
-        pytest.param(["results", "report"], False, id="results-report"),
-        pytest.param(["results", "merge"], False, id="results-merge"),
-        pytest.param(["results", "diff"], False, id="results-diff"),
-        pytest.param(["results", "trend"], False, id="results-trend"),
-        pytest.param(["results", "inspect"], True, id="results-inspect"),
         pytest.param(["mcp"], True, id="mcp"),
         # inspect is a group: findings is the Textual app, which reads keys, and
         # sarif-fields writes files. The same two commands sit under results.

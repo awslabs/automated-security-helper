@@ -6945,10 +6945,10 @@ def test_a_scan_whose_scanners_were_all_turned_off_reports_scan_ran_no_scanners(
     """
     assert_on_page(
         "how-to/troubleshoot.md",
-        "A run whose scanners were all SKIPPED for another reason, such as a "
-        "`--scanners` name that matches no scanner on this platform, or every selected "
-        "scanner turned off in the configuration, reports `Scan ran no scanners:` "
-        "instead, with each scanner and its status;",
+        "A run whose scanners were all SKIPPED for another reason, such as an "
+        "`--only-scanners` name that matches no scanner on this platform, or every "
+        "selected scanner turned off in the configuration, reports "
+        "`Scan ran no scanners:` instead, with each scanner and its status;",
     )
     result, statuses = _scan_with_nothing_to_scan(
         tmp_path,
