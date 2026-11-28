@@ -318,6 +318,20 @@ class ScanTyperGroup(TyperGroup):
         """
         return self.fs_command() if self._legacy is None else self._legacy
 
+    def _routing_params(self, ctx: Any) -> list[Any]:
+        """The params the words before the subject are read with: the legacy
+        command's, which are every option of the engine, then each subject's options
+        that no earlier param spells (``--archive``, declared only on ``fs``). The
+        first param a spelling names is the one it is read as."""
+        params = list(self.legacy_command().get_params(ctx))
+        seen = {opt for param in params for opt in _spellings(param)}
+        for command in self.commands.values():
+            for param in command.get_params(ctx):
+                if param.param_type_name == "option" and not _spellings(param) & seen:
+                    params.append(param)
+                    seen |= _spellings(param)
+        return params
+
     def command_taking(
         self, ctx: Any, params: list[Any], typed: list[str], *, refused_by: Any
     ) -> str | None:
@@ -379,13 +393,13 @@ class ScanTyperGroup(TyperGroup):
     def forwarding_target(self, ctx: Any, args: list[str]) -> Any:
         """The command that owns the options in *args*.
 
-        The named subject, else the legacy command the form with no subject runs.
+        The named subject, else the legacy command the form with no subject runs. The
+        words are read as :meth:`parse_args` reads them (:meth:`_routing_params`).
         """
-        command = self.legacy_command()
-        index = first_positional(args, list(command.get_params(ctx)))
+        index = first_positional(args, self._routing_params(ctx))
         if index is not None and args[index] in self.commands:
             return self.commands[args[index]]
-        return command
+        return self.legacy_command()
 
     def parse_args(self, ctx: Any, args: list[str]) -> list[str]:
         if not ctx.resilient_parsing:
@@ -393,11 +407,11 @@ class ScanTyperGroup(TyperGroup):
         return super().parse_args(ctx, args)
 
     def _routed(self, ctx: Any, args: list[str]) -> list[str]:
-        # The tokens are read with the legacy command's options, every one the engine
-        # has, so the value of an option that only a subject takes (``--workspace``,
-        # ``--source-dir``) is never read as the subject.
-        params = list(self.legacy_command().get_params(ctx))
-        index, unknown_option = _read_tokens(args, params)
+        # The tokens are read with every option the engine has and every option a
+        # subject declares (_routing_params), so the value of an option is never read
+        # as the subject, whether the form with no subject takes it (``--workspace``,
+        # ``--source-dir``) or only a subject does (``--archive`` on ``fs``).
+        index, unknown_option = _read_tokens(args, self._routing_params(ctx))
         if index is None or (unknown_option and args[index] not in self.commands):
             # No subject: the arguments run as the legacy command, `--help` included.
             # Tools read `ash scan --help` for the scan's options (the deploy gates
