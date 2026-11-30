@@ -78,7 +78,10 @@ from automated_security_helper.utils.secret_masking import (
     SecretValueShape,
     mask_secrets_in_results,
 )
-from automated_security_helper.utils.terminal_text import shown_on_one_line
+from automated_security_helper.utils.terminal_text import (
+    is_shown_as_escape,
+    shown_on_one_line,
+)
 
 if TYPE_CHECKING:
     import polars as pl
@@ -1046,6 +1049,26 @@ def _refuse_a_local_path(name: str, text: str) -> str:
     return text
 
 
+def _refuse_a_control_character(name: str, text: str) -> str:
+    """*text*, which a support notice holds as *name*, or a refusal when it holds a
+    character a terminal or a log viewer acts on instead of showing.
+
+    An id is a token the support register spells in plain characters, and it is named
+    in the warning ASH logs when runs read a notice differently. It comes from a
+    results file, so an id with a newline in it would write the next line of that
+    log, which on a CI runner can be a workflow command, and one with an escape could
+    overwrite the line before it. The set is the one ``is_shown_as_escape`` names:
+    controls, format characters such as a bidirectional override or a zero-width
+    space, and line and paragraph separators. The refusal quotes nothing it was given.
+    """
+    if any(is_shown_as_escape(character) for character in text):
+        raise ValueError(
+            f"{name} holds a control character, and an id carries none, because "
+            "ids are written into logs"
+        )
+    return text
+
+
 class UpgradePathNotice(StrippedRecordModel):
     """One way out of a configuration ASH does not fully support, as a notice has it.
 
@@ -1112,6 +1135,11 @@ class UpgradePathNotice(StrippedRecordModel):
     @classmethod
     def _hold_no_local_path(cls, value: str, info: ValidationInfo) -> str:
         return _refuse_a_local_path(str(info.field_name), value)
+
+    @field_validator("id", mode="after")
+    @classmethod
+    def _hold_no_control_character(cls, value: str, info: ValidationInfo) -> str:
+        return _refuse_a_control_character(str(info.field_name), value)
 
     @model_validator(mode="after")
     def _group_follows_kind(self) -> "UpgradePathNotice":
@@ -1269,6 +1297,11 @@ class SupportNotice(StrippedRecordModel):
         if value is None:
             return value
         return _refuse_a_local_path(str(info.field_name), value)
+
+    @field_validator("id", mode="after")
+    @classmethod
+    def _hold_no_control_character(cls, value: str, info: ValidationInfo) -> str:
+        return _refuse_a_control_character(str(info.field_name), value)
 
     @field_validator("facts", mode="before")
     @classmethod
