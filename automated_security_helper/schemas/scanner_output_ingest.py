@@ -28,7 +28,8 @@ What is not repaired. A value that would have to be guessed to be kept (a
 does not define) and a part ASH reads or resolves through (a notification, a
 configuration override, the ``uri`` or ``uriBaseId`` of a base id a location is
 resolved against, a CycloneDX vulnerability) are not repaired: the report is
-refused as before.
+refused as before. A component takes the component repairs in any
+``components`` list, under a vulnerability's ``tools`` included.
 
 What isolation leaves out. A reader that asks for it (``isolate=True``, or the
 converters' own element isolation) does not refuse the report for one result it
@@ -45,20 +46,23 @@ What the record holds. Each change is counted by kind and named by a pointer
 built only from list indices, names the SARIF or CycloneDX schema defines and the
 field names of the tool reports the converters read (``_TOOL_FIELDS``, a fixed
 list); any other key, which the tool chose (a property name, a fingerprint name, a
-package name), is written ``*``. The record holds no value from the report and no
-path, host or user name, so it can go into a log line, a results file and a SARIF
-notification. A read that is refused leaves the changes its attempt made to the
-copy it discarded: a reader that goes on after a refusal rolls the record back
-(``checkpoint`` and ``rollback``), and none says what was repaired of a report it
-did not read.
+package name), is written ``*``. The one value from the report a record keeps is a
+result's rule id, and only when it is a plain identifier (``_RULE_ID``); a path, a
+URL or a sentence in its place is kept as no rule id. So the record can go into a
+log line, a results file and a SARIF notification. A read that is refused leaves
+the changes its attempt made to the copy it discarded: a reader that goes on after
+a refusal rolls the record back (``checkpoint`` and ``rollback``), and none says
+what was repaired of a report it did not read.
 
 Converters. A scanner that builds its SARIF from the tool's own JSON (npm audit,
 GuardDog, detect-secrets, actionlint, cdk-nag) repairs the one field it cannot
 convert where it converts, and notes it on the same record with a pointer into
-the tool's JSON: :meth:`IngestRecord.text_or` and :meth:`IngestRecord.url_or_none`
-are the two repairs they share. A record made in another process (cdk-nag's
-worker) crosses as its :meth:`~IngestRecord.summary` and is read back with
-:meth:`~IngestRecord.from_summary` and added with :meth:`~IngestRecord.absorb`.
+the tool's JSON. Two repairs are written for them to share:
+:meth:`IngestRecord.text_or`, which npm audit, GuardDog and cdk-nag call, and
+:meth:`IngestRecord.url_or_none`, which npm audit calls. A record made in another
+process (cdk-nag's worker) crosses as its :meth:`~IngestRecord.summary` and is
+read back with :meth:`~IngestRecord.from_summary` and added with
+:meth:`~IngestRecord.absorb`.
 
 The input is never changed: a refused document is repaired on a copy.
 """
@@ -265,7 +269,8 @@ class IngestRecord:
     ``results_read`` counts what the tool's document held (results, or components
     for an SBOM); ``repaired`` counts the parts dropped or rewritten with their
     finding kept; ``left_out`` counts whole results or components that were left
-    out. Nothing here holds a value from the report (see the module docstring).
+    out. Nothing here holds a value from the report but a result's rule id, kept
+    only when it is a plain identifier (see the module docstring).
     """
 
     def __init__(self) -> None:
@@ -1182,8 +1187,9 @@ def unreadable_code(error: BaseException, prefix: str = "result_unreadable") -> 
 
     For a converter that builds SARIF itself and leaves out the one finding the
     model refuses: the model's name for the first error when it is a
-    ``ValidationError`` (``result_unreadable:string_type``), else the kind of the
-    exception. The error's text, which quotes values, is never read.
+    ``ValidationError`` (``result_unreadable:string_type``), else ``missing`` for
+    a ``KeyError``, ``type_error`` for a ``TypeError`` and ``value_error`` for
+    any other exception. The error's text, which quotes values, is never read.
     """
     kind = "value_error"
     if isinstance(error, ValidationError):
@@ -1460,9 +1466,11 @@ def _cyclonedx_component_count(raw: Any) -> int:
 
 def _is_a_sarif_log(raw: Any) -> bool:
     """A JSON object is taken for a SARIF log when it has a ``runs`` or a ``version``
-    key. The spec requires both, but one is enough to say the tool meant SARIF: the
-    other is then repaired or refused like any part. A ``$schema`` key alone is not
-    enough, though the model defines it."""
+    key. The spec requires both, but one is enough to say the tool meant SARIF. The
+    model gives the other its default when it is absent (``version`` 2.1.0 and
+    ``runs`` an empty list); a value of it that the model refuses is repaired or
+    refused like any part. A ``$schema`` key alone is not enough, though the model
+    defines it."""
     return isinstance(raw, dict) and ("runs" in raw or "version" in raw)
 
 
