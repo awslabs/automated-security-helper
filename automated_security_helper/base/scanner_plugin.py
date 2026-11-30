@@ -921,7 +921,7 @@ class ScannerPluginBase(PluginBase, Generic[T]):
             self.tool_type = row.targets.tool_type
         else:
             self._warn_instance_category_derivation()
-        record_instance_categories(self.config.name, self.declared_categories())
+        record_instance_categories(name, self.declared_categories())
 
         self._process_config_options()
 
