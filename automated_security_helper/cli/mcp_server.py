@@ -97,8 +97,10 @@ from automated_security_helper.core.resource_management.scan_registry import (
     get_scan_registry,
 )
 from automated_security_helper.core.resource_management.scan_tracking import (
+    _SCANNER_RESULT_FILE_MAX_BYTES,
     _SEVERITY_SUMMARY_KEYS,
     UNKNOWN_SEVERITY,
+    _read_result_file_bytes,
     _report_once,
     empty_severity_counts,
     resolves_to_directory_inside,
@@ -451,6 +453,47 @@ def _entries_of(directory: Path) -> List[Path]:
         return sorted(directory.iterdir())
     except OSError:
         return []
+
+
+def _result_name_is_there(result_file: Path) -> bool:
+    """Whether anything is at the name of a results file, a link included.
+
+    ``Path.exists`` follows a link, so a link that leads nowhere read as absent
+    and was passed over without a word. A name that is there and is refused is
+    said, so a link is there whatever it points at.
+    """
+    return os.path.lexists(result_file)
+
+
+class _ResultFileRefused(Exception):
+    """A results file that is there and is not read."""
+
+
+def _read_result_document(result_file: Path) -> Any:
+    """The document in the results file at ``result_file``.
+
+    The progress walk awaits this through ``asyncio.to_thread``: the open, the
+    read, the decode and the parse run together on a worker thread, so a large
+    document stalls no other request of this server (reading on a thread and
+    parsing on the event loop would only move the stall). The bytes come from
+    the reader every other progress view uses. It opens the name by descriptor
+    without following a link and without waiting on a pipe left there, and it
+    reads no more than ``_SCANNER_RESULT_FILE_MAX_BYTES``. They are decoded as
+    UTF-8, which is how ASH writes the file; the locale default is cp1252 on
+    Windows (see cli/report.py).
+
+    Raises ``_ResultFileRefused`` for a name the reader will not read, and what
+    the decode or the parse raises for text that is not a document; the walk
+    names either once.
+    """
+    raw = _read_result_file_bytes(result_file, _SCANNER_RESULT_FILE_MAX_BYTES)
+    if raw is None:
+        raise _ResultFileRefused(
+            "it is a link or other file that is not a regular one, is larger "
+            f"than {_SCANNER_RESULT_FILE_MAX_BYTES} bytes or cannot be opened, "
+            "so it is not read"
+        )
+    return loads_refusing_repeated_keys(raw.decode("utf-8"))
 
 
 def _resolve_omitted_source_dir(session_id: str) -> _OmittedSourceResolution:
@@ -1707,17 +1750,14 @@ async def get_scan_progress(ctx: Context, scan_id: str) -> Dict[str, Any]:
                     target_type = target_dir.name
                     result_file = target_dir / "ASH.ScanResults.json"
 
-                    if result_file.exists():
+                    if _result_name_is_there(result_file):
                         try:
-                            # encoding explicit: see cli/report.py. ASH writes this
-                            # file as UTF-8; the locale default is cp1252 on Windows.
-                            # Blocking open + json.load on the event loop, which stalls this MCP server for
-                            # every other in-flight request while a scan result is read. A correct fix moves
-                            # both calls into asyncio.to_thread together (reading in a thread and parsing on
-                            # the loop just relocates the stall), so it is a real change to this function
-                            # rather than a lint edit. Deferred deliberately.
-                            with open(result_file, "r", encoding="utf-8") as f:  # noqa: ASYNC230
-                                result_data = loads_refusing_repeated_keys(f.read())
+                            # Read, decoded and parsed together on a worker
+                            # thread, so a large document stalls no other
+                            # request of this server.
+                            result_data = await asyncio.to_thread(
+                                _read_result_document, result_file
+                            )
 
                             scanner_results[scanner_name][target_type] = result_data
 
