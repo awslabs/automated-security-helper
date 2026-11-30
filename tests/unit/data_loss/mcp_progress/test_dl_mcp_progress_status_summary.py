@@ -212,12 +212,32 @@ def test_a_flag_that_is_out_of_range_reads_as_its_default_and_is_named(
         SUMMARY_DOCUMENT, "/scanner_results/grype/dependencies_satisfied", 7
     )
     got, path, _out = summary_of(tmp_path, mutated)
-    assert got["scanner_statuses"]["grype"]["dependencies_satisfied"] is True
-    assert got["skipped_scanners"][0]["reason"] == "skipped"
+    assert got["scanner_statuses"]["grype"]["dependencies_satisfied"] is False
+    assert got["skipped_scanners"][0]["reason"] == "missing_dependencies"
     assert_ash_warning_naming(
         capture,
         str(path),
         "dependencies_satisfied of scanner_results['grype']",
+        "reads it as False",
+    )
+
+
+def test_a_flag_that_is_out_of_range_on_a_scanner_that_ran_reads_as_satisfied(
+    tmp_path, capture
+):
+    expected = control(tmp_path)
+    capture.clear()
+    mutated = with_value_at(
+        SUMMARY_DOCUMENT, "/scanner_results/bandit/dependencies_satisfied", 7
+    )
+    got, path, _out = summary_of(tmp_path / "case", mutated)
+    assert got["scanner_statuses"]["bandit"]["dependencies_satisfied"] is True
+    assert got["scanner_statuses"] == expected["scanner_statuses"]
+    assert got["skipped_scanners"] == expected["skipped_scanners"]
+    assert_ash_warning_naming(
+        capture,
+        str(path),
+        "dependencies_satisfied of scanner_results['bandit']",
         "reads it as True",
     )
 
