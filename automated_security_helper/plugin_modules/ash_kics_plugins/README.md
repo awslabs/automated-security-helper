@@ -39,7 +39,9 @@ scanners:
   kics:
     enabled: true
     options:
-      # Seconds for the whole KICS scan (default 1800; null for no limit).
+      # Seconds each KICS run may take (default 1800; null for no limit). The source
+      # and the converted directory are scanned in separate runs, each with this
+      # limit; making the copy is not counted.
       scan_timeout: 1800
       # Scanner-level severity threshold override.
       severity_threshold: null

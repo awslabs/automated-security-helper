@@ -469,9 +469,14 @@ def kics_environment(parent: Mapping[str, str]) -> Dict[str, str]:
     return env
 
 
-#: The name every copy's directory under the temporary directory starts with, which is
-#: what a later run's sweep matches on.
+#: The name a copy's directory under the temporary directory starts with once this
+#: process holds its lock, which is what a later run's sweep matches on.
 _COPY_PREFIX = "ash-kics-"
+
+#: The name a copy's directory is made under, and keeps when no lock is held on it. It
+#: does not start with ``_COPY_PREFIX``, so no sweep matches it: to a sweep, a copy with
+#: no lock looks the same whether its run is still scanning or was killed.
+_UNSWEPT_COPY_PREFIX = "ash-unswept-kics-"
 
 #: How old an unheld copy has to be before a sweep removes it, when the scan has no
 #: timeout to go by.
@@ -632,7 +637,8 @@ def _hold(directory: Path) -> int | None:
 
     The kernel drops the lock when the process ends, however it ends, which is what
     tells a later run's sweep that the copy is abandoned. None where flock is not
-    available (Windows) or the filesystem refuses it; such a copy is never swept.
+    available (Windows) or the filesystem refuses it. ``_stage_target`` leaves such a
+    copy under a name no sweep matches, so it is never swept.
     """
     try:
         import fcntl
@@ -1433,10 +1439,26 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
             # target, the output directory and the scan's source directory.
             keep=(real, output, source),
         )
-        root = Path(tempfile.mkdtemp(prefix=_COPY_PREFIX))
+        # Made under a name no sweep matches: a later run's sweep removes a directory
+        # that starts with ``_COPY_PREFIX``, is old enough and holds no lock, so a copy
+        # takes that name only once this process holds its lock.
+        root = Path(tempfile.mkdtemp(prefix=_UNSWEPT_COPY_PREFIX))
+        held = _hold(root)
+        if held is not None:
+            # The lock stays with the directory through the rename. A copy with no lock,
+            # or one that cannot be renamed, keeps the name it was made under and is
+            # never swept.
+            sweepable = root.with_name(
+                _COPY_PREFIX + root.name.removeprefix(_UNSWEPT_COPY_PREFIX)
+            )
+            try:
+                os.rename(root, sweepable)
+            except OSError:
+                pass
+            else:
+                root = sweepable
         # Registered first, so it is released last: the copy is removed while the lock
         # still says it is in use.
-        held = _hold(root)
         if held is not None:
             self._copy_cleanup.callback(os.close, held)
         self._copy_cleanup.callback(shutil.rmtree, root, ignore_errors=True)
@@ -1552,8 +1574,13 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
     def _release_copy(self) -> None:
         """Remove the copy, release its lock and drop its sandbox grant, if there is one.
 
-        Safe to call again. A failure to remove is logged and left to the sweep of a
-        later run: it must not replace the scan's own result or error.
+        Safe to call again. A failure to remove is logged, and it must not replace the
+        scan's own result or error. A copy that is not removed stays in the temporary
+        directory. One staged with its lock takes the name a later run's sweep matches,
+        and the sweep removes it once this process has ended and the copy is old
+        enough. One staged without the lock, one that could not take that name, and
+        every copy where flock is not available (Windows) are never swept and stay
+        until they are removed by hand.
         """
         self._staged = None
         try:
@@ -1561,7 +1588,7 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
         except Exception as error:
             self._plugin_log(
                 "kics could not remove its copy of the scanned directory "
-                f"({type(error).__name__}); a later run removes it.",
+                f"({type(error).__name__}); it may stay in the temporary directory.",
                 level=logging.WARNING,
             )
 
