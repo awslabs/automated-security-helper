@@ -56,7 +56,7 @@
           "symbol": "_write_env_file"
         }
       ],
-      "sha256": "aeeee2db1c83bade3fd0b6ec8c8ccc5a086ade7b2bb8934a06fe541a459e43c2"
+      "sha256": "1808ff418c4d5fcfe9417c5e4165074ffdae5336df29557399ee37b767cdf09a"
     },
     "automated_security_helper/interactions/run_ash_nix.py": {
       "created": "2026-11-25T17:03:24Z",
@@ -66,7 +66,7 @@
           "symbol": "shown_flake_ref"
         }
       ],
-      "sha256": "60acdaf18deb0a27bad439a016e1d23fecb5704c98354a92ee3b6185ae719ec9"
+      "sha256": "4d817927b35f77f9d2ca1d6180d11187304aa6c8d7943797a65fe8e264cbd835"
     },
     "automated_security_helper/plugin_modules/ash_builtin/scanners/npm_audit_scanner.py": {
       "created": "2026-11-25T17:03:12Z",
