@@ -898,6 +898,18 @@ def _renamed_keys(
 _Pin = Tuple[int, str, FrozenSet[str]]
 
 
+def _resolved_spelling(segment: str, spellings: Collection[str]) -> Optional[str]:
+    """The key of a mapping that ``segment``, a reference's key, names among
+    ``spellings``, the keys the mapping holds with one normal form: as the merge
+    resolves a key among them (``config_sources._resolve_dict_key``), its own
+    spelling, else its ``-``/``_`` replacements in that order, the case kept. None
+    when it names none of them."""
+    for spelling in (segment, segment.replace("-", "_"), segment.replace("_", "-")):
+        if spelling in spellings:
+            return spelling
+    return None
+
+
 class _Index:
     def __init__(
         self,
@@ -924,9 +936,18 @@ class _Index:
         #: for a field that respells what it reads; None where the walk is not
         #: given the configuration.
         self.respelled = respelled
-        #: The data's strings by exact position, and its lists' lengths (``scan``).
+        #: The data's strings by position, and its lists' lengths (``scan``), each
+        #: position spelled as the data spells its keys: two spellings of one key in
+        #: one mapping have a position of their own each.
         self.strings: Dict[Tuple[PathSegment, ...], str] = {}
         self.lengths: Dict[Tuple[PathSegment, ...], int] = {}
+        #: For each mapping the scan went through, by its position, the spellings it
+        #: holds of each normal form of a key, in the order it holds them
+        #: (``_entry`` finds the key a reference's own path names among them).
+        self.spellings: Dict[Tuple[PathSegment, ...], Dict[PathSegment, List[str]]] = {}
+        #: Where the scanned data sits in the configuration, normalized: the part of
+        #: a reference's path that the data does not spell.
+        self._at: Tuple[PathSegment, ...] = ()
         for reference in references:
             if whole_only and reference.written_over:
                 # A session copy writes what the configuration holds: a later
@@ -937,19 +958,75 @@ class _Index:
                 reference
             )
 
-    def scan(self, item: Any, exact: Tuple[PathSegment, ...]) -> None:
-        """Note the strings of ``item`` by exact position and the length of each
-        list, before ``record`` reads references into them."""
+    def scan(self, item: Any, at: Tuple[PathSegment, ...]) -> None:
+        """Note the strings of ``item`` by position, the length of each list and
+        the spellings of each mapping's keys, before ``record`` reads references
+        into them. ``at`` is where ``item`` sits (``_exact_path`` of the ``at`` of
+        ``record_environment_references``).
+
+        A position is spelled as the data spells its keys, so two keys of one
+        mapping with one normal form (``rule_set`` and ``rule-set``) have a
+        position of their own each, and ``_entry`` finds the one a reference's own
+        path names. Noted by the normal form alone they shared one, which the key
+        iterated later wrote, and a shorter later list left the earlier list's
+        higher entries in it."""
+        self._at = at
+        self._scan(item, at)
+
+    def _scan(self, item: Any, spelled: Tuple[PathSegment, ...]) -> None:
         if isinstance(item, dict):
+            held: Dict[PathSegment, List[str]] = {}
+            self.spellings[spelled] = held
             for key, value in item.items():
-                spelled = key if isinstance(key, str) else str(key)
-                self.scan(value, (*exact, _normal(spelled)))
+                name = key if isinstance(key, str) else str(key)
+                held.setdefault(_normal(name), []).append(name)
+                self._scan(value, (*spelled, name))
         elif isinstance(item, (list, tuple)):
-            self.lengths[exact] = len(item)
+            self.lengths[spelled] = len(item)
             for index, value in enumerate(item):
-                self.scan(value, (*exact, index))
+                self._scan(value, (*spelled, index))
         elif isinstance(item, str):
-            self.strings[exact] = item
+            self.strings[spelled] = item
+
+    def _entry(self, path: Sequence[PathSegment]) -> Optional[Tuple[PathSegment, ...]]:
+        """Where ``path``, a reference's path, is in the scanned data, with each key
+        spelled as the data spells it; None where the data has no such key.
+
+        A mapping that holds one spelling of a key has that key whatever spelling
+        the reference wrote, as the display walk reads it. A mapping that holds two
+        or more spellings of one normal form (``rule_set`` and ``rule-set``) has the
+        key the reference's own path names among them
+        (``_resolved_spelling``), the one ``_references_at`` reads it into, and
+        None when it names none of them."""
+        if _exact_path(path[: len(self._at)]) != self._at:
+            return None
+        spelled = self._at
+        for segment in path[len(self._at) :]:
+            if isinstance(segment, str):
+                held = self.spellings.get(spelled, {}).get(_normal(segment))
+                if not held:
+                    return None
+                name = held[0] if len(held) == 1 else _resolved_spelling(segment, held)
+                if name is None:
+                    return None
+                spelled = (*spelled, name)
+            elif isinstance(segment, int):
+                spelled = (*spelled, segment)
+            else:
+                return None
+        return spelled
+
+    def _text_at(self, path: Sequence[PathSegment]) -> Optional[str]:
+        """The string the scanned data holds at ``path``, a reference's path
+        (``_entry``), or None."""
+        spelled = self._entry(path)
+        return None if spelled is None else self.strings.get(spelled)
+
+    def _length_at(self, path: Sequence[PathSegment]) -> Optional[int]:
+        """The length of the list the scanned data holds at ``path``
+        (``_entry``), or None."""
+        spelled = self._entry(path)
+        return None if spelled is None else self.lengths.get(spelled)
 
     def _moved(self, reference: EnvironmentReference) -> bool:
         """Whether the entry the file wrote ``reference`` at no longer holds it.
@@ -958,15 +1035,17 @@ class _Index:
         the entry, a patch) and the entry at the same index is neither the value,
         nor a path the load anchored on it, nor the text the anchoring made of it
         (``holds_reference``). A list of the same length whose entry changed is
-        an entry the load or an override changed, not one that moved.
+        an entry the load or an override changed, not one that moved. The entry
+        and the list are the ones under the key the reference names, where its
+        mapping holds two spellings of it (``_entry``).
         """
         if reference.length is None or reference.index_at is None:
             return False
-        exact = _exact_path(reference.path)
-        text = self.strings.get(exact)
+        text = self._text_at(reference.path)
         if text is not None and holds_reference(text, reference):
             return False
-        return self.lengths.get(exact[: reference.index_at]) != reference.length
+        listed = self._length_at(reference.path[: reference.index_at])
+        return listed != reference.length
 
     def pending(
         self,
@@ -1025,7 +1104,9 @@ class _Index:
         one. Where its own entry does not hold it (a value the model moved after
         the patch, or a set's member under a list, which has no string of its
         own: ``scan`` notes no set's members), it is read by shape there too, so
-        its value is never written as text.
+        its value is never written as text. Its own entry is the one under the
+        key it names, where its mapping holds two spellings of that key
+        (``_entry``): the other key's text is not its entry.
         """
         if self._moved(reference):
             return True
@@ -1033,7 +1114,7 @@ class _Index:
             return False
         if self.anywhere:
             return True
-        text = self.strings.get(_exact_path(reference.path))
+        text = self._text_at(reference.path)
         return text is None or not holds_reference(text, reference)
 
     def _references_at(
@@ -1066,14 +1147,7 @@ class _Index:
             segment = reference.path[depth] if len(reference.path) > depth else None
             if not isinstance(segment, str):
                 return False
-            for spelling in (
-                segment,
-                segment.replace("-", "_"),
-                segment.replace("_", "-"),
-            ):
-                if spelling in spellings:
-                    return spelling == key
-            return False
+            return _resolved_spelling(segment, spellings) == key
 
         return [
             reference
