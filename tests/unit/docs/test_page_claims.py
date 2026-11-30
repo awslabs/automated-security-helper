@@ -24304,6 +24304,63 @@ def test_the_kingfisher_no_validate_check_has_a_control_where_the_flag_is_absent
     assert "--no-validate" not in argv, argv
 
 
+def _context_snippet_after_masking(scanner: str, text: str) -> str:
+    """The text of a context region's snippet on one result of ``scanner``, after
+    ``mask_secrets_in_results`` ran over a report that holds that result alone."""
+    from automated_security_helper.models.asharp_model import AshAggregatedResults
+    from automated_security_helper.schemas.sarif_schema_model import SarifReport
+    from automated_security_helper.utils.secret_masking import mask_secrets_in_results
+
+    physical = {
+        "artifactLocation": {"uri": "app.py"},
+        "region": {"startLine": 3, "endLine": 3},
+        "contextRegion": {"startLine": 2, "snippet": {"text": text}},
+    }
+    result = {
+        "ruleId": "example-rule",
+        "level": "error",
+        "message": {"text": "example finding"},
+        "locations": [{"physicalLocation": physical}],
+        "properties": {"scanner_name": scanner, "tags": [scanner]},
+    }
+    run = {"tool": {"driver": {"name": scanner}}, "results": [result]}
+    model = AshAggregatedResults()
+    model.sarif = SarifReport.model_validate({"version": "2.1.0", "runs": [run]})
+    mask_secrets_in_results(model)
+    location = model.sarif.runs[0].results[0].locations[0]
+    return location.physicalLocation.root.contextRegion.snippet.text
+
+
+@pytest.mark.unit
+def test_the_kingfisher_page_names_the_pass_that_covers_the_other_snippets() -> None:
+    """kingfisher-plugin.md (What is scanned).
+
+    The page says what rewrites a snippet to ``REDACTED`` and what covers the
+    rest. The scanner's own pass rewrites a region snippet that is not in the
+    ``[REDACTED:<hash>]`` form (``TestReport``, in tests/unit/plugin_modules/
+    ash_kingfisher_plugins/test_kingfisher_scanner_behavior.py). Any other snippet
+    on a Kingfisher result, a context region's included, is masked whole by the
+    pass over the whole report, which reads every Kingfisher result as a secret
+    finding: each non-blank line of such a snippet is ``MASKED_LINE`` and a blank
+    line stays blank. The control is the same context under a scanner that reports
+    no secret, which is kept.
+    """
+    from automated_security_helper.utils.secret_masking import MASKED_LINE
+
+    assert_on_page(
+        KINGFISHER_PLUGIN,
+        "ASH passes `kingfisher scan --redact`, which makes Kingfisher write the "
+        "matched text as `[REDACTED:<hash>]`, and rewrites a region snippet that is "
+        "not in that form to `REDACTED`. Any other snippet on a Kingfisher result, a "
+        "context region's snippet included, is masked whole by ASH's report-wide "
+        "secret masking before results are saved or reported.",
+    )
+    context = "example context line\n\nanother example context line\n"
+    masked = _context_snippet_after_masking("kingfisher", context)
+    assert masked.splitlines() == [MASKED_LINE, "", MASKED_LINE], masked
+    assert _context_snippet_after_masking("bandit", context) == context
+
+
 # --------------------------------------------------------------------------- #
 # The five alpha pages whose module only the operator can load
 # --------------------------------------------------------------------------- #

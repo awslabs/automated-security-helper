@@ -27,6 +27,10 @@ from typing import Any, Dict, List, Optional
 import pytest
 
 from automated_security_helper.base.plugin_context import PluginContext
+from automated_security_helper.base.scanner_facets import (
+    SCANNER_FACETS_ATTR,
+    FacetState,
+)
 from automated_security_helper.config.default_config import get_default_config
 from automated_security_helper.core.enums import OfflineStrategy
 from automated_security_helper.core.exceptions import ScannerError
@@ -1333,6 +1337,41 @@ class TestReport:
         )
         again = SarifReport.model_validate(json.loads(report.model_dump_json()))
         assert _findings(again) == POSITIVE_EXPECTED
+
+
+class TestSnippetTexts:
+    """What the scanner's own pass overwrites, and what covers the rest.
+
+    ``_post_process_sarif`` overwrites a ``region.snippet`` (``TestReport``). Any
+    other snippet text, a context region's included, is masked whole by the pass
+    over the whole report, which reads every ggshield result as a secret finding
+    (TestAContextRegionOfAGgshieldOrKingfisherResult, in
+    tests/unit/utils/test_secret_masking_more_locations.py). The module text and
+    the snippet cell of the facets register say both.
+    """
+
+    def test_the_module_text_names_the_pass_that_covers_the_other_snippets(self):
+        text = " ".join((gs.__doc__ or "").split())
+
+        assert (
+            "If a future release adds snippet text, ``_post_process_sarif`` "
+            "overwrites a ``region.snippet`` with ``REDACTED``, and the report-wide "
+            "secret masking (``utils/secret_masking.py``) masks any other snippet "
+            "text, a ``contextRegion`` snippet included, whole before results are "
+            "saved or any reporter runs."
+        ) in text
+        assert "Any snippet text a future release adds is overwritten" not in text
+
+    def test_the_snippet_cell_names_the_pass_that_covers_the_other_snippets(self):
+        cell = vars(GgshieldScanner)[SCANNER_FACETS_ATTR].snippet
+
+        assert cell.state is FacetState.NA
+        assert " ".join((cell.reason or "").split()) == (
+            "the SARIF writer never writes the secret value; if a future release "
+            "adds snippet text, _post_process_sarif overwrites a region.snippet "
+            "with REDACTED and the report-wide secret masking masks any other "
+            "snippet (a contextRegion snippet included) whole"
+        )
 
 
 class TestRelativeUri:

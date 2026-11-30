@@ -850,6 +850,30 @@ class TestReport:
         assert _findings(again) == POSITIVE_EXPECTED
 
 
+class TestSnippetTexts:
+    """What the scanner's own pass overwrites, and what covers the rest.
+
+    ``_post_process_sarif`` overwrites a ``region.snippet`` that is not in the
+    ``[REDACTED:<hash>]`` form (``TestReport``). Any other snippet, a context
+    region's included, is masked whole by the pass over the whole report, which
+    reads every Kingfisher result as a secret finding
+    (TestAContextRegionOfAGgshieldOrKingfisherResult, in
+    tests/unit/utils/test_secret_masking_more_locations.py). The module text says
+    both.
+    """
+
+    def test_the_module_text_names_the_pass_that_covers_the_other_snippets(self):
+        text = " ".join((ks.__doc__ or "").split())
+
+        assert (
+            "``_post_process_sarif`` also overwrites a ``region.snippet`` that is "
+            "not in that form; any other snippet (a ``contextRegion`` snippet "
+            "included) is masked whole by the report-wide secret masking "
+            "(``utils/secret_masking.py``)."
+        ) in text
+        assert "also overwrites any snippet that is not in that form" not in text
+
+
 class TestExitStatus:
     @pytest.mark.parametrize("code", [200, 205])
     def test_finding_secrets_is_a_success(
