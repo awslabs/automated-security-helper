@@ -321,6 +321,13 @@
   the target as failed (`targets_failed`). Each of these rows is incomplete, so under the
   default `fail_on_incomplete_scanners` the scan exits 1.
 
+- **gitleaks no longer reports a result twice when its re-scan repeats a result whose
+  place in the file ASH cannot read.** ASH added the re-scan's copy every time, so one
+  finding read as two in `finding_count` and one result the reading step cannot read as
+  two in `left_out`; it now matches the copies of such a result one to one by their
+  whole text, and a scan of a converted target still adds a copy whose file the re-scan
+  spells with a relative path in a part ASH does not rewrite back.
+
 - **`Invoke-ASH` now matches `./ash` and the `ash` CLI on two container-run details.**
   It passes `GITHUB_ACTIONS`, `TF_BUILD` and `TEAMCITY_VERSION` into the container when
   set (by name, or with their values when `OCI_RUNNER_WRAPPER` is set; a value that holds

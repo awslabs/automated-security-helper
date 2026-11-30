@@ -881,7 +881,7 @@ def test_a_re_scan_report_with_a_run_that_found_nothing_adds_nothing(
 
 
 # --------------------------------------------------------------------------- #
-# A result the re-scan cannot compare is left to the reading step
+# What the re-scan cannot key is compared by its text or left to the reading step
 # --------------------------------------------------------------------------- #
 
 
@@ -905,12 +905,13 @@ def _a_result_with_a_uri_that_is_a_list() -> dict:
 def test_one_malformed_result_does_not_stop_the_re_scan_or_lose_the_others(
     tmp_path, monkeypatch, malformed
 ):
-    """The re-scan keys every result of the first run's raw document, before the
-    reading step leaves out the result it cannot read. A result with no readable
-    key raised there (an AttributeError for one that is not an object, a TypeError
-    for an unhashable value) and the whole report was lost. It is now passed on:
-    the re-scan still adds what the ignore file hid, the readable results are
-    kept, and the reading step leaves the one result out and counts it."""
+    """The re-scan reads every result of the first run's raw document, before the
+    reading step leaves out the result it cannot read. A result it could not read a
+    key from raised there (an AttributeError for one that is not an object, a
+    TypeError for an unhashable value), and the whole report was lost. It now has no
+    key, and is passed on: the re-scan still adds what the ignore file hid, the
+    readable results are kept, and the reading step leaves the one result out and
+    counts it."""
     hidden = _result("app/x.py", "github-pat", 4)
     kept = _result("app/x.py", "aws-access-token", 5)
     scanner, calls = _rescan_harness(tmp_path, monkeypatch, {"app/x.py": [hidden]})

@@ -371,9 +371,12 @@ def _rescan_key(result: Any) -> Optional[Tuple[Any, ...]]:
     are empty, of whatever type (null, ``""``, ``[]``, ``{}``, ``0``, ``false``),
     so a finding both runs report with such a part has the same key in both. A
     result that is not an object, or whose locations, region or uri has a type
-    that cannot be read (or hashed), has no key; it is neither compared nor
-    dropped here, and the reading step reads it as it reads any result without a
-    ``.gitleaksignore``.
+    that cannot be read (or hashed), has no key. ``_rescan_text`` is what it is
+    compared by, the first run's copies against the re-scan's one to one, so the
+    re-scan's copy of a result both runs report is not added a second time when
+    its text is the same. A copy whose text differs is a different result and is
+    added. For a converted target that includes a result that spells its file in a
+    part ``_respell_rescan_result`` does not rewrite.
     """
     if not isinstance(result, dict):
         return None
@@ -404,6 +407,28 @@ def _rescan_key(result: Any) -> Optional[Tuple[Any, ...]]:
     except TypeError:
         return None
     return key
+
+
+def _rescan_text(result: Any) -> Optional[str]:
+    """What the re-scan compares a result with no key by: the result written as
+    JSON with the keys of each object sorted, or ``None`` when that text cannot
+    be made.
+
+    Two copies of one result are the same text whatever order the tool wrote
+    their keys in, and a copy that differs in any part of its text is read as a
+    different result. The first run's copies of a text and the re-scan's are
+    matched one to one: a text with no readable place in it names no finding, so
+    two results with one text can be two findings.
+
+    The text cannot be made when the encoder refuses the result. A document read
+    from JSON reaches that only by nesting deeper than the encoder goes; keys
+    that cannot be sorted together, and a value that refers to itself, can come
+    only from a document built in memory. The result is then not compared.
+    """
+    try:
+        return json.dumps(result, sort_keys=True, default=repr)
+    except (TypeError, ValueError, RecursionError):
+        return None
 
 
 def drop_regions_without_a_line(
@@ -1484,7 +1509,7 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
         # the same with and without a .gitleaksignore. That includes a run whose
         # results are present and are neither a list nor null. Absent or null
         # results are a run that found nothing. A result that cannot be keyed is
-        # not compared: the step reads it as it reads any other result.
+        # compared by its whole text against the first run's copies, one to one.
         if not isinstance(raw, dict):
             return
         runs = raw.get("runs")
@@ -1498,8 +1523,20 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
             return
         runs[0]["results"] = results
 
-        key = _rescan_key
-        seen = {k for k in map(key, results) if k is not None}
+        # A key names a place (file, rule, whole region), so two results with one
+        # key are one finding. A text with no readable place names nothing, so two
+        # results with one text can be two findings: the first run's copies of a
+        # text are counted, and each copy the re-scan reports takes one of them.
+        seen: Set[Tuple[Any, ...]] = set()
+        unmatched: Dict[str, int] = {}
+        for result in results:
+            key = _rescan_key(result)
+            if key is not None:
+                seen.add(key)
+                continue
+            text = _rescan_text(result)
+            if text is not None:
+                unmatched[text] = unmatched.get(text, 0) + 1
         scan_path = self._scan_path(target)
         rescan_dir = results_file.parent / RESCAN_DIR_NAME
         if rescan_dir.is_symlink() or rescan_dir.is_file():
@@ -1541,15 +1578,25 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
                 for run in data["runs"]:
                     for result in run.get("results") or []:
                         self._respell_rescan_result(result, scan_path)
-                        result_key = key(result)
-                        if result_key is None:
-                            # No key to compare: the result is appended, and the
-                            # reading step reads it as it reads any other result.
-                            results.append(result)
-                        elif result_key not in seen:
-                            seen.add(result_key)
-                            results.append(result)
-                            added += 1
+                        key = _rescan_key(result)
+                        if key is not None:
+                            if key in seen:
+                                continue
+                            seen.add(key)
+                        else:
+                            text = _rescan_text(result)
+                            if text is not None and unmatched.get(text, 0) > 0:
+                                # The first run has a copy of this text that no
+                                # re-scan result has taken yet, so this one takes
+                                # it and is not added again.
+                                unmatched[text] -= 1
+                                continue
+                            # Nothing of the first run's is left to match it, or
+                            # its text cannot be made and it cannot be compared.
+                            # Either way it is appended, and the reading step
+                            # reads it as it reads any other result.
+                        results.append(result)
+                        added += 1
         finally:
             # Now, not only when the run's directory goes: they hold the tree's
             # secrets.
