@@ -351,14 +351,6 @@ RAW_PYTHON_ARGV_ALLOWED = {
     ("utils/download_utils.py", "create_pinned_tool_install_command"),
     ("utils/download_utils.py", "create_url_download_command"),
     ("utils/rules_bundles.py", "create_rules_bundle_install_command"),
-    (
-        "plugin_modules/ash_builtin/scanners/opengrep_scanner.py",
-        "_refuse_unverified_install_command",
-    ),
-    (
-        "plugin_modules/ash_builtin/scanners/opengrep_scanner.py",
-        "_refuse_windows_zip_install_command",
-    ),
     ("cli/dependencies.py", "_with_path_imported"),
     ("utils/cdk_nag_worker.py", "_run_child"),
     ("utils/install_providers.py", "venv_create_command"),

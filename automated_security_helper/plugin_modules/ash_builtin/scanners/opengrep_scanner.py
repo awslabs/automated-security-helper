@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import logging
 import platform
-import sys
 from pathlib import Path
 from typing import Annotated, ClassVar, Dict, List, Literal, Tuple
 
@@ -49,6 +48,7 @@ from automated_security_helper.utils.download_utils import (
     create_url_download_command,
     get_opengrep_url,
     pinned_tool_install_commands,
+    refusing_install_command,
 )
 from automated_security_helper.utils.tool_downloads import TOOL_VERSIONS
 from automated_security_helper.utils.log import ASH_LOGGER
@@ -198,18 +198,13 @@ def _refuse_unverified_install_command(
 ) -> CustomCommand:
     """An install command that prints the refusal and exits 1, installing nothing.
 
-    ``sys.exit`` with a string writes it to stderr and exits 1, so the installer
-    counts the command as failed and shows why. The message travels as an argument
-    rather than inside the ``-c`` source, so nothing in it is interpreted as code.
+    It is ``refusing_install_command``: ``sys.exit`` with a string writes it to
+    stderr and exits 1, so the installer counts the command as failed and shows why.
+    The message travels as an argument rather than inside the ``-c`` source, so
+    nothing in it is interpreted as code.
     """
-    return CustomCommand(
-        args=[
-            sys.executable,
-            "-c",
-            "import sys; sys.exit(sys.argv[1])",
-            unverified_version_refusal(version, target_platform, arch, asset),
-        ],
-        shell=False,
+    return refusing_install_command(
+        unverified_version_refusal(version, target_platform, arch, asset)
     )
 
 
@@ -228,14 +223,8 @@ def windows_zip_refusal(version: str, asset: str) -> str:
 
 def _refuse_windows_zip_install_command(version: str, url: str) -> CustomCommand:
     """An install command that prints ``windows_zip_refusal`` and exits 1."""
-    return CustomCommand(
-        args=[
-            sys.executable,
-            "-c",
-            "import sys; sys.exit(sys.argv[1])",
-            windows_zip_refusal(version, url.rsplit("/", 1)[-1]),
-        ],
-        shell=False,
+    return refusing_install_command(
+        windows_zip_refusal(version, url.rsplit("/", 1)[-1])
     )
 
 

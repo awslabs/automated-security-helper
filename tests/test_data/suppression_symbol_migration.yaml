@@ -387,6 +387,24 @@ entries:
   span_at_migration:
   - 935
   - 966
+- config: .ash.yaml
+  rule_id: threat-process-download-exec
+  path: automated_security_helper/utils/install_providers.py
+  old_line_start: 320
+  old_line_end: 320
+  # The old pin named the comparison where it sat in classify_install_command. The
+  # comparison now lives in its own helper and the entry names that, so the old
+  # line is outside the helper's span.
+  old_pin_stale_at_migration: true
+  # This row's span and flagged_line were measured in one read of the commit that
+  # added the helper; the old pin above is in the numbering of the commit before
+  # it and is not compared with either.
+  span_measured_at: 5b8868fe9e4
+  flagged_line: 280
+  symbol: _is_own_interpreter_pip_install
+  span_at_migration:
+  - 273
+  - 280
 - config: .ash/.ash_alpha_plugins.yaml
   rule_id: B104
   path: automated_security_helper/cli/mcp/__init__.py
@@ -563,6 +581,24 @@ entries:
   span_at_migration:
   - 568
   - 639
+- config: .ash/.ash_alpha_plugins.yaml
+  rule_id: threat-process-download-exec
+  path: automated_security_helper/utils/install_providers.py
+  old_line_start: 320
+  old_line_end: 320
+  # The old pin named the comparison where it sat in classify_install_command. The
+  # comparison now lives in its own helper and the entry names that, so the old
+  # line is outside the helper's span.
+  old_pin_stale_at_migration: true
+  # This row's span and flagged_line were measured in one read of the commit that
+  # added the helper; the old pin above is in the numbering of the commit before
+  # it and is not compared with either.
+  span_measured_at: 5b8868fe9e4
+  flagged_line: 280
+  symbol: _is_own_interpreter_pip_install
+  span_at_migration:
+  - 273
+  - 280
 kept:
 - config: .ash.yaml
   rule_id: threat-filesystem-read

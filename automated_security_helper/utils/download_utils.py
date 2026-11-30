@@ -2361,6 +2361,13 @@ NO_RECEIPT_STORE = (
 )
 
 
+# The script every refusing install command runs: it writes its one argument to
+# stderr and exits 1. A constant so that install_providers.classify_install_command
+# can recognize these commands by exact text, and so that every command that only
+# refuses is built from the same bytes.
+REFUSING_INSTALL_SCRIPT = "import sys; sys.exit(sys.argv[1])"
+
+
 def refusing_install_command(reason: str) -> CustomCommand:
     """An install command that writes ``reason`` to stderr and exits 1.
 
@@ -2368,10 +2375,12 @@ def refusing_install_command(reason: str) -> CustomCommand:
     included, so one that cannot install is declared as this rather than raised:
     ``ash dependencies install`` runs it, counts it as failed and shows why. The
     reason travels as an argument rather than inside the ``-c`` source, so nothing
-    in it is read as code.
+    in it is read as code. Its script is :data:`REFUSING_INSTALL_SCRIPT`, so the
+    installer recognizes the command by its exact shape and runs it as declared,
+    whichever provider is listed.
     """
     return CustomCommand(
-        args=[sys.executable, "-c", "import sys; sys.exit(sys.argv[1])", reason],
+        args=[sys.executable, "-c", REFUSING_INSTALL_SCRIPT, reason],
         shell=False,
     )
 
@@ -2392,6 +2401,15 @@ _PINNED_TOOL_INSTALL_SCRIPT_NO_INHERIT = (
     "from automated_security_helper.utils.download_utils import install_pinned_tool; "
     "install_pinned_tool(sys.argv[1], sys.argv[2], sys.argv[3], Path(sys.argv[4]), "
     "inherit_system_tools=False)"
+)
+
+# The script every url-download install command runs (create_url_download_command).
+# A constant, like the two above, so that install_providers.classify_install_command
+# recognizes these commands by exact text and not by a fragment of it.
+_URL_DOWNLOAD_INSTALL_SCRIPT = (
+    "import sys; from pathlib import Path; "
+    "from automated_security_helper.utils.download_utils import install_binary_from_url; "
+    "install_binary_from_url(sys.argv[1], Path(sys.argv[2]), sys.argv[4] or None, expected_sha256=sys.argv[3])"
 )
 
 
@@ -2570,16 +2588,11 @@ def create_url_download_command(
     # An absent rename_to travels as an empty argument: an empty name is no
     # filename, so it cannot collide with a real one, where the string 'None'
     # it used to travel as could not be told from a binary to be named None.
-    script = (
-        "import sys; from pathlib import Path; "
-        "from automated_security_helper.utils.download_utils import install_binary_from_url; "
-        "install_binary_from_url(sys.argv[1], Path(sys.argv[2]), sys.argv[4] or None, expected_sha256=sys.argv[3])"
-    )
     return CustomCommand(
         args=[
             sys.executable,
             "-c",
-            script,
+            _URL_DOWNLOAD_INSTALL_SCRIPT,
             url,
             str(destination),
             expected_sha256.lower(),

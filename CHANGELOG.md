@@ -456,8 +456,11 @@
   bundle, which it had replaced with the cfn-guard binary's download (then skipped
   as already present), and an opengrep version that ASH cannot verify fails the
   install instead of being replaced by the pinned one. A plugin's own shell or
-  download command for a tool with a pinned download is refused by release-download
-  and runs only when `custom` is listed too.
+  download command runs only under `custom`, and ASH's own pinned downloads only
+  under `release-download`: every other listed provider is skipped for them with its
+  reason, and none rebuilds one from the name of its tool. The command a plugin
+  declares when it cannot install its tool runs as declared under whichever provider
+  is listed first and fails the run with the reason it gives.
 
 ## v3.8.0 (2026-11-12)
 

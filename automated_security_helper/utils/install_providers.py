@@ -33,6 +33,18 @@ reason, and when none can the run refuses naming every provider tried. Without t
 flag every provider is permitted and the order is the command's own declared provider
 first, then ``uv``, then the facet's preference, so an untouched run builds exactly the
 commands the plugins declared.
+
+Two kinds of command are never rebuilt from the name of their tool, because neither is
+an install of that tool. A plugin's own command (``CommandKind.CUSTOM``) is run as
+declared by ``custom`` and by no other provider, and a pinned release download ASH built
+(``CommandKind.RELEASE_DOWNLOAD``, a tool's binary or a rules bundle) is run as declared
+by ``release-download`` and by no other provider. A package manager or nix that carries
+the tool does not carry the command, and a rebuild by one of them is an install of
+something else under the same name, counted as the install the command stood for.
+:func:`route_install` keeps that rule once, above the providers, and skips every other
+provider for such a command without asking its builder. The command a plugin declares
+when it cannot install its tool (``CommandKind.REFUSAL``) installs nothing, so the
+first provider listed serves it as declared and the run fails with the plugin's reason.
 """
 
 from __future__ import annotations
@@ -78,6 +90,9 @@ class CommandKind(str, enum.Enum):
     NATIVE_PACKAGE = "native package"
     OPAQUE = "opaque"
     CUSTOM = "custom"
+    #: What a plugin declares when it cannot install its tool: a command that installs
+    #: nothing, writes why and exits 1 (``download_utils.refusing_install_command``).
+    REFUSAL = "refusal"
 
 
 @dataclass(frozen=True)
@@ -119,8 +134,6 @@ class InstallRequest:
     requirements: Tuple[str, ...] = ()
     #: The interpreter an environment install targets.
     target_python: Optional[str] = None
-    #: True when the plugin declared the command with ``shell=True``.
-    declared_with_shell: bool = False
 
     @property
     def subject(self) -> str:
@@ -207,15 +220,6 @@ _NATIVE_MANAGERS: Dict[str, str] = {
     "pipx": "pipx",
 }
 
-_DOWNLOAD_SCRIPT_MARKER = (
-    "automated_security_helper.utils.download_utils import install_"
-)
-_PINNED_SCRIPT_MARKER = "import install_pinned_tool"
-#: The whole ``-c`` script of the command a plugin declares when it cannot install
-#: its tool (``download_utils.refusing_install_command``, and opengrep's refusals of
-#: a version ASH cannot verify): it writes its one argument to stderr and exits 1.
-_REFUSING_SCRIPT = "import sys; sys.exit(sys.argv[1])"
-
 
 def _parse_uv_tool_install(
     arguments: Sequence[str],
@@ -266,18 +270,39 @@ def requirement_name(spec: str) -> str:
         return match.group(0) if match else spec.strip()
 
 
+def _is_own_interpreter_pip_install(parts: Sequence[str]) -> bool:
+    """Whether ``parts`` starts ``<ASH's interpreter> -m pip install``.
+
+    How ``classify_install_command`` recognizes a declared install command that
+    installs into the environment running ASH. It compares strings: nothing is
+    downloaded or run here.
+    """
+    return tuple(parts[:4]) == (sys.executable, "-m", "pip", "install")
+
+
 def classify_install_command(
     argv: Sequence[str], shell: bool = False, tool_key: Optional[str] = None
 ) -> InstallRequest:
     """Parse one declared install command into an :class:`InstallRequest`.
 
-    Recognition is by exact shape, the way the installer already recognizes the pinned
-    download script and the two environment installs. A shape that is not recognized is
-    CUSTOM (run as declared, by the ``custom`` provider) or OPAQUE (a ``uv`` command
-    this parser does not understand: run as declared, by ``uv``). The pinned
-    rules-bundle script (``rules_bundles.RULES_BUNDLE_INSTALL_SCRIPT``) is recognized
-    the same way, as a release download.
+    Recognition is by exact shape, the way the installer already recognizes the two
+    environment installs: the shell flag, the length, the interpreter, the ``-c`` flag
+    and the whole script must all match. ASH's own ``-c`` commands are recognized by
+    their scripts, and a script that only contains a fragment of one of them is not
+    one: the pinned tool download (and the same download retold for
+    ``--no-inherit-system-tools``) and the url download are release downloads, so is
+    the pinned rules-bundle script (``rules_bundles.RULES_BUNDLE_INSTALL_SCRIPT``),
+    and the command a plugin declares when it cannot install its tool is a REFUSAL.
+    A shape that is not recognized is CUSTOM (run as declared, by the ``custom``
+    provider) or OPAQUE (a ``uv`` command this parser does not understand: run as
+    declared, by ``uv``).
     """
+    from automated_security_helper.utils.download_utils import (
+        _PINNED_TOOL_INSTALL_SCRIPT,
+        _PINNED_TOOL_INSTALL_SCRIPT_NO_INHERIT,
+        _URL_DOWNLOAD_INSTALL_SCRIPT,
+        REFUSING_INSTALL_SCRIPT,
+    )
     from automated_security_helper.utils.rules_bundles import (
         RULES_BUNDLE_INSTALL_SCRIPT,
     )
@@ -285,13 +310,7 @@ def classify_install_command(
 
     parts = tuple(argv)
     if shell or not parts:
-        return InstallRequest(
-            CommandKind.CUSTOM,
-            parts,
-            "custom",
-            tool=tool_key,
-            declared_with_shell=bool(shell),
-        )
+        return InstallRequest(CommandKind.CUSTOM, parts, "custom", tool=tool_key)
 
     if parts[:3] == ("uv", "tool", "install"):
         parsed = _parse_uv_tool_install(parts[3:])
@@ -308,7 +327,7 @@ def classify_install_command(
             with_dependencies=with_dependencies,
         )
 
-    if parts[:4] == (sys.executable, "-m", "pip", "install"):
+    if _is_own_interpreter_pip_install(parts):
         return InstallRequest(
             CommandKind.PYTHON_ENV,
             parts,
@@ -327,32 +346,32 @@ def classify_install_command(
             target_python=sys.executable,
         )
 
-    if (
-        len(parts) > 2
-        and parts[0] == sys.executable
-        and parts[1] == "-c"
-        and _DOWNLOAD_SCRIPT_MARKER in parts[2]
-    ):
-        tool = tool_key
-        if _PINNED_SCRIPT_MARKER in parts[2] and len(parts) > 3:
-            tool = parts[3]
-        return InstallRequest(
-            CommandKind.RELEASE_DOWNLOAD, parts, "release-download", tool=tool
-        )
-
-    if (
-        len(parts) == 4
-        and parts[0] == sys.executable
-        and parts[1] == "-c"
-        and parts[2] == RULES_BUNDLE_INSTALL_SCRIPT
-    ):
-        # A pinned rules bundle (cfn-guard's rules registry) is a release download
-        # too: its archive is pinned by SHA-256 in utils/tool_downloads.py beside the
-        # binary pins. Matched by its exact script, so release-download runs it as
-        # declared; release-download refuses a custom command it does not recognize.
-        return InstallRequest(
-            CommandKind.RELEASE_DOWNLOAD, parts, "release-download", tool=tool_key
-        )
+    if len(parts) in (4, 7) and parts[0] == sys.executable and parts[1] == "-c":
+        script = parts[2]
+        if len(parts) == 4 and script == REFUSING_INSTALL_SCRIPT:
+            # Installs nothing: it writes the reason it was declared with and exits 1.
+            # Run as declared by whichever provider comes first, never rebuilt.
+            return InstallRequest(CommandKind.REFUSAL, parts, "custom", tool=tool_key)
+        if len(parts) == 4 and script == RULES_BUNDLE_INSTALL_SCRIPT:
+            # A pinned rules bundle (cfn-guard's rules registry) is a release download
+            # too: its archive is pinned by SHA-256 in utils/tool_downloads.py beside
+            # the binary pins.
+            return InstallRequest(
+                CommandKind.RELEASE_DOWNLOAD, parts, "release-download", tool=tool_key
+            )
+        if len(parts) == 7 and script in (
+            _PINNED_TOOL_INSTALL_SCRIPT,
+            _PINNED_TOOL_INSTALL_SCRIPT_NO_INHERIT,
+        ):
+            # The pinned tool download names its tool in its fourth element, whatever
+            # tool key the plugin gave.
+            return InstallRequest(
+                CommandKind.RELEASE_DOWNLOAD, parts, "release-download", tool=parts[3]
+            )
+        if len(parts) == 7 and script == _URL_DOWNLOAD_INSTALL_SCRIPT:
+            return InstallRequest(
+                CommandKind.RELEASE_DOWNLOAD, parts, "release-download", tool=tool_key
+            )
 
     owner = _NATIVE_MANAGERS.get(os.path.basename(parts[0]))
     if owner is not None:
@@ -740,30 +759,6 @@ class ReleaseDownloadProvider(InstallProvider):
                 f"{tool or request.subject} has no pinned release asset "
                 "(tool_downloads)",
             )
-        if request.kind == CommandKind.CUSTOM:
-            # A custom command is not rebuilt from its tool's name: rebuilt, it was
-            # one more download of the binary, and the command it stood for never
-            # ran. The one ASH declares when a plugin cannot install its tool
-            # installs nothing (it writes why and exits 1), so it runs as declared
-            # and the run fails with its reason. Any other custom command is the
-            # plugin's own shell or download command, which only the custom provider
-            # runs as declared: refused here; custom, when listed, runs it. (A pinned
-            # rules bundle is a release download, served above.)
-            argv = request.argv
-            if (
-                not request.declared_with_shell
-                and len(argv) == 4
-                and argv[0] == sys.executable
-                and argv[1] == "-c"
-                and argv[2] == _REFUSING_SCRIPT
-            ):
-                return self._identity(request)
-            return Refusal(
-                self.name,
-                Capability.CUSTOM_COMMANDS,
-                "the declared command is the plugin's own, not a pinned release "
-                "download; list custom to run it as declared",
-            )
         pairs = [tuple(p) for p in supported_platforms(tool)]
         if (context.platform_name, context.arch) not in pairs:
             return Refusal(
@@ -1100,6 +1095,43 @@ def candidate_order(
     return [name for name in dict.fromkeys(order) if name in INSTALL_PROVIDERS]
 
 
+#: The kinds of declared command that exactly one provider runs, and that provider.
+#: A plugin's own command is ``custom``'s to run as declared, and a pinned release
+#: download ASH built is ``release-download``'s. Neither is an install of its tool: a
+#: package manager or nix that carries the tool does not carry the command, so a
+#: rebuild by one of them installs something else and counts it as the install the
+#: command stood for. A kind that is not here is rebuilt by any provider that can
+#: carry its tool, except ``CommandKind.REFUSAL``: it installs nothing, so
+#: ``route_install`` serves it as declared, before any builder runs.
+_KIND_OWNERS: Mapping[CommandKind, str] = {
+    CommandKind.CUSTOM: "custom",
+    CommandKind.RELEASE_DOWNLOAD: "release-download",
+}
+
+
+def _only_the_owner_runs(request: InstallRequest, provider: str) -> Optional[Refusal]:
+    """The refusal ``provider`` owes a command that another provider alone runs.
+
+    None for the owner itself and for every kind that has no owner.
+    """
+    owner = _KIND_OWNERS.get(request.kind)
+    if owner is None or owner == provider:
+        return None
+    if request.kind == CommandKind.CUSTOM:
+        return Refusal(
+            provider,
+            Capability.CUSTOM_COMMANDS,
+            "the declared command is the plugin's own, not a pinned release "
+            f"download; list {owner} to run it as declared",
+        )
+    return Refusal(
+        provider,
+        Capability.RELEASE_DOWNLOADS,
+        "the declared command is a pinned release download ASH built, not a "
+        f"package; list {owner} to run it as declared",
+    )
+
+
 def route_install(
     request: InstallRequest,
     env: EnvOptions,
@@ -1113,10 +1145,23 @@ def route_install(
     Every provider skipped on the way keeps its reason on the route, and when none
     builds, the :class:`Refused` carries every reason. Nothing is run, and a refused
     request is never handed to a provider outside the candidate list.
+
+    Two rules are kept here, once, and no builder carries a copy of them. A command
+    that only one provider runs (``_KIND_OWNERS``) is skipped for every other provider
+    without asking its builder. The command that only refuses
+    (``CommandKind.REFUSAL``) is served at once, as declared, by the first provider
+    in the list: it installs nothing, so every provider serves it alike, and the run
+    fails with the reason the plugin declared it with.
     """
     facet = install_package_facet(request.tool)
     tried: List[Tuple[str, str]] = []
     for name in candidate_order(providers, request.native_provider, facet):
+        if request.kind == CommandKind.REFUSAL:
+            return Route(provider=name, commands=(request.argv,))
+        not_the_owner = _only_the_owner_runs(request, name)
+        if not_the_owner is not None:
+            tried.append((name, not_the_owner.text))
+            continue
         provider = INSTALL_PROVIDERS[name]
         row = facet.row_for(name) if facet is not None else None
         built = provider.build(request, env, row, context)
