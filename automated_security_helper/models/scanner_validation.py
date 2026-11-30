@@ -56,7 +56,7 @@ QUEUED_NOT_COMPLETED_CODE = "queued_not_completed"
 QUEUED_NOT_COMPLETED_SENTENCE = "it was queued for execution but did not complete"
 
 #: The state fields that hold one of the two status vocabularies above, by name.
-_STATUS_FIELD_ENUMS: Dict[str, type] = {
+_STATUS_FIELD_ENUMS: Dict[str, type[Enum]] = {
     "registration_status": RegistrationStatus,
     "enablement_status": EnablementStatus,
 }

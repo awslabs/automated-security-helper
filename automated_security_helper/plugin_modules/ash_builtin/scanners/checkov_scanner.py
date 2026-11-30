@@ -579,9 +579,9 @@ def rewrite_checkov_paths(
 #:   name, which the parser keys a file's resources by, a nested one under its
 #:   parent's name)
 #:
-#: Even for these, a record names no resource when its file's records give its
-#: id at more than one line range: two resources then share the id
-#: (:func:`checkov_resources`).
+#: Even for these, a record names no resource when its file's records, the
+#: passed ones too, give its id at more than one line range: two resources then
+#: share the id (:func:`checkov_resources`).
 _RESOURCE_FRAMEWORKS = frozenset(
     {
         "terraform",
@@ -639,6 +639,10 @@ _NO_RESOURCE_FRAMEWORKS = {
 #: What identifies a checkov record in both of its reports: the rule, the file
 #: as the SARIF URI spells it, and the line range.
 _RecordKey = Tuple[str, str, int, int]
+
+#: The record lists of checkov's JSON report that the SARIF report has a result
+#: for. The records of ``passed_checks`` have none.
+_RESULT_KINDS = ("failed_checks", "skipped_checks")
 
 
 def _record_key(record: Any) -> Optional[_RecordKey]:
@@ -701,28 +705,28 @@ def checkov_resources(json_report: Any) -> dict[_RecordKey, List[Optional[str]]]
     lists the records' results: report by report, the failed records and then
     the skipped ones. An entry is the record's ``resource`` when its framework
     is one of :data:`_RESOURCE_FRAMEWORKS` and None otherwise, so a key's entries
-    still count every record that has it.
+    still count every record that has it. The records of the checks that passed
+    have no result in the SARIF report, so they have no entry.
 
     An entry is None as well when its file's records give its resource at more
     than one line range. Every check on one resource gives that resource's
-    lines, so such an id is shared by two resources, and a suppression scoped to
-    it would cover the findings of both. Neither is given it; a suppression for
-    them is scoped by path and lines instead.
+    lines, whether it failed, was skipped or passed, so such an id is shared by
+    two resources, and a suppression scoped to it would cover the findings of
+    both. Neither is given it; a suppression for them is scoped by path and
+    lines instead. The records of the checks that passed count as places, so a
+    finding keeps or loses its id whichever of the other checks fail.
 
     Read before :func:`rewrite_checkov_paths` changes the report's paths: the
     keys are checkov's own spelling, which is what its SARIF URIs hold.
     """
-    found = _record_values(
-        json_report,
-        lambda record, named: (
-            record.get("resource")
-            if named
-            and isinstance(record.get("resource"), str)
-            and record.get("resource")
-            else None
-        ),
-    )
-    shared = _resources_at_more_than_one_place(found)
+
+    def resource_of(record: dict[str, Any], named: bool) -> Optional[str]:
+        resource = record.get("resource")
+        return resource if named and isinstance(resource, str) and resource else None
+
+    found = _record_values(json_report, resource_of)
+    passed = _record_values(json_report, resource_of, kinds=("passed_checks",))
+    shared = _resources_at_more_than_one_place(found, passed)
     if not shared:
         return found
     return {
@@ -733,14 +737,18 @@ def checkov_resources(json_report: Any) -> dict[_RecordKey, List[Optional[str]]]
 
 def _resources_at_more_than_one_place(
     found: dict[_RecordKey, List[Optional[str]]],
+    passed: dict[_RecordKey, List[Optional[str]]],
 ) -> set[Tuple[str, str]]:
     """The ``(file, resource)`` pairs that the records give at two or more line
-    ranges, the file and the lines as a key spells them."""
+    ranges, the file and the lines as a key spells them. The records of the
+    checks that passed count with the others: a check gives the lines of its
+    resource whether it failed, was skipped or passed."""
     places: dict[Tuple[str, str], set[Tuple[int, int]]] = {}
-    for (_rule, uri, start, end), resources in found.items():
-        for resource in resources:
-            if resource is not None:
-                places.setdefault((uri, resource), set()).add((start, end))
+    for records in (found, passed):
+        for (_rule, uri, start, end), resources in records.items():
+            for resource in resources:
+                if resource is not None:
+                    places.setdefault((uri, resource), set()).add((start, end))
     return {pair for pair, lines in places.items() if len(lines) > 1}
 
 
@@ -765,9 +773,13 @@ def checkov_guidelines(json_report: Any) -> dict[_RecordKey, List[Optional[str]]
 
 
 def _record_values(
-    json_report: Any, value_of: Callable[[dict[str, Any], bool], Optional[str]]
+    json_report: Any,
+    value_of: Callable[[dict[str, Any], bool], Optional[str]],
+    kinds: Tuple[str, ...] = _RESULT_KINDS,
 ) -> dict[_RecordKey, List[Optional[str]]]:
-    """``value_of(record, in_a_resource_framework)`` for every record, by key."""
+    """``value_of(record, in_a_resource_framework)`` for every record of the
+    report's *kinds* lists, by key. The default is the lists the SARIF report has
+    results for."""
     found: dict[_RecordKey, List[Optional[str]]] = {}
     reports = json_report if isinstance(json_report, list) else [json_report]
     for report in reports:
@@ -779,7 +791,7 @@ def _record_values(
         check_type = report.get("check_type")
         # A list or dict is not hashable: only a string can be a framework.
         named = isinstance(check_type, str) and check_type in _RESOURCE_FRAMEWORKS
-        for kind in ("failed_checks", "skipped_checks"):
+        for kind in kinds:
             records = results.get(kind)
             for record in records if isinstance(records, list) else []:
                 key = _record_key(record)
@@ -1676,7 +1688,8 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
 
     def _process_config_options(self):
         # Checkov config path
-        configured_file = self.config.options.config_file
+        scanner_config = self._require_config()
+        configured_file = scanner_config.options.config_file
         if configured_file is not None and not str(configured_file).strip():
             # "" or whitespace resolved to the source directory itself, which
             # exists, so the discovery stopped there and a directory was handed
@@ -1716,7 +1729,7 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
         # cwd were the same directory. Resolving explicitly keeps the behaviour
         # correct without a global chdir, which also matters for scanning several
         # projects in one process.
-        source_dir = Path(self.context.source_dir)
+        source_dir = Path(self._require_context().source_dir)
         context_config = getattr(self.context, "config", None)
         file_values: dict = {}
         for index, conf_path in enumerate(possible_config_paths):
@@ -1791,7 +1804,7 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
 
         # The JSON report is always asked for: it is the only checkov report that
         # names the resource of each record (attach_checkov_resources).
-        for item in dict.fromkeys([*self.config.options.additional_formats, "json"]):
+        for item in dict.fromkeys([*scanner_config.options.additional_formats, "json"]):
             self.args.extra_args.append(ToolExtraArg(key="--output", value=item))
         # An empty list is read as checkov reads it, as all: checkov's parser gives
         # --framework no default, and its normalization sets ['all'] when none is
@@ -1799,7 +1812,7 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
         # main.py:248-250). So it is passed as all is, with the config file's
         # frameworks in its place and the VCS configuration frameworks left out
         # (below); passed as nothing, it ran all three.
-        frameworks = list(self.config.options.frameworks) or ["all"]
+        frameworks = list(scanner_config.options.frameworks) or ["all"]
         file_frameworks = file_values.get("framework")
         if isinstance(file_frameworks, str):
             file_frameworks = [file_frameworks]
@@ -1816,7 +1829,7 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
             frameworks = list(file_frameworks)
         for item in frameworks:
             self.args.extra_args.append(ToolExtraArg(key="--framework", value=item))
-        skip_frameworks: list[str] = list(self.config.options.skip_frameworks)
+        skip_frameworks: list[str] = list(scanner_config.options.skip_frameworks)
         file_skip_frameworks = file_values.get("skip-framework")
         if isinstance(file_skip_frameworks, str):
             file_skip_frameworks = [file_skip_frameworks]
@@ -1864,7 +1877,8 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
             )
 
         for item in active_ignore_paths(
-            self.config.options.skip_path, where="scanners.checkov.options.skip_path"
+            scanner_config.options.skip_path,
+            where="scanners.checkov.options.skip_path",
         ):
             if not str(item.path).strip():
                 # "--skip-path=" matches every path, as a regex and as a substring,
@@ -1882,7 +1896,7 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
             # ash.log keeps DEBUG lines under --debug.
             ASH_LOGGER.debug(
                 text_without_values(
-                    f"Path '{item.path}' excluded from {self.config.name} scan "
+                    f"Path '{item.path}' excluded from {scanner_config.name} scan "
                     f"for reason: {item.reason}",
                     self._environment_values(),
                 ),
@@ -1914,7 +1928,7 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
         target = Path(os.path.abspath(target))
         self._checkov_target = target
         target_results_dir = Path(
-            os.path.abspath(self.results_dir.joinpath(target_type))
+            os.path.abspath(self._require_results_dir().joinpath(target_type))
         )
         if "," in str(target_results_dir):
             # checkov splits --output-file-path on commas into one path per
@@ -2195,7 +2209,7 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
             return []
         files, _ = walked_files(target)
         entries = ignored_entries(
-            target, self.context.source_dir, global_ignore_paths, files
+            target, self._require_context().source_dir, global_ignore_paths, files
         )
         root = _skip_path_root(target)
         escaped_dot = "\\."
@@ -2307,7 +2321,7 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
         chosen = cwd_outside_scanned_tree(
             self._scanned_target(),
             results_dir=results_dir,
-            source_dir=self.context.source_dir,
+            source_dir=self._require_context().source_dir,
             config=getattr(self.context, "config", None),
         )
         # Kept for _read_results_file: the directory is usually the root, but
@@ -2318,7 +2332,9 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
 
     def _scanned_target(self) -> Path:
         """The target of the scan in progress, or the source directory."""
-        return self._checkov_target or Path(os.path.abspath(self.context.source_dir))
+        return self._checkov_target or Path(
+            os.path.abspath(self._require_context().source_dir)
+        )
 
     def _read_results_file(self, results_file: Path) -> Optional[dict[str, Any]]:
         """Read checkov's SARIF with its paths made relative to the source directory.
@@ -2337,7 +2353,7 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
             if self._checkov_cwd is not None
             else Path(target).anchor
         )
-        source_dir = os.path.abspath(self.context.source_dir)
+        source_dir = os.path.abspath(self._require_context().source_dir)
         scanned_dirs = [target.as_posix(), Path(source_dir).as_posix()]
         json_report = Path(results_file).parent / "results_json.json"
         resources: dict[_RecordKey, List[Optional[str]]] = {}
