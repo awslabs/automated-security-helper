@@ -66,7 +66,7 @@
           "symbol": "shown_flake_ref"
         }
       ],
-      "sha256": "60acdaf18deb0a27bad439a016e1d23fecb5704c98354a92ee3b6185ae719ec9"
+      "sha256": "7b4429da4ba42c27616b1f5d86b8608b0bf56180238169438608388eef82bb6b"
     },
     "automated_security_helper/plugin_modules/ash_builtin/scanners/npm_audit_scanner.py": {
       "created": "2026-11-25T17:03:12Z",

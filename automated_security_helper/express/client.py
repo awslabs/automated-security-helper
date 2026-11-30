@@ -365,13 +365,10 @@ def _delegated_exit_code(argv: list[str], environ: Mapping[str, str]) -> Optiona
         return None
     if not runtime.express_supported():
         # The silent cold fallback, except that --express asked for the daemon
-        # by name: one line says why there is none, as every other explicit
-        # fallback does (the docs promise exactly this).
+        # by name: the support register's row says why there is none, as every
+        # other explicit fallback does (the docs promise exactly this).
         if wants_express(argv):
-            _note(
-                "ash express: express mode needs unix-domain sockets and a "
-                "peer-credential read, which this platform lacks; running cold."
-            )
+            _note_express_unavailable()
         return None
     explicit = wants_express(argv)
     path = runtime.socket_path()
@@ -413,6 +410,27 @@ def _delegated_exit_code(argv: list[str], environ: Mapping[str, str]) -> Optiona
         return detail
     _note("ash express: the restarted daemon still refused; running cold.")
     return None
+
+
+def _note_express_unavailable() -> None:
+    """Row ``host.express.unavailable`` of the support register, to stderr, once.
+
+    For ``--express`` on a platform that has no express mode: the reason, the ways to a
+    platform that has it and where the details are, in the form every support notice
+    has. The cold run that follows prints nothing more about it, because the start
+    check asks about the host and never about the flag. The text is built here, on the
+    one path that needs it, because this module answers before the CLI is imported.
+    Best effort like every note: a text that cannot be built is not printed, and
+    never fails the scan.
+    """
+    try:
+        from automated_security_helper.core import support_notices
+
+        text = support_notices.express_unavailable_text()
+    except Exception:
+        return
+    if text is not None:
+        _note(text)
 
 
 def _no_daemon_note(path: PathLike, what: str, tail: str) -> str:

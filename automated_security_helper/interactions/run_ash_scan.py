@@ -4304,6 +4304,33 @@ def _shown_container_command(container_result) -> str:
     return text_without_values(joined, subprocess_utils._SPAWN_VALUES.get())
 
 
+def _report_a_dropped_sandbox(requested_sandbox: List[str]) -> None:
+    """Say that the scanner sandbox the configuration asks for is not applied here.
+
+    Row ``host.sandbox.not-applied-in-container`` of the support register: its reason,
+    the modes asked for (``Found:``) and the ways to a scan that does sandbox each
+    scanner. It is raised here and not by the start check, because only here is it
+    known which modes the configuration asks for. A row prints once per run, and a
+    host the reader cannot read still gets it, since the row is about the run's own
+    choices.
+    """
+    from automated_security_helper.core import support_notices
+
+    support_notices.raise_row(
+        "host.sandbox.not-applied-in-container",
+        support_notices.run_facts(
+            "container",
+            sandbox_mode="auto" if "auto" in requested_sandbox else "named",
+        ),
+        found=(
+            f"the scanner sandbox was asked for ({', '.join(requested_sandbox)}, "
+            "from sandbox.mode in a config file, --config-overrides or the "
+            "operator's config)."
+        ),
+        raised="start",
+    )
+
+
 def _run_container_mode(
     opts: ScanOptions,
     logger,
@@ -4361,19 +4388,14 @@ def _run_container_mode(
             "--changed-files-only is not supported in container mode; performing full scan"
         )
     # The sandbox is turned off for the scan inside (sandbox.mode=off, below). That
-    # is by design, and dropping a sandbox the operator asked for is announced. On
-    # stderr directly rather than logged, so --quiet and --log-level ERROR, which
-    # hide log records, cannot hide it either.
+    # is by design, and dropping a sandbox the operator asked for is announced: row
+    # host.sandbox.not-applied-in-container of the support register, with the modes
+    # asked for and the ways to get a sandbox. On stderr directly rather than
+    # logged, so --quiet and --log-level ERROR, which hide log records, cannot hide
+    # it either.
     requested_sandbox = _sandbox_modes_requested(opts) if opts.run else []
     if requested_sandbox:
-        echo(
-            f"WARNING: The scanner sandbox ({', '.join(requested_sandbox)}, from "
-            "sandbox.mode in a config file, --config-overrides or the operator's "
-            "config) is not applied in container mode: the scanners run "
-            "unsandboxed inside the container, and the container is the boundary. "
-            "Run with --mode local to sandbox each scanner.",
-            err=True,
-        )
+        _report_a_dropped_sandbox(requested_sandbox)
 
     # Use the CLI-supplied value when present; fall back to the value already read from
     # the config file on the host.  Passing the resolved value avoids a race where the
@@ -7053,6 +7075,22 @@ def display_path(path: Path | str) -> str:
     return (path.relative_to(cwd) if path.is_relative_to(cwd) else path).as_posix()
 
 
+def _an_unsupported_notice_was_raised() -> bool:
+    """Whether this run raised a notice for an unsupported configuration.
+
+    False outside a run (no sink is bound) and for a run that raised only degraded or
+    polyfilled rows, which say what they lose where they are raised and need no
+    reminder at the end.
+    """
+    try:
+        from automated_security_helper.core import support_notices
+
+        sink = support_notices.current_sink()
+        return sink is not None and sink.unsupported_raised
+    except Exception:
+        return False
+
+
 def _print_summary(
     results: Optional[AshAggregatedResults],
     opts: ScanOptions,
@@ -7091,6 +7129,13 @@ def _print_summary(
                         )
                     )
                 print("")
+
+        if _an_unsupported_notice_was_raised():
+            # One reminder, no reason: the notice above said it, with the ways out.
+            print(
+                "\nThis scan ran on an unsupported configuration; the notice above "
+                "and the reports list the upgrade paths."
+            )
 
         print(
             f"\n[cyan]=== ASH Scan Completed in {duration_str}: Next Steps ===[/cyan]"
@@ -7813,13 +7858,52 @@ def run_ash_scan(
         return _run_with_options(opts, scan_start_time, outer_load, reads)
 
 
+def _check_support_at_start(opts: ScanOptions) -> None:
+    """Raise the support rows this host matches, now that the logger is up.
+
+    Called before any mode runs, so a polars crash on import comes after the text
+    (core/support_notices.py). A run that scans nothing evaluates nothing: saved
+    results (``--use-existing``) keep what their own scan recorded, and a run without
+    the scan phase has no scanner for the host to affect. Never stops a scan: a check
+    that fails raises no notice.
+    """
+    if opts.existing_results:
+        return
+    if ExecutionPhase.SCAN not in (opts.phases or DEFAULT_EXECUTION_PHASES):
+        return
+    try:
+        from automated_security_helper.core import support_notices
+
+        support_notices.check_start(RunMode(opts.mode).value)
+    except Exception:
+        return
+
+
 def _run_with_options(
     opts: ScanOptions,
     scan_start_time: float,
     outer_load: "Optional[_OuterModeConfigLoad]" = None,
     reads: "OperatorConfigReads | None" = None,
 ):
-    """The rest of ``run_ash_scan``, from the logger on, with its root registered."""
+    """The rest of ``run_ash_scan``, from the logger on, with its root registered.
+
+    The run's support notices are bound for exactly this long, so the start check,
+    every site that raises a row and the end-of-run line share one sink. A run nested
+    in this one (the projects of a workspace) joins the sink already bound.
+    """
+    from automated_security_helper.core.support_notices import run_support_notices
+
+    with run_support_notices():
+        return _run_scan_from_the_logger_on(opts, scan_start_time, outer_load, reads)
+
+
+def _run_scan_from_the_logger_on(
+    opts: ScanOptions,
+    scan_start_time: float,
+    outer_load: "Optional[_OuterModeConfigLoad]" = None,
+    reads: "OperatorConfigReads | None" = None,
+):
+    """What ``_run_with_options`` runs inside the run's support-notice sink."""
     if opts.baseline and opts.baseline_data is None:
         from automated_security_helper.utils.scan_baseline import (
             BaselineRefused,
@@ -7837,6 +7921,7 @@ def _run_with_options(
             echo(shown_on_one_line(message), err=True)
             raise ScanRefusedExit(ASH_EXIT_USAGE_ERROR, message) from None
     logger = _setup_logger(opts)
+    _check_support_at_start(opts)
     _ignore_output_dir_in_git(opts)
 
     if opts.workspace_plan is not None and opts.mode not in (
