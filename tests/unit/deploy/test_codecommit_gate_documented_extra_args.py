@@ -89,9 +89,12 @@ def test_the_example_gate_reaches_ash_scan(monkeypatch, tmp_path):
         argv = list(argv)
         if argv == ["ash", "scan", "--help"]:
             # The gate's probe of the image's options, answered as an ASH that has
-            # --fail-on-incomplete-scanners; it is not a scan, so it is not recorded.
+            # --fail-on-incomplete-scanners and --no-honor-ignore-files; it is not a
+            # scan, so it is not recorded.
             return SimpleNamespace(
-                returncode=0, stdout="  --fail-on-incomplete-scanners\n", stderr=""
+                returncode=0,
+                stdout="  --fail-on-incomplete-scanners\n  --no-honor-ignore-files\n",
+                stderr="",
             )
         captured.append(argv)
         return SimpleNamespace(returncode=0, stdout="", stderr="")

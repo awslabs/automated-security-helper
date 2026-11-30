@@ -29,6 +29,10 @@ Reporting "no findings" for a scan that never ran would be the worst failure thi
 handler could have, so an unrecognized exit code is reported as unknown rather
 than folded into either real outcome.
 
+The scanned tree's own ``.gitignore`` and ``.ignore`` files come with the pull
+request under judgment, so ``run_scan`` turns them off for every scan, and the
+comment carries ASH's record of that; see ``read_ignore_file_exclusions``.
+
 The scan runs under a rewritten environment; see ``_scan_env``, which is the other
 half of that same concern. Lambda gives a container image a read-only root
 filesystem and its own PATH, so the scanners ASH shells out to cannot write where
@@ -227,6 +231,8 @@ GATE_OWNED_SCAN_OPTIONS = frozenset(
         "--no-fail-on-findings",
         "--fail-on-incomplete-scanners",
         "--no-fail-on-incomplete-scanners",
+        "--honor-ignore-files",
+        "--no-honor-ignore-files",
         # Narrow the scanner selection, which is what the completeness gate is scoped
         # to. --mode is here for the same reason and not as a container switch: the
         # 'precommit' preset replaces the selection with a fixed list of fast
@@ -288,10 +294,6 @@ GATE_OWNED_SCAN_OPTIONS = frozenset(
         # Replaces the file ASH_CONFIG names, which run_scan sets to this gate's own
         # config, for the whole command; that file is the base the scan reads.
         "--ash-config-from-host",
-        # Whether the scanned tree's own .gitignore and .ignore files shrink the scan
-        # set. A base config can turn that off, and either flag outvotes it.
-        "--honor-ignore-files",
-        "--no-honor-ignore-files",
         # Hold this gate's config, or one file of its chain, to the limits of a config
         # the scanned repository wrote, or, with --config-file-from-another-checkout,
         # of a config in another git checkout. Either way that file can no longer
@@ -661,15 +663,21 @@ def clone_source(
 #: The option that makes a scan whose selected scanners did not all run exit 1.
 COMPLETENESS_FLAG = "--fail-on-incomplete-scanners"
 
-#: Whether this image's ``ash scan`` offers COMPLETENESS_FLAG, once known. Asked once
-#: per execution environment, because the image cannot change under a warm one.
+#: The option run_scan passes so that the scanned tree's own .gitignore and .ignore
+#: files do not choose what is scanned.
+IGNORE_FILES_FLAG = "--no-honor-ignore-files"
+
+#: Whether this image's ``ash scan`` offers COMPLETENESS_FLAG and IGNORE_FILES_FLAG,
+#: once known. Asked once per execution environment, because the image cannot
+#: change under a warm one.
 _completeness_flag_found: bool | None = None
+_ignore_files_flag_found: bool | None = None
 
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def check_completeness_flag(env: dict[str, str]) -> None:
-    """Refuse to scan with an ASH whose ``ash scan`` cannot fail an incomplete scan.
+    """Refuse to scan with an ASH whose ``ash scan`` lacks an option the gate needs.
 
     ``run_scan`` passes COMPLETENESS_FLAG, and the gate's fail-closed property rests
     on it: without it a run where no scanner completed exits 0, which is outcome
@@ -678,13 +686,20 @@ def check_completeness_flag(env: dict[str, str]) -> None:
     no effect there. Measured on v3.7.0: bandit and grype both MISSING, the flag
     passed, exit 0.
 
-    So ``ash scan --help`` is asked once whether the option exists. The probe runs
+    ``run_scan`` also passes IGNORE_FILES_FLAG. Every release that has
+    COMPLETENESS_FLAG has IGNORE_FILES_FLAG too, but ``ash_version`` can name a
+    commit, and the commits that have the first and not yet the second still collect
+    unknown options: there the flag is dropped without an error, and the pull
+    request's own ignore files choose what ASH scans. The change that added
+    IGNORE_FILES_FLAG also made ``ash scan`` refuse an option it does not know.
+
+    So ``ash scan --help`` is asked once whether both options exist. The probe runs
     with colour off and a wide terminal, and ANSI codes are stripped before the
     match, because rich styles each dash of an option name apart when colour is
     forced and the plain name would then not appear. A probe that fails refuses too
     and is asked again next time, rather than being read as either answer.
     """
-    global _completeness_flag_found
+    global _completeness_flag_found, _ignore_files_flag_found
     if _completeness_flag_found is None:
         probe_env = dict(env, COLUMNS="200", NO_COLOR="1")
         probe_env.pop("FORCE_COLOR", None)
@@ -692,16 +707,25 @@ def check_completeness_flag(env: dict[str, str]) -> None:
         if probe.returncode != 0:
             raise RuntimeError(
                 f"'ash scan --help' exited {probe.returncode}, so this image's ASH could "
-                f"not be checked for {COMPLETENESS_FLAG}. Refusing to scan."
+                f"not be checked for {COMPLETENESS_FLAG} and {IGNORE_FILES_FLAG}. "
+                "Refusing to scan."
             )
         help_text = _ANSI_ESCAPE.sub("", probe.stdout or "")
         _completeness_flag_found = COMPLETENESS_FLAG in help_text
+        _ignore_files_flag_found = IGNORE_FILES_FLAG in help_text
     if not _completeness_flag_found:
         raise RuntimeError(
             f"The ASH in this image has no {COMPLETENESS_FLAG} option, so a scan whose "
             "scanners never ran would be reported as a pass. Refusing to scan. Build "
             f"the gate's base image from an ash_version whose `ash scan` accepts "
             f"{COMPLETENESS_FLAG}."
+        )
+    if not _ignore_files_flag_found:
+        raise RuntimeError(
+            f"The ASH in this image has no {IGNORE_FILES_FLAG} option, so the pull "
+            "request's own .gitignore and .ignore files would still choose which of "
+            "its files are scanned. Refusing to scan. Build the gate's base image from "
+            f"an ash_version whose `ash scan` accepts {IGNORE_FILES_FLAG}."
         )
 
 
@@ -825,6 +849,10 @@ def run_scan(
         # hardcoded and still negatable, because ASH_SCAN_EXTRA_ARGS was appended
         # after it and the CLI resolves a repeated option to its last occurrence.
         COMPLETENESS_FLAG,
+        # The scanned tree's .gitignore and .ignore files come with the pull request
+        # under judgment, so they do not choose which of its files ASH scans. This
+        # outvotes honor_ignore_files in the base config.
+        "--no-honor-ignore-files",
     ]
 
     extra = os.environ.get("ASH_SCAN_EXTRA_ARGS", "").strip()
@@ -891,6 +919,52 @@ def read_severity_counts(output_dir: pathlib.Path) -> dict[str, int] | None:
     return counts
 
 
+def read_ignore_file_exclusions(output_dir: pathlib.Path) -> dict[str, object] | None:
+    """Read ASH's record of the scanned tree's ignore files. Display only.
+
+    ASH writes ``metadata.ignore_file_exclusions`` into the same results file as the
+    severity counts: ``honored`` says whether the tree's ``.gitignore`` and
+    ``.ignore`` files were applied, and ``excluded_file_count`` how many files they
+    left out. This gate passes ``--no-honor-ignore-files``, so ``honored`` reads
+    false and the count is 0; ASH records no list of the files they would have left
+    out. As for read_severity_counts, None means no line in the comment, never a
+    different verdict: results from ASH releases that predate the record, or a
+    record of an unexpected shape, are left out of the comment.
+    """
+    results_path = output_dir / RESULTS_FILENAME
+    try:
+        document = json.loads(results_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    metadata = document.get("metadata") if isinstance(document, dict) else None
+    if not isinstance(metadata, dict):
+        return None
+    record = metadata.get("ignore_file_exclusions")
+    if not isinstance(record, dict) or not isinstance(record.get("honored"), bool):
+        LOGGER.info("results file at %s carries no ignore-file record", results_path)
+        return None
+    return record
+
+
+def _ignore_files_line(record: dict[str, object]) -> str:
+    """The comment's line for one ``metadata.ignore_file_exclusions`` record."""
+    if record["honored"] is False:
+        return (
+            "The repository's `.gitignore` and `.ignore` files were not applied to "
+            "this scan, so they left no file out of it."
+        )
+    count = record.get("excluded_file_count")
+    if isinstance(count, bool) or not isinstance(count, int):
+        return (
+            "The repository's `.gitignore` and `.ignore` files were applied to this "
+            "scan."
+        )
+    return (
+        f"The repository's `.gitignore` and `.ignore` files left {count} file(s) out "
+        "of this scan."
+    )
+
+
 def build_comment(
     outcome: str,
     counts: dict[str, int] | None,
@@ -900,6 +974,7 @@ def build_comment(
     log_tail: str,
     max_chars: int,
     error_hint: str = "",
+    ignore_files: dict[str, object] | None = None,
 ) -> str:
     lines = ["## ASH security scan", ""]
 
@@ -948,6 +1023,11 @@ def build_comment(
                     "",
                 ]
 
+        # Display only, like the table: what ASH recorded about the scanned tree's
+        # own ignore files, which run_scan turns off.
+        if ignore_files is not None:
+            lines += [_ignore_files_line(ignore_files), ""]
+
         # The threshold is stated, not applied here: ASH decided the verdict above.
         lines.append(
             f"Threshold: findings ranked at or above `{min_severity}` are "
@@ -984,6 +1064,7 @@ def handler(event: dict, context: object) -> dict:  # noqa: ARG001 - Lambda sign
 
     log_tail = ""
     counts: dict[str, int] | None = None
+    ignore_files: dict[str, object] | None = None
     # Sentinel for "the scan never got far enough to produce an exit code". Not a
     # code ASH uses, so it cannot be mistaken for a real verdict.
     scan_exit = -1
@@ -998,6 +1079,7 @@ def handler(event: dict, context: object) -> dict:  # noqa: ARG001 - Lambda sign
             source_dir, min_severity, fail_on_findings
         )
         counts = read_severity_counts(output_dir)
+        ignore_files = read_ignore_file_exclusions(output_dir)
     except Exception as exc:  # noqa: BLE001 - any failure here is an error outcome
         LOGGER.exception("scan failed")
         log_tail = f"{log_tail}\n{exc}".strip()
@@ -1027,6 +1109,7 @@ def handler(event: dict, context: object) -> dict:  # noqa: ARG001 - Lambda sign
         log_tail,
         max_chars,
         error_hint=error_hint,
+        ignore_files=ignore_files,
     )
 
     codecommit.post_comment_for_pull_request(
