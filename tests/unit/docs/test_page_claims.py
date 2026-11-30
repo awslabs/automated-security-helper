@@ -18211,9 +18211,10 @@ def test_the_coverage_prose_names_every_sast_scanner_that_reads_the_directory() 
     themselves. Each scanner it names has a By scanner row that reads the whole
     directory, and every SAST scanner whose row does is named, so a scanner added to that
     table without a word in the paragraph, as gosec was, fails this test. The control is
-    that the table has SAST rows that read the whole directory.
+    that the table has SAST rows that read the whole directory. snyk-code is not named,
+    because ASH runs it on a copy of the scan set; the next test pins that.
     """
-    subject = "bandit, semgrep, opengrep, checkov, gosec, and snyk-code"
+    subject = "bandit, semgrep, opengrep, checkov, and gosec"
     assert_on_page(COVERAGE_PAGE, f"{subject} read the source directory themselves.")
     by_scanner = {
         row["Scanner"]: row for row in _coverage_table(COVERAGE_PAGE, "## By scanner")
@@ -18233,6 +18234,51 @@ def test_the_coverage_prose_names_every_sast_scanner_that_reads_the_directory() 
     }
     assert whole_sast, "no SAST row reads the whole directory: the probe found nothing"
     assert whole_sast <= named, sorted(whole_sast - named)
+
+
+@pytest.mark.unit
+def test_the_coverage_page_says_snyk_code_tests_a_copy_of_the_scan_set() -> None:
+    """coverage.md (By scanner; Source code).
+
+    snyk-code does not walk the source directory: ASH copies the scan set's files to a
+    temporary directory and ``snyk code test`` runs on the copy. So its By scanner row
+    opens with "Selected files", the page's words for a scanner ASH picks the files
+    for, not "Whole directory", and still says the files go to Snyk's service. The
+    Source code paragraph leaves it out of the scanners that read the directory
+    themselves and says what it reads instead. The control is that the table has rows
+    that open with each of the two phrases, so the opening tells the scanners apart.
+    """
+    assert_on_page(
+        COVERAGE_PAGE,
+        '"Whole directory" means the tool walks the source directory itself and '
+        'applies its own rules for which files to read. "Selected files" means ASH '
+        "picks the files and passes them to the tool.",
+    )
+    by_scanner = {
+        row["Scanner"]: row for row in _coverage_table(COVERAGE_PAGE, "## By scanner")
+    }
+    openings = [row["What it reads"] for row in by_scanner.values()]
+    assert any(cell.startswith("Whole directory") for cell in openings), openings
+    assert any(cell.startswith("Selected files") for cell in openings), openings
+    assert "snyk-code" in by_scanner, sorted(by_scanner)
+    reads = by_scanner["snyk-code"]["What it reads"]
+    assert not reads.startswith("Whole directory"), reads
+    assert reads.startswith("Selected files"), reads
+    assert "scan set" in reads, reads
+    assert "Snyk's service" in reads, reads
+    assert_on_page(
+        COVERAGE_PAGE,
+        "snyk-code reads a temporary copy of the files in the scan set instead.",
+    )
+    source_code = " ".join(
+        text
+        for _, heading, text in _paragraphs(_page_text(COVERAGE_PAGE))
+        if heading == "Source code"
+    )
+    sentence = " read the source directory themselves."
+    assert sentence in source_code, source_code
+    named = _coverage_names(source_code.split(sentence)[0])
+    assert "snyk-code" not in named, sorted(named)
 
 
 # --------------------------------------------------------------------------- #
