@@ -49,7 +49,10 @@ from automated_security_helper.cli.inspect.inspect_findings_app import (
 )
 from automated_security_helper.models.vocab import SEVERITY_BUCKETS
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
-from automated_security_helper.utils.severity_ladder import is_not_a_finding
+from automated_security_helper.utils.severity_ladder import (
+    is_not_a_finding,
+    result_states_no_finding,
+)
 from automated_security_helper.utils.ui_theme import COLORS
 
 pytestmark = pytest.mark.unit
@@ -58,7 +61,7 @@ NOTE = "ASH-container-image-not-scanned"
 
 
 def _finding(rule_id, severity, kind=None, **extra):
-    """A finding dict shaped as ``extract_findings`` builds it."""
+    """A finding dict shaped as ``extract_findings`` builds it, the verdict included."""
     finding = {
         "id": -1,
         "rule_id": rule_id,
@@ -70,6 +73,13 @@ def _finding(rule_id, severity, kind=None, **extra):
     }
     if kind is not None:
         finding["kind"] = kind
+    finding["states_no_finding"] = result_states_no_finding(
+        {
+            "kind": kind,
+            "level": finding["level"],
+            "properties": {"issue_severity": severity},
+        }
+    )
     finding.update(extra)
     return finding
 
@@ -575,3 +585,37 @@ def test_no_severity_value_lists_a_result_that_states_no_finding():
     app.suppression_filter = "all"
     app.severity_filter = "severity:critical"
     assert _listed(app) == ["B602"]
+
+
+def test_a_finding_dict_without_the_stored_verdict_is_a_finding():
+    """A dict built without the verdict ``extract_findings`` stores is a finding, so a
+    caller's own dict cannot hide a finding as information."""
+    note = _finding(NOTE, "info", "informational")
+    del note["states_no_finding"]
+
+    assert _summary_line([note]).plain == "1 active  ·  1 info"
+
+
+def test_an_extracted_note_reads_information_in_its_table_cell():
+    (cell,) = _finding_cells(_extracted_note(), ["severity"])
+
+    assert cell.plain == "INFORMATION"
+
+
+def test_an_extracted_note_reads_information_on_the_strip():
+    assert _strip_first_line(_extracted_note()) == f"{NOTE}  ·  bandit  ·  Information"
+
+
+def test_an_extracted_note_names_its_kind_in_the_detail_context():
+    shown = _shown(_metadata_table(_extracted_note()))
+
+    assert "Result kind" in shown
+    assert "informational" in shown
+    assert "Severity" not in shown
+
+
+@pytest.mark.asyncio
+async def test_an_extracted_note_opens_the_detail_screen_with_information():
+    first = await _detail_first_line(_extracted_note())
+
+    assert first.plain == "INFORMATION"

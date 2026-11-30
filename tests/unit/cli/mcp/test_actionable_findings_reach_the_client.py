@@ -83,11 +83,10 @@ def _sarif_result(finding: Dict[str, Any]) -> Dict[str, Any]:
                 }
             }
         ],
-        "properties": {
-            "scanner_name": finding["scanner"],
-            "issue_severity": finding["severity"],
-        },
+        "properties": {"scanner_name": finding["scanner"]},
     }
+    if finding["severity"] is not None:
+        result["properties"]["issue_severity"] = finding["severity"]
     if finding["suppressed"]:
         result["suppressions"] = [{"kind": "external", "justification": "test"}]
     return result
@@ -220,10 +219,11 @@ async def test_the_findings_list_counts_a_result_whose_level_reports_a_problem(
     output_dir, kind
 ):
     """A result that contradicts its kind is a finding: at MEDIUM, one at level
-    warning is an entry of the list with its kind, and it is counted."""
+    warning that declares no ``issue_severity`` is an entry of the list with its
+    kind, and it is counted. Its level alone makes it one."""
     stored = output_dir.parent / "with-pair"
     pair = _note_finding(
-        rule="R-PAIR", kind=kind, level="warning", severity="MEDIUM", path="src/b.py"
+        rule="R-PAIR", kind=kind, level="warning", severity=None, path="src/b.py"
     )
     _write_results(stored, [pair])
 
@@ -233,6 +233,24 @@ async def test_the_findings_list_counts_a_result_whose_level_reports_a_problem(
         ("R-PAIR", kind)
     ]
     assert result["findings_count"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["pass", "notApplicable", "informational"])
+async def test_the_same_result_at_level_none_is_not_in_the_findings_list(
+    output_dir, kind
+):
+    """Control: the same result at level none, with no ``issue_severity``, states
+    no finding and is not in the list."""
+    stored = output_dir.parent / "with-pair-at-none"
+    pair = _note_finding(
+        rule="R-PAIR", kind=kind, level="none", severity=None, path="src/b.py"
+    )
+    _write_results(stored, [FINDINGS[0], pair])
+
+    result = await _results(stored, actionable_only=True)
+
+    assert _rule_ids(result) == ["B602"]
 
 
 @pytest.mark.asyncio
