@@ -130,8 +130,11 @@
   report lists it under Information, and the Markdown and text reports list it in an
   Information table when `include_findings_table` is on (it is off by default), each with
   its scanner, rule, message, file and `result_kind` and no severity. `ash inspect findings`
-  counts it as information. The CSV and flat JSON rows keep it, with its severity, and gain
-  a `result_kind` field. The MCP findings
+  counts it as information. It lists such a result only when its Show filter is set to
+  Only information, and no Severity value lists one; every other view, the one shown at
+  start included, leaves it out, and the status bar's `Showing N of M` line names how
+  many it hides. The CSV and flat JSON rows keep it, with its severity, and gain a
+  `result_kind` field. The MCP findings
   list holds actionable findings only, so it never lists it, and `explain_finding` returns
   its `result_kind` with a `severity_rationale` saying it counts at no threshold. A diff, a
   baseline and a trend never see it as new, gone, moved or changed, history rows record

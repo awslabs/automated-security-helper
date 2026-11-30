@@ -649,6 +649,15 @@ def _states_no_finding(finding: dict) -> bool:
     )
 
 
+def _row_class(finding: dict) -> str:
+    """The class the summary line counts *finding* in: information when its result
+    states no finding, suppressed or not; otherwise suppressed when a suppression is
+    in effect, and active for the rest. The explorer's views list rows by it."""
+    if _states_no_finding(finding):
+        return "information"
+    return "suppressed" if finding.get("suppressed") else "active"
+
+
 def _named_finding(finding: dict, *, status: bool) -> Content:
     """The finding named on two layout lines: the rule id (with the scanner and
     state when *status*), then its location.
@@ -1450,6 +1459,7 @@ class FindingsExplorerApp(App):
                         ("All findings", "all"),
                         ("Only active", "not_suppressed"),
                         ("Only suppressed", "suppressed"),
+                        ("Only information", "information"),
                     ],
                     value="all" if self.show_suppressed else "not_suppressed",
                     id="suppressed_select",
@@ -1626,11 +1636,10 @@ class FindingsExplorerApp(App):
                 )
             )
         else:
-            suppressed_status = "visible" if self.show_suppressed else "hidden"
             status_bar.update(
                 _shown(
                     f"Showing {len(self.filtered_findings)} of {len(self.findings)}"
-                    f" · Suppressed {suppressed_status}"
+                    f" · {self._view_status()}"
                     " · Enter: details"
                 )
             )
@@ -1646,6 +1655,11 @@ class FindingsExplorerApp(App):
                 if self.search_mode
                 else "Press r to reset filters and search."
             )
+            if not self.search_mode and self._hidden_information():
+                reset_hint += (
+                    "\nSet Show to Only information (f shows or hides the filters)"
+                    " to list the results that state no finding."
+                )
             empty.update(
                 _shown(
                     f"No findings match this view.\n\n{reset_hint}"
@@ -1914,7 +1928,7 @@ class FindingsExplorerApp(App):
             self._populate_table()
         elif event.select.id == "suppressed_select":
             self.suppression_filter = event.value
-            if self.current_filter in ("suppressed", "not_suppressed"):
+            if self.current_filter in ("suppressed", "not_suppressed", "information"):
                 self.current_filter = "all"
             if event.value == "all":
                 self.show_suppressed = True
@@ -1923,6 +1937,8 @@ class FindingsExplorerApp(App):
             elif event.value == "suppressed":
                 self.show_suppressed = True
                 self.current_filter = "suppressed"
+            elif event.value == "information":
+                self.show_suppressed = False
             self._populate_table()
 
     def action_reset_filters(self) -> None:
@@ -2001,15 +2017,46 @@ class FindingsExplorerApp(App):
             table = self.query_one("#findings_table", DataTable)
             table.focus()
 
+    def _shows_information(self) -> bool:
+        """Whether the view is Only information: chosen in the Show select, or set
+        through current_filter by a programmatic caller."""
+        return "information" in (self.current_filter, self.suppression_filter)
+
+    def _hidden_information(self) -> int:
+        """How many results that state no finding the view leaves out: all of them,
+        unless the view is Only information."""
+        if self._shows_information():
+            return 0
+        return sum(1 for finding in self.findings if _states_no_finding(finding))
+
+    def _view_status(self) -> str:
+        """What the view lists, for the status bar: Only information says so, and every
+        other view says whether suppressed findings are shown and how many results that
+        state no finding it leaves out."""
+        if self._shows_information():
+            return "Information only"
+        status = "Suppressed visible" if self.show_suppressed else "Suppressed hidden"
+        hidden = self._hidden_information()
+        if hidden:
+            status += f" · {hidden} information hidden"
+        return status
+
     def _apply_filters(self) -> None:
-        """Apply filters to the findings."""
-        # First, filter by suppressed status
-        if not self.show_suppressed:
-            self.filtered_findings = [
-                f for f in self.findings if not f.get("suppressed")
-            ]
+        """Apply filters to the findings.
+
+        The rows follow the summary line's classes (_row_class). The Show option
+        Only information lists the results that state no finding, suppressed or not;
+        every other view lists findings alone. Such a result is in no severity, so no
+        Severity value lists it.
+        """
+        # First, the view: information, or the findings with or without suppressed ones
+        if self._shows_information():
+            shown = {"information"}
+        elif self.show_suppressed:
+            shown = {"active", "suppressed"}
         else:
-            self.filtered_findings = list(self.findings)
+            shown = {"active"}
+        self.filtered_findings = [f for f in self.findings if _row_class(f) in shown]
 
         # Severity, scanner, and suppression criteria compose instead of replacing
         # one another. current_filter remains available to programmatic callers.
@@ -2019,15 +2066,15 @@ class FindingsExplorerApp(App):
             self.scanner_filter,
             self.suppression_filter,
         }:
-            if not isinstance(criterion, str) or criterion == "all":
+            if not isinstance(criterion, str) or criterion in ("all", "information"):
                 continue
             if criterion == "suppressed":
                 self.filtered_findings = [
-                    f for f in self.filtered_findings if f.get("suppressed")
+                    f for f in self.filtered_findings if _row_class(f) == "suppressed"
                 ]
             elif criterion == "not_suppressed":
                 self.filtered_findings = [
-                    f for f in self.filtered_findings if not f.get("suppressed")
+                    f for f in self.filtered_findings if _row_class(f) == "active"
                 ]
             elif ":" in criterion:
                 filter_type, filter_value = criterion.split(":", 1)
@@ -2036,15 +2083,25 @@ class FindingsExplorerApp(App):
                         f
                         for f in self.filtered_findings
                         if f.get(filter_type) == filter_value
+                        and not (filter_type == "severity" and _states_no_finding(f))
                     ]
 
     def _apply_sorting(self) -> None:
-        """Sort the filtered findings."""
+        """Sort the filtered findings.
+
+        By severity, a result that states no finding ranks after every finding, one
+        of an unknown severity included: the summary counts it in no severity.
+        """
         severity_order = {level: rank for rank, level in enumerate(SEVERITY_BUCKETS)}
+        information_rank = len(severity_order) + 1
 
         if self.current_sort == "severity":
             self.filtered_findings.sort(
-                key=lambda f: severity_order.get(f["severity"], len(severity_order)),
+                key=lambda f: (
+                    information_rank
+                    if _states_no_finding(f)
+                    else severity_order.get(f["severity"], len(severity_order))
+                ),
                 reverse=self.sort_reverse,
             )
         elif self.current_sort == "file":
