@@ -1759,31 +1759,33 @@ async def get_scan_progress(ctx: Context, scan_id: str) -> Dict[str, Any]:
                                 _read_result_document, result_file
                             )
 
-                            scanner_results[scanner_name][target_type] = result_data
-
                             # One file can give more than one text (a bucket that
                             # cannot be read, and a total that disagrees with the
                             # buckets), each said once.
                             problems: List[str] = []
                             file_counts = None
                             if not isinstance(result_data, dict):
+                                # Not an entry for the target: the producer's own
+                                # entry stays, and nothing is counted from it.
                                 problems.append(
                                     f"Result file {result_file} holds a "
                                     f"{type(result_data).__name__}, not an object; "
                                     "its counts are not read"
                                 )
-                            elif counts_from_files:
-                                file_counts = result_data.get("severity_counts")
-                                if file_counts is not None and not isinstance(
-                                    file_counts, dict
-                                ):
-                                    problems.append(
-                                        f"severity_counts in result file "
-                                        f"{result_file} is a "
-                                        f"{type(file_counts).__name__}, not an "
-                                        "object, and is not counted"
-                                    )
-                                    file_counts = None
+                            else:
+                                scanner_results[scanner_name][target_type] = result_data
+                                if counts_from_files:
+                                    file_counts = result_data.get("severity_counts")
+                                    if file_counts is not None and not isinstance(
+                                        file_counts, dict
+                                    ):
+                                        problems.append(
+                                            f"severity_counts in result file "
+                                            f"{result_file} is a "
+                                            f"{type(file_counts).__name__}, not an "
+                                            "object, and is not counted"
+                                        )
+                                        file_counts = None
 
                             if isinstance(file_counts, dict):
                                 unreadable = []
