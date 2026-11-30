@@ -787,7 +787,11 @@ def test_control_trivy_repo_secret_config_file_already_comes_from_the_operator(
         _repo(tmp_path),
         {
             "scanners": {
-                "trivy-repo": {"options": {"secret_config_file": "secret.yaml"}}
+                "trivy-repo": {
+                    "options": {
+                        "secret_config_file": "secret.yaml",  # pragma: allowlist secret
+                    }
+                }
             }
         },
         {"project_name": "scanned"},
