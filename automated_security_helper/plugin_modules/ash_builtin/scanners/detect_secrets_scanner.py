@@ -1303,7 +1303,8 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                 # only its ``results`` apply, as for every baseline: they still
                 # mark known candidates. The scan runs the plugins the
                 # configuration names (the default plugins when it names none)
-                # with the configuration's own filters. What the configuration
+                # with the configuration's own filters (detect-secrets'
+                # default filters when it lists none). What the configuration
                 # itself may set follows the tier table in
                 # docs/content/concepts/trust-model.md, which this gate does
                 # not change.
@@ -1479,11 +1480,13 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         filter listed twice counts as its last entry, the one detect-secrets
         keeps. The verification filter that ``detect-secrets scan`` writes unless
         ``--no-verify`` is given is named, because ASH applies it only from the
-        operator's own settings. A baseline whose plugins and filters all run as
-        listed is reported at INFO, and one that lists no plugin and no filter is
-        not reported. Only what the baseline lists is compared: a plugin the scan
-        runs that the baseline leaves out is not named, and the text says what the
-        scan runs instead.
+        operator's own settings; a baseline that differs in nothing else is
+        reported at INFO, since no exclusion is lost, with a sentence on that
+        policy in place of the advice to copy the filter. A baseline whose
+        plugins and filters all run as listed is reported at INFO, and one that
+        lists no plugin and no filter is not reported. Only what the baseline
+        lists is compared: a plugin the scan runs that the baseline leaves out
+        is not named, and the text says what the scan runs instead.
 
         Names only the plugin names and filter paths that are strings, never a
         pattern, a limit or any other value the baseline holds, at most
@@ -1496,14 +1499,16 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         still mark candidates whatever its settings hold.
 
         The text says which plugins and filters the scan runs instead (the
-        configuration's own, or the default plugins when it names none) and
-        what a baseline has to be for its settings to apply, which fits each
-        case this fires for: a baseline that was not taken as the operator's,
-        and, with ``plugins_pinned``, the operator's own baseline whose settings
+        configuration's own, or the default plugins when it names none, and
+        detect-secrets' default filters when it lists none) and what a
+        baseline has to be for its settings to apply, which fits each case
+        this fires for: a baseline that was not taken as the operator's, and,
+        with ``plugins_pinned``, the operator's own baseline whose settings
         were not loaded because ``scan_settings.plugins_used`` names plugins.
         That one opens by saying the operator's plugin list took precedence,
-        because "was not taken as the operator's" is false of it. It is logged
-        as one line of text, because the names and paths in it are the
+        because "was not taken as the operator's" is false of it. What it
+        advises follows what differs (``_baseline_settings_advice``). It is
+        logged as one line of text, because the names and paths in it are the
         baseline's, and once per scanner: the same text is not logged again
         when the options are processed again.
         """
@@ -1535,7 +1540,8 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
             )
         runs = (
             "the scan runs the plugins the configuration names, or the default "
-            "plugins when it names none, with the configuration's own filters"
+            "plugins when it names none, with the configuration's own filters "
+            "(detect-secrets' default filters still apply when it lists none)"
         )
         groups = [
             f"{label}: {self._listed_names(names, needles)}"
@@ -1547,41 +1553,42 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
             )
             if names
         ]
+        # A filter that is not the verification filter is an exclusion, which
+        # the operator can keep by copying it. The verification filter is ASH
+        # policy and not a lost exclusion: nothing is lost when it is the only
+        # difference, so that case is INFO.
+        differing_filters = [*not_applied, *other_filter_parameters]
+        plugins_differ = bool(not_run or other_parameters)
+        exclusions_differ = any(
+            not is_verification_filter(path) for path in differing_filters
+        )
+        verification_differs = any(
+            is_verification_filter(path) for path in differing_filters
+        )
         if groups:
-            if plugins_pinned:
-                advice = (
-                    "A baseline's plugins and filters are loaded only when "
-                    "scan_settings.plugins_used is empty. To keep the plugins "
-                    "you named and the baseline's exclusions, copy the entries "
-                    "you rely on from its filters_used into "
-                    "scan_settings.filters_used; once any filter is listed "
-                    "there, detect-secrets' default filters no longer apply "
-                    "unless you list them too."
-                )
-            else:
-                advice = (
-                    "A baseline's plugins and filters apply only when the "
-                    "baseline file is outside the scanned tree and any git "
-                    "checkout that holds the scan root, the operator's own "
-                    "settings name it with baseline_file, and "
-                    "scan_settings.plugins_used is empty. To keep a baseline's "
-                    "exclusions without naming it, copy the entries you rely on "
-                    "from its filters_used into scan_settings.filters_used; "
-                    "once any filter is listed there, detect-secrets' default "
-                    "filters no longer apply unless you list them too."
-                )
             message = (
                 f"{lead}{runs}, and the baseline still marks the candidates it "
                 "lists. What it lists that the scan does not run as listed: "
-                f"{'; '.join(groups)}. {advice}"
+                f"{'; '.join(groups)}."
             )
-            log = ASH_LOGGER.warning
         else:
             message = (
                 f"{lead}{runs}. The baseline lists no plugin or filter that the "
                 "scan does not run as listed."
             )
-            log = ASH_LOGGER.info
+        for sentence in self._baseline_settings_advice(
+            filter_entries,
+            plugins_pinned=plugins_pinned,
+            plugins_differ=plugins_differ,
+            exclusions_differ=exclusions_differ,
+            verification_differs=verification_differs,
+        ):
+            message += f" {sentence}"
+        log = (
+            ASH_LOGGER.warning
+            if plugins_differ or exclusions_differ
+            else ASH_LOGGER.info
+        )
         redacted = text_without_values(message, needles)
         key = hashlib.sha256(redacted.encode("utf-8", "replace")).hexdigest()
         if key in self._reported_baseline_settings:
@@ -1591,6 +1598,102 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         # pass on as it is: text escaped first and then handed to a sink would be
         # shown twice (tests/unit/utils/test_no_text_is_shown_twice.py).
         log(shown_on_one_line(redacted), extra=NO_MARKUP)
+
+    def _baseline_settings_advice(
+        self,
+        filter_entries: List[Dict[str, Any]],
+        *,
+        plugins_pinned: bool,
+        plugins_differ: bool,
+        exclusions_differ: bool,
+        verification_differs: bool,
+    ) -> List[str]:
+        """What to do about what the baseline lists that the scan does not run as
+        listed: one sentence for each kind of difference that has an answer.
+
+        A plugin or an exclusion filter is left out because a baseline's
+        settings apply only on conditions, which is said once. An exclusion
+        filter is kept by copying its entry into ``scan_settings.filters_used``,
+        and listing any filter there drops detect-secrets' default filters. The
+        verification filter is not an exclusion, and copying it would turn
+        verification on, which sends each candidate secret to the service that
+        issued it, so it gets the policy and never the advice to copy it.
+        The patterns of the file-exclusion filter are written relative to the
+        directory the baseline was written from; when the scan reads the
+        baseline from another directory than the scanned one
+        (``_baseline_patterns_directory``) the sentence says where, because a
+        pattern copied as it is would match nothing.
+        """
+        advice: List[str] = []
+        if plugins_differ or exclusions_differ:
+            if plugins_pinned:
+                advice.append(
+                    "A baseline's plugins and filters are loaded only when "
+                    "scan_settings.plugins_used is empty."
+                )
+            else:
+                advice.append(
+                    "A baseline's plugins and filters apply only when the "
+                    "baseline file is outside the scanned tree and any git "
+                    "checkout that holds the scan root, the operator's own "
+                    "settings name it with baseline_file, and "
+                    "scan_settings.plugins_used is empty."
+                )
+        if exclusions_differ:
+            keep = (
+                "the plugins you named and the baseline's exclusions"
+                if plugins_pinned
+                else "a baseline's exclusions without naming it"
+            )
+            advice.append(
+                f"To keep {keep}, copy the entries you rely on from its "
+                "filters_used into scan_settings.filters_used; once any filter "
+                "is listed there, detect-secrets' default filters no longer "
+                "apply unless you list them too."
+            )
+        if verification_differs:
+            advice.append(
+                "ASH never verifies candidates from a repository's own files; "
+                "only the operator's own settings (their config file outside "
+                "every checkout, ASH_CONFIG, or --config-overrides) may name "
+                "the verification filter, and offline mode turns verification "
+                "off from every source."
+            )
+        lists_file_patterns = any(
+            entry["path"] == SHOULD_EXCLUDE_FILE_FILTER for entry in filter_entries
+        )
+        directory = self._baseline_patterns_directory() if lists_file_patterns else None
+        if directory is not None:
+            where = directory.as_posix()
+            advice.append(
+                f"The baseline sits in {where}, above the scanned directory, "
+                f"and its patterns are written relative to {where}, but the "
+                "patterns in scan_settings.filters_used are matched relative "
+                "to the scanned directory: rewrite a pattern you copy so that "
+                "it is relative to the scanned directory."
+            )
+        return advice
+
+    def _baseline_patterns_directory(self) -> Optional[Path]:
+        """The directory the baseline's file patterns are written relative to, when
+        the scan does not read them from the scanned directory; else None.
+
+        ``detect-secrets scan`` writes a baseline from the directory it runs in,
+        so the ``should_exclude_file`` patterns it lists name files relative to
+        that directory. A baseline the scan found in the tree that is a link into
+        an enclosing checkout (a monorepo's) is read from that checkout's
+        directory (``_baseline_anchor``), so its patterns are written like
+        ``^service/tests/``; the patterns of ``scan_settings.filters_used`` are
+        always matched from the scanned directory (``_exclude_patterns_by_author``).
+        Any other baseline (one in the scanned directory, below it, or the
+        operator's own) is read from the scanned directory, and this is None.
+        """
+        source_dir = Path(self.context.source_dir)
+        anchor = self._baseline_anchor(source_dir, TargetType.SOURCE)
+        resolved = Path(os.path.realpath(anchor))
+        if resolved == Path(os.path.realpath(source_dir)):
+            return None
+        return resolved
 
     def _baseline_settings_differences(
         self,
