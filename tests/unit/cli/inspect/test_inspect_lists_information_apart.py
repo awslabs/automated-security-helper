@@ -106,7 +106,10 @@ def test_a_suppressed_note_is_information_and_not_a_suppressed_finding():
         _finding(NOTE, "info", "informational", suppressed=True),
     ]
 
-    assert _summary_line(findings).plain == "1 active  ·  1 high  ·  1 information"
+    assert (
+        _summary_line(findings).plain
+        == "1 active  ·  1 high  ·  1 information (1 suppressed)"
+    )
 
 
 def test_a_finding_that_names_no_kind_is_counted_as_before():
@@ -619,3 +622,16 @@ async def test_an_extracted_note_opens_the_detail_screen_with_information():
     first = await _detail_first_line(_extracted_note())
 
     assert first.plain == "INFORMATION"
+
+
+def test_the_information_figure_names_the_suppressed_information_apart():
+    findings = [
+        _finding("B602", "high", "fail"),
+        _finding("B101", "low", "fail", suppressed=True),
+        _finding(NOTE, "info", "informational"),
+        _finding("R-NOTE-SUPPRESSED", "info", "pass", suppressed=True),
+    ]
+
+    assert _summary_line(findings).plain == (
+        "1 active  ·  1 high  ·  1 suppressed  ·  2 information (1 suppressed)"
+    )

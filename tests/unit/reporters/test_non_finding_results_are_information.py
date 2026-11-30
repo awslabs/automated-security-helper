@@ -345,6 +345,21 @@ def test_the_changelog_says_ghas_now_takes_such_a_result_that_reports_a_problem(
     assert all("kind" not in result for result in uploaded.values())
 
 
+def test_the_changelog_says_where_suppressed_information_is_named():
+    changelog = " ".join(
+        (Path(__file__).resolve().parents[3] / "CHANGELOG.md")
+        .read_text(encoding="utf-8")
+        .split()
+    )
+
+    assert (
+        "in no suppressed figure; `ash inspect findings` names how many are suppressed "
+        "beside its information figure, as in `2 information (1 suppressed)`, and the "
+        "scan summary prints a line for each scanner that holds such results)"
+        in changelog
+    )
+
+
 # --- the emitter ----------------------------------------------------------------
 
 
