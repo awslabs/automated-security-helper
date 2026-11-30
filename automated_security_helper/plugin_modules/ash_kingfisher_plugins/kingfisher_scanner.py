@@ -732,9 +732,6 @@ class KingfisherScanner(ScannerPluginBase[KingfisherScannerConfig]):
         self._refuse_links_leaving(target)
         if self.results_dir is None:
             raise ScannerError("KingfisherScanner has no results directory")
-        # The executor runs this instance over the source and then the converted
-        # target and keeps the worst exit code; start each run from zero.
-        self.exit_code = 0
         # Absolute: the run's working directory is the source directory, and a
         # relative output directory would have the report written there.
         results_file = (

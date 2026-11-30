@@ -1731,8 +1731,6 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
         """
         if self.results_dir is None:
             raise ScannerError("KicsScanner has no results directory")
-        # The base keeps the worst exit code across the source and converted runs.
-        self.exit_code = 0
         assets = self._assets_dir()
         # Absolute: the output path names the real output directory.
         output_dir = Path(self.results_dir).absolute().joinpath(target_type)
@@ -1782,6 +1780,13 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
         if not tool_started or results_file is None:
             return f"{detail} (kics was not started)"
         log_path = Path(results_file).parent / f"{self.__class__.__name__}.stderr.log"
+        if self.scan_could_not_stop is not None:
+            # No code was returned: KICS may still be running, and the code the
+            # timeout recorded is not one it returned.
+            return (
+                f"{detail} (no exit code: ASH could not stop kics). kics' log is not "
+                f"quoted here; see {log_path.as_posix()}"
+            )
         return (
             f"{detail} (exit code {self.exit_code}). kics' log is not quoted here; "
             f"see {log_path.as_posix()}"

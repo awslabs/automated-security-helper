@@ -958,8 +958,6 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
     ) -> Tuple[List[str], Path, Optional[Dict[str, str]]]:
         if self.results_dir is None:
             raise ScannerError("GgshieldScanner has no results directory")
-        # One instance scans source and then converted; the base keeps the worst code.
-        self.exit_code = 0
         # A refusal leaves no directory of an earlier target to be handed to the run.
         self._working_dir = None
         # The two refusals that take no walk come first, then the directory ggshield

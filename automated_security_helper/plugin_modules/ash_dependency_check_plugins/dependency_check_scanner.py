@@ -1218,8 +1218,6 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
         self._refuse_links_leaving(target)
         if self.results_dir is None:
             raise ScannerError("DependencyCheckScanner has no results directory")
-        # The base keeps the worst exit code across the source and converted runs.
-        self.exit_code = 0
         results_file = (
             Path(self.results_dir).absolute().joinpath(target_type, REPORT_NAME)
         )
@@ -1329,6 +1327,14 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
         if not tool_started or results_file is None:
             return f"{detail} (dependency-check was not started)"
         log_path = Path(results_file).parent / f"{self.__class__.__name__}.stderr.log"
+        if self.scan_could_not_stop is not None:
+            # No code was returned: dependency-check may still be running, and the
+            # code the timeout recorded is not one it returned.
+            return (
+                f"{detail} (no exit code: ASH could not stop dependency-check). "
+                "dependency-check's log is not quoted here; see "
+                f"{log_path.as_posix()}"
+            )
         return (
             f"{detail} (exit code {self.exit_code}; success_exit_codes="
             f"{sorted(self.success_exit_codes)}). dependency-check's log is not "

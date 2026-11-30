@@ -553,8 +553,6 @@ class SecretlintScanner(ScannerPluginBase[SecretlintScannerConfig]):
         self._refuse_links_leaving(target)
         if self.results_dir is None:
             raise ScannerError("SecretlintScanner has no results directory")
-        # The base keeps the worst exit code across the source and converted runs.
-        self.exit_code = 0
         if os.path.lexists(Path(target) / IGNORE_FILE_NAME):
             self._plugin_log(
                 f"The scanned tree holds {IGNORE_FILE_NAME}. Secretlint always reads "
@@ -606,6 +604,13 @@ class SecretlintScanner(ScannerPluginBase[SecretlintScannerConfig]):
         if not tool_started or results_file is None:
             return f"{detail} (secretlint was not started)"
         log_path = Path(results_file).parent / f"{self.__class__.__name__}.stderr.log"
+        if self.scan_could_not_stop is not None:
+            # No code was returned: Secretlint may still be running, and the code the
+            # timeout recorded is not one it returned.
+            return (
+                f"{detail} (no exit code: ASH could not stop secretlint). "
+                f"secretlint's log is not quoted here; see {log_path.as_posix()}"
+            )
         return (
             f"{detail} (exit code {self.exit_code}). secretlint's log is not "
             f"quoted here; see {log_path.as_posix()}"

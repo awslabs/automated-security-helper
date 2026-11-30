@@ -536,8 +536,6 @@ class PolarisScanner(ScannerPluginBase[PolarisScannerConfig]):
         self._refuse_links_leaving(target)
         if self.results_dir is None:
             raise ScannerError("PolarisScanner has no results directory")
-        # One instance scans source then converted; do not carry the last exit code.
-        self.exit_code = 0
         results_file = (
             Path(self.results_dir).absolute().joinpath(target_type, "polaris.json")
         )
