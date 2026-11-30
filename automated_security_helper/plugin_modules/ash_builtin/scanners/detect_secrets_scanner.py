@@ -1271,6 +1271,9 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         # The parsed baseline when its settings were not applied, reported once
         # the plugins the scan runs are known (_report_baseline_settings_not_applied).
         unapplied_baseline_data: Any = None
+        # Set when that baseline is the operator's and was left unapplied only
+        # because scan_settings names plugins of its own.
+        plugins_pinned = False
         if self._baseline_in_use() and self._baseline_real is not None:
             try:
                 # Read once, bound to the resolved path the gate checked
@@ -1287,7 +1290,11 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                 # chosen them. ``version`` is a compatibility knob, not a
                 # choice of settings; it used to gate this too, so naming a
                 # version alone silently dropped the baseline's plugins and
-                # its filters (the exclusions among them).
+                # its filters (the exclusions among them). Naming plugins
+                # still keeps the baseline's plugins and filters out, but the
+                # baseline the operator named is then reported with the
+                # operator's plugin list as the reason (``plugins_pinned``),
+                # not dropped without a word.
                 #
                 # Only a baseline the operator named, whose file is outside the
                 # scanned tree and any git checkout that holds the scan root,
@@ -1301,12 +1308,13 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                 # docs/content/concepts/trust-model.md, which this gate does
                 # not change.
                 settings_trusted = self._baseline_settings_trusted()
-                if not settings_trusted:
-                    unapplied_baseline_data = baseline_data
-                if (
+                plugins_pinned = (
                     settings_trusted
-                    and len(self.config.options.scan_settings.plugins_used) == 0
-                ):
+                    and len(self.config.options.scan_settings.plugins_used) > 0
+                )
+                if not settings_trusted or plugins_pinned:
+                    unapplied_baseline_data = baseline_data
+                if settings_trusted and not plugins_pinned:
                     # Load plugins from baseline
                     if "plugins_used" in baseline_data:
                         self.config.options.scan_settings.plugins_used = [
@@ -1434,7 +1442,9 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
             )
 
         if unapplied_baseline_data is not None:
-            self._report_baseline_settings_not_applied(unapplied_baseline_data, values)
+            self._report_baseline_settings_not_applied(
+                unapplied_baseline_data, values, plugins_pinned=plugins_pinned
+            )
 
         return super()._process_config_options()
 
@@ -1451,7 +1461,10 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         return self._baseline_entries_trusted()
 
     def _report_baseline_settings_not_applied(
-        self, baseline_data: Any, values: Collection[str]
+        self,
+        baseline_data: Any,
+        values: Collection[str],
+        plugins_pinned: bool = False,
     ) -> None:
         """Say what the baseline in use lists that the scan does not run as listed.
 
@@ -1485,9 +1498,14 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         The text says which plugins and filters the scan runs instead (the
         configuration's own, or the default plugins when it names none) and
         what a baseline has to be for its settings to apply, which fits each
-        case this fires for. It is logged as one line of text, because the
-        names and paths in it are the baseline's, and once per scanner: the
-        same text is not logged again when the options are processed again.
+        case this fires for: a baseline that was not taken as the operator's,
+        and, with ``plugins_pinned``, the operator's own baseline whose settings
+        were not loaded because ``scan_settings.plugins_used`` names plugins.
+        That one opens by saying the operator's plugin list took precedence,
+        because "was not taken as the operator's" is false of it. It is logged
+        as one line of text, because the names and paths in it are the
+        baseline's, and once per scanner: the same text is not logged again
+        when the options are processed again.
         """
         if not isinstance(baseline_data, dict):
             return
@@ -1502,11 +1520,19 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
             other_filter_parameters,
         ) = self._baseline_settings_differences(plugin_entries, filter_entries)
         needles = self._baseline_redaction_needles(values)
-        lead = (
-            f"The detect-secrets baseline {Path(self._baseline_file_path()).as_posix()} "
-            "was not taken as the operator's, so its plugins and filters were "
-            "not applied; "
-        )
+        baseline = Path(self._baseline_file_path()).as_posix()
+        if plugins_pinned:
+            lead = (
+                f"The detect-secrets baseline {baseline} is the operator's, but "
+                "its plugins and filters were not applied: the operator's own "
+                "plugin list (scan_settings.plugins_used) took precedence; "
+            )
+        else:
+            lead = (
+                f"The detect-secrets baseline {baseline} "
+                "was not taken as the operator's, so its plugins and filters were "
+                "not applied; "
+            )
         runs = (
             "the scan runs the plugins the configuration names, or the default "
             "plugins when it names none, with the configuration's own filters"
@@ -1522,18 +1548,32 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
             if names
         ]
         if groups:
+            if plugins_pinned:
+                advice = (
+                    "A baseline's plugins and filters are loaded only when "
+                    "scan_settings.plugins_used is empty. To keep the plugins "
+                    "you named and the baseline's exclusions, copy the entries "
+                    "you rely on from its filters_used into "
+                    "scan_settings.filters_used; once any filter is listed "
+                    "there, detect-secrets' default filters no longer apply "
+                    "unless you list them too."
+                )
+            else:
+                advice = (
+                    "A baseline's plugins and filters apply only when the "
+                    "baseline file is outside the scanned tree and any git "
+                    "checkout that holds the scan root, the operator's own "
+                    "settings name it with baseline_file, and "
+                    "scan_settings.plugins_used is empty. To keep a baseline's "
+                    "exclusions without naming it, copy the entries you rely on "
+                    "from its filters_used into scan_settings.filters_used; "
+                    "once any filter is listed there, detect-secrets' default "
+                    "filters no longer apply unless you list them too."
+                )
             message = (
                 f"{lead}{runs}, and the baseline still marks the candidates it "
                 "lists. What it lists that the scan does not run as listed: "
-                f"{'; '.join(groups)}. "
-                "A baseline's plugins and filters apply only when the baseline "
-                "file is outside the scanned tree and any git checkout that "
-                "holds the scan root, the operator's own settings name it with "
-                "baseline_file, and scan_settings.plugins_used is empty. To keep "
-                "a baseline's exclusions without naming it, copy the entries you "
-                "rely on from its filters_used into scan_settings.filters_used; "
-                "once any filter is listed there, detect-secrets' default filters "
-                "no longer apply unless you list them too."
+                f"{'; '.join(groups)}. {advice}"
             )
             log = ASH_LOGGER.warning
         else:

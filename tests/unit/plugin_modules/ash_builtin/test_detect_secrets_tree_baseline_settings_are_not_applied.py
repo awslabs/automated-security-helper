@@ -89,6 +89,12 @@ NOT_APPLIED_FILTERS = "filters that do not apply: "
 OTHER_FILTER_PARAMETERS = "filters that run with other parameters: "
 # What the INFO line says of a baseline that lists nothing the scan does not run.
 SAME_AS_THE_RUN = "lists no plugin or filter that the scan does not run as listed"
+# What the warning opens with for a baseline that is the operator's when
+# scan_settings names plugins of its own: that list took precedence.
+PLUGIN_LIST_TOOK_PRECEDENCE = (
+    "is the operator's, but its plugins and filters were not applied: the "
+    "operator's own plugin list (scan_settings.plugins_used) took precedence"
+)
 # The warning's advice for keeping a baseline's exclusions: a copy of its filters,
 # and what listing a filter does to the defaults.
 HOW_TO_KEEP_EXCLUSIONS = (
@@ -344,7 +350,10 @@ def test_a_trusted_baseline_does_not_replace_the_plugins_the_operator_pinned(
     """A trusted baseline fills in the settings the operator left empty. The
     operator who named plugins has chosen them, and the option's documentation
     gives ``scan_settings`` precedence over the baseline, so neither the
-    baseline's plugins nor its filters are loaded."""
+    baseline's plugins nor its filters are loaded. The exclusions among those
+    filters stop applying, and the operator asked for the baseline, so the scan
+    says so: one warning that opens with the operator's plugin list taking
+    precedence and names what the baseline lists that the scan does not run."""
     operator_dir = tmp_path_factory.mktemp("operator")
     named = operator_dir / "shared.baseline"
     named.write_text(json.dumps(_baseline_document()), encoding="utf-8")
@@ -361,7 +370,50 @@ def test_a_trusted_baseline_does_not_replace_the_plugins_the_operator_pinned(
     assert _plugin_names(scanner) == {"JwtTokenDetector"}
     assert EXCLUDE_VALUE_FILTER not in _filter_paths(scanner)
     assert EXCLUDE_LINE_FILTER not in _filter_paths(scanner)
+    warnings = _not_applied_warnings(caplog)
+    assert len(warnings) == 1, warnings
+    (warning,) = warnings
+    assert PLUGIN_LIST_TOOK_PRECEDENCE in warning
+    assert "shared.baseline" in warning
+    # The baseline is the operator's, so the lead of the other cases is false of it.
+    assert "was not taken as the operator's" not in warning
+    assert sorted(_listed(warning, NOT_RUN)) == [
+        "Base64HighEntropyString",
+        "KeywordDetector",
+    ]
+    assert sorted(_listed(warning, NOT_APPLIED_FILTERS)) == sorted(
+        [EXCLUDE_VALUE_FILTER, EXCLUDE_LINE_FILTER]
+    )
+
+
+def test_a_trusted_baseline_that_lists_what_the_pinned_plugins_run_is_reported_at_info(
+    tmp_path, tmp_path_factory, monkeypatch, caplog
+):
+    """Control: the operator's plugin list took precedence, and the baseline
+    lists nothing the scan does not run as listed, so it is said at INFO, as for
+    any baseline that runs as listed."""
+    named = tmp_path_factory.mktemp("operator") / "shared.baseline"
+    named.write_text(
+        json.dumps(
+            {
+                "version": "1.5.0",
+                "plugins_used": [{"name": "JwtTokenDetector"}],
+                "results": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    pinned = DetectSecretsScanSettings(
+        plugins_used=[DetectSecretsScanSettingsPluginsUsed(name="JwtTokenDetector")]
+    )
+
+    with caplog.at_level(logging.INFO, logger=ASH_LOGGER.name):
+        _scanner(tmp_path, monkeypatch, baseline_file=str(named), scan_settings=pinned)
+
     assert _not_applied_warnings(caplog) == []
+    (info,) = _not_applied_messages(caplog, logging.INFO)
+    assert PLUGIN_LIST_TOOK_PRECEDENCE in info
+    assert SAME_AS_THE_RUN in info
 
 
 def test_a_baseline_outside_the_tree_named_by_a_config_the_operator_did_not_write(
