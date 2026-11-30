@@ -998,8 +998,16 @@ _THIS_MACHINE_PATH_KINDS = frozenset({"same-os", "container", "wsl"})
 #: ``//server/share``), a root whose leading separator is doubled (``//home/alice``),
 #: an extended-length or device path (``\\?\C:\Users\alice``, ``\\.\C:\Users\alice``)
 #: or a file URI in any case (``file:///home/alice``, ``FILE:///home/alice``). It has
-#: to start a token, so a slash inside a word (``windows/arm64``, ``n/a``), the path of
-#: a URL and a relative path (``./check``) are not one.
+#: to start a token, so a slash inside a word (``windows/arm64``, ``n/a``) and a
+#: relative path (``./check``) are not one, and neither is a slash after a dash: the
+#: ``/-/`` of GitLab (``gitlab.com/group/project/-/issues/1``) is a URL's.
+#:
+#: A URL is cut out of the text before the pattern reads it (``_URL``): its path and
+#: its query are the URL's, whatever they hold, so ``https://example.com/a?next=/docs``
+#: and ``s3://bucket/-/key`` are no path on the machine that wrote the notice. What
+#: follows a URL after a space is not the URL's (``https://host/x and /home/alice``). A
+#: ``file:`` URI is a path and is not cut out. A scheme is two characters or more, so
+#: the ``C://`` of ``C://Users/alice`` is a drive and stays in.
 #:
 #: Two separators in a row start a share or a doubled root whatever they are, slash or
 #: backslash in any mix, and however many, unless a colon comes before them: that is
@@ -1011,11 +1019,18 @@ _THIS_MACHINE_PATH_KINDS = frozenset({"same-os", "container", "wsl"})
 #:
 #: The drive in an extended-length path follows a backslash, which is never the start
 #: of a token, so the drive rule does not see it. The backslash after the ``?`` does
-#: start one (a ``?`` is no word character), and the rule for a backslash and a word
-#: character refuses the path there.
+#: start one (a ``?`` is no word character), and the rule for a drive after a
+#: backslash refuses the path there.
+#:
+#: A backslash starts the root of the current drive (``\Users\alice``) only when two
+#: word characters follow it and they do not read as the start of an escape (``\xNN``,
+#: ``\uNNNN``, ``\UNNNNNNNN``). The escapes text read from the host holds or repr()
+#: writes (``\n``, ``\r``, ``\t``, ``\l``, ``\x41``, ``\u00e9``) are no path, so a
+#: segment of one letter is not a root, and a segment of two or more letters is, an
+#: escape's own letter at its start (``\Uploads``, ``\tmp``) included.
 _LOCAL_PATH = re.compile(
     r"""
-    (?<![\w/.\\~])               # the start of a token
+    (?<![\w/.\\~-])              # the start of a token
     (?:
         /[\w.~+@%-]              # /home/alice
       | (?<!:)[/\\]{2,}[\w.?$]   # //server/share, //home/alice, /\server; not https://
@@ -1023,11 +1038,18 @@ _LOCAL_PATH = re.compile(
       | [A-Za-z]:[\\/]           # C:\Users or c:/work
       | [A-Za-z]:[\w.~$%@+-]     # C:Users, relative to the drive's own directory
       | \\\\[\w.$-]              # \\server\share and \\.\C:\Users
-      | \\\w                     # \Users\alice, and the \C: of \\?\C:\Users
+      | \\[A-Za-z]:[\\/]         # the \C: of \\?\C:\Users
+      | \\(?![xuU][0-9A-Fa-f]{2})\w\w   # \Users\alice, not \n or an escape
       | (?i:file:/)              # file:///home/alice, in any case
     )
     """,
     re.VERBOSE,
+)
+
+#: A URL: a scheme of two characters or more, ``://`` and everything up to the next
+#: space. Not a ``file:`` URI, which names a path on a machine.
+_URL = re.compile(
+    r"(?<![A-Za-z0-9+.-])(?!file:)[A-Za-z][A-Za-z0-9+.-]+://\S*", re.IGNORECASE
 )
 
 
@@ -1039,9 +1061,10 @@ def _refuse_a_local_path(name: str, text: str) -> str:
     interpreter and the layout of the machine. A notice carries tokens, ids and public
     sentences. The text is refused, not rewritten, so a writer's mistake fails the
     test that builds the notice instead of reaching a results file in a changed form.
+    A URL in it is cut out before the pattern reads the text: its path is the URL's.
     The refusal quotes nothing it was given.
     """
-    if _LOCAL_PATH.search(text):
+    if _LOCAL_PATH.search(_URL.sub(" ", text)):
         raise ValueError(
             f"{name} holds a path on the machine that wrote the notice, and a "
             "support notice carries none, because results are shared"

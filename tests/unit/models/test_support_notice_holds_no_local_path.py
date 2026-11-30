@@ -76,14 +76,16 @@ LOCAL_PATHS = {
     "a share with its backslashes doubled": "\\\\\\\\fileserver\\\\share\\\\alice",
     # What the guard refuses still, now that it leaves a URL's own text and an escape
     # alone. The text after a URL is not the URL's; a flag's or a key's value is a path
-    # whatever stands before it; and a root of the drive is one unless a single letter
+    # whatever stands before it; a root of the drive is one unless a single letter
     # follows its backslash, as an escape's does (\n), so a segment of two letters, one
-    # that starts like an escape (\U) too, is refused.
+    # that starts like an escape (\U) too, is refused; and a drive written with two
+    # slashes is no URL, whose scheme is two characters or more.
     "a path after a URL": "https://host/x and /home/alice/.venv",
     "a path that is the value of a flag": "--prefix=/home/alice/.venv",
     "a path that is the value of a key": "root=/Users/alice/work",
     "a drive root with a short first segment": "\\tmp\\alice\\work",
     "a drive root starting like an escape": "\\Uploads\\alice\\work",
+    "a drive path with doubled slashes": "C://Users/alice/AppData",
 }
 
 #: Ordinary text a notice holds, each in a spelling a path guard could get wrong.
