@@ -892,6 +892,19 @@ class TestExitStatusAndFailures:
         assert f"(exit code 3). {sentence} {log.as_posix()}" in message
         assert "LEAKY-LOG-LINE" not in message
 
+    def test_a_run_ash_could_not_stop_has_no_exit_code(self, tree, tmp_path, on_path):
+        """Polaris may still be running, and the code the timeout recorded is not one
+        it returned, so the message names no code."""
+        scanner = _scanner(tree, tmp_path)
+        scanner.exit_code = 124
+        scanner._scan_could_not_stop = "the tool outlived its timeout"
+        results = tmp_path / "out" / "source" / "polaris.json"
+        message = scanner._describe_scan_failure(ScannerError("boom"), results)
+        assert "no exit code: ASH could not stop polaris" in message
+        assert "exit code 124" not in message
+        assert "stderr.log" in message
+        assert "not quoted" in message
+
     def test_missing_binary_is_reported_as_unsatisfied_dependencies(
         self, tree, tmp_path, monkeypatch
     ):

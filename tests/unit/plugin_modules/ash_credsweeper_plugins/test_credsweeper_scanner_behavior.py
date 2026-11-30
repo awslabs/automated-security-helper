@@ -797,6 +797,24 @@ class TestScan:
         assert "stderr.log" in message
         assert "not quoted" in message
 
+    def test_a_failure_before_the_tool_starts_records_no_exit_code(
+        self, tree, tmp_path, monkeypatch
+    ):
+        """The scan raises after its results directory is made and before CredSweeper
+        is started, and no exit code is recorded for it."""
+        scanner = _scanner(tree, tmp_path)
+
+        def refuse(*args, **kwargs):
+            raise ScannerError("the arguments could not be resolved")
+
+        monkeypatch.setattr(scanner, "_build_arguments", refuse)
+        fake = FakeCredSweeper()
+        with pytest.raises(ScannerError) as raised:
+            _run(scanner, fake, monkeypatch)
+        assert fake.calls == []
+        assert str(raised.value).endswith("(credsweeper was not started)")
+        assert scanner.exit_code is None
+
     @pytest.mark.parametrize(
         "text",
         ["{not json", '{"rule": "x"}', '"a string"', "[1, 2]"],

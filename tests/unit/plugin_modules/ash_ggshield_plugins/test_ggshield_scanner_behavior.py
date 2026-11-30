@@ -1493,6 +1493,20 @@ class TestExitStatus:
         assert f"ggshield's log is not quoted here; see {log.as_posix()}" in message
         assert "quoted from the scanned tree" not in message
 
+    def test_a_run_ash_could_not_stop_has_no_exit_code(self, tree, tmp_path):
+        """ggshield may still be running, and the code the timeout recorded is not one
+        it returned, so the message names no code."""
+        scanner = _scanner(tree, tmp_path)
+        scanner.exit_code = 124
+        scanner._scan_could_not_stop = "the tool outlived its timeout"
+        results = tmp_path / "out" / "source" / "ggshield.sarif"
+        message = scanner._describe_scan_failure(ScannerError("boom"), results)
+        assert "no exit code: ASH could not stop ggshield" in message
+        assert "exit code 124" not in message
+        assert "accepted codes" not in message
+        assert "stderr.log" in message
+        assert "not quoted" in message
+
     def test_a_timeout_fails_the_scan_and_says_so(
         self, tree, tmp_path, deps_ok, monkeypatch
     ):
