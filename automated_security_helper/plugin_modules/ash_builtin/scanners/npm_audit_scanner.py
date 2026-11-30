@@ -2216,7 +2216,7 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
     def _copies_outside_every_range(
         self,
         pkg_name: str,
-        vuln_info: Dict[str, Any],
+        nodes: List[Any],
         via_items: List[Any],
         lock_rel: str | None,
         lock_index: NpmLockIndex | None,
@@ -2224,19 +2224,22 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
         """The listed copies of an npm entry that fall outside EVERY range of
         its own advisories, by the lockfile's versions.
 
+        ``nodes`` is the entry's ``nodes`` read as a list (``_listed_nodes``), the
+        one reading every reader of an entry's copies takes.
+
         A copy is in the set only when every ranged advisory answers False for
         it; an uncertain pairing (no version, an unreadable range) keeps it out.
         Empty when the entry lists no copy or no advisory with a range. An item
         of ``nodes`` that is not a path is not a copy (``_entry_nodes``).
         """
-        nodes = [node for node in vuln_info.get("nodes") or [] if isinstance(node, str)]
+        paths = [node for node in nodes if isinstance(node, str)]
         advisories = [
             via for via in via_items if isinstance(via, dict) and via.get("range")
         ]
-        if not nodes or not advisories:
+        if not paths or not advisories:
             return set()
         outside: Set[Any] = set()
-        for node_path in nodes:
+        for node_path in paths:
             _, identity = self._node_place(pkg_name, node_path, lock_rel, lock_index)
             version = identity.get(PACKAGE_VERSION_KEY)
             if all(
@@ -2249,7 +2252,7 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
     def _disagreeing_copies(
         self,
         pkg_name: str,
-        vuln_info: Dict[str, Any],
+        nodes: List[Any],
         via_items: List[Any],
         lock_rel: str | None,
         lock_index: NpmLockIndex | None,
@@ -2257,6 +2260,8 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
     ) -> Set[Any]:
         """The listed copies of an npm entry that fall outside EVERY range of
         its advisories, by the lockfile's versions.
+
+        ``nodes`` is the entry's ``nodes`` read as a list (``_listed_nodes``).
 
         npm 7+ (arborist) adds a copy to an entry's ``nodes`` only when one of
         the entry's advisories covers that copy's version, so a listed copy no
@@ -2282,12 +2287,11 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
         """
         if any(isinstance(via, str) for via in via_items):
             return set()
-        nodes = vuln_info.get("nodes") or []
         advisories = [
             via for via in via_items if isinstance(via, dict) and via.get("range")
         ]
         disagreeing = self._copies_outside_every_range(
-            pkg_name, vuln_info, via_items, lock_rel, lock_index
+            pkg_name, nodes, via_items, lock_rel, lock_index
         )
         if disagreeing and log:
             named = ", ".join(sorted(str(path) for path in disagreeing))
@@ -2323,11 +2327,13 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
         )
 
     @staticmethod
-    def _entry_nodes(
-        pkg_name: str, vuln_info: Dict[str, Any], warn: bool = True
-    ) -> List[Any]:
+    def _entry_nodes(pkg_name: str, nodes: List[Any], warn: bool = True) -> List[Any]:
         """The installed-copy paths an entry's results are reported against,
         or ``[None]`` for the package by name when npm lists none.
+
+        ``nodes`` is the entry's ``nodes`` read as a list (``_listed_nodes``): a
+        value that is not a list never reaches here, so it is never walked as one,
+        a string a character at a time or an object a key at a time.
 
         An item of ``nodes`` that is not a path (a report npm did not write: a
         dict or a list) is logged and left out. It cannot be placed, and the
@@ -2340,7 +2346,6 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
         into a result URI or a lockfile key. ``warn`` is off for the readers
         that visit an entry the conversion loop has already named.
         """
-        nodes = vuln_info.get("nodes") or []
         usable = [node for node in nodes if isinstance(node, str)]
         if warn and len(usable) != len(nodes):
             ASH_LOGGER.warning(
@@ -2353,7 +2358,7 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
     def _dependency_only_copies(
         self,
         pkg_name: str,
-        vuln_info: Dict[str, Any],
+        nodes: List[Any],
         via_items: List[Any],
         lock_rel: str | None,
         lock_index: NpmLockIndex | None,
@@ -2373,13 +2378,9 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
         if not any(isinstance(via, str) for via in via_items):
             return []
         outside = self._copies_outside_every_range(
-            pkg_name, vuln_info, via_items, lock_rel, lock_index
+            pkg_name, nodes, via_items, lock_rel, lock_index
         )
-        return [
-            node
-            for node in vuln_info.get("nodes") or []
-            if isinstance(node, str) and node in outside
-        ]
+        return [node for node in nodes if isinstance(node, str) and node in outside]
 
     @staticmethod
     def _dependency_severity(
@@ -2652,8 +2653,12 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
             if not isinstance(via_items, list):
                 via_items = [via_items]
             advisory_ids = self._entry_advisory_ids(name, via_items, titles)
+            # The entry's copies, read as the conversion loop reads them. What the
+            # read drops or cannot read is noted there, once per entry, so this
+            # visit notes nothing.
+            info_nodes, _ = _listed_nodes(info, [])
             disagreeing = self._disagreeing_copies(
-                name, info, via_items, lock_rel, lock_index, log=False
+                name, info_nodes, via_items, lock_rel, lock_index, log=False
             )
             for via in via_items:
                 if isinstance(via, str):
@@ -2673,7 +2678,7 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
                 # and failed the whole conversion. An item that is not a path
                 # is left out as the root's own results leave it out
                 # (``_entry_nodes``): the conversion loop has already named it.
-                for node_path in self._entry_nodes(name, info, warn=False):
+                for node_path in self._entry_nodes(name, info_nodes, warn=False):
                     pkg_location, identity = self._node_place(
                         name, node_path, lock_rel, lock_index
                     )
@@ -2941,6 +2946,13 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
 
         # Process vulnerabilities
         if "vulnerabilities" in npm_audit_results:
+            # What the report held: one entry for each package, the count an
+            # entry that is left out is told against.
+            if isinstance(npm_audit_results["vulnerabilities"], dict):
+                self._ingest_record.results_read += len(
+                    npm_audit_results["vulnerabilities"]
+                )
+            nodes_place = ("vulnerabilities", "*", "nodes")
             for pkg_name, vuln_info in npm_audit_results["vulnerabilities"].items():
                 if not isinstance(vuln_info, dict):
                     # The evidence rule reads the map, not its entries; an
@@ -2954,6 +2966,24 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
                         f"object ({type(vuln_info).__name__}), so the report "
                         "cannot be read"
                     )
+                # The entry's copies, read once: every reader below takes this list
+                # (_listed_nodes). A string or an object is no list of paths, and was
+                # walked a character or a key at a time, each read as a path to a copy
+                # (the lockfile key, package_path and fingerprint of a copy that is not
+                # there). It is dropped and noted, and the entry gives its result by
+                # package name as one with no nodes does. A number or true cannot be
+                # read at all: iterating it raised, and only the scan's own handler
+                # caught that, so every lockfile's findings were lost. The entry is
+                # left out and counted, and the rest of the report is read.
+                nodes_dropped: List[str] = []
+                nodes, nodes_readable = _listed_nodes(vuln_info, nodes_dropped)
+                if not nodes_readable:
+                    self._ingest_record.note(
+                        "left_out", "nodes_entry_unreadable", nodes_place
+                    )
+                    continue
+                for code in nodes_dropped:
+                    self._ingest_record.note("dropped", code, nodes_place)
                 # Get severity
                 severity = vuln_info.get("severity", "moderate")
 
@@ -2973,7 +3003,7 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
                 # copy, silently) left a copy npm counted with no result; the
                 # all-copies case was already kept. Logged once per entry.
                 disagreeing = self._disagreeing_copies(
-                    pkg_name, vuln_info, via_items, lock_rel, lock_index
+                    pkg_name, nodes, via_items, lock_rel, lock_index
                 )
                 # An entry vulnerable through a dependency as well as through
                 # its own advisory lists copies for the dependency's sake: one
@@ -2981,9 +3011,9 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
                 # exclusion drops it from the own advisory's results, and it
                 # gets the transitive result below instead.
                 dependency_only = self._dependency_only_copies(
-                    pkg_name, vuln_info, via_items, lock_rel, lock_index
+                    pkg_name, nodes, via_items, lock_rel, lock_index
                 )
-                entry_nodes = self._entry_nodes(pkg_name, vuln_info)
+                entry_nodes = self._entry_nodes(pkg_name, nodes)
                 advisory_ids = self._entry_advisory_ids(pkg_name, via_items, titles)
                 for via_index, via in enumerate(via_items):
                     # Skip if it's just a string reference to another package
@@ -4228,6 +4258,26 @@ def _listed_part(value: Any, code: str, repairs: List[str]) -> tuple[List[Any], 
         repairs.append(code)
         return [], True
     return [], False
+
+
+def _listed_nodes(
+    vuln_info: Dict[str, Any], repairs: List[str]
+) -> tuple[List[Any], bool]:
+    """``(paths, readable)`` for the ``nodes`` of one npm 7 audit entry: the
+    lockfile paths of the copies npm lists.
+
+    The one reading every reader of an entry's copies takes (``_listed_part``).
+    A list is its own items, and null, a missing key and an empty list are no
+    copies. A string or an object is not a list of paths and is not walked as
+    one, a string a character at a time or an object a key at a time: no copy is
+    listed, ``nodes_unreadable`` is added to *repairs*, and the entry gives its
+    result by package name. A number or ``true`` cannot be read: no copy and
+    ``readable`` False, so the conversion leaves the entry out and counts it.
+    *repairs* is a throwaway list for a reader that visits an entry the
+    conversion loop has already named. Defined last in the module, for the
+    reason ``_cwe_tags`` is.
+    """
+    return _listed_part(vuln_info.get("nodes"), "nodes_unreadable", repairs)
 
 
 if __name__ == "__main__":
