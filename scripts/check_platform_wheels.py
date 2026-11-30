@@ -37,7 +37,8 @@ Modes (exactly one):
     --record           measure every cell and write the record
     --controls         plant a requirement that must break a cell (scancode-toolkit,
                        which has no musl wheels) and one that must move the base
-                       closure (``anyio<4.16``), and fail if either does not
+                       closure (``anyio`` pinned below the version the base install
+                       resolves), and fail if either does not
     --cooldown-report  list the cooldown exclusions in the register whose window has
                        ended; reads no network and runs no uv
 
@@ -127,8 +128,6 @@ COMMAND_TEMPLATE = (
 #: What the scancode control plants: a package whose natives publish no musl wheel,
 #: with the pin it needs to import.
 SCANCODE_REQUIREMENTS = ("scancode-toolkit==32.5.0", "pluggy<1.7")
-#: What the closure control plants: a pin below the version the base install resolves.
-ANYIO_PIN = "anyio<4.16"
 #: The platform the controls resolve on when one cell is enough. The planted scancode
 #: must still resolve there, so a failure everywhere (a typo, an index outage read as a
 #: failure) is not mistaken for a musl failure; the closure control plants its pin
@@ -997,6 +996,14 @@ def _anyio_control(
     exclude_newer: str,
     environment: Mapping[str, str],
 ) -> ControlResult:
+    """Plant ``anyio<V`` next to the core, where V is the anyio the core resolves to.
+
+    The pin is built from the base install's own answer for the cell it is planted in,
+    so it always asks for something older than what the base install gets, whatever
+    floor the requirements put under anyio today or later. A pin written down once goes
+    stale the day the base install's anyio moves below it: it would then move nothing,
+    or be unmeetable, and the control would fail for no fault of the check.
+    """
     name = "anyio-closure"
     anchor = [p for p in PLATFORMS if p.key == ANCHOR_PLATFORM]
     where = f"{ANCHOR_PLATFORM} / {python}"
@@ -1030,12 +1037,20 @@ def _anyio_control(
             "anyio is not in the base closure, so a pin below it moves nothing; point "
             "the control at a package that is",
         )
+    versions = base.pins["anyio"]
+    if len(versions) != 1:
+        return ControlResult(
+            name,
+            False,
+            f"anyio resolves at {len(versions)} versions in the base install on "
+            f"{where} ({', '.join(versions)}), so there is no one version to plant a "
+            "pin below",
+        )
+    pin = f"anyio<{versions[0]}"
     unconstrained = resolve(
         "the base install plus anyio", [*core_requirements, "anyio"]
     )
-    planted = resolve(
-        f"the base install plus {ANYIO_PIN}", [*core_requirements, ANYIO_PIN]
-    )
+    planted = resolve(f"the base install plus {pin}", [*core_requirements, pin])
     if not unconstrained.ok:
         return ControlResult(
             name,
@@ -1047,9 +1062,11 @@ def _anyio_control(
         return ControlResult(
             name,
             False,
-            f"the planted {ANYIO_PIN} cannot be met next to the base install on "
-            f"{where}, so it cannot show the check flagging a moved version; lower "
-            f"the pin until the base install accepts it{_because(planted)}",
+            f"the planted {pin} cannot be met next to the base install on {where}: "
+            f"the base requirements allow no anyio older than {versions[0]}, so "
+            "nothing planted can move it and the control cannot show the check "
+            "flagging a moved version; point it at a package whose older releases "
+            f"they allow{_because(planted)}",
         )
     if closure_findings(cell(base), cell(unconstrained)):
         return ControlResult(
@@ -1066,7 +1083,7 @@ def _anyio_control(
         return ControlResult(
             name,
             False,
-            f"the planted {ANYIO_PIN} left anyio at {', '.join(base.pins['anyio'])}: "
+            f"the planted {pin} left anyio at {versions[0]}: "
             "the closure check does not flag a version it must",
         )
     return ControlResult(name, True, moved[0])
