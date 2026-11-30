@@ -631,6 +631,12 @@ def test_a_document_that_is_not_an_object_is_named(tmp_path, monkeypatch, captur
         tmp_path, monkeypatch, {"semgrep": json_text(["semgrep"])}
     )
     assert result["severity_counts"] == expected_counts(high=2, medium=1, low=1)
+    # The list is no entry for a target: the producer's own entry stands, and the
+    # list is not stored in its place.
+    assert result["scanners"]["semgrep"]["source"] == {
+        "status": "pending",
+        "finding_count": 0,
+    }
     assert_ash_warning_naming(capture, str(files["semgrep"]), "not an object")
 
 
