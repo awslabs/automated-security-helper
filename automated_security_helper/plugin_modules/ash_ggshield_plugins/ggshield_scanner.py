@@ -1001,6 +1001,13 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
         if not tool_started or results_file is None:
             return f"{detail} (ggshield was not started)"
         log_path = Path(results_file).parent / f"{self.__class__.__name__}.stderr.log"
+        if self.scan_could_not_stop is not None:
+            # No code was returned: ggshield may still be running, and the code the
+            # timeout recorded is not one it returned.
+            return (
+                f"{detail} (no exit code: ASH could not stop ggshield). "
+                f"ggshield's log is not quoted here; see {log_path.as_posix()}"
+            )
         meaning = _EXIT_CODE_MEANINGS.get(self.exit_code)  # type: ignore[arg-type]
         said = f" ({meaning})" if meaning else ""
         return (

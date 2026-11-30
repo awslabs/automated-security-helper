@@ -908,9 +908,6 @@ class CredSweeperScanner(ScannerPluginBase[CredSweeperScannerConfig]):
         if self.results_dir is None:
             raise ScannerError("CredSweeperScanner has no results directory")
         self._refuse_directory_links_on_windows(target)
-        # One instance scans source and then converted; the base keeps the worst
-        # exit code across runs, so a failed source run must not fail a clean one.
-        self.exit_code = 0
         results_file = (
             Path(self.results_dir).absolute().joinpath(target_type, "credsweeper.json")
         )
