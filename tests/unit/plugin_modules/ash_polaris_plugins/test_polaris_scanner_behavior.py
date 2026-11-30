@@ -1096,3 +1096,26 @@ class TestUnlocatedObjects:
         reason = PolarisScanner.facets.resource_id.reason
 
         assert "recorded as unevaluated" in (reason or "")
+
+    def test_the_register_names_both_roles_of_the_namespace(self):
+        # The Namespace filters the files that can place an object, and it is also
+        # part of the name an object no file defines is recorded under.
+        reason = PolarisScanner.facets.resource_id.reason or ""
+
+        assert (
+            "the Namespace picks the file and is also part of the label that "
+            "names an unevaluated object"
+        ) in reason
+        assert "the Namespace only picks the file" not in reason
+
+    def test_the_register_says_when_an_object_no_file_defines_is_recorded(self):
+        # An object with no failed check, or only checks of severity ignore, is not
+        # recorded, and the recording is the scan flow's, not the conversion's.
+        reason = PolarisScanner.facets.resource_id.reason or ""
+
+        assert (
+            "an object no file ASH read defines gets no result, and is recorded as "
+            "unevaluated by the scan flow only when at least one of its failed "
+            "checks has a severity other than ignore"
+        ) in reason
+        assert "gets no result and is recorded as unevaluated" not in reason
