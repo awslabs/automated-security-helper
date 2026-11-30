@@ -26,6 +26,7 @@ unloaded (see tests/unit/models/test_forward_ref_resolves_in_any_import_order.py
 """
 
 import json
+import os
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Literal, Optional, Sequence
 
@@ -206,6 +207,61 @@ def with_operator_default(origin: SelectionOrigin) -> SelectionOrigin:
     ``--scanners`` beside them, as every run did before.
     """
     return "cli-add+config" if origin == "cli-add" else "cli+config"
+
+
+#: The flag the operator gave for a container or Nix scan's selection, set by the
+#: host for the scan it starts inside when that scan is handed the names under
+#: another flag, so its SKIPPED rows and selection refusals name the operator's
+#: flag. It changes that wording only, never what the scan selects.
+OUTER_SELECTION_FLAG_ENV = "ASH_OUTER_SELECTION_FLAG"
+
+#: The value OUTER_SELECTION_FLAG_ENV carries for each CLI origin, and back: fixed
+#: words, kept apart from the wording selection_names gives, so a host and an image
+#: built from another revision of ASH read them the same way.
+_FLAG_OF_ORIGIN: Dict[str, str] = {
+    "cli": "--scanners",
+    "cli-only": "--only-scanners",
+    "cli-add": "--add-scanners",
+}
+_ORIGIN_OF_FLAG: Dict[str, SelectionOrigin] = {
+    "--scanners": "cli",
+    "--only-scanners": "cli-only",
+    "--add-scanners": "cli-add",
+}
+
+
+def outer_selection_flag(
+    outer: SelectionOrigin, inner: SelectionOrigin
+) -> Optional[str]:
+    """The flag to hand a scan that runs inside a container or a Nix shell.
+
+    *outer* is the origin of the selection the host was given, *inner* the origin
+    the scan inside reads from the lists it is handed. None when the two agree, and
+    when *outer* is no CLI flag's, as for the MCP workspace tool.
+    """
+    if outer == inner:
+        return None
+    return _FLAG_OF_ORIGIN.get(outer)
+
+
+def scan_selection_origin(
+    only_scanners: Optional[Sequence[str]],
+    scanners: Optional[Sequence[str]],
+    add_scanners: Optional[Sequence[str]],
+) -> SelectionOrigin:
+    """The origin a CLI scan's SKIPPED rows and refusals name its selection by.
+
+    :func:`cli_selection_origin`, unless the scan runs for a host, in a container
+    or a Nix shell, that was given these additive names under another flag and
+    named it in :data:`OUTER_SELECTION_FLAG_ENV`. Only the wording follows that
+    flag: a scan given ``--only-scanners``, or no inclusion flag, keeps its own
+    origin, and a value that names no flag is ignored.
+    """
+    origin = cli_selection_origin(only_scanners, scanners, add_scanners)
+    if only_scanners is not None or not (scanners or add_scanners):
+        return origin
+    flag = os.environ.get(OUTER_SELECTION_FLAG_ENV)
+    return _ORIGIN_OF_FLAG.get(flag, origin) if flag else origin
 
 
 def selection_after_exclusions(
