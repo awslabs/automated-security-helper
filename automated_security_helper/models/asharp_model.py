@@ -1714,10 +1714,13 @@ class ReportMetadata(StrippedRecordModel):
         A results file another version wrote can hold a notice with a word, a fact or a
         path kind this version does not know, and a later version can retire one this
         version still writes. Read with the context of ``warning_of_dropped_keys``, as
-        every reader of a results file does, each notice is checked on its own: one that
-        is refused is dropped and counted, and a fact it dropped before that is not
-        counted with it. Read with no such context, as code that builds the metadata is,
-        a notice that is refused fails the value, as it always did. The shape of the
+        ``ash report``, ``ash merge``, ``--use-existing``, ``ash inspect`` and the MCP
+        tools read a results file, each notice is checked on its own: one that is
+        refused is dropped and counted, and a fact it dropped before that is not
+        counted with it. Read with no such context, as code that builds the metadata is
+        and as the readers listed as known gaps in
+        tests/unit/test_results_file_reads_pass_the_tolerant_context.py still are, a
+        notice that is refused fails the value, as it always did. The shape of the
         field is not relaxed: a value that is no list fails in either case.
         """
         context = info.context
@@ -2857,8 +2860,8 @@ def _resolve_forward_refs() -> None:
 
 @contextmanager
 def warning_of_dropped_keys(source: str | Path) -> Iterator[Dict[str, int]]:
-    """The validation context for reading a results file, as ash report, ash merge
-    and --use-existing do:
+    """The validation context for reading a results file, as ash report, ash merge,
+    --use-existing, ash inspect and the MCP tools do:
     ``AshAggregatedResults.model_validate_json(text, context=context)``.
 
     A refused-input record and a failed-input record keep only the keys they
@@ -2869,6 +2872,10 @@ def warning_of_dropped_keys(source: str | Path) -> Iterator[Dict[str, int]]:
     another version wrote does not fail the whole file. When the file's records
     held any of these, one warning after the read says how many were dropped and
     from which file. It names no key, id, fact or value, which come from the file.
+
+    Every validation of the results model is listed, with how it reads, in
+    tests/unit/test_results_file_reads_pass_the_tolerant_context.py, which names the
+    readers of a file another run wrote that do not pass this context yet.
     """
     context: Dict[str, int] = {
         _DROPPED_RECORD_KEYS: 0,

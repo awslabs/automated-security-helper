@@ -14,11 +14,13 @@ be read) lost every finding in it because of one advisory record. The model prom
 tolerance for a key it does not know, and for nothing else.
 
 So a notice is strict where code builds it and tolerant where a results file is read.
-A read that passes the validation context of ``warning_of_dropped_keys``, as every
-reader of a results file does, drops what this version cannot read and counts it in
-that warning: a fact whose name the register does not declare goes alone, and a notice
-with anything else this version cannot accept goes whole. The warning gives counts and
-never an id, a fact name or a value, which come from the file.
+A read that passes the validation context of ``warning_of_dropped_keys``, as ``ash
+report``, ``ash merge``, ``--use-existing``, ``ash inspect`` and the MCP tools do (the
+test named test_results_file_reads_pass_the_tolerant_context lists every read and how it
+reads), drops what this version cannot read and counts it in that warning: a fact whose
+name the register does not declare goes alone, and a notice with anything else this
+version cannot accept goes whole. The warning gives counts and never an id, a fact name
+or a value, which come from the file.
 
 The tests are in four groups. A file that holds each kind of notice this version cannot
 read, beside one it can, loads and keeps the one it can (the must-flag side). A file
