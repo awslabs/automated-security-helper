@@ -119,6 +119,7 @@ from automated_security_helper.config.session_profiles import (
 from automated_security_helper.cli.mcp.error_types import McpErrorType
 from automated_security_helper.cli.mcp.sessions import SessionWorkspaceBusyError
 from automated_security_helper.cli.mcp.progress_monitor import (
+    _case_fold_problem,
     _count_of,
     monitor_scan_progress,
 )
@@ -1746,6 +1747,10 @@ async def get_scan_progress(ctx: Context, scan_id: str) -> Dict[str, Any]:
                             if isinstance(file_counts, dict):
                                 unreadable = []
                                 summary_keys = []
+                                # The buckets this file writes under more than one
+                                # spelling, named once each below.
+                                seen_names = set()
+                                folded = []
                                 # What the file declares: the largest readable
                                 # value among its summary keys, `total` and
                                 # `actionable` alike, or None when none of them
@@ -1770,8 +1775,8 @@ async def get_scan_progress(ctx: Context, scan_id: str) -> Dict[str, Any]:
                                     # the progress views leave it out the same way.
                                     # Its name is kept for the texts below, and a
                                     # readable value for what the file declares.
-                                    summary_name = str(severity).lower()
-                                    if summary_name in _SEVERITY_SUMMARY_KEYS:
+                                    bucket_name = str(severity).lower()
+                                    if bucket_name in _SEVERITY_SUMMARY_KEYS:
                                         summary_keys.append(repr(str(severity)))
                                         if count is not None:
                                             declared = max(declared or 0, count)
@@ -1779,18 +1784,33 @@ async def get_scan_progress(ctx: Context, scan_id: str) -> Dict[str, Any]:
                                     if count is None:
                                         unreadable.append(repr(str(severity)))
                                         continue
+                                    # Keys that differ only in case are one
+                                    # bucket, read in lower case as the other
+                                    # progress views read it: their counts are
+                                    # added, and the bucket is named once below.
+                                    if bucket_name in seen_names:
+                                        if bucket_name not in folded:
+                                            folded.append(bucket_name)
+                                    else:
+                                        seen_names.add(bucket_name)
                                     # A count under a key off the ladder is a
                                     # finding too: it goes to the catch-all
                                     # bucket, never nowhere.
                                     bucket = (
-                                        severity
-                                        if severity in severity_counts
+                                        bucket_name
+                                        if bucket_name in severity_counts
                                         else UNKNOWN_SEVERITY
                                     )
                                     severity_counts[bucket] += count
                                     counted = True
                                     if bucket != SUPPRESSED_COUNT_KEY:
                                         bucket_sum += count
+                                for folded_name in folded:
+                                    problems.append(
+                                        _case_fold_problem(
+                                            f"Result file {result_file}", folded_name
+                                        )
+                                    )
                                 if unreadable:
                                     problems.append(
                                         f"Severity count(s) {', '.join(unreadable)} "

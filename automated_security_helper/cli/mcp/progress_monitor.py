@@ -164,7 +164,9 @@ def _findings_in(final_results: dict) -> Tuple[int, dict, List[str], List[str]]:
     than them, and a ``total`` of ``summary_stats`` below them. They are not
     among the problems: those counts were read, the findings beyond the buckets
     are in the counts returned, as unknown severity, and the buckets are
-    counted whatever a total below them says.
+    counted whatever a total below them says. A bucket written under more than
+    one spelling (``High`` and ``high``) is one bucket, with its counts added,
+    and is named there too.
     """
     problems: List[str] = []
     notes: List[str] = []
@@ -187,7 +189,7 @@ def _findings_in(final_results: dict) -> Tuple[int, dict, List[str], List[str]]:
                 f"{type(raw_counts).__name__}, not an object"
             )
         else:
-            severity_counts, unreadable, summary = _readable_counts(raw_counts)
+            severity_counts, unreadable, summary, folded = _readable_counts(raw_counts)
             if not raw_counts and stats.get("total") is None:
                 problems.append(
                     "summary_stats records an empty severity_counts and no total"
@@ -200,6 +202,10 @@ def _findings_in(final_results: dict) -> Tuple[int, dict, List[str], List[str]]:
             if summary is not None:
                 notes.append(
                     _summary_problem("severity_counts of summary_stats", summary)
+                )
+            for name in folded:
+                notes.append(
+                    _case_fold_problem("severity_counts of summary_stats", name)
                 )
     total = stats.get("total")
     if total is not None and (
@@ -472,14 +478,20 @@ def _count_of(value: Any) -> Optional[int]:
 
 def _readable_counts(
     severity_counts: dict,
-) -> Tuple[Dict[str, int], List[str], Optional[_SummaryNote]]:
+) -> Tuple[Dict[str, int], List[str], Optional[_SummaryNote], List[str]]:
     """The buckets that are whole numbers of zero or more, the other buckets'
-    names, and what the summary keys declare against the buckets.
+    names, what the summary keys declare against the buckets, and the buckets
+    written under more than one spelling.
 
     A negative bucket would cancel a positive one and a boolean or a fraction
     would be shown as a count, so each is left out and named (through ``repr``,
     never its value) rather than summed. A float that is a whole number is read
     as that number (``_count_of``).
+
+    A bucket is read under its lower-case name, as the scan tracking views read
+    it, so ``High`` and ``high`` are one bucket: their counts are added, never
+    shown as two buckets, and the fourth item names that bucket once, by its
+    lower-case name.
 
     A ``total`` or ``actionable`` key is no bucket, and is never worded as one.
     What the keys declare is the largest readable value among them, ``total``
@@ -498,6 +510,7 @@ def _readable_counts(
     readable: Dict[str, int] = {}
     unreadable: List[str] = []
     totals: List[str] = []
+    folded: List[str] = []
     # What the object declares: the largest readable value among its summary
     # keys, `total` and `actionable` alike, or None when none of them reads as
     # a count. The values are never added, and one never outranks another: a
@@ -514,21 +527,26 @@ def _readable_counts(
             if count is not None:
                 declared = max(declared or 0, count)
         elif isinstance(key, str) and count is not None:
-            readable[key] = count
+            # Keys that differ only in case are one bucket, read in lower case:
+            # their counts are added, and the bucket is named once.
+            name = key.lower()
+            if name in readable and name not in folded:
+                folded.append(name)
+            readable[name] = readable.get(name, 0) + count
         else:
             unreadable.append(repr(str(key)))
     if declared is None:
         if totals and not readable:
             # Counts that are only totals record no bucket: never a clean scan.
             unreadable.extend(totals)
-        return readable, unreadable, None
+        return readable, unreadable, None, folded
     bucket_sum = sum(
         count for key, count in readable.items() if key.lower() != "suppressed"
     )
     if declared < bucket_sum:
-        return readable, unreadable, _SummaryNote(totals, 0)
+        return readable, unreadable, _SummaryNote(totals, 0), folded
     if declared == bucket_sum:
-        return readable, unreadable, None
+        return readable, unreadable, None, folded
     # The object declares findings its buckets do not hold. They are findings
     # too: the difference is counted as unknown severity, under an unknown
     # bucket the object already holds in any letter case, else a new one.
@@ -537,7 +555,7 @@ def _readable_counts(
     )
     beyond = declared - bucket_sum
     readable[unknown_key] = readable.get(unknown_key, 0) + beyond
-    return readable, unreadable, _SummaryNote(totals, beyond)
+    return readable, unreadable, _SummaryNote(totals, beyond), folded
 
 
 def _summary_problem(where: str, note: _SummaryNote) -> str:
@@ -555,6 +573,18 @@ def _summary_problem(where: str, note: _SummaryNote) -> str:
     return (
         f"{where} records a total below its severity buckets; the buckets are "
         f"counted and summary count(s) {names} are not"
+    )
+
+
+def _case_fold_problem(where: str, name: str) -> str:
+    """The text for a bucket written under more than one spelling.
+
+    *where* names the object (a locator, never a value); *name* is the bucket's
+    lower-case name, which is a key of the count object, not a value.
+    """
+    return (
+        f"{where}: severity count {name!r} written in more than one case; "
+        "the values are added together"
     )
 
 
@@ -680,7 +710,7 @@ async def _process_scanner_result(
 
     try:
         counts, recorded_count, recorded_status = _read_scanner_severity(result_path)
-        severity_counts, unreadable, summary = _readable_counts(counts or {})
+        severity_counts, unreadable, summary, folded = _readable_counts(counts or {})
         if unreadable:
             unreadable_message = (
                 f"Severity count(s) {', '.join(unreadable)} in {result_path} could "
@@ -698,6 +728,10 @@ async def _process_scanner_result(
             # kept counts hold them as unknown severity) or fewer than them:
             # said once with the file, beside the message that words the counts.
             notes.append(_summary_problem(f"Result file {result_path}", summary))
+        for name in folded:
+            # One bucket written under two spellings: counted once, and named
+            # once with the file, beside the message that words the counts.
+            notes.append(_case_fold_problem(f"Result file {result_path}", name))
         beyond = _count_beyond_the_buckets(result_path, severity_counts, recorded_count)
         if beyond is not None:
             notes.append(beyond)
