@@ -17,7 +17,8 @@ value from it. The repairs, in the order of the cases below:
 * GuardDog: a file name that is not Unicode is fingerprinted as it is, a message,
   description or code that is not text is written as text or left out, a file path that
   is not text is left out, and a field of the wrong kind in the list of risks does not
-  stop the findings.
+  stop the findings. A document whose risks is not a list is refused instead: read as
+  an empty list, it would regrade every correlated match.
 * detect-secrets: a line below 1 builds no region.
 * actionlint: the digits of a line written as text are that line, a negative line
   builds no region.
@@ -506,15 +507,47 @@ def test_guarddog_tactics_that_are_not_a_list_are_left_out(tactics):
     assert _pointers(record) == ["risks/0/mitre_tactics"]
 
 
-@pytest.mark.parametrize("risks", [5, "text", {"a": 1}], ids=["int", "text", "object"])
-def test_guarddog_risks_that_are_not_a_list_leave_the_matches(risks):
+#: What a document's ``risks`` can hold that is not a list. Read as an empty list, each
+#: would report the matches GuardDog correlated into a risk again at the lower level an
+#: uncorrelated match gets, so the converter refuses them.
+_RISKS_NOT_A_LIST = (
+    pytest.param({"a": 1}, id="an_object"),
+    pytest.param("text", id="a_string"),
+    pytest.param(5, id="a_number"),
+    pytest.param(0, id="zero"),
+    pytest.param(True, id="true"),
+    pytest.param(False, id="false"),
+    pytest.param("", id="an_empty_string"),
+    pytest.param({}, id="an_empty_object"),
+)
+
+
+@pytest.mark.parametrize("risks", _RISKS_NOT_A_LIST)
+def test_guarddog_risks_that_are_not_a_list_are_refused(risks):
+    record = IngestRecord()
+    document = _guarddog_with(lambda d: d.update(risks=risks))
+
+    with pytest.raises(ValueError, match="risks is not a list"):
+        convert_guarddog_scan_result(
+            document,
+            uri_prefix="pkg",
+            ecosystem="pypi",
+            include_capabilities=True,
+            record=record,
+        )
+
+    # Refused before anything was read: no repair was noted, and none was made.
+    assert record.is_empty
+
+
+@pytest.mark.parametrize("risks", [None, []], ids=["null", "an_empty_list"])
+def test_guarddog_risks_that_are_null_or_empty_are_read_as_no_risks(risks):
     record = IngestRecord()
 
     results = _guarddog(_guarddog_with(lambda d: d.update(risks=risks)), record)
 
     assert len(results) > 0
-    assert _changes(record) == {("dropped", "risks_unreadable"): 1}
-    assert _pointers(record) == ["risks"]
+    assert record.is_empty
 
 
 # --------------------------------------------------------------------------- #

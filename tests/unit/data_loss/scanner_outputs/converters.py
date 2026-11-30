@@ -317,14 +317,24 @@ def _guarddog_risk_cases() -> tuple[DocCase, ...]:
                 findings=AT_LEAST,
             )
         )
-    for name, value in (("integer", 5), ("text", "text"), ("object", {"a": 1})):
+    # A risks value that is not a list cannot be graded: read as an empty list, every
+    # match GuardDog correlated into a risk would be reported again at LOW.
+    for name, value in (
+        ("integer", 5),
+        ("text", "text"),
+        ("object", {"a": 1}),
+        ("zero", 0),
+        ("false", False),
+        ("empty-text", ""),
+        ("empty-object", {}),
+    ):
         cases.append(
             DocCase(
                 f"T-risks-{name}",
                 "T",
                 _risks_replaced(value),
-                repaired(DROPPED, "risks_unreadable"),
-                findings=AT_LEAST,
+                REFUSED,
+                words="risks is not a list",
             )
         )
     cases.append(
