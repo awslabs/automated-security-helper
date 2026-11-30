@@ -673,7 +673,10 @@ class KingfisherScanner(ScannerPluginBase[KingfisherScannerConfig]):
     def _refuse_links_leaving(self, target: Path) -> None:
         """Refuse a target holding a link that leaves it and is a ``.git`` link or is
         inside a ``.git`` directory, at the path where the walk found it or at one a
-        link to a directory inside the tree gives it; no other link counts.
+        link to a directory inside the tree gives it. A link whose search through the
+        links inside the tree goes over ``MAX_LINK_DEPTH`` or ``MAX_REACHING_PATHS`` is
+        refused too, whatever its name, with the bound named: ASH cannot tell whether
+        Kingfisher reads it, so it fails closed. No other link counts.
 
         Kingfisher follows no link while it walks, but its repository audit opens
         what a ``.git`` link leads to, and reads a repository's HEAD and shallow state
