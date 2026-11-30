@@ -11,13 +11,16 @@ one for each installed copy. The readers took whatever the field held:
 * a string was walked a character at a time, and each character was looked up in the
   lockfile as the key of a copy and written as that result's ``package_path`` and as
   fingerprint input, so one advisory gave a dozen results for copies that are not there;
-* an object was walked a key at a time, the same way.
+* an object was walked a key at a time, the same way;
+* zero, ``false``, an empty string and an empty object were read as no copies, with no
+  note.
 
-A ``nodes`` that is a string or an object is dropped and noted, and the entry gives its
-result by package name, as an entry with no nodes does. A ``nodes`` that is a number or
-``true`` leaves that one entry out, with a note, and every other entry of every lockfile
-is kept. The lockfile that lists the same package is read the same way whether the
-malformed value is in the first lockfile's report or in the second's.
+A ``nodes`` that is not a list is dropped and noted: text, an object, a number, ``true``,
+``false``, zero, an empty string and an empty object alike. The entry keeps its
+advisories and gives its result by package name, as an entry with no nodes does, and
+every other entry of every lockfile is kept. Null, a missing key and an empty list are no
+copies, with no note. The lockfile that lists the same package is read the same way
+whether the malformed value is in the first lockfile's report or in the second's.
 """
 
 from __future__ import annotations
@@ -61,17 +64,25 @@ COPIES = {
     "left-pad": "1.1.0",
 }
 
-#: A value that is a list of paths is the one shape npm writes; these are the four that
-#: it is not, and the reader has to say so.
-CANNOT_BE_READ = [
+#: A list of paths is the one shape npm writes. Any other value of ``nodes`` is dropped
+#: with a note and the entry kept, whatever it is. These are the values that are neither
+#: text nor an object: a number, ``true``, zero and ``false``.
+NEITHER_TEXT_NOR_OBJECT = [
     pytest.param(5, id="a_number"),
     pytest.param(True, id="true"),
+    pytest.param(0, id="zero"),
+    pytest.param(False, id="false"),
 ]
+#: Text and objects, the empty ones included. Walked a character or a key at a time,
+#: each would have been read as the path of a copy.
 TEXT_OR_OBJECT = [
     pytest.param("node_modules/lodash", id="text"),
+    pytest.param("", id="empty_text"),
     pytest.param({"a": 1}, id="an_object"),
+    pytest.param({}, id="an_empty_object"),
     pytest.param({"node_modules/lodash": {"version": "4.17.20"}}, id="a_path_object"),
 ]
+NOT_A_LIST = [*NEITHER_TEXT_NOR_OBJECT, *TEXT_OR_OBJECT]
 #: Where the malformed value is: in the first lockfile's report or in the second's.
 WHERE = [
     pytest.param("first", id="in_the_first"),
@@ -216,18 +227,6 @@ def _reports(nodes: Any, where: str, design: str = "advisory") -> dict[str, Any]
     return {"a": _report(*a), "b": _report(*b)}
 
 
-def _without_lodash(reports: dict[str, Any], where: str) -> dict[str, Any]:
-    """``reports`` with the malformed lodash entry taken out of the report that holds
-    it, which is what leaving it out has to read as."""
-    name = "a" if where == "first" else "b"
-    entries = [
-        entry
-        for entry in reports[name]["vulnerabilities"].values()
-        if entry["name"] != "lodash"
-    ]
-    return {**reports, name: _report(*entries)}
-
-
 def _scan(tmp_path: Path, reports: dict[str, Any], run: str):
     """Scan one npm project for each of ``reports`` (named ``a``, ``b``), each audit
     answering with the report of its project. Returns the scanner and its report."""
@@ -313,59 +312,25 @@ def _merged_nodes(scanner: NpmAuditScanner) -> Any:
 
 
 # --------------------------------------------------------------------------- #
-# A number or true: the entry is left out, and the rest of the scan is read
+# A nodes that is not a list: dropped and noted, the entry is read by package name
 # --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("design", DESIGNS)
 @pytest.mark.parametrize("where", WHERE)
-@pytest.mark.parametrize("nodes", CANNOT_BE_READ)
-def test_a_nodes_that_is_a_number_or_true_leaves_that_entry_out_and_the_scan_goes_on(
+@pytest.mark.parametrize("nodes", NOT_A_LIST)
+def test_a_nodes_that_is_not_a_list_is_dropped_and_the_entry_is_read_by_name(
     tmp_path, nodes, where, design
 ):
-    """A TypeError out of the reader failed this audit, and then the scan, so every
-    lockfile's findings were lost: the other entries of the same lockfile and the
-    well-formed lockfile's alike."""
+    """A number or ``true`` raised a TypeError out of the reader, which failed this
+    audit and then the scan, so every lockfile's findings were lost. Text was walked a
+    character at a time and an object a key at a time, each read as a path: the
+    lockfile key of a copy that is not there, its ``package_path`` and its fingerprint.
+    Zero, ``false``, an empty string and an empty object were read as no copies with no
+    note. The entry keeps its advisories and gives the result an entry with no
+    ``nodes`` gives, and the note says what was dropped."""
     reports = _reports(nodes, where, design)
     scanner, report = _scan(tmp_path, reports, "malformed")
-    _, without = _scan(tmp_path, _without_lodash(reports, where), "without")
-
-    # What is left is exactly what the report reads as without the entry: no result
-    # of its own, and every other entry of every lockfile kept.
-    assert _results(report) == _results(without)
-    assert {"is-even", "is-odd"} <= _packages(report)
-    assert len(_results(report, "lodash")) == 1
-
-    read = sum(len(entries["vulnerabilities"]) for entries in reports.values())
-    summary = scanner.output_ingest_record
-    assert (summary["results_read"], summary["repaired"], summary["left_out"]) == (
-        read,
-        0,
-        1,
-    )
-    assert summary["changes"] == [
-        {"action": "left_out", "code": "nodes_entry_unreadable", "count": 1}
-    ]
-    assert f"left out 1 of the {read} results" in json.dumps(_notes(report))
-    # The merged file keeps the one list there is.
-    assert _merged_nodes(scanner) == ["node_modules/lodash"]
-
-
-# --------------------------------------------------------------------------- #
-# A string or an object: dropped and noted, the entry's result is by package name
-# --------------------------------------------------------------------------- #
-
-
-@pytest.mark.parametrize("design", DESIGNS)
-@pytest.mark.parametrize("where", WHERE)
-@pytest.mark.parametrize("nodes", TEXT_OR_OBJECT)
-def test_a_nodes_that_is_text_or_an_object_is_dropped_and_the_entry_is_read_by_name(
-    tmp_path, nodes, where, design
-):
-    """Text was walked a character at a time and an object a key at a time, each read
-    as a path: the lockfile key of a copy that is not there, its ``package_path`` and
-    its fingerprint. The entry is the one an entry with no ``nodes`` is."""
-    scanner, report = _scan(tmp_path, _reports(nodes, where, design), "malformed")
     null_scanner, null = _scan(tmp_path, _reports(None, where, design), "null")
 
     assert _results(report) == _results(null)
@@ -377,13 +342,70 @@ def test_a_nodes_that_is_text_or_an_object_is_dropped_and_the_entry_is_read_by_n
     assert paths.count(None) == 1
     (path,) = [p for p in paths if p is not None]
     assert path.endswith("/node_modules/lodash")
+    # Every other entry of every lockfile is kept.
+    assert {"is-even", "is-odd"} <= _packages(report)
 
+    read = sum(len(entries["vulnerabilities"]) for entries in reports.values())
     summary = scanner.output_ingest_record
-    assert (summary["repaired"], summary["left_out"]) == (1, 0)
+    assert (summary["results_read"], summary["repaired"], summary["left_out"]) == (
+        read,
+        1,
+        0,
+    )
     assert summary["changes"] == [
         {"action": "dropped", "code": "nodes_unreadable", "count": 1}
     ]
+    notes = json.dumps(_notes(report))
+    assert "ASH repaired 1 part of" in notes
+    assert "ASH left out" not in notes
+    # The merged file keeps the one list there is.
     assert _merged_nodes(scanner) == ["node_modules/lodash"]
+
+
+# --------------------------------------------------------------------------- #
+# The shortest report that lost an advisory
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("nodes", NEITHER_TEXT_NOR_OBJECT)
+def test_a_critical_advisory_whose_nodes_is_not_a_list_is_still_reported(
+    tmp_path, nodes
+):
+    """One critical advisory of one package, whose ``nodes`` is a number or ``true``:
+    the advisory is reported, by package name, and the report says its ``nodes`` was
+    dropped. A scan that reported nothing here would read as a clean one."""
+    audit = {
+        "vulnerabilities": {
+            "lodash": {
+                "name": "lodash",
+                "severity": "critical",
+                "via": [
+                    {
+                        "source": 1,
+                        "title": "t",
+                        "url": "https://github.com/advisories/GHSA-x",
+                        "severity": "critical",
+                        "range": "<4.17.21",
+                    }
+                ],
+                "nodes": nodes,
+            }
+        }
+    }
+
+    scanner, report = _scan(tmp_path, {"a": audit}, "run")
+
+    assert len(_results(report, "lodash")) == 1
+    assert _paths(report, "lodash") == [None]
+    summary = scanner.output_ingest_record
+    assert (summary["results_read"], summary["repaired"], summary["left_out"]) == (
+        1,
+        1,
+        0,
+    )
+    assert summary["changes"] == [
+        {"action": "dropped", "code": "nodes_unreadable", "count": 1}
+    ]
 
 
 # --------------------------------------------------------------------------- #
@@ -420,7 +442,7 @@ def test_a_nodes_that_npm_writes_reads_as_before_and_notes_nothing(
         assert first is None and second == "b/node_modules/lodash"
 
 
-def test_an_item_of_a_nodes_list_that_is_not_a_path_is_still_left_out_of_it(tmp_path):
+def test_an_item_of_a_nodes_list_that_is_not_a_path_is_not_a_copy(tmp_path):
     """The per-item check is the one that was there: a list holding a path and
     something that is not one keeps the path, and the entry is read as it was."""
     scanner, report = _scan(
@@ -451,16 +473,18 @@ def _dependent_reports(nodes: Any) -> dict[str, Any]:
     return {"a": a, "b": b}
 
 
-@pytest.mark.parametrize("nodes", [*CANNOT_BE_READ, *TEXT_OR_OBJECT])
+@pytest.mark.parametrize("nodes", NOT_A_LIST)
 def test_an_entry_that_depends_on_a_malformed_nodes_is_read_as_for_a_null_one(
     tmp_path, nodes
 ):
     """The transitive result's references to its root's results walk the root's copies
-    too. They are read by the same reader, so the dependent's result is the one it is
-    when the root lists no copy, and the scan does not fail on the root's value."""
+    too. They are read by the same reader, so the root and the dependent give the
+    results they give when the root lists no copy, and the scan does not fail on the
+    root's value."""
     _, report = _scan(tmp_path, _dependent_reports(nodes), "malformed")
     _, null = _scan(tmp_path, _dependent_reports(None), "null")
 
-    assert _results(report, "dependent") == _results(null, "dependent")
+    assert _results(report) == _results(null)
+    assert len(_results(report, "lodash")) == 1
     assert len(_results(report, "dependent")) == 1
     assert {"dependent", "is-odd"} <= _packages(report)

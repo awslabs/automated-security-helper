@@ -13,9 +13,12 @@ lists. The readers looped over whatever the field held:
   versions ``1``, ``.``, ``2`` and ``3``;
 * an object was read one key at a time.
 
-A part that is a string or an object is dropped and the advisory kept, with a note. A
-part that is a number or ``true`` leaves that one advisory out, with a note, and every
-other advisory of the report is kept.
+A part that is not a list is dropped, with a note, and the advisory is kept: the part
+gives the advisory none of its level, rule, location or message. That holds for text, an
+object, a number, ``true``, ``false``, zero, an empty string and an empty object alike.
+Null, a missing part and an empty list are no items, with no note. A CWE id that yarn 1
+writes as one string is that id, and an empty one is no ids, with no note. Every other
+advisory of the report is kept as it was.
 """
 
 from __future__ import annotations
@@ -35,6 +38,7 @@ from automated_security_helper.plugin_modules.ash_builtin.scanners import (
 from automated_security_helper.plugin_modules.ash_builtin.scanners.npm_audit_scanner import (
     NpmAuditScanner,
     NpmAuditScannerConfig,
+    _listed_part,
 )
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
 
@@ -47,6 +51,18 @@ NO_VERSION = "(no installed version)"
 
 # The lockfile ``a`` holds the malformed advisory and the lockfile ``b`` a good one.
 B_FINDING = ("GHSA-bbbb-bbbb-bbbb", "is-odd", "3.0.0", "b/yarn.lock")
+
+#: Values a list part can hold that are not a list and that the rows for text and for
+#: an object do not cover: a number, ``true``, ``false``, zero, an empty string and an
+#: empty object. Each is dropped with the part's note and the advisory is kept.
+NEITHER_LIST_NOR_TEXT = (
+    ("a_number", 5),
+    ("true", True),
+    ("zero", 0),
+    ("false", False),
+    ("empty_text", ""),
+    ("an_empty_object", {}),
+)
 
 
 @pytest.fixture
@@ -75,8 +91,11 @@ def _project(root: Path) -> None:
     (root / "yarn.lock").write_text("# yarn lockfile v1\n", encoding="utf-8")
 
 
-def _yarn_4_line(package: str = "left-pad", **children: Any) -> str:
-    """One line of ``yarn npm audit --json`` (yarn 4): one advisory of one package."""
+def _yarn_4_line(
+    package: str = "left-pad", omit: tuple[str, ...] = (), **children: Any
+) -> str:
+    """One line of ``yarn npm audit --json`` (yarn 4): one advisory of one package.
+    The keys named in ``omit`` are left out of it."""
     body: dict[str, Any] = {
         "ID": 1,
         "Issue": f"{package} can be tricked",
@@ -87,6 +106,8 @@ def _yarn_4_line(package: str = "left-pad", **children: Any) -> str:
         "Dependents": ["app@workspace:."],
     }
     body.update(children)
+    for key in omit:
+        del body[key]
     return json.dumps({"value": package, "children": body}) + "\n"
 
 
@@ -95,8 +116,11 @@ def _yarn_4_b() -> str:
     return _yarn_4_line("is-odd", ID=2, URL=IS_ODD, **{"Tree Versions": ["3.0.0"]})
 
 
-def _yarn_1_advisory(module: str = "left-pad", **changes: Any) -> dict[str, Any]:
-    """One npm v1 advisory, as yarn 1 writes it in an ``auditAdvisory`` event."""
+def _yarn_1_advisory(
+    module: str = "left-pad", omit: tuple[str, ...] = (), **changes: Any
+) -> dict[str, Any]:
+    """One npm v1 advisory, as yarn 1 writes it in an ``auditAdvisory`` event. The
+    keys named in ``omit`` are left out of it."""
     advisory: dict[str, Any] = {
         "findings": [{"version": "1.1.0", "paths": ["app>left-pad"]}],
         "id": 11,
@@ -109,6 +133,8 @@ def _yarn_1_advisory(module: str = "left-pad", **changes: Any) -> dict[str, Any]
         "patched_versions": ">=1.3.0",
     }
     advisory.update(changes)
+    for key in omit:
+        del advisory[key]
     return advisory
 
 
@@ -232,34 +258,23 @@ def _ingest_of(report: SarifReport) -> dict[str, Any] | None:
 # yarn 4: Tree Versions and Dependents
 # --------------------------------------------------------------------------- #
 
+# (changes, installed version of the advisory's result, the code of the note). A part
+# that cannot be a list is not read as one, and the advisory is kept without it: with
+# no installed version its result is the package by name, and with the versions kept
+# and the dependents dropped the version's result lists no dependents.
 YARN_4_CANNOT_BE_A_LIST = [
-    pytest.param({"Tree Versions": 5}, id="tree_versions_a_number"),
-    pytest.param({"Tree Versions": True}, id="tree_versions_true"),
-    pytest.param({"Dependents": 5}, id="dependents_a_number"),
-    pytest.param({"Dependents": True}, id="dependents_true"),
-]
-
-
-@pytest.mark.parametrize("changes", YARN_4_CANNOT_BE_A_LIST)
-def test_a_yarn_4_advisory_with_a_number_for_a_list_is_left_out_and_the_scan_goes_on(
-    plugin_context, changes
-):
-    """A TypeError out of the reader failed this lockfile's audit, and then the scan,
-    so the other lockfile's findings were lost too."""
-    scanner, report = _scan_yarn_4(plugin_context, _yarn_4_line(**changes))
-
-    assert _findings(report) == [B_FINDING]
-    summary = scanner.output_ingest_record
-    assert (summary["results_read"], summary["repaired"], summary["left_out"]) == (
-        2,
-        0,
-        1,
+    pytest.param({part: value}, installed, code, id=f"{name}_{kind}")
+    for part, name, installed, code in (
+        (
+            "Tree Versions",
+            "tree_versions",
+            NO_VERSION,
+            "installed_versions_unreadable",
+        ),
+        ("Dependents", "dependents", "1.1.0", "dependency_paths_unreadable"),
     )
-    assert summary["changes"] == [
-        {"action": "left_out", "code": "advisory_entry_unreadable", "count": 1}
-    ]
-    assert _ingest_of(report)["left_out"] == 1
-    assert "left out 1 of the 2 results" in json.dumps(_notes(report))
+    for kind, value in NEITHER_LIST_NOR_TEXT
+]
 
 
 YARN_4_TEXT_OR_OBJECT = [
@@ -291,12 +306,20 @@ YARN_4_TEXT_OR_OBJECT = [
 ]
 
 
-@pytest.mark.parametrize(("changes", "installed", "code"), YARN_4_TEXT_OR_OBJECT)
-def test_a_yarn_4_list_that_is_text_or_an_object_is_dropped_and_the_advisory_kept(
+@pytest.mark.parametrize(
+    ("changes", "installed", "code"),
+    [*YARN_4_CANNOT_BE_A_LIST, *YARN_4_TEXT_OR_OBJECT],
+)
+def test_a_yarn_4_part_that_is_not_a_list_is_dropped_and_the_advisory_kept(
     plugin_context, changes, installed, code
 ):
-    """Text was read a character at a time, so ``1.2.3`` made the versions ``1``,
-    ``.``, ``2`` and ``3``, and an object was read a key at a time."""
+    """A number or ``true`` raised a TypeError out of the reader, which failed this
+    lockfile's audit and then the scan, so the other lockfile's findings were lost
+    too. Zero, ``false``, an empty string and an empty object were emptied with no
+    note. Text was read a character at a time, so ``1.2.3`` made the versions ``1``,
+    ``.``, ``2`` and ``3``, and an object was read a key at a time. None of them gives
+    the advisory its level, rule or message: it is kept, and the note says what was
+    dropped."""
     scanner, report = _scan_yarn_4(plugin_context, _yarn_4_line(**changes))
 
     assert _findings(report) == sorted(
@@ -313,16 +336,26 @@ def test_a_yarn_4_list_that_is_text_or_an_object_is_dropped_and_the_advisory_kep
     assert summary["changes"] == [{"action": "dropped", "code": code, "count": 1}]
 
 
-def test_a_yarn_4_line_with_a_null_list_is_an_advisory_with_no_version_and_no_note(
-    plugin_context,
+@pytest.mark.parametrize(
+    ("changes", "omit", "installed"),
+    [
+        pytest.param({"Tree Versions": None}, (), NO_VERSION, id="tree_versions_null"),
+        pytest.param({"Tree Versions": []}, (), NO_VERSION, id="tree_versions_empty"),
+        pytest.param({}, ("Tree Versions",), NO_VERSION, id="tree_versions_missing"),
+        pytest.param({"Dependents": None}, (), "1.1.0", id="dependents_null"),
+        pytest.param({"Dependents": []}, (), "1.1.0", id="dependents_empty"),
+        pytest.param({}, ("Dependents",), "1.1.0", id="dependents_missing"),
+    ],
+)
+def test_a_yarn_4_line_with_no_list_is_an_advisory_with_no_items_and_no_note(
+    plugin_context, changes, omit, installed
 ):
-    """Null is no list, not a malformed one: it was never a repair."""
-    scanner, report = _scan_yarn_4(
-        plugin_context, _yarn_4_line(**{"Tree Versions": None})
-    )
+    """Null, a missing part and an empty list are no items, not a malformed list: they
+    were never a repair."""
+    scanner, report = _scan_yarn_4(plugin_context, _yarn_4_line(omit=omit, **changes))
 
     assert _findings(report) == sorted(
-        [("GHSA-aaaa-aaaa-aaaa", "left-pad", NO_VERSION, "a/yarn.lock"), B_FINDING]
+        [("GHSA-aaaa-aaaa-aaaa", "left-pad", installed, "a/yarn.lock"), B_FINDING]
     )
     assert scanner.output_ingest_record is None
 
@@ -349,7 +382,7 @@ def test_a_well_formed_yarn_4_report_converts_as_before(plugin_context):
     assert scanner.output_ingest_record is None
 
 
-def test_the_yarn_4_line_of_the_report_is_an_unreadable_record_not_a_raise():
+def test_a_yarn_4_tree_versions_number_is_dropped_with_a_note_not_raised():
     line = json.loads(
         '{"value":"left-pad","children":{"ID":1,"Issue":"x","Severity":"high",'
         '"Vulnerable Versions":"<1","Tree Versions":5}}'
@@ -357,9 +390,9 @@ def test_the_yarn_4_line_of_the_report_is_an_unreadable_record_not_a_raise():
 
     record = NpmAuditScanner._berry_advisory_record(line)
 
-    assert record["unreadable"] is True
     assert record["versions"] == {}
-    assert "repairs" not in record
+    assert record["repairs"] == ["installed_versions_unreadable"]
+    assert "unreadable" not in record
 
 
 def test_a_yarn_4_tree_versions_text_is_no_version_at_all():
@@ -379,34 +412,47 @@ def test_a_yarn_4_tree_versions_text_is_no_version_at_all():
 # yarn 1, yarn 2 and 3, pnpm: cwe, findings and paths
 # --------------------------------------------------------------------------- #
 
+# (changes, installed version of the advisory's result, its dependency paths and CWE
+# ids, the code of the note). A part that cannot be a list is not read as one, and the
+# advisory is kept without it. An empty ``cwe`` string is not one of these: it is no
+# ids, with no note, and a ``cwe`` of one non-empty string is that id (see
+# test_a_yarn_1_cwe_written_as_one_string_is_one_id_and_an_empty_one_is_none).
 YARN_1_CANNOT_BE_A_LIST = [
-    pytest.param({"findings": 5}, id="findings_a_number"),
-    pytest.param({"findings": True}, id="findings_true"),
-    pytest.param({"findings": [{"version": "1.1.0", "paths": 5}]}, id="paths_a_number"),
-    pytest.param({"cwe": 5}, id="cwe_a_number"),
-    pytest.param({"cwe": True}, id="cwe_true"),
+    *[
+        pytest.param(
+            {"findings": value},
+            NO_VERSION,
+            None,
+            ["CWE-79"],
+            "installed_versions_unreadable",
+            id=f"findings_{kind}",
+        )
+        for kind, value in NEITHER_LIST_NOR_TEXT
+    ],
+    *[
+        pytest.param(
+            {"findings": [{"version": "1.1.0", "paths": value}]},
+            "1.1.0",
+            None,
+            ["CWE-79"],
+            "dependency_paths_unreadable",
+            id=f"paths_{kind}",
+        )
+        for kind, value in NEITHER_LIST_NOR_TEXT
+    ],
+    *[
+        pytest.param(
+            {"cwe": value},
+            "1.1.0",
+            ["app>left-pad"],
+            [],
+            "cwe_unreadable",
+            id=f"cwe_{kind}",
+        )
+        for kind, value in NEITHER_LIST_NOR_TEXT
+        if kind != "empty_text"
+    ],
 ]
-
-
-@pytest.mark.parametrize("changes", YARN_1_CANNOT_BE_A_LIST)
-def test_a_yarn_1_advisory_with_a_number_for_a_list_is_left_out_and_the_scan_goes_on(
-    plugin_context, changes
-):
-    scanner, report = _scan_yarn_1(
-        plugin_context, _yarn_1_stdout(_yarn_1_advisory(**changes))
-    )
-
-    assert _findings(report) == [B_FINDING]
-    summary = scanner.output_ingest_record
-    assert (summary["results_read"], summary["repaired"], summary["left_out"]) == (
-        2,
-        0,
-        1,
-    )
-    assert summary["changes"] == [
-        {"action": "left_out", "code": "advisory_entry_unreadable", "count": 1}
-    ]
-    assert "left out 1 of the 2 results" in json.dumps(_notes(report))
 
 
 YARN_1_TEXT_OR_OBJECT = [
@@ -456,11 +502,18 @@ YARN_1_TEXT_OR_OBJECT = [
 
 
 @pytest.mark.parametrize(
-    ("changes", "installed", "paths", "cwe", "code"), YARN_1_TEXT_OR_OBJECT
+    ("changes", "installed", "paths", "cwe", "code"),
+    [*YARN_1_CANNOT_BE_A_LIST, *YARN_1_TEXT_OR_OBJECT],
 )
-def test_a_yarn_1_list_that_is_text_or_an_object_is_dropped_and_the_advisory_kept(
+def test_a_yarn_1_part_that_is_not_a_list_is_dropped_and_the_advisory_kept(
     plugin_context, changes, installed, paths, cwe, code
 ):
+    """A number or ``true`` raised a TypeError out of the reader, which failed the
+    audit and then the scan, so the other lockfile's findings were lost too. Zero,
+    ``false``, an empty string and an empty object were read as no items with no note;
+    text was read a character at a time and an object a key at a time. None of them
+    gives the advisory its level, rule or message: it is kept, and the note says what
+    was dropped."""
     scanner, report = _scan_yarn_1(
         plugin_context, _yarn_1_stdout(_yarn_1_advisory(**changes))
     )
@@ -480,8 +533,19 @@ def test_a_yarn_1_list_that_is_text_or_an_object_is_dropped_and_the_advisory_kep
     assert summary["changes"] == [{"action": "dropped", "code": code, "count": 1}]
 
 
-def test_a_yarn_1_advisory_with_null_lists_is_one_with_none_and_no_note(plugin_context):
-    advisory = _yarn_1_advisory(findings=None, cwe=None)
+@pytest.mark.parametrize(
+    ("changes", "omit"),
+    [
+        pytest.param({"findings": None, "cwe": None}, (), id="null"),
+        pytest.param({"findings": [], "cwe": []}, (), id="empty_lists"),
+        pytest.param({}, ("findings", "cwe"), id="missing"),
+    ],
+)
+def test_a_yarn_1_advisory_with_no_lists_is_one_with_none_and_no_note(
+    plugin_context, changes, omit
+):
+    """Null, a missing part and an empty list are no items, not a malformed list."""
+    advisory = _yarn_1_advisory(omit=omit, **changes)
 
     scanner, report = _scan_yarn_1(plugin_context, _yarn_1_stdout(advisory))
 
@@ -491,6 +555,74 @@ def test_a_yarn_1_advisory_with_null_lists_is_one_with_none_and_no_note(plugin_c
     (extra,) = _extras_of(report, "a/yarn.lock")
     assert extra.get("cwe", []) == []
     assert scanner.output_ingest_record is None
+
+
+@pytest.mark.parametrize(
+    "finding",
+    [
+        pytest.param({"version": "1.1.0", "paths": None}, id="paths_null"),
+        pytest.param({"version": "1.1.0", "paths": []}, id="paths_empty"),
+        pytest.param({"version": "1.1.0"}, id="paths_missing"),
+    ],
+)
+def test_a_yarn_1_finding_with_no_paths_keeps_its_version_and_notes_nothing(
+    plugin_context, finding
+):
+    scanner, report = _scan_yarn_1(
+        plugin_context, _yarn_1_stdout(_yarn_1_advisory(findings=[finding]))
+    )
+
+    assert _findings(report) == sorted(
+        [("GHSA-aaaa-aaaa-aaaa", "left-pad", "1.1.0", "a/yarn.lock"), B_FINDING]
+    )
+    (extra,) = _extras_of(report, "a/yarn.lock")
+    assert extra.get("dependency_paths") is None
+    assert scanner.output_ingest_record is None
+
+
+@pytest.mark.parametrize(
+    ("cwe", "ids"),
+    [
+        pytest.param("CWE-79", ["CWE-79"], id="one_id"),
+        pytest.param("", [], id="no_id"),
+    ],
+)
+def test_a_yarn_1_cwe_written_as_one_string_is_one_id_and_an_empty_one_is_none(
+    plugin_context, cwe, ids
+):
+    """npm 6 writes a CWE id as one string: that is the id, as before. An empty string
+    is no id, with no note."""
+    scanner, report = _scan_yarn_1(
+        plugin_context, _yarn_1_stdout(_yarn_1_advisory(cwe=cwe))
+    )
+
+    (extra,) = _extras_of(report, "a/yarn.lock")
+    assert extra.get("cwe", []) == ids
+    assert scanner.output_ingest_record is None
+
+
+def test_a_yarn_1_advisory_with_true_for_cwe_is_kept_with_a_note(plugin_context):
+    """``list(True)`` raised a TypeError out of the reader and failed the scan. The
+    advisory keeps its level, rule, location and message without its CWE ids, and the
+    note says the ids were dropped."""
+    scanner, report = _scan_yarn_1(
+        plugin_context, _yarn_1_stdout(_yarn_1_advisory(cwe=True))
+    )
+
+    assert _findings(report) == sorted(
+        [("GHSA-aaaa-aaaa-aaaa", "left-pad", "1.1.0", "a/yarn.lock"), B_FINDING]
+    )
+    (extra,) = _extras_of(report, "a/yarn.lock")
+    assert extra.get("cwe", []) == []
+    summary = scanner.output_ingest_record
+    assert (summary["results_read"], summary["repaired"], summary["left_out"]) == (
+        2,
+        1,
+        0,
+    )
+    assert summary["changes"] == [
+        {"action": "dropped", "code": "cwe_unreadable", "count": 1}
+    ]
 
 
 def test_a_well_formed_yarn_1_report_converts_as_before(plugin_context):
@@ -546,20 +678,57 @@ def test_a_yarn_1_advisory_repeated_per_path_keeps_the_note_of_each_copy():
     assert "unreadable" not in record
 
 
-def test_a_yarn_1_advisory_repeated_per_path_is_unreadable_when_one_copy_is():
-    first = _yarn_1_advisory()
-    second = _yarn_1_advisory(findings=[{"version": "1.2.0", "paths": 5}])
+@pytest.mark.parametrize("bad_copy_first", [True, False], ids=["bad_first", "bad_last"])
+def test_a_yarn_1_advisory_repeated_per_path_keeps_each_copy_when_one_paths_is_a_number(
+    bad_copy_first,
+):
+    """One copy whose ``paths`` is a number is dropped with a note, as it is for an
+    advisory yarn does not repeat. The merged record keeps every copy's version, the
+    other copy's paths included, whichever copy comes first."""
+    good = _yarn_1_advisory()
+    bad = _yarn_1_advisory(findings=[{"version": "1.2.0", "paths": 5}])
+    copies = (bad, good) if bad_copy_first else (good, bad)
 
     report, failure = NpmAuditScanner._parse_yarn_audit(
-        1, {"stdout": _yarn_1_stdout(first, second), "stderr": "", "returncode": 8}
+        1, {"stdout": _yarn_1_stdout(*copies), "stderr": "", "returncode": 8}
     )
 
     assert failure is None
     (record,) = report["yarn_advisories"]
-    assert record["unreadable"] is True
+    assert record["versions"] == {"1.1.0": ["app>left-pad"], "1.2.0": []}
+    assert record["repairs"] == ["dependency_paths_unreadable"]
+    assert "unreadable" not in record
 
 
-def test_a_pnpm_advisory_with_findings_that_are_a_number_is_left_out(tmp_path):
+def test_a_yarn_1_advisory_repeated_per_path_gives_a_result_for_each_copy(
+    plugin_context,
+):
+    """Through the scan: the copy whose paths could not be read is still a finding at
+    its own version, the other copy keeps its version, and the report notes one drop."""
+    good = _yarn_1_advisory()
+    bad = _yarn_1_advisory(findings=[{"version": "1.2.0", "paths": 5}])
+
+    scanner, report = _scan_yarn_1(plugin_context, _yarn_1_stdout(good, bad))
+
+    assert _findings(report) == sorted(
+        [
+            ("GHSA-aaaa-aaaa-aaaa", "left-pad", "1.1.0", "a/yarn.lock"),
+            ("GHSA-aaaa-aaaa-aaaa", "left-pad", "1.2.0", "a/yarn.lock"),
+            B_FINDING,
+        ]
+    )
+    summary = scanner.output_ingest_record
+    assert (summary["results_read"], summary["repaired"], summary["left_out"]) == (
+        2,
+        1,
+        0,
+    )
+    assert summary["changes"] == [
+        {"action": "dropped", "code": "dependency_paths_unreadable", "count": 1}
+    ]
+
+
+def test_a_pnpm_advisory_with_findings_that_are_a_number_is_kept_with_a_note(tmp_path):
     """pnpm and yarn 2 and 3 write the same advisories under ``advisories``."""
     good = _yarn_1_advisory(
         "is-odd",
@@ -576,13 +745,61 @@ def test_a_pnpm_advisory_with_findings_that_are_a_number_is_left_out(tmp_path):
 
     report = NpmAuditScanner.convert_results(audit, tmp_path)
 
-    assert [r.ruleId for r in report.runs[0].results] == ["GHSA-bbbb-bbbb-bbbb"]
+    assert sorted(r.ruleId for r in report.runs[0].results) == [
+        "GHSA-aaaa-aaaa-aaaa",
+        "GHSA-bbbb-bbbb-bbbb",
+    ]
     summary = _ingest_of(report)
     assert (summary["results_read"], summary["repaired"], summary["left_out"]) == (
         2,
-        0,
         1,
+        0,
     )
     assert summary["changes"] == [
-        {"action": "left_out", "code": "advisory_entry_unreadable", "count": 1}
+        {"action": "dropped", "code": "installed_versions_unreadable", "count": 1}
     ]
+
+
+# --------------------------------------------------------------------------- #
+# The one reader of a list part
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "value", [None, [], ()], ids=["null", "empty_list", "empty_tuple"]
+)
+def test_listed_part_reads_nothing_and_an_empty_list_as_no_items_with_no_note(value):
+    repairs: list[str] = []
+
+    assert _listed_part(value, "part_unreadable", repairs) == []
+    assert repairs == []
+
+
+@pytest.mark.parametrize(
+    "value", [["a", 5, None], ("a", 5, None)], ids=["list", "tuple"]
+)
+def test_listed_part_reads_a_list_as_its_items(value):
+    repairs: list[str] = []
+
+    items = _listed_part(value, "part_unreadable", repairs)
+
+    assert items == ["a", 5, None]
+    assert isinstance(items, list)
+    assert repairs == []
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param("a", id="text"),
+        pytest.param({"a": 1}, id="an_object"),
+        *[pytest.param(value, id=kind) for kind, value in NEITHER_LIST_NOR_TEXT],
+    ],
+)
+def test_listed_part_drops_anything_else_and_adds_its_code(value):
+    """Nothing else is read as one item for each character or key, and nothing else is
+    emptied without a word: it is no items and the code is added once."""
+    repairs: list[str] = []
+
+    assert _listed_part(value, "part_unreadable", repairs) == []
+    assert repairs == ["part_unreadable"]
