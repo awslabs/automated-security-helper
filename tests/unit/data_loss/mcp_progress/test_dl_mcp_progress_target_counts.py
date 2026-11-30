@@ -200,6 +200,106 @@ def test_a_count_object_that_is_empty_text_is_named(tmp_path, capture):
     )
 
 
+def test_a_total_alone_is_counted_as_unknown_and_named_once(tmp_path, capture):
+    expected_progress, expected_scan = control_views(tmp_path)
+    capture.clear()
+    out = tmp_path / "ash_output"
+    mutated = with_value_at(
+        TARGET_DOCUMENTS["semgrep"], "/severity_counts", {"total": 5}
+    )
+    files = write_targets(out, {"semgrep": json_text(mutated)})
+    # The file declares five findings and holds no bucket and no finding_count:
+    # both views count the five as unknown severity, and the file is named once
+    # over two polls.
+    for _ in range(2):
+        progress = progress_view(out)
+        _scan, statuses = scan_view(out)
+    assert progress["semgrep"][0] == 5
+    assert progress["semgrep"][1]["unknown"] == 5
+    assert statuses["semgrep"][0] == 5
+    assert statuses["semgrep"][1]["unknown"] == 5
+    assert_other_scanners_unchanged(expected_progress, progress)
+    assert_other_scanners_unchanged(expected_scan, statuses)
+    named = [r for r in ash_warnings(capture) if "'total'" in r.getMessage()]
+    assert len(named) == 1
+    for needle in (
+        str(files["semgrep"]),
+        "5 finding(s) were counted as unknown severity",
+    ):
+        assert needle in named[0].getMessage()
+
+
+@pytest.mark.parametrize(
+    ("counts", "count", "beyond"),
+    [
+        pytest.param(
+            {"critical": 1, "total": 3},
+            3,
+            2,
+            id="a-total-beside-a-bucket",
+        ),
+        pytest.param(
+            {"high": 2, "total": 2},
+            2,
+            0,
+            id="a-total-equal-to-the-buckets",
+        ),
+        pytest.param(
+            {"high": 2, "suppressed": 5, "total": 2},
+            2,
+            0,
+            id="a-total-that-leaves-the-suppressed-bucket-out",
+        ),
+    ],
+)
+def test_a_total_beyond_the_buckets_adds_only_what_they_leave_out(
+    tmp_path, capture, counts, count, beyond
+):
+    out = tmp_path / "ash_output"
+    mutated = with_value_at(TARGET_DOCUMENTS["semgrep"], "/severity_counts", counts)
+    files = write_targets(out, {"semgrep": json_text(mutated)})
+    progress = progress_view(out)
+    _scan, statuses = scan_view(out)
+    assert progress["semgrep"][0] == count
+    assert statuses["semgrep"][0] == count
+    assert progress["semgrep"][1].get("unknown", 0) == beyond
+    assert statuses["semgrep"][1].get("unknown", 0) == beyond
+    # A total at or below what the buckets hold says nothing.
+    texts = [record.getMessage() for record in ash_warnings(capture)]
+    assert len(texts) == (1 if beyond else 0), texts
+    for text in texts:
+        for needle in (
+            str(files["semgrep"]),
+            "'total'",
+            f"{beyond} finding(s) were counted as unknown severity",
+        ):
+            assert needle in text
+
+
+def test_a_total_alone_in_the_aggregated_file_reads_as_unknown(tmp_path, capture):
+    out = tmp_path / "ash_output"
+    mutated = with_value_at(
+        AGGREGATED_COUNTS_DOCUMENT,
+        "/scanner_results/semgrep/severity_counts",
+        {"total": 5},
+    )
+    path = write_aggregated_text(out, json_text(mutated))
+    for _ in range(2):
+        _scan, statuses = scan_view(out)
+    assert statuses["semgrep"][0] == 5
+    assert statuses["semgrep"][1]["unknown"] == 5
+    assert statuses["bandit"][0] == 3
+    assert statuses["grype"][0] == 1
+    named = [r for r in ash_warnings(capture) if "'total'" in r.getMessage()]
+    assert len(named) == 1
+    for needle in (
+        str(path),
+        "scanner_results['semgrep']",
+        "5 finding(s) were counted as unknown severity",
+    ):
+        assert needle in named[0].getMessage()
+
+
 def test_a_bucket_off_the_ladder_is_counted_as_unknown(tmp_path, capture):
     out = tmp_path / "ash_output"
     mutated = with_member(TARGET_DOCUMENTS["semgrep"], "/severity_counts", "severe", 2)
