@@ -80,7 +80,12 @@ def test_pinned_asset_resolves_a_published_pair(platform, arch, install_as):
 
 @pytest.mark.parametrize("pair", [("windows", "arm64"), ("freebsd", "amd64")])
 def test_an_unpublished_pair_is_refused_by_name(pair):
-    with pytest.raises(ToolNotProvisionableError, match=pair[0]):
+    # The message also lists the published pairs, and windows/amd64 is one of them,
+    # so the platform alone is found there. The pair that was asked for is named
+    # only in the first sentence.
+    with pytest.raises(
+        ToolNotProvisionableError, match=rf"no asset for {pair[0]}/{pair[1]}\."
+    ):
         pi.pinned_asset(*pair)
 
 

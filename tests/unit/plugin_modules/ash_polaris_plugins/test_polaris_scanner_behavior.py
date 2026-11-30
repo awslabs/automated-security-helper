@@ -706,8 +706,6 @@ class TestExitStatusAndFailures:
             "not json",
             "[1, 2]",
             '"a string"',
-            "{}",
-            '{"PolarisOutputVersion": "1.0", "Results": {"a": 1}}',
             '{"PolarisOutputVersion": "1.0", "Results": [1]}',
             '{"PolarisOutputVersion": "9.0", "Results": []}',
             '{"Results": []}',
@@ -722,6 +720,54 @@ class TestExitStatusAndFailures:
                 FakePolaris(text=text, exit_code=0),
                 monkeypatch,
             )
+
+    @pytest.mark.parametrize(
+        "report",
+        [
+            {},
+            {key: value for key, value in NEGATIVE.items() if key != "Results"},
+        ],
+        ids=["an empty object", "the clean report without its Results key"],
+    )
+    def test_a_report_with_no_results_key_is_not_a_clean_scan(
+        self, report, tree, tmp_path, on_path, monkeypatch
+    ):
+        # The negative control and test_null_results_is_a_clean_scan pin an empty
+        # list and null as clean, so a report with no Results key has to be told
+        # from them. The second report is the clean one with only that key removed
+        # and it keeps its version, so only the check for the key refuses it;
+        # without that check it converts clean. The empty object has no version
+        # either, and the check on the version would refuse it in other words.
+        fake = FakePolaris(text=json.dumps(report), exit_code=0)
+        with pytest.raises(
+            ScannerError, match="its results are not a Polaris audit document"
+        ):
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+    @pytest.mark.parametrize(
+        "results",
+        [{}, "", 0, False, {"a": 1}],
+        ids=[
+            "an empty object",
+            "an empty string",
+            "zero",
+            "false",
+            "an object with a key",
+        ],
+    )
+    def test_a_results_value_that_is_not_a_list_is_not_a_clean_scan(
+        self, results, tree, tmp_path, on_path, monkeypatch
+    ):
+        # Without the check on the type, an empty object or string is walked as a
+        # list with no entries and converts clean, and zero or false fails with
+        # Python's own words. An object with a key is refused by the check on each
+        # entry too, in the same words, so it does not tell the two checks apart.
+        document = dict(NEGATIVE, Results=results)
+        fake = FakePolaris(text=json.dumps(document), exit_code=0)
+        with pytest.raises(
+            ScannerError, match="its results are not a Polaris audit document"
+        ):
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
 
     def test_an_empty_report_file_is_not_a_clean_scan(
         self, tree, tmp_path, on_path, monkeypatch
