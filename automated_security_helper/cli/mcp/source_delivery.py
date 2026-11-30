@@ -654,7 +654,7 @@ _SERVER_BYTES_LOCK = threading.Lock()
 #: counted there as well, so the bound errs on the safe side while a delivery runs. An
 #: upload spans many calls and keeps its room on disk instead
 #: (:func:`_session_workspace_bytes`), which follows it through the end of its session,
-#: the TTL sweep and a clear without a call to release it. The ledger is not kept per
+#: the TTL sweep and a clear without a call to release it. The table is not kept per
 #: workspace root: a process serves one, and a second one used in the same process would
 #: see the room kept for deliveries to the first as taken from it, which errs on the safe
 #: side.
