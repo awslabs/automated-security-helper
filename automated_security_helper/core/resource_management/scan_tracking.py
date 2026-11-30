@@ -1409,6 +1409,14 @@ def summarize_scanner_statuses(
     A file cut off mid-write is the same, and is named once per version of the
     file; the next poll reads it again.
 
+    A ``dependencies_satisfied`` flag that is absent or cannot be read as a
+    boolean is read from the scanner's status: a ``MISSING`` scanner's
+    dependencies are not satisfied (its reason is ``missing_dependencies``), and
+    any other status reads them as satisfied. An unreadable flag is named once
+    per version of the file, whatever the status; an absent one only for a
+    ``MISSING`` scanner, since for any other status it is the results model's
+    own default.
+
     A ``MISSING`` scanner whose dependencies were satisfied did not run for a
     reason other than a missing tool (its filtering raised, or it could not be
     built). Its ``reason`` is the generic ``skipped``, so the reason the row
@@ -1506,22 +1514,18 @@ def summarize_scanner_statuses(
         # not a string is reported as recorded.
         recorded_status = status.upper() if isinstance(status, str) else None
         excluded = _recorded_flag(info.get("excluded"), False)
-        # A dependency flag that is there and cannot be read falls back to what
-        # the scanner's own status says: a MISSING scanner is one whose tool or
-        # dependency was not found, so its dependencies are not satisfied, and
-        # any other status reads them as satisfied. A flag that is absent reads
-        # as the results model's own default, satisfied.
-        satisfied_if_unreadable = (
-            recorded_status != ScannerStatus.MISSING.value
-            if "dependencies_satisfied" in info
-            else True
-        )
+        # A dependency flag that is not there, or is there and cannot be read,
+        # falls back to what the scanner's own status says: a MISSING scanner is
+        # one whose tool or dependency was not found, so its dependencies are
+        # not satisfied, and any other status reads them as satisfied, which is
+        # also the results model's own default for the field.
+        satisfied_from_status = recorded_status != ScannerStatus.MISSING.value
         dependencies_satisfied = _recorded_flag(
-            info.get("dependencies_satisfied"), satisfied_if_unreadable
+            info.get("dependencies_satisfied"), satisfied_from_status
         )
         for flag, default in (
             ("excluded", False),
-            ("dependencies_satisfied", satisfied_if_unreadable),
+            ("dependencies_satisfied", satisfied_from_status),
         ):
             if flag in info and not _flag_is_readable(info[flag]):
                 _report_once(
@@ -1530,6 +1534,17 @@ def summarize_scanner_statuses(
                     f"{flag} of {where} in {results_path} cannot be read as a "
                     f"boolean; the summary reads it as {default}",
                 )
+        # An absent flag is the ordinary, well-formed case on every other
+        # status, where the fallback is the model's own default, so it is named
+        # only when the status makes the fallback differ from that default.
+        if "dependencies_satisfied" not in info and not satisfied_from_status:
+            _report_once(
+                results_path,
+                f"dependencies_satisfied of {where}",
+                f"dependencies_satisfied of {where} in {results_path} is not "
+                "recorded and the scanner's status is MISSING; the summary "
+                f"reads it as {satisfied_from_status}",
+            )
 
         statuses[scanner_name] = {
             "status": recorded_status if recorded_status is not None else status,
@@ -1583,7 +1598,8 @@ def _recorded_flag(value: Any, default: bool) -> bool:
     A real boolean is itself. The strings and integers the model accepts for one
     (``"false"``, ``"0"``, ``0``) are read as it reads them, where ``bool()`` made
     every non-empty string true. Anything else, an absent key included, is
-    ``default``, the model's own default for the field.
+    ``default``: the model's own default for the field, or, for a dependency
+    flag, what the scanner's recorded status says.
     """
     if isinstance(value, bool):
         return value
