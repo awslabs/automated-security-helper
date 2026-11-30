@@ -1432,3 +1432,41 @@ class TestDeclarations:
     def test_the_captured_native_report_is_sarif(self):
         document = json.loads(POSITIVE)
         assert document["version"].startswith("2.1") and "runs" in document
+
+
+class TestFailedScanMessage:
+    """What a failed scan's message says of gosec's stderr log.
+
+    gosec's stderr quotes the scanned source. These tests call the describer
+    itself, with the log on disk: the scan() tests above replace the subprocess
+    with a fake, and the describer never runs through it.
+    """
+
+    def test_the_message_names_the_stderr_log_and_does_not_quote_it(
+        self, tree, tmp_path
+    ):
+        sentinel = "SOURCE-QUOTED-BY-GOSEC-STDERR"
+        scanner = _scanner(tree, tmp_path)
+        scanner.exit_code = 2
+        results = tmp_path / "out" / "source" / "gosec.sarif"
+        log = results.parent / f"{type(scanner).__name__}.stderr.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(
+            f"[gosec] Checking file: main.go\n{sentinel}\n", encoding="utf-8"
+        )
+        # Control: the log on disk holds what the message must not carry.
+        assert sentinel in log.read_text(encoding="utf-8")
+        message = scanner._describe_scan_failure(ScannerError("boom"), results)
+        assert sentinel not in message, message
+        assert log.as_posix() in message, message
+
+    def test_a_tool_ash_could_not_stop_still_has_no_exit_code(self, tree, tmp_path):
+        scanner = _scanner(tree, tmp_path)
+        # The code the timeout recorded is not one the tool returned.
+        scanner.exit_code = 124
+        scanner._scan_could_not_stop = "the tool outlived its timeout"
+        results = tmp_path / "out" / "source" / "gosec.sarif"
+        message = scanner._describe_scan_failure(ScannerError("timed out"), results)
+        assert "no exit code" in message, message
+        assert "could not stop" in message, message
+        assert "exit code " not in message.replace("no exit code", ""), message

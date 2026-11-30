@@ -2319,6 +2319,38 @@ class TestDependencyCheck:
         assert scanner.validate_plugin_dependencies() is True
         assert any("NVD_API_KEY" in m for m in logged)
 
+    @pytest.mark.parametrize("blank", [" ", "\t "], ids=["space", "tab-and-space"])
+    def test_a_blank_nvd_key_draws_the_warning_because_it_passes_no_key(
+        self, tree, tmp_path, on_path, monkeypatch, blank
+    ):
+        """A key of only whitespace is read as no key, so it draws the warning.
+
+        ``_property_file`` strips the key and passes none when nothing is left, and
+        the warning has to agree with it. The recorder keeps the level it is given,
+        so a warning logged at any other level fails here.
+        """
+        import logging
+
+        monkeypatch.setenv(ds.NVD_API_KEY_ENV, blank)
+        scanner = _scanner(tree, tmp_path)
+        monkeypatch.setattr(scanner, "_is_offline_mode", lambda: False)
+        logged: List[tuple] = []
+
+        def record(*messages, level=None, **_):
+            logged.append((" ".join(str(message) for message in messages), level))
+
+        monkeypatch.setattr(scanner, "_plugin_log", record)
+        # Control: no key reaches dependency-check, so the warning is owed.
+        assert scanner._property_file() is None
+        assert scanner.validate_plugin_dependencies() is True
+        warned = [
+            text
+            for text, level in logged
+            if level == logging.WARNING and "NVD_API_KEY" in text
+        ]
+        assert len(warned) == 1, logged
+        assert "blank" in warned[0], warned[0]
+
     def test_an_unavailable_reason_blocks_it(self, tree, tmp_path, on_path):
         scanner = _scanner(tree, tmp_path)
         scanner.dependency_unavailable_reason = "refused"
