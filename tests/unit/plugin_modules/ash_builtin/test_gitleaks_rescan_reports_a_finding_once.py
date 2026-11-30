@@ -480,44 +480,54 @@ def test_control_two_different_results_with_no_key_are_both_kept(tmp_path, monke
     assert results.count(other) == 1, results
 
 
-@pytest.mark.parametrize(
-    "more",
-    [
-        pytest.param(False, id="a_re_scan_that_reports_nothing"),
-        pytest.param(True, id="a_re_scan_that_reports_them_and_two_more"),
-    ],
-)
-def test_control_two_different_results_with_no_key_in_the_first_run_both_stay(
-    tmp_path, monkeypatch, more
-):
-    """The add-back never removes or replaces a result of the first run: its two
-    results with no key stay first in the document, whatever the re-scan reports. The
-    three results with no key differ in their rule, since their region is the same list,
-    which the key cannot read, and two of one rule in one file would be one text.
-
-    A re-scan that reports nothing leaves the document as the first run's two. That id
-    fails if the document's results were replaced by the re-scan's.
-
-    A re-scan that reports the two again and two more adds the two, after the first
-    run's and in the re-scan's order: a third result with no key, and the finding the
-    ignore file hid. That id fails if every re-scan copy with no key were appended, as
-    the first run's two would then be in the document twice. It also fails if every
-    result with no key had one text: the third comes between the copies of the first
-    run's two in the re-scan's report, so whether the earliest two of the three copies
-    or the latest two take the first run's two, the one left over to be added is not
-    the third."""
+def _two_results_with_no_key_and_a_third():
+    """Three results of one file whose region is a list, which the key cannot read,
+    so each is compared by its text. They differ in their rule: two of one rule in
+    one file would be one text."""
     first = _with_the_part(FINDING, "region", [3])
     second = _with_the_part(_result("app/x.py", "slack-bot-token", 7), "region", [3])
     third = _with_the_part(_result("app/x.py", "generic-api-key", 8), "region", [3])
-    reported = [first, third, second, HIDDEN] if more else []
+    return first, second, third
+
+
+def test_control_a_re_scan_that_reports_nothing_leaves_the_first_runs_two_results(
+    tmp_path, monkeypatch
+):
+    """The add-back never removes or replaces a result of the first run: when the
+    re-scan reports nothing, the document is the first run's two results with no
+    key. It passes at the old code as well, which added only what the re-scan
+    reported. It fails if the document's results were replaced by the re-scan's."""
+    first, second, _ = _two_results_with_no_key_and_a_third()
+    scanner, source = _rescan_reporting(tmp_path, monkeypatch, [])
+
+    results = _add_back_results(
+        scanner, source, _report(copy.deepcopy(first), copy.deepcopy(second)), tmp_path
+    )
+
+    assert results == [first, second], results
+
+
+def test_a_re_scan_that_repeats_the_first_runs_two_results_adds_only_its_two_more(
+    tmp_path, monkeypatch
+):
+    """The re-scan reports the first run's two results with no key again, and two
+    more: a third result with no key and the finding the ignore file hid. The
+    document keeps the first run's two first and adds the two, in the re-scan's order.
+
+    It fails at the old code, which appended every re-scan copy with no key, so the
+    first run's two were in the document twice. It also fails if every result with no
+    key had one text: the third comes between the copies of the first run's two in the
+    re-scan's report, so whether the earliest two of the three copies or the latest
+    two take the first run's two, the one left over to be added is not the third."""
+    first, second, third = _two_results_with_no_key_and_a_third()
+    reported = [first, third, second, HIDDEN]
     scanner, source = _rescan_reporting(tmp_path, monkeypatch, copy.deepcopy(reported))
 
     results = _add_back_results(
         scanner, source, _report(copy.deepcopy(first), copy.deepcopy(second)), tmp_path
     )
 
-    expected = [first, second, third, HIDDEN] if more else [first, second]
-    assert results == expected, results
+    assert results == [first, second, third, HIDDEN], results
 
 
 #: The finding with its region written as a list: a result with no key whose text can be
