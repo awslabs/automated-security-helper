@@ -809,6 +809,44 @@ def _read_scanner_result_document(result_file: Path) -> Optional[Dict[str, Any]]
     return data
 
 
+#: The element a result file past the per-scanner bound is said under.
+_PAST_THE_BOUND = "larger than the bound"
+
+
+def _read_listed_result_document(result_file: Path) -> Optional[Dict[str, Any]]:
+    """The document of a result file that ``find_scanner_result_files`` listed.
+
+    The answers are those of :func:`_read_scanner_result_document`, after one
+    more look at the name. A regular file larger than the per-scanner bound is a
+    file that will not become readable by waiting: it is named once per version
+    of the file, by its path and the bound, and answers ``_REFUSED_DOCUMENT``
+    without being opened, so the views show its scanner as failed and nothing is
+    counted from it. A link, a FIFO or a name that cannot be looked at goes to
+    :func:`_read_scanner_result_document` as before, which refuses it.
+
+    The look and the read are two steps: a file that grows past the bound between
+    them reads as not readable yet (None) on that poll, as it did before, and the
+    next poll's look names it.
+    """
+    try:
+        info = os.lstat(result_file)
+    except OSError:
+        info = None
+    if (
+        info is not None
+        and stat.S_ISREG(info.st_mode)
+        and info.st_size > _SCANNER_RESULT_FILE_MAX_BYTES
+    ):
+        _report_once(
+            result_file,
+            _PAST_THE_BOUND,
+            f"{result_file} is larger than {_SCANNER_RESULT_FILE_MAX_BYTES} bytes; "
+            "the progress view does not read it and shows its scanner as failed",
+        )
+        return _REFUSED_DOCUMENT
+    return _read_scanner_result_document(result_file)
+
+
 def _findings_of_document(data: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The ``findings`` array of a scanner's result document, or an empty list.
 
@@ -1082,6 +1120,12 @@ def find_scanner_result_files(
     (``resolves_to_directory_inside``). A directory that cannot be listed is
     skipped (``_list_directory``).
 
+    A result file is listed when it is a regular file of any size. A link, a
+    FIFO or a device is left out and named once. A regular file past the
+    per-scanner bound is listed so that the views show its scanner as failed:
+    they read each listed file through ``_read_listed_result_document``, which
+    names the oversize file once and does not open it.
+
     Args:
         output_dir: Path to the scan output directory
 
@@ -1119,11 +1163,14 @@ def find_scanner_result_files(
 
             # The file itself gets the same care as the directories above it:
             # only a regular file, not a link (which would read another tree's
-            # file as this scan's) nor a FIFO (which would block the poll), and
-            # not one past the per-scanner bound. A file that is there and is
-            # left out is said once, so a scanner does not vanish from every
-            # view in silence (this runs on every poll, so once per file).
-            if is_regular_result_file(result_file):
+            # file as this scan's) nor a FIFO (which would block the poll). A
+            # regular file of any size is listed: one past the per-scanner
+            # bound is named and shown as failed when it is read
+            # (_read_listed_result_document), so its scanner does not vanish
+            # from every view. A file that is there and is left out is said
+            # once, so a scanner does not vanish in silence (this runs on every
+            # poll, so once per file).
+            if is_regular_result_file(result_file, None):
                 targets[target_type] = result_file
             elif os.path.lexists(result_file):
                 _report_irregular_result_file(result_file)
@@ -1138,8 +1185,7 @@ def find_scanner_result_files(
 
 
 #: Result files already reported as left out of the progress view (a link, a
-#: FIFO, a file past the bound), so each is said once per process, not once per
-#: poll.
+#: FIFO, a device), so each is said once per process, not once per poll.
 _REPORTED_IRREGULAR_RESULT_FILES: Set[str] = set()
 
 
@@ -1150,9 +1196,9 @@ def _report_irregular_result_file(result_file: Path) -> None:
         return
     _REPORTED_IRREGULAR_RESULT_FILES.add(key)
     _logger.warning(
-        f"Result file {result_file} is not a regular file, or is larger than "
-        f"{_SCANNER_RESULT_FILE_MAX_BYTES} bytes; it is left out of the progress "
-        "view, so its scanner is reported from its other targets or not at all"
+        f"Result file {result_file} is not a regular file; it is left out of the "
+        "progress view, so its scanner is reported from its other targets or not "
+        "at all"
     )
 
 
@@ -1225,7 +1271,7 @@ def get_scanner_progress(
         # applies.
         for target_type, result_file in target_results.items():
             try:
-                document = _read_scanner_result_document(result_file)
+                document = _read_listed_result_document(result_file)
                 if document is None or document is _REFUSED_DOCUMENT:
                     continue
                 findings, count, counts = _progress_counts_of_document(document)
@@ -2020,10 +2066,10 @@ def create_scan_progress_from_files(
                     # not one that PASSED with 0 findings. It is reported as
                     # running until a later poll reads a document. A document
                     # that will not become readable by waiting (bytes that are
-                    # not UTF-8 before the end, a repeated key, not an object)
-                    # is reported as failed, and named once per version of the
-                    # file by the reader.
-                    document = _read_scanner_result_document(result_file)
+                    # not UTF-8 before the end, a repeated key, not an object,
+                    # a file past the per-scanner bound) is reported as failed,
+                    # and named once per version of the file by the reader.
+                    document = _read_listed_result_document(result_file)
                     if document is _REFUSED_DOCUMENT:
                         refused = ScannerProgress(
                             scanner_name=scanner_name, target_type=target_type
