@@ -163,8 +163,10 @@ run.
   directory too, and a link that stays inside it (outside ASH's output directory),
   with whether what it leads to is in the copy, where KICS scans it at its own path.
   A file the copy refuses is recorded the same way, and so is a JSON or YAML file that
-  names a path outside the target (see "What the copy leaves open"). The record does
-  not change the scanner's status.
+  names a path outside the target (see "What the copy leaves open"), and a directory
+  the walk cannot list (the user ASH runs as may not read it), wherever it is, ASH's
+  output directory included: nothing below it is copied, so nothing below it is
+  scanned. The record does not change the scanner's status.
 * One warning per run (``_left_out_warning``) names each input KICS did not scan and
   why, up to fifty of them and a count of the rest, every one of which is in
   ``inputs_not_scanned``, and says how many links inside the tree were scanned at
@@ -594,6 +596,19 @@ def _link_inside(path: str, leads_to_a_directory: bool, scanned: bool) -> _LeftO
 def _file_left_out(path: str, why: str) -> _LeftOut:
     """A file that is not in the copy, with ``why`` it is not."""
     return _LeftOut(path, f"{why}, so it was left out of the copy KICS scans")
+
+
+def _unlisted_left_out(path: str) -> _LeftOut:
+    """A directory the walk could not list, or an entry whose type it could not read.
+
+    The walk cannot say what is in it, so nothing below it is copied, and the one
+    record stands for all of it.
+    """
+    return _LeftOut(
+        path,
+        "it could not be listed, so it and everything below it were left out of the "
+        "copy KICS scans",
+    )
 
 
 def _left_out_warning(left_out: Sequence[_LeftOut]) -> Optional[str]:
@@ -1402,6 +1417,11 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
         * a link that stays inside the target, or leads to the target itself, is
           recorded outside ASH's output directory, with whether what it leads to is in
           the copy, where KICS scans it at its own path.
+        * a directory the walk cannot list, and an entry whose type it cannot read, is
+          recorded wherever it is, ASH's output directory included: nothing below it
+          is copied. The walk logs nothing of it (it fills ``unlisted``), and the scan
+          set's walk, which warns of one, covers the source directory and not the
+          converted one.
 
         The records are ``inputs_not_scanned``, and the one warning of a run names each
         input KICS did not scan (``_left_out_warning``).
@@ -1479,9 +1499,13 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
 
         files: List[str] = []
         leaving_directory_links: List[str] = []
+        unlisted: List[str] = []
         leaving_file_links = set(
             file_links_leaving_tree(
-                real, all_files=files, directory_links=leaving_directory_links
+                real,
+                all_files=files,
+                directory_links=leaving_directory_links,
+                unlisted=unlisted,
             )
         )
         # The walk counts a link to a directory as leaving the tree unless the link
@@ -1581,7 +1605,8 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
             except (OSError, ValueError):
                 leads_to = ""
             left_out.append(_link_inside(name, False, leads_to in copied))
-        for name, leads_to in inside_tree_directory_links(real).items():
+        inside_directory_links = inside_tree_directory_links(real, unlisted=unlisted)
+        for name, leads_to in inside_directory_links.items():
             if not in_output_directory(name):
                 left_out.append(
                     _link_inside(name, True, leads_to in copied_directories)
@@ -1590,6 +1615,10 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
         for name in links_to_the_directory:
             if not in_output_directory(name):
                 left_out.append(_link_inside(name, True, bool(copied)))
+        # Both walks meet each directory, so each is in ``unlisted`` twice. Nothing
+        # below one is in ``files``, and no link below it was found, so it is recorded
+        # here: one input for what the copy lacks under it.
+        left_out.extend(_unlisted_left_out(name) for name in sorted(set(unlisted)))
 
         left_out.sort()
         self.inputs_not_scanned = [

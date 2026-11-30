@@ -21,8 +21,8 @@ allows (``get_scan_set.file_links_leaving_tree`` is the walk they share):
 * snyk-code uploads what it reads and has no option that names one path, so it
   refuses a target holding any such link (``links_leaving_refusal``).
 * kics reads any link and has no option that names one, so it is run on a copy of its
-  target that holds no link (``KicsScanner._stage_target``), and each link or file
-  the copy leaves out is recorded in the scanner's ``inputs_not_scanned``.
+  target that holds no link (``KicsScanner._stage_target``), and each link, file or
+  directory the copy leaves out is recorded in the scanner's ``inputs_not_scanned``.
 * credsweeper, dependency-check, ggshield, gosec, kingfisher, polaris and
   secretlint are kept off a link by what their tool does with it. Each scanner
   module states its tool's rule and cites the tool's source at the pinned version
@@ -70,6 +70,14 @@ The same goes for the operator's ``global_settings.ignore_paths``
 (``ignored_entries``): ASH drops the findings in those paths after the scan, but a
 scanner that walks the tree still reads the files unless its own option leaves
 them out.
+
+A directory the shared walks cannot list (the user ASH runs as may not read it) is in
+nothing they return, so a link in it is not found, and they log nothing of it. Each
+takes an optional ``unlisted`` list and fills it with the path of every such
+directory, and of every entry whose type it could not read, so a scanner that copies
+the tree, or judges the links in it, can record and name what it did not see: kics
+does, in its ``inputs_not_scanned``. What a walk returns, and so every refusal here,
+is the same with or without the list.
 """
 
 from __future__ import annotations
@@ -283,7 +291,9 @@ def _under_a_directory(path: str, directories: Sequence[str]) -> bool:
 
 
 def links_leaving_target(
-    target: str | Path, skip_directories: Iterable[str | Path] = ()
+    target: str | Path,
+    skip_directories: Iterable[str | Path] = (),
+    unlisted: List[str] | None = None,
 ) -> List[LinkLeavingTree]:
     """Every link below ``target`` whose target leaves it, sorted by path.
 
@@ -302,9 +312,15 @@ def links_leaving_target(
     in the walk. A link at the path of a skipped directory is kept: whether the
     tool's option keeps a link out is the caller's to know, and the tools here match
     what they are given by the identity of what it names.
+
+    ``unlisted`` is filled, when given, with the directories the walk could not list
+    (``file_links_leaving_tree``), those below a ``skip_directories`` one included. A
+    link in one is not in the answer, and it is for the caller to say so.
     """
     directory_links: List[str] = []
-    file_links = file_links_leaving_tree(target, directory_links=directory_links)
+    file_links = file_links_leaving_tree(
+        target, directory_links=directory_links, unlisted=unlisted
+    )
     skipped = _skipped_directories(skip_directories)
     found = [LinkLeavingTree(path, False) for path in file_links]
     found += [LinkLeavingTree(path, True) for path in directory_links]
@@ -455,6 +471,7 @@ def reachable_link_refusal(
     reaches: LinkReader,
     skip_directories: Iterable[str | Path] = (),
     through_directory_links: bool = False,
+    unlisted: List[str] | None = None,
 ) -> str | None:
     """The text that refuses ``target`` for the first link its tool can read, or None.
 
@@ -499,14 +516,20 @@ def reachable_link_refusal(
             ``alias/hop/leak``.
         through_directory_links: Whether the tool follows links to directories
             inside ``target``.
+        unlisted: Filled, when given, with the directories the walk could not list
+            (``file_links_leaving_tree``). A link in one is not found, so the answer
+            is the one it would be without this, and no refusal is made for it: the
+            caller records and names what it is given.
     """
     root = Path(target)
     skipped = _skipped_directories(skip_directories)
     paths: _PathsThroughLinks | None = None
     # Every link leaving the tree, the ones under a skipped directory too: the tool
     # never opens such a link where the walk found it, but a link inside the tree can
-    # lead into the directory, and the tool then reads the link under that name.
-    for link in links_leaving_target(root):
+    # lead into the directory, and the tool then reads the link under that name. The
+    # search through links inside the tree walks the same directories again, and
+    # says nothing of the ones it cannot list: this walk has said it.
+    for link in links_leaving_target(root, unlisted=unlisted):
         if not _under_a_directory(link.path, skipped) and reaches(link, root):
             return link_refusal_text(root, tool, link.path, because)
         if not through_directory_links:
@@ -526,7 +549,12 @@ def reachable_link_refusal(
     return None
 
 
-def links_leaving_refusal(target: str | Path, tool: str, because: str) -> str | None:
+def links_leaving_refusal(
+    target: str | Path,
+    tool: str,
+    because: str,
+    unlisted: List[str] | None = None,
+) -> str | None:
     """The text that refuses ``target`` for holding a link whose target leaves it.
 
     For a scanner that does not run on such a target whatever the link is
@@ -541,26 +569,33 @@ def links_leaving_refusal(target: str | Path, tool: str, because: str) -> str | 
         target: The directory the tool would be given.
         tool: What is not run, as the message words it (``snyk code test``).
         because: Why a link stops it, finishing the sentence after ``and``.
+        unlisted: Filled, when given, with the directories the walk could not list
+            (``file_links_leaving_tree``). A link in one is not found, so the answer
+            is the one it would be without this: the caller records and names them.
     """
     directory_links: List[str] = []
-    links = sorted(
-        file_links_leaving_tree(target, directory_links=directory_links)
-        + directory_links
+    file_links = file_links_leaving_tree(
+        target, directory_links=directory_links, unlisted=unlisted
     )
+    links = sorted(file_links + directory_links)
     if not links:
         return None
     return link_refusal_text(target, tool, links[0], because)
 
 
-def walked_files(target: str | Path) -> tuple[List[str], List[str]]:
+def walked_files(
+    target: str | Path, unlisted: List[str] | None = None
+) -> tuple[List[str], List[str]]:
     """Every file below ``target`` as the tree-walking tools list it, and the links
     among them whose target leaves it, both relative to ``target`` and sorted.
 
     One walk (``file_links_leaving_tree``): links to directories are not entered,
-    and ignore files are not read, as the tools do not read them.
+    and ignore files are not read, as the tools do not read them. ``unlisted`` is
+    filled, when given, with the directories it could not list: no file below one is
+    among the files.
     """
     files: List[str] = []
-    links = file_links_leaving_tree(target, all_files=files)
+    links = file_links_leaving_tree(target, all_files=files, unlisted=unlisted)
     return sorted(files), links
 
 
@@ -594,7 +629,9 @@ def _spelled_as_the_walk_lists(
     return spelled
 
 
-def inside_tree_directory_links(target: str | Path) -> Dict[str, str]:
+def inside_tree_directory_links(
+    target: str | Path, unlisted: List[str] | None = None
+) -> Dict[str, str]:
     """Every link to a directory below ``target`` whose target stays inside it, and
     where each leads, sorted by the link.
 
@@ -624,6 +661,10 @@ def inside_tree_directory_links(target: str | Path) -> Dict[str, str]:
     link nor a directory, and a path through one would never be judged. A junction
     that leaves the tree is neither listed nor entered, and ``links_leaving_target``
     reports it, through the shared walk.
+
+    ``unlisted`` is filled, when given, with the directories this walk could not list,
+    and the entries whose type it could not read, as ``file_links_leaving_tree`` fills
+    it: the links in one are not listed.
     """
     real_target = os.path.realpath(target)
     found: Dict[str, str] = {}
@@ -635,6 +676,8 @@ def inside_tree_directory_links(target: str | Path) -> Dict[str, str]:
             with os.scandir(directory) as entries:
                 listed = list(entries)
         except OSError:
+            if unlisted is not None:
+                unlisted.append(prefix[:-1] or ".")
             continue
         for entry in listed:
             relative = f"{prefix}{entry.name}"
@@ -651,6 +694,8 @@ def inside_tree_directory_links(target: str | Path) -> Dict[str, str]:
                     pending.append((entry.path, f"{relative}/"))
                     walked.add(relative)
             except OSError:
+                if unlisted is not None:
+                    unlisted.append(relative)
                 continue
     return dict(sorted(_spelled_as_the_walk_lists(target, found, walked).items()))
 
