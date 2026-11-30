@@ -168,8 +168,11 @@ jobs:
           case "${EVENT_NAME}" in
             pull_request | merge_group)
               read -r -a inputs <<< "${INPUTS}"
-              if changed=$(git --literal-pathspecs diff --name-only --no-renames \
-                "${BASE_SHA}...${HEAD_SHA}" -- "${inputs[@]}"); then
+              # With no base or no head, git would read the range as HEAD against
+              # HEAD, find nothing, and skip the check on a doubt.
+              if [ -n "${BASE_SHA}" ] && [ -n "${HEAD_SHA}" ] \
+                && changed=$(git --literal-pathspecs diff --name-only --no-renames \
+                  "${BASE_SHA}...${HEAD_SHA}" -- "${inputs[@]}"); then
                 if [ -z "${changed}" ]; then
                   measure=false
                 else
