@@ -112,11 +112,27 @@ def test_the_control_answers_every_entry(tmp_path, capture):
     assert_no_ash_warning(capture)
 
 
+def scanner_view(scan):
+    """Each scanner's source target as the progress view of a scan reads it."""
+    return {
+        name: (
+            targets["source"].status.value,
+            targets["source"].finding_count,
+            dict(targets["source"].severity_counts),
+        )
+        for name, targets in scan.scanners.items()
+    }
+
+
 def test_an_entry_that_is_not_an_object_is_left_out_and_named(tmp_path, capture):
     """Two readings of one file. The summary leaves the one entry out and keeps
-    the others. The progress view refuses the whole document, loudly: the scan
-    reads failed with no scanners and its message names the entry."""
+    the others. The progress view does the same: the other scanners read as in
+    the control and the scan completes, and the entry is named once, by its type
+    and not its value."""
     expected = control(tmp_path)
+    control_scan = scan_tracking.create_scan_progress_from_files(
+        "scan-1", tmp_path / "control" / "ash_output"
+    )
     capture.clear()
     mutated = with_value_at(SUMMARY_DOCUMENT, "/scanner_results/grype", CANARY)
     got, path, out = summary_of(tmp_path / "case", mutated)
@@ -138,11 +154,22 @@ def test_an_entry_that_is_not_an_object_is_left_out_and_named(tmp_path, capture)
     )
     assert_not_echoed(ash_messages(capture))
     scan = scan_tracking.create_scan_progress_from_files("scan-1", out)
-    assert "scanner_results['grype'] must be an object" in scan.error_message
-    assert scan.status == "failed"
-    assert scan.scanners == {}
-    # The progress view names the entry's type only: its ERROR record, now in the
-    # capture beside the summary's WARNING, and the scan's message hold no value.
+    assert scan.status == "completed"
+    assert set(control_scan.scanners) == {"bandit", "grype", "checkov"}
+    assert scanner_view(scan) == {
+        name: view
+        for name, view in scanner_view(control_scan).items()
+        if name != "grype"
+    }
+    named = [
+        record.getMessage()
+        for record in ash_warnings(capture)
+        if "scanner_results['grype'] must be an object, found str"
+        in record.getMessage()
+    ]
+    assert len(named) == 1 and str(path) in named[0]
+    # The progress view names the entry's type only: its WARNING, now in the
+    # capture beside the summary's, and the scan's message hold no value.
     assert_not_echoed(ash_messages(capture))
     assert_not_echoed([scan.error_message])
 
