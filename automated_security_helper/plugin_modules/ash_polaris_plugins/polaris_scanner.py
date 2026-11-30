@@ -275,9 +275,11 @@ class PolarisScanner(ScannerPluginBase[PolarisScannerConfig]):
             native_field="entry Kind, Name and Namespace (Deployment web in demo)",
             reason="the object is a Kubernetes resource, but the adapter writes no "
             "ash_resource_id: it folds the Kind and Name into the message text of "
-            "each result it writes, and the Namespace only picks the file; an "
-            "object no file ASH read defines gets no result and is recorded as "
-            "unevaluated; binding resource-scoped suppressions is its own decision",
+            "each result it writes, and the Namespace picks the file and is also part "
+            "of the label that names an unevaluated object; an object no file ASH "
+            "read defines gets no result, and is recorded as unevaluated by the scan "
+            "flow only when at least one of its failed checks has a severity other "
+            "than ignore; binding resource-scoped suppressions is its own decision",
         ),
         resource_type=FacetDecl(
             state=FacetState.DROPPED,

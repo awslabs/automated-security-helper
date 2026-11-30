@@ -815,7 +815,7 @@ Ranges are written in the grammar native to the runtime: `python` uses PEP 440 s
 | `line_range` | `mapped` | (none in Polaris's JSON) the line of metadata.name in the located document; a start line only |  |
 | `column` | `n/a` |  | Polaris reports an object and a check, never a column; the converter writes a start line only |
 | `message` | `mapped` | check "Message", with "Details" when present, prefixed with Kind/Name and the container name |  |
-| `resource_id` | `mappable-dropped` | entry Kind, Name and Namespace (Deployment web in demo) | the object is a Kubernetes resource, but the adapter writes no ash_resource_id: it folds the Kind and Name into the message text of each result it writes, and the Namespace only picks the file; an object no file ASH read defines gets no result and is recorded as unevaluated; binding resource-scoped suppressions is its own decision |
+| `resource_id` | `mappable-dropped` | entry Kind, Name and Namespace (Deployment web in demo) | the object is a Kubernetes resource, but the adapter writes no ash_resource_id: it folds the Kind and Name into the message text of each result it writes, and the Namespace picks the file and is also part of the label that names an unevaluated object; an object no file ASH read defines gets no result, and is recorded as unevaluated by the scan flow only when at least one of its failed checks has a severity other than ignore; binding resource-scoped suppressions is its own decision |
 | `resource_type` | `mappable-dropped` | entry "Kind" | carried in the message prefix only; the adapter writes no ash_resource_type |
 | `package_name` | `n/a` |  | manifest checks carry no package |
 | `package_version` | `n/a` |  | manifest checks carry no package |
