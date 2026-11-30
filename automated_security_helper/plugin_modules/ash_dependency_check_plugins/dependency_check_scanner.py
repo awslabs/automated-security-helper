@@ -575,10 +575,13 @@ def dependency_check_reads_link(link: LinkLeavingTree, target: Path) -> bool:
     can be read through one: the ``package.json`` beside a regular lock file, and
     ``node_modules``, ``node_modules/<name>``, ``node_modules/@<scope>/<name>`` and
     the ``package.json`` inside a package, at any depth, below a directory that holds
-    a regular ``package.json`` or npm lock file. The names the analyzers look up
-    (``package.json``, ``node_modules`` and the lock file names) are compared without
-    regard to case, since a case-insensitive volume opens ``PACKAGE.JSON`` or
-    ``Node_Modules`` for them. See "Links leaving the tree" in the module docstring.
+    a regular ``package.json`` or npm lock file. The chain starts at the first
+    ``node_modules``, in any case, whose parent directory holds one, and a
+    ``node_modules`` above it, in a directory that holds none, starts no chain. The
+    names the analyzers look up (``package.json``, ``node_modules`` and the lock file
+    names) are compared without regard to case, since a case-insensitive volume opens
+    ``PACKAGE.JSON`` or ``Node_Modules`` for them. See "Links leaving the tree" in the
+    module docstring.
     """
     root = Path(target)
     if link.name.casefold() == PACKAGE_MANIFEST and not link.is_directory:
@@ -586,15 +589,23 @@ def dependency_check_reads_link(link: LinkLeavingTree, target: Path) -> bool:
             return True
     elements = (*link.parents, link.name)
     folded = [element.casefold() for element in elements]
-    if NODE_MODULES not in folded:
-        return False
-    holder = root.joinpath(*elements[: folded.index(NODE_MODULES)])
-    if not _holds_a_file(holder, (*NPM_LOCK_FILES, PACKAGE_MANIFEST)):
+    nodes = [index for index, element in enumerate(folded) if element == NODE_MODULES]
+    holders = (*NPM_LOCK_FILES, PACKAGE_MANIFEST)
+    # The chain starts at the first node_modules whose parent holds a manifest or lock.
+    head = next(
+        (
+            index
+            for index in nodes
+            if _holds_a_file(root.joinpath(*elements[:index]), holders)
+        ),
+        None,
+    )
+    if head is None:
         return False
     return any(
         _is_package_path(elements[index + 1 :], link.is_directory)
-        for index, element in enumerate(folded)
-        if element == NODE_MODULES
+        for index in nodes
+        if index >= head
     )
 
 
