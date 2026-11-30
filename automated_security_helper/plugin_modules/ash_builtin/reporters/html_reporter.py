@@ -29,6 +29,11 @@ from automated_security_helper.plugins.decorators import ash_reporter_plugin
 from automated_security_helper.plugin_modules.ash_builtin.reporters.report_content_emitter import (
     SUMMARY_BELOW_THRESHOLD,
     SUMMARY_POLICY_NOT_GATING,
+    SUMMARY_SUPPORT_NOTICES,
+    SUPPORT_LEVEL_LABELS,
+    SUPPORT_LEVEL_POLYFILLED,
+    SUPPORT_NOTICES_INTRO,
+    SUPPORT_PATH_GROUPS,
     OutcomeTone,
     ReportContentEmitter,
     coverage_shortfall_text,
@@ -162,6 +167,56 @@ def _scanner_label(name: Any) -> str:
     scanner may have it: an unnamed one is listed as ``unknown``.
     """
     return str(shown_on_one_line(name)) or "unknown"
+
+
+def _support_notices_html(notices: List[Dict[str, Any]]) -> str:
+    """The one "Configuration support" notice: every support notice the run recorded.
+
+    One list item per notice, in the order the summary lists them (worst first): the
+    level, the sentence, what ASH found, the ways out on this machine and elsewhere,
+    and the link to the documentation. A group with no way out is left out, and so is
+    a link the notice has no address for. A polyfilled notice names no way out, so it
+    is one list item with nothing nested in it. Every sentence comes from the results
+    file, so each is shown on one line and escaped.
+    """
+
+    def shown(text: Any) -> str:
+        return html.escape(str(shown_on_one_line(text)))
+
+    items = []
+    for notice in notices:
+        label = SUPPORT_LEVEL_LABELS[notice["level"]]
+        message = shown(notice["message"])
+        found = notice["found"]
+        link = notice["docs_link"]
+        if notice["level"] == SUPPORT_LEVEL_POLYFILLED:
+            details = f' <a href="{html.escape(link)}">Details</a>' if link else ""
+            found_text = f" Found: {shown(found)}" if found else ""
+            items.append(
+                f"<li><strong>{label}:</strong> {message}{found_text}{details}</li>"
+            )
+            continue
+        nested = []
+        if found:
+            nested.append(f"<li>Found: {shown(found)}</li>")
+        for key, heading in SUPPORT_PATH_GROUPS:
+            if notice[key]:
+                ways_out = "".join(
+                    f"<li>{shown(way_out)}</li>" for way_out in notice[key]
+                )
+                nested.append(f"<li>{html.escape(heading)}:<ul>{ways_out}</ul></li>")
+        if link:
+            nested.append(f'<li><a href="{html.escape(link)}">Details</a></li>')
+        items.append(
+            f"<li><strong>{label}:</strong> {message}"
+            + (f"<ul>{''.join(nested)}</ul>" if nested else "")
+            + "</li>"
+        )
+    return (
+        '<div class="notice"><h3>Configuration support</h3>'
+        f"<p>{html.escape(SUPPORT_NOTICES_INTRO)}</p>"
+        f"<ul>{''.join(items)}</ul></div>"
+    )
 
 
 class HTMLReporterConfigOptions(ReporterOptionsBase):
@@ -382,6 +437,10 @@ class HtmlReporter(ReporterPluginBase[HTMLReporterConfig]):
     @staticmethod
     def _format_coverage_notices(summary: dict) -> str:
         notices = []
+        # The run's own record of a configuration ASH supports only in part comes
+        # first: it is the reason to read the rest of the report with care.
+        if summary.get(SUMMARY_SUPPORT_NOTICES):
+            notices.append(_support_notices_html(summary[SUMMARY_SUPPORT_NOTICES]))
         if summary["shortfalls"]:
             rows = "".join(
                 f"<li><strong>{html.escape(str(shown_on_one_line(scanner)))}</strong>: "

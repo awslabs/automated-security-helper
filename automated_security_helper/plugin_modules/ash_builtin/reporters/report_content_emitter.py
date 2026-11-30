@@ -9,6 +9,7 @@ from typing import Dict, List, Any, Sequence, TYPE_CHECKING
 
 import polars as pl
 
+from automated_security_helper.base.support_register import DOCS_PAGE
 from automated_security_helper.models.flat_vulnerability import (
     FlatVulnerability,
     _extract_snippet_from_message,
@@ -23,7 +24,10 @@ from automated_security_helper.core.scanner_statistics_calculator import (
 
 if TYPE_CHECKING:
     from automated_security_helper.models.asharp_model import AshAggregatedResults
-from automated_security_helper.core.constants import ASH_DEFAULT_SEVERITY_LEVEL
+from automated_security_helper.core.constants import (
+    ASH_DEFAULT_SEVERITY_LEVEL,
+    ASH_DOCS_URL,
+)
 from automated_security_helper.models.workspace import is_workspace_scan
 from automated_security_helper.plugin_modules.ash_builtin.reporters.workspace_section import (
     workspace_policy_gates,
@@ -105,6 +109,117 @@ def deduplicated_summary_text(summary: Dict[str, Any]) -> str | None:
     )
 
 
+#: The levels a support notice has, worst first, and what a report calls each. The
+#: notices of a report are listed in this order, so a configuration ASH does not support
+#: is read before a function it works without, and that before a stand-in it works
+#: through.
+SUPPORT_LEVEL_UNSUPPORTED = "unsupported"
+SUPPORT_LEVEL_DEGRADED = "degraded"
+SUPPORT_LEVEL_POLYFILLED = "polyfilled"
+SUPPORT_LEVEL_LABELS = {
+    SUPPORT_LEVEL_UNSUPPORTED: "Unsupported",
+    SUPPORT_LEVEL_DEGRADED: "Degraded",
+    SUPPORT_LEVEL_POLYFILLED: "Polyfilled",
+}
+
+#: The scope of a notice about the whole run. Any other scope names a scanner.
+SUPPORT_SCOPE_ASH = "ash"
+
+#: The two groups of ways out a notice lists, as a summary row keys them and as a report
+#: heads them: the ways that change this machine, and the ways that move the scan to
+#: another machine, another operating system or a CI runner.
+SUPPORT_PATH_GROUPS = (
+    ("this_machine", "Upgrade paths on this machine"),
+    ("elsewhere", "Upgrade paths elsewhere (another machine or operating system)"),
+)
+
+#: A notice's path groups as the results file writes them, and the row key of each.
+_SUPPORT_PATH_GROUP_KEYS = {"this-machine": "this_machine", "elsewhere": "elsewhere"}
+
+#: The sentence that opens the "Configuration support" section of every report.
+SUPPORT_NOTICES_INTRO = (
+    "This scan ran on a configuration that ASH supports only in part. "
+    "The notices are listed worst first."
+)
+
+#: The page of the documentation site every support notice names a section of. Its path
+#: is written out so the docs check can resolve it; a test keeps it the page the support
+#: register names (``DOCS_PAGE``).
+_SUPPORT_DOCS_PAGE_URL = f"{ASH_DOCS_URL}/how-to/supported-configurations/"
+
+#: A support notice's reference to its documentation as the support register writes it:
+#: that page, and a section of it when the notice names one
+#: (``how-to/supported-configurations.md#host-cpu``). Only this shape becomes an
+#: address, so a results file cannot put another page, another scheme or another host
+#: in a link a report prints.
+_SUPPORT_DOCS_REFERENCE = re.compile(
+    re.escape(DOCS_PAGE) + r"(?:#(?P<anchor>[A-Za-z0-9_-]+))?"
+)
+
+
+def support_docs_link(reference: str) -> str | None:
+    """The address of the documentation section a support notice names, or None.
+
+    ``how-to/supported-configurations.md#host-cpu`` is the section ``host-cpu`` of the
+    page the documentation site serves at ``<site>/how-to/supported-configurations/``.
+    A reference to another page, or written any other way, has no address, and the
+    report prints no link for it.
+    """
+    match = _SUPPORT_DOCS_REFERENCE.fullmatch(str(reference))
+    if match is None:
+        return None
+    anchor = match["anchor"]
+    return _SUPPORT_DOCS_PAGE_URL + (f"#{anchor}" if anchor else "")
+
+
+def support_notice_rows(model: "AshAggregatedResults") -> List[Dict[str, Any]]:
+    """The support notices *model* records, as the rows a human-readable report prints.
+
+    Worst first: unsupported, then degraded, then polyfilled, and inside a level in the
+    order the run recorded them. A row has the notice's ``id``, ``scope``, ``level``,
+    ``message`` and ``found`` (None when it has none); the sentence of each way out on
+    this machine (``this_machine``) and elsewhere (``elsewhere``), in the order the
+    notice lists them; and ``docs_link``, the address of its documentation section, or
+    None when the notice names no page as ASH writes one. Empty when the run recorded no
+    notice, which is how a run on a fully supported configuration reads.
+
+    Only what the results hold is read. A report of saved results describes the scan
+    that wrote them, so the host it is rendered on is not asked. A recorded entry that
+    is not a valid notice is left out: the model refuses what a shared report must not
+    carry (a path on the machine that wrote it, a fact the register does not name), and
+    an entry it refuses is not printed.
+    """
+    from automated_security_helper.models.asharp_model import SupportNotice
+
+    rows: List[Dict[str, Any]] = []
+    for entry in getattr(model.metadata, "support_notices", None) or ():
+        try:
+            notice = (
+                entry
+                if isinstance(entry, SupportNotice)
+                else SupportNotice.model_validate(entry)
+            )
+        except ValueError:
+            continue
+        ways_out: Dict[str, List[str]] = {key: [] for key, _ in SUPPORT_PATH_GROUPS}
+        for path in notice.paths:
+            ways_out[_SUPPORT_PATH_GROUP_KEYS[path.group]].append(path.summary)
+        rows.append(
+            {
+                "id": notice.id,
+                "scope": notice.scope,
+                "level": notice.level,
+                "message": notice.message,
+                "found": notice.found,
+                **ways_out,
+                "docs_link": support_docs_link(notice.docs),
+            }
+        )
+    place = {level: position for position, level in enumerate(SUPPORT_LEVEL_LABELS)}
+    rows.sort(key=lambda row: place.get(row["level"], len(place)))
+    return rows
+
+
 def refuse_negative_limit(value: int) -> int:
     """*value* if it is 0 or more; otherwise refuse it.
 
@@ -148,6 +263,11 @@ SUMMARY_ACTIONABLE = Disposition.ACTIONABLE.summary_key
 SUMMARY_SUPPRESSED = Disposition.SUPPRESSED.summary_key
 SUMMARY_BELOW_THRESHOLD = Disposition.BELOW_THRESHOLD.summary_key
 SUMMARY_POLICY_NOT_GATING = Disposition.POLICY_NOT_GATING.summary_key
+
+#: The summary's key for the support notices the run recorded. It is there only when the
+#: run recorded one, so the summary of a run on a fully supported configuration has the
+#: keys it always had.
+SUMMARY_SUPPORT_NOTICES = "support_notices"
 
 
 class OutcomeTone(str, Enum):
@@ -235,6 +355,34 @@ def parse_scan_time(text: str) -> datetime | None:
         except ValueError:
             continue
     return None
+
+
+def _clean_outcome_text(policy_not_gating: int) -> tuple[str, str]:
+    """What a run whose scanners found nothing that counts says, and asks for next.
+
+    ``policy_not_gating`` is how many findings the workspace policy added and left out
+    of the outcome (``policy_scanners_gate`` is off). One can sit above the threshold
+    and still decide nothing, and a sentence that said no finding reached the threshold
+    would deny it exists beside the "Not gating" figure, so the sentence says what was
+    left out.
+    """
+    if policy_not_gating:
+        policy_noun = "finding is" if policy_not_gating == 1 else "findings are"
+        description = (
+            "Completed scanners reported no findings that count toward the "
+            f"outcome. {policy_not_gating} workspace-policy {policy_noun} "
+            "reported and left out of it because policy_scanners_gate is off."
+        )
+        next_step = (
+            "Review the workspace-policy findings left out of the outcome, "
+            "then scanner coverage and findings below the threshold."
+        )
+        return description, next_step
+    description = (
+        "Completed scanners reported no findings at or above their configured "
+        "thresholds."
+    )
+    return description, "Review scanner coverage and findings below the threshold."
 
 
 class ReportContentEmitter:
@@ -535,6 +683,12 @@ class ReportContentEmitter:
         A zero finding count is not a clean scan when no scanner completed, a
         dependency is missing, a target failed, or a content database is stale.
         Keep those conditions visible in every human-readable report.
+
+        Nor is it one when the scan ran on a configuration ASH does not support.
+        The notices the run recorded are the summary's ``support_notices`` rows
+        (see :func:`support_notice_rows`), present only when there are some, and
+        a result that is otherwise clean is titled for them. This is presentation
+        only: the exit policy never reads it.
         """
         from automated_security_helper.core.unified_metrics import coverage_shortfalls
         from automated_security_helper.utils.content_db_staleness import (
@@ -703,6 +857,15 @@ class ReportContentEmitter:
         gap_tone = (
             OutcomeTone.DANGER if actionable or rows_failed else OutcomeTone.WARNING
         )
+        support_notices = support_notice_rows(self.model)
+        # Only a notice about the whole run, at the unsupported level, moves the
+        # outcome. A polyfill, a loss and a notice about one scanner leave it as the
+        # scan's own results make it, as a skipped scanner always has.
+        on_unsupported_configuration = any(
+            row["scope"] == SUPPORT_SCOPE_ASH
+            and row["level"] == SUPPORT_LEVEL_UNSUPPORTED
+            for row in support_notices
+        )
 
         if not completed:
             title, tone = "No scanners completed", OutcomeTone.WARNING
@@ -729,26 +892,23 @@ class ReportContentEmitter:
             title, tone = "Review required", OutcomeTone.DANGER
             description = f"{actionable} {finding_label} at or above the configured scanner thresholds."
             next_step = "Review findings by severity, then inspect the source."
+        elif on_unsupported_configuration:
+            # A clean result is the one a reader would otherwise trust, so it is the
+            # one that says the configuration it came from is not supported. Findings
+            # and coverage gaps, above, keep their stronger titles.
+            title, tone = (
+                "Scan completed on an unsupported configuration",
+                OutcomeTone.WARNING,
+            )
+            description, _ = _clean_outcome_text(policy_not_gating)
+            description += " This scan ran on a configuration ASH does not support."
+            next_step = (
+                "Read the configuration notice and scan again on a supported "
+                "configuration before relying on this result."
+            )
         else:
             title, tone = "No actionable findings", OutcomeTone.SUCCESS
-            if policy_not_gating:
-                # A finding the workspace policy added, in a project whose
-                # policy_scanners_gate is off, can sit above the threshold and
-                # still decide nothing. The sentence below would deny it exists
-                # beside the "Not gating" figure, so say what was left out.
-                policy_noun = "finding is" if policy_not_gating == 1 else "findings are"
-                description = (
-                    "Completed scanners reported no findings that count toward the "
-                    f"outcome. {policy_not_gating} workspace-policy {policy_noun} "
-                    "reported and left out of it because policy_scanners_gate is off."
-                )
-                next_step = (
-                    "Review the workspace-policy findings left out of the outcome, "
-                    "then scanner coverage and findings below the threshold."
-                )
-            else:
-                description = "Completed scanners reported no findings at or above their configured thresholds."
-                next_step = "Review scanner coverage and findings below the threshold."
+            description, next_step = _clean_outcome_text(policy_not_gating)
 
         summary = {
             "title": title,
@@ -775,6 +935,11 @@ class ReportContentEmitter:
             # (scanner, reason) rows, the reason naming the process id.
             "could_not_stop": could_not_stop,
         }
+        if support_notices:
+            # Beside the figures above, and only when the run recorded a notice: the
+            # summary of a run on a fully supported configuration is the one it always
+            # was.
+            summary[SUMMARY_SUPPORT_NOTICES] = support_notices
         if self.fold:
             # Beside the figures above, which stay as the scanners counted them.
             summary["deduplicated"] = self._deduplicated_counts()
