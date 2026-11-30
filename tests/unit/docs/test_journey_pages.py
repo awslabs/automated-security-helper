@@ -876,9 +876,10 @@ def _readme_line(comment_from: str) -> str:
 @pytest.mark.unit
 def test_every_scene_that_types_a_line_has_the_time_to_type_it() -> None:
     """The install scene types a README line as a comment, named by an anchor that must
-    resolve, and each block scene types its journey block's command. For each, the
-    lead-in, the typing, the output window and the hold must fit the scene, the way the
-    loader requires it of a scene that types a command of its own."""
+    resolve, and each block scene types its journey block's command. Each must have the
+    time to type it by the retimer's own rule, ``_window_ms``: the lead-in, the typing,
+    the output window and the hold fit the scene, and a scene that has output and sets
+    no window of its own is left time to show it."""
     cast, board = _committed_storyboard()
     generator = _module("_ash_journey_pages", SCRIPT)
     commands = {
@@ -903,16 +904,18 @@ def test_every_scene_that_types_a_line_has_the_time_to_type_it() -> None:
     for scene_id, text in typed.items():
         assert "\n" not in text, f"scene {scene_id!r} types one line"
         scene = board.scene(scene_id)
-        needed = (
-            board.typing.lead_in_ms
-            + cast.typing_ms(len(text), board.typing.chars_per_second)
-            + (scene.output_window_ms or 0)
-            + scene.hold_ms
-        )
-        assert needed <= scene.duration_ms, (
-            f"scene {scene_id!r} needs {needed} ms to type {len(text)} characters, "
-            f"show its output and hold, and lasts {scene.duration_ms} ms"
-        )
+        typed_ms = cast.typing_ms(len(text), board.typing.chars_per_second)
+        try:
+            cast._window_ms(
+                scene,
+                board.typing.lead_in_ms,
+                typed_ms,
+                has_output=scene.block is not None,
+            )
+        except cast.RetimeError as error:
+            pytest.fail(
+                f"scene {scene_id!r} cannot type {len(text)} characters: {error}"
+            )
 
 
 @pytest.mark.unit
