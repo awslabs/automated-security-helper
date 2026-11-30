@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.utils import helpers
 from tests.utils.preinstalled_tools import REQUIRE_PREINSTALLED, required_tools
 
 pytestmark = pytest.mark.unit
@@ -56,6 +57,43 @@ def _steps(path):
 
 def _step(path, name):
     return next(s for s in _steps(path) if s.get("name") == name)
+
+
+#: The dummy key the integration test hands ggshield is a literal of this shape
+#: (``DUMMY_KEY`` in tests/integration/scanners/test_ggshield_walk_and_config_offline.py).
+#: It is no credential, so a step may carry one.
+_DUMMY_KEY = re.compile(r"dummy-key-[a-z-]+")
+
+
+def _names_gitguardian(node):
+    return "GITGUARDIAN" in str(node).upper()
+
+
+def _gitguardian_holdings(workflow, job):
+    """Where the workflow, the job or one of its steps names GitGuardian.
+
+    A key reaches a step from the step's own env, the job's or the workflow's, so
+    the workflow's keys outside ``jobs`` (its env among them) and the job's keys
+    outside ``steps`` (its env among them) are read whole, and so is each step. An
+    env entry of a step that holds the dummy key is let through; nothing else that
+    names GitGuardian is, in any scope.
+    """
+    held = []
+    outside_jobs = {key: value for key, value in workflow.items() if key != "jobs"}
+    if _names_gitguardian(outside_jobs):
+        held.append("the workflow outside its jobs")
+    outside_steps = {key: value for key, value in job.items() if key != "steps"}
+    if _names_gitguardian(outside_steps):
+        held.append("the job outside its steps")
+    for step in job["steps"]:
+        env = {
+            name: value
+            for name, value in (step.get("env") or {}).items()
+            if not (_names_gitguardian(name) and _DUMMY_KEY.fullmatch(str(value)))
+        }
+        if _names_gitguardian({**step, "env": env}):
+            held.append(f"step {step.get('name')!r}")
+    return held
 
 
 class TestMetadataReader:
@@ -259,7 +297,28 @@ class TestSandboxParityLeg:
             assert steps[index].get("if") == "runner.os == 'Linux'", steps[index]
         for option in ("--no-cov", "-p no:randomly", "-n 0"):
             assert option in steps[run]["run"], option
-        assert steps[run]["env"]["ASH_REQUIRE_REAL_SCANNER_TESTS"] == "1"
+        # The step sets the variable the guards read (tests/utils/helpers.py), to a
+        # value they read as a requirement: with it a tool that is not there fails
+        # the test that needs it, and without it the same test skips.
+        env = steps[run]["env"]
+        assert helpers.REQUIRE_REAL_SCANNERS in env, sorted(env)
+        assert env[helpers.REQUIRE_REAL_SCANNERS] == "1"
+        required = str(env[helpers.REQUIRE_REAL_SCANNERS])
+        with pytest.MonkeyPatch.context() as patched:
+            patched.setattr(helpers.shutil, "which", lambda name: None)
+            patched.setenv(helpers.REQUIRE_REAL_SCANNERS, required)
+            with pytest.raises(pytest.fail.Exception):
+                helpers.require_scanner_binary("ggshield")
+            patched.delenv(helpers.REQUIRE_REAL_SCANNERS)
+            with pytest.raises(pytest.skip.Exception):
+                helpers.require_scanner_binary("ggshield")
+        # The module the step runs takes the same variable from the same constant,
+        # and a failure there has to fail the job: nothing on the step or the job
+        # lets it pass.
+        module = (ROOT / GGSHIELD_TEST).read_text(encoding="utf-8")
+        assert "from tests.utils.helpers import REQUIRE_REAL_SCANNERS" in module
+        assert not steps[run].get("continue-on-error"), steps[run]
+        assert not job.get("continue-on-error")
         # The value is read the way the integration suite's guard reads it
         # (tests/utils/preinstalled_tools.py): names split on commas.
         value = str(steps[run]["env"][REQUIRE_PREINSTALLED])
@@ -268,5 +327,68 @@ class TestSandboxParityLeg:
             f"{REQUIRE_PREINSTALLED} on the step that runs the module names "
             f"{sorted(tools)}, not ggshield"
         )
-        # The job holds no GitGuardian key: the test gives ggshield a dummy one.
-        assert "GITGUARDIAN" not in str(steps)
+
+    def test_the_parity_job_holds_no_gitguardian_key_in_any_scope(self):
+        """The job holds no GitGuardian key: the test gives ggshield a dummy one.
+
+        A key reaches a step from the job's env or the workflow's as it does from the
+        step's own, so all three scopes are read.
+        """
+        workflow = yaml.safe_load(UNIFIED.read_text())
+        job = workflow["jobs"]["sandbox-scanner-parity"]
+        assert _gitguardian_holdings(workflow, job) == []
+
+
+_GGSHIELD_STEP = "Run the ggshield offline test"
+_SECRET = {"GITGUARDIAN_API_KEY": "${{ secrets.GITGUARDIAN_API_KEY }}"}
+_DUMMY = {"GITGUARDIAN_API_KEY": "dummy-key-nothing-is-sent"}
+
+
+def _job_with(**step):
+    return {"steps": [{"name": _GGSHIELD_STEP, **step}]}
+
+
+class TestGitGuardianKeyScopes:
+    """The check that the parity job holds no GitGuardian key can fail in each scope."""
+
+    @pytest.mark.parametrize(
+        ("workflow", "job", "held"),
+        [
+            pytest.param(
+                {"env": _SECRET},
+                _job_with(),
+                ["the workflow outside its jobs"],
+                id="workflow-env",
+            ),
+            pytest.param(
+                {},
+                {"env": _SECRET, **_job_with()},
+                ["the job outside its steps"],
+                id="job-env",
+            ),
+            pytest.param(
+                {}, _job_with(env=_SECRET), [f"step {_GGSHIELD_STEP!r}"], id="step-env"
+            ),
+            pytest.param(
+                {},
+                _job_with(run="export GITGUARDIAN_API_KEY=x"),
+                [f"step {_GGSHIELD_STEP!r}"],
+                id="step-script",
+            ),
+            pytest.param(
+                {},
+                _job_with(env={**_DUMMY, "GITGUARDIAN_INSTANCE": "https://a.invalid"}),
+                [f"step {_GGSHIELD_STEP!r}"],
+                id="dummy-with-another-setting",
+            ),
+            pytest.param(
+                {},
+                {"env": _DUMMY, **_job_with()},
+                ["the job outside its steps"],
+                id="dummy-in-job-env",
+            ),
+            pytest.param({}, _job_with(env=_DUMMY), [], id="dummy-in-step-env"),
+        ],
+    )
+    def test_a_key_is_found_in_the_scope_that_holds_it(self, workflow, job, held):
+        assert _gitguardian_holdings(workflow, job) == held

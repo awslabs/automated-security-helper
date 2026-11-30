@@ -223,8 +223,19 @@ def test_the_community_index_modules_exist() -> None:
     modules = set(re.findall(r"`(ash_[a-z0-9_]+_plugins)`", text))
     assert modules, "the page names no plugin module: the probe found nothing"
     # The opening aside names the AWS reporters' module on purpose, to say it is not
-    # an alpha plugin: the page keeps saying so.
+    # an alpha plugin: the page keeps saying so, and what it says holds. The registry
+    # ships no alpha scanner from that package, and the package loads only when a
+    # scan names it, as an alpha plugin does.
+    from automated_security_helper.plugins.enablement import loads_unnamed
+
+    assert_on_page(
+        COMMUNITY_INDEX,
+        "The `ash_aws_plugins` reporters load the same opt-in way but are not alpha "
+        "plugins (see AWS reporters).",
+    )
     assert "ash_aws_plugins" in modules, sorted(modules)
+    assert "ash_aws_plugins" not in alpha_scanners().values(), sorted(alpha_scanners())
+    assert not loads_unnamed("automated_security_helper.plugin_modules.ash_aws_plugins")
     for module in sorted(modules):
         assert (PLUGIN_MODULES / module / "__init__.py").is_file(), module
     # An entry that names a module names the one its own scanner ships in.

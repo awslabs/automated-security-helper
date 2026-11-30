@@ -630,6 +630,26 @@ class TestAnOffHostClassTheEngineLeftOutOfTheScan:
         """Control, green before and after the change."""
         assert _compute_exit_code(left_out, _options_of(tmp_path, gate=False)) == 0
 
+    def test_a_class_with_bases_from_two_packages_is_recorded_with_both_sends(
+        self, tmp_path
+    ):
+        """A class that derives from classes of two off-host packages sends what each
+        of them sends, so the record gives both reasons, in the order of its bases."""
+        kics = _class("KicsScanner", f"{OFF_HOST_MODULE}.kics_scanner")
+        snyk = _class("SnykCodeScanner", f"{SNYK_MODULE}.snyk_code_scanner")
+        both = _class("AcmeBoth", ACME_MODULE, kics, snyk)
+
+        results = _scan_after_the_engines_moves(
+            tmp_path, _tree_config_naming(), plugins={"scanner": [both]}
+        )
+
+        sends = "; ".join(
+            OFF_HOST_PLUGIN_SENDS[package] for package in (OFF_HOST_MODULE, SNYK_MODULE)
+        )
+        assert results.metadata.dropped_plugin_modules == {ACME_MODULE: sends}
+        found = scan_incompleteness(results, gate=True)
+        assert found.dropped_plugin_modules == ((ACME_MODULE, sends),)
+
     def test_a_class_a_trusted_module_covers_reads_complete(self, tmp_path, offered):
         """Control, green before and after the change: the same class, with its
         module named as the operator's, is kept, recorded nowhere, and the chain
@@ -815,6 +835,32 @@ class TestAModuleTheOperatorAlsoNamesIsNoDrop:
         assert recorded == {"<value>": OFF_HOST_PLUGIN_SENDS[SNYK_MODULE]}
         assert OFF_HOST_MODULE not in str(recorded)
         assert SNYK_MODULE not in str(recorded)
+
+    def test_a_key_two_environment_read_entries_share_goes_only_when_both_are_named(
+        self, tmp_path, monkeypatch
+    ):
+        """Two drops of one package, each read from the environment, share one key of
+        the record. The key goes when the operator names every module behind it, and
+        a module the operator does not name keeps it."""
+        submodule = f"{OFF_HOST_MODULE}.kics_scanner"
+        monkeypatch.setenv("ASH_TEST_FIRST_MODULE", OFF_HOST_MODULE)
+        monkeypatch.setenv("ASH_TEST_SECOND_MODULE", submodule)
+
+        one = _scan_after_the_engines_moves(
+            tmp_path / "one", _TREE_READING_TWO, operator_modules=[OFF_HOST_MODULE]
+        )
+        both = _scan_after_the_engines_moves(
+            tmp_path / "both",
+            _TREE_READING_TWO,
+            operator_modules=[OFF_HOST_MODULE, submodule],
+        )
+
+        assert one.metadata.dropped_plugin_modules == {
+            "<value>": OFF_HOST_PLUGIN_SENDS[OFF_HOST_MODULE]
+        }
+        assert _compute_exit_code(one, _options_of(tmp_path / "one", gate=True)) == 1
+        assert not getattr(both.metadata, "dropped_plugin_modules", {})
+        assert _compute_exit_code(both, _options_of(tmp_path / "both", gate=True)) == 0
 
     def test_the_same_tree_without_the_operator_naming_it_still_fails_the_gate(
         self, tmp_path

@@ -23073,9 +23073,9 @@ def test_the_plugins_overview_names_each_plugin_that_is_off_when_loaded() -> Non
 
 
 @pytest.mark.unit
-def test_the_opt_in_plugins_are_the_ones_the_enablement_registry_says_load_only_when_named() -> (
-    None
-):
+def test_the_opt_in_plugins_are_the_ones_the_enablement_registry_says_load_only_when_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Control for the test above: its set of opt-in plugins comes from the registry.
 
     Every module under ``plugin_modules`` is either one a scan loads unnamed or one
@@ -23086,6 +23086,8 @@ def test_the_opt_in_plugins_are_the_ones_the_enablement_registry_says_load_only_
     ``loads_unnamed``, whatever the module is called.
     """
     import automated_security_helper.plugin_modules as plugin_modules
+    from automated_security_helper.plugin_manifests import scanner_manifests
+    from automated_security_helper.plugins import enablement
     from automated_security_helper.plugins.enablement import (
         loads_unnamed,
         modules_needing_naming,
@@ -23113,6 +23115,46 @@ def test_the_opt_in_plugins_are_the_ones_the_enablement_registry_says_load_only_
     }
     assert ("ASH_REPORTERS", "s3") in opt_in, sorted(opt_in)
     assert opt_in < every, "the unnamed modules' plugins are left out of the opt-in set"
+
+    # The claim itself: the opt-in set is the plugins of the modules that do not load
+    # unnamed, module by module, as ``loads_unnamed`` answers for each of them.
+    attributes = ("ASH_SCANNERS", "ASH_REPORTERS", "ASH_CONVERTERS")
+
+    def declared_by(module_path: str) -> Set[Tuple[str, str]]:
+        imported = importlib.import_module(module_path)
+        found: Set[Tuple[str, str]] = set()
+        for attribute in attributes:
+            for plugin in getattr(imported, attribute, []):
+                config_class = typing.get_args(
+                    plugin.model_fields["config"].annotation
+                )[0]
+                found.add((attribute, config_class.model_fields["name"].default))
+        return found
+
+    assert opt_in == set().union(
+        *(declared_by(module) for module in sorted(modules - unnamed))
+    )
+    # And it follows the registry, whatever any module is called: when the registry
+    # says one more module loads unnamed, that module's plugins leave the opt-in set
+    # and no other plugin does.
+    mover = modules_needing_naming()[0]
+    flipped = tuple(
+        manifest.model_copy(update={"default_enabled": True})
+        if manifest.plugin_module == mover
+        else manifest
+        for manifest in scanner_manifests()
+    )
+    monkeypatch.setattr(enablement, "scanner_manifests", lambda: flipped)
+    assert loads_unnamed(mover), "the registry change did not reach loads_unnamed"
+    opt_in_after = {
+        (attribute, name)
+        for attribute in attributes
+        for name in _shipped_plugin_configs(attribute, opt_in_only=True)
+    }
+    assert opt_in_after == set().union(
+        *(declared_by(module) for module in sorted(modules - unnamed - {mover}))
+    )
+    assert opt_in_after < opt_in, "the module that now loads unnamed left nothing"
 
 
 # --------------------------------------------------------------------------- #
