@@ -1,12 +1,13 @@
 """The scanner status summary names every entry or value it cannot read.
 
 The summary lists each scanner ASH considered, with the ones that did not run.
-An entry that is not an object, a flag it cannot read, a reason that is not
-text, a document that is not an object and a repeated key are said once per
-version of the file, and the other scanners' entries are unchanged. A file it
-cannot read as UTF-8 JSON (bytes that are not UTF-8, text that does not parse),
-a link and a named pipe read as empty here and say nothing of their own: the
-other view of the same file names them.
+An entry that is not an object, a flag it cannot read, a dependency flag that a
+missing scanner does not record, a reason that is not text, a document that is
+not an object and a repeated key are said once per version of the file, and the
+other scanners' entries are unchanged. A file it cannot read as UTF-8 JSON
+(bytes that are not UTF-8, text that does not parse), a link and a named pipe
+read as empty here and say nothing of their own: the other view of the same
+file names them.
 """
 
 import os
@@ -240,6 +241,59 @@ def test_a_flag_that_is_out_of_range_on_a_scanner_that_ran_reads_as_satisfied(
         "dependencies_satisfied of scanner_results['bandit']",
         "reads it as True",
     )
+
+
+def test_a_missing_scanner_with_no_dependency_flag_reads_as_missing_dependencies(
+    tmp_path, capture
+):
+    expected = control(tmp_path)
+    capture.clear()
+    mutated = without_member(
+        SUMMARY_DOCUMENT, "/scanner_results/grype/dependencies_satisfied"
+    )
+    got, path, out = summary_of(tmp_path / "case", mutated)
+    assert got["scanner_statuses"]["grype"]["dependencies_satisfied"] is False
+    assert got["skipped_scanners"][0]["reason"] == "missing_dependencies"
+    # Every other entry, and this one's detail, read as the control reads them.
+    assert got == expected
+    # A second poll of the same version of the file says nothing more.
+    assert scan_tracking.summarize_scanner_statuses(out) == expected
+    warnings = ash_warnings(capture)
+    assert len(warnings) == 1, [record.getMessage() for record in warnings]
+    assert_ash_warning_naming(
+        capture,
+        str(path),
+        "dependencies_satisfied of scanner_results['grype']",
+        "is not recorded",
+        "reads it as False",
+    )
+
+
+@pytest.mark.parametrize(
+    "scanner, status",
+    [
+        pytest.param("bandit", "PASSED", id="passed"),
+        pytest.param("bandit", "FAILED", id="failed"),
+        pytest.param("checkov", "SKIPPED", id="skipped"),
+        pytest.param("bandit", 7, id="a-status-that-is-not-text"),
+    ],
+)
+def test_an_absent_dependency_flag_on_any_other_status_reads_as_satisfied(
+    tmp_path, capture, scanner, status
+):
+    recorded = with_value_at(
+        SUMMARY_DOCUMENT, f"/scanner_results/{scanner}/status", status
+    )
+    expected, _path, _out = summary_of(tmp_path / "recorded", recorded)
+    capture.clear()
+    absent = without_member(
+        recorded, f"/scanner_results/{scanner}/dependencies_satisfied"
+    )
+    got, _path, out = summary_of(tmp_path / "absent", absent)
+    assert got["scanner_statuses"][scanner]["dependencies_satisfied"] is True
+    assert got == expected
+    assert scan_tracking.summarize_scanner_statuses(out) == expected
+    assert_no_ash_warning(capture)
 
 
 def test_a_very_long_reason_is_kept(tmp_path, capture):
