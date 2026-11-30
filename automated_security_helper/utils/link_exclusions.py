@@ -44,7 +44,12 @@ allows (``get_scan_set.file_links_leaving_tree`` is the walk they share):
   includes a link under a skipped directory: the tool's option for skipping reaches
   its walk and not a path it builds, so a link outside that directory which leads
   into it gives the link another name, and that name is put to the rule unless it
-  too lies under the skipped directory. The search ends on a link loop and is
+  too lies under the skipped directory. A name under the skipped directory is not
+  put to the rule, but the search goes on from it: a link outside the directory that
+  leads into it gives that name a further name, and that one is put to the rule. A
+  link that writes its destination in another case than the walk lists the directory
+  in, on a volume that ignores case, leads to that directory all the same, and its
+  paths are built from the name the walk lists. The search ends on a link loop and is
   bounded by ``MAX_LINK_DEPTH`` and ``MAX_REACHING_PATHS``: a tree over either bound
   is refused for that tool, with the bound named.
   On Windows two of the tools that follow no link elsewhere can enter one: a junction
@@ -92,6 +97,7 @@ from automated_security_helper.utils.get_scan_set import (
     file_links_leaving_tree,
 )
 from automated_security_helper.utils.log import ASH_LOGGER
+from automated_security_helper.utils.output_dir_links import same_by_identity
 from automated_security_helper.utils.scanned_tree import (
     REASON_LINK_LEAVES_TREE,
     resolves_inside,
@@ -251,9 +257,10 @@ LinkReader = Callable[[LinkLeavingTree, Path], bool]
 #: pass through one more is not followed, and the tool refuses the target.
 MAX_LINK_DEPTH = 16
 
-#: The most paths, over one target, that ``reachable_link_refusal`` puts to a tool
-#: beyond the one where the walk found each link. The one past it is not followed,
-#: and the tool refuses the target.
+#: The most paths, over one target, that ``reachable_link_refusal`` builds beyond the
+#: one where the walk found each link: those it puts to a tool and those under a
+#: skipped directory, which it builds to follow a chain through them and puts to
+#: none. The one past it is not followed, and the tool refuses the target.
 MAX_REACHING_PATHS = 20000
 
 
@@ -389,7 +396,10 @@ class _PathsThroughLinks:
     def to(self, path: str, skipped: Sequence[str] = ()) -> Iterator[str]:
         """Every other path ``path`` is reached by, the paths of fewer links first.
 
-        A path under one of ``skipped`` is neither returned nor followed.
+        A path under one of ``skipped`` is not returned, since the tool never opens it,
+        but the chain goes on through it: the path is built, counted against both
+        bounds and followed like any other, and a link outside ``skipped`` that leads
+        into a directory above it gives the path the tool reads.
 
         Raises:
             ReachingPathsLimit: A chain would pass through more than
@@ -408,8 +418,6 @@ class _PathsThroughLinks:
                         reached = f"{link}/{below}"
                         if link in entered or reached in seen:
                             continue
-                        if _under_a_directory(reached, skipped):
-                            continue
                         if len(entered) >= MAX_LINK_DEPTH:
                             raise ReachingPathsLimit(
                                 "a chain of more links than ASH follows "
@@ -423,7 +431,11 @@ class _PathsThroughLinks:
                             )
                         seen.add(reached)
                         following.append((reached, entered | {link}))
-                        yield reached
+                        # A path under a skipped directory is not one the tool
+                        # reads, but a link outside the directory can lead into it,
+                        # so the chain goes on through the path.
+                        if not _under_a_directory(reached, skipped):
+                            yield reached
             frontier = following
 
 
@@ -480,7 +492,11 @@ def reachable_link_refusal(
             reaches its walk and not a path it builds, so a link under one is still
             searched for through ``through_directory_links``: a link outside the
             directory that leads into it gives the link another path, and that path
-            is put to ``reaches``.
+            is put to ``reaches``. A path under one is built all the same, counted
+            against both bounds and followed, since a link outside the skipped
+            directory can lead into it: with ``skipped/hop`` leading to ``real`` and
+            ``alias`` to ``skipped``, the link ``real/leak`` is read as
+            ``alias/hop/leak``.
         through_directory_links: Whether the tool follows links to directories
             inside ``target``.
     """
@@ -548,6 +564,36 @@ def walked_files(target: str | Path) -> tuple[List[str], List[str]]:
     return sorted(files), links
 
 
+def _spelled_as_the_walk_lists(
+    target: str | Path, found: Dict[str, str], walked: Collection[str]
+) -> Dict[str, str]:
+    """``found`` with each destination spelled as the walk lists its directory.
+
+    ``walked`` is every directory the walk entered, below ``target``. A destination
+    that is one of them is left as it is. Any other is looked for among the walked
+    directories that differ from it in letter case alone, and takes the spelling of
+    the one the link opens, by device and inode (``same_by_identity``, which is False
+    for a path that does not exist and on a file system that reports no inode
+    numbers). It stays as the link writes it when the link opens none of them, as when
+    the walk could not list the directory it leads into.
+    """
+    unlisted = [link for link, leads_to in found.items() if leads_to not in walked]
+    if not unlisted:
+        return found
+    by_letters: Dict[str, List[str]] = {}
+    for directory in walked:
+        by_letters.setdefault(directory.casefold(), []).append(directory)
+    root = os.fspath(target)
+    spelled = dict(found)
+    for link in unlisted:
+        here = os.path.join(root, link)
+        for directory in by_letters.get(found[link].casefold(), ()):
+            if same_by_identity(here, os.path.join(root, directory)):
+                spelled[link] = directory
+                break
+    return spelled
+
+
 def inside_tree_directory_links(target: str | Path) -> Dict[str, str]:
     """Every link to a directory below ``target`` whose target stays inside it, and
     where each leads, sorted by the link.
@@ -557,6 +603,16 @@ def inside_tree_directory_links(target: str | Path) -> Dict[str, str]:
     tool that follows inside-tree directory links (syft) reads files behind. Each
     key is the link and its value the directory it leads to, with every link
     resolved; both relative to ``target`` and ``/``-joined.
+
+    The directory is spelled as the walk lists it. ``os.path.realpath`` resolves a
+    link by the text it was written with, so on a volume that ignores case (the macOS
+    default) a link written ``LIB`` leads to the directory listed as ``lib`` and
+    comes back as ``LIB``, which no path the walk builds (``_PathsThroughLinks``) and
+    no name the walk lists (``ignored_entries``) has. A destination the walk did not
+    list is spelled as the listed directory that differs from it in letter case
+    alone and that the link opens, by device and inode (``same_by_identity``); it
+    stays as the link writes it when there is none, and on a file system that
+    reports no inode numbers.
 
     A Windows junction is a link to a directory here, as it is to that walk
     (``get_scan_set._entry_is_link_to_directory``, which asks ``os.path.isjunction``
@@ -571,6 +627,7 @@ def inside_tree_directory_links(target: str | Path) -> Dict[str, str]:
     """
     real_target = os.path.realpath(target)
     found: Dict[str, str] = {}
+    walked: set[str] = set()
     pending = [(os.fspath(target), "")]
     while pending:
         directory, prefix = pending.pop()
@@ -592,9 +649,10 @@ def inside_tree_directory_links(target: str | Path) -> Dict[str, str]:
                         found[relative] = leads_to.replace(os.sep, "/")
                 elif entry.is_dir(follow_symlinks=False):
                     pending.append((entry.path, f"{relative}/"))
+                    walked.add(relative)
             except OSError:
                 continue
-    return dict(sorted(found.items()))
+    return dict(sorted(_spelled_as_the_walk_lists(target, found, walked).items()))
 
 
 def ignored_entries(
