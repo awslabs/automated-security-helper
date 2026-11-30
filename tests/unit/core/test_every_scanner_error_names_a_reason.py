@@ -80,7 +80,7 @@ EXEMPT_FILES = {
 #: reasons there, and each count is lowered in the same change; a file with none left
 #: is removed. A count that rises lets a new raise without a reason in, so it fails.
 PENDING_FILES: dict[str, int] = {
-    "base/scanner_plugin.py": 19,
+    "base/scanner_plugin.py": 18,
     "plugin_modules/ash_builtin/scanners/gitleaks_scanner.py": 15,
     "plugin_modules/ash_builtin/scanners/checkov_scanner.py": 4,
     "plugin_modules/ash_builtin/scanners/actionlint_scanner.py": 20,
