@@ -687,9 +687,10 @@ def convert_guarddog_scan_result(
     the path of the field in GuardDog's JSON.
 
     A document whose ``risks`` is neither null nor a list raises ``ValueError``. The
-    reading step (``_scan_package``, ``_verify_manifest``) refuses such a document
-    before it gets here, so a caller that skips the step gets the refusal and not a
-    report whose correlated matches are graded lower.
+    reading step refuses such a document before it gets here: ``_scan_package``
+    fails the target in a scan, and in a verify ``_verify_manifest`` names the
+    problem and the scan loop skips the entry. A caller that skips the step gets
+    the refusal and not a report whose correlated matches are graded lower.
     """
     if _risks_are_not_a_list(document):
         raise ValueError(
@@ -955,8 +956,9 @@ def _risks_are_not_a_list(document: Dict[str, Any]) -> bool:
     severity it graded. A value of another kind (an object, a string, a number,
     ``false``, zero, an empty string) is not that list. Read as an empty one, it
     would report the same matches again at the lower level an uncorrelated match
-    gets, so the reading step refuses the document (``_scan_package`` and
-    ``_verify_manifest``) and the converter never sees one.
+    gets, so the reading step refuses the document (``_scan_package`` fails the
+    target; ``_verify_manifest`` names the problem and the scan loop skips the
+    entry) and the converter never sees one.
     """
     risks = document.get("risks")
     return risks is not None and not isinstance(risks, list)

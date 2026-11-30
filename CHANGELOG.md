@@ -339,7 +339,14 @@
   string and an empty object, which were read as no copies without being counted. The
   lists in a pnpm or yarn advisory (the CWE ids, the installed copies and the paths to
   a copy) are read the same way: a value that is not a list is dropped and counted, and
-  the advisory is kept.
+  the advisory is kept. A CWE id written as one string is that one id, and an empty
+  string is no id, with nothing dropped or counted.
+
+- **guarddog now fails a target whose document has a `risks` that is neither `null` nor
+  a list, instead of reading the document with no risks.** Read that way, every match
+  GuardDog had correlated into a threat was reported again at the lower level of an
+  uncorrelated one. The target counts as failed (`targets_failed`), and in a `verify`
+  the dependency's entry is a problem and is not converted.
 
 - **`Invoke-ASH` now matches `./ash` and the `ash` CLI on two container-run details.**
   It passes `GITHUB_ACTIONS`, `TF_BUILD` and `TEAMCITY_VERSION` into the container when
