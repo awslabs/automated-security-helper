@@ -804,15 +804,84 @@ def test_guarddog_tactics_that_are_not_a_list_are_left_out(tactics):
     assert _pointers(record) == ["risks/0/mitre_tactics"]
 
 
-@pytest.mark.parametrize("risks", [5, "text", {"a": 1}], ids=["int", "text", "object"])
-def test_guarddog_risks_that_are_not_a_list_leave_the_matches(risks):
+#: What ``risks`` can hold that is neither null nor a list.
+_RISKS_NOT_A_LIST = [
+    pytest.param(5, id="int"),
+    pytest.param("text", id="text"),
+    pytest.param({"a": 1}, id="object"),
+    pytest.param(True, id="true"),
+    pytest.param(0, id="zero"),
+    pytest.param(False, id="false"),
+    pytest.param("", id="empty-text"),
+    pytest.param({}, id="empty-object"),
+]
+
+
+@pytest.mark.parametrize("risks", _RISKS_NOT_A_LIST)
+def test_guarddog_risks_that_are_not_a_list_are_refused(risks):
+    """GuardDog's risks correlate the source-code matches into the findings it grades
+    HIGH or MEDIUM. With the risks emptied, every such match is reported as an
+    uncorrelated one, at LOW, which is lower than the level GuardDog gave it, and a
+    repair never changes a finding's level. So the converter refuses the document, and
+    notes nothing: the reading step fails the target before it gets here (see the scan
+    and verify tests in test_guarddog_scanner.py)."""
     record = IngestRecord()
 
-    results = _guarddog(_guarddog_with(lambda d: d.update(risks=risks)), record)
+    with pytest.raises(ValueError, match="risks is not a list"):
+        _guarddog(_guarddog_with(lambda d: d.update(risks=risks)), record)
+
+    assert record.is_empty
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(lambda d: d.update(risks=None), id="null"),
+        pytest.param(lambda d: d.update(risks=[]), id="empty-list"),
+        pytest.param(lambda d: d.pop("risks"), id="missing"),
+    ],
+)
+def test_guarddog_risks_that_are_null_empty_or_missing_are_no_risks(change):
+    """No risk is the shape GuardDog writes for a package it found nothing to correlate
+    in: the matches are reported as uncorrelated ones, with no note."""
+    record = IngestRecord()
+
+    results = _guarddog(_guarddog_with(change), record)
 
     assert len(results) > 0
-    assert _changes(record) == {("dropped", "risks_unreadable"): 1}
-    assert _pointers(record) == ["risks"]
+    assert record.is_empty
+
+
+@pytest.mark.parametrize(
+    "risks",
+    [
+        pytest.param(None, id="null"),
+        pytest.param([], id="empty-list"),
+        pytest.param(_GUARDDOG["risks"], id="the-captures-risks"),
+        *_RISKS_NOT_A_LIST,
+    ],
+)
+def test_guarddog_the_converter_refuses_what_the_reading_step_refuses(risks):
+    """The reading step and the converter are one contract: a document the step would
+    fail the target for is one the converter refuses, with the one message, and no
+    other document is refused."""
+    from automated_security_helper.plugin_modules.ash_guarddog_plugins.guarddog_scanner import (
+        _risks_not_a_list,
+    )
+
+    document = _guarddog_with(lambda d: d.update(risks=risks))
+
+    try:
+        _guarddog(document)
+    except ValueError as refusal:
+        refused = True
+        assert str(refusal) == (
+            "risks is not a list; the reading step refuses such a document"
+        )
+    else:
+        refused = False
+
+    assert refused == _risks_not_a_list(document)
 
 
 # --------------------------------------------------------------------------- #

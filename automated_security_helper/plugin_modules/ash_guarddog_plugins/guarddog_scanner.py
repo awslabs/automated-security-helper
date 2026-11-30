@@ -636,6 +636,22 @@ def _make_result(
     return result, key, severity
 
 
+#: Why a document whose ``risks`` is neither null nor a list is not read. GuardDog's
+#: risks correlate its source-code matches into the findings it grades HIGH or
+#: MEDIUM. Without them every such match would be reported as an uncorrelated one, at
+#: LOW, which is lower than the level GuardDog gave it, and a repair never changes a
+#: finding's level (``scanner_output_ingest``). So the reading step fails the target.
+_RISKS_NOT_A_LIST = (
+    "printed JSON whose risks is not a list, so its matches cannot be graded"
+)
+
+
+def _risks_not_a_list(document: Dict[str, Any]) -> bool:
+    """Whether *document* holds a ``risks`` that is neither null nor a list."""
+    risks = document.get("risks")
+    return risks is not None and not isinstance(risks, list)
+
+
 def convert_guarddog_scan_result(
     document: Dict[str, Any],
     *,
@@ -679,17 +695,24 @@ def convert_guarddog_scan_result(
     the place ``threat_location`` gives, and a file name that is not valid Unicode
     is fingerprinted as it is. Each is noted on *record*, when one is given, with
     the path of the field in GuardDog's JSON.
+
+    A document whose ``risks`` is neither null nor a list is refused with a
+    ``ValueError``, before anything is converted. The reading step fails that
+    target first (``_scan_package``, ``_verify_manifest``), so no caller reaches
+    the refusal: without its risks, the matches they correlate would be reported as
+    uncorrelated ones, at LOW, below the level GuardDog gave them.
     """
+    if _risks_not_a_list(document):
+        raise ValueError(
+            "risks is not a list; the reading step refuses such a document"
+        )
     out = _Converted()
     # A caller that wants no record gets one that is thrown away.
     ingest = record if record is not None else IngestRecord()
     results_by_rule = document.get("results") or {}
     if not isinstance(results_by_rule, dict):
         results_by_rule = {}
-    raw_risks = document.get("risks")
-    if raw_risks and not isinstance(raw_risks, list):
-        ingest.note("dropped", "risks_unreadable", ("risks",))
-    risks = raw_risks if isinstance(raw_risks, list) else []
+    risks = document.get("risks") or []
 
     def consumed_key(rule_id: str, location: Any, code: Any) -> Tuple[Any, ...]:
         """What says a risk used a match: the rule and where and what it matched,
@@ -1813,7 +1836,11 @@ class GuardDogScanner(ScannerPluginBase[GuardDogScannerConfig]):
     def _scan_package(
         self, target: _Target, staging: Path, invocation_dir: Path
     ) -> Tuple[Dict[str, Any] | None, str | None]:
-        """Run ``scan`` on one staged package root; (document, failure reason)."""
+        """Run ``scan`` on one staged package root; (document, failure reason).
+
+        A document whose ``risks`` is neither null nor a list is not returned: its
+        matches cannot be graded, so the target fails.
+        """
         base = self._guarddog_argv(
             [target.ecosystem, "scan", staging.as_posix(), "--output-format", "json"]
         )
@@ -1874,6 +1901,8 @@ class GuardDogScanner(ScannerPluginBase[GuardDogScannerConfig]):
             return None, f"printed output that is not JSON ({exc})"
         if not isinstance(document, dict):
             return None, "printed JSON that is not a scan result object"
+        if _risks_not_a_list(document):
+            return None, _RISKS_NOT_A_LIST
         errors = guarddog_errors(document)
         if errors:
             joined = "; ".join(f"{k}: {v}" for k, v in sorted(errors.items()))
@@ -1883,7 +1912,11 @@ class GuardDogScanner(ScannerPluginBase[GuardDogScannerConfig]):
     def _verify_manifest(
         self, target: _Target, invocation_dir: Path
     ) -> Tuple[List[Dict[str, Any]] | None, str | None]:
-        """Run ``verify`` on one manifest; (entries, failure reason)."""
+        """Run ``verify`` on one manifest; (entries, failure reason).
+
+        A dependency whose result holds a ``risks`` that is neither null nor a list
+        is named in the failure reason, and its entry is not converted.
+        """
         argv = self._guarddog_argv(
             [
                 target.ecosystem,
@@ -1922,6 +1955,8 @@ class GuardDogScanner(ScannerPluginBase[GuardDogScannerConfig]):
             )
             for key, value in guarddog_errors(result).items():
                 problems.append(f"{entry.get('dependency')}: {key}: {value}")
+            if _risks_not_a_list(result):
+                problems.append(f"{entry.get('dependency')}: {_RISKS_NOT_A_LIST}")
         if problems:
             # Kept as a failure even with entries present: a dependency GuardDog
             # could not fetch or analyze is one it did not check.
@@ -2133,8 +2168,12 @@ class GuardDogScanner(ScannerPluginBase[GuardDogScannerConfig]):
                 except OSError:
                     manifest_text = ""
                 for entry_index, entry in enumerate(entries):
-                    if not isinstance(entry, dict) or not isinstance(
-                        entry.get("result"), dict
+                    # A dependency whose risks cannot be read is a failure already
+                    # (_verify_manifest): its matches are not graded here at LOW.
+                    if (
+                        not isinstance(entry, dict)
+                        or not isinstance(entry.get("result"), dict)
+                        or _risks_not_a_list(entry["result"])
                     ):
                         continue
                     name = str(entry.get("dependency") or "")
