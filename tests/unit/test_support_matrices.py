@@ -1414,16 +1414,27 @@ def test_a_second_source_for_a_matrix_no_page_renders_is_a_failure(tmp_path):
 
 
 @pytest.mark.unit
-def test_the_gate_runs_the_self_test_and_every_second_source():
+def test_the_gate_registers_the_support_title_to_check_support_matrices():
+    """The support title must be registered to the function that runs both halves.
+
+    The registry is read by name. A title registered to another check leaves
+    ``check_support_matrices`` unrun while every title still reads right, so the name
+    the support title is registered to is compared, and the gate must define it.
+    """
     module = gate()
-    assert callable(module.check_support_matrices)
-    names = [title for title, _check in _gate_checks(module)]
-    assert any("support" in title.lower() for title in names), names
+    registered = _gate_checks(module)
+    support = [name for title, name in registered if "support" in title.lower()]
+    assert support == ["check_support_matrices"], registered
+    assert callable(getattr(module, "check_support_matrices", None))
 
 
 def _gate_checks(module):
-    """The (title, function) pairs of the gate's registry, read from its source."""
-    tree = ast.parse((SCRIPTS / "verify_docs_freshness.py").read_text(encoding="utf-8"))
+    """The (title, function name) pairs of the gate's registry, read from its source.
+
+    The source is the file ``module`` was loaded from, so the names are those of the
+    module a test goes on to look them up on.
+    """
+    tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
     found = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign) and any(
