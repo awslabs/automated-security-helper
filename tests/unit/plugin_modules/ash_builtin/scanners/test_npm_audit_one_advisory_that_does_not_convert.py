@@ -1,20 +1,20 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""One advisory npm-audit cannot convert is left out, and the rest of the report is read.
+"""An advisory the SARIF model refuses is left out; the rest of the report is read.
 
-The scanner reads a report from npm, yarn or pnpm and builds SARIF from it. A part
-of one advisory that is not the shape the tool writes (a number where the CWE list
-is, a number where the installed copies are) used to raise while the advisory's
-record was built, and every lockfile's findings were lost with it. The advisory is
-now left out and counted on the scanner's record (``output_ingest_record``), and
-the report's other advisories are converted.
+The scanner reads a report from npm, yarn or pnpm and builds SARIF from it. When
+the model refuses the rule or a result of one advisory (building it raises), that
+advisory is left out and counted on the scanner's record (``output_ingest_record``),
+and the report's other advisories are converted. Before, the raise ended the
+conversion and every lockfile's findings were lost with it.
 
-A part that is an object or a string where the tool writes a list did not raise:
-it was read as the object's keys, or as one item for each character, and the
-advisory was kept. It is still kept. The part is dropped, since the advisory's
-level, rule, location and message come from none of these parts, and the drop is
-counted on the record as a repair, so the finding stays and the row is graded on
-it.
+A part of an advisory that is not a list where the tool writes one (a number,
+``true``, ``false``, zero, an object, a string, an empty string or an empty object)
+is not such a case. The advisory's level, rule, location and message come from none
+of these parts, so the part is dropped and counted on the record as a repair, the
+advisory is kept, and the row is graded on its finding. A string used to be read as
+one item for each character and an object as its keys. Null, an empty list and a
+missing key are no items, and nothing is noted.
 
 A rule that cannot be built also takes every installed copy of its advisory with
 it, and each copy is counted.
@@ -145,94 +145,95 @@ def _summary(scanner) -> dict:
     return summary
 
 
-class TestAdvisoryOfYarnAndPnpmThatDoesNotConvert:
-    @pytest.mark.parametrize(
-        "damage",
-        [
-            {"cwe": 79},
-            {"cwe": True},
-            {"findings": 5},
-            {"findings": True},
-            {"findings": [{"version": "1.0.0", "paths": 7}]},
-            {"findings": [{"version": "1.0.0", "paths": True}]},
-        ],
-        ids=[
-            "cwe_a_number",
-            "cwe_true",
-            "findings_a_number",
-            "findings_true",
-            "paths_a_number",
-            "paths_true",
-        ],
-    )
-    def test_a_pnpm_advisory_is_left_out_and_the_others_are_kept(self, scanner, damage):
-        """A number or ``true`` where the tool writes a list cannot be read as one,
-        or as anything else: it raised before the advisory's results could be made."""
-        report = {
-            "advisories": {
-                "1": _v1_advisory(1, **damage),
-                "2": _v1_advisory(2),
-                "3": _v1_advisory(3),
-            },
-            "metadata": {"vulnerabilities": {"high": 3}},
-        }
+THREE = ["package-1", "package-2", "package-3"]
 
-        sarif = scanner._convert_npm_audit_to_sarif(report, "/fake")
 
-        assert _packages(sarif.runs[0].results) == ["package-2", "package-3"]
-        summary = _summary(scanner)
-        assert (summary["left_out"], summary["results_read"]) == (1, 3)
-        assert "package-1" not in json.dumps(summary)
+def _three(first: dict) -> dict:
+    """A pnpm report of three advisories, *first* being the one under test."""
+    return {
+        "advisories": {"1": first, "2": _v1_advisory(2), "3": _v1_advisory(3)},
+        "metadata": {"vulnerabilities": {"high": 3}},
+    }
 
-    @pytest.mark.parametrize(
-        ("damage", "code"),
-        [
-            ({"cwe": {"id": 79}}, "cwe_unreadable"),
-            (
-                {"findings": {"0": {"version": "1.0.0", "paths": ["root>package-1"]}}},
-                "installed_versions_unreadable",
-            ),
-            ({"findings": "1.0.0"}, "installed_versions_unreadable"),
-            (
-                {"findings": [{"version": "1.0.0", "paths": {"0": "root>package-1"}}]},
-                "dependency_paths_unreadable",
-            ),
-            (
-                {"findings": [{"version": "1.0.0", "paths": "root>package-1"}]},
-                "dependency_paths_unreadable",
-            ),
-        ],
-        ids=[
-            "cwe_an_object",
-            "findings_an_object",
-            "findings_a_string",
-            "paths_an_object",
-            "paths_a_string",
-        ],
-    )
+
+def _result_of(results, package: str):
+    """The one result whose message names *package*."""
+    (result,) = (r for r in results if f" in {package} " in r.message.root.text)
+    return result
+
+
+def _paths_of(value) -> dict:
+    """The fields of an advisory whose one finding has *value* for its ``paths``."""
+    return {"findings": [{"version": "1.0.0", "paths": value}]}
+
+
+#: What each list part can hold when it is not a list, by the kind of value. The CWE
+#: table has no string: that part reads a string as one id, and an empty one as none.
+CWE_NOT_A_LIST = {
+    "an_object": {"id": 79},
+    "a_number": 79,
+    "true": True,
+    "false": False,
+    "zero": 0,
+    "an_empty_object": {},
+}
+FINDINGS_NOT_A_LIST = {
+    "an_object": {"0": {"version": "1.0.0", "paths": ["root>package-1"]}},
+    "a_string": "1.0.0",
+    "a_number": 5,
+    "true": True,
+    "false": False,
+    "zero": 0,
+    "an_empty_string": "",
+    "an_empty_object": {},
+}
+PATHS_NOT_A_LIST = {
+    "an_object": {"0": "root>package-1"},
+    "a_string": "root>package-1",
+    "a_number": 7,
+    "true": True,
+    "false": False,
+    "zero": 0,
+    "an_empty_string": "",
+    "an_empty_object": {},
+}
+
+#: Rows of (damage, the one drop the advisory's record notes for it).
+NOT_A_LIST = (
+    [
+        pytest.param({"cwe": value}, "cwe_unreadable", id=f"cwe_{kind}")
+        for kind, value in CWE_NOT_A_LIST.items()
+    ]
+    + [
+        pytest.param(
+            {"findings": value},
+            "installed_versions_unreadable",
+            id=f"findings_{kind}",
+        )
+        for kind, value in FINDINGS_NOT_A_LIST.items()
+    ]
+    + [
+        pytest.param(
+            _paths_of(value), "dependency_paths_unreadable", id=f"paths_{kind}"
+        )
+        for kind, value in PATHS_NOT_A_LIST.items()
+    ]
+)
+
+
+class TestAdvisoryOfYarnAndPnpm:
+    @pytest.mark.parametrize(("damage", "code"), NOT_A_LIST)
     def test_a_pnpm_advisory_with_a_part_that_is_not_a_list_is_kept_with_the_part_dropped(
         self, scanner, damage, code
     ):
         """None of these parts is read for the advisory's level, rule, location or
-        message, and the advisory was converted and kept before the part was
-        checked, so the part is dropped and counted as a repair. The advisory has
-        its result, as the npm 7 path gives it for the same cwe."""
-        report = {
-            "advisories": {
-                "1": _v1_advisory(1, **damage),
-                "2": _v1_advisory(2),
-                "3": _v1_advisory(3),
-            },
-            "metadata": {"vulnerabilities": {"high": 3}},
-        }
+        message, so the advisory is converted and kept, and the part is dropped and
+        counted once as a repair. Nothing the report held is named in the record."""
+        sarif = scanner._convert_npm_audit_to_sarif(
+            _three(_v1_advisory(1, **damage)), "/fake"
+        )
 
-        sarif = scanner._convert_npm_audit_to_sarif(report, "/fake")
-
-        assert _packages(sarif.runs[0].results) == [
-            "package-1",
-            "package-2",
-            "package-3",
-        ]
+        assert _packages(sarif.runs[0].results) == THREE
         summary = _summary(scanner)
         assert (summary["left_out"], summary["repaired"], summary["results_read"]) == (
             0,
@@ -241,6 +242,53 @@ class TestAdvisoryOfYarnAndPnpmThatDoesNotConvert:
         )
         assert summary["changes"] == [{"action": "dropped", "code": code, "count": 1}]
         assert "package-1" not in json.dumps(summary)
+
+    def test_control_a_cwe_that_is_one_string_is_one_id(self, scanner):
+        sarif = scanner._convert_npm_audit_to_sarif(
+            _three(_v1_advisory(1, cwe="CWE-79")), "/fake"
+        )
+
+        results = sarif.runs[0].results
+        assert _packages(results) == THREE
+        extra = _result_of(results, "package-1").properties.model_extra
+        assert extra["cwe"] == ["CWE-79"]
+        assert scanner._ingest_record.summary() is None
+
+    def test_control_an_empty_cwe_string_is_no_ids_with_nothing_noted(self, scanner):
+        sarif = scanner._convert_npm_audit_to_sarif(
+            _three(_v1_advisory(1, cwe="")), "/fake"
+        )
+
+        results = sarif.runs[0].results
+        assert _packages(results) == THREE
+        extra = _result_of(results, "package-1").properties.model_extra
+        assert extra["cwe"] == []
+        assert scanner._ingest_record.summary() is None
+
+    @pytest.mark.parametrize(
+        ("damage", "removed"),
+        [
+            pytest.param({"cwe": None}, (), id="cwe_null"),
+            pytest.param({"cwe": []}, (), id="cwe_empty"),
+            pytest.param({}, ("cwe",), id="cwe_missing"),
+            pytest.param({"findings": None}, (), id="findings_null"),
+            pytest.param({"findings": []}, (), id="findings_empty"),
+            pytest.param(_paths_of(None), (), id="paths_null"),
+            pytest.param(_paths_of([]), (), id="paths_empty"),
+            pytest.param({"findings": [{"version": "1.0.0"}]}, (), id="paths_missing"),
+        ],
+    )
+    def test_control_a_part_that_is_null_empty_or_missing_is_no_items_with_nothing_noted(
+        self, scanner, damage, removed
+    ):
+        advisory = _v1_advisory(1, **damage)
+        for key in removed:
+            del advisory[key]
+
+        sarif = scanner._convert_npm_audit_to_sarif(_three(advisory), "/fake")
+
+        assert _packages(sarif.runs[0].results) == THREE
+        assert scanner._ingest_record.summary() is None
 
     @pytest.mark.parametrize(
         "damage",
@@ -267,9 +315,9 @@ class TestAdvisoryOfYarnAndPnpmThatDoesNotConvert:
         self, scanner
     ):
         """yarn 1 writes the advisory once for each path that reaches it, and the
-        copies are merged into one record. A copy with a part dropped no longer
-        marks the merged advisory unreadable: it keeps it, and the repair is
-        counted once for that copy."""
+        copies are merged into one record. A copy with a part dropped marks nothing
+        unreadable and leaves nothing out: the merge carries its repair into the
+        record, the repair is counted once, and the merged advisory is kept."""
 
         def event(advisory: dict) -> str:
             return json.dumps({"type": "auditAdvisory", "data": {"advisory": advisory}})
@@ -316,9 +364,7 @@ class TestAdvisoryOfYarnAndPnpmThatDoesNotConvert:
             scanner._ingest_record.summary()["left_out"] == 0
         )
 
-    def test_a_yarn_1_advisory_that_does_not_convert_is_left_out_not_the_report(
-        self, scanner
-    ):
+    def test_a_yarn_1_advisory_with_a_part_that_is_not_a_list_is_kept(self, scanner):
         def event(advisory: dict) -> str:
             return json.dumps({"type": "auditAdvisory", "data": {"advisory": advisory}})
 
@@ -342,8 +388,9 @@ class TestAdvisoryOfYarnAndPnpmThatDoesNotConvert:
         assert reason is None
         assert report is not None
         sarif = scanner._convert_npm_audit_to_sarif(report, "/fake")
-        assert _packages(sarif.runs[0].results) == ["package-2"]
-        assert _summary(scanner)["left_out"] == 1
+        assert _packages(sarif.runs[0].results) == ["package-1", "package-2"]
+        summary = _summary(scanner)
+        assert (summary["left_out"], summary["repaired"]) == (0, 1)
 
     def test_a_record_that_raises_while_it_is_converted_is_taken_back_whole(
         self, scanner, monkeypatch
@@ -379,7 +426,9 @@ class TestAdvisoryOfYarnAndPnpmThatDoesNotConvert:
 
 class TestTheRowOfAnAdvisoryKeptWithAPartDropped:
     """A pnpm project whose one advisory has a part that is not a list, through the
-    executor: the row is graded on the advisory's finding, not on a result left out."""
+    executor: the row is graded on the advisory's finding, not on a result left out.
+    The control is an advisory the model refuses: it is left out, and the row is an
+    error."""
 
     @pytest.fixture
     def context(self, tmp_path, monkeypatch) -> PluginContext:
@@ -433,8 +482,11 @@ class TestTheRowOfAnAdvisoryKeptWithAPartDropped:
             )
         return row
 
-    def test_the_row_is_graded_on_the_finding(self, context):
-        row = self._row(context, _v1_advisory(1, cwe={"id": 79}))
+    @pytest.mark.parametrize(
+        "cwe", [{"id": 79}, 79], ids=["cwe_an_object", "cwe_a_number"]
+    )
+    def test_the_row_is_graded_on_the_finding(self, context, cwe):
+        row = self._row(context, _v1_advisory(1, cwe=cwe))
 
         assert row.status != ScannerStatus.ERROR, (row.status, row.errors)
         assert row.error_reason_code != ReasonCode.OUTPUT_LEFT_OUT
@@ -442,10 +494,24 @@ class TestTheRowOfAnAdvisoryKeptWithAPartDropped:
         assert row.output_left_out is not None
         assert (row.output_left_out.left_out, row.output_left_out.repaired) == (0, 1)
 
-    def test_control_an_advisory_that_cannot_be_read_makes_the_row_an_error(
-        self, context
+    def test_control_an_advisory_the_model_refuses_makes_the_row_an_error(
+        self, context, monkeypatch
     ):
-        row = self._row(context, _v1_advisory(1, cwe=79))
+        """The SARIF model refuses the one result of the advisory, so building it
+        raises. The advisory is left out, and a row with nothing else to grade is
+        an error."""
+        real = npm_audit_scanner.Result
+
+        def build(**fields):
+            if fields.get("properties") is not None and "package-1" in str(
+                fields["message"]
+            ):
+                raise ValueError("a result the model refuses")
+            return real(**fields)
+
+        monkeypatch.setattr(npm_audit_scanner, "Result", build)
+
+        row = self._row(context, _v1_advisory(1))
 
         assert row.status == ScannerStatus.ERROR, (row.status, row.errors)
         assert row.error_reason_code == ReasonCode.OUTPUT_LEFT_OUT

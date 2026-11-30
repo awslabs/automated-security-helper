@@ -1,6 +1,6 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""An npm 7 entry whose ``nodes`` is not a list is read as no copies, or left out.
+"""An npm 7 entry whose ``nodes`` is not a list is read as no copies and is kept.
 
 npm 7 and later write each entry of the report's ``vulnerabilities`` map with a
 ``nodes`` list: the lockfile keys of the package's installed copies. Four readers took
@@ -20,23 +20,23 @@ the result's ``package_path`` and fingerprint input: ``"node_modules/lodash"`` m
 results for each advisory and ``{"a": 1}`` one result at the path ``a``. Nothing was
 noted.
 
-A string or an object is now read as no copies, as ``null`` is: one result for each
-advisory, by package name, and one ``dropped`` note, ``nodes_unreadable``. A number or
-``true`` cannot be read as a list, so the entry is left out: no rule, no result and no
-root reference of a dependent comes from it, it is noted ``left_out`` with the kind of
-the error and counted once among the results read, a warning names the package and the
-field, and every other entry and lockfile is converted.
+A ``nodes`` that is not a list, and not null, is now read as no copies, as ``null`` is:
+the entry is kept and gives one result for each advisory, by package name, and one
+``dropped`` note, ``nodes_unreadable``, is made for the entry. That holds for a number,
+``true`` and ``false``, a string, an object, an empty string, an empty object and zero
+alike. No entry is left out for its ``nodes`` and no warning is logged for one, and
+every other entry and lockfile is converted as before.
 
 The four readers are called on their own, then the conversion, ``scan()`` over one
 lockfile, and ``scan()`` over two lockfiles with the value in either one. Controls: a
-list of paths, ``null``, an absent key, ``[]`` and the other empty values convert as
-before and note nothing; an item of the list that is not a path is still skipped with
-its warning; and results.json still holds the list the merge kept.
+list of paths, ``null``, an absent key and ``[]`` convert as before and note nothing; an
+item of the list that is not a path is still skipped with its warning; an entry that is
+not an object is still left out and counted; and results.json still holds the list the
+merge kept.
 """
 
 from __future__ import annotations
 
-import contextlib
 import json
 import logging
 from pathlib import Path
@@ -46,7 +46,6 @@ import pytest
 
 from automated_security_helper.base.plugin_context import PluginContext
 from automated_security_helper.config.default_config import get_default_config
-from automated_security_helper.core.exceptions import ScannerError
 from automated_security_helper.plugin_modules.ash_builtin.scanners import (
     npm_audit_scanner,
 )
@@ -54,7 +53,6 @@ from automated_security_helper.plugin_modules.ash_builtin.scanners.npm_audit_sca
     NpmAuditScanner,
     NpmAuditScannerConfig,
 )
-from automated_security_helper.schemas.sarif_schema_model import SarifReport
 from automated_security_helper.utils.log import ASH_LOGGER
 from automated_security_helper.utils.package_identity import identity_properties
 from tests.utils.aws_isolation import isolate_from_aws
@@ -69,9 +67,6 @@ RULE_LODASH = "GHSA-p6mc-m468-83gw"
 #: The one copy minimist lists in the reports below.
 MINIMIST_COPY = "node_modules/minimist"
 
-#: The code ``unreadable_code(TypeError())`` writes for an entry that is left out.
-LEFT_OUT_CODE = "result_unreadable:type_error"
-
 #: The pointer the record prints for an entry's ``nodes``. ``vulnerabilities`` is a
 #: field of the CycloneDX model, so it is kept; the package's name is the tool's own,
 #: so it is written ``*``; ``nodes`` is a field of a SARIF graph, so it is kept.
@@ -80,28 +75,28 @@ NODES_POINTER = "vulnerabilities/*/nodes"
 #: No ``nodes`` key at all, as against ``None``, which writes a null.
 _ABSENT = object()
 
-#: Values npm does not write for ``nodes``. A number or ``true`` cannot be read as a
-#: list at all; a string or an object can, but only as one copy for each character or
-#: key, which is not what npm meant.
-CANNOT_BE_READ = [
+#: Values npm does not write for ``nodes``. None of them is a list: each is read as no
+#: copies, dropped with one note, and the entry is kept. A number or ``true`` cannot be
+#: iterated; a string or an object can, but only as one copy for each character or key,
+#: which is not what npm meant; ``false``, zero, an empty string and an empty object
+#: were read as no copies with nothing noted.
+NOT_A_LIST = [
     pytest.param(5, id="a_number"),
     pytest.param(True, id="true"),
-]
-READ_AS_NO_COPIES = [
     pytest.param("node_modules/lodash", id="a_string"),
     pytest.param({"a": 1}, id="an_object"),
-]
-NOT_A_LIST = [*CANNOT_BE_READ, *READ_AS_NO_COPIES]
-
-#: Values that read as no copies before and after, with nothing noted.
-EMPTY = [
-    pytest.param(None, id="null"),
-    pytest.param(_ABSENT, id="absent"),
-    pytest.param([], id="an_empty_list"),
     pytest.param("", id="an_empty_string"),
     pytest.param({}, id="an_empty_object"),
     pytest.param(0, id="zero"),
     pytest.param(False, id="false"),
+]
+
+#: Values that are no items, with nothing noted: ``null``, an absent key and an empty
+#: list.
+EMPTY = [
+    pytest.param(None, id="null"),
+    pytest.param(_ABSENT, id="absent"),
+    pytest.param([], id="an_empty_list"),
 ]
 
 #: The lockfile that holds the value: the first one audited, or the second.
@@ -330,12 +325,14 @@ def _line_of(key) -> int:
 @pytest.mark.parametrize("nodes", NOT_A_LIST)
 def test_entry_nodes_reads_a_value_that_is_not_a_list_as_no_copies(nodes):
     """The copies an entry's results are reported against are ``[None]``, the package
-    by name, as for a null ``nodes``.
+    by name, as for a null ``nodes``, for every value of :data:`NOT_A_LIST`.
 
     Before, ``usable = [node for node in nodes if isinstance(node, str)]`` raised
     ``TypeError`` for a number or ``true``, and kept the 19 characters of the string
-    and the object's key ``a``, each of them a string. It fails if the container is
-    checked only in the conversion loop, so that this reader still iterates the value.
+    and the object's key ``a``, each of them a string; ``false``, zero, an empty
+    string and an empty object read as no copies before as well. It fails if the
+    container is checked only in the conversion loop, so that this reader still
+    iterates the value.
     """
     assert NpmAuditScanner._entry_nodes("lodash", _lodash(nodes)) == [None]
 
@@ -344,14 +341,16 @@ def test_entry_nodes_reads_a_value_that_is_not_a_list_as_no_copies(nodes):
 def test_copies_outside_every_range_finds_no_copy_in_a_value_that_is_not_a_list(
     scanner, monkeypatch, nodes
 ):
-    """The range exclusion finds no copy outside the advisory's range.
+    """The range exclusion finds no copy outside the advisory's range, for every value
+    of :data:`NOT_A_LIST`.
 
     Every character of the string and the object's key are at a version the range
     excludes, so a reader that takes them for copies puts each in its set. Before,
     ``[node for node in vuln_info.get("nodes") or [] if isinstance(node, str)]`` raised
     ``TypeError`` for a number or ``true``, and gave the 12 distinct characters of the
-    string and ``{"a"}`` for the object. It fails if the container is checked only in
-    the conversion loop.
+    string and ``{"a"}`` for the object; ``false``, zero, an empty string and an empty
+    object have nothing to iterate and read as no copies before as well. It fails if
+    the container is checked only in the conversion loop.
     """
     _versions(monkeypatch, OUTSIDE_THE_RANGE)
     entry = _lodash(nodes)
@@ -368,12 +367,13 @@ def test_disagreeing_copies_finds_no_copy_in_a_value_that_is_not_a_list(
     scanner, monkeypatch, nodes
 ):
     """The disagreement check, which also logs how many copies the entry lists, finds
-    no copy npm and the lockfile disagree on.
+    no copy npm and the lockfile disagree on, for every value of :data:`NOT_A_LIST`.
 
     Before, ``nodes = vuln_info.get("nodes") or []`` read the value without raising,
     and the range exclusion it then calls raised ``TypeError`` for a number or
     ``true``. For the string and the object it gave back the characters or the key,
-    and its log line counted ``len(nodes)``, 19 or 1. It fails if the container is
+    and its log line counted ``len(nodes)``, 19 or 1; ``false``, zero, an empty string
+    and an empty object read as no copies before as well. It fails if the container is
     checked only in the conversion loop.
     """
     _versions(monkeypatch, OUTSIDE_THE_RANGE)
@@ -389,13 +389,14 @@ def test_dependency_only_copies_finds_no_copy_in_a_value_that_is_not_a_list(
     scanner, monkeypatch, nodes
 ):
     """An entry vulnerable through a dependency as well has no copy that is listed
-    only for the dependency.
+    only for the dependency, for every value of :data:`NOT_A_LIST`.
 
     Before, the range exclusion this calls raised ``TypeError`` for a number or
     ``true``, and ``for node in vuln_info.get("nodes") or []`` then listed the 19
     characters of the string, or the object's key, that the exclusion had put
-    outside the range. It fails if the container is checked only in the conversion
-    loop.
+    outside the range; ``false``, zero, an empty string and an empty object read as
+    no copies before as well. It fails if the container is checked only in the
+    conversion loop.
     """
     _versions(monkeypatch, OUTSIDE_THE_RANGE)
     entry = _lodash(nodes, "minimist")
@@ -412,67 +413,28 @@ def test_dependency_only_copies_finds_no_copy_in_a_value_that_is_not_a_list(
 # --------------------------------------------------------------------------- #
 
 
-@pytest.mark.parametrize("nodes", CANNOT_BE_READ)
-def test_an_entry_whose_nodes_cannot_be_read_is_left_out_and_the_rest_converted(
+@pytest.mark.parametrize("nodes", NOT_A_LIST)
+def test_an_entry_whose_nodes_is_not_a_list_converts_as_null_nodes(
     scanner, messages, nodes
 ):
-    """A number or ``true`` where npm writes the list leaves that one entry out.
-
-    lodash has no rule and no result, and the results and rules are those of the same
-    report without lodash. The record says one result was read and left out, with the
-    kind of the error and the place of the field, and names no package. One warning
-    names lodash and the field.
-
-    Before, the range exclusion raised ``TypeError`` at ``[node for node in
-    vuln_info.get("nodes") or [] if isinstance(node, str)]`` and the conversion failed
-    with it. It fails if a number or ``true`` is read as no copies (lodash then has a
-    result by name), if the left-out note is not counted among the results read, or
-    if the container is checked only in the four readers (nothing is then noted).
-    """
-    report = _converted(
-        scanner, _report(lodash=_lodash(nodes), minimist=_minimist([MINIMIST_COPY]))
-    )
-    without = _another(scanner)
-    expected = _converted(without, _report(minimist=_minimist([MINIMIST_COPY])))
-
-    assert _of(report, "lodash") == []
-    assert RULE_LODASH not in _rule_ids(report)
-    assert _results(report) == _results(expected)
-    assert _rule_ids(report) == _rule_ids(expected)
-    record = scanner._ingest_record
-    assert (record.left_out, record.repaired) == (1, 0)
-    assert record.results_read == without._ingest_record.results_read + 1
-    summary = record.summary()
-    assert summary is not None
-    assert summary["changes"] == [
-        {"action": "left_out", "code": LEFT_OUT_CODE, "count": 1}
-    ]
-    assert [
-        (element["action"], element["code"], element["pointer"])
-        for element in summary["elements"]
-    ] == [("left_out", LEFT_OUT_CODE, NODES_POINTER)]
-    assert "lodash" not in json.dumps(summary)
-    assert len(_warnings(messages, "lodash", "nodes")) == 1, messages.records
-
-
-@pytest.mark.parametrize("nodes", READ_AS_NO_COPIES)
-def test_an_entry_whose_nodes_is_a_string_or_an_object_converts_as_null_nodes(
-    scanner, nodes
-):
-    """A string or an object where npm writes the list converts as a null list does.
+    """A value that is not a list where npm writes the list converts as a null list
+    does, for every value of :data:`NOT_A_LIST`.
 
     Every result, lodash's and minimist's, is the one the same report with ``"nodes":
     null`` gives, rule id, message, level, location, fingerprints and properties
     alike, so no package path, lockfile key or fingerprint input comes from a
-    character or a key. The record notes one dropped part and names no package.
+    character or a key. The record notes one dropped part, leaves nothing out and
+    names no package, and no warning names lodash and its ``nodes``.
 
     Before, ``usable = [node for node in nodes if isinstance(node, str)]`` in
     ``_entry_nodes`` kept each character of the string and the object's key as a
     copy, and each was placed as one: the string gave 12 results for lodash's
     advisory at paths such as ``n`` and ``a`` (``a`` with the version of the
-    lockfile's ``a`` entry), the object one result at ``a``. Nothing was noted. It
-    fails if a string or an object is left out instead (lodash then has no result),
-    or if its drop is not noted.
+    lockfile's ``a`` entry), the object one result at ``a``. A number or ``true``
+    raised ``TypeError`` in the range exclusion, and ``false``, zero, an empty string
+    and an empty object were read as no copies. Nothing was noted. It fails if any of
+    these values leaves the entry out (lodash then has no result), if its drop is
+    not noted, or if a warning is logged for it.
     """
     report = _converted(
         scanner, _report(lodash=_lodash(nodes), minimist=_minimist([MINIMIST_COPY]))
@@ -500,45 +462,23 @@ def test_an_entry_whose_nodes_is_a_string_or_an_object_converts_as_null_nodes(
         for element in summary["elements"]
     ] == [("dropped", "nodes_unreadable", NODES_POINTER)]
     assert "lodash" not in json.dumps(summary)
+    assert _warnings(messages, "lodash", "nodes") == []
 
 
-@pytest.mark.parametrize("nodes", CANNOT_BE_READ)
-def test_a_dependent_carries_no_root_reference_to_an_entry_left_out(scanner, nodes):
-    """A dependent of an entry that is left out carries no root reference to it.
-
-    express is vulnerable only through lodash, whose ``nodes`` cannot be read. Its
-    result is the one the same report without lodash gives, with no reference to
-    lodash's advisory, whose result does not exist.
-
-    Before, the conversion reached lodash first and raised ``TypeError`` at the range
-    exclusion's ``[node for node in vuln_info.get("nodes") or [] if isinstance(node,
-    str)]``, so express was never converted; its root references read lodash through
-    the same exclusion and would have raised there too. It fails if the root
-    references still read the entry that was left out: ``_root_advisories`` takes its
-    copies from ``_entry_nodes``, which gives the package by name for such a value, so
-    a reference by name would be made.
-    """
-    report = _converted(scanner, _report(lodash=_lodash(nodes), express=_express()))
-    expected = _converted(_another(scanner), _report(express=_express()))
-
-    assert _of(report, "lodash") == []
-    assert _results(report) == _results(expected)
-    (transitive,) = _of(report, "express")
-    references = transitive.properties.model_extra.get("root_advisories") or []
-    assert [ref for ref in references if ref["rule_id"] == RULE_LODASH] == []
-
-
-@pytest.mark.parametrize("nodes", READ_AS_NO_COPIES)
+@pytest.mark.parametrize("nodes", NOT_A_LIST)
 def test_a_dependent_refers_by_name_to_an_entry_whose_nodes_was_dropped(scanner, nodes):
-    """A dependent of an entry whose ``nodes`` was dropped refers to it by name.
+    """A dependent of an entry whose ``nodes`` was dropped refers to it by name, for
+    every value of :data:`NOT_A_LIST`.
 
     express's reference to lodash's advisory names the package and the lockfile, as it
     does for a root whose ``nodes`` is null, so it matches lodash's one result by name.
 
     Before, ``_root_advisories`` took lodash's copies from ``_entry_nodes``, which
     kept the characters or the key: the string gave references at paths built from
-    its characters and the object one at the path ``a``. It fails if the references
-    are built from the characters or the key.
+    its characters and the object one at the path ``a``, and a number or ``true``
+    raised ``TypeError`` there. It fails if the references are built from the
+    characters or the key, or if the entry is left out and express carries no
+    reference to it.
     """
     report = _converted(scanner, _report(lodash=_lodash(nodes), express=_express()))
     expected = _converted(
@@ -585,10 +525,11 @@ def test_control_a_list_of_paths_converts_as_before(scanner):
 def test_control_an_empty_or_absent_nodes_converts_to_one_result_by_name(
     scanner, nodes
 ):
-    """``null``, an absent key, ``[]`` and the other empty values give one result by
-    name, at the lockfile with no line, as before, and nothing is noted. It fails if
-    the container check notes an empty value, or reads one that is not a list as
-    unreadable."""
+    """``null``, an absent key and ``[]`` give one result by name, at the lockfile with
+    no line, as before, and nothing is noted. The other four values that read as
+    empty before, ``false``, zero, an empty string and an empty object, are not here
+    any more: they are noted now, and are in :data:`NOT_A_LIST`. It fails if the
+    container check notes a null, an absent key or an empty list."""
     report = _converted(
         scanner, _report(lodash=_lodash(nodes), minimist=_minimist([MINIMIST_COPY]))
     )
@@ -622,6 +563,75 @@ def test_control_an_item_that_is_not_a_path_is_still_skipped_with_a_warning(
     ]
     assert len(_warnings(messages, "lodash", "not a path")) == 1, messages.records
     assert scanner._ingest_record.is_empty
+
+
+def test_the_drop_is_noted_once_for_each_entry(scanner):
+    """Each entry whose ``nodes`` is not a list is kept, and its drop is noted once.
+
+    lodash's ``nodes`` is a number and minimist's is ``true``. Each gives its one
+    result by name, at the lockfile with no line, nothing is left out, and the record
+    counts two dropped parts under the one code and names neither package.
+
+    Before, the range exclusion raised ``TypeError`` for either value and failed the
+    conversion. It fails if one note stands for both entries, if either entry is
+    left out, or if the drop is noted under a code of its own for each package.
+    """
+    report = _converted(scanner, _report(lodash=_lodash(5), minimist=_minimist(True)))
+
+    assert [_placed(result) for result in _of(report, "lodash")] == [
+        (RULE_LODASH, "package-lock.json", None, "", "")
+    ]
+    assert [_placed(result) for result in _of(report, "minimist")] == [
+        (RULE_MINIMIST, "package-lock.json", None, "", "")
+    ]
+    record = scanner._ingest_record
+    assert (record.left_out, record.repaired) == (0, 2)
+    summary = record.summary()
+    assert summary is not None
+    assert summary["changes"] == [
+        {"action": "dropped", "code": "nodes_unreadable", "count": 2}
+    ]
+    assert "lodash" not in json.dumps(summary)
+    assert "minimist" not in json.dumps(summary)
+
+
+def test_control_an_entry_that_is_not_an_object_is_still_left_out(scanner):
+    """An entry that is not an object is still left out and counted, and the entry
+    beside it, whose ``nodes`` is not a list, is still kept.
+
+    npm writes one object for each package, so ``"not an entry"`` has no advisory to
+    read. It is one result read and one left out, noted by the place in the map and
+    not by the package's name. lodash keeps its one result by name, and its dropped
+    part is noted beside the left-out entry, under a code of its own.
+
+    It fails if an entry that is not an object is kept or not counted, or if the
+    entry whose ``nodes`` is not a list is left out with it.
+    """
+    report = _converted(scanner, _report(lodash=_lodash(5), minimist="not an entry"))
+
+    assert [_placed(result) for result in _of(report, "lodash")] == [
+        (RULE_LODASH, "package-lock.json", None, "", "")
+    ]
+    assert _of(report, "minimist") == []
+    record = scanner._ingest_record
+    assert (record.left_out, record.repaired) == (1, 1)
+    assert record.results_read == 2
+    summary = record.summary()
+    assert summary is not None
+    assert summary["changes"] == [
+        {"action": "dropped", "code": "nodes_unreadable", "count": 1},
+        {"action": "left_out", "code": "result_unreadable:model_type", "count": 1},
+    ]
+    assert sorted(
+        (element["action"], element["code"], element["pointer"])
+        for element in summary["elements"]
+    ) == [
+        ("dropped", "nodes_unreadable", NODES_POINTER),
+        ("left_out", "result_unreadable:model_type", "vulnerabilities/*"),
+    ]
+    assert "lodash" not in json.dumps(summary)
+    assert "minimist" not in json.dumps(summary)
+    assert "not an entry" not in json.dumps(summary)
 
 
 # --------------------------------------------------------------------------- #
@@ -674,46 +684,20 @@ def _scanned(context, document):
     return scanner, report
 
 
-@pytest.mark.parametrize("nodes", CANNOT_BE_READ)
-def test_a_scan_keeps_the_other_entry_when_one_entry_s_nodes_cannot_be_read(
-    one_lockfile, nodes
-):
-    """Through ``scan()`` over one lockfile, a number or ``true`` costs only its entry.
-
-    The scan returns a report with minimist's result and none for lodash, and the
-    record counts one result left out.
-
-    Before, the conversion's ``TypeError`` reached ``scan()``'s outer handler, which
-    raised ``ScannerError`` ("NpmAudit scan failed: ...") with no reason code, and
-    minimist's result was lost with it. It fails if the conversion still raises, or
-    if lodash is read as no copies and gets a result by name.
-    """
-    scanner, report = _scanned(
-        one_lockfile,
-        _report(lodash=_lodash(nodes), minimist=_minimist([MINIMIST_COPY])),
-    )
-
-    assert isinstance(report, SarifReport)
-    assert _of(report, "lodash") == []
-    assert [_where(result) for result in _of(report, "minimist")] == [
-        (RULE_MINIMIST, "app/package-lock.json", "app/node_modules/minimist")
-    ]
-    assert scanner._ingest_record.left_out == 1
-
-
-@pytest.mark.parametrize("nodes", READ_AS_NO_COPIES)
-def test_a_scan_reports_by_name_an_entry_whose_nodes_is_a_string_or_an_object(
-    one_lockfile, nodes
-):
-    """Through ``scan()``, a string or an object gives lodash one result by name, at
-    the lockfile, and the drop is noted.
+@pytest.mark.parametrize("nodes", NOT_A_LIST)
+def test_a_scan_reports_by_name_an_entry_whose_nodes_is_not_a_list(one_lockfile, nodes):
+    """Through ``scan()``, a value that is not a list gives lodash one result by name,
+    at the lockfile, and the drop is noted, for every value of :data:`NOT_A_LIST`.
 
     Before, ``_entry_nodes`` kept the characters or the key as copies, and
     ``install_path(lock_rel, str(node_path))`` in ``_node_identity`` placed each one
     under the lockfile's directory: the scan returned lodash's results at ``app/n``,
     ``app/o`` and the rest (12 results for the advisory), or at ``app/a`` for the
-    object, with nothing noted. It fails if the characters or the key are still
-    placed as copies, or if lodash is left out.
+    object, with nothing noted. A number or ``true`` raised ``TypeError`` in the
+    conversion, which reached ``scan()``'s outer handler and lost minimist's result
+    with it, and ``false``, zero, an empty string and an empty object were read as no
+    copies with nothing noted. It fails if the characters or the key are still placed
+    as copies, if lodash is left out, or if the drop is not noted.
     """
     scanner, report = _scanned(
         one_lockfile,
@@ -818,48 +802,22 @@ def _audit_two(context, monkeypatch, nodes, malformed_first):
 
 
 @pytest.mark.parametrize("malformed_first", IN_EITHER_LOCKFILE)
-@pytest.mark.parametrize("nodes", CANNOT_BE_READ)
-def test_two_lockfiles_keep_the_other_lockfile_s_finding_when_nodes_cannot_be_read(
+@pytest.mark.parametrize("nodes", NOT_A_LIST)
+def test_two_lockfiles_report_by_name_where_nodes_is_not_a_list(
     two_lockfiles, monkeypatch, nodes, malformed_first
 ):
-    """Two lockfiles, minimist in both, its ``nodes`` a number or ``true`` in one: the
-    other lockfile's finding is kept, at its own lockfile and path, and the malformed
-    one gives minimist no result.
-
-    Before, the lockfiles' reports were converted after the audits, in one call
-    outside the per-lockfile guard, so the ``TypeError`` of either lockfile's
-    conversion ended the scan in ``ScannerError`` and both lockfiles' findings were
-    lost. It fails if a number or ``true`` still raises in either lockfile's
-    conversion, or if it is read as no copies (the malformed lockfile then gives a
-    result by name).
-    """
-    scanner, audited = _audit_two(two_lockfiles, monkeypatch, nodes, malformed_first)
-
-    report = scanner.scan(target=two_lockfiles.source_dir, target_type="source")
-
-    assert sorted(audited) == ["app", "lib"]
-    well_formed = audited[1 if malformed_first else 0]
-    assert sorted(_where(result) for result in _of(report, "minimist")) == [
-        (
-            RULE_MINIMIST,
-            f"{well_formed}/package-lock.json",
-            f"{well_formed}/{_copy_of(well_formed)}",
-        )
-    ]
-
-
-@pytest.mark.parametrize("malformed_first", IN_EITHER_LOCKFILE)
-@pytest.mark.parametrize("nodes", READ_AS_NO_COPIES)
-def test_two_lockfiles_report_by_name_where_nodes_is_a_string_or_an_object(
-    two_lockfiles, monkeypatch, nodes, malformed_first
-):
-    """Two lockfiles, minimist in both, its ``nodes`` a string or an object in one:
-    that lockfile gives minimist's result by name, the other its result at its path.
+    """Two lockfiles, minimist in both, its ``nodes`` a value that is not a list in
+    one, for every value of :data:`NOT_A_LIST`: that lockfile gives minimist's result
+    by name, the other its result at its path.
 
     Before, the malformed lockfile's results were placed at the characters or at the
-    key (``app/n`` or ``lib/a``, say), beside the other lockfile's result. It fails
-    if the characters or the key are still placed as copies in either lockfile, or if
-    the package is left out of the malformed one.
+    key (``app/n`` or ``lib/a``, say), beside the other lockfile's result. The
+    lockfiles' reports were converted after the audits, in one call outside the
+    per-lockfile guard, so the ``TypeError`` that a number or ``true`` raised in
+    either lockfile's conversion ended the scan in ``ScannerError`` and both
+    lockfiles' findings were lost. It fails if the characters or the key are still
+    placed as copies in either lockfile, or if the package is left out of the
+    malformed one.
     """
     scanner, audited = _audit_two(two_lockfiles, monkeypatch, nodes, malformed_first)
 
@@ -886,19 +844,21 @@ def test_control_results_json_keeps_the_list_the_merge_kept(
     two_lockfiles, monkeypatch, nodes, malformed_first
 ):
     """results.json, the merged report written beside the SARIF, holds minimist once,
-    with the well-formed lockfile's list, wherever the other value came from.
+    with the well-formed lockfile's list, wherever the other value came from and
+    whichever value of :data:`NOT_A_LIST` it is.
 
     The merge passes over a value that is not a list: from the second lockfile it is
     skipped and the first lockfile's list stays, and in the first it is replaced by
     the second lockfile's list. The file is written before the conversion, so this
-    held before the change as well, when the conversion of a number or ``true`` then
-    raised; the scan's own outcome is pinned by the two tests above. It fails if the
-    merge starts to read such a value as a list, or to keep it over a list.
+    held before the change as well, when the conversion of a number or ``true``
+    raised after it. The scan raises for none of these values now, so it is called
+    plainly, and its own outcome is pinned by the test above. It fails if the merge
+    starts to read such a value as a list, or to keep it over a list, or if the scan
+    raises.
     """
     scanner, audited = _audit_two(two_lockfiles, monkeypatch, nodes, malformed_first)
 
-    with contextlib.suppress(ScannerError):
-        scanner.scan(target=two_lockfiles.source_dir, target_type="source")
+    scanner.scan(target=two_lockfiles.source_dir, target_type="source")
 
     well_formed = audited[1 if malformed_first else 0]
     written = json.loads(

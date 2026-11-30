@@ -1669,33 +1669,27 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
             return None
         # A part that npm writes as a list (the CWE ids, the installed copies, the
         # paths to a copy) and that is not one is not read as one (_listed_part).
-        # An object or a string is dropped and the advisory kept: none of the
-        # three gives the advisory its level, rule, location or message, and the
-        # record names the drop, so the conversion counts it as a repair. A number
-        # or true cannot be read at all: the record is marked unreadable, the
-        # conversion leaves that one advisory out and counts it, and the rest of
-        # the report is kept. The record is built either way, so the advisory
-        # merges and counts with the others.
+        # It is dropped and the advisory kept: none of the three gives the advisory
+        # its level, rule, location or message. The record names each drop, so the
+        # conversion counts it as a repair. The CWE ids may also be one string,
+        # which is one id, and an empty string is no id.
         repairs: List[str] = []
-        unreadable = False
-        cwe = advisory.get("cwe") or []
+        cwe = advisory.get("cwe")
+        cwes: List[Any]
         if isinstance(cwe, str):
-            cwes: List[Any] = [cwe]
+            cwes = [cwe] if cwe else []
         else:
-            cwes, readable = _listed_part(cwe, "cwe_unreadable", repairs)
-            unreadable = unreadable or not readable
-        found, readable = _listed_part(
+            cwes = _listed_part(cwe, "cwe_unreadable", repairs)
+        found = _listed_part(
             advisory.get("findings"), "installed_versions_unreadable", repairs
         )
-        unreadable = unreadable or not readable
         versions: Dict[str, List[str]] = {}
         for finding in found:
             if not isinstance(finding, dict) or not finding.get("version"):
                 continue
-            listed, readable = _listed_part(
+            listed = _listed_part(
                 finding.get("paths"), "dependency_paths_unreadable", repairs
             )
-            unreadable = unreadable or not readable
             paths = versions.setdefault(str(finding["version"]), [])
             paths.extend(str(p) for p in listed if p not in paths)
         record: Dict[str, Any] = {
@@ -1715,8 +1709,6 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
         }
         if repairs:
             record["repairs"] = repairs
-        if unreadable:
-            record["unreadable"] = True
         return record
 
     @classmethod
@@ -1736,20 +1728,17 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
             return None
         advisory_id = children.get("ID")
         # The two parts yarn 4 writes as lists are read as the v1 builder reads its
-        # lists (_listed_part): an object or a string is dropped and the advisory
-        # kept, a number or true marks the record unreadable. The dependents are
-        # read only when a version uses them.
+        # lists (_listed_part): a value that is not a list is dropped and the
+        # advisory kept. The dependents are read only when a version uses them.
         repairs: List[str] = []
-        installed, readable = _listed_part(
+        installed = _listed_part(
             children.get("Tree Versions"), "installed_versions_unreadable", repairs
         )
-        unreadable = not readable
         dependents: List[Any] = []
         if installed:
-            dependents, readable = _listed_part(
+            dependents = _listed_part(
                 children.get("Dependents"), "dependency_paths_unreadable", repairs
             )
-            unreadable = unreadable or not readable
         record: Dict[str, Any] = {
             "package": str(package),
             "id": advisory_id,
@@ -1765,8 +1754,6 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
         }
         if repairs:
             record["repairs"] = repairs
-        if unreadable:
-            record["unreadable"] = True
         return record
 
     @classmethod
@@ -2014,8 +2001,6 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
             if key not in merged:
                 merged[key] = record
                 continue
-            if record.get("unreadable"):
-                merged[key]["unreadable"] = True
             if record.get("repairs"):
                 merged[key].setdefault("repairs", []).extend(record["repairs"])
             for version, paths in record["versions"].items():
@@ -2194,13 +2179,6 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
 
         place = ("advisories", "*")
         for record, vuln_id in zip(records, rule_ids):
-            if record.get("unreadable"):
-                # A part of the advisory is not the shape the tool writes: the
-                # advisory is left out and counted, the rest of the report read.
-                self._ingest_record.note(
-                    "left_out", unreadable_code(TypeError()), place, rule_id=vuln_id
-                )
-                continue
             results_before = len(results)
             emitted_before = set(emitted)
             rule_was_there = vuln_id in rules_dict
@@ -2937,8 +2915,7 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
 
     def _without_unreadable_entries(self, report: Dict[str, Any]) -> Dict[str, Any]:
         """*report* without the ``vulnerabilities`` entries that cannot be read: an
-        entry that is not an object, and one whose ``nodes`` is a number or
-        ``true``.
+        entry that is not an object.
 
         npm writes one object for each package, so an entry that is a string, a
         number or null is not an entry npm wrote and has no advisory to read. It
@@ -2948,14 +2925,12 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
         entry. Such an entry is one result read and one left out.
 
         An entry's ``nodes`` lists its installed copies and is read through
-        ``_entry_node_items``. A number other than zero, or ``true``, cannot be
-        read as a list: iterating it raised and ended the scan in ERROR, so the
-        entry is left out and counted the same way, under the place of its
-        ``nodes``, and the log names the package. A non-empty string or object is
-        not read as one path for each character or key, which put results at
-        paths that do not exist: the entry is kept and read as one that lists no
-        copy, so each advisory gets its one result by package name, and the drop
-        is noted once.
+        ``_entry_node_items``. A ``nodes`` that is not a list, and not null, is not
+        read as one path for each character or key, which put results at paths
+        that do not exist, and is not iterated: the entry is kept and read as one
+        that lists no copy, so each advisory gets its one result by package name,
+        and the drop is noted once. That holds for a string, an object, a number,
+        ``true`` and ``false``, an empty string and an empty object alike.
 
         The results of the other entries are counted where they are converted:
         one for each installed copy an advisory covers and one for each copy of a
@@ -2976,34 +2951,18 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
                 "result_unreadable:model_type",
                 ("vulnerabilities", "*"),
             )
+        # A ``nodes`` that is not a list is dropped by this read. The entry is
+        # kept, and every reader of its copies reads none (_entry_node_items), so
+        # it gets one result by package name, as an entry with no nodes does.
         place = ("vulnerabilities", "*", "nodes")
-        readable: Dict[str, Any] = {}
-        for name, entry in objects.items():
-            nodes = entry.get("nodes")
+        for entry in objects.values():
             repairs: List[str] = []
-            if not _listed_part(nodes, "nodes_unreadable", repairs)[1]:
-                # A number or true: the entry's copies cannot be placed, so no
-                # result of it can be. It is one result read and one left out, as
-                # an entry that is not an object is.
-                self._ingest_record.results_read += 1
-                self._ingest_record.note(
-                    "left_out", unreadable_code(TypeError()), place
-                )
-                ASH_LOGGER.warning(
-                    f"npm-audit: leaving out {name}: the nodes of its entry are "
-                    f"not a list ({type(nodes).__name__})",
-                    extra=NO_MARKUP,
-                )
-                continue
-            # A string or an object was dropped by that read. The entry is kept,
-            # and every reader of its copies reads none (_entry_node_items), so
-            # it gets one result by package name, as an entry with no nodes does.
+            _listed_part(entry.get("nodes"), "nodes_unreadable", repairs)
             for code in repairs:
                 self._ingest_record.note("dropped", code, place)
-            readable[name] = entry
-        if len(readable) == len(entries):
+        if len(objects) == len(entries):
             return report
-        return {**report, "vulnerabilities": readable}
+        return {**report, "vulnerabilities": objects}
 
     def _convert_npm_audit_to_sarif(
         self,
@@ -4371,27 +4330,23 @@ def _cwe_tags(cwe: Any) -> List[str]:
     return cwes_of_tags(cwe) if isinstance(cwe, (list, tuple)) else []
 
 
-def _listed_part(value: Any, code: str, repairs: List[str]) -> tuple[List[Any], bool]:
-    """``(items, readable)`` for a part of an audit advisory that npm or yarn
-    writes as a list: the CWE ids, the installed copies, the paths to a copy.
+def _listed_part(value: Any, code: str, repairs: List[str]) -> List[Any]:
+    """The items of a part of an audit advisory that npm or yarn writes as a
+    list: the CWE ids, the installed copies, the paths to a copy.
 
-    A list is its own items, and nothing there (null, false, zero, an empty
-    string or object) is no items. An object or a string is not a list and is
-    not read as one item for each key or character: it is dropped, and *code* is
-    added to *repairs*, because the advisory keeps its level, rule, location and
-    message without the part. Anything else (a number, ``true``) cannot be read
-    as a list: no items and ``readable`` is False, so the caller marks the whole
-    advisory unreadable. Defined last in the module, for the reason ``_cwe_tags``
+    A list is its own items, and null or a missing part is no items. Anything
+    else is not a list and is not read as one item for each key or character:
+    it is dropped and *code* is added to *repairs*, because the advisory keeps
+    its level, rule, location and message without the part. That holds for a
+    string, an object, a number, ``true`` and ``false``, an empty string and an
+    empty object alike. Defined last in the module, for the reason ``_cwe_tags``
     is.
     """
     if isinstance(value, (list, tuple)):
-        return list(value), True
-    if not value:
-        return [], True
-    if isinstance(value, (str, dict)):
+        return list(value)
+    if value is not None:
         repairs.append(code)
-        return [], True
-    return [], False
+    return []
 
 
 def _entry_node_items(vuln_info: Dict[str, Any]) -> List[Any]:
@@ -4399,17 +4354,15 @@ def _entry_node_items(vuln_info: Dict[str, Any]) -> List[Any]:
     it is a list, and no items when it is not.
 
     ``nodes`` is read as ``_listed_part`` reads a list part. A list is its own
-    items, and an absent, null, false or zero part, an empty string or an empty
-    object, is no items. A non-empty string or object is not read as one item
-    for each character or key, and a number or ``true`` is not iterated: both
-    are no items here, so no reader raises on the container or builds a path
-    from a character or a key. The items are not checked for being paths; each
-    reader keeps its own test. What an entry with such a ``nodes`` is read as,
-    and the note of it, are decided once where the report is filtered
+    items, and an absent or null part is no items. Any other value is not read
+    as one item for each character or key and is not iterated: it is no items
+    here, so no reader raises on the container or builds a path from a character
+    or a key. The items are not checked for being paths; each reader keeps its
+    own test. The note of such a value is made once where the report is filtered
     (``NpmAuditScanner._without_unreadable_entries``), so no repair is noted
     here. Defined last in the module, for the reason ``_cwe_tags`` is.
     """
-    return _listed_part(vuln_info.get("nodes"), "nodes_unreadable", [])[0]
+    return _listed_part(vuln_info.get("nodes"), "nodes_unreadable", [])
 
 
 if __name__ == "__main__":

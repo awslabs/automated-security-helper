@@ -1,6 +1,6 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""A yarn 4 advisory with a part that is not a list is kept or left out, not the scan.
+"""A yarn 4 advisory with a part that is not a list is kept, with the part dropped.
 
 ``yarn npm audit --json`` (yarn 4) writes one line for each advisory and package.
 Its ``Tree Versions`` and ``Dependents`` are lists. The record builder iterated
@@ -9,11 +9,12 @@ read, the lockfile's audit was recorded as failed, and the scan ended in ERROR w
 the findings of every lockfile lost. A string was read as one installed version, or
 one dependent, for each character, and the advisory came back as a result for each.
 
-An object or a string is not read as a list: the part is dropped and counted as a
-repair, and the advisory is kept, as it is for the v1 builder that yarn 1, yarn 2
-and 3 and pnpm share. A number or ``true`` cannot be read: that one advisory is left
-out and counted, and the report's other advisories and the other lockfiles'
-findings are kept.
+A part that is not a list is now dropped and counted once as a repair, and the
+advisory is kept, as it is for the v1 builder that yarn 1, yarn 2 and 3 and pnpm
+share. An object, a string, a number, ``true``, ``false``, an empty string, an
+empty object and zero are all alike. Null, an empty list and a missing key are no
+items, and nothing is noted. The report's other advisories and the other
+lockfiles' findings are kept either way.
 """
 
 from __future__ import annotations
@@ -117,30 +118,53 @@ def test_control_a_line_with_both_parts_as_lists_is_a_plain_record():
     assert "unreadable" not in record
 
 
-@pytest.mark.parametrize(
-    ("children", "versions", "code"),
-    [
-        ({"Tree Versions": "1.2.3"}, {}, "installed_versions_unreadable"),
-        ({"Tree Versions": {"1.2.3": ["x"]}}, {}, "installed_versions_unreadable"),
-        (
-            {"Dependents": "app@workspace:."},
-            {"1.0.0": []},
-            "dependency_paths_unreadable",
-        ),
-        (
-            {"Dependents": {"app@workspace:.": 1}},
-            {"1.0.0": []},
-            "dependency_paths_unreadable",
-        ),
-    ],
-    ids=[
-        "versions_a_string",
-        "versions_an_object",
-        "dependents_a_string",
-        "dependents_an_object",
-    ],
-)
-def test_a_part_that_is_an_object_or_a_string_is_dropped_and_the_advisory_kept(
+#: What each part can hold when it is not a list, by the kind of value.
+VERSIONS_NOT_A_LIST = {
+    "a_string": "1.2.3",
+    "an_object": {"1.2.3": ["x"]},
+    "a_number": 5,
+    "true": True,
+    "a_fraction": 1.5,
+    "zero": 0,
+    "false": False,
+    "an_empty_string": "",
+    "an_empty_object": {},
+}
+DEPENDENTS_NOT_A_LIST = {
+    "a_string": "app@workspace:.",
+    "an_object": {"app@workspace:.": 1},
+    "a_number": 5,
+    "true": True,
+    "zero": 0,
+    "false": False,
+    "an_empty_string": "",
+    "an_empty_object": {},
+}
+
+#: Rows of (children, versions the record holds, the drop it notes). A dropped
+#: ``Tree Versions`` leaves no version; a dropped ``Dependents`` leaves the one
+#: installed version of the default line, with no dependent.
+NOT_A_LIST = [
+    pytest.param(
+        {"Tree Versions": value},
+        {},
+        "installed_versions_unreadable",
+        id=f"versions_{kind}",
+    )
+    for kind, value in VERSIONS_NOT_A_LIST.items()
+] + [
+    pytest.param(
+        {"Dependents": value},
+        {"1.0.0": []},
+        "dependency_paths_unreadable",
+        id=f"dependents_{kind}",
+    )
+    for kind, value in DEPENDENTS_NOT_A_LIST.items()
+]
+
+
+@pytest.mark.parametrize(("children", "versions", "code"), NOT_A_LIST)
+def test_a_part_that_is_not_a_list_is_dropped_and_the_advisory_kept(
     children, versions, code
 ):
     record = NpmAuditScanner._berry_advisory_record(_damaged(**children))
@@ -151,28 +175,29 @@ def test_a_part_that_is_an_object_or_a_string_is_dropped_and_the_advisory_kept(
     assert "unreadable" not in record
 
 
+@pytest.mark.parametrize("how", ["null", "empty", "missing"])
 @pytest.mark.parametrize(
-    "children",
+    ("key", "versions"),
     [
-        {"Tree Versions": 5},
-        {"Tree Versions": True},
-        {"Tree Versions": 1.5},
-        {"Dependents": 5},
-        {"Dependents": True},
-    ],
-    ids=[
-        "versions_a_number",
-        "versions_true",
-        "versions_a_fraction",
-        "dependents_a_number",
-        "dependents_true",
+        pytest.param("Tree Versions", {}, id="versions"),
+        pytest.param("Dependents", {"1.0.0": []}, id="dependents"),
     ],
 )
-def test_a_part_that_is_a_number_or_true_makes_the_record_unreadable(children):
-    record = NpmAuditScanner._berry_advisory_record(_damaged(**children))
+def test_a_part_that_is_null_empty_or_missing_is_no_items_with_nothing_noted(
+    key, versions, how
+):
+    line = _damaged()
+    if how == "missing":
+        del line["children"][key]
+    else:
+        line["children"][key] = None if how == "null" else []
+
+    record = NpmAuditScanner._berry_advisory_record(line)
 
     assert record is not None
-    assert record["unreadable"] is True
+    assert record["versions"] == versions
+    assert "repairs" not in record
+    assert "unreadable" not in record
 
 
 def test_dependents_that_no_version_uses_are_not_read():
@@ -193,7 +218,7 @@ def test_dependents_that_no_version_uses_are_not_read():
 # --------------------------------------------------------------------------- #
 
 
-def test_a_report_with_one_line_it_cannot_read_is_still_a_report():
+def test_a_report_with_one_line_whose_part_is_not_a_list_still_holds_both_lines():
     stdout = _stdout(_damaged(**{"Tree Versions": 5}), READABLE)
 
     report, reason = NpmAuditScanner._parse_yarn_audit(
@@ -204,7 +229,9 @@ def test_a_report_with_one_line_it_cannot_read_is_still_a_report():
     assert report is not None
     records = {r["package"]: r for r in report["yarn_advisories"]}
     assert sorted(records) == ["lodash", "minimist"]
-    assert records["minimist"]["unreadable"] is True
+    assert records["minimist"]["repairs"] == ["installed_versions_unreadable"]
+    assert "repairs" not in records["lodash"]
+    assert "unreadable" not in records["minimist"]
     assert "unreadable" not in records["lodash"]
 
 
@@ -305,17 +332,22 @@ def _found(report) -> list[tuple[str, str]]:
     )
 
 
-def test_a_yarn_4_line_whose_tree_versions_is_a_number_costs_only_that_advisory(
+def test_a_yarn_4_line_whose_tree_versions_is_a_number_is_kept_as_a_result_by_name(
     plugin_context,
 ):
     stdout = _stdout(_damaged(**{"Tree Versions": 5}), READABLE)
 
     scanner, report = _scan(plugin_context, stdout)
 
-    # The readable yarn advisory and the npm lockfile's finding are both kept.
-    assert _found(report) == [("left-pad", ""), ("lodash", "4.17.20")]
+    # The advisory keeps one result by name, beside the readable yarn advisory and
+    # the npm lockfile's finding.
+    assert _found(report) == [
+        ("left-pad", ""),
+        ("lodash", "4.17.20"),
+        ("minimist", ""),
+    ]
     record = scanner._ingest_record
-    assert (record.left_out, record.repaired) == (1, 0)
+    assert (record.left_out, record.repaired) == (0, 1)
     assert "minimist" not in json.dumps(record.summary())
 
 
@@ -331,6 +363,37 @@ def test_a_yarn_4_line_whose_tree_versions_is_a_string_is_not_split_into_charact
         ("left-pad", ""),
         ("lodash", "4.17.20"),
         ("minimist", ""),
+    ]
+    record = scanner._ingest_record
+    assert (record.left_out, record.repaired) == (0, 1)
+    assert "minimist" not in json.dumps(record.summary())
+
+
+@pytest.mark.parametrize(
+    ("damage", "installed"),
+    [
+        pytest.param({"Tree Versions": True}, "", id="versions_true"),
+        pytest.param({"Tree Versions": 0}, "", id="versions_zero"),
+        pytest.param({"Tree Versions": ""}, "", id="versions_an_empty_string"),
+        pytest.param({"Dependents": 5}, "1.0.0", id="dependents_a_number"),
+        pytest.param({"Dependents": False}, "1.0.0", id="dependents_false"),
+        pytest.param({"Dependents": {}}, "1.0.0", id="dependents_an_empty_object"),
+    ],
+)
+def test_a_yarn_4_line_with_a_part_that_is_not_a_list_is_kept(
+    plugin_context, damage, installed
+):
+    """A dropped ``Tree Versions`` leaves the advisory as a result by name. A dropped
+    ``Dependents`` leaves its result for the installed version, with no dependent:
+    the version is the one the default line lists."""
+    stdout = _stdout(_damaged(**damage), READABLE)
+
+    scanner, report = _scan(plugin_context, stdout)
+
+    assert _found(report) == [
+        ("left-pad", ""),
+        ("lodash", "4.17.20"),
+        ("minimist", installed),
     ]
     record = scanner._ingest_record
     assert (record.left_out, record.repaired) == (0, 1)

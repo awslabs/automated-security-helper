@@ -331,11 +331,15 @@
 - **npm-audit no longer ends in `ERROR`, or builds paths from the letters of a string,
   when an entry's `nodes` is not a list.** A `nodes` that is a number other than zero,
   or `true`, made the conversion raise, so the row read `ERROR` with no reason and
-  every lockfile's findings were lost; ASH now leaves that entry out, counts it as a
-  result it could not read, and converts the others. A `nodes` that is a non-empty
-  string or object was read as one installed copy for each character or key, so results
-  sat at paths that do not exist; ASH now reads it as an entry that lists no copy, so
-  each advisory gets one result by package name, and counts the repair once.
+  every lockfile's findings were lost. A `nodes` that is a non-empty string or object
+  was read as one installed copy for each character or key, so results sat at paths
+  that do not exist. ASH now reads any `nodes` that is not a list, and not `null`, as
+  an entry that lists no copy: the entry is kept, each advisory gets one result by
+  package name, and the repair is counted once. That includes `false`, zero, an empty
+  string and an empty object, which were read as no copies without being counted. The
+  lists in a pnpm or yarn advisory (the CWE ids, the installed copies and the paths to
+  a copy) are read the same way: a value that is not a list is dropped and counted, and
+  the advisory is kept.
 
 - **`Invoke-ASH` now matches `./ash` and the `ash` CLI on two container-run details.**
   It passes `GITHUB_ACTIONS`, `TF_BUILD` and `TEAMCITY_VERSION` into the container when
