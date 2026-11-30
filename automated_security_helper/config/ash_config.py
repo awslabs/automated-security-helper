@@ -907,12 +907,27 @@ class _PluginConfigSegment(RedactedSection):
             variant_value = data.pop(key)
             if target in data:
                 if _recorded_variant_clashes(info, variant_value, data[target]):
+                    # Two mappings (a model counts as the mapping it dumps to) are
+                    # merged key by key below; for any other pair the merge takes
+                    # the declared spelling's value whole. The warning says which.
+                    if all(
+                        isinstance(value, (dict, BaseModel))
+                        for value in (variant_value, data[target])
+                    ):
+                        outcome = (
+                            f"where both set a key, '{target}' wins, and a key only "
+                            f"'{key}' sets is kept."
+                        )
+                    else:
+                        outcome = (
+                            f"they are not both mappings, so '{target}' is read "
+                            f"whole and nothing of '{key}' is kept."
+                        )
                     ASH_LOGGER.warning(
                         "The recorded configuration's "
                         f"{cls.__name__[: -len('ConfigSegment')].lower()}s "
                         f"section holds '{target}' and '{key}' for one plugin; "
-                        f"where both set a key, '{target}' wins, and a key only "
-                        f"'{key}' sets is kept."
+                        f"{outcome}"
                     )
                 data[target] = _merge_config_values(variant_value, data[target])
             else:
