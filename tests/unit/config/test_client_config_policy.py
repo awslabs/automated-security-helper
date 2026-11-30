@@ -538,7 +538,7 @@ _WIDENINGS = (
     (
         {"sandbox": {"extra_read_paths": ["/etc"]}},
         {"op": "add", "path": "/sandbox/extra_read_paths", "value": ["/etc"]},
-        "sandbox.extra_read_paths (lets scanners read /etc",
+        "sandbox.extra_read_paths (lets scanners read entry number 1",
     ),
     (
         {"sandbox": {"network_scanners": ["checkov"]}},
@@ -548,7 +548,7 @@ _WIDENINGS = (
     (
         {"ash_plugin_modules": ["no_such_mod_9q"]},
         {"op": "add", "path": "/ash_plugin_modules", "value": ["no_such_mod_9q"]},
-        "ash_plugin_modules (adds 'no_such_mod_9q'",
+        "ash_plugin_modules (adds no_such_mod_9q",
     ),
 )
 

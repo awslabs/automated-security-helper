@@ -11,18 +11,20 @@
 * With ``network_scanners`` unset, a scanner's declared need decides whether a
   delivered list may name it. When two classes declare one scanner name, the
   answer does not depend on the order they are found in.
-* Every reason is returned to the client, so each entry it names is redacted
-  with the values the server's config read from the environment, as the mode
-  is: ``network_scanners``, ``extra_read_paths``, ``read_path_scanners``,
-  ``env_scanners`` and ``ash_plugin_modules``.
+* Every reason is returned to the client, so it names each refused entry by its
+  label and never by its text: the variable name the entry starts with, or its
+  place in the list (``entry number 2``), as the reason for a
+  ``sandbox.environment`` entry does. That holds for ``network_scanners``,
+  ``extra_read_paths``, ``read_path_scanners``, ``env_scanners`` and
+  ``ash_plugin_modules``.
 * A client's patched copy of the operator's profile holds a value the profile
   read from the environment as the reference text, and the load fills the
   operator's value in. Each ``extra_read_paths`` entry of the copy is judged by
   its text against the trusted list, wherever it sits in the copy, so a value
   the load changed after reading it is refused (a relative path is taken from
   the profile's directory, so the trusted config holds the anchored path and the
-  copy holds the value as the environment gave it). The reason does not return
-  the operator's value.
+  copy holds the value as the environment gave it). The reason names each
+  refused entry by its label, so it does not return the operator's value.
 """
 
 from __future__ import annotations
@@ -163,46 +165,55 @@ def test_two_classes_with_one_scanner_name_give_one_answer(
 
 
 # ---------------------------------------------------------------------------
-# What a reason quotes
+# What a reason names
 # ---------------------------------------------------------------------------
 
-#: A value the server's config read from the environment. Each case below is a
-#: delivered file that holds it as an entry of one list a reason names: the
-#: denial it draws, the document, and what the reason says before the entry.
+#: A value the server's config read from the environment, which a client can
+#: write as an entry of any list a reason names.
 _ENVIRONMENT_VALUE = "ash-canary-w4k7-widen"
 
-_QUOTED_ENTRIES = [
+#: Two entries a client can write into those lists: one that starts with a
+#: variable name and one that starts with none. Each holds a marker after its
+#: name, which no reason may return.
+_NAMED_ENTRY = "ASH_WIDEN_NAME=marker-widen-value-one"
+_UNNAMED_ENTRY = "marker-widen-not-a-name=marker-widen-value-two"
+
+#: The lists whose refused entries a reason names: the denial each draws, and what
+#: the reason says before the entries.
+_LISTS = [
     pytest.param(
         "sandbox.network_scanners",
-        {"sandbox": {"network_scanners": [_ENVIRONMENT_VALUE]}},
         "gives a network to ",
         id="network_scanners",
     ),
     pytest.param(
         "sandbox.extra_read_paths",
-        {"sandbox": {"extra_read_paths": [_ENVIRONMENT_VALUE]}},
         "lets scanners read ",
         id="extra_read_paths",
     ),
     pytest.param(
         "sandbox.read_path_scanners",
-        {"sandbox": {"read_path_scanners": [_ENVIRONMENT_VALUE]}},
         "lets ",
         id="read_path_scanners",
     ),
     pytest.param(
         "sandbox.env_scanners",
-        {"sandbox": {"env_scanners": [_ENVIRONMENT_VALUE]}},
         "passes ",
         id="env_scanners",
     ),
     pytest.param(
         "ash_plugin_modules",
-        {"ash_plugin_modules": [_ENVIRONMENT_VALUE]},
         "adds ",
         id="ash_plugin_modules",
     ),
 ]
+
+
+def _listing(key: str, entries: list) -> dict:
+    """A delivered file whose list ``key`` (the key of the denial it draws) holds
+    ``entries``."""
+    section, _, field = key.rpartition(".")
+    return {section: {field: entries}} if section else {field: entries}
 
 
 def _server_that_read(value: str) -> ccp.ClientConfigRules:
@@ -215,33 +226,44 @@ def _server_that_read(value: str) -> ccp.ClientConfigRules:
     return ccp.rules_from(base)
 
 
-@pytest.mark.parametrize(("key", "document", "opening"), _QUOTED_ENTRIES)
-def test_a_reason_does_not_quote_an_entry_that_is_a_value_read_from_the_environment(
-    key: str, document: dict, opening: str, tmp_path: Path
+@pytest.mark.parametrize(("key", "opening"), _LISTS)
+def test_a_reason_names_each_refused_entry_by_its_label(
+    key: str, opening: str, tmp_path: Path
 ) -> None:
-    """The reason goes back to the client, as the one for the mode does, so an entry
-    that equals a value the server's config read is shown redacted."""
-    refusals = _refusals(document, _server_that_read(_ENVIRONMENT_VALUE), tmp_path)
+    """The reason goes back to the client, so it names an entry by the variable name
+    it starts with, or by its place in the list when it starts with none, and never
+    by its text, which can hold a value."""
+    refusals = _refusals(
+        _listing(key, [_NAMED_ENTRY, _UNNAMED_ENTRY]),
+        _server_that_read("an-unrelated-value-q3zz"),
+        tmp_path,
+    )
+
+    assert [refused for refused, _ in refusals] == [key], refusals
+    reason = refusals[0][1]
+    assert reason.startswith(opening), reason
+    assert "ASH_WIDEN_NAME" in reason, reason
+    assert "entry number 2" in reason, reason
+    assert "marker-widen" not in reason, reason
+
+
+@pytest.mark.parametrize(("key", "opening"), _LISTS)
+def test_a_reason_does_not_return_an_entry_that_is_a_value_read_from_the_environment(
+    key: str, opening: str, tmp_path: Path
+) -> None:
+    """The reason goes back to the client, as the one for the mode does. An entry
+    that equals a value the server's config read is named by its label like any
+    other, so the value is not returned."""
+    refusals = _refusals(
+        _listing(key, [_ENVIRONMENT_VALUE]),
+        _server_that_read(_ENVIRONMENT_VALUE),
+        tmp_path,
+    )
 
     assert [refused for refused, _ in refusals] == [key], refusals
     reason = refusals[0][1]
     assert reason.startswith(opening), reason
     assert _ENVIRONMENT_VALUE not in reason, reason
-
-
-@pytest.mark.parametrize(("key", "document", "opening"), _QUOTED_ENTRIES)
-def test_control_a_reason_names_an_entry_that_is_no_value_read_from_the_environment(
-    key: str, document: dict, opening: str, tmp_path: Path
-) -> None:
-    """The same files against a server that read some other value: the refusal is
-    the same and names the entry, so the redaction above is of the value and not
-    of every entry."""
-    refusals = _refusals(
-        document, _server_that_read("an-unrelated-value-q3zz"), tmp_path
-    )
-
-    assert [refused for refused, _ in refusals] == [key], refusals
-    assert _ENVIRONMENT_VALUE in refusals[0][1], refusals
 
 
 # ---------------------------------------------------------------------------
@@ -318,8 +340,8 @@ def test_a_relative_grant_in_a_patched_copy_is_judged_by_its_text(
     """The trusted config holds the grant taken from the profile's directory. The
     copy holds the reference where the profile read it, and the fill puts the
     value as the environment gave it, which is not that entry as a string. The
-    entry is judged by its text like any other, so the copy is refused, and
-    neither the reason nor the message the client gets holds the value."""
+    entry is judged by its text like any other, so the copy is refused, and the
+    reason names the entry by its label, not by the value."""
     base, _ = _the_operators_grant(tmp_path, monkeypatch, _RELATIVE_GRANT)
 
     found = _denials_for_the_copy(base, tmp_path, [_GRANT_REFERENCE])
@@ -328,6 +350,8 @@ def test_a_relative_grant_in_a_patched_copy_is_judged_by_its_text(
         "sandbox.extra_read_paths"
     ], found
     [(refused, denials)] = found
+    reason = denials[0].reason
+    assert "entry number 1" in reason, reason
     message = ccp.denied_fields_message(refused, denials)
     assert _RELATIVE_GRANT not in message, message
 
@@ -348,17 +372,19 @@ def test_a_refusal_beside_the_operators_relative_grant_does_not_return_its_value
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The client adds an entry beside the operator's relative grant. Both are
-    judged by their text, the refusal names the entry the client added, and
-    neither its reason nor the message the client gets holds the value the
-    operator's profile read from the environment."""
+    judged by their text and the refusal names each by its label, so neither its
+    reason nor the message the client gets holds the entry the client added or the
+    value the operator's profile read from the environment."""
     base, _ = _the_operators_grant(tmp_path, monkeypatch, _RELATIVE_GRANT)
 
     found = _denials_for_the_copy(base, tmp_path, [_GRANT_REFERENCE, _ADDED_ENTRY])
 
     [(refused, denials)] = found
     assert [denial.key for denial in denials] == ["sandbox.extra_read_paths"], found
+    reason = denials[0].reason
+    assert "entry number 1, entry number 2" in reason, reason
     message = ccp.denied_fields_message(refused, denials)
-    assert _ADDED_ENTRY in message, message
+    assert _ADDED_ENTRY not in message, message
     assert _RELATIVE_GRANT not in message, message
 
 
@@ -372,8 +398,10 @@ def test_control_a_refusal_beside_the_operators_own_absolute_grant_names_the_add
 
     [(refused, denials)] = found
     assert [denial.key for denial in denials] == ["sandbox.extra_read_paths"], found
+    reason = denials[0].reason
+    assert "lets scanners read entry number 2, which" in reason, reason
     message = ccp.denied_fields_message(refused, denials)
-    assert _ADDED_ENTRY in message, message
+    assert _ADDED_ENTRY not in message, message
     assert value not in message, message
 
 
@@ -398,16 +426,18 @@ def test_an_entry_ahead_of_the_operators_own_grant_is_judged_by_its_text(
 ) -> None:
     """An entry a client puts ahead of the operator's moves the operator's reference
     to another place than the one the profile read it at. Both entries are judged
-    by their text there, as at any place: the refusal names the client's entry, and
-    the operator's value is shown redacted."""
+    by their text there, as at any place: the refusal names both by their labels,
+    and returns neither the client's entry nor the operator's value."""
     base, _ = _the_operators_grant(tmp_path, monkeypatch, _RELATIVE_GRANT)
 
     found = _denials_for_the_copy(base, tmp_path, [_ADDED_ENTRY, _GRANT_REFERENCE])
 
     [(refused, denials)] = found
     assert [denial.key for denial in denials] == ["sandbox.extra_read_paths"], found
+    reason = denials[0].reason
+    assert "entry number 1, entry number 2" in reason, reason
     message = ccp.denied_fields_message(refused, denials)
-    assert _ADDED_ENTRY in message, message
+    assert _ADDED_ENTRY not in message, message
     assert _RELATIVE_GRANT not in message, message
 
 
@@ -416,8 +446,8 @@ def test_the_entries_a_documents_patch_ops_put_in_a_list_are_judged_by_their_tex
 ) -> None:
     """The check reads a document with its own ``patch`` ops applied, and an op can
     put an entry where the operator's own reference was. Each entry of the patched
-    document is judged by its text: the refusal names the entry the ops put there,
-    and the operator's value is shown redacted."""
+    document is judged by its text: the refusal names each entry by its label, and
+    returns neither the entry the ops put there nor the operator's value."""
     base, _ = _the_operators_grant(tmp_path, monkeypatch, _RELATIVE_GRANT)
     patched = {"sandbox": {"extra_read_paths": [_ADDED_ENTRY, _RELATIVE_GRANT]}}
     monkeypatch.setattr(ccp, "_with_own_patch", lambda _document, _base: patched)
@@ -426,12 +456,14 @@ def test_the_entries_a_documents_patch_ops_put_in_a_list_are_judged_by_their_tex
 
     [(refused, denials)] = found
     assert [denial.key for denial in denials] == ["sandbox.extra_read_paths"], found
+    reason = denials[0].reason
+    assert "entry number 1, entry number 2" in reason, reason
     message = ccp.denied_fields_message(refused, denials)
-    assert _ADDED_ENTRY in message, message
+    assert _ADDED_ENTRY not in message, message
     assert _RELATIVE_GRANT not in message, message
 
 
-def test_control_a_real_absolute_widening_is_refused_by_name_beside_a_trusted_entry(
+def test_control_a_real_absolute_widening_is_refused_by_label_beside_a_trusted_entry(
     tmp_path: Path,
 ) -> None:
     trusted = "/srv/operator-grants/ca"
@@ -445,5 +477,6 @@ def test_control_a_real_absolute_widening_is_refused_by_name_beside_a_trusted_en
 
     assert [key for key, _ in refusals] == ["sandbox.extra_read_paths"], refusals
     reason = refusals[0][1]
-    assert _ADDED_ENTRY in reason, reason
+    assert "lets scanners read entry number 2, which" in reason, reason
+    assert _ADDED_ENTRY not in reason, reason
     assert trusted not in reason, reason

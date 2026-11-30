@@ -1207,10 +1207,12 @@ def _widenings(
     for more used to be dropped by those limits with only a log line; it is now
     a denial, so the file is refused like any other that sets a denied field.
 
-    Each reason is returned to the client that delivered ``document`` and names
-    what it holds. Every entry a reason names is redacted with the values the
-    trusted config read from the environment, as the sandbox mode is, so an
-    entry equal to one of them does not return it.
+    Each reason is returned to the client that delivered ``document``, so it names
+    each refused entry by its label (``_environment_entry_label``: the variable
+    name the entry starts with, or its place in the list) and never by its text.
+    What the server writes about its own settings, its sandbox mode and where a
+    module is, is redacted with the values the trusted config read from the
+    environment.
     """
     from automated_security_helper.config.config_validator import redact_values
     from automated_security_helper.config.plugin_module_trust import (
@@ -1222,18 +1224,28 @@ def _widenings(
     from automated_security_helper.config.runtime_patch import DocumentDenial, _walk
     from automated_security_helper.utils.error_text import config_environment_values
 
-    # Every reason below is returned to the client that delivered the document,
-    # and an entry it names can be a value the server's config read from the
-    # environment: the operator's own value in a patched copy, or one a client
-    # wrote out to see whether it is refused. So each entry is shown redacted,
-    # as the sandbox mode is.
+    # Every reason below is returned to the client that delivered the document.
+    # An entry is named by its label and never by its text, so a value the entry
+    # holds is not returned. What the server writes about its own settings can be
+    # a value its config read from the environment (its sandbox mode, where a
+    # module is), so that text is shown redacted.
     environment_values = config_environment_values(base)
 
     def shown(text: str) -> str:
         return redact_values(text, environment_values)
 
-    def quoted(entries: Sequence[str]) -> str:
-        return ", ".join(shown(entry) for entry in entries)
+    def refused_labels(
+        entries: Sequence[Any], is_refused: Callable[[Any], bool]
+    ) -> List[str]:
+        """The labels of the entries ``is_refused`` picks, each once, counting the
+        entries from one as ``sandbox.environment``'s do."""
+        return list(
+            dict.fromkeys(
+                _environment_entry_label(entry, position)
+                for position, entry in enumerate(entries, start=1)
+                if is_refused(entry)
+            )
+        )
 
     found: List[Any] = []
     trusted = base.sandbox
@@ -1241,17 +1253,15 @@ def _widenings(
     if sandbox and present and isinstance(section, dict):
         listed, network = _walk(section, ["network_scanners"])
         if listed and isinstance(network, list):
-            extra = [
-                str(name)
-                for name in network
-                if not _scanner_gets_network(str(name), trusted)
-            ]
+            extra = refused_labels(
+                network, lambda name: not _scanner_gets_network(str(name), trusted)
+            )
             if extra:
                 found.append(
                     DocumentDenial(
                         "sandbox.network_scanners",
                         "/sandbox/network_scanners",
-                        f"gives a network to {quoted(extra)}, which the "
+                        f"gives a network to {', '.join(extra)}, which the "
                         "server's sandbox settings do not",
                         False,
                     )
@@ -1271,43 +1281,45 @@ def _widenings(
             )
         listed, paths = _walk(section, ["extra_read_paths"])
         if listed and isinstance(paths, list):
-            extra = [
-                str(path) for path in paths if path not in trusted.extra_read_paths
-            ]
+            extra = refused_labels(
+                paths, lambda path: path not in trusted.extra_read_paths
+            )
             if extra:
                 found.append(
                     DocumentDenial(
                         "sandbox.extra_read_paths",
                         "/sandbox/extra_read_paths",
-                        f"lets scanners read {quoted(extra)}, which the "
+                        f"lets scanners read {', '.join(extra)}, which the "
                         "server's sandbox settings do not",
                         False,
                     )
                 )
         listed, scanners = _walk(section, ["read_path_scanners"])
         if listed and isinstance(scanners, list):
-            extra = [
-                str(name) for name in scanners if name not in trusted.read_path_scanners
-            ]
+            extra = refused_labels(
+                scanners, lambda name: name not in trusted.read_path_scanners
+            )
             if extra:
                 found.append(
                     DocumentDenial(
                         "sandbox.read_path_scanners",
                         "/sandbox/read_path_scanners",
-                        f"lets {quoted(extra)} read the host paths their own "
+                        f"lets {', '.join(extra)} read the host paths their own "
                         "options ask for, which the server's sandbox settings do not",
                         False,
                     )
                 )
         listed, scanners = _walk(section, ["env_scanners"])
         if listed and isinstance(scanners, list):
-            extra = [str(name) for name in scanners if name not in trusted.env_scanners]
+            extra = refused_labels(
+                scanners, lambda name: name not in trusted.env_scanners
+            )
             if extra:
                 found.append(
                     DocumentDenial(
                         "sandbox.env_scanners",
                         "/sandbox/env_scanners",
-                        f"passes {quoted(extra)} the environment variables "
+                        f"passes {', '.join(extra)} the environment variables "
                         "their own options ask for, which the server's sandbox "
                         "settings do not",
                         False,
@@ -1356,25 +1368,25 @@ def _widenings(
         refused: List[str] = []
         # Once for the whole list, not once per name.
         invalidate_import_caches()
-        for name in split_plugin_modules(named):
+        for position, name in enumerate(split_plugin_modules(named), start=1):
             if name in trusted_names:
                 continue
+            label = _environment_entry_label(name, position)
             package = off_host_package(name)
             if package is not None and package not in trusted_names:
-                refused.append(
-                    f"{shown(repr(name))} ({OFF_HOST_PLUGIN_SENDS[package]})"
-                )
+                refused.append(f"{label} ({OFF_HOST_PLUGIN_SENDS[package]})")
                 continue
             reason = refusal_reason(name, scanned_root, invalidate_caches=False)
             if reason is not None:
                 # The reason can name where the module is, which is a host path.
-                refused.append(f"{shown(repr(name))} ({shown(reason)})")
+                refused.append(f"{label} ({shown(reason)})")
         if refused:
             found.append(
                 DocumentDenial(
                     "ash_plugin_modules",
                     "/ash_plugin_modules",
-                    f"adds {', '.join(refused)}, which a delivered config may not",
+                    f"adds {', '.join(dict.fromkeys(refused))}, which a delivered "
+                    "config may not",
                     False,
                 )
             )

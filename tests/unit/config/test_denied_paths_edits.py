@@ -212,7 +212,9 @@ def _refusals(document: dict, rules: ccp.ClientConfigRules, tmp_path) -> list:
     return [(denial.key, denial.reason) for _, denials in found for denial in denials]
 
 
-#: The reason a delivered ``network_scanners`` list draws, for the scanners it names.
+#: The reason a delivered ``network_scanners`` list draws, for the entries it names.
+#: Each is named by its label: a name that is not a variable name (``cfn-guard``)
+#: by its place in the list.
 _NETWORK_REFUSAL = "gives a network to {}, which the server's sandbox settings do not"
 
 
@@ -268,10 +270,10 @@ def test_narrowing_the_network_scanners_to_one_that_has_a_network_is_accepted(
 @pytest.mark.parametrize(
     "listed,named",
     [
-        (["cfn-guard"], "cfn-guard"),
-        (["detect-secrets"], "detect-secrets"),
-        (["semgrep", "cfn-guard"], "cfn-guard"),
-        (["cfn-guard", "detect-secrets"], "cfn-guard, detect-secrets"),
+        (["cfn-guard"], "entry number 1"),
+        (["detect-secrets"], "entry number 1"),
+        (["semgrep", "cfn-guard"], "entry number 2"),
+        (["cfn-guard", "detect-secrets"], "entry number 1, entry number 2"),
     ],
 )
 def test_listing_a_scanner_whose_requirements_are_computed_per_instance_is_refused(
@@ -287,7 +289,8 @@ def test_listing_a_scanner_whose_requirements_are_computed_per_instance_is_refus
     reported as one that could not be checked instead of being judged. Neither
     scanner is given a network by default (cfn-guard needs none; detect-secrets
     needs one only with a grant), so a list that names it is a widening and is
-    refused like any other, naming only the scanners that widen.
+    refused like any other, naming only the entries that widen, by their place in
+    the list.
     """
     rules = ccp.rules_from(AshConfig())
     assert rules.base.sandbox.network_scanners is None
@@ -323,7 +326,7 @@ def test_a_listed_scanner_whose_class_declares_no_network_is_refused(tmp_path) -
     rules = ccp.rules_from(AshConfig())
     assert _refusals(
         {"sandbox": {"network_scanners": ["cfn-lint"]}}, rules, tmp_path
-    ) == [("sandbox.network_scanners", _NETWORK_REFUSAL.format("cfn-lint"))]
+    ) == [("sandbox.network_scanners", _NETWORK_REFUSAL.format("entry number 1"))]
 
 
 @pytest.mark.parametrize(
@@ -338,7 +341,7 @@ def test_an_operators_own_list_decides_without_reading_a_scanner_class(
         {"sandbox": {"mode": "auto", "network_scanners": trusted}}
     )
     expected = (
-        [("sandbox.network_scanners", _NETWORK_REFUSAL.format("cfn-guard"))]
+        [("sandbox.network_scanners", _NETWORK_REFUSAL.format("entry number 1"))]
         if refused
         else []
     )
