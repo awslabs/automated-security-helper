@@ -705,12 +705,16 @@ def _raw_zip(
     before: bytes = b"",
     listed: Optional[Sequence[int]] = None,
     zip64_end: bool = False,
+    end_values: Optional[Sequence[int]] = None,
 ) -> bytes:
     """A zip of ``members`` written after ``before``, every offset counted from byte 0.
 
     ``listed`` names, by position, the members the central directory lists; the rest are
     written and left out of it. ``zip64_end`` writes the zip64 end record and its locator
     before the end record, whose own fields then say to read them, as zip64 writers do.
+    ``end_values`` are the four values the end record then states (the entries on this
+    disk and in all, the central directory's size and its offset), the zip64 markers by
+    default; a writer may state a value that fits instead.
     """
     out = bytearray(before)
     offsets: List[int] = []
@@ -739,17 +743,12 @@ def _raw_zip(
             directory_at,
         )
         out += struct.pack("<4sLQL", b"PK\x06\x07", 0, record_at, 1)
-        out += struct.pack(
-            "<4s4H2LH",
-            b"PK\x05\x06",
-            0,
-            0,
-            0xFFFF,
-            0xFFFF,
-            0xFFFFFFFF,
-            0xFFFFFFFF,
-            0,
+        stated = (
+            (0xFFFF, 0xFFFF, 0xFFFFFFFF, 0xFFFFFFFF)
+            if end_values is None
+            else tuple(end_values)
         )
+        out += struct.pack("<4s4H2LH", b"PK\x05\x06", 0, 0, *stated, 0)
     else:
         out += struct.pack(
             "<4s4H2LH",
@@ -944,6 +943,9 @@ _STORED = b"print('stored as it is')\n"
 _ZIP64_ARCHIVE = _raw_zip([_Raw(b"app.py", b"x")], zip64_end=True)
 _ZIP64_LOCATOR_AT = _zip64_locator_at(_ZIP64_ARCHIVE)
 _ZIP64_RECORD_AT = _ZIP64_LOCATOR_AT - 56
+#: The four values the zip64 end record of ``_ZIP64_ARCHIVE`` gives: the entries on
+#: this disk and in all, the central directory's size and its offset.
+_ZIP64_GIVES = struct.unpack_from("<4Q", _ZIP64_ARCHIVE, _ZIP64_RECORD_AT + 24)
 #: 128 KiB that deflate cannot make smaller, the same on every run: a deflated member of
 #: it holds more compressed data than one read of admission takes.
 _NOISE = b"".join(hashlib.sha256(at.to_bytes(2, "big")).digest() for at in range(4096))
@@ -1195,6 +1197,55 @@ REFUSED = [
         Kind.NOT_A_ZIP,
         "4 bytes come before the archive",
         id="a-zip64-locator-that-places-its-record-before-where-it-lies",
+    ),
+    # The end record of a zip64 archive states each of its four values as the marker
+    # (0xFFFF for a count, 0xFFFFFFFF for the directory's size and offset) or as the
+    # value the zip64 end record gives. Red at the base: the stated values were
+    # replaced unread, so each of these was admitted, and a reader of the end record
+    # alone was handed another directory than the one the scan read.
+    pytest.param(
+        _raw_zip(
+            [_Raw(b"app.py", b"x")],
+            zip64_end=True,
+            end_values=(2, 0xFFFF, 0xFFFFFFFF, 0xFFFFFFFF),
+        ),
+        Kind.NOT_A_ZIP,
+        "the archive's end record counts 2 members on this disk, and its zip64 "
+        f"end record counts {_ZIP64_GIVES[0]}",
+        id="an-end-record-count-on-this-disk-the-zip64-record-contradicts",
+    ),
+    pytest.param(
+        _raw_zip(
+            [_Raw(b"app.py", b"x")],
+            zip64_end=True,
+            end_values=(0xFFFF, 2, 0xFFFFFFFF, 0xFFFFFFFF),
+        ),
+        Kind.NOT_A_ZIP,
+        "the archive's end record counts 2 members in all, and its zip64 end "
+        f"record counts {_ZIP64_GIVES[1]}",
+        id="an-end-record-count-in-all-the-zip64-record-contradicts",
+    ),
+    pytest.param(
+        _raw_zip(
+            [_Raw(b"app.py", b"x")],
+            zip64_end=True,
+            end_values=(0xFFFF, 0xFFFF, 7, 0xFFFFFFFF),
+        ),
+        Kind.NOT_A_ZIP,
+        "the archive's end record gives its central directory 7 bytes, and its "
+        f"zip64 end record gives it {_ZIP64_GIVES[2]}",
+        id="an-end-record-directory-size-the-zip64-record-contradicts",
+    ),
+    pytest.param(
+        _raw_zip(
+            [_Raw(b"app.py", b"x")],
+            zip64_end=True,
+            end_values=(0xFFFF, 0xFFFF, 0xFFFFFFFF, 7),
+        ),
+        Kind.NOT_A_ZIP,
+        "the archive's end record places its central directory at byte 7, and its "
+        f"zip64 end record places it at byte {_ZIP64_GIVES[3]}",
+        id="an-end-record-directory-offset-the-zip64-record-contradicts",
     ),
     pytest.param(
         _raw_zip([], before=b"junk"),
@@ -1815,6 +1866,17 @@ ADMITTED = [
         ),
         {"a.py": b"A = 1\n", "b.py": b"B = 2\n"},
         id="zip64-end-records",
+    ),
+    pytest.param(
+        # A writer may state a value that fits instead of its marker, as zipfile's
+        # own writer does; the stated values equal the zip64 end record's.
+        _raw_zip(
+            [_Raw(b"app.py", b"x")],
+            zip64_end=True,
+            end_values=_ZIP64_GIVES,
+        ),
+        {"app.py": b"x"},
+        id="zip64-end-records-whose-end-record-states-the-values",
     ),
     pytest.param(
         _zip_with_comment({"app.py": b"x"}, b"an archive comment"),
