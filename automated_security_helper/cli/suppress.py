@@ -263,7 +263,7 @@ def add(
             "with `ash suppress refresh --invalidation-scope`."
         ),
     ] = None,
-):
+) -> None:
     """Add a symbol suppression and lock its file's syntax tree.
 
     Writes the suppression into the config and digests of the file's
@@ -448,7 +448,7 @@ def refresh(
         Optional[str],
         typer.Option("--source-dir", help=_SOURCE_DIR_HELP),
     ] = None,
-):
+) -> None:
     """Record a new review: re-record locked files whose code changed.
 
     Run it after reading what changed in a file and confirming its suppressions
@@ -677,7 +677,7 @@ def verify(
         Optional[str],
         typer.Option("--source-dir", help=_SOURCE_DIR_HELP),
     ] = None,
-):
+) -> None:
     """Check the lock against the tree. Exits 1 when anything is out of date.
 
     Lists every recorded suppression whose code changed (its file's, or its
