@@ -20,10 +20,12 @@ finds no route ("Network is unreachable"); it does not reach a closed port. The
 interface list proves nothing either way, because the kernel can add fallback tunnel
 devices to every new namespace. What keeps traffic in is that no route leads anywhere:
 the IPv4 route table holds no entry, and the IPv6 one holds only the kernel's own
-entries, which reject every lookup. Each run lists both tables inside its namespace, in
-the same ``unshare`` and before ggshield starts, and its test asserts that. ggshield
-prints the files it would scan (``--verbose``) before it asks the service anything, and
-then its key check cannot connect and it exits 4.
+entries, which reject every lookup, or does not exist. A kernel booted with
+``ipv6.disable=1`` has no ``/proc/net/ipv6_route``, and a namespace with no IPv6 stack
+sends no IPv6, so a missing table is read as an empty one. Each run lists both tables
+inside its namespace, in the same ``unshare`` and before ggshield starts, and its test
+asserts that. ggshield prints the files it would scan (``--verbose``) before it asks the
+service anything, and then its key check cannot connect and it exits 4.
 
 Where it runs. In CI it runs on the Linux (bwrap) leg of the ``sandbox-scanner-parity``
 job in ash-unified-ci.yml, in the step "Run the ggshield offline test". That leg makes
@@ -48,6 +50,7 @@ from __future__ import annotations
 import contextlib
 import os
 import re
+import shlex
 import shutil
 import subprocess  # nosec B404 -- runs the pinned ggshield in a namespace with no network
 import sys
@@ -246,6 +249,21 @@ def _unavailable(reason: str) -> NoReturn:
     pytest.skip(reason)
 
 
+def _probe_failure(probe: _Run) -> str:
+    """The reason to give for a probe in the namespace that did not exit 0.
+
+    ``unshare`` is named as refused only when the shell it starts never ran. A shell
+    that ran and stopped before its listing ended is named for that, with the exit code
+    and stderr, which say what it could not read. A shell that stopped before it printed
+    anything, on a missing IPv4 table, reads as one that never ran; its stderr says
+    which.
+    """
+    stopped = f"(exit {probe.returncode}): {probe.stderr.strip()[:300]}"
+    if probe.shell_ran:
+        return f"the route listing inside `unshare -rn` did not finish {stopped}"
+    return f"`unshare -rn` is not allowed here {stopped}"
+
+
 @pytest.fixture(scope="module")
 def unshare() -> str:
     """The ``unshare`` program, once it is shown to make a namespace with no route."""
@@ -256,10 +274,7 @@ def unshare() -> str:
         program, "true", ["true"], [], {"PATH": os.environ["PATH"]}, Path.cwd()
     )
     if probe.returncode != 0:
-        _unavailable(
-            f"`unshare -rn` is not allowed here (exit {probe.returncode}): "
-            f"{probe.stderr.strip()[:300]}"
-        )
+        _unavailable(_probe_failure(probe))
     _assert_offline(probe)
     return program
 
@@ -438,12 +453,16 @@ def _with_home(env: Dict[str, str], home: Path) -> Dict[str, str]:
 #: What the shell that ``unshare`` starts runs. ``$1`` is the line that ends the IPv4
 #: listing, ``$2`` the line that ends both, and the rest is the command. It lists the
 #: route tables of the namespace it is in, ends each listing with its line, and becomes
-#: the command, so the tables are read in the namespace the command then runs in. The
-#: text is fixed: the command and its arguments reach it as arguments and are never
-#: part of it.
+#: the command, so the tables are read in the namespace the command then runs in. A
+#: kernel booted with ``ipv6.disable=1`` has no ``/proc/net/ipv6_route``, and a
+#: namespace with no IPv6 stack sends no IPv6, so a missing IPv6 table lists as an empty
+#: one. A table that is there and cannot be read, and a missing IPv4 table, stop the
+#: listing before the command starts. The text is fixed: the command and its arguments
+#: reach it as arguments and are never part of it.
 _LIST_THEN_EXEC = (
-    'cat /proc/net/route && echo "$1" && cat /proc/net/ipv6_route && echo "$2"'
-    ' && shift 2 && exec "$@"'
+    'cat /proc/net/route && echo "$1"'
+    " && { [ ! -e /proc/net/ipv6_route ] || cat /proc/net/ipv6_route; }"
+    ' && echo "$2" && shift 2 && exec "$@"'
 )
 #: The line that ends the IPv4 route listing on stdout, and the one that ends the whole
 #: listing, before the command's output.
@@ -456,8 +475,12 @@ class _Run(NamedTuple):
     namespace held when the run started, and its stdout after the listing.
 
     ``routes`` and ``routes6`` are the lines of ``/proc/net/route`` and
-    ``/proc/net/ipv6_route``. ``finished`` is False when the listing never finished (the
-    shell could not read a table, or ``unshare`` was refused), and then both are empty.
+    ``/proc/net/ipv6_route``, none for an IPv6 table that does not exist. ``finished``
+    is False when the listing never finished (the shell could not read a table, or
+    ``unshare`` was refused), and then both are empty. ``shell_ran`` is whether the
+    shell that ``unshare`` starts ran at all, which it shows by printing: at the latest,
+    the line that ends the IPv4 listing. A run that never finished and whose shell never
+    ran is one ``unshare`` refused.
     """
 
     returncode: int
@@ -466,6 +489,7 @@ class _Run(NamedTuple):
     routes: List[str]
     routes6: List[str]
     stdout: str = ""
+    shell_ran: bool = False
 
 
 def _run_in_namespace(
@@ -508,6 +532,7 @@ def _run_in_namespace(
     )
     listing, found, output = shown.stdout.partition(f"{_LISTING_END}\n")
     # No end line means the listing never finished: nothing was read, and a test fails.
+    # Any output at all means the shell ran, so ``unshare`` was not what stopped it.
     ipv4, _, ipv6 = listing.partition(f"{_IPV4_LISTING_END}\n")
     return _Run(
         shown.returncode,
@@ -516,6 +541,7 @@ def _run_in_namespace(
         ipv4.splitlines() if found else [],
         ipv6.splitlines() if found else [],
         output,
+        shell_ran=bool(shown.stdout),
     )
 
 
@@ -581,6 +607,77 @@ def test_the_namespace_routes_nowhere(unshare, tmp_path):
 
     assert run.returncode == 0, run.stderr[-2000:]
     _assert_offline(run)
+
+
+def test_a_missing_ipv6_table_lists_as_empty_but_an_unreadable_one_stops_it(tmp_path):
+    """The listing text of ``_run_in_namespace``, run by ``sh`` with no namespace.
+
+    A kernel booted with ``ipv6.disable=1`` has no ``/proc/net/ipv6_route``, and the
+    listing has to read that as an empty table: it finishes, with nothing under the IPv6
+    heading, and goes on to its command. The path is replaced by one that does not
+    exist. A table that is there and cannot be read (a directory stands in for it) is
+    not an empty one: the listing stops before its end line.
+    """
+
+    def listed(table: Path) -> subprocess.CompletedProcess:
+        path = shlex.quote(table.as_posix())
+        text = _LIST_THEN_EXEC.replace("/proc/net/ipv6_route", path)
+        assert path in text
+        return subprocess.run(  # nosec B603 -- the module's fixed sh text, then `true`
+            ["/bin/sh", "-c", text, "sh", _IPV4_LISTING_END, _LISTING_END, "true"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=60,
+            check=False,
+        )
+
+    missing = listed(tmp_path / "no-such-ipv6_route")
+
+    printed, finished, _ = missing.stdout.partition(f"{_LISTING_END}\n")
+    assert finished, (missing.returncode, missing.stderr[-2000:])
+    ipv6_lines = printed.partition(f"{_IPV4_LISTING_END}\n")[2].splitlines()
+    assert ipv6_lines == [], ipv6_lines
+    assert missing.returncode == 0, missing.stderr[-2000:]
+
+    unreadable = tmp_path / "unreadable-ipv6_route"
+    unreadable.mkdir()
+    stopped = listed(unreadable)
+    assert _LISTING_END not in stopped.stdout, stopped.stdout
+    assert stopped.returncode != 0, stopped.stdout
+
+
+def test_unshare_is_named_as_refused_only_when_its_shell_never_ran():
+    """A probe whose shell ran and stopped is not reported as an ``unshare`` refusal.
+
+    ``unshare`` that cannot make the namespace prints its own error and starts no shell,
+    so nothing reaches stdout. A shell that ran has printed by the time it stops, and
+    the reason names the listing, with the exit code and stderr.
+    """
+    refused = _Run(
+        returncode=1,
+        stderr="unshare: unshare failed: Operation not permitted\n",
+        finished=False,
+        routes=[],
+        routes6=[],
+        shell_ran=False,
+    )
+    stopped = _Run(
+        returncode=1,
+        stderr="cat: /proc/net/ipv6_route: Permission denied\n",
+        finished=False,
+        routes=[],
+        routes6=[],
+        shell_ran=True,
+    )
+
+    reason = _probe_failure(refused)
+    assert reason.startswith("`unshare -rn` is not allowed here (exit 1): "), reason
+    assert "Operation not permitted" in reason, reason
+    reason = _probe_failure(stopped)
+    assert "not allowed" not in reason, reason
+    assert "route listing" in reason, reason
+    assert "(exit 1): cat: /proc/net/ipv6_route: Permission denied" in reason, reason
 
 
 def test_a_run_of_ggshield_outside_unshare_is_told_from_a_call_that_names_it():
