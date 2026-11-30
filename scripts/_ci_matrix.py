@@ -13,8 +13,12 @@ share, and the one the support-matrix generators read.
   on a label a workflow names that the table does not list: in a runs-on, in a matrix
   ``os`` or in the ``with:`` of a call to a reusable workflow that feeds it to a runs-on.
   A runs-on that reads an input its workflow requires, with no default, gets the label
-  each call passes. call_sites lists the calls a repository makes to a workflow, and
-  check_runner_labels accepts the workflow only when every call passes the input.
+  each call passes, when workflow_call is the one event the workflow runs on.
+  call_sites lists the calls a repository makes to a workflow, and check_runner_labels
+  accepts the workflow when every call passes the input, and when the repository has no
+  call of it, since its callers are other repositories'. A workflow that another event
+  runs as well has runs with no caller, and a runs-on that reads an input of it is
+  refused.
 * evaluate_condition and step_runs say whether a step's ``if:`` holds in a leg, for the
   few condition shapes the validator steps use.
 
@@ -677,9 +681,32 @@ def _declared_input(
     return declared if isinstance(declared, Mapping) else None
 
 
+def _only_called(workflow: Mapping[str, Any] | None) -> bool:
+    """Whether ``workflow`` runs only when a workflow calls it: ``workflow_call`` is its
+    one event.
+
+    A workflow that runs on another event as well (a dispatch, a push, a schedule) also
+    runs with no caller. In such a run ``inputs.<name>`` is a dispatch input, which this
+    file does not read, or empty, so neither the default of a ``workflow_call`` input
+    nor the label a call passes is what the run reads.
+    """
+    return workflow is not None and set(triggers(workflow)) == {"workflow_call"}
+
+
 def _input_default(workflow: Mapping[str, Any] | None, name: str, text: str) -> str:
-    """The string default of the ``workflow_call`` input ``name``."""
+    """The string default of the ``workflow_call`` input ``name``.
+
+    Refused for a workflow that runs on another event as well (_only_called): the
+    default is the value of a call that leaves the input out, and a run of another
+    event makes no call.
+    """
     declared = _declared_input(workflow, name)
+    if declared is not None and not _only_called(workflow):
+        raise UnsupportedExpression(
+            "a runs-on input in a workflow with an event besides workflow_call",
+            text,
+            "runs-on",
+        )
     default = declared.get("default") if declared is not None else None
     if not isinstance(default, str):
         raise UnsupportedExpression(
@@ -740,18 +767,24 @@ def _every_caller_passes(
     """Whether a runs-on that reads the ``workflow_call`` input ``name`` has the label
     each call of ``workflow`` passes.
 
-    That holds for an input declared required, with no string default, when ``sites``
-    lists the calls of ``workflow`` and every one passes the input in its ``with:``.
-    check_runner_labels reads the label in that call, so the workflow read on its own
-    names none. A required input has no default to read, so a call that leaves it out is
-    refused, naming the first that does, and so is a workflow that no call reaches.
+    That holds for an input declared required, with no string default, in a workflow
+    that runs only when it is called (_only_called), when ``sites`` lists the calls of
+    ``workflow`` and every one passes the input in its ``with:``. check_runner_labels
+    reads the label in that call, so the workflow read on its own names none. A required
+    input has no default to read, so a call that leaves it out is refused, naming the
+    first that does. A workflow with no call in this repository holds too, and names no
+    label: the repository publishes it to others, GitHub refuses a call there that
+    leaves a required input out, and the label is the caller's, in a repository this
+    file does not read.
 
     False for any other input, whose default is read. An input not declared required is
     "" when a call leaves it out, as GitHub's workflow syntax reference says of a string
     input with no default, so its runs-on can be empty and no call names a label for it:
     https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
     False too when ``sites`` is not given: the calls are not known, and the input is
-    refused for having no default.
+    refused for having no default. False too for a workflow that another event runs as
+    well: that event's run has no caller, so no call's label is the one it reads, and
+    _input_default refuses the input.
     """
     declared = _declared_input(workflow, name)
     if (
@@ -759,14 +792,9 @@ def _every_caller_passes(
         or declared.get("required") is not True
         or isinstance(declared.get("default"), str)
         or sites is None
+        or not _only_called(workflow)
     ):
         return False
-    if not sites.calls:
-        raise UnsupportedExpression(
-            "a required runs-on input in a workflow that no call reaches",
-            f"inputs.{name}",
-            sites.uses,
-        )
     for call in sites.calls:
         if not (isinstance(call.given, Mapping) and name in call.given):
             raise UnsupportedExpression(
@@ -808,13 +836,14 @@ def runs_on_labels(
 
     Read: a literal label, ``${{ matrix.<key> }}``, the override shape above, and
     ``${{ inputs.<name> }}``. That is the default of the ``workflow_call`` input of
-    ``workflow``, or no label when the input is declared required with no default and
-    every call of ``workflow`` in ``sites`` passes it (_every_caller_passes):
-    check_runner_labels reads the label each call passes in that call. A job that calls
-    a reusable workflow names none: check_runner_labels reads what its ``with:`` passes.
-    Anything else raises. So does a matrix key that the job's matrix does not name or
-    that a leg lacks. The override needs the axis it compares to be named, and an ``os``
-    in every leg.
+    ``workflow``, or no label when the input is declared required with no default, the
+    workflow runs only when it is called and every call of ``workflow`` in ``sites``
+    passes it (_every_caller_passes): check_runner_labels reads the label each call
+    passes in that call. A workflow that another event runs as well has neither: an
+    input its runs-on reads is refused. A job that calls a reusable workflow names none:
+    check_runner_labels reads what its ``with:`` passes. Anything else raises. So does a
+    matrix key that the job's matrix does not name or that a leg lacks. The override
+    needs the axis it compares to be named, and an ``os`` in every leg.
     """
     declared = _declared_runs_on(job)
     if declared is None:
@@ -857,7 +886,8 @@ def runs_on(
     The override compares as GitHub's == does (see _loosely_equal): a leg whose value
     differs from the override's text only in case is still overridden. A runs-on that
     reads an input with no string default is refused, required or not: the label of a
-    leg is the caller's there, and this function does not hold the caller.
+    leg is the caller's there, and this function does not hold the caller. So is one
+    that reads an input of a workflow that another event runs as well (_input_default).
     """
     declared = _declared_runs_on(job)
     if declared is None:
@@ -964,9 +994,13 @@ def check_runner_labels(
 
     ``sites`` holds the calls the repository makes to ``workflow`` itself (call_sites). A
     runs-on that reads an input ``workflow`` declares required, with no default, gets the
-    label each call passes: ``workflow`` is accepted when every call passes the input, and
-    refused, naming the first call that does not, when one leaves it out or when none
-    exists. Without ``sites`` such an input is refused for having no default.
+    label each call passes, in a workflow whose one event is workflow_call: ``workflow``
+    is accepted when every call passes the input, and refused, naming the first call
+    that does not, when one leaves it out. With no call in the repository it is accepted
+    with no label, as a workflow published to other repositories is: the label is the
+    caller's. A workflow that another event runs as well has runs with no caller, so its
+    input is refused whatever the calls pass. Without ``sites`` the calls are not known,
+    and such an input is refused.
 
     Raises UnknownRunnerLabel naming each unknown label and its job, and otherwise returns
     the labels it checked, so a caller can see it read some.
