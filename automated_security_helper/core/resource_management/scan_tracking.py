@@ -1780,6 +1780,11 @@ class _UnusableResultsError(ValueError):
     """The aggregated results document is the wrong shape somewhere specific."""
 
 
+#: How many entries that are not objects a refusal names. The rest are counted, so
+#: the message stays short however many entries the document holds.
+_ENTRIES_NAMED_IN_A_REFUSAL = 5
+
+
 def _add_aggregated_scanner_progress(
     scan_progress: ScanProgress,
     results: Dict[str, Any],
@@ -1790,7 +1795,9 @@ def _add_aggregated_scanner_progress(
     ``results`` has already passed ``validate_result_structure``. That checks the
     containers, not the entries in them, so an entry that is not an object is
     left out here, named once per version of the file by its scanner and its
-    type, and the other entries are kept.
+    type, and the other entries are kept. A document in which no entry is an
+    object has none to keep: it is refused with :class:`_UnusableResultsError`,
+    each entry named, and does not read as a completed scan with no scanners.
     """
     from automated_security_helper.utils.sarif_utils import is_result_suppressed
 
@@ -1819,6 +1826,24 @@ def _add_aggregated_scanner_progress(
         )
 
     scanner_results = results.get("scanner_results") or {}
+
+    # Every entry that is not an object is left out below. When that is every
+    # entry, nothing is left to show, and the scan would read as completed with no
+    # scanners: a file that examined nothing, which this view refuses a results
+    # file for (create_scan_progress_from_files). So the document is refused, each
+    # entry named as the refusal named it before the other entries were kept: by
+    # its scanner and its type, never its value, up to the bound.
+    unknown = [
+        f"scanner_results[{name!r}] must be an object, found {type(info).__name__}"
+        for name, info in scanner_results.items()
+        if not isinstance(info, dict)
+    ]
+    if unknown and len(unknown) == len(scanner_results):
+        named = unknown[:_ENTRIES_NAMED_IN_A_REFUSAL]
+        rest = len(unknown) - len(named)
+        if rest:
+            named.append(f"and {rest} more")
+        raise _UnusableResultsError("; ".join(named))
 
     # Create scanner progress objects for each completed scanner
     for scanner_name, scanner_info in scanner_results.items():
