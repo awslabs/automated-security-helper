@@ -479,6 +479,31 @@ def _count_dropped_record_keys(
         )
 
 
+#: The validation-context keys under which a read of a results file counts the support
+#: notices it drops, and the facts of a support notice it drops, for the same warning.
+#: A notice is strict where code builds it, and a results file can hold one that
+#: another ASH version wrote, which this version cannot read; refused, it would fail the
+#: whole file. A read that asks for the counts drops what it cannot read instead, and
+#: every other read refuses it as before.
+_DROPPED_SUPPORT_NOTICES = "dropped_support_notices"
+_DROPPED_SUPPORT_FACTS = "dropped_support_facts"
+
+
+def _counts_what_it_drops(info: ValidationInfo, key: str, count: int = 1) -> bool:
+    """Add *count* to the count the validation context carries under *key*, and say
+    whether it carries one.
+
+    True means the read asked for the count, so the caller drops what it cannot read.
+    False means it did not (a notice built in code, a model validated with no
+    context), and the caller refuses.
+    """
+    context = info.context
+    if isinstance(context, dict) and key in context:
+        context[key] += count
+        return True
+    return False
+
+
 class RefusedInputInfo(StrippedRecordModel):
     """One input a converter declined to read, and why."""
 
@@ -1247,15 +1272,30 @@ class SupportNotice(StrippedRecordModel):
 
     @field_validator("facts", mode="before")
     @classmethod
-    def _facts_are_named_as_the_register_names_them(cls, value: Any) -> Any:
+    def _facts_are_named_as_the_register_names_them(
+        cls, value: Any, info: ValidationInfo
+    ) -> Any:
         # Before the keys are checked against the closed list, because the error for a
         # key outside it carries the key in its location, and a refusal quotes nothing
         # it was given.
         if isinstance(value, Mapping) and not _SUPPORT_FACT_NAMES.issuperset(value):
-            raise ValueError(
-                "a fact has a name the support register does not declare, and a "
-                "support notice carries no other, because results are shared"
-            )
+            known = {
+                name: token
+                for name, token in value.items()
+                if name in _SUPPORT_FACT_NAMES
+            }
+            # A results file another ASH version wrote can hold a fact this version
+            # does not declare. A read that counts what it drops (the context of
+            # warning_of_dropped_keys) drops that fact alone and keeps the notice; a
+            # notice built in code, or validated with no such context, is refused.
+            if not _counts_what_it_drops(
+                info, _DROPPED_SUPPORT_FACTS, len(value) - len(known)
+            ):
+                raise ValueError(
+                    "a fact has a name the support register does not declare, and a "
+                    "support notice carries no other, because results are shared"
+                )
+            return known
         return value
 
     @field_validator("facts", mode="after")
@@ -1606,6 +1646,41 @@ class ReportMetadata(StrippedRecordModel):
             ),
         ),
     ] = None
+
+    @field_validator("support_notices", mode="wrap")
+    @classmethod
+    def _drop_the_notices_this_version_cannot_read(
+        cls, value: Any, handler: Any, info: ValidationInfo
+    ) -> Any:
+        """A notice this version of ASH cannot read is dropped from a results file, and
+        counted, instead of failing the file.
+
+        A results file another version wrote can hold a notice with a word, a fact or a
+        path kind this version does not know, and a later version can retire one this
+        version still writes. Read with the context of ``warning_of_dropped_keys``, as
+        every reader of a results file does, each notice is checked on its own: one that
+        is refused is dropped and counted, and a fact it dropped before that is not
+        counted with it. Read with no such context, as code that builds the metadata is,
+        a notice that is refused fails the value, as it always did. The shape of the
+        field is not relaxed: a value that is no list fails in either case.
+        """
+        context = info.context
+        if (
+            not isinstance(value, list)
+            or not value
+            or not isinstance(context, dict)
+            or _DROPPED_SUPPORT_NOTICES not in context
+        ):
+            return handler(value)
+        kept: List[Any] = []
+        for record in value:
+            facts_dropped_before = context.get(_DROPPED_SUPPORT_FACTS, 0)
+            try:
+                kept.extend(handler([record]))
+            except ValidationError:
+                context[_DROPPED_SUPPORT_FACTS] = facts_dropped_before
+                context[_DROPPED_SUPPORT_NOTICES] += 1
+        return kept or None
 
     @field_validator("project_name")
     @classmethod
@@ -2714,6 +2789,13 @@ def _resolve_forward_refs() -> None:
 # tests/unit/plugins/test_entry_module_import_order.py.
 
 
+def _listed(phrases: List[str]) -> str:
+    """The phrases as one list in a sentence: ``a``, ``a and b``, ``a, b, and c``."""
+    if len(phrases) < 3:
+        return " and ".join(phrases)
+    return ", ".join(phrases[:-1]) + ", and " + phrases[-1]
+
+
 @contextmanager
 def warning_of_dropped_keys(source: str | Path) -> Iterator[Dict[str, int]]:
     """The validation context for reading a results file, as ash report, ash merge
@@ -2721,20 +2803,42 @@ def warning_of_dropped_keys(source: str | Path) -> Iterator[Dict[str, int]]:
     ``AshAggregatedResults.model_validate_json(text, context=context)``.
 
     A refused-input record and a failed-input record keep only the keys they
-    define. When the file's records held others, one warning after the read says
-    how many were dropped and from which file. It names neither a key nor its
-    value, which come from the file.
+    define. A support notice this version of ASH cannot read, because a later
+    version wrote a word, a fact or a path kind it does not know or an earlier one
+    wrote what it has retired, is dropped whole, and a fact the support register
+    does not declare is dropped from the notice that holds it, so that a notice
+    another version wrote does not fail the whole file. When the file's records
+    held any of these, one warning after the read says how many were dropped and
+    from which file. It names no key, id, fact or value, which come from the file.
     """
-    context: Dict[str, int] = {_DROPPED_RECORD_KEYS: 0}
+    context: Dict[str, int] = {
+        _DROPPED_RECORD_KEYS: 0,
+        _DROPPED_SUPPORT_NOTICES: 0,
+        _DROPPED_SUPPORT_FACTS: 0,
+    }
     yield context
-    dropped = context[_DROPPED_RECORD_KEYS]
+    dropped: List[str] = []
+    keys = context[_DROPPED_RECORD_KEYS]
+    if keys:
+        dropped.append(
+            f"{keys} {'key' if keys == 1 else 'keys'} that a refused-input record "
+            "or a failed-input record does not define"
+        )
+    notices = context[_DROPPED_SUPPORT_NOTICES]
+    if notices:
+        dropped.append(
+            f"{notices} support {'notice' if notices == 1 else 'notices'} that "
+            "this version of ASH cannot read"
+        )
+    facts = context[_DROPPED_SUPPORT_FACTS]
+    if facts:
+        dropped.append(
+            f"{facts} {'fact' if facts == 1 else 'facts'} of a support notice that "
+            "this version of ASH does not declare"
+        )
     if dropped:
-        noun = "key" if dropped == 1 else "keys"
         ASH_LOGGER.warning(
-            shown_on_one_line(
-                f"Dropped {dropped} {noun} that a refused-input record or a "
-                f"failed-input record does not define from '{source}'"
-            )
+            shown_on_one_line(f"Dropped {_listed(dropped)} from '{source}'")
         )
 
 
