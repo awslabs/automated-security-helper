@@ -2799,13 +2799,6 @@ def _resolve_forward_refs() -> None:
 # tests/unit/plugins/test_entry_module_import_order.py.
 
 
-def _listed(phrases: List[str]) -> str:
-    """The phrases as one list in a sentence: ``a``, ``a and b``, ``a, b, and c``."""
-    if len(phrases) < 3:
-        return " and ".join(phrases)
-    return ", ".join(phrases[:-1]) + ", and " + phrases[-1]
-
-
 @contextmanager
 def warning_of_dropped_keys(source: str | Path) -> Iterator[Dict[str, int]]:
     """The validation context for reading a results file, as ash report, ash merge
@@ -2848,7 +2841,7 @@ def warning_of_dropped_keys(source: str | Path) -> Iterator[Dict[str, int]]:
         )
     if dropped:
         ASH_LOGGER.warning(
-            shown_on_one_line(f"Dropped {_listed(dropped)} from '{source}'")
+            shown_on_one_line(f"Dropped {_joined(dropped)} from '{source}'")
         )
 
 
