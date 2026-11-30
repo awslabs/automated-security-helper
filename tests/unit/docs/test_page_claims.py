@@ -23652,6 +23652,32 @@ def test_the_coverage_page_lists_dependency_check_for_what_its_argv_reads(
 
 
 @pytest.mark.unit
+def test_the_dependency_check_page_says_a_sandbox_refuses_database_writes() -> None:
+    """dependency_check-plugin.md (Offline and air-gapped use).
+
+    The database lives inside the unpacked release, in a directory the tool runs
+    from. The sandbox gives the directories the ``dependency-check`` launcher runs
+    from read access only (``build_scanner_policy`` reads them through
+    ``_executable_prefix``, and the policy's one writable path is the scanner's
+    results directory), and the plugin declares no cache path for the sandbox to make
+    writable, so a write to the database is refused, not discarded, and a sandboxed
+    run cannot update it. The page no longer guesses that the sandbox discards the
+    writes and that every run then downloads the database again.
+
+    Fails before this commit, because the page said that persistence under a sandbox
+    that discards writes was not measured.
+    """
+    assert_on_page(
+        DEPENDENCY_CHECK_PLUGIN,
+        "Under a scanner sandbox that location is read-only: the sandbox gives the "
+        "directories the `dependency-check` launcher runs from read access only, "
+        "and the plugin declares no cache path for the sandbox to make writable, "
+        "so the tool's writes to its database are refused, not discarded, and a "
+        "sandboxed run cannot update it.",
+    )
+
+
+@pytest.mark.unit
 def test_the_ggshield_page_names_the_release_the_off_switch_the_key_gate_and_the_exit_codes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -23700,6 +23726,32 @@ def test_the_ggshield_page_names_the_release_the_off_switch_the_key_gate_and_the
     assert scanner._api_key_missing_reason() is None
     # GgshieldScanner.success_exit_codes, success is 0 and 1.
     assert GgshieldScanner.success_exit_codes == {0, 1}
+
+
+@pytest.mark.unit
+def test_the_ggshield_page_names_the_environment_a_sandboxed_run_gets() -> None:
+    """ggshield-plugin.md (Enabling it, the gate).
+
+    Under the scanner sandbox ggshield gets a network, and its environment is the
+    sandbox's allowlist: the fixed names, the ``LC_``, ``ASH_``, ``UV_`` and ``PYTHON``
+    prefixes, the variables ``sandbox.environment`` lists (by default the proxy
+    settings and the certificate bundle paths), and what the scanner declares, the
+    ``GITGUARDIAN_`` prefix and ``GITGUARDIAN_API_KEY`` by name. ``filter_env`` of the
+    sandbox policy builds it. The page does not say the scanner gets only the
+    ``GITGUARDIAN_`` variables.
+
+    Fails before this commit, because the page said that.
+    """
+    assert_on_page(
+        GGSHIELD_PLUGIN,
+        "Under `--sandbox` the scanner gets network access and the sandbox's "
+        "environment allowlist (`PATH`, `TZ`, the locale, terminal and color "
+        "settings, `VIRTUAL_ENV`, `JAVA_HOME`, `GEM_HOME`, `GEM_PATH`, "
+        "`SYSTEMROOT`, names starting with `ASH_`, `UV_`, `PYTHON` or `LC_`, and "
+        "the variables `sandbox.environment` lists, by default the proxy settings "
+        "and certificate bundle paths), plus the `GITGUARDIAN_` variables it "
+        "declares, `GITGUARDIAN_API_KEY` by name.",
+    )
 
 
 @pytest.mark.unit
@@ -23765,8 +23817,11 @@ def test_the_gosec_page_says_what_the_go_command_is_told_and_what_it_needs() -> 
     gosec loads packages through the go command, which fetches modules, checksums and
     toolchains unless it is told not to. ASH runs it with the environment
     ``gosec_environment`` builds, so a scan downloads nothing, and the module
-    dependencies have to be in the module cache or a vendor directory already. The page
-    says so, names the one limit that follows from gosec's own report, and says that a
+    dependencies have to be in the module cache or a vendor directory already. A
+    sandboxed run is passed none of those variables and has the home directory hidden,
+    so the module cache a ``go mod download`` filled is not the one it reads, and the
+    page scopes that remedy to a run without ``--sandbox``. The page says so, names the
+    one limit that follows from gosec's own report, and says that a
     go.work or a local replace makes every link to a directory leaving the tree a
     refusal. What the scan does when the packages do not load (it fails, naming both
     remedies) and the refusal of the links are held by the scanner's own tests
@@ -23781,7 +23836,9 @@ def test_the_gosec_page_says_what_the_go_command_is_told_and_what_it_needs() -> 
     assert_on_page(
         GOSEC_PLUGIN,
         "The module dependencies must already be in the local module cache (run "
-        "`go mod download` in the module before the scan) or in a `vendor/` directory "
+        "`go mod download` in the module before the scan; a `--sandbox` run does not "
+        "use that cache, because by default it is passed no Go environment variable "
+        "and does not see your home directory) or in a `vendor/` directory "
         "(`go mod vendor`)",
     )
     assert_on_page(
@@ -24206,12 +24263,17 @@ def test_the_kingfisher_page_names_the_pin_the_exit_codes_and_that_validation_is
         "reaches the scanner's own clause that ignores it with a warning, which stays "
         "as a second layer.",
     )
+    # build_scanner_policy (utils/sandbox/policy.py): under the sandbox a scanner has a
+    # network when its declaration says so or sandbox.network_scanners names it, and
+    # never in an offline scan. KingfisherScanner.sandbox_requirements declares none.
     assert_on_page(
         KINGFISHER_PLUGIN,
-        "The scanner sandbox grants Kingfisher no network when it is on, and "
+        "The scanner sandbox grants Kingfisher no network when it is on unless the "
+        "operator's `sandbox.network_scanners` names `kingfisher`, and "
         "`sandbox.mode` is off by default, so validation requests go out once the "
-        "operator turns validation on and the scan is online. In an offline scan "
-        "Kingfisher never validates: ASH passes `kingfisher scan --no-validate` "
+        "operator turns validation on, the scan is online, and either the sandbox "
+        "is off or `sandbox.network_scanners` names `kingfisher`. In an offline "
+        "scan Kingfisher never validates: ASH passes `kingfisher scan --no-validate` "
         "whatever `validate_credentials` says.",
     )
     assert_on_page(

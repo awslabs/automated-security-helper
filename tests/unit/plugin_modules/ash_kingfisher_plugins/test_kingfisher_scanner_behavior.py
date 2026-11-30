@@ -212,14 +212,18 @@ class TestCommunityPlugin:
         candidate credential to the provider that issued it. The row declares that
         send, which is what lists the package in the off-host table:
         tests/unit/config/test_off_host_plugin_modules_from_repo_config.py derives
-        the table from the declarations. The sandbox grants no network, so the row
-        says what differs between the runs."""
+        the table from the declarations. The sandbox declaration grants no network, so
+        the row says what differs between the runs."""
         network = vars(KingfisherScanner)["operational_facets"].network
         assert network.fetch_kind is opsf.FetchKind.CONTENT_FETCH
         assert network.fetches == (opsf.Fetched.ISSUER_VERIFICATION,)
         assert network.sandbox_network is opsf.SandboxNetwork.NONE
         tension = network.sandbox_tension or ""
         assert "sandbox.mode" in tension and "options.validate_credentials" in tension
+        # build_scanner_policy gives a sandboxed scanner a network when the operator's
+        # sandbox.network_scanners names it, whatever its declaration says, so the
+        # requests go out under the sandbox then too, and the row has to say so.
+        assert "sandbox.network_scanners" in tension, tension
 
     def test_the_network_declaration_says_an_offline_scan_does_not_validate(self):
         """The scan itself is the same offline, and the opt-in validation is not run,

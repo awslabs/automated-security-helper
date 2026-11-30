@@ -468,6 +468,14 @@ class TestWhatTheGoCommandIsTold:
         for remedy in ("go mod download", "go mod vendor", "GOPROXY=off"):
             assert remedy in text, text
         assert "not treated as clean" in text
+        # A sandboxed run is passed no Go environment variable and has the home
+        # directory hidden (test_gosec_sandbox_requirements.py), so the module cache a
+        # `go mod download` filled is not the one it reads: the remedy says so.
+        scoped = (
+            "a --sandbox run does not use that cache, because by default it is "
+            "passed no Go environment variable and does not see your home directory"
+        )
+        assert scoped in text, text
 
     def test_the_network_row_says_what_the_environment_is(self):
         network = vars(GosecScanner)["operational_facets"].network
