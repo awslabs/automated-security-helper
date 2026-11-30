@@ -41,13 +41,14 @@ reason.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shutil
 import subprocess  # nosec B404 -- runs the pinned ggshield in a namespace with no network
 import sys
 from pathlib import Path
-from typing import Dict, List, NamedTuple, NoReturn, Optional
+from typing import Any, Callable, Dict, Iterator, List, NamedTuple, NoReturn, Optional
 
 import pytest
 
@@ -61,6 +62,12 @@ from automated_security_helper.plugin_modules.ash_ggshield_plugins.ggshield_scan
     GgshieldScannerConfig,
     GgshieldScannerConfigOptions,
 )
+from automated_security_helper.utils import (
+    pre_installed_tool,
+    subprocess_utils,
+    uv_tool_runner,
+)
+from automated_security_helper.utils.sandbox.policy import SandboxUnavailable
 from tests.utils.helpers import REQUIRE_REAL_SCANNERS
 
 PluginContext.model_rebuild()
@@ -109,6 +116,106 @@ def operator_environment(monkeypatch):
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv(API_KEY_ENV, DUMMY_KEY)
+
+
+#: The modules whose ``spawn_run`` a run of ggshield outside the namespace can go
+#: through: the one that defines it, and the two that import it by name and are on the
+#: path of the scanner's dependency check. The uv tool runner starts ``uv tool run
+#: ... ggshield --version`` (its version probes, and ``get_uv_tool_command``'s), and
+#: the check of a copy found on PATH starts ``ggshield --version`` itself.
+_SPAWNERS = (subprocess_utils, uv_tool_runner, pre_installed_tool)
+
+
+def _ggshield_run_outside_the_namespace(args: Any) -> Optional[List[str]]:
+    """``args`` as words when they run ggshield and do not start with ``unshare``.
+
+    A run is ggshield itself (``/usr/bin/ggshield --version``), or ``uv tool run``
+    or ``uvx`` with ggshield as the tool (``uv tool run --from ggshield==1.56.1
+    ggshield --version``). Installing it (``uv tool install ggshield==1.56.1``),
+    listing uv's tools and asking uv to resolve it name ggshield and start none of
+    it, so a name in the list does not decide. None for those, for a command that
+    starts with ``unshare``, and for ``args`` that are not words.
+    """
+    if isinstance(args, (str, bytes, os.PathLike)):
+        args = [args]
+    try:
+        words = [os.fsdecode(word) for word in args]
+    except TypeError:
+        return None
+    if not words:
+        return None
+    program = Path(words[0]).name
+    if program == "unshare":
+        return None
+    if program == "ggshield":
+        return words
+    runs_a_tool = program == "uvx" or ("tool", "run") in zip(words, words[1:])
+    return words if runs_a_tool and "ggshield" in words[1:] else None
+
+
+def _watching(
+    spawn_run: Callable[..., Any], error_for: Callable[[List[str]], BaseException]
+) -> Callable[..., Any]:
+    """``spawn_run``, except that a run of ggshield outside the namespace raises.
+
+    The error is ``error_for(words)``, raised before anything is started. Every other
+    call goes through with its arguments unchanged.
+    """
+
+    def spawn(args: Any, *rest: Any, **kwargs: Any) -> Any:
+        run = _ggshield_run_outside_the_namespace(args)
+        if run is not None:
+            raise error_for(run)
+        return spawn_run(args, *rest, **kwargs)
+
+    return spawn
+
+
+def _failed(run: List[str]) -> BaseException:
+    return pytest.fail.Exception(
+        f"ggshield was started outside the network namespace: {run!r}"
+    )
+
+
+def _refused(run: List[str]) -> BaseException:
+    return SandboxUnavailable(
+        f"ggshield runs in this module only under unshare, so {run!r} was not started"
+    )
+
+
+@pytest.fixture(autouse=True)
+def no_ggshield_run_outside_the_namespace(monkeypatch):
+    """Fail a test that makes ASH run ggshield anywhere but under ``unshare``.
+
+    Fails before this commit: the scanner's dependency check ran its own ``ggshield --version`` outside the namespace.
+
+    It wraps ``spawn_run`` in each of ``_SPAWNERS`` and reads the argv, so it starts
+    nothing itself. A call that runs ggshield (``_ggshield_run_outside_the_namespace``)
+    fails the test, with the argv in the message, before anything is started; every
+    other call goes through unchanged.
+    """
+    for module in _SPAWNERS:
+        monkeypatch.setattr(module, "spawn_run", _watching(module.spawn_run, _failed))
+
+
+@contextlib.contextmanager
+def _refusing_ggshield_runs() -> Iterator[None]:
+    """Inside the block a run of ggshield is refused, not started.
+
+    The scanner's dependency check would start ggshield here, outside the namespace:
+    its version probe (``uv tool run --from ggshield==... ggshield --version``),
+    which it runs again for the installed tool and after an install; ``uv tool run
+    ggshield --version`` when the install failed; and ``ggshield --version`` on a
+    copy it finds on PATH. A refused spawn raises ``SandboxUnavailable``, as a
+    sandbox refuses one, and each of those callers reads that as a probe that never
+    ran: nothing is remembered and the check goes on to its next route. The install
+    (``uv tool install ggshield==...``) is no run of ggshield and goes through, so
+    the check still installs it when it is absent.
+    """
+    with pytest.MonkeyPatch.context() as patched:
+        for module in _SPAWNERS:
+            patched.setattr(module, "spawn_run", _watching(module.spawn_run, _refused))
+        yield
 
 
 def _must_run() -> bool:
@@ -243,7 +350,10 @@ def ggshield(tmp_path, unshare) -> str:
     probe_source = tmp_path / "probe"
     probe_source.mkdir()
     scanner = _scanner(tmp_path, probe_source)
-    if not scanner.validate_plugin_dependencies():
+    # Its probes would run ggshield outside the namespace; the loop below reads each version inside.
+    with _refusing_ggshield_runs():
+        satisfied = scanner.validate_plugin_dependencies()
+    if not satisfied:
         _unavailable(
             "ggshield could not be installed or found: "
             f"{scanner.dependency_unavailable_reason}"
@@ -451,6 +561,90 @@ def test_the_namespace_routes_nowhere(unshare, tmp_path):
 
     assert run.returncode == 0, run.stderr[-2000:]
     _assert_offline(run)
+
+
+def test_a_run_of_ggshield_outside_unshare_is_told_from_a_call_that_names_it():
+    """What the guard fails on is a run: ggshield itself, or a uv call that runs it."""
+    probe = ["uv", "tool", "run", "--from", "ggshield==1.56.1", "ggshield", "--version"]
+    runs = [
+        # The scanner's version probe, with its --from and without it, and with uvx.
+        probe,
+        ["uv", "tool", "run", "--offline", "ggshield", "--version"],
+        ["uvx", "--from", "ggshield==1.56.1", "ggshield", "--version"],
+        # A copy found on PATH, which the check of a pre-installed tool starts.
+        ["/usr/local/bin/ggshield", "--version"],
+    ]
+    only_names_it = [
+        # An install, a dry run and a listing name ggshield and start none of it.
+        ["uv", "tool", "install", "ggshield==1.56.1"],
+        ["uv", "tool", "install", "ggshield"],
+        ["uv", "pip", "install", "--dry-run", "ggshield==1.56.1"],
+        ["uv", "tool", "list"],
+        ["uv", "--version"],
+        # Under unshare, where every run is made.
+        ["/usr/bin/unshare", "-rn", "/usr/local/bin/ggshield", "--version"],
+        ["unshare", "-rn", *probe],
+        # Not words, left to the spawner.
+        [],
+    ]
+
+    for argv in runs:
+        assert _ggshield_run_outside_the_namespace(argv) == argv, argv
+    assert _ggshield_run_outside_the_namespace("ggshield") == ["ggshield"]
+    for argv in only_names_it:
+        assert _ggshield_run_outside_the_namespace(argv) is None, argv
+    assert _ggshield_run_outside_the_namespace(None) is None
+
+
+def test_a_run_of_ggshield_outside_unshare_fails_on_every_spawner(tmp_path):
+    """The guard is on every spawner; what it lets through reaches the real one.
+
+    Every program named here is absent, so a spawner the guard missed ends in the
+    ``FileNotFoundError`` of a program that is not there, and starts nothing.
+    """
+    absent = tmp_path / "absent"
+    uv = (absent / "uv").as_posix()
+    runs = [
+        [(absent / "ggshield").as_posix(), "--version"],
+        [uv, "tool", "run", "--from", "ggshield==1.56.1", "ggshield", "--version"],
+    ]
+    let_through = [
+        [uv, "tool", "install", "ggshield==1.56.1"],
+        [(absent / "unshare").as_posix(), "-rn", *runs[0]],
+    ]
+
+    for module in _SPAWNERS:
+        for argv in runs:
+            with pytest.raises(pytest.fail.Exception) as failed:
+                module.spawn_run(argv)
+            assert repr(argv) in str(failed.value), (module.__name__, argv)
+        for argv in let_through:
+            with pytest.raises(FileNotFoundError):
+                module.spawn_run(argv)
+
+
+def test_the_check_is_refused_ggshield_runs_and_its_install_goes_through(tmp_path):
+    """The check is refused its ggshield runs, not its install; then the guard returns.
+
+    The programs are absent, so a call that is let through ends in the
+    ``FileNotFoundError`` of a program that is not there, and starts nothing.
+    """
+    absent = tmp_path / "absent"
+    uv = (absent / "uv").as_posix()
+    probe = [uv, "tool", "run", "--from", "ggshield==1.56.1", "ggshield", "--version"]
+    install = [uv, "tool", "install", "ggshield==1.56.1"]
+
+    with _refusing_ggshield_runs():
+        for module in _SPAWNERS:
+            # The callers of a refused spawn read it as a probe that never ran.
+            with pytest.raises(SandboxUnavailable):
+                module.spawn_run(probe)
+            with pytest.raises(FileNotFoundError):
+                module.spawn_run(install)
+
+    for module in _SPAWNERS:
+        with pytest.raises(pytest.fail.Exception):
+            module.spawn_run(probe)
 
 
 def test_the_link_leaving_the_tree_is_listed_without_the_exclude_and_not_with_it(
