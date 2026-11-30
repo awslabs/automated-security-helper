@@ -1588,6 +1588,93 @@ class TestLinksInsideTheTree:
         }
         assert _warnings(caplog) == []
 
+    @pytest.mark.parametrize(
+        "rel, written",
+        [
+            ("self", "."),
+            ("deploy/up", ".."),
+            ("deploy/deeper/top", "../.."),
+            ("whole", None),
+        ],
+        ids=[
+            "a link to its own directory",
+            "a link up one level",
+            "a link up two levels",
+            "a link written as the directory's absolute path",
+        ],
+    )
+    def test_a_link_to_the_scanned_directory_is_scanned_at_its_own_paths_and_listed(
+        self, tree, tmp_path, kics_install, monkeypatch, caplog, rel, written
+    ):
+        """Everything below the directory is in the copy, so such a link leaves nothing
+        out and does not leave the tree."""
+        (tree / "deploy" / "deeper").mkdir(parents=True)
+        (tree / "deploy" / "stack.yaml").write_text("Resources: {}\n", encoding="utf-8")
+        (tree / rel).symlink_to(
+            tree if written is None else written, target_is_directory=True
+        )
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeKics()
+
+        with caplog.at_level(logging.WARNING):
+            report = _run(scanner, fake, monkeypatch)
+
+        copy = _the_copy(fake)
+        assert sorted(copy["files"]) == ["deploy/stack.yaml", "main.tf"]
+        assert copy["links"] == []
+        assert _listed(scanner) == {
+            rel: (
+                "a link to a directory inside the scanned directory; KICS scans the "
+                "files below that directory at their own paths, not under this name"
+            )
+        }
+        assert _warnings(caplog) == [], "nothing was left unscanned"
+        assert _findings(report) == POSITIVE_EXPECTED
+
+    def test_only_a_link_to_the_directory_above_is_named_in_the_warning(
+        self, tree, tmp_path, kics_install, monkeypatch, caplog
+    ):
+        """A link to the scanned directory is counted, as a link inside it is. One to
+        the directory above it leaves the tree, and is named."""
+        (tree / "self").symlink_to(".", target_is_directory=True)
+        (tree / "parent").symlink_to("..", target_is_directory=True)
+        scanner = _scanner(tree, tmp_path)
+
+        with caplog.at_level(logging.WARNING):
+            _run(scanner, FakeKics(), monkeypatch)
+
+        listed = _listed(scanner)
+        assert set(listed) == {"self", "parent"}
+        assert listed["self"].startswith("a link to a directory inside the scanned")
+        assert listed["parent"].startswith("link leaves the scanned tree"), listed
+        (warning,) = _warnings(caplog)
+        assert "'parent'" in warning
+        assert "'self'" not in warning
+        assert "1 input of the directory was left out of the copy" in warning
+        assert "One link inside the directory was scanned at its target's path." in (
+            warning
+        )
+
+    def test_a_link_to_the_scanned_directory_under_ashs_output_directory_is_not_listed(
+        self, tree, tmp_path, kics_install, monkeypatch, caplog
+    ):
+        """Like any link that stays inside the tree, it is named only outside ASH's
+        output directory, where the copy leaves out the rest."""
+        output = tree / ".ash" / "ash_output"
+        (output / "scanners").mkdir(parents=True)
+        _link(output, "scanners/self", tree)
+        scanner = _scanner(tree, tmp_path, output_dir=output)
+        fake = FakeKics()
+
+        with caplog.at_level(logging.WARNING):
+            _run(scanner, fake, monkeypatch)
+
+        copy = _the_copy(fake)
+        assert list(copy["files"]) == ["main.tf"]
+        assert copy["links"] == []
+        assert _listed(scanner) == {}
+        assert _warnings(caplog) == []
+
     def test_the_warning_counts_the_links_scanned_at_their_targets_paths(
         self, tree, tmp_path, outside, kics_install, monkeypatch, caplog
     ):
@@ -2176,6 +2263,71 @@ class TestReportPaths:
         dumped = report.model_dump_json()
         assert f"see {tree.as_posix()}/main.tf" in dumped
         assert "ash-kics-" not in dumped
+
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
+    )
+    def test_a_path_in_the_longer_spelling_of_the_copy_is_given_the_trees_path(
+        self, tree, tmp_path, kics_install, monkeypatch
+    ):
+        """The temporary directory is a link to a directory that repeats the link's own
+        path below another one, as /var is a link to /private/var on macOS, so the
+        copy's as-made spelling is a part of its resolved one."""
+        holder = Path(f"{tmp_path.as_posix()}/under{tmp_path.as_posix()}/tmp-link")
+        holder.mkdir(parents=True)
+        link = tmp_path / "tmp-link"
+        link.symlink_to(holder, target_is_directory=True)
+        monkeypatch.setattr(tempfile, "tempdir", link.as_posix())
+        (tree / "deploy").mkdir()
+        (tree / "deploy" / "main.tf").write_text('resource "aws_s3_bucket" "b" {}\n')
+        spellings: List[tuple] = []
+
+        def written(copy: Path) -> Dict[str, Any]:
+            made = copy.as_posix()
+            resolved = Path(os.path.realpath(copy)).as_posix()
+            spellings.append((made, resolved))
+            document = _sarif_document(uri=f"{resolved}/deploy/main.tf")
+            results = document["runs"][0]["results"]
+            results[0]["message"]["text"] = f"see {made}/main.tf"
+            results[1]["message"]["text"] = f"in {resolved}"
+            return document
+
+        report = _run(
+            _scanner(tree, tmp_path), FakeKics(sarif_for_copy=written), monkeypatch
+        )
+
+        ((made, resolved),) = spellings
+        assert made != resolved and made in resolved, spellings
+        assert [finding[3] for finding in _findings(report)] == [
+            f"{tree.as_posix()}/deploy/main.tf"
+        ] * 5
+        dumped = report.model_dump_json()
+        assert f"see {tree.as_posix()}/main.tf" in dumped
+        assert f'"in {tree.as_posix()}"' in dumped
+        assert "ash-kics-" not in dumped
+
+    @pytest.mark.parametrize(
+        "text",
+        ["/elsewhere{copy}/main.tf", "{copy}-old/main.tf"],
+        ids=["inside a longer path", "the start of a longer name"],
+    )
+    def test_a_longer_path_that_holds_the_copys_path_is_left_as_it_is(
+        self, tree, tmp_path, kics_install, monkeypatch, text
+    ):
+        """It is another path, not the copy's, so it does not name the tree."""
+        named: List[str] = []
+
+        def written(copy: Path) -> Dict[str, Any]:
+            named.append(text.format(copy=copy.as_posix()))
+            document = _sarif_document()
+            document["runs"][0]["results"][0]["message"]["text"] = named[0]
+            return document
+
+        report = _run(
+            _scanner(tree, tmp_path), FakeKics(sarif_for_copy=written), monkeypatch
+        )
+
+        assert named[0] in report.model_dump_json()
 
     def test_a_finding_in_the_converted_target_is_located_by_an_absolute_path(
         self, tree, tmp_path, kics_install, monkeypatch
