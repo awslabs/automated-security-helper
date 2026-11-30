@@ -4042,6 +4042,30 @@ patch:
     path: /scanners/mcp-config/options/remote_url_prefixes/0
 """
 
+#: The repository's base file, which writes the URL list's key spelled with both
+#: separators, and the repository's own file over it, which writes the list under its
+#: own key and whose own patch removes the key spelled with both separators. The chain
+#: load resolves that pointer's last step as written before it respells it, so the
+#: patch takes the base's key and leaves the list.
+REPOSITORY_BASE_WITH_THE_KEY_RESPELLED = f"""\
+scanners:
+  mcp-config:
+    options:
+      remote-url_prefixes: ['{OTHER_URL}']
+"""
+
+REPOSITORY_REMOVES_THE_BASE_S_RESPELLED_KEY = f"""\
+project_name: repository
+extends: base.yaml
+scanners:
+  mcp-config:
+    options:
+      remote_url_prefixes: ['{OTHER_URL}', '{THIRD}']
+patch:
+  - op: remove
+    path: /scanners/mcp-config/options/remote-url_prefixes
+"""
+
 REPOSITORY_LISTS_THAT_STAND = [
     pytest.param(
         {"repo/.ash.yaml": REPOSITORY_OTHER_AND_THIRD, "c.yaml": SIBLING_GRYPE_OFF},
@@ -4066,6 +4090,15 @@ REPOSITORY_LISTS_THAT_STAND = [
         ["a.yaml", "repo/.ash.yaml"],
         OWN_PATCH_REMOVES_THE_FIRST_PREFIX_TWICE,
         id="a-second-index-operation",
+    ),
+    pytest.param(
+        {
+            "repo/.ash.yaml": REPOSITORY_REMOVES_THE_BASE_S_RESPELLED_KEY,
+            "repo/base.yaml": REPOSITORY_BASE_WITH_THE_KEY_RESPELLED,
+        },
+        ["a.yaml", "repo/.ash.yaml"],
+        OWN_PATCH_REMOVES_THE_FIRST_PREFIX,
+        id="its-own-remove-of-a-respelled-sibling-key",
     ),
 ]
 
