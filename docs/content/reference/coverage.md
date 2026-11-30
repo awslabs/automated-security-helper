@@ -88,7 +88,7 @@ them to the tool.
 | kingfisher | Secrets | Whole directory: the files on disk, not git history | no | no |
 | polaris | IaC | Whole directory: the Kubernetes YAML files, audited as manifests with no cluster access | no | no |
 | secretlint | Secrets | Whole directory, including files `.gitignore` excludes | no | no |
-| snyk-code | SAST | Whole directory, sent to Snyk's service | no | no |
+| snyk-code | SAST | Selected files: a temporary copy of the files in the scan set, sent to Snyk's service | no | no |
 | trivy-repo | SCA | Whole directory: `trivy repository` with the vulnerability, secret, misconfiguration, and license scanners | no | no |
 
 `--python-only` runs only the scanners marked yes and reports the rest `SKIPPED`, whether
@@ -157,7 +157,8 @@ the files on disk and not the git history.
 
 ### Source code
 
-bandit, semgrep, opengrep, checkov, gosec, and snyk-code read the source directory themselves.
+bandit, semgrep, opengrep, checkov, and gosec read the source directory themselves.
+snyk-code reads a temporary copy of the files in the scan set instead.
 semgrep and opengrep always use ASH's bundled rules. Online they add the ruleset in
 their `config` option, `p/ci` by default (`scanners.semgrep.options.config`); offline
 they add the rules cached in the directory `SEMGREP_RULES_CACHE_DIR` or
