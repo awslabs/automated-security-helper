@@ -90,7 +90,11 @@ from automated_security_helper.utils.output_dir_links import (
     OUTPUT_RESULT_FILES,
     OUTPUT_WORKING_DIRS,
 )
-from automated_security_helper.core.scanner_selection import SelectionLayers
+from automated_security_helper.core.scanner_selection import (
+    SelectionLayers,
+    SelectionOrigin,
+    scan_selection_origin,
+)
 from automated_security_helper.utils.terminal_text import shown_on_one_line
 
 if TYPE_CHECKING:
@@ -994,6 +998,7 @@ def _exit_with_workspace_dry_run(
     selection_layers: SelectionLayers | None = None,
     config: str | None = None,
     config_overrides: tuple[str, ...] = (),
+    selection_origin: SelectionOrigin = "cli",
 ) -> None:
     """Print *plan* and exit 0, the ``--dry-run`` answer, after the real run's own
     pre-checks.
@@ -1009,7 +1014,8 @@ def _exit_with_workspace_dry_run(
     The selection pre-check is the one the real run makes, with the same code and
     text, so the dry run answers for the scan it describes: a dry run that exits 0
     for a selection the real run refuses tells the operator the command line is
-    good, and the real run then refuses it.
+    good, and the real run then refuses it. *selection_origin* is the origin the
+    real run's settings carry, so the refusal names the flag the real run names.
     """
     from automated_security_helper.core.exceptions import ScannerSelectionError
     from automated_security_helper.workspace.execution import (
@@ -1032,6 +1038,7 @@ def _exit_with_workspace_dry_run(
         selection_layers=selection_layers,
         default_config_path=config,
         config_overrides=tuple(config_overrides),
+        selection_origin=selection_origin,
     )
     try:
         prewarm_plugin_registry(plan, selection)
@@ -2493,6 +2500,9 @@ def run_ash_scan_cli_command(
             ),
             config=config,
             config_overrides=tuple(config_overrides or ()),
+            selection_origin=scan_selection_origin(
+                only_scanners, scanners, add_scanners
+            ),
         )
 
     # Apply mode presets if specified (precommit_mode is folded into simple
