@@ -1528,8 +1528,9 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
     def _rescan_report_unreadable_error(problem: str) -> ScannerError:
         """The error for a re-scan report ASH cannot read as the SARIF gitleaks writes.
 
-        ``problem`` says what is wrong with the report, in words of ASH's own, and
-        the message quotes nothing the report holds.
+        ``problem`` says what is wrong with the report, in words of ASH's own. The
+        message quotes nothing the report holds and leaves out the decoder's text,
+        which names a position in it and, for bytes that are not UTF-8, one byte.
         """
         return ScannerError(
             "gitleaks' report of the re-scan of the files the scanned tree's "
@@ -1859,6 +1860,9 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
         a file that is not what gitleaks wrote, and reading it as no dropped
         findings would silently keep what the ignore file hid out of the report:
 
+        * bytes that are not UTF-8, text that is not JSON, or JSON nested deeper
+          than the decoder reads (the sentence names the re-scan's report and
+          quotes nothing of it, not the decoder's text);
         * no bytes, or white space alone;
         * a document that is not an object, or has no ``runs``, an empty ``runs``,
           or a ``runs`` that is not a list;
@@ -1915,14 +1919,31 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
                 "findings the file hides would go unreported. gitleaks' log is "
                 f"not quoted here; see {self._rescan_failure_log.as_posix()}"
             )
-        text = report.read_text(encoding="utf-8")
+        try:
+            text = report.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            # Bytes that are not UTF-8 are a report this read cannot decode. The
+            # decoder's own text names an offset in the report and one byte of it,
+            # so it is not quoted.
+            raise self._rescan_report_unreadable_error("is not UTF-8 text") from None
         if not text.strip():
             raise ScannerError(
                 "gitleaks wrote an empty report re-scanning the files the scanned "
                 f"tree's {IGNORE_FILE_NAME} names, so there is nothing to grade; "
                 "without that run the findings the file hides would go unreported"
             )
-        data = json.loads(text)
+        try:
+            data = json.loads(text)
+        except RecursionError:
+            # Valid JSON nested deeper than the decoder reads, so it is not called
+            # invalid.
+            raise self._rescan_report_unreadable_error(
+                "is nested deeper than ASH reads"
+            ) from None
+        except ValueError:
+            # json's own error, and the one it raises for a number with more digits
+            # than the interpreter converts. Its text names a position in the report.
+            raise self._rescan_report_unreadable_error("is not valid JSON") from None
         runs = data.get("runs") if isinstance(data, dict) else None
         if not isinstance(runs, list) or not runs:
             raise ScannerError(
