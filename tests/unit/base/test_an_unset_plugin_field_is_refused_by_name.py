@@ -26,7 +26,7 @@ from automated_security_helper.base.scanner_plugin import (
 from automated_security_helper.config.ash_config import AshConfig
 from automated_security_helper.core.constants import ASH_WORK_DIR_NAME
 from automated_security_helper.core.enums import OfflineStrategy, ScannerToolType
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import ReasonCode, ScannerError
 from automated_security_helper.models.vocab import TargetType
 
 pytestmark = pytest.mark.unit
@@ -65,6 +65,17 @@ def _scanner_class() -> type:
     return _Scanner
 
 
+def _assert_reason_says_it_has_no_configuration(error: ScannerError) -> None:
+    """The reason a report shows is a sentence of its own, not the code's default.
+
+    The default for this code is "it could not be constructed", which is false of
+    a scanner that lost its configuration after it was built.
+    """
+    assert error.reason is not None
+    assert error.reason.code == ReasonCode.CONSTRUCTION_FAILED
+    assert error.reason.sentence == "it has no configuration"
+
+
 def test_a_scanner_whose_configuration_has_no_name_is_refused(tmp_path):
     # The results directory is named for the configuration.
     scanner_class = _scanner_class()
@@ -78,8 +89,22 @@ def test_a_scanner_without_a_configuration_is_refused_by_its_config_swap(tmp_pat
         config=ScannerPluginConfigBase(name="stub"), context=_context(tmp_path)
     )
     scanner.config = None
-    with pytest.raises(ScannerError, match="_Scanner has no configuration"):
+    with pytest.raises(ScannerError, match="_Scanner has no configuration") as raised:
         scanner._pre_scan(tmp_path, TargetType.SOURCE, config={"name": "stub"})
+    _assert_reason_says_it_has_no_configuration(raised.value)
+
+
+def test_bandit_refuses_a_version_lookup_for_an_object_without_a_configuration():
+    from automated_security_helper.plugin_modules.ash_builtin.scanners.bandit_scanner import (
+        BanditScanner,
+    )
+
+    # The lookup reads only ``config``, so it also runs on an object that carries
+    # nothing else; the unbound call below is that case.
+    stand_in = SimpleNamespace(config=None)
+    with pytest.raises(ScannerError, match="has no configuration") as raised:
+        BanditScanner._get_tool_version_constraint(stand_in)
+    _assert_reason_says_it_has_no_configuration(raised.value)
 
 
 def test_a_scanner_whose_context_has_no_work_directory_is_refused(tmp_path):
