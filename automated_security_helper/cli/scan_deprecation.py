@@ -11,7 +11,11 @@ without its subject (``ash --workspace <file>``, ``ash scan --workspace <file>``
 the same kind of spelling and is told ``ash scan workspace <file>`` instead. Each
 prints one line to stderr, as ``ash dependencies install --tool <old name>`` does, so
 a script that parses stdout is not handed a line it has never seen, and the exit
-code is unchanged.
+code is unchanged. A scan with no subject and an option that names an image or a
+remote repository (``--image``, ``--image-archive``, ``--image-layout``,
+``--source-git``) prints nothing, by ``ash scan [options]`` or by bare
+``ash [options]``: an image or a clone is a subject of its own, and either line's
+``ash scan fs <path>`` would scan a directory instead.
 
 The variables that name what a subject scans when no argument does (``ASH_SOURCE_DIR``
 for ``fs``, ``ASH_WORKSPACE`` and ``ASH_WORKSPACE_CONFIG`` for ``workspace``) are told
@@ -96,18 +100,28 @@ def warn_deprecated(message: str) -> None:
     )
 
 
-def warn_if_legacy_scan_form(ctx: Any, workspace: str | None = None) -> None:
+def warn_if_legacy_scan_form(
+    ctx: Any, workspace: str | None = None, *, other_subject: bool = False
+) -> None:
     """Warn when the scan about to run was not reached through ``ash scan <subject>``.
 
     *workspace* is the workspace file the scan was given, from ``--workspace`` or from
     ASH_WORKSPACE. A scan that has one is a workspace scan, whichever of the two
     subject-less forms reached it, and the one line it prints names the subject that
     replaces both.
+
+    *other_subject* is true when an option names what is scanned in place of a
+    directory: an image (``--image``, ``--image-archive``, ``--image-layout``) or a
+    remote repository (``--source-git``). Such a scan prints nothing, reached by
+    ``ash scan`` or by bare ``ash``, since either line's ``ash scan fs <path>`` would
+    scan a directory instead.
     """
     if ctx.meta.get(SCAN_NOUN_META) is not None:
         return
     if workspace is not None:
         warn_deprecated(WORKSPACE_WITHOUT_SUBJECT_LINE)
+    elif other_subject:
+        return
     elif ctx.meta.get(SCAN_FORM_META) == "scan":
         warn_deprecated(SCAN_WITHOUT_SUBJECT_LINE)
     else:

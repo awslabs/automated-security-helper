@@ -1835,8 +1835,16 @@ def run_ash_scan_cli_command(
 
     # Bare `ash [options]` and `ash scan [options]` reach here without a subject;
     # `ash scan fs` and `ash scan workspace` set theirs in ctx.meta first and print
-    # nothing. A workspace scan reached without its subject is told which one.
-    warn_if_legacy_scan_form(ctx, workspace)
+    # nothing. A workspace scan reached without its subject is told which one. An
+    # image or a clone is a subject of its own, so a scan with one is told nothing
+    # by either form (--git-ref and --git-depth alone name no clone).
+    other_subject = (
+        bool(image)
+        or image_archive is not None
+        or image_layout is not None
+        or source_git is not None
+    )
+    warn_if_legacy_scan_form(ctx, workspace, other_subject=other_subject)
 
     # envvar= above documents ASH_VERBOSE/ASH_DEBUG in --help, but click would
     # also let the variable set the flag outright, so ASH_DEBUG=true would beat

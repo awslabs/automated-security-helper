@@ -11,8 +11,9 @@ that names what it scans, so the 100+ options exist once and every option added 
 engine reaches the subjects that read it with no second declaration.
 
 ``ash scan [options]`` with no subject, and bare ``ash [options]``, still run the
-scan and print the deprecation line of ``scan_deprecation``; both are removed in
-ASH v4.0. The form with no subject is the scan as it was before it had subjects, so
+scan and print the deprecation line of ``scan_deprecation`` (none when an image or
+clone option names the scan); both are removed in ASH v4.0. The form with no subject
+is the scan as it was before it had subjects, so
 it runs the group's legacy command, which takes every option of the engine
 (``--workspace`` included) and the PATH argument. That command is not a subject: the
 group keeps it out of its commands. This module imports nothing heavy: ``ash scan
