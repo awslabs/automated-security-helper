@@ -788,6 +788,14 @@ _UNCONFIRMED_NO_CAPTURE = (
     "settles it"
 )
 
+#: Why dependency-check does not run offline. ``nothing_to_scan_reason`` gives it, so
+#: the scan phase records the scanner SKIPPED, not MISSING. See "Offline" in the module
+#: docstring.
+_OFFLINE_REASON = (
+    "offline: dependency-check downloads its vulnerability database from the NVD, "
+    "so ASH does not run it. Scan online to run it"
+)
+
 
 @ash_scanner_plugin
 class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
@@ -1057,7 +1065,19 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
         return Path(self.context.source_dir)
 
     def nothing_to_scan_reason(self) -> Optional[str]:
-        """None: the tool decides which files hold a dependency."""
+        """Why the scan phase may record this scanner SKIPPED, or None.
+
+        Online, None: the tool decides which files hold a dependency, so no file
+        selection says there is nothing to scan, and a missing tool or Java runtime
+        stays MISSING. Offline, the reason: the scanner does not run because its
+        vulnerability database is downloaded from the NVD. That is the operator's
+        choice and no install supplies what is missing, so the scan phase, which asks
+        this once the dependency check has failed, records SKIPPED, and the
+        completeness gate does not fail the scan for it. See "Offline" in the module
+        docstring.
+        """
+        if self._is_offline_mode():
+            return _OFFLINE_REASON
         return None
 
     # ------------------------------------------------------------------
