@@ -544,8 +544,18 @@ dropped without telling the server. The upload and the bound profile are removed
 workspace, so the client selects the profile again and sends the upload again from chunk 0.
 A session whose SSE event stream is still open is kept whatever its age; see
 [Clean up](#clean-up).
-ASH sets no quota on uploads per session or in total. The server's config limits how many scans run and
-for how long; see [Limit how many scans run and for how long](#limit-how-many-scans-run-and-for-how-long).
+A session may hold at most four uploads in progress, 200 MiB in all. Beyond each session's own
+limits, the server bounds all its sessions together: under its workspace root it keeps at most 256
+session workspaces, and the files in them together may not pass 8 GiB, counting what a failed delete
+of an ended session left behind. A session that has no workspace yet is refused while the server
+holds 256. An upload, a zip extraction, or a clone is refused before it writes anything when the
+workspaces already hold so much that it could take them past 8 GiB, counting an upload as 100 MiB,
+a clone as 500 MiB, and an extraction as the size of the tree it unpacks. Each refusal has
+`error_type` `session_workspace_unavailable`. A refused finalize keeps its uploaded zip and the
+session's tree, so the same call can be sent again once another session has ended or its workspace
+has been removed for going unused. These bounds apply to deliveries; they do not stop a scan from
+writing its results. The server's config limits how many scans run and for how long; see
+[Limit how many scans run and for how long](#limit-how-many-scans-run-and-for-how-long).
 
 ## What a delivered config cannot set
 

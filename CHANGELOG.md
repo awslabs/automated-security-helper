@@ -133,6 +133,15 @@
   WARNING, before they serve, that names the address they listen on and the options that
   turn authentication on: without the header, every client that can reach that address can
   use every tool. A server with the header set, and the stdio transport, log nothing.
+- **The MCP server bounds all its session workspaces together.** Beside each session's own
+  limits, the server now keeps at most 256 session workspaces under its workspace root, and
+  at most 8 GiB in them together. A session that has no workspace yet is refused while the
+  server holds 256. An upload, a zip extraction or a clone is refused before it writes
+  anything when the workspaces already hold so much that it could take them past 8 GiB (an
+  upload counts as 100 MiB, a clone as 500 MiB, an extraction as the tree it unpacks). Each
+  refusal has `error_type` `session_workspace_unavailable`, and a refused finalize keeps its
+  uploaded zip and the session's tree, so the same call can be sent again once another
+  session has ended or its workspace has been removed for going unused.
 
 ### Maintenance
 

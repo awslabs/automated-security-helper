@@ -36,6 +36,11 @@ Hard limits guard against pathological inputs:
 * ``_MAX_EXTRACTED_BYTES`` — total uncompressed size after extraction (default 500 MiB)
 * ``_MAX_FILES``           — total entry count in the zip (default 50 000)
 
+Two more bound all the session workspaces under the workspace root together:
+
+* ``_MAX_SESSION_WORKSPACES``    — session workspaces at once (default 256)
+* ``_MAX_TOTAL_WORKSPACE_BYTES`` — bytes held in them together (default 8 GiB)
+
 Workspace root resolution order:
 
 1. ``ASH_MCP_WORKSPACE_ROOT`` environment variable
@@ -79,7 +84,9 @@ from automated_security_helper.cli.mcp.session_identity import (
     UNIDENTIFIED_SESSION_ID,
 )
 from automated_security_helper.config.session_paths import (
+    SESSION_MARKER,
     hidden_deleting_name,
+    is_a_deleting_name,
     mark_session_workspace,
     session_directory,
     validated_path_component,
@@ -105,6 +112,28 @@ _MAX_ZIP_BYTES: int = 100 * 1024 * 1024  # 100 MiB on-disk zip
 _MAX_EXTRACTED_BYTES: int = 500 * 1024 * 1024  # 500 MiB uncompressed
 _MAX_FILES: int = 50_000  # entry count
 _MAX_CHUNK_BYTES: int = 1 * 1024 * 1024  # 1 MiB per chunked b64 upload (decoded)
+
+# ---------------------------------------------------------------------------
+# Bounds on every session workspace together.
+#
+# The limits above bound one session's delivery. They say nothing about how many
+# sessions there are, so a client that opens sessions one after another, or many
+# clients at once, could fill the disk under the workspace root one bounded session at
+# a time. These two cover all the session workspaces under the root together. A
+# session that ends, and the TTL sweep of an HTTP server, free what they hold.
+# ---------------------------------------------------------------------------
+
+#: The most session workspaces under the workspace root at once. A session with no
+#: workspace yet is refused while the server holds this many
+#: (:func:`_created_session_dir`); one that has its workspace never is.
+_MAX_SESSION_WORKSPACES: int = 256
+
+#: The most bytes the session workspaces under the workspace root may hold together,
+#: what an ended session's delete left behind included. A delivery that could take them
+#: past it is refused before it writes anything (:func:`_refuse_past_the_server_bound`).
+#: Room for one session at every bound of its own, with its previous tree beside the
+#: new one while a re-delivery is swapped in, many times over.
+_MAX_TOTAL_WORKSPACE_BYTES: int = 8 * 1024 * 1024 * 1024  # 8 GiB
 #: How much of a refused symlink entry's content a refusal quotes as its target.
 _SYMLINK_TARGET_EXCERPT_BYTES: int = 256
 
@@ -572,6 +601,148 @@ class SessionWorkspaceError(OSError):
     """
 
 
+class ServerWorkspaceLimitError(SessionWorkspaceError):
+    """The session workspaces under the workspace root together hold what they may.
+
+    Raised when a session with no workspace yet would be the one past
+    ``_MAX_SESSION_WORKSPACES``, and when a delivery could take the bytes they hold
+    past ``_MAX_TOTAL_WORKSPACE_BYTES``. Neither is the client's mistake and neither
+    is a failure of the disk: other sessions hold the room, and it comes back when one
+    ends or is swept. A SessionWorkspaceError, so the delivery tools answer it as
+    ``session_workspace_unavailable`` and a finalize keeps its uploaded zip and its
+    previous tree, so the same finalize can be sent again. Built as its parent is, from an
+    errno (``ENOSPC``) and a message; its text is the message, with no errno in front of it.
+    """
+
+    def __str__(self) -> str:
+        return str(self.strerror)
+
+
+#: Held while a session workspace is created, so that the count a new one is checked
+#: against and the directory it adds are one step: two creations in this process cannot
+#: both pass the check at the limit. Nothing else is taken while it is held.
+_WORKSPACE_CREATION_LOCK = threading.Lock()
+
+
+def _is_a_session_workspace(entry: "os.DirEntry[str]") -> bool:
+    """Whether ``entry`` is a directory the server made as a session's workspace.
+
+    A real directory, not a link, that carries the session marker as a regular file:
+    what the TTL sweep asks of a directory before it removes it.
+    """
+    try:
+        if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+            return False
+        marker = os.lstat(os.path.join(entry.path, SESSION_MARKER))
+    except OSError:
+        return False
+    return stat.S_ISREG(marker.st_mode)
+
+
+def _is_what_a_delete_left(entry: "os.DirEntry[str]") -> bool:
+    """Whether ``entry`` is a directory under the hidden name an ended session's
+    workspace is renamed to before it is deleted, which may have lost its marker."""
+    try:
+        return is_a_deleting_name(entry.name) and entry.is_dir(follow_symlinks=False)
+    except OSError:
+        return False
+
+
+def _session_workspace_count(root: Path) -> int:
+    """How many session workspaces sit directly under ``root``; 0 if it cannot be read."""
+    try:
+        with os.scandir(root) as entries:
+            return sum(1 for entry in entries if _is_a_session_workspace(entry))
+    except OSError:
+        return 0
+
+
+def _session_workspace_bytes(root: Path, *, stop_after: int) -> int:
+    """Bytes of the regular files in the session workspaces under ``root``.
+
+    Counts every session workspace and what an ended session's delete left under its
+    hidden name, which still holds the disk, and nothing else under the root. Links are
+    neither followed nor counted. An entry that cannot be read, or that vanishes while
+    it is walked, is skipped: this bounds the disk and is not an audit, and a workspace
+    that is being deleted is on its way out.
+
+    The count stops once it is past ``stop_after``, with a figure above it, so a check
+    costs about what the bound allows and not what the disk holds. Pass a bound below 0
+    to stop at the first directory.
+    """
+    try:
+        with os.scandir(root) as entries:
+            pending = [
+                entry.path
+                for entry in entries
+                if _is_a_session_workspace(entry) or _is_what_a_delete_left(entry)
+            ]
+    except OSError:
+        return 0
+    total = 0
+    while pending:
+        directory = pending.pop()
+        try:
+            with os.scandir(directory) as children:
+                for child in children:
+                    try:
+                        if child.is_dir(follow_symlinks=False):
+                            pending.append(child.path)
+                        elif child.is_file(follow_symlinks=False):
+                            total += child.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+        if total > stop_after:
+            return total
+    return total
+
+
+def _refuse_a_new_workspace_past_the_server_bound(root: Path) -> None:
+    """Refuse a session with no workspace yet while the server holds the most it keeps.
+
+    Raises:
+        ServerWorkspaceLimitError: when ``_MAX_SESSION_WORKSPACES`` session workspaces
+            are under ``root`` already.
+    """
+    held = _session_workspace_count(root)
+    if held >= _MAX_SESSION_WORKSPACES:
+        noun = "session workspace" if held == 1 else "session workspaces"
+        raise ServerWorkspaceLimitError(
+            errno.ENOSPC,
+            f"the server already holds {held} {noun}, the most it keeps at once, and "
+            f"this session has none yet; try again once another session has ended or "
+            f"its workspace has been removed for going unused",
+        )
+
+
+def _refuse_past_the_server_bound(root: Path, adding: int, what: str) -> None:
+    """Refuse a delivery that could take the session workspaces past their bound.
+
+    ``adding`` is the most ``what`` may put in them: the largest zip an upload may grow
+    to, the whole tree an extraction unpacks, the largest tree a clone may grow to. It is
+    read when the delivery starts and before anything is written, so a delivery that is
+    already under way is not cut off, and one that starts while the workspaces are full
+    is told so.
+
+    Raises:
+        ServerWorkspaceLimitError: when the bytes held under ``root`` and ``adding`` come
+            to more than ``_MAX_TOTAL_WORKSPACE_BYTES``.
+    """
+    bound = _MAX_TOTAL_WORKSPACE_BYTES
+    held = _session_workspace_bytes(root, stop_after=bound - adding)
+    if held + adding > bound:
+        raise ServerWorkspaceLimitError(
+            errno.ENOSPC,
+            f"the server's session workspaces together hold at least {held} bytes and "
+            f"{what} could add up to {adding} more, past the {bound} they may hold "
+            f"together; try again once another session has ended or its workspace has "
+            f"been removed for going unused, or call clear_source to free this "
+            f"session's own",
+        )
+
+
 class UploadNotFoundError(FileNotFoundError):
     """A finalize named an upload that never received its last chunk.
 
@@ -1026,7 +1197,9 @@ def _created_session_dir(root: Path, session_id: str) -> Path:
             session's directory. The delivery tools report it as
             ``invalid_session_id``, like a reserved-id refusal.
         SessionWorkspaceError: when the directory could not be created
-            (``mark_session_workspace``). The delivery tools report it as
+            (``mark_session_workspace``), or, as :class:`ServerWorkspaceLimitError`,
+            when the session has no workspace yet and the server already holds
+            ``_MAX_SESSION_WORKSPACES``. The delivery tools report both as
             ``session_workspace_unavailable``.
     """
 
@@ -1035,13 +1208,19 @@ def _created_session_dir(root: Path, session_id: str) -> Path:
     )
 
     workspace = _session_workspace(root, session_id)
-    try:
-        session_dir = mark_session_workspace(workspace)
-    except OSError as e:
-        raise SessionWorkspaceError(
-            e.errno,
-            f"could not create the session workspace directory {workspace}: {e}",
-        ) from e
+    with _WORKSPACE_CREATION_LOCK:
+        # A session that has its workspace is not counted against the server's bound:
+        # only one that would add a workspace is. The check and the creation are one
+        # step under the lock, so creations at the same moment cannot pass it together.
+        if not os.path.lexists(workspace):
+            _refuse_a_new_workspace_past_the_server_bound(root)
+        try:
+            session_dir = mark_session_workspace(workspace)
+        except OSError as e:
+            raise SessionWorkspaceError(
+                e.errno,
+                f"could not create the session workspace directory {workspace}: {e}",
+            ) from e
     if session_id != DEFAULT_SESSION_ID:
         default_dir = _session_workspace(root, DEFAULT_SESSION_ID)
         try:
@@ -1918,7 +2097,12 @@ def set_source_git(
             ``source_dir`` names a path with nothing at it). The clone is made in the
             staging directory and replaces the previous clone only when it has worked,
             so a delivery that fails leaves the previous clone and the recorded
-            ``source_dir`` as they were.
+            ``source_dir`` as they were. Also its subclass
+            :class:`ServerWorkspaceLimitError`, raised before git runs when the server
+            already holds ``_MAX_SESSION_WORKSPACES`` session workspaces and this
+            session has none, or when the workspaces hold so much that a clone, at the
+            largest tree it may grow to, could take them past
+            ``_MAX_TOTAL_WORKSPACE_BYTES``.
     """
 
     # Validated here, before the session is taken: taking it creates the session
@@ -2064,6 +2248,11 @@ def _clone_into_session(
 
     root = workspace_root if workspace_root is not None else resolve_workspace_root()
     session_dir = _created_session_dir(root, session_id)
+
+    # The largest tree a clone may grow to, read before git or a staging directory
+    # exists: a clone that starts while the server's workspaces are full is refused
+    # before it makes anything (``_refuse_past_the_server_bound``).
+    _refuse_past_the_server_bound(root, MAX_CLONE_BYTES, "a clone")
 
     # Resolved before the session directory is touched, like the validation above.
     git = _git_executable()
@@ -2642,6 +2831,12 @@ def set_source_zip_chunk(
     Raises:
         ValueError: on out-of-order sequence, oversize chunk, malformed b64
             payload, or duplicate ``last=True``.
+        SessionWorkspaceError: if the session's workspace directory cannot be
+            created, including its subclass :class:`ServerWorkspaceLimitError`: the
+            server already holds ``_MAX_SESSION_WORKSPACES`` session workspaces and
+            this session has none, or this upload's first chunk finds the workspaces
+            holding so much that the upload could take them past
+            ``_MAX_TOTAL_WORKSPACE_BYTES``. Nothing is written for either.
         sessions.SessionWorkspaceBusyError: while another request holds the
             session's workspace (``sessions.writing_session_state``): the TTL
             sweep, a ``clear_source``, or the end of the session. The hold can
@@ -2690,6 +2885,9 @@ def _append_zip_chunk(
         )
     if sequence == 0:
         _refuse_another_upload(part.parent, upload_id)
+        # Read when an upload starts, not on each chunk: one that is under way is not
+        # cut off, and one that starts while the server's workspaces are full is told.
+        _refuse_past_the_server_bound(root, _MAX_ZIP_BYTES, "an upload")
 
     try:
         decoded = base64.b64decode(data_b64, validate=True)
@@ -2865,7 +3063,11 @@ def set_source_zip_finalize(
             it). The recorded ``source_dir`` is never dropped, so a scan given no
             ``source_dir`` is refused as ``delivered_source_missing`` and never
             reads the server's working directory. The failure is one error whatever
-            the OSError was.
+            the OSError was. Also its subclass :class:`ServerWorkspaceLimitError`,
+            raised before anything is extracted when the server's session
+            workspaces together could pass ``_MAX_TOTAL_WORKSPACE_BYTES`` with this
+            tree: the uploaded zip and the previous tree stay, so the same finalize
+            can be sent again once there is room.
         UploadNotFoundError: a FileNotFoundError, if the upload never received its
             final chunk. A FileNotFoundError that is not this one is a file that
             vanished while the archive was read or extracted, a failure on disk.
@@ -3080,7 +3282,14 @@ def _finalize_zip_upload(
                         f"symlinks are not allowed in MCP source delivery zips"
                     )
 
-            # Validation passed; extract into staging.
+            # Validation passed. The tree this unpacks lands beside whatever the
+            # session already holds (its previous tree stays until the swap), so the
+            # server's bound is read now, before anything is written. A refusal here
+            # keeps the uploaded zip and the previous tree, as a failed swap does: the
+            # same finalize can be sent again once there is room.
+            _refuse_past_the_server_bound(
+                root, total_uncompressed, "extracting this zip"
+            )
             zf.extractall(staging)
 
         # Swap (_swap_into_place). The window in which neither tree is in place is
