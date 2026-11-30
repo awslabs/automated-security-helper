@@ -346,8 +346,12 @@ class SnykCodeScannerConfigOptions(ScannerOptionsBase):
             "the scanned tree: the exclude.code and exclude.global entries of a "
             ".snyk file and the rules of a .dcignore file, which leave the files "
             "they name out of the analysis. snyk has no option that stops it "
-            "reading them, so while this is false and the tree has one, snyk-code "
-            f"does not run and its error names the files. {SET_BY_THE_OPERATOR}"
+            "reading them, so while this is false and an exclusion file reaches "
+            "what snyk is given, snyk-code does not run and its error names the "
+            "files. For the source target snyk is given a copy of the scan set, so "
+            "a file in the tree but outside the scan set does not stop the run; for "
+            "converted files it is given the directory ASH wrote them to. "
+            f"{SET_BY_THE_OPERATOR}"
         ),
     ] = False
 
@@ -772,10 +776,12 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
         ``snyk code test`` uploads the files it reads to Snyk and has no option
         that leaves out a path, so an ignored file would leave the host. The other
         scanners are told to leave such a file out, or ASH drops its findings; for
-        an upload that is not enough. The files are every file snyk is given
-        (``walked_files``, which walks as the tools do): the source directory for
-        the source target, and the work directory, wherever it is, for the
-        converted one. Each is matched exactly as ASH matches the location snyk
+        an upload that is not enough. The files are those ``walked_files`` lists
+        (it walks as the tools do): the source directory for the source target, and
+        the work directory, wherever it is, for the converted one. snyk is given a
+        copy of the scan set for the source target, so that walk takes in files the
+        copy leaves out, and one of them can still be refused: the check fails
+        closed. Each file is matched exactly as ASH matches the location snyk
         reports for a finding in it, its path below the directory snyk tests
         (``sarif_utils.ignore_paths_for_locations``, the findings step's own
         matching). So a converted file is matched by its path below the work

@@ -1330,10 +1330,10 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
                 "vulnerability database is downloaded from the NVD."
             )
             return False
-        if not snapshot_environ().get(NVD_API_KEY_ENV):
+        if not snapshot_environ().get(NVD_API_KEY_ENV, "").strip():
             self._plugin_log(
-                "NVD_API_KEY is not set. dependency-check works without it, but "
-                "the first database download is slow and rate limited.",
+                "NVD_API_KEY is not set or is blank. dependency-check works without "
+                "it, but the first database download is slow and rate limited.",
                 level=logging.WARNING,
             )
         if not find_executable("java"):

@@ -763,6 +763,12 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
     # The strict default; see "Sandbox" in the module docstring.
     sandbox_requirements: ClassVar[SandboxRequirements] = SandboxRequirements()
 
+    # gosec's stderr can quote the scanned source, and the scanner executor copies
+    # errors into the scan's results: the base class keeps the stream out of both and
+    # out of the failure text, which names the log instead. It stays in the log file.
+    quote_tool_stderr: ClassVar[bool] = False
+    unquoted_failure_tool_name: ClassVar[Optional[str]] = "gosec"
+
     def model_post_init(self, context: Any) -> None:
         if self.config is None:
             self.config = GosecScannerConfig()
@@ -951,7 +957,11 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
         return data
 
     def _process_command_response(self, response: Dict[str, Any]) -> None:
-        """Count the exit code, and keep gosec's stderr (it quotes source) out of errors."""
+        """Count the exit code, and keep gosec's stderr (it quotes source) out of errors.
+
+        The failure message keeps it out too: ``quote_tool_stderr`` is False, so the
+        message names the stderr log and does not quote it.
+        """
         super()._process_command_response(
             {key: value for key, value in response.items() if key != "stderr"}
         )
