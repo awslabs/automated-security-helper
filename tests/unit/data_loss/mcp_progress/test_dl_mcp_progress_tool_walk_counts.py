@@ -9,6 +9,7 @@ and named, and a total below its severity counts is named.
 
 import asyncio
 import copy
+import os
 import sys
 from unittest.mock import AsyncMock
 
@@ -16,6 +17,7 @@ import pytest
 
 from automated_security_helper.cli import mcp_server
 from automated_security_helper.cli.mcp.profile_registry import DEFAULT_SESSION_ID
+from automated_security_helper.core.resource_management import scan_tracking
 from automated_security_helper.core.resource_management.scan_registry import (
     get_scan_registry,
 )
@@ -44,6 +46,8 @@ from tests.unit.data_loss.dl_kit.dl_oracle import (
 from tests.unit.data_loss.mcp_progress.dl_mcp_progress import (
     client_texts,
     fake_context,
+    padded_to,
+    returns_within,
     symlink_where_allowed,
     target_file,
     with_undecodable_inside,
@@ -187,6 +191,19 @@ def cut_file_text(path):
 def assert_nothing_echoed(capture, ctx):
     assert_not_echoed(ash_messages(capture))
     assert_not_echoed(client_texts(ctx, "warning"))
+
+
+def assert_refused_and_named_once(result, ctx, capture, path):
+    """The file at *path* is refused: the other scanners' counts and the
+    producer's own entry stand, and the walk names the path once to the log and
+    once to the client, and says nothing else."""
+    assert result["severity_counts"] == expected_counts(high=2, medium=1, low=1)
+    assert result["scanners"]["semgrep"]["source"] == {
+        "status": "pending",
+        "finding_count": 0,
+    }
+    assert_said_once(capture, ctx, str(path))
+    assert_nothing_else_said(capture, ctx, 1)
 
 
 def test_the_control_sums_every_file(tmp_path, monkeypatch, capture):
@@ -660,6 +677,49 @@ def test_a_target_directory_linked_elsewhere_is_not_read(
     result, _ctx, _files = walk(tmp_path, monkeypatch, before=link)
     assert "linked" not in result["scanners"]["semgrep"]
     assert result["severity_counts"] == expected_counts()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="links need a privilege on Windows")
+def test_a_link_at_a_result_name_is_refused_and_named_once(
+    tmp_path, monkeypatch, capture
+):
+    elsewhere = tmp_path / "elsewhere.json"
+    elsewhere.write_text(json_text({"severity_counts": {"critical": 9}}))
+
+    def link(out):
+        path = target_file(out, "semgrep")
+        path.unlink()
+        symlink_where_allowed(path, elsewhere)
+
+    result, ctx, files = walk(tmp_path, monkeypatch, before=link)
+    assert result["severity_counts"]["critical"] == 0
+    assert_refused_and_named_once(result, ctx, capture, files["semgrep"])
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_a_named_pipe_at_a_result_name_is_refused_without_blocking(
+    tmp_path, monkeypatch, capture
+):
+    def pipe(out):
+        path = target_file(out, "semgrep")
+        path.unlink()
+        os.mkfifo(path)
+
+    result, ctx, files = returns_within(
+        5, lambda: walk(tmp_path, monkeypatch, before=pipe)
+    )
+    assert_refused_and_named_once(result, ctx, capture, files["semgrep"])
+
+
+def test_a_file_over_the_bound_is_refused_and_named_once(
+    tmp_path, monkeypatch, capture
+):
+    text = padded_to(
+        json_text(WALK_DOCUMENTS["semgrep"]),
+        scan_tracking._SCANNER_RESULT_FILE_MAX_BYTES + 1,
+    )
+    result, ctx, files = walk(tmp_path, monkeypatch, {"semgrep": text})
+    assert_refused_and_named_once(result, ctx, capture, files["semgrep"])
 
 
 def test_the_documents_are_not_changed_by_the_walk(tmp_path, monkeypatch):
