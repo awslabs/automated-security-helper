@@ -257,7 +257,9 @@ ash mcp --transport streamable-http --auth-header-name X-ASH-Token
 
 The header name is matched without regard to case, and every request, on
 every path and method, must carry the exact value. A request without it gets
-`401 Unauthorized`. The auth header is the server's only access control. The value is passed
+`401 Unauthorized`. The auth header is the server's only access control: a server started
+without it logs a warning at startup that names the address it listens on, and then serves every
+client that can reach that address. The value is passed
 on the command line, so anyone who can list the host's processes can read it: run the server
 where other users cannot read its command line. ASH writes no access log; log requests at
 your proxy if you need a record.

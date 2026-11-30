@@ -126,6 +126,13 @@
   entry below one, with the member named and before anything is extracted. A zip carries
   source, not a repository: leave `.git` out of the archive (`git archive` writes none), or
   deliver the repository with `set_source_git`, which clones it on the server.
+- **An HTTP MCP server started with no auth header logs a warning.** `ash mcp
+  --transport streamable-http` and `--transport sse` start and serve as before. When
+  `--auth-header-name` and its value (`--auth-header-value`, or the value read from
+  `--auth-header-value-file` or `--auth-header-value-fd`) are not set, they now log one
+  WARNING, before they serve, that names the address they listen on and the options that
+  turn authentication on: without the header, every client that can reach that address can
+  use every tool. A server with the header set, and the stdio transport, log nothing.
 
 ### Maintenance
 
