@@ -2179,16 +2179,28 @@ class ScannerPluginBase(PluginBase, Generic[T]):
 
             With the scanner sandbox on, the child starts from the sandbox
             plan's environment instead: the dict reduced to the sandbox's
-            allowlist. That is the fixed names, the ``LC_``, ``ASH_``, ``UV_``
-            and ``PYTHON`` prefixes, the names the operator lists, and the
-            ``env_prefixes`` and ``env_names`` the scanner declares (a scanner
-            whose declaration follows its options gets them only when the
-            operator names it in ``sandbox.env_scanners``). A name that marks a
-            credential, and a URL value that carries a login, are dropped
-            unless the scanner names the variable in ``env_names``. HOME is set
-            to the home directory the policy hides from the tool. The offline
-            variables and the PATH cleaning are applied to that environment
-            too.
+            allowlist. That is the fixed names (PATH, the locale, terminal and
+            time-zone settings, VIRTUAL_ENV, JAVA_HOME, GEM_HOME, GEM_PATH and
+            SYSTEMROOT); the names that start with ``LC_``, ``ASH_``, ``UV_``
+            or ``PYTHON``, except ``ASH_OUTER_RUN_ID``, which never passes;
+            the operator's environment list (``sandbox.environment``, by default
+            the proxy and CA-bundle names, where a proxy name passes only to a
+            scanner that has a network); and the ``env_prefixes`` and
+            ``env_names`` the scanner declares (a scanner whose declaration
+            follows its options gets them only when the operator names it in
+            ``sandbox.env_scanners``). A name that marks a credential, and a
+            URL value that carries a login, are dropped unless the scanner
+            names the variable in ``env_names``.
+
+            HOME is set to the home directory the policy hides from the tool,
+            or to the filesystem root when the host has no usable home
+            directory. Landlock gives the tool a private home directory made
+            for the spawn instead, and so does sandbox-exec for a scanner that
+            declares ``sandbox_exec_cache_env`` for HOME. The allowlist passes
+            none of the offline variables, so the spawn sets them over that
+            environment when the scanner runs offline, whether through ASH's
+            offline mode or its own ``options.offline``, and PATH is cleaned
+            as above.
         """
         raise NotImplementedError(
             f"{self.__class__.__name__} must implement _execute_scan() "
