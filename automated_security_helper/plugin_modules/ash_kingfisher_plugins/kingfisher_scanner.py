@@ -38,7 +38,9 @@ Every run carries these flags. Each is from Kingfisher's own documentation or so
 * ``--quiet``: no progress output.
 * ``--redact``: report values are hashed ("Redact findings values using a secure
   hash"). Measured: the SARIF snippet reads ``[REDACTED:<hash>]``.
-  ``_post_process_sarif`` also overwrites any snippet that is not in that form.
+  ``_post_process_sarif`` also overwrites a ``region.snippet`` that is not in that
+  form; any other snippet (a ``contextRegion`` snippet included) is masked whole by
+  the report-wide secret masking (``utils/secret_masking.py``).
 * ``--no-ignore``: "Disable inline ignore directives entirely". Without it a
   comment in the scanned file can hide a finding from ASH, which is where
   suppressions are reported and counted.

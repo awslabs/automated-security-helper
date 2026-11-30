@@ -663,7 +663,7 @@ Ranges are written in the grammar native to the runtime: `python` uses PEP 440 s
 | `fingerprints` | `mapped` | result "partialFingerprints" key "secret/v1" (a hash of the secret; \_post_process_sarif drops empty values only) |  |
 | `fix_available` | `n/a` |  | secret findings carry no fix state |
 | `remediation_text` | `n/a` |  | ggshield's SARIF writer emits no remediation text |
-| `snippet` | `n/a` |  | the SARIF writer never writes the secret value; any snippet a future release adds is overwritten with REDACTED by \_post_process_sarif |
+| `snippet` | `n/a` |  | the SARIF writer never writes the secret value; if a future release adds snippet text, \_post_process_sarif overwrites a region.snippet with REDACTED and the report-wide secret masking masks any other snippet (a contextRegion snippet included) whole |
 | `references` | `mapped` | relatedLocations[].physicalLocation.artifactLocation.uri (the match locations; ASH reads their URIs as references, made source-relative by \_post_process_sarif) |  |
 | `tags` | `n/a` |  | ggshield's SARIF writer emits no result properties and so no tags; the adapter adds the constant tags secret and security (\_post_process_sarif), which come from ASH, not from the tool's output |
 | `extras` | `mapped` | result properties "issue_severity" written by the adapter |  |

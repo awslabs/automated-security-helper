@@ -196,8 +196,11 @@ of this detector's kind is present", the same reading ASH gives gitleaks and
 betterleaks. ``issue_severity`` and ``level`` agree.
 
 The SARIF holds no secret value: only the detector name, the match types and
-positions, and a hash fingerprint (``partialFingerprints["secret/v1"]``). Any
-snippet text a future release adds is overwritten with ``REDACTED``.
+positions, and a hash fingerprint (``partialFingerprints["secret/v1"]``). If a
+future release adds snippet text, ``_post_process_sarif`` overwrites a
+``region.snippet`` with ``REDACTED``, and the report-wide secret masking
+(``utils/secret_masking.py``) masks any other snippet text, a ``contextRegion``
+snippet included, whole before results are saved or any reporter runs.
 
 Measured, and what is not
 -------------------------
@@ -505,8 +508,10 @@ class GgshieldScanner(ScannerPluginBase[GgshieldScannerConfig]):
         ),
         snippet=FacetDecl(
             state=FacetState.NA,
-            reason="the SARIF writer never writes the secret value; any snippet a "
-            "future release adds is overwritten with REDACTED by _post_process_sarif",
+            reason="the SARIF writer never writes the secret value; if a future "
+            "release adds snippet text, _post_process_sarif overwrites a "
+            "region.snippet with REDACTED and the report-wide secret masking masks "
+            "any other snippet (a contextRegion snippet included) whole",
         ),
         references=FacetDecl(
             state=FacetState.MAPPED,
