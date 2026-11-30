@@ -1,11 +1,11 @@
 {
   "format": 1,
   "metadata": {
-    "command": "uv pip compile --no-build --no-config --python-platform <triple> --python-version <python> --exclude-newer <exclude_newer> - (MACOSX_DEPLOYMENT_TARGET=14.0 for the macOS platforms)",
+    "command": "uv pip compile --no-build --no-config --default-index <index> --python-platform <triple> --python-version <python> --exclude-newer <exclude_newer> - (MACOSX_DEPLOYMENT_TARGET=14.0 for the macOS platforms)",
     "cooldown": "P7D",
-    "exclude_newer": "2026-11-20T07:36:08Z",
+    "exclude_newer": "2026-11-23T18:59:51Z",
     "index": "https://pypi.org/simple",
-    "measured_at": "2026-11-27T07:36:08Z",
+    "measured_at": "2026-11-30T18:59:51Z",
     "origin": "recorded by scripts/check_platform_wheels.py --record",
     "platforms": {
       "linux-aarch64-glibc": "aarch64-unknown-linux-gnu",

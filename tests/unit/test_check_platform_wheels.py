@@ -39,8 +39,11 @@ from __future__ import annotations
 import ast
 import importlib.util
 import json
+import os
 import re
 import shlex
+import shutil
+import subprocess
 import sys
 import tomllib
 from datetime import date, datetime, timedelta, timezone
@@ -48,6 +51,14 @@ from pathlib import Path
 
 import pytest
 import yaml
+
+from tests.utils.github_actions import (
+    StepSandbox,
+    base_context,
+    load_workflow,
+    read_github_output,
+    run_step,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -68,6 +79,21 @@ CORE = ("requests>=2.0,<3", "rich>=15.0,<16")
 #: What a person types to record the matrix, spelled the way the script's usage text and
 #: the workflow's comments spell it.
 RERECORD = "python scripts/check_platform_wheels.py --record"
+
+#: The files the check reads: what a person changes to move a cell, and so what makes a
+#: change worth measuring. The workflow names them twice, as the paths of a push to
+#: main and as the list its first step tests a pull request's or a queue entry's
+#: changed files against.
+INPUT_PATHS = frozenset(
+    {
+        "pyproject.toml",
+        "uv.lock",
+        "automated_security_helper/base/plugin_provisioning.py",
+        "scripts/check_platform_wheels.py",
+        "scripts/platform_wheels.json",
+        ".github/workflows/ash-platform-wheels.yml",
+    }
+)
 
 #: The platforms the script measures, with the name uv gives each. The table is the
 #: specification: a platform is added or renamed here and in the script together.
@@ -135,9 +161,26 @@ OFFLINE = (
 )
 BASE_PINS = {"anyio": "4.16.0", "idna": "3.11"}
 
+#: The releases of anyio the fake knows. A resolution settles on the newest one its
+#: requirements allow, so a pin below the base closure's version has somewhere to land.
+ANYIO_RELEASES = (
+    "4.9.0",
+    "4.10.0",
+    "4.11.0",
+    "4.12.0",
+    "4.13.0",
+    "4.14.0",
+    "4.15.0",
+    "4.16.0",
+)
+
 
 def _normalized(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _version(text: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in text.split("."))
 
 
 class FakeUv:
@@ -146,10 +189,17 @@ class FakeUv:
     ``broken`` maps a distribution to the platform triples it cannot be resolved on
     (``"*"`` for every platform). ``versions`` overrides the version one platform
     resolves for one package. ``unreachable`` names distributions whose lookup dies
-    with a network error rather than a failed resolution. ``moves_anyio`` names
-    distributions that drag anyio below the base closure's version, and
-    ``ignore_anyio_plant`` makes the planted ``anyio<4.16`` requirement change
-    nothing. ``base_pins`` is the closure every resolution carries.
+    with a network error rather than a failed resolution. ``base_pins`` is the closure
+    every resolution carries: the newest version each package's own requirements
+    allow.
+
+    anyio is the one package with a version history, ``anyio_releases``. Its base pin
+    is the newest release the core requirements allow, so a requirement can only
+    lower it: ``anyio<V`` settles on the newest release below V that is not newer than
+    the base pin, ``anyio>=V`` leaves out the releases below V, and a resolution with
+    nothing left fails. ``moves_anyio`` names distributions that drag anyio to the
+    release before the base pin, and ``ignore_anyio_plant`` makes an ``anyio<V``
+    requirement change nothing.
     """
 
     def __init__(
@@ -162,6 +212,7 @@ class FakeUv:
         moves_anyio=(),
         ignore_anyio_plant=False,
         base_pins=None,
+        anyio_releases=ANYIO_RELEASES,
         banner="uv 0.13.4 (0123456789abcdef 2026-11-20)",
     ):
         self.script = script
@@ -171,8 +222,32 @@ class FakeUv:
         self.moves_anyio = frozenset(moves_anyio)
         self.ignore_anyio_plant = ignore_anyio_plant
         self.base_pins = dict(BASE_PINS if base_pins is None else base_pins)
+        self.anyio_releases = tuple(anyio_releases)
         self.banner = banner
         self.calls = []
+
+    def _anyio(self, lines, dragged):
+        """The anyio this resolution settles on, or None when no release is allowed."""
+        top = _version(self.base_pins["anyio"])
+        below = floor = None
+        for line in lines:
+            upper = re.fullmatch(r"anyio\s*<\s*([0-9][0-9.]*)", line)
+            if upper and not self.ignore_anyio_plant:
+                bound = _version(upper.group(1))
+                below = bound if below is None else min(below, bound)
+            lower = re.fullmatch(r"anyio\s*>=\s*([0-9][0-9.]*)", line)
+            if lower:
+                bound = _version(lower.group(1))
+                floor = bound if floor is None else max(floor, bound)
+        allowed = [
+            release
+            for release in {*map(_version, self.anyio_releases), top}
+            if release <= top
+            and (not dragged or release < top)
+            and (below is None or release < below)
+            and (floor is None or release >= floor)
+        ]
+        return ".".join(map(str, max(allowed))) if allowed else None
 
     def compiles(self):
         return [call for call in self.calls if call[0][1:3] == ["pip", "compile"]]
@@ -197,15 +272,67 @@ class FakeUv:
                 return self.script.Result(1, "", NO_SOLUTION.format(name=name))
         pins = dict.fromkeys(names, "1.0.0")
         pins.update(self.base_pins)
-        planted = any(line.startswith("anyio<4.16") for line in lines)
-        dragged = bool(self.moves_anyio & set(names))
-        if "anyio" in pins and ((planted and not self.ignore_anyio_plant) or dragged):
-            pins["anyio"] = "4.15.0"
+        if "anyio" in self.base_pins:
+            anyio = self._anyio(lines, bool(self.moves_anyio & set(names)))
+            if anyio is None:
+                return self.script.Result(1, "", NO_SOLUTION.format(name="anyio"))
+            pins["anyio"] = anyio
         for (where_triple, name), version in self.versions.items():
             if where_triple == triple and name in pins:
                 pins[name] = version
         body = "".join(f"{name}=={version}\n" for name, version in sorted(pins.items()))
         return self.script.Result(0, "# generated by uv\n" + body, "Resolved\n")
+
+
+class ForkedUv:
+    """``FakeUv`` for a package whose version depends on the platform and the Python.
+
+    ``x`` is pinned at ``plain(triple, python)`` in a requirement set that carries no
+    ``mover``, and at ``moved(triple, python)`` in one that does. The two can pin the
+    same two versions across the grid and still move the boundary between them, which
+    is what a comparison of the versions the whole grid uses cannot see.
+    """
+
+    def __init__(self, script, plain, moved):
+        self.script = script
+        self.plain = plain
+        self.moved = moved
+        self.fake = FakeUv(script, base_pins={**BASE_PINS, "x": "1.0.0"})
+
+    def compiles(self):
+        return self.fake.compiles()
+
+    def __call__(self, argv, stdin, env):
+        result = self.fake(argv, stdin, env)
+        if result.returncode != 0 or list(argv[1:]) == ["--version"]:
+            return result
+        triple = argv[argv.index("--python-platform") + 1]
+        python = argv[argv.index("--python-version") + 1]
+        version = (self.moved if "mover" in stdin else self.plain)(triple, python)
+        stdout = re.sub(r"(?m)^x==.*\n", lambda _: f"x=={version}\n", result.stdout)
+        return self.script.Result(0, stdout, result.stderr)
+
+
+def _swapped_between_platforms(first, second):
+    """``plain`` and ``moved`` for ``ForkedUv``: *first* pins x at 1 and *second* at 2
+    without the mover, and the other way round with it. Every other platform pins 1."""
+
+    def plain(triple, python):
+        return {first: "1.0.0", second: "2.0.0"}.get(triple, "1.0.0")
+
+    def moved(triple, python):
+        return {first: "2.0.0", second: "1.0.0"}.get(triple, "1.0.0")
+
+    return plain, moved
+
+
+def _boundary_moved_between_pythons(triple, python):
+    """x is 1 below Python 3.12 and 2 from it on; with the mover, 1 below 3.13."""
+    return "1.0.0" if python < "3.12" else "2.0.0"
+
+
+def _boundary_moved_between_pythons_with_mover(triple, python):
+    return "1.0.0" if python < "3.13" else "2.0.0"
 
 
 @pytest.fixture(scope="module")
@@ -537,6 +664,8 @@ class TestTheCommands:
             "compile",
             "--no-build",
             "--no-config",
+            "--default-index",
+            "https://pypi.org/simple",
             "--python-platform",
             "x86_64-unknown-linux-musl",
             "--python-version",
@@ -546,20 +675,15 @@ class TestTheCommands:
             "-",
         ]
 
-    def test_the_closure_is_one_universal_no_build_compile(self, script):
-        assert script.closure_command("uv", "3.11", CUTOFF) == [
-            "uv",
-            "pip",
-            "compile",
-            "--universal",
-            "--no-build",
-            "--no-config",
-            "--python-version",
-            "3.11",
-            "--exclude-newer",
-            CUTOFF,
-            "-",
-        ]
+    def test_the_command_the_record_describes_names_every_flag_a_cell_passes(
+        self, script
+    ):
+        platform = _platforms(script, "linux-x86_64-glibc")[0]
+        argv = script.cell_command("uv", platform, "3.12", CUTOFF)
+        flags = [word for word in argv if word.startswith("--")]
+        assert "--default-index" in flags and "--exclude-newer" in flags, flags
+        for flag in flags:
+            assert flag in script.COMMAND_TEMPLATE, flag
 
     def test_the_child_environment_keeps_the_runner_and_drops_the_index_settings(
         self, script
@@ -661,6 +785,22 @@ class TestReadingUvsAnswers:
                     "usable wheels and b==1 has no usable wheels, a conclusion."
                 ),
                 ("a", "b"),
+            ),
+            (
+                (
+                    "Because tree-sitter>=0.26.0,<=0.26.3 has no usable wheels and "
+                    "you require tree-sitter>=0.26.0, we can conclude that your "
+                    "requirements are unsatisfiable."
+                ),
+                ("tree-sitter",),
+            ),
+            (
+                (
+                    "Because only pygit2>=1.18,<2 is available and pygit2>=1.18,<2 "
+                    "has no wheels with a matching platform tag, we can conclude "
+                    "that your requirements are unsatisfiable."
+                ),
+                ("pygit2",),
             ),
             ("Because nothing in this message names a wheel problem.", ()),
         ],
@@ -770,6 +910,34 @@ class TestMeasuring:
             script.measure_sets(
                 runner, "uv", {"core": ("a",)}, ("3.12",), CUTOFF, ENVIRONMENT
             )
+
+    def test_a_runner_that_gives_up_names_the_cell_it_gave_up_on(self, script):
+        def runner(argv, stdin, env):
+            raise script.ResolverError("uv timed out after 300 s")
+
+        with pytest.raises(script.ResolverError) as raised:
+            script.measure_sets(
+                runner, "uv", {"core+x": ("a",)}, ("3.12",), CUTOFF, ENVIRONMENT
+            )
+        message = str(raised.value)
+        assert "core+x / linux-x86_64-glibc / 3.12" in message, message
+        assert "timed out after 300 s" in message, message
+
+    def test_a_timeout_names_the_platform_and_python_it_was_resolving(
+        self, script, monkeypatch
+    ):
+        def hang(argv, **kwargs):
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+        monkeypatch.setattr(script.subprocess, "run", hang)
+        platform = _platforms(script, "linux-aarch64-musl")[0]
+        argv = script.cell_command("uv", platform, "3.12", CUTOFF)
+        with pytest.raises(script.ResolverError) as raised:
+            script.run_uv(argv, "a\n", {})
+        message = str(raised.value)
+        assert "timed out after 300 s" in message, message
+        assert "aarch64-unknown-linux-musl" in message, message
+        assert "3.12" in message, message
 
     def _requests_cells(self, script, versions, *, broken=None):
         """The ``core`` row's cells for Python 3.12 when the platforms named in
@@ -1112,36 +1280,119 @@ class TestTheBaseClosure:
     def test_equal_closures_have_no_differences(self, script):
         assert script.closure_differences(self.CORE_CLOSURE, self.CORE_CLOSURE) == []
 
+    @staticmethod
+    def _findings(script, fake, *, pythons=("3.11",), alpha=("x>=1",)):
+        """``closure_findings`` over what *fake* answers for the core, and for the core
+        with *alpha*, on every platform and each of *pythons*."""
+        sets = {"core": CORE, "core+alpha": (*CORE, *alpha)}
+        resolved = script.resolve_sets(fake, "uv", sets, pythons, CUTOFF, ENVIRONMENT)
+        return script.closure_findings(resolved["core"], resolved["core+alpha"])
+
+    @staticmethod
+    def _row(script, cells):
+        """A row of ``resolve_sets`` from ``{(platform, python): pins}``."""
+        row = {}
+        for (platform, python), pins in cells.items():
+            row.setdefault(platform, {})[python] = script.Resolution(True, pins, ())
+        return row
+
     def test_a_requirement_that_does_not_move_the_base_passes(self, script):
         fake = FakeUv(script)
-        assert (
-            script.closure_findings(
-                fake, "uv", CORE, ("x>=1",), "3.11", CUTOFF, ENVIRONMENT
-            )
-            == []
-        )
-        assert all("--universal" in argv for argv, _, _ in fake.compiles())
+        assert self._findings(script, fake) == []
+        compiles = fake.compiles()
+        assert compiles
+        assert all("--python-platform" in argv for argv, _, _ in compiles)
+        assert not any("--universal" in argv for argv, _, _ in compiles)
 
     def test_a_requirement_that_moves_the_base_fails(self, script):
-        fake = FakeUv(script, moves_anyio={"x"})
-        lines = script.closure_findings(
-            fake, "uv", CORE, ("x>=1",), "3.11", CUTOFF, ENVIRONMENT
-        )
+        lines = self._findings(script, FakeUv(script, moves_anyio={"x"}))
         assert len(lines) == 1 and "anyio" in lines[0]
+        assert "linux-x86_64-glibc / 3.11 and 7 more cells" in lines[0], lines
 
-    def test_an_alpha_set_that_does_not_resolve_is_a_finding_not_an_error(self, script):
-        fake = FakeUv(script, broken={"x": {None}})
-        lines = script.closure_findings(
-            fake, "uv", CORE, ("x>=1",), "3.11", CUTOFF, ENVIRONMENT
-        )
-        assert len(lines) == 1 and "does not resolve" in lines[0]
+    def test_an_alpha_set_that_resolves_nowhere_is_a_finding_not_an_error(self, script):
+        lines = self._findings(script, FakeUv(script, broken={"x": {"*"}}))
+        assert len(lines) == 1 and "was not compared" in lines[0], lines
+
+    def test_a_cell_where_either_side_does_not_resolve_is_left_to_the_record(
+        self, script
+    ):
+        fake = FakeUv(script, broken={"x": MUSL_TRIPLES}, moves_anyio={"x"})
+        lines = self._findings(script, fake)
+        assert len(lines) == 1 and "anyio" in lines[0], lines
+        assert "linux-x86_64-glibc / 3.11 and 5 more cells" in lines[0], lines
+
+    def test_a_cell_that_resolves_on_neither_side_is_not_a_finding(self, script):
+        fake = FakeUv(script, broken={"requests": MUSL_TRIPLES})
+        assert self._findings(script, fake) == []
 
     def test_an_unreachable_index_stops_the_closure_check(self, script):
         fake = FakeUv(script, unreachable={"x"})
         with pytest.raises(script.ResolverError):
-            script.closure_findings(
-                fake, "uv", CORE, ("x>=1",), "3.11", CUTOFF, ENVIRONMENT
-            )
+            self._findings(script, fake)
+
+    def test_a_version_that_moves_in_one_cell_is_named_with_that_cell(self, script):
+        base = self._row(
+            script,
+            {("a", "3.11"): {"x": ("1.0.0",)}, ("a", "3.12"): {"x": ("1.0.0",)}},
+        )
+        widened = self._row(
+            script,
+            {("a", "3.11"): {"x": ("1.0.0",)}, ("a", "3.12"): {"x": ("2.0.0",)}},
+        )
+        expected = (
+            "x: the base install resolves 1.0.0; with the alpha requirements it "
+            "resolves 2.0.0 (a / 3.12)"
+        )
+        assert script.closure_findings(base, widened) == [expected]
+
+    def test_two_cells_that_swap_the_same_two_versions_are_two_differences(
+        self, script
+    ):
+        # Every version the grid uses is on both sides, and no cell has the version it
+        # had: a comparison of the whole grid's versions reads these rows as equal.
+        base = self._row(
+            script,
+            {("a", "3.12"): {"x": ("1.0.0",)}, ("b", "3.12"): {"x": ("2.0.0",)}},
+        )
+        widened = self._row(
+            script,
+            {("a", "3.12"): {"x": ("2.0.0",)}, ("b", "3.12"): {"x": ("1.0.0",)}},
+        )
+        lines = script.closure_findings(base, widened)
+        assert len(lines) == 2, lines
+        assert "resolves 1.0.0" in lines[0] and "(a / 3.12)" in lines[0]
+        assert "resolves 2.0.0" in lines[1] and "(b / 3.12)" in lines[1]
+
+    def test_cells_with_the_same_difference_share_a_line_named_by_the_first(
+        self, script
+    ):
+        was, now = {"x": ("1.0.0",)}, {"x": ("2.0.0",)}
+        cells = [("a", "3.11"), ("a", "3.12"), ("b", "3.11")]
+        base = self._row(script, dict.fromkeys(cells, was))
+        widened = self._row(script, dict.fromkeys(cells, now))
+        (line,) = script.closure_findings(base, widened)
+        assert line.endswith("(a / 3.11 and 2 more cells)"), line
+        (pair,) = script.closure_findings(
+            self._row(script, dict.fromkeys(cells[:2], was)),
+            self._row(script, dict.fromkeys(cells[:2], now)),
+        )
+        assert pair.endswith("(a / 3.11 and 1 more cell)"), pair
+
+    def test_a_cell_that_does_not_resolve_on_one_side_is_not_compared(self, script):
+        base = self._row(script, {("a", "3.11"): {"x": ("1.0.0",)}})
+        widened = self._row(script, {("a", "3.11"): {"x": ("2.0.0",)}})
+        base["b"] = {"3.11": script.Resolution(False, {}, ("y",))}
+        widened["b"] = {"3.11": script.Resolution(True, {"x": ("9.0.0",)}, ())}
+        (line,) = script.closure_findings(base, widened)
+        assert line.endswith("(a / 3.11)"), line
+
+    def test_nothing_compared_is_a_finding_so_a_check_cannot_pass_on_nothing(
+        self, script
+    ):
+        failed = {"a": {"3.11": script.Resolution(False, {}, ())}}
+        for base, widened in [({}, {}), (failed, failed)]:
+            (line,) = script.closure_findings(base, widened)
+            assert "was not compared" in line, line
 
 
 class TestTheControls:
@@ -1207,6 +1458,72 @@ class TestTheControls:
         closure = self._run(script, fake)[1]
         assert not closure.passed
         assert "not in the base closure" in closure.message
+
+    def _closure(self, script, fake, *, core=CORE):
+        results = script.run_controls(
+            fake, "uv", core, ("3.11", "3.12"), CUTOFF, ENVIRONMENT
+        )
+        return results[1]
+
+    @staticmethod
+    def _planted(fake):
+        """The requirement lists the fake was asked to resolve with an anyio bound."""
+        return [stdin for _, stdin, _ in fake.compiles() if "anyio<" in stdin]
+
+    def test_a_base_anyio_below_the_old_fixed_pin_still_gets_a_plant_that_moves_it(
+        self, script
+    ):
+        fake = FakeUv(
+            script,
+            broken={"scancode-toolkit": MUSL_TRIPLES},
+            base_pins={"anyio": "4.10.0", "idna": "3.11"},
+        )
+        closure = self._closure(script, fake)
+        assert closure.passed, closure.message
+        planted = self._planted(fake)
+        assert planted and all("anyio<4.10.0" in stdin for stdin in planted), planted
+
+    def test_a_floor_above_the_old_fixed_pin_does_not_make_the_plant_unmeetable(
+        self, script
+    ):
+        fake = FakeUv(
+            script,
+            broken={"scancode-toolkit": MUSL_TRIPLES},
+            base_pins={"anyio": "4.18.0", "idna": "3.11"},
+            anyio_releases=(*ANYIO_RELEASES, "4.17.0", "4.18.0"),
+        )
+        closure = self._closure(script, fake, core=(*CORE, "anyio>=4.17"))
+        assert closure.passed, closure.message
+        planted = self._planted(fake)
+        assert planted and all("anyio<4.18.0" in stdin for stdin in planted), planted
+
+    def test_a_plant_the_base_cannot_meet_names_the_pin_it_planted(self, script):
+        fake = FakeUv(
+            script,
+            broken={"scancode-toolkit": MUSL_TRIPLES},
+            base_pins={"anyio": "4.17.0", "idna": "3.11"},
+            anyio_releases=(*ANYIO_RELEASES, "4.17.0"),
+        )
+        closure = self._closure(script, fake, core=(*CORE, "anyio>=4.17"))
+        assert not closure.passed
+        assert "anyio<4.17.0" in closure.message, closure.message
+        assert "lower the pin" not in closure.message, closure.message
+
+    def test_an_anyio_that_resolves_at_several_versions_is_no_control(self, script):
+        fake = FakeUv(script, broken={"scancode-toolkit": MUSL_TRIPLES})
+
+        def forked(argv, stdin, env):
+            result = fake(argv, stdin, env)
+            if result.returncode != 0 or "anyio==" not in result.stdout:
+                return result
+            return script.Result(0, result.stdout + "anyio==4.1.0\n", result.stderr)
+
+        results = script.run_controls(
+            forked, "uv", CORE, ("3.11", "3.12"), CUTOFF, ENVIRONMENT
+        )
+        closure = results[1]
+        assert not closure.passed
+        assert "versions" in closure.message, closure.message
 
     def test_an_unreachable_index_stops_the_controls(self, script):
         fake = FakeUv(script, unreachable={"scancode-toolkit"})
@@ -1545,6 +1862,95 @@ class TestTheCommandLine:
         )
         assert "no alpha candidate" in capsys.readouterr().out
 
+    def _with_a_mover(self, script, register, monkeypatch):
+        blocks = _blocks(register, _pin(register, "mover", reason="owner_hold"))
+        monkeypatch.setattr(script, "load_blocks", lambda path: blocks)
+
+    def _record_then_check(self, script, project, capsys, runner):
+        assert script.main(_argv(project, "--record"), runner=runner, now=NOW) == 0
+        capsys.readouterr()
+        code = script.main(_argv(project, "--check"), runner=runner, now=NOW)
+        return code, capsys.readouterr().out
+
+    def test_a_fork_boundary_that_moves_between_two_platforms_fails_the_check(
+        self, script, register, project, monkeypatch, capsys
+    ):
+        self._with_a_mover(script, register, monkeypatch)
+        plain, moved = _swapped_between_platforms(
+            "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"
+        )
+        runner = ForkedUv(script, plain, moved)
+        code, out = self._record_then_check(script, project, capsys, runner)
+        assert code == 1, out
+        lines = [line for line in out.splitlines() if line.startswith("- x: ")]
+        assert len(lines) == 2, out
+        first, second = lines
+        assert "resolves 1.0.0; with the alpha requirements it resolves 2.0.0" in first
+        assert "linux-x86_64-glibc" in first
+        assert "resolves 2.0.0; with the alpha requirements it resolves 1.0.0" in second
+        assert "linux-aarch64-glibc" in second
+
+    def test_a_fork_boundary_that_moves_between_two_pythons_fails_the_check(
+        self, script, register, project, monkeypatch, capsys
+    ):
+        self._with_a_mover(script, register, monkeypatch)
+        runner = ForkedUv(
+            script,
+            _boundary_moved_between_pythons,
+            _boundary_moved_between_pythons_with_mover,
+        )
+        code, out = self._record_then_check(script, project, capsys, runner)
+        assert code == 1, out
+        lines = [line for line in out.splitlines() if line.startswith("- x: ")]
+        assert len(lines) == 1, out
+        (line,) = lines
+        assert "resolves 2.0.0; with the alpha requirements it resolves 1.0.0" in line
+        assert "linux-x86_64-glibc / 3.12" in line
+        assert "3.11" not in line and "3.13" not in line
+
+    def test_the_same_pins_around_a_fork_the_alpha_requirements_leave_alone_pass(
+        self, script, register, project, monkeypatch, capsys
+    ):
+        self._with_a_mover(script, register, monkeypatch)
+        runner = ForkedUv(
+            script,
+            _boundary_moved_between_pythons,
+            _boundary_moved_between_pythons,
+        )
+        code, out = self._record_then_check(script, project, capsys, runner)
+        assert code == 0, out
+        assert "### Base closure" in out and "- ok:" in out
+
+    def test_every_resolution_is_for_one_platform_and_one_python(
+        self, script, register, project, monkeypatch
+    ):
+        self._with_a_mover(script, register, monkeypatch)
+        fake = FakeUv(script, broken={"scancode-toolkit": MUSL_TRIPLES})
+        for mode in ("--record", "--check", "--controls"):
+            assert script.main(_argv(project, mode), runner=fake, now=NOW) == 0
+        compiles = fake.compiles()
+        assert compiles
+        for argv, _, _ in compiles:
+            assert "--universal" not in argv, argv
+            assert "--python-platform" in argv and "--python-version" in argv, argv
+
+    def test_every_resolution_is_asked_for_the_index_the_record_names(
+        self, script, project, monkeypatch
+    ):
+        mirror = "https://mirror.invalid/simple"
+        monkeypatch.setattr(script, "INDEX", mirror)
+        fake = FakeUv(script, broken={"scancode-toolkit": MUSL_TRIPLES})
+        assert script.main(_argv(project, "--record"), runner=fake, now=NOW) == 0
+        assert script.main(_argv(project, "--check"), runner=fake, now=NOW) == 0
+        assert script.main(_argv(project, "--controls"), runner=fake, now=NOW) == 0
+        compiles = fake.compiles()
+        assert compiles
+        for argv, _, _ in compiles:
+            assert "--default-index" in argv, argv
+            assert argv[argv.index("--default-index") + 1] == mirror, argv
+        text = (project / "platform_wheels.json").read_text(encoding="utf-8")
+        assert json.loads(text)["metadata"]["index"] == mirror
+
     def test_an_unreachable_index_records_nothing(self, script, project, capsys):
         fake = FakeUv(script, unreachable={"requests"})
         assert script.main(_argv(project, "--record"), runner=fake, now=NOW) == 2
@@ -1783,26 +2189,95 @@ def _script_commands(run):
     return commands
 
 
+def _inputs_step():
+    """``(workflow, job, step)`` of the step that reads which files a change touched."""
+    workflow = load_workflow(WORKFLOW_PATH)
+    job = workflow.jobs["platform-wheels"]
+    steps = [step for step in job.get("steps") or [] if step.get("id") == "inputs"]
+    assert len(steps) == 1, (
+        "no step of the platform-wheels job has the id 'inputs', so nothing reads "
+        "which files a pull request or a queue entry changed"
+    )
+    return workflow, job, steps[0]
+
+
+def _setup_uv_versions():
+    return [
+        step["with"]["version"]
+        for job in _workflow()["jobs"].values()
+        for step in _steps(job)
+        if str(step.get("uses", "")).startswith("astral-sh/setup-uv@")
+    ]
+
+
 class TestTheWorkflow:
-    def test_it_runs_on_the_files_it_depends_on_and_on_a_weekly_schedule(self):
+    def test_it_runs_on_every_pull_request_and_queue_entry_and_when_main_changes(self):
         workflow = _workflow()
         triggers = workflow.get("on", workflow.get(True))
-        assert set(triggers) == {"pull_request", "schedule", "workflow_dispatch"}
-        paths = triggers["pull_request"]["paths"]
-        assert set(paths) == {
-            "pyproject.toml",
-            "uv.lock",
-            "automated_security_helper/base/plugin_provisioning.py",
-            "scripts/check_platform_wheels.py",
-            "scripts/platform_wheels.json",
-            ".github/workflows/ash-platform-wheels.yml",
+        assert set(triggers) == {
+            "pull_request",
+            "merge_group",
+            "push",
+            "schedule",
+            "workflow_dispatch",
         }
-        for path in paths:
+        # A pull request or a queue entry always starts the job, and a step inside it
+        # reads which files the change touched. A check that a path filter keeps from
+        # starting never reports, so it could not be made a required check, and a
+        # required check has to report in the merge queue too.
+        assert "paths" not in (triggers["pull_request"] or {})
+        queue = triggers["merge_group"] or {}
+        assert "paths" not in queue
+        assert queue.get("types", ["checks_requested"]) == ["checks_requested"]
+        push = triggers["push"]
+        assert push["branches"] == ["main"]
+        assert "tags" not in push
+        assert set(push["paths"]) == INPUT_PATHS
+        for path in INPUT_PATHS:
             assert (REPO_ROOT / path).exists(), path
         (entry,) = triggers["schedule"]
         fields = entry["cron"].split()
         assert len(fields) == 5
         assert fields[2:4] == ["*", "*"] and fields[4] != "*", entry["cron"]
+
+    def test_the_job_reads_the_same_inputs_the_push_trigger_names(self):
+        _, _, step = _inputs_step()
+        assert set(step["env"]["INPUTS"].split()) == INPUT_PATHS
+
+    def test_every_step_after_the_one_that_reads_the_change_follows_its_answer(self):
+        _, job, step = _inputs_step()
+        steps = job["steps"]
+        position = steps.index(step)
+        for earlier in steps[:position]:
+            assert "if" not in earlier, earlier
+        later = steps[position + 1 :]
+        assert later, "nothing follows the step that reads the change"
+        for step_after in later:
+            condition = str(step_after.get("if"))
+            assert "steps.inputs.outputs.measure == 'true'" in condition, step_after
+
+    def test_every_script_command_sends_the_scripts_errors_to_its_report(self):
+        commands = [
+            words for _, run in _runs(_workflow()) for words in _script_commands(run)
+        ]
+        assert len(commands) == 3, commands
+        for words in commands:
+            assert ">" in words, words
+            assert "2>&1" in words[words.index(">") :], (
+                "a run that cannot measure prints to stderr, so a report that takes "
+                f"stdout alone leaves the summary blank: {words}"
+            )
+
+    def test_the_uv_the_workflow_installs_is_the_one_the_record_was_measured_with(
+        self, script
+    ):
+        recorded = script.load_record(RECORD_PATH)["metadata"]["uv_version"]
+        pinned = _setup_uv_versions()
+        assert pinned, "the workflow installs no uv"
+        assert set(pinned) == {recorded}, (
+            f"the workflow installs uv {sorted(set(pinned))} and the record says it "
+            f"was measured with {recorded}; bump the pin and re-record together"
+        )
 
     def test_it_reads_the_repository_and_nothing_else(self):
         workflow = _workflow()
@@ -1832,15 +2307,23 @@ class TestTheWorkflow:
                     assert step["with"]["persist-credentials"] is False, name
 
     def test_uv_is_pinned_to_a_version(self):
-        versions = [
-            step["with"]["version"]
-            for job in _workflow()["jobs"].values()
-            for step in _steps(job)
-            if str(step.get("uses", "")).startswith("astral-sh/setup-uv@")
-        ]
+        versions = _setup_uv_versions()
         assert versions
         for version in versions:
             assert re.fullmatch(r"\d+\.\d+\.\d+", version), version
+
+    def test_checkout_fetches_the_history_a_change_is_read_against(self):
+        # The changed-files step diffs the base against the head of a pull request or
+        # of a queue entry from their common ancestor, and a one-commit checkout holds
+        # neither the base nor the ancestor.
+        (checkout,) = [
+            step
+            for step in _steps(_workflow()["jobs"]["platform-wheels"])
+            if str(step.get("uses", "")).startswith("actions/checkout@")
+        ]
+        assert checkout["with"].get("fetch-depth") == 0, (
+            "the checkout is shallow, so the base of a change is not in the clone"
+        )
 
     def test_pull_requests_check_and_plant_but_never_report_cooldowns(self):
         workflow = _workflow()
@@ -1887,8 +2370,11 @@ class TestTheWorkflow:
     def test_what_the_workflow_runs_exists_in_the_script(self, script):
         help_text = script.build_parser().format_help()
         for _, run in _runs(_workflow()):
-            for flag in re.findall(r"--[a-z][a-z-]*", run):
-                assert flag in help_text, flag
+            # The flags of the script's own commands only: a step that runs git has
+            # flags of its own.
+            for words in _script_commands(run):
+                for flag in (word for word in words if word.startswith("--")):
+                    assert flag in help_text, flag
             for path in re.findall(r"scripts/[\w.]+\.py", run):
                 assert (REPO_ROOT / path).is_file(), path
 
@@ -1904,6 +2390,209 @@ class TestTheWorkflow:
         assert re.search(r"\b(always|cancelled|failure)\(", upload["if"])
         assert upload["with"]["if-no-files-found"] == "ignore"
         assert "platform_wheels" in upload["with"]["path"]
+
+
+#: The files of the repository a change starts from: every input, one file that is
+#: none of them, and files that only share a name with an input.
+CHECKED_OUT_TREE = {
+    "README.md": "readme\n",
+    "pyproject.toml": "[project]\nname = 'demo'\n",
+    "uv.lock": "version = 1\n",
+    "automated_security_helper/base/plugin_provisioning.py": "REGISTER = 1\n",
+    "scripts/check_platform_wheels.py": "print('check')\n",
+    "scripts/platform_wheels.json": "{}\n",
+    ".github/workflows/ash-platform-wheels.yml": "name: wheels\n",
+    "docs/pyproject.toml": "[project]\n",
+    "tests/data/uv.lock": "version = 1\n",
+    "scripts/platform_wheels.json.orig": "{}\n",
+}
+
+
+def _git(cwd: Path, *args: str) -> str:
+    """git for a fixture repository, reading none of the developer's own config."""
+    env = {name: value for name, value in os.environ.items() if name[:4] != "GIT_"}
+    env.update(
+        GIT_CONFIG_GLOBAL=os.devnull,
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_AUTHOR_NAME="Fixture",
+        GIT_AUTHOR_EMAIL="fixture@example.com",
+        GIT_COMMITTER_NAME="Fixture",
+        GIT_COMMITTER_EMAIL="fixture@example.com",
+    )
+    done = subprocess.run(
+        ["git", "-c", f"core.excludesFile={os.devnull}", *args],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    return done.stdout.strip()
+
+
+def _commit(repo: Path, files: dict[str, str | None], message: str) -> str:
+    """Write *files* (``None`` deletes one), commit everything and name the commit."""
+    for name, text in files.items():
+        path = repo / name
+        if text is None:
+            path.unlink()
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", message)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def _history(repo: Path, changes: dict[str, str | None], main_moves=None):
+    """A main branch, a branch cut from it that applies *changes*, and ``(base, head)``.
+
+    With *main_moves*, main gains one more commit after the branch was cut, and the
+    base is that newer main, as it is when a pull request's base moves under it.
+    """
+    _git(repo, "init", "-q")
+    _git(repo, "symbolic-ref", "HEAD", "refs/heads/main")
+    base = _commit(repo, CHECKED_OUT_TREE, "the tree")
+    _git(repo, "checkout", "-q", "-b", "topic")
+    head = _commit(repo, changes, "the change")
+    if main_moves:
+        _git(repo, "checkout", "-q", "main")
+        base = _commit(repo, main_moves, "main moves on")
+        _git(repo, "checkout", "-q", "topic")
+    return base, head
+
+
+def _event(name: str, base: str = "", head: str = ""):
+    """The context of an event, with the base and head it carries."""
+    payload = {
+        "pull_request": {
+            "pull_request": {"base": {"sha": base}, "head": {"sha": head}}
+        },
+        "merge_group": {"merge_group": {"base_sha": base, "head_sha": head}},
+    }
+    return base_context(event_name=name, event=payload.get(name, {}))
+
+
+def _run_the_inputs_step(sandbox: StepSandbox, context):
+    """Run the step that reads what changed: ``(run, outputs, summary)``."""
+    workflow, job, step = _inputs_step()
+    run = run_step(sandbox, workflow, job, step, context)
+    assert run.proc.returncode == 0, run.describe()
+    summary = sandbox.runner_temp / "_runner_file_commands" / "summary"
+    text = summary.read_text(encoding="utf-8") if summary.exists() else ""
+    return run, read_github_output(sandbox), text
+
+
+CHANGE_EVENTS = ["pull_request", "merge_group"]
+
+needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
+
+
+@needs_git
+class TestTheStepThatReadsWhatChanged:
+    """The first step after the checkout says whether the rest of the job measures.
+
+    The job starts on every pull request and queue entry, so that its check always
+    reports. Whether it measures anything depends on this step, which these tests run
+    for real against a repository built in the sandbox's workspace.
+    """
+
+    def _measure(self, tmp_path, event, changes, main_moves=None):
+        sandbox = StepSandbox(tmp_path)
+        base, head = _history(sandbox.workspace, changes, main_moves)
+        _, outputs, summary = _run_the_inputs_step(sandbox, _event(event, base, head))
+        return outputs.get("measure"), summary
+
+    @pytest.mark.parametrize("event", CHANGE_EVENTS)
+    @pytest.mark.parametrize("path", sorted(INPUT_PATHS))
+    def test_a_change_to_an_input_is_measured(self, tmp_path, event, path):
+        measure, _ = self._measure(tmp_path, event, {path: "changed\n"})
+        assert measure == "true"
+
+    @pytest.mark.parametrize("event", CHANGE_EVENTS)
+    def test_a_change_that_touches_an_input_among_others_is_measured(
+        self, tmp_path, event
+    ):
+        changes = {
+            "README.md": "changed\n",
+            "uv.lock": "version = 2\n",
+            "docs/x": "x\n",
+        }
+        assert self._measure(tmp_path, event, changes)[0] == "true"
+
+    @pytest.mark.parametrize("event", CHANGE_EVENTS)
+    def test_a_change_to_nothing_the_check_reads_is_not_measured_and_says_so(
+        self, tmp_path, event
+    ):
+        measure, summary = self._measure(
+            tmp_path, event, {"README.md": "changed\n", "docs/new.md": "new\n"}
+        )
+        assert measure == "false"
+        assert "nothing was measured" in summary.lower(), summary
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "docs/pyproject.toml",
+            "tests/data/uv.lock",
+            "scripts/platform_wheels.json.orig",
+        ],
+    )
+    def test_a_file_that_only_shares_a_name_with_an_input_is_not_an_input(
+        self, tmp_path, name
+    ):
+        assert CHECKED_OUT_TREE[name]
+        measure, _ = self._measure(tmp_path, "pull_request", {name: "changed\n"})
+        assert measure == "false"
+
+    def test_what_main_gained_since_the_branch_was_cut_is_not_the_branchs_change(
+        self, tmp_path
+    ):
+        measure, _ = self._measure(
+            tmp_path,
+            "pull_request",
+            {"README.md": "changed\n"},
+            main_moves={"uv.lock": "version = 2\n"},
+        )
+        assert measure == "false"
+
+    @pytest.mark.parametrize("event", CHANGE_EVENTS)
+    def test_a_deleted_input_is_a_change(self, tmp_path, event):
+        assert self._measure(tmp_path, event, {"uv.lock": None})[0] == "true"
+
+    def test_an_input_that_moved_away_is_a_change(self, tmp_path):
+        moved = {"scripts/platform_wheels.json": None, "data/wheels.json": "{}\n"}
+        assert self._measure(tmp_path, "pull_request", moved)[0] == "true"
+
+    @pytest.mark.parametrize("event", ["schedule", "workflow_dispatch", "push"])
+    def test_every_other_event_is_measured_without_reading_the_repository(
+        self, tmp_path, event
+    ):
+        sandbox = StepSandbox(tmp_path)  # its workspace is no repository at all
+        run, outputs, _ = _run_the_inputs_step(sandbox, _event(event))
+        assert outputs["measure"] == "true"
+        assert "::warning" not in run.proc.stdout, run.describe()
+
+    @pytest.mark.parametrize("event", CHANGE_EVENTS)
+    def test_a_change_whose_base_this_clone_lacks_is_measured_with_a_warning(
+        self, tmp_path, event
+    ):
+        sandbox = StepSandbox(tmp_path)
+        _, head = _history(sandbox.workspace, {"README.md": "changed\n"})
+        run, outputs, _ = _run_the_inputs_step(sandbox, _event(event, "f" * 40, head))
+        assert outputs["measure"] == "true"
+        assert "::warning" in run.proc.stdout, run.describe()
+
+    @pytest.mark.parametrize("event", CHANGE_EVENTS)
+    def test_a_change_that_names_no_commits_is_measured_with_a_warning(
+        self, tmp_path, event
+    ):
+        sandbox = StepSandbox(tmp_path)
+        _history(sandbox.workspace, {"README.md": "changed\n"})
+        run, outputs, _ = _run_the_inputs_step(sandbox, _event(event))
+        assert outputs["measure"] == "true"
+        assert "::warning" in run.proc.stdout, run.describe()
 
 
 class TestReadingTheWorkflowsCommands:
