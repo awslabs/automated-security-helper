@@ -194,7 +194,7 @@ Options, under `reporters.junitxml.options`. An option not listed here refuses t
 <!-- doctest: options of=reporters.junitxml -->
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| <a id="reporters.junitxml.options.respect_severity_threshold"></a>`respect_severity_threshold` | boolean | `true` | When true, a finding below the severity threshold its scanner is judged against is written as a skipped test case (type `threshold`), and only findings at or above the threshold are errors, which matches the exit code. When false, no threshold is applied and findings are written as errors whatever their severity. Suppressed findings are skipped either way. |
+| <a id="reporters.junitxml.options.respect_severity_threshold"></a>`respect_severity_threshold` | boolean | `true` | When true, a finding below the severity threshold its scanner is judged against is written as a skipped test case (type `threshold`), and a finding at or above it as an error. When false, no threshold is applied and findings are written as errors whatever their severity. Either way a result of kind `pass` or `informational` at level `note`, `none` or `null` is a passing test case where another finding would be an error, and a `notApplicable` result is skipped as not evaluated, so the exit code can fail on a result this report does not show as an error. Suppressed findings are skipped either way. |
 
 ## `markdown`
 

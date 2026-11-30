@@ -81,20 +81,24 @@ import warnings
 # its level, else `error` for `fail` and `note` for the other two.
 #
 # The other kinds (`pass`, `informational`) do not assert a finding. cdk-nag uses
-# `informational` for a COMPLIANT check (cdk_nag_wrapper._level_and_kind). They
-# are graded by level like any result, so that the report agrees with the exit
-# code: an actionable one with no `error` or `warning` level is a passing test
-# case, and one below the threshold is a skip. `notApplicable` is neither: the
-# rule was NOT evaluated, so it renders as skipped (see the emit cascade in
-# `report`).
+# `informational` for a COMPLIANT check (cdk_nag_wrapper._level_and_kind). By
+# default they are graded by the severity the exit code reads, an `issue_severity`
+# that names an ASH severity, else the level: an actionable one with no `error` or
+# `warning` level is a passing test case, and one below the threshold is a skip.
+# `notApplicable` is neither: the rule was NOT evaluated, so it renders as skipped
+# (see the emit cascade in `report`).
 #
-# JUnit therefore differs from the exit code in three shapes, each the report's own
-# reading of a result and none a count of findings. A `pass` or `informational`
+# JUnit therefore differs from the exit code, which counts a result by the rule in
+# `result_states_no_finding` and its graded severity. A `pass` or `informational`
 # result that reports a problem by its level (`error` or `warning`) is an <error>
-# here, as the exit code counts it. One that reports none stays a passing test case
-# above the threshold, and the exit code counts it nowhere. And every unsuppressed
-# `notApplicable` result is a skipped case whatever its level, so one at `warning`
-# or `error` is a skip here while the exit code counts it as a finding.
+# here at or above the threshold, as the exit code counts it. One at level `note`,
+# or at `none` or a `null` level with an `issue_severity` above INFO, is a finding
+# to the exit code, which fails the scan on it at or above the threshold, while
+# this report writes a passing test case. One at `none` or a `null` level with
+# nothing declared above INFO states no finding: the exit code counts it nowhere,
+# and above the threshold it is a passing test case here. And every unsuppressed
+# `notApplicable` result is a skipped case whatever its level, while the exit code
+# counts one that reports a problem as a finding.
 
 #: The ``type`` attribute on a skipped project's ``<skipped>`` element. Distinct
 #: from the existing ``suppression`` and ``threshold`` types, which are both about
@@ -293,7 +297,17 @@ class JUnitXMLReporterConfigOptions(ReporterOptionsBase):
     respect_severity_threshold: Annotated[
         bool,
         Field(
-            description="When true, a finding below the severity threshold its scanner is judged against is written as a skipped test case (type `threshold`), and only findings at or above the threshold are errors, which matches the exit code. When false, no threshold is applied and findings are written as errors whatever their severity. Suppressed findings are skipped either way."
+            description=(
+                "When true, a finding below the severity threshold its scanner is "
+                "judged against is written as a skipped test case (type `threshold`), "
+                "and a finding at or above it as an error. When false, no threshold is "
+                "applied and findings are written as errors whatever their severity. "
+                "Either way a result of kind `pass` or `informational` at level "
+                "`note`, `none` or `null` is a passing test case where another finding "
+                "would be an error, and a `notApplicable` result is skipped as not "
+                "evaluated, so the exit code can fail on a result this report does not "
+                "show as an error. Suppressed findings are skipped either way."
+            )
         ),
     ] = True
 
@@ -676,9 +690,12 @@ class JunitXmlReporter(ReporterPluginBase[JUnitXMLReporterConfig]):
                     # A result that is not actionable is a skip whatever its
                     # kind. A `pass` or `informational` result below the
                     # threshold is one, and above it keeps its bare passing test
-                    # case (see above): the exit code counts neither, because it
-                    # leaves out every result that states no finding (such a kind
-                    # at level none, with nothing declared above INFO).
+                    # case (see above). Above it, the exit code counts the ones
+                    # that state a finding, at level `note`, or at `none` or a
+                    # `null` level with an `issue_severity` above INFO: such a
+                    # result fails the scan while its case passes. The comment
+                    # at the top of the module lists every shape in which JUnit
+                    # and the exit code differ.
                     actionable = is_actionable
 
                 level_types.append(_ERROR_TYPE_BY_LEVEL.get(str(result.level)))
