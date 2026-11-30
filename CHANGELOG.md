@@ -120,6 +120,12 @@
   is named (`--git-dir`, `GIT_DIR`), never one it finds by walking up from its working
   directory. The three entries follow a `GIT_CONFIG_*` block ASH was started with, so they
   take precedence over it, and opengrep's `safe.directory` entry comes before them.
+- **A zip delivered over MCP is refused when it holds git's own metadata.**
+  `set_source_zip_finalize` refuses an archive that has a `.git` directory or file at any
+  depth, in any case or in a spelling that opens the same name on macOS or Windows, or an
+  entry below one, with the member named and before anything is extracted. A zip carries
+  source, not a repository: leave `.git` out of the archive (`git archive` writes none), or
+  deliver the repository with `set_source_git`, which clones it on the server.
 
 ### Maintenance
 

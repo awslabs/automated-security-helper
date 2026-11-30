@@ -19,7 +19,8 @@ Two delivery channels are supported:
    per-session ``incoming/`` directory, verify a sha256 checksum at finalize
    time, and extract under the session workspace after rejecting any
    path-traversal entries (absolute paths, ``..`` components, symlinks
-   pointing outside the workspace). Extraction builds a staging sibling and
+   pointing outside the workspace) and any git metadata (a ``.git`` directory or
+   file at any depth). Extraction builds a staging sibling and
    renames it over ``source/`` only once it has succeeded, so a re-delivery that
    is refused leaves the previously delivered tree in place.
 
@@ -2757,14 +2758,37 @@ def _is_symlink_zipinfo(info: zipfile.ZipInfo) -> bool:
     return (info.external_attr & _S_IFMT_SHIFTED) == _S_IFLNK_SHIFTED
 
 
+def _is_dot_git(component: str) -> bool:
+    """Whether one path component names ``.git``, in any spelling a filesystem reads
+    as that name.
+
+    Compared as ``session_identity.is_reserved_session_id`` compares a reserved name:
+    casefolded, since a case-insensitive filesystem (the macOS and Windows defaults)
+    opens the same directory for ``.GIT``, and without trailing dots and spaces, which
+    Windows drops from a name. Also the NTFS short name ``git~1``, an NTFS stream
+    suffix (``.git::$INDEX_ALLOCATION``, cut at the first colon), and a character a
+    filesystem ignores in a name (a zero-width joiner, a byte-order mark: Unicode
+    category Cf). A name that only starts or ends like it (``.gitignore``,
+    ``repo.git``) is another name.
+    """
+
+    name = component.split(":", 1)[0]
+    name = "".join(ch for ch in name if unicodedata.category(ch) != "Cf")
+    return name.casefold().rstrip(". ") in (".git", "git~1")
+
+
 def _validate_zip_member(name: str) -> None:
-    """Reject path-traversal entries before extracting.
+    """Reject path-traversal entries and git metadata before extracting.
 
     Specifically rejected:
 
     * absolute paths (``/etc/passwd``, ``C:\\…``)
     * components starting with ``..``
     * any component equal to ``..``
+    * a ``.git`` component at any depth (:func:`_is_dot_git`): a directory entry, a
+      file (git's pointer to a repository kept elsewhere), or a member below one.
+      A zip carries source, not a repository; a repository is delivered with
+      ``set_source_git``.
     """
 
     if not name:
@@ -2786,6 +2810,13 @@ def _validate_zip_member(name: str) -> None:
     for p in parts:
         if p == "..":
             raise ValueError(f"path traversal in zip: {name!r}")
+        if _is_dot_git(p):
+            raise ValueError(
+                f"git metadata in zip: {name!r}: a .git directory or file is not "
+                "accepted in MCP source delivery zips; leave it out of the archive "
+                "(git archive writes none), or deliver the repository with "
+                "set_source_git"
+            )
 
 
 @_while_no_scan_runs(removes_workspace=False)

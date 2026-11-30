@@ -504,7 +504,9 @@ gives `git_clone_failed` or `git_checkout_failed`, with git's own message in `er
 - The finished zip must match the SHA-256 the client gives, and may be at most 100 MiB, with
   at most 500 MiB and 50,000 entries once extracted.
 - A zip with an entry that has an absolute path, a `..` component, or a symbolic link is
-  refused as a whole, before anything is extracted.
+  refused as a whole, before anything is extracted. So is a zip with git's own metadata: a
+  `.git` directory or file at any depth, in any case, or an entry below one. Leave it out of the
+  archive (`git archive` writes none), or deliver the repository with `set_source_git`.
 - A new zip is extracted beside the old tree and replaces it only when extraction succeeds.
 
 A session can deliver a container image as its scan subject instead of a tree.
