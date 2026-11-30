@@ -246,16 +246,19 @@ def polyfill_notice(**changes: Any) -> SupportNotice:
     return SupportNotice(**fields)
 
 
-def results_file_with_notices(directory: Path, *notices: Any) -> Path:
+def results_file_with_notices(directory: Path, *notices: Any, **fields: Any) -> Path:
     """A results file whose ``metadata.support_notices`` holds ``notices`` as given.
 
     The notices are records, not models, so a test can write one that this version of
     ASH cannot read: a word it does not know, a fact it does not declare, a key left
     out, something that is no record at all. The file is a default run's, written as
     the engine writes it and changed here, so the rest of it reads as any results file
-    does. Returns the path of the file.
+    does. ``fields`` are further top-level keys of the results, such as the
+    ``scanner_results`` a report over existing results needs to find a scan in the
+    file. Returns the path of the file.
     """
     data = json.loads(AshAggregatedResults().model_dump_json(by_alias=True))
+    data.update(fields)
     data["metadata"]["support_notices"] = list(notices)
     path = directory / "ash_aggregated_results.json"
     path.write_text(json.dumps(data), encoding="utf-8")
