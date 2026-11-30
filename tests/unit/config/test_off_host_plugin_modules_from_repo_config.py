@@ -197,9 +197,10 @@ def test_an_in_tree_config_cannot_add_them(tmp_path, ash_log, entry):
 def test_each_text_names_its_send():
     """The table holds exactly these packages, and each text names its send.
 
-    A text holds no parenthesis and no comma, because the warning and the denial of a
-    delivered config show it as ``'<module>' (<text>)`` and join the entries of one
-    message with commas.
+    A text holds no parenthesis and no comma, because the warning shows it as
+    ``'<module>' (<text>)``, the denial of a delivered config as
+    ``entry number N (<text>)``, and each joins the entries of one message with
+    commas.
     """
     assert sorted(OFF_HOST_PLUGIN_SENDS) == sorted(OFF_HOST) == sorted(SEND_NAMED)
     for package, text in OFF_HOST_PLUGIN_SENDS.items():
@@ -351,7 +352,7 @@ def test_an_uploaded_config_cannot_add_them(tmp_path, ash_log, package):
 
     with pytest.raises(ASHConfigFieldDeniedError) as refused:
         resolve_config(config_path=upload, source_dir=source, untrusted_config=True)
-    assert repr(package) in str(refused.value)
+    assert "entry number 1" in str(refused.value)
     assert f"({OFF_HOST_PLUGIN_SENDS[package]})" in str(refused.value)
 
 
@@ -387,7 +388,8 @@ def test_a_config_an_mcp_client_delivered_cannot_add_them(
 
     from automated_security_helper.core.exceptions import ASHConfigFieldDeniedError
 
-    # Refused, naming the package, rather than resolved with it left out.
+    # Refused, naming the package's entry by its place (the first), rather than
+    # resolved with it left out.
     with pytest.raises(ASHConfigFieldDeniedError) as refused:
         resolve_config(
             config_path=config_path,
@@ -395,9 +397,10 @@ def test_a_config_an_mcp_client_delivered_cannot_add_them(
             untrusted_config=config_is_client_supplied(config_path),
             fallback_to_default=True,
         )
-    assert repr(package) in str(refused.value)
+    assert "entry number 1" in str(refused.value)
     assert f"({OFF_HOST_PLUGIN_SENDS[package]})" in str(refused.value)
-    assert not any(module in str(refused.value) for module in ALPHA)
+    # The alpha entries that follow it (entries 2 to 5) are kept, so none is named.
+    assert "entry number 2" not in str(refused.value)
 
 
 @pytest.mark.parametrize("package", OFF_HOST)

@@ -543,12 +543,12 @@ _WIDENINGS = (
     (
         {"sandbox": {"network_scanners": ["checkov"]}},
         {"op": "add", "path": "/sandbox/network_scanners", "value": ["checkov"]},
-        "sandbox.network_scanners (gives a network to checkov",
+        "sandbox.network_scanners (gives a network to entry number 1",
     ),
     (
         {"ash_plugin_modules": ["no_such_mod_9q"]},
         {"op": "add", "path": "/ash_plugin_modules", "value": ["no_such_mod_9q"]},
-        "ash_plugin_modules (adds no_such_mod_9q",
+        "ash_plugin_modules (adds entry number 1",
     ),
 )
 

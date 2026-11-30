@@ -286,7 +286,7 @@ def test_an_upload_asking_beyond_the_bound_profile_is_refused(_server) -> None:
 
     refusal = _refused_by_scan(_server["target"], str(source / "ash.yaml"))
 
-    assert "checkov" in refusal and "sandbox.mode" in refusal, refusal
+    assert "entry number 1" in refusal and "sandbox.mode" in refusal, refusal
 
 
 def test_positive_control_the_registered_profile_still_grants(_server) -> None:

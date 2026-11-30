@@ -11,12 +11,13 @@
 * With ``network_scanners`` unset, a scanner's declared need decides whether a
   delivered list may name it. When two classes declare one scanner name, the
   answer does not depend on the order they are found in.
-* Every reason is returned to the client, so it names each refused entry by its
-  label and never by its text: the variable name the entry starts with, or its
-  place in the list (``entry number 2``), as the reason for a
-  ``sandbox.environment`` entry does. That holds for ``network_scanners``,
-  ``extra_read_paths``, ``read_path_scanners``, ``env_scanners`` and
-  ``ash_plugin_modules``.
+* Every reason is returned to the client, so it names each refused entry of
+  ``network_scanners``, ``extra_read_paths``, ``read_path_scanners``,
+  ``env_scanners`` and ``ash_plugin_modules`` by its place in the list alone
+  (``entry number 2``) and never by its text, whatever the text is: an entry
+  that has the shape of a variable name is not returned either. A
+  ``sandbox.environment`` entry is named by the variable name it starts with, or
+  by its place when it starts with none.
 * A client's patched copy of the operator's profile holds a value the profile
   read from the environment as the reference text, and the load fills the
   operator's value in. Each ``extra_read_paths`` entry of the copy is judged by
@@ -24,7 +25,8 @@
   the load changed after reading it is refused (a relative path is taken from
   the profile's directory, so the trusted config holds the anchored path and the
   copy holds the value as the environment gave it). The reason names each
-  refused entry by its label, so it does not return the operator's value.
+  refused entry by its place, so it does not return the operator's value, even
+  one that is also a bare name.
 """
 
 from __future__ import annotations
@@ -174,7 +176,7 @@ _ENVIRONMENT_VALUE = "ash-canary-w4k7-widen"
 
 #: Two entries a client can write into those lists: one that starts with a
 #: variable name and one that starts with none. Each holds a marker after its
-#: name, which no reason may return.
+#: name, which no reason may return, and a reason names neither entry by its text.
 _NAMED_ENTRY = "ASH_WIDEN_NAME=marker-widen-value-one"
 _UNNAMED_ENTRY = "marker-widen-not-a-name=marker-widen-value-two"
 
@@ -230,9 +232,9 @@ def _server_that_read(value: str) -> ccp.ClientConfigRules:
 def test_a_reason_names_each_refused_entry_by_its_label(
     key: str, opening: str, tmp_path: Path
 ) -> None:
-    """The reason goes back to the client, so it names an entry by the variable name
-    it starts with, or by its place in the list when it starts with none, and never
-    by its text, which can hold a value."""
+    """The reason goes back to the client, so it names an entry by its place in the
+    list, whether or not the entry starts with a variable name, and never by its
+    text, which can hold a value."""
     refusals = _refusals(
         _listing(key, [_NAMED_ENTRY, _UNNAMED_ENTRY]),
         _server_that_read("an-unrelated-value-q3zz"),
@@ -242,8 +244,9 @@ def test_a_reason_names_each_refused_entry_by_its_label(
     assert [refused for refused, _ in refusals] == [key], refusals
     reason = refusals[0][1]
     assert reason.startswith(opening), reason
-    assert "ASH_WIDEN_NAME" in reason, reason
+    assert "entry number 1" in reason, reason
     assert "entry number 2" in reason, reason
+    assert "ASH_WIDEN_NAME" not in reason, reason
     assert "marker-widen" not in reason, reason
 
 
@@ -278,6 +281,9 @@ _GRANT_REFERENCE = "${ASH_WIDEN_GRANT}"
 _RELATIVE_GRANT = "ash-canary-w4k7-grants/dir"
 #: An entry a client adds to the list beside the operator's.
 _ADDED_ENTRY = "/srv/client-added-q7x9/data"
+#: A relative value for the same variable that is also a bare name: it has the
+#: shape of a variable name, which a label used to show as the entry's own text.
+_BARE_NAME_GRANT = "grantsq7w4"
 
 
 def _the_operators_grant(
@@ -354,6 +360,27 @@ def test_a_relative_grant_in_a_patched_copy_is_judged_by_its_text(
     assert "entry number 1" in reason, reason
     message = ccp.denied_fields_message(refused, denials)
     assert _RELATIVE_GRANT not in message, message
+
+
+def test_a_bare_name_grant_in_a_patched_copy_is_not_returned_by_the_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The operator's profile reads a read grant from a variable whose value is a
+    relative path that is also a bare name. The copy holds the reference, the check
+    fills the value in as the environment gave it, and the entry it judges is that
+    name, which is not the anchored path the trusted config holds, so the copy is
+    refused. The reason names the entry by its place, like any other entry, and does
+    not return the value, though the value is also a valid variable name."""
+    base, _ = _the_operators_grant(tmp_path, monkeypatch, _BARE_NAME_GRANT)
+
+    found = _denials_for_the_copy(base, tmp_path, [_GRANT_REFERENCE])
+
+    [(refused, denials)] = found
+    assert [denial.key for denial in denials] == ["sandbox.extra_read_paths"], found
+    reason = denials[0].reason
+    assert _BARE_NAME_GRANT not in reason, reason
+    message = ccp.denied_fields_message(refused, denials)
+    assert _BARE_NAME_GRANT not in message, message
 
 
 def test_control_the_operators_own_absolute_grant_is_not_a_widening_in_a_patched_copy(

@@ -146,7 +146,7 @@ def test_a_module_outside_the_namespace_is_refused(root: Path, planted_module: P
 def test_a_namespace_module_no_package_provides_is_refused(root: Path):
     """The file is named by path outside any directory the operator granted for
     config, so it is the client's: the entry it adds is refused by the denied-field
-    policy, naming the entry as the file wrote it, before the plugin-module
+    policy, naming the entry by its place in the list, before the plugin-module
     judgment (the import-kind refusal) is reached."""
     config = root / ".ash.yaml"
     config.write_text(
@@ -156,7 +156,7 @@ def test_a_namespace_module_no_package_provides_is_refused(root: Path):
 
     message = _denied_first(_get_config(config_path=str(config)))
 
-    assert NOT_PROVIDED in message, message
+    assert "entry number 1" in message, message
     assert "it is not importable from the installed environment" in message, message
     # The plugin-module refusal's closing and remedy belong to the later judgment.
     assert "Install what the module needs" not in message, message
@@ -305,7 +305,7 @@ def test_a_client_delivered_files_dropped_entries_never_refuse(
     """A config an MCP client delivered is restrict-only: it may narrow
     ``ash_plugin_modules`` but never add an entry the installed environment
     cannot import. The server's denied-field policy refuses that entry while the
-    file is resolved, naming it as the file wrote it, so the plugin-module
+    file is resolved, naming it by its place in the list, so the plugin-module
     judgment, which reads the resolved list, is never reached for a delivered
     file and its refusal never answers one. The answer holds no config."""
     upload = tmp_path / "mcp-workspaces" / SESSION / "upload"
@@ -319,7 +319,7 @@ def test_a_client_delivered_files_dropped_entries_never_refuse(
     response = _get_config(config_path=str(config))
 
     message = _denied_first(response)
-    assert NOT_PROVIDED in message, message
+    assert "entry number 1" in message, message
     assert response.get("error_category") != "plugin_module_refused", response
     assert "project_name" not in response, response
 
@@ -332,8 +332,8 @@ def test_an_entry_the_file_also_names_gets_no_environment_remedy(
     happens to hold the same text: the variable is never part of this
     surface's judgment, and unsetting it would fix nothing. The file is the
     client's (named outside the operator's config directories), so the refusal
-    is the denied-field policy's, which names the file's entry and no option or
-    variable a client could use to remove it."""
+    is the denied-field policy's, which names the file's entry by its place in
+    the list and no option or variable a client could use to remove it."""
     monkeypatch.setenv("ASH_PLUGIN_MODULES", NOT_PROVIDED)
     config = root / ".ash.yaml"
     config.write_text(
@@ -343,7 +343,7 @@ def test_an_entry_the_file_also_names_gets_no_environment_remedy(
 
     message = _denied_first(_get_config(config_path=str(config)))
 
-    assert NOT_PROVIDED in message, message
+    assert "entry number 1" in message, message
     assert "ASH_PLUGIN_MODULES" not in message, message
     assert "--ash-plugin-modules" not in message, message
     assert "--config-overrides" not in message, message
@@ -929,8 +929,8 @@ def test_a_named_files_entries_are_judged_for_the_callers_scan_target(
     )
     without_target = _denied_first(_get_config(config_path=str(config)))
 
-    assert NOT_PROVIDED in with_target, with_target
-    assert NOT_PROVIDED in without_target, without_target
+    assert "entry number 1" in with_target, with_target
+    assert "entry number 1" in without_target, without_target
 
 
 def test_a_remote_callers_search_dir_is_gated_by_the_scan_root_policy(

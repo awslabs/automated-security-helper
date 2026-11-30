@@ -24322,7 +24322,7 @@ def test_an_off_host_plugin_page_says_a_delivered_config_is_refused_whole_and_li
     # The route a delivered file takes: ``resolve_config`` and the MCP tools call
     # ``apply_client_config_rules`` for a file under the MCP workspace root, and with
     # the shipped policy and ``DENIED_FIELD_HANDLING`` at its default the whole config
-    # is refused, naming the entry.
+    # is refused, naming the entry by its place in the list.
     root = tmp_path / "ash-mcp"
     delivered = root / "session-a" / "source" / "ash.yaml"
     delivered.parent.mkdir(parents=True)
@@ -24340,7 +24340,7 @@ def test_an_off_host_plugin_page_says_a_delivered_config_is_refused_whole_and_li
             scanned_root=tmp_path,
         )
     assert "ash_plugin_modules" in str(refused.value), str(refused.value)
-    assert repr(package) in str(refused.value), str(refused.value)
+    assert "entry number 1" in str(refused.value), str(refused.value)
 
 
 @pytest.mark.parametrize("page, package, own_config", _OFF_HOST_PLUGIN_PAGES)

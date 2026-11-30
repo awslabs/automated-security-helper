@@ -1177,17 +1177,24 @@ def _scanner_gets_network(name: str, trusted: Any) -> bool:
     return bool(answers) and all(answers)
 
 
+def _entry_number(position: int) -> str:
+    """How a denial names an entry of a delivered list by its place alone: ``entry
+    number 3`` for the third, counting from one. Nothing of the entry is in it."""
+    return f"entry number {position}"
+
+
 def _environment_entry_label(entry: Any, position: int) -> str:
     """How a denial names a delivered ``sandbox.environment`` *entry* (number
     *position*, counting from one): its variable name when it starts with one, its
     position otherwise, and its type when it is not text. Never the value: the
     reason is returned to the client, and an entry that does not start with a name
-    may be a secret written without it."""
+    may be a secret written without it. Only this list is named so; every other
+    list ``_widenings`` judges names its entries by ``_entry_number`` alone."""
     from automated_security_helper.utils.sandbox.policy import entry_variable_name
 
     if not isinstance(entry, str):
         return f"an entry of type {type(entry).__name__}"
-    return entry_variable_name(entry) or f"entry number {position}"
+    return entry_variable_name(entry) or _entry_number(position)
 
 
 def _widenings(
@@ -1207,12 +1214,27 @@ def _widenings(
     for more used to be dropped by those limits with only a log line; it is now
     a denial, so the file is refused like any other that sets a denied field.
 
-    Each reason is returned to the client that delivered ``document``, so it names
-    each refused entry by its label (``_environment_entry_label``: the variable
-    name the entry starts with, or its place in the list) and never by its text.
-    What the server writes about its own settings, its sandbox mode and where a
-    module is, is redacted with the values the trusted config read from the
-    environment.
+    Each reason is returned to the client that delivered ``document``. It names each
+    refused entry of ``network_scanners``, ``extra_read_paths``,
+    ``read_path_scanners``, ``env_scanners`` and ``ash_plugin_modules`` by its place
+    alone (``_entry_number``: ``entry number 3`` for the third entry, counting from
+    one), whatever the entry is, so that name holds no text of the entry and cannot
+    return a value the entry equals. The place is the entry's index in the list
+    ``document`` holds. For ``ash_plugin_modules`` it is the index in the list
+    ``split_plugin_modules`` makes, which splits each entry on commas, drops blanks
+    and repeats, and counts the modules the trusted config also lists (they are not
+    refused, but they hold a place): ``["a,b"]`` makes ``a`` entry number 1 and
+    ``b`` entry number 2. A ``sandbox.environment`` entry is named otherwise
+    (``_environment_entry_label``): by the variable name it starts with, by its
+    place when it starts with none, and by its type when it is not text.
+
+    The rest of a reason is the server's own text. For ``ash_plugin_modules`` each
+    place is followed, in parentheses, by what the server says of the module: a
+    fixed sentence for an off-host package (``OFF_HOST_PLUGIN_SENDS``), or the
+    ``refusal_reason`` sentence, which can say where the module is. That path can
+    hold the module's name. The ``refusal_reason`` sentence, and the sandbox mode
+    the reason for ``sandbox.mode`` names, are redacted with the values the trusted
+    config read from the environment.
     """
     from automated_security_helper.config.config_validator import redact_values
     from automated_security_helper.config.plugin_module_trust import (
@@ -1225,10 +1247,16 @@ def _widenings(
     from automated_security_helper.utils.error_text import config_environment_values
 
     # Every reason below is returned to the client that delivered the document.
-    # An entry is named by its label and never by its text, so a value the entry
-    # holds is not returned. What the server writes about its own settings can be
-    # a value its config read from the environment (its sandbox mode, where a
-    # module is), so that text is shown redacted.
+    # A refused entry of network_scanners, extra_read_paths, read_path_scanners,
+    # env_scanners or ash_plugin_modules is named by its place (entry number N)
+    # and by nothing it says, so none of its text is returned, whatever the entry
+    # is and whether or not it equals a value the trusted config read from the
+    # environment. A sandbox.environment entry is named by the variable name it
+    # starts with, by its place when it starts with none, and by its type when it
+    # is not text. What the server writes about its own settings can be a value
+    # its config read from the environment (its sandbox mode, where a module is),
+    # so that text, and only that text, passes through shown, which redacts those
+    # values.
     environment_values = config_environment_values(base)
 
     def shown(text: str) -> str:
@@ -1237,15 +1265,13 @@ def _widenings(
     def refused_labels(
         entries: Sequence[Any], is_refused: Callable[[Any], bool]
     ) -> List[str]:
-        """The labels of the entries ``is_refused`` picks, each once, counting the
-        entries from one as ``sandbox.environment``'s do."""
-        return list(
-            dict.fromkeys(
-                _environment_entry_label(entry, position)
-                for position, entry in enumerate(entries, start=1)
-                if is_refused(entry)
-            )
-        )
+        """The label of each entry ``is_refused`` picks: its place in ``entries``,
+        counting from one (``_entry_number``), and nothing of the entry."""
+        return [
+            _entry_number(position)
+            for position, entry in enumerate(entries, start=1)
+            if is_refused(entry)
+        ]
 
     found: List[Any] = []
     trusted = base.sandbox
@@ -1371,7 +1397,10 @@ def _widenings(
         for position, name in enumerate(split_plugin_modules(named), start=1):
             if name in trusted_names:
                 continue
-            label = _environment_entry_label(name, position)
+            # The place is the module's index in split_plugin_modules' list, which
+            # holds a place for each trusted module too, so it is not the index in
+            # the document's own list. The module's name is not in the label.
+            label = _entry_number(position)
             package = off_host_package(name)
             if package is not None and package not in trusted_names:
                 refused.append(f"{label} ({OFF_HOST_PLUGIN_SENDS[package]})")
@@ -1385,8 +1414,7 @@ def _widenings(
                 DocumentDenial(
                     "ash_plugin_modules",
                     "/ash_plugin_modules",
-                    f"adds {', '.join(dict.fromkeys(refused))}, which a delivered "
-                    "config may not",
+                    f"adds {', '.join(refused)}, which a delivered config may not",
                     False,
                 )
             )

@@ -213,8 +213,7 @@ def _refusals(document: dict, rules: ccp.ClientConfigRules, tmp_path) -> list:
 
 
 #: The reason a delivered ``network_scanners`` list draws, for the entries it names.
-#: Each is named by its label: a name that is not a variable name (``cfn-guard``)
-#: by its place in the list.
+#: Each is named by its place in the list (``entry number 2``), whatever its text.
 _NETWORK_REFUSAL = "gives a network to {}, which the server's sandbox settings do not"
 
 
@@ -387,7 +386,7 @@ def test_a_delivered_scanner_grant_list_is_held_to_the_trusted_one(
         f"sandbox.{field}"
     ]
     reason = found[0][1][0].reason
-    assert "checkov" in reason and "bandit" not in reason
+    assert "entry number 2" in reason and "entry number 1" not in reason
 
 
 @pytest.mark.parametrize("scanner", ["opengrep", "semgrep"])
