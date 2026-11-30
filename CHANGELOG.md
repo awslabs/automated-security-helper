@@ -268,8 +268,7 @@
   Python, the run mode, the scanner sandbox, express mode, the wrapper shell, the
   container image, a scanner tool's sandbox, ignore paths, and the platforms a pinned
   scanner tool has no build for. One evaluator turns the description of a host into the
-  rows that match it. The register imports only the standard library, and nothing in ASH
-  reads it at run time yet, so no message or behavior changes. The new page
+  rows that match it. The register imports only the standard library. The new page
   `docs/content/how-to/supported-configurations.md` explains each configuration and each
   way out in the register's own sentences. `tests/unit/base/test_support_register.py`,
   `tests/unit/base/test_support_configurations.py` and
@@ -285,7 +284,7 @@
   which matches no support row that marks a host as unsupported; a reading records which
   facts failed and the exception type, never its text. The C library is read from the
   program loader that the interpreter's executable names, so a musl host runs no child
-  process. Nothing in ASH calls the reader yet. `tests/unit/utils/test_host_facts.py`,
+  process. `tests/unit/utils/test_host_facts.py`,
   `tests/unit/utils/test_host_facts_processor.py`,
   `tests/unit/utils/test_host_facts_single_reader.py` and
   `tests/snapshot/test_snapshot_host_facts_pin.py` cover it.
@@ -521,8 +520,8 @@
   from a row of the support register and the facts the run matched, with the upgrade
   paths on offer. `metadata.support_notices` of the results holds them, one record for
   each register row, and is left out while there are none, so the results of a run on a
-  fully supported configuration are written as they were. Nothing in a scan writes a
-  notice yet. A notice holds tokens, ids and public sentences: its fact names are closed
+  fully supported configuration are written as they were. A scan records the notices
+  it raises. A notice holds tokens, ids and public sentences: its fact names are closed
   to the register's, and a notice or an upgrade path that holds a path on the machine
   that wrote it (a home or absolute path, a drive path, a network share or a file URI, in
   any spelling of the separators) is refused when it is built, because results are
@@ -707,6 +706,117 @@
   failed on this branch. The registry entry for `CompatResolution` now has an allowlist
   entry for that file with its reason, so a spelling of the value in any other file still
   fails.
+- The text, Markdown and HTML reports show the support notices the results record, in a
+  "Configuration support" section (`CONFIGURATION SUPPORT` in the text report) that lists
+  them worst first (unsupported, degraded, polyfilled; recorded order within a level):
+  each notice's level and message and, when it has them, what ASH found, its upgrade
+  paths on this machine and elsewhere, and a `Details` link. A polyfilled notice is one
+  line, and a recorded entry that is not a valid notice is not shown. Only a notice whose
+  `docs` reference is `how-to/supported-configurations.md`, with or without a `#` anchor
+  of letters, digits, `-` and `_`, gets a link to that page on the documentation site.
+  Text from the results is shown on one line and escaped for Markdown and HTML. Neither
+  `include_summary` nor, in the Markdown report, `compact` hides the section, and a
+  report of saved results prints what they record without reading the host.
+  `ReportContentEmitter.get_scan_summary()` adds the notices as `support_notices` only
+  when there is one, and a scan whose title would be "No actionable findings" is titled
+  "Scan completed on an unsupported configuration", in the warning tone, when a notice
+  about the whole run (scope `ash`) is at the unsupported level. Findings at or above
+  the threshold, an incomplete scan, stale content databases and a run where no scanner
+  completed keep their own titles, and no other notice changes the title. The Bedrock
+  summary reporter shows the same title and section through `outcome_markdown` and
+  `coverage_markdown`. Exit codes do not change, and results that record no notice
+  report as before. `tests/unit/reporters/test_support_notices_in_the_reports.py`,
+  `tests/unit/reporters/test_support_notices_in_the_summary.py` and the text, Markdown,
+  HTML and Bedrock goldens of the `support-notices` snapshot variant cover it.
+- Four integration-tier tests failed on this branch. Nothing ASH ships changes: the
+  edits are to a maintainer script, a CI check and a test file, none of which goes into
+  the wheel, the sdist or the container image. `test_every_value_is_named[opengrep]`
+  and `[uv]` in `tests/unit/test_pinned_tool_version_check.py` require the bump steps
+  from `scripts/check_pinned_tool_versions.py` to name every value a bump changes,
+  among them each module table keyed by the tool's asset filenames. `_LINKAGE_READS` in
+  `automated_security_helper/utils/tool_downloads.py` is keyed by the Linux assets of
+  both tools, and `get_tool_asset` drops a reading taken at another release, so a bump
+  has to update it, but no step named it. `_release_binary_steps` now adds one that
+  names the table and says to read each asset's linkage again and set the entry's
+  version to the new release. `test_every_upload_and_cache_matches_an_allowlist_entry`
+  in `tests/unit/test_publish_surfaces_match_the_workflows.py` runs
+  `.github/scripts/assert-publish-surfaces.py`, which fails on an artifact upload or
+  cache that its `ALLOWLIST` does not name, and the `platform-wheels-measured` upload
+  in `.github/workflows/ash-platform-wheels.yml` had no entry. It now has one, with its
+  reason. `test_no_walk_the_tests_run_can_enter_a_per_run_directory` in
+  `tests/unit/test_repo_walkers_skip_scratch.py` fails on a walk whose root the guard in
+  `tests/utils/walk_guard.py` cannot resolve, unless `_EXEMPT` names it, and the two
+  walks in `tests/unit/utils/test_host_facts_single_reader.py` started from a root
+  read with `inspect.getfile`. That root is now `Path(__file__).resolve().parents[3]`
+  joined with the package name, which the guard resolves and other tests in
+  `tests/unit/utils` use.
+- Added a collector for the surfaces matrices, `scripts/_matrix_surfaces.py`. `COLLECTOR`
+  (named `surfaces`) returns five matrices, each with a README view and a docs view.
+  `mcp-transports` has a row for each member of the `Transport` enum, with whether it is
+  networked, whether it is the `DEFAULT_TRANSPORT` and whether it is deprecated.
+  `mcp-tools` has a row for each tool the MCP server's registry lists, with the name a
+  client passes and the inputs its schema marks required. `agent-platforms` has a row for
+  each backend of the plugin builder's `BackendRegistry`, with its display name and note
+  from `AGENT_DISPLAY`, its kind, its directory, what it adds, whether its output carries
+  an MCP server entry (an `MCP` section, or an `MCPB_BUNDLE` with a server entry point)
+  and its validator CLIs. `output-formats` has a row for each `ExportFormat` member, with
+  whether a reporter writes it and the extension the reporter declares. `mcp-deployments`
+  has the four ways to run the server that `DEPLOYMENTS` declares, with the transport, how
+  it starts, the scanner set and whether the MCP install validation in CI runs it. The uvx
+  row's scanner set comes from `scanners_for` in `scripts/_install_routes.py` for a Linux
+  x86-64 host in local mode with the extras the agent plugins' uvx entry installs. The
+  collector refuses to build, with a `ModelError` that names the item, when a backend has
+  no `AGENT_DISPLAY` entry or an entry has no backend, a format has no reporter and is not
+  in `FORMATS_NO_REPORTER_WRITES`, a reporter writes no format, a transport that is not
+  deprecated has no deployment, or a sentence a row cites is gone from its file. No page
+  renders these matrices yet, and the second sources of the four that have one are offered
+  only once a page renders them. `tests/unit/test_matrix_surfaces.py` plants each refused
+  input and checks every second source against all five matrices on a planted page.
+- Added a collector for the AWS deploy patterns, `scripts/_matrix_deploy_aws.py`, with
+  `tests/unit/test_matrix_deploy_aws.py`. `COLLECTOR` (named `aws-deploy`) returns nine
+  typed matrices, each with a README view and a docs view. `aws-targets` has a row for
+  each of the five targets in `TARGETS`, with its CDK stack and Terraform module, the
+  compute and image architecture read from its committed template, and scanner cells
+  asked of `scripts/_install_routes.py`. `aws-cdk-templates` has a row for each template
+  under `deploy/cdk/templates`: the image stage and build environment, the container
+  Lambda sizing, the `ShardCount` output, the pipeline source, the parameters only that
+  template takes, and whether the file fits the 51,200 bytes CloudFormation accepts as a
+  template body. `aws-terraform-modules` has the Terraform and AWS provider versions,
+  the architecture variable, the shard range and the pipeline source of each module in
+  `deploy/terraform/modules`. `aws-variable-contract` has a row for each CloudFormation
+  parameter and `ShardCount`, with the Terraform variable that takes its place and
+  whether each module declares it. `where-cdk-and-terraform-differ` shows four
+  differences, each only while the two sides disagree, `aws-target-limits` holds three
+  cited limits, and `cdk-construct`, `cdk-construct-properties` and `cdk-install-modes`
+  describe the CDK Pipelines construct in `deploy/cdk-constructs`. It reads committed
+  files and starts no process. A matrix is refused with a named `ModelError` when a
+  stack id, template or module has no row in `TARGETS`, a parameter maps to a variable
+  no module declares, an `ASHInstallMode` member has no cited description, an ECS task
+  or container Lambda runs an architecture its image is not built for, a cited
+  sentence's source no longer says it, or a version constraint, launch type or source
+  provider has no wording. Nothing renders them into a page yet.
+- A scan now checks the machine against the support register before the scan mode starts,
+  and not for a run over saved results (`--use-existing`) or one without the scan phase.
+  An unsupported configuration, and a degraded one the register marks for the console,
+  gets a notice on stderr that `--quiet` and `--log-level ERROR` do not hide: the reason,
+  any `Found:` line, the upgrade paths on this machine with any command to type, those
+  elsewhere, a `Details:` link and what ASH does. The run's log file gets it as one line,
+  and the commands, built from the CLI's own command and option names, are never logged
+  or written to the results. Other degraded ones get a WARNING record and the polyfills in
+  use one INFO line, and each notice is shown once per run. An unsupported notice also
+  adds a reminder line to the summary, except under `--quiet`. `metadata.support_notices`
+  holds the scanning run's notices, each once, written before the first phase and again as
+  the scan phase ends, and is absent when nothing was raised. The container-mode sandbox
+  warning, the `--express` note on a platform without express mode and the refusal of
+  `--mode nix` on Windows are now the register's notices. A scan on a supported machine
+  prints nothing new. The check never stops a scan, and no exit code changes.
+  `tests/unit/core/test_support_notice_sink.py`,
+  `tests/unit/core/test_support_notice_commands.py`,
+  `tests/unit/core/test_support_notices_reach_the_results.py`,
+  `tests/unit/interactions/test_support_notices_in_the_cli.py`,
+  `tests/unit/interactions/test_nix_mode_refusal_on_windows.py`,
+  `tests/unit/express/test_client_names_the_unavailable_express_row.py` and
+  `tests/integration/express/test_express_support_notice.py` cover it.
 
 ### Deprecations
 
