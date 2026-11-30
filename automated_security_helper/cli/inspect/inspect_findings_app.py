@@ -633,20 +633,13 @@ def _one_line(value: object) -> str:
 def _states_no_finding(finding: dict) -> bool:
     """Whether the result behind *finding* states no finding.
 
-    The verdict ``extract_findings`` stored when it read the whole result. A dict
-    built without it (a test's, an older caller's) knows only its kind, level and
-    graded severity, and gets the same rule over those.
+    The verdict ``extract_findings`` stored when it read the whole result; every
+    finding the explorer shows carries it. A dict built without it is a finding:
+    the dict holds the graded severity, not the ``issue_severity`` the result
+    declared, so the rule cannot be read from it, and a finding read as
+    information would be left out of every view but Only information.
     """
-    stored = finding.get("states_no_finding")
-    if stored is not None:
-        return bool(stored)
-    return result_states_no_finding(
-        {
-            "kind": finding.get("kind"),
-            "level": finding.get("level"),
-            "properties": {"issue_severity": finding.get("severity")},
-        }
-    )
+    return bool(finding.get("states_no_finding", False))
 
 
 def _row_class(finding: dict) -> str:
