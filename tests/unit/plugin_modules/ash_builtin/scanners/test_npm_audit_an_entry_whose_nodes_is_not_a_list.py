@@ -595,17 +595,18 @@ def test_the_drop_is_noted_once_for_each_entry(scanner):
     assert "minimist" not in json.dumps(summary)
 
 
-def test_control_an_entry_that_is_not_an_object_is_still_left_out(scanner):
-    """An entry that is not an object is still left out and counted, and the entry
-    beside it, whose ``nodes`` is not a list, is still kept.
+def test_an_entry_that_is_not_an_object_is_left_out_and_its_neighbor_is_kept(scanner):
+    """An entry that is not an object is left out and counted, and the entry beside
+    it, whose ``nodes`` is not a list, is kept.
 
     npm writes one object for each package, so ``"not an entry"`` has no advisory to
     read. It is one result read and one left out, noted by the place in the map and
     not by the package's name. lodash keeps its one result by name, and its dropped
     part is noted beside the left-out entry, under a code of its own.
 
-    It fails if an entry that is not an object is kept or not counted, or if the
-    entry whose ``nodes`` is not a list is left out with it.
+    Before, lodash was left out with it: two entries left out and no repair noted. It
+    fails if an entry that is not an object is kept or not counted, or if the entry
+    whose ``nodes`` is not a list is left out with it.
     """
     report = _converted(scanner, _report(lodash=_lodash(5), minimist="not an entry"))
 
@@ -629,6 +630,51 @@ def test_control_an_entry_that_is_not_an_object_is_still_left_out(scanner):
         ("dropped", "nodes_unreadable", NODES_POINTER),
         ("left_out", "result_unreadable:model_type", "vulnerabilities/*"),
     ]
+    assert "lodash" not in json.dumps(summary)
+    assert "minimist" not in json.dumps(summary)
+    assert "not an entry" not in json.dumps(summary)
+
+
+def test_control_an_entry_that_is_not_an_object_is_still_left_out(scanner):
+    """An entry that is not an object is still left out and counted, and the entry
+    beside it, whose ``nodes`` is a list, converts as before.
+
+    npm writes one object for each package, so ``"not an entry"`` has no advisory to
+    read. It is one result read and one left out, noted by the place in the map and
+    not by the package's name, and nothing else is noted. lodash keeps its result at
+    its lockfile entry.
+
+    It passes on the code before the container check and on the code after it. It
+    fails if an entry that is not an object is kept or not counted, or if the entry
+    beside it is left out or noted.
+    """
+    report = _converted(
+        scanner,
+        _report(lodash=_lodash(["node_modules/lodash"]), minimist="not an entry"),
+    )
+
+    assert [_placed(result) for result in _of(report, "lodash")] == [
+        (
+            RULE_LODASH,
+            "package-lock.json",
+            _line_of("node_modules/lodash"),
+            "node_modules/lodash",
+            "1.5.0",
+        )
+    ]
+    assert _of(report, "minimist") == []
+    record = scanner._ingest_record
+    assert (record.left_out, record.repaired) == (1, 0)
+    assert record.results_read == 2
+    summary = record.summary()
+    assert summary is not None
+    assert summary["changes"] == [
+        {"action": "left_out", "code": "result_unreadable:model_type", "count": 1}
+    ]
+    assert [
+        (element["action"], element["code"], element["pointer"])
+        for element in summary["elements"]
+    ] == [("left_out", "result_unreadable:model_type", "vulnerabilities/*")]
     assert "lodash" not in json.dumps(summary)
     assert "minimist" not in json.dumps(summary)
     assert "not an entry" not in json.dumps(summary)
