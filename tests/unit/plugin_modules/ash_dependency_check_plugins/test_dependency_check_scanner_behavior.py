@@ -2488,3 +2488,200 @@ class TestInstall:
         assert launcher.read_text(encoding="utf-8") == (
             f'#!/bin/sh\nexec "{script}" "$@"\n'
         )
+
+
+class TestLinkRuleChainHead:
+    """Which ``node_modules`` in a path starts the chain an analyzer reads.
+
+    The npm package analyzer opens the ``node_modules`` beside a walked manifest or npm
+    lock file, and the packages below it, however deep they nest. A path is therefore
+    read from the first ``node_modules`` whose parent directory holds such a file. That
+    is not always the first one in the path: the analyzers refuse only a path that holds
+    ``/node_modules/`` as written, so a manifest below ``Node_Modules`` is walked and
+    analyzed, and the ``node_modules`` beside it is opened.
+    """
+
+    @staticmethod
+    def _write(root: Path, *names: str) -> None:
+        for name in names:
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text("{}\n", encoding="utf-8")
+
+    @pytest.mark.parametrize(
+        "holder",
+        ["package.json", "PACKAGE.JSON", "package-lock.json", "npm-shrinkwrap.json"],
+    )
+    def test_a_link_in_the_node_modules_of_a_manifest_below_another_case_is_read(
+        self, tmp_path, holder
+    ):
+        """Nothing at the root holds a manifest or lock file, but ``Node_Modules/x``
+        does: the walk lists it, and the analyzer opens the ``node_modules`` beside
+        it."""
+        self._write(tmp_path, f"Node_Modules/x/{holder}")
+
+        link = LinkLeavingTree("Node_Modules/x/node_modules/dep", True)
+
+        assert dependency_check_reads_link(link, tmp_path)
+
+    @pytest.mark.parametrize(
+        "path, is_directory",
+        [
+            ("Node_Modules/x/node_modules", True),
+            ("Node_Modules/x/node_modules/dep", True),
+            ("Node_Modules/x/node_modules/@scope", True),
+            ("Node_Modules/x/node_modules/@scope/dep", True),
+            ("Node_Modules/x/node_modules/dep/package.json", False),
+            ("Node_Modules/x/node_modules/dep/PACKAGE.JSON", False),
+            ("Node_Modules/x/node_modules/@scope/dep/package.json", False),
+        ],
+        ids=[
+            "the-node_modules-directory",
+            "a-package-directory",
+            "a-scope-directory",
+            "a-scoped-package-directory",
+            "a-package-manifest",
+            "a-package-manifest-in-upper-case",
+            "a-scoped-package-manifest",
+        ],
+    )
+    def test_each_path_built_below_that_node_modules_is_read(
+        self, tmp_path, path, is_directory
+    ):
+        """The paths the analyzer builds below a ``node_modules`` beside a manifest at
+        the root, now below the one beside ``Node_Modules/x/package.json``."""
+        self._write(tmp_path, "Node_Modules/x/package.json")
+
+        link = LinkLeavingTree(path, is_directory)
+
+        assert dependency_check_reads_link(link, tmp_path)
+
+    @pytest.mark.parametrize(
+        "path, manifest",
+        [
+            ("NODE_MODULES/x/NODE_MODULES/dep", "NODE_MODULES/x/package.json"),
+            ("web/Node_Modules/x/node_modules/dep", "web/Node_Modules/x/package.json"),
+            ("Node_Modules/x/Node_Modules/dep", "Node_Modules/x/Package-Lock.json"),
+            ("Node_Modules/node_modules", "Node_Modules/package.json"),
+            (
+                "Node_Modules/x/node_modules/y/node_modules/z",
+                "Node_Modules/x/package.json",
+            ),
+        ],
+        ids=[
+            "upper-case-chain",
+            "below-a-directory",
+            "both-in-another-case-beside-a-lock-file",
+            "node_modules-beside-a-manifest-inside-node_modules",
+            "nested-below-the-manifest-with-none-at-each-level",
+        ],
+    )
+    def test_a_chain_in_another_spelling_or_deeper_is_read(
+        self, tmp_path, path, manifest
+    ):
+        """The chain starts below a ``node_modules`` that the root holds no manifest
+        for: in upper case, below a directory, beside a lock file, with the manifest
+        inside the ``node_modules`` directory itself, or with deep nesting below it."""
+        self._write(tmp_path, manifest)
+
+        link = LinkLeavingTree(path, True)
+
+        assert dependency_check_reads_link(link, tmp_path)
+
+    def test_a_link_in_the_node_modules_beside_a_manifest_at_the_root_is_read(
+        self, tmp_path
+    ):
+        """The control: one spelling, and the manifest beside the first
+        ``node_modules``."""
+        self._write(tmp_path, "package.json")
+
+        link = LinkLeavingTree("node_modules/dep", True)
+
+        assert dependency_check_reads_link(link, tmp_path)
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "node_modules/a/node_modules/b",
+            "Node_Modules/a/node_modules/b",
+            "node_modules/a/Node_Modules/b",
+            "node_modules/a/node_modules/@scope/b",
+        ],
+        ids=[
+            "lower-case",
+            "first-in-another-case",
+            "second-in-another-case",
+            "scoped",
+        ],
+    )
+    def test_a_nested_chain_below_one_manifest_is_read_with_none_at_each_level(
+        self, tmp_path, path
+    ):
+        """The lock of the entry names the nested packages, so none of their
+        directories has to hold a ``package.json`` on disk."""
+        self._write(tmp_path, "package.json")
+
+        link = LinkLeavingTree(path, True)
+
+        assert dependency_check_reads_link(link, tmp_path)
+
+    @pytest.mark.parametrize(
+        "path, files",
+        [
+            ("Node_Modules/x/node_modules/dep", ()),
+            (
+                "Node_Modules/x/node_modules/dep",
+                ("Node_Modules/x/data.json", "other/package.json"),
+            ),
+            ("web/Node_Modules/x/node_modules/dep", ("package.json", "web/data.json")),
+            ("Node_Modules/x", ("Node_Modules/package.json",)),
+        ],
+        ids=[
+            "no-files",
+            "files-elsewhere",
+            "a-root-manifest-the-path-does-not-go-through",
+            "a-manifest-inside-the-first-node_modules",
+        ],
+    )
+    def test_a_chain_that_no_manifest_or_lock_file_holds_is_not_read(
+        self, tmp_path, path, files
+    ):
+        """No ``node_modules`` in the path has a parent directory that holds a manifest
+        or lock file: a manifest elsewhere, one at the root that the path does not go
+        through, and one inside the first ``node_modules`` itself hold nothing."""
+        self._write(tmp_path, *files)
+
+        link = LinkLeavingTree(path, True)
+
+        assert not dependency_check_reads_link(link, tmp_path)
+
+    def test_a_node_modules_above_the_start_of_the_chain_builds_no_path(self, tmp_path):
+        """``Node_Modules/@s/package.json`` starts the chain at the second
+        ``node_modules``, and a ``package.json`` directly in it is no package's
+        manifest. Read from the first one, ``@s/node_modules/package.json`` would be
+        the manifest of a scoped package, but nothing at the root holds a manifest to
+        start a chain there."""
+        self._write(tmp_path, "Node_Modules/@s/package.json")
+
+        link = LinkLeavingTree("Node_Modules/@s/node_modules/package.json", False)
+
+        assert not dependency_check_reads_link(link, tmp_path)
+
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
+    )
+    def test_a_manifest_that_is_a_link_starts_no_chain(self, tmp_path):
+        """Ant's walk drops it, so no analyzer runs on it and none opens a
+        ``node_modules`` beside it.
+
+        It leads to a file that exists: a link to nothing is no file by itself, and the
+        test would pass with the check that a manifest is no link deleted.
+        """
+        (tmp_path / "Node_Modules" / "x").mkdir(parents=True)
+        (tmp_path / "elsewhere.json").write_text("{}\n", encoding="utf-8")
+        (tmp_path / "Node_Modules" / "x" / "package.json").symlink_to(
+            tmp_path / "elsewhere.json"
+        )
+
+        link = LinkLeavingTree("Node_Modules/x/node_modules/dep", True)
+
+        assert not dependency_check_reads_link(link, tmp_path)
