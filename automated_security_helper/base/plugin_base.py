@@ -1758,9 +1758,10 @@ class PluginBase(UVToolMixin, BaseModel):
         The ``scan()`` the base classes provide sets ``exit_code`` at the start of
         every run, but a scanner that overrides ``scan()`` may not, and its code
         then outlives the target it belongs to: a later target that fails before
-        its tool starts would be read as having exited with it, and the code folds
-        with the largest of the run's (``_folded_exit_code``). ``ScannerExecutor``
-        calls this before each ``scan()``, beside the other ``clear_*`` methods.
+        its tool starts would be read as having exited with it, and the code is
+        folded into this target's runs by the plugin's ranking
+        (``_folded_exit_code``). ``ScannerExecutor`` calls this before each
+        ``scan()``, beside the other ``clear_*`` methods.
         """
         self.exit_code = 0
 
@@ -1805,8 +1806,9 @@ class PluginBase(UVToolMixin, BaseModel):
         not be graded, for a caller that knows it. The first one a run records is
         the one kept, whatever a later target gives. A ``reason`` that is None, or
         is not written as a reason code (``is_reason_code``), keeps nothing, and a
-        run that keeps none is reported with the code ``not_evaluated``. Either way
-        the row's sentence is the one that counts the targets.
+        run that keeps none is reported with the code ``not_evaluated`` when the
+        row is ERROR for these targets and has no earlier reason; the row's
+        sentence is then the one that counts the targets.
         """
         self._unevaluated_targets.append(str(name))
         if self._unevaluated_target_reason is None and is_reason_code(reason):
@@ -2254,8 +2256,9 @@ class PluginBase(UVToolMixin, BaseModel):
     #: What a run leaves on the plugin that a side run puts back: the output and
     #: error lines, ASH's own notes among them (``_plugin_log_lines``, which
     #: ``_plugin_log`` writes beside ``errors`` and ``_reset_errors`` clears with
-    #: it), the exit code and the per-run flags the recorders set
-    #: (``_record_response``).
+    #: it), the exit code, the per-run flags the recorders set
+    #: (``_record_response``), and the targets the tool never evaluated, with the
+    #: reason kept for them (``record_unevaluated_target``).
     #:
     #: Left out on purpose: the could-not-stop record (``_scan_could_not_stop``
     #: and its two per-run forms). It says a tool ASH could not kill may still be
