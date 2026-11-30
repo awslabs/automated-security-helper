@@ -33,6 +33,10 @@ from automated_security_helper.models.asharp_model import (
     AshAggregatedResults,
     ScannerTargetStatusInfo,
 )
+from tests.utils.dropped_plugin_modules import (
+    record_of_a_submodule_of_an_operator_package,
+    record_of_two_modules_shown_as_value,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -367,10 +371,12 @@ _BOTH_KINDS_OF_KEY = pytest.mark.parametrize(
 
 def _left_out_sentence(count: int = 1) -> str:
     """What the console says of ``count`` listed modules, whichever kind of key each
-    is: ASH left plugins of them out of the scan, so those plugins did not run."""
+    is: ASH left plugins of them out of the scan, so those plugins may not have run.
+    A listed module can be one whose plugins ran (the operator names a package, and
+    a submodule of it is still a row), so the sentence does not say they did not."""
     return (
         f"ASH left plugins of {count} plugin module(s) out of the scan, so those "
-        "plugins did not run"
+        "plugins may not have run"
     )
 
 
@@ -564,3 +570,126 @@ def test_a_whole_run_that_dropped_nothing_prints_no_note(
     out = _flat(console)
     assert "not loaded" not in out
     assert "plugin module(s)" not in out
+
+
+# --------------------------------------------------------------------------- #
+# A listed module is counted once, and worded for every row it can be
+# --------------------------------------------------------------------------- #
+#
+# The record holds a row per module, so two modules an environment entry names (both
+# shown as ``<value>``) are two rows and the count says two. A row can also be a module
+# whose plugins ran: the operator names a package, ASH matches module names exactly,
+# and a submodule of that package is still recorded. The console does not say of a row
+# that its plugins did not run, and its advice names every cause a row can have, not
+# only a package that sends data off the host.
+
+
+def _run_the_scan_that_recorded(monkeypatch, tmp_path, record, *, gate):
+    """``run_ash_scan`` over results whose metadata holds ``record``, as the scan
+    phase writes it."""
+    model = _dropped_plugin_module_model(dropped=False)
+    model.metadata.dropped_plugin_modules = dict(record)
+    monkeypatch.setattr(
+        ras, "_setup_logger", lambda opts: logging.getLogger("exit-one-cause")
+    )
+    monkeypatch.setattr(ras, "_run_local_mode", lambda opts, logger: (model, None))
+    monkeypatch.setattr(ras, "time", SimpleNamespace(time=lambda: 1_000.0))
+    source = tmp_path / "repo"
+    (source / ".ash" / "ash_output").mkdir(parents=True)
+    return run_ash_scan(
+        source_dir=source,
+        output_dir=source / ".ash" / "ash_output",
+        progress=False,
+        fail_on_incomplete_scanners=gate,
+    )
+
+
+def test_two_modules_shown_as_value_are_counted_as_two(console):
+    """Red at the base: the two modules shared one row, so the heading counted one."""
+    rows = list(record_of_two_modules_shown_as_value().items())
+
+    print_incompleteness_message([], [], dropped_plugin_modules=rows)
+    out = _flat(console)
+
+    assert len(rows) == 2, rows
+    assert f"ERROR (1) Exiting because {_left_out_sentence(2)}" in out, out
+
+
+def test_a_module_the_operators_package_can_load_is_not_said_not_to_have_run(console):
+    """Red at the base: the heading says its plugins did not run, and they may have."""
+    rows = list(record_of_a_submodule_of_an_operator_package().items())
+
+    print_incompleteness_message([], [], dropped_plugin_modules=rows)
+    out = _flat(console)
+
+    assert rows[0][0] in out, out
+    assert "plugins did not run" not in out, out
+    assert f"ERROR (1) Exiting because {_left_out_sentence()}" in out, out
+
+
+def test_the_advice_names_every_cause_a_row_can_have(console):
+    """Red at the base: the advice said the cause was a package that sends data off
+    the host, for every row, and a row can be a module that lies inside the scanned
+    tree or is not installed. Naming a package does not clear a submodule of it."""
+    print_incompleteness_message([], [], dropped_plugin_modules=[_DROPPED_ROW])
+    out = _flat(console)
+
+    assert "that it lies inside the scanned tree" in out, out
+    assert "that it is not installed" in out, out
+    assert "name the module itself" in out, out
+    assert "ASH matches module names exactly" in out, out
+    assert "ran without the plugins in it" not in out, out
+    # The ways to load it are as they were.
+    assert "--ash-plugin-modules" in out, out
+    assert "outside every git checkout and the scanned directory" in out, out
+
+
+def test_a_declined_gate_counts_two_modules_shown_as_value_as_two(
+    monkeypatch, console, tmp_path
+):
+    """Red at the base: the note counted one module for the two."""
+    _run_the_scan_that_recorded(
+        monkeypatch, tmp_path, record_of_two_modules_shown_as_value(), gate=False
+    )
+
+    note = (
+        f"Note: {_left_out_sentence(2)}. fail_on_incomplete_scanners is off, so this "
+        "does not fail the scan:"
+    )
+    assert note in _flat(console)
+
+
+def test_the_note_does_not_say_a_module_the_operators_package_can_load_did_not_run(
+    monkeypatch, console, tmp_path
+):
+    """Red at the base: the note says its plugins did not run."""
+    _run_the_scan_that_recorded(
+        monkeypatch,
+        tmp_path,
+        record_of_a_submodule_of_an_operator_package(),
+        gate=False,
+    )
+
+    out = _flat(console)
+    note = (
+        f"Note: {_left_out_sentence()}. fail_on_incomplete_scanners is off, so this "
+        "does not fail the scan:"
+    )
+    assert "plugins did not run" not in out, out
+    assert note in out, out
+
+
+def test_a_whole_run_with_the_gate_on_still_fails_over_a_module_its_package_can_load(
+    monkeypatch, console, tmp_path
+):
+    """Control, green at the base and after: only what the heading says changed. ASH
+    cannot know that the package's own import ran the submodule's plugins, so a
+    recorded drop fails the gate closed, as it did."""
+    record = record_of_a_submodule_of_an_operator_package()
+
+    with pytest.raises(ScanIncompleteExit) as excinfo:
+        _run_the_scan_that_recorded(monkeypatch, tmp_path, record, gate=True)
+
+    found = excinfo.value.incompleteness.dropped_plugin_modules
+    assert found == tuple(record.items()), found
+    assert "ERROR (1)" in _flat(console)

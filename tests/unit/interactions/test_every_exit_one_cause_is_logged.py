@@ -20,6 +20,11 @@ import pytest
 from automated_security_helper.interactions import run_ash_scan
 from automated_security_helper.models.asharp_model import AshAggregatedResults
 from automated_security_helper.utils.log import ASH_LOGGER
+from tests.utils.dropped_plugin_modules import (
+    KICS_REASON,
+    record_of_a_submodule_of_an_operator_package,
+    record_of_two_modules_shown_as_value,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -41,14 +46,14 @@ _LINES = {
     "dropped": [
         (
             "Scan incomplete: ASH left plugins of 1 plugin module(s) out of the scan, "
-            "so those plugins did not run: zz_off_host_plugins (its plugins send "
-            "data off the host)"
+            "so those plugins may not have run: zz_off_host_plugins (its plugins "
+            "send data off the host)"
         )
     ],
     "left out": [
         (
             "Scan incomplete: ASH left plugins of 1 plugin module(s) out of the scan, "
-            "so those plugins did not run: acme_ash_plugins.s3_variant (its "
+            "so those plugins may not have run: acme_ash_plugins.s3_variant (its "
             "reporters send findings off the host)"
         )
     ],
@@ -202,3 +207,39 @@ def test_the_dropped_plugin_module_arm_follows_the_gated_arms_and_precedes_the_r
         + _LINES["stale"]
     )
     assert lines == expected, lines
+
+
+def test_two_modules_shown_as_value_are_counted_as_two_in_the_logged_line(monkeypatch):
+    """Red at the base: the two modules shared one row, so the line counted one."""
+    record = record_of_two_modules_shown_as_value()
+
+    code, lines = _exit_code_and_error_lines(
+        monkeypatch, _incompleteness(dropped_plugin_modules=list(record.items()))
+    )
+
+    assert code == 1, code
+    assert lines == [
+        (
+            "Scan incomplete: ASH left plugins of 2 plugin module(s) out of the scan, "
+            f"so those plugins may not have run: <value> ({KICS_REASON}), "
+            f"<value>#2 ({KICS_REASON})"
+        )
+    ], lines
+
+
+def test_the_logged_line_does_not_say_a_module_its_package_can_load_did_not_run(
+    monkeypatch,
+):
+    """Red at the base: the line says its plugins did not run. The exit stays 1: ASH
+    cannot know that the package's own import ran the submodule's plugins, so a
+    recorded drop fails the gate closed, as it did."""
+    record = record_of_a_submodule_of_an_operator_package()
+
+    code, lines = _exit_code_and_error_lines(
+        monkeypatch, _incompleteness(dropped_plugin_modules=list(record.items()))
+    )
+
+    assert code == 1, code
+    assert len(lines) == 1, lines
+    assert "plugins did not run" not in lines[0], lines
+    assert "so those plugins may not have run: " in lines[0], lines

@@ -45,6 +45,10 @@ from automated_security_helper.schemas.sarif_schema_model import (
 )
 from automated_security_helper.utils.content_db_staleness import ContentDbAgeRecord
 from automated_security_helper.utils.sarif_utils import get_finding_id
+from tests.utils.dropped_plugin_modules import (
+    record_of_a_submodule_of_an_operator_package,
+    record_of_two_modules_shown_as_value,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -381,8 +385,8 @@ class TestScanStatusReportsEveryArmOfTheExitCode:
         facts = run_ash_scan.ScanIncompleteness(dropped_plugin_modules=(row,))
         expected = (
             f"ASH left plugins of plugin module {module} out of the scan ({reason}); "
-            "those plugins did not run, so what they would have found is absent "
-            "from this report."
+            "those plugins may not have run, so what they would have found may be "
+            "absent from this report."
         )
         return facts, expected
 
@@ -531,6 +535,44 @@ class TestACoverageThatCannotBeReadIsNotVouchedFor:
 
         assert report["scan"]["status"] == "failure"
         assert report["scan"]["messages"] == [_COVERAGE_UNREAD]
+
+
+class TestADroppedPluginModuleGetsOneMessageThatSaysOnlyWhatHolds:
+    """The record holds a row per module, so two modules an environment entry names
+    get two messages. A row can also be a module whose plugins ran (the operator names
+    its package, and ASH matches module names exactly), so a message does not say the
+    plugins of a listed module did not run."""
+
+    @staticmethod
+    def _messages_of(record):
+        facts = run_ash_scan.ScanIncompleteness(
+            dropped_plugin_modules=tuple(record.items())
+        )
+        return [m["value"] for m in GitLabSASTReporter._coverage_messages(facts)]
+
+    def test_two_modules_shown_as_value_get_two_messages(self):
+        """Red at the base: the two modules shared one row, so one message."""
+        messages = self._messages_of(record_of_two_modules_shown_as_value())
+
+        assert len(messages) == 2, messages
+        assert messages[0].startswith(
+            "ASH left plugins of plugin module <value> out of the scan ("
+        ), messages
+        assert messages[1].startswith(
+            "ASH left plugins of plugin module <value>#2 out of the scan ("
+        ), messages
+
+    def test_a_module_the_operators_package_can_load_is_not_said_not_to_have_run(
+        self,
+    ):
+        """Red at the base: the message says its plugins did not run."""
+        (message,) = self._messages_of(record_of_a_submodule_of_an_operator_package())
+
+        assert "plugins did not run" not in message, message
+        assert message.endswith(
+            "those plugins may not have run, so what they would have found may be "
+            "absent from this report."
+        ), message
 
 
 class TestScanTimestampsAreUtc:

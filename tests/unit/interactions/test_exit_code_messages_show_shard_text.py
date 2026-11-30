@@ -159,7 +159,7 @@ _SAYS = {
     "stale-database": "content database(s) are past their declared age bound",
     "dropped-plugin-module": (
         "ASH left plugins of 1 plugin module(s) out of the scan, so those plugins "
-        "did not run"
+        "may not have run"
     ),
 }
 

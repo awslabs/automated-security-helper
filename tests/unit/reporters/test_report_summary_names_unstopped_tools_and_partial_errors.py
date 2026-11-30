@@ -31,6 +31,10 @@ from automated_security_helper.plugin_modules.ash_builtin.reporters.report_conte
 from automated_security_helper.plugin_modules.ash_builtin.reporters.text_reporter import (
     TextReporter,
 )
+from tests.utils.dropped_plugin_modules import (
+    record_of_a_submodule_of_an_operator_package,
+    record_of_two_modules_shown_as_value,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -148,7 +152,7 @@ class TestADroppedPluginModuleIsNotACleanPass:
 
         said = (
             "ASH left plugins of 1 plugin module(s) out of the scan, so those "
-            "plugins did not run."
+            "plugins may not have run."
         )
         assert summary["title"] == "Scan incomplete", summary
         assert said in summary["description"], summary
@@ -164,6 +168,42 @@ class TestADroppedPluginModuleIsNotACleanPass:
         assert summary["title"] != "Scan incomplete", summary
         assert "not loaded" not in summary["description"], summary
         assert "plugin module" not in summary["description"], summary
+
+
+class TestTheSummaryCountsAndWordsEveryRowOfTheRecord:
+    """The record holds a row per module, so two modules an environment entry names
+    are counted as two. A row can also be a module whose plugins ran (the operator
+    names its package, and ASH matches module names exactly), so the summary does not
+    say that the plugins of a listed module did not run."""
+
+    @staticmethod
+    def _summary_of(record):
+        model = TestADroppedPluginModuleIsNotACleanPass._scan(False)
+        model.metadata.dropped_plugin_modules = dict(record)
+        return ReportContentEmitter(model).get_scan_summary()
+
+    def test_two_modules_shown_as_value_are_counted_as_two(self):
+        """Red at the base: the two modules shared one row, so the sentence said one."""
+        summary = self._summary_of(record_of_two_modules_shown_as_value())
+
+        assert summary["title"] == "Scan incomplete", summary
+        assert (
+            "ASH left plugins of 2 plugin module(s) out of the scan"
+            in summary["description"]
+        ), summary
+
+    def test_a_module_the_operators_package_can_load_is_not_said_not_to_have_run(
+        self,
+    ):
+        """Red at the base: the sentence says its plugins did not run."""
+        summary = self._summary_of(record_of_a_submodule_of_an_operator_package())
+
+        assert summary["title"] == "Scan incomplete", summary
+        assert "plugins did not run" not in summary["description"], summary
+        assert (
+            "ASH left plugins of 1 plugin module(s) out of the scan, so those "
+            "plugins may not have run."
+        ) in summary["description"], summary
 
 
 class TestAPartialLossErrorScannerCountsAsRun:
