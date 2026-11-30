@@ -1925,6 +1925,57 @@ def test_the_real_semgrep_row_names_its_successor_and_refuses_windows_only():
     assert rows["opengrep"].cells["windows_arm64"] == "no asset"
 
 
+def loads_on_its_own_and_off_by_default_somewhere(matrix):
+    """The rows that load on their own and read ``off by default`` on some platform."""
+    s = scan()
+    platform_keys = [row[1] for row in s.PLATFORM_COLUMNS]
+    return sorted(
+        row.key
+        for row in matrix.rows
+        if row.cells["loads"] == s.LOADS
+        and "off by default" in [row.cells[key] for key in platform_keys]
+    )
+
+
+@pytest.mark.unit
+def test_the_real_intro_does_not_say_a_scanner_that_loads_on_its_own_needs_no_setting():
+    matrix = real_collect()
+    # The premise, read through the real registry: opengrep loads on its own, and its
+    # Windows x86-64 cell reads `off by default`.
+    assert loads_on_its_own_and_off_by_default_somewhere(matrix)
+    sentences = re.split(r"(?<=\.) ", matrix.intro)
+    unscoped = [
+        sentence for sentence in sentences if re.search(r"\bno setting\b", sentence)
+    ]
+    assert not unscoped, unscoped
+
+
+@pytest.mark.unit
+def test_the_real_intro_says_a_cell_can_still_read_off_by_default():
+    matrix = real_collect()
+    assert loads_on_its_own_and_off_by_default_somewhere(matrix)
+    assert "off by default" in matrix.intro, matrix.intro
+
+
+@pytest.mark.unit
+def test_no_column_source_of_the_real_scanners_matrix_says_darwin():
+    matrix = real_collect()
+    named = [column.key for column in matrix.columns if "Darwin" in column.source]
+    assert not named, named
+
+
+@pytest.mark.unit
+def test_the_real_macos_columns_name_macos_in_their_sources():
+    columns = {column.key: column for column in real_collect().columns}
+    for key, pair in (
+        ("macos_intel", "darwin/amd64"),
+        ("macos_apple_silicon", "darwin/arm64"),
+    ):
+        source = columns[key].source
+        assert "macOS" in source, source
+        assert pair in source, source
+
+
 @pytest.mark.unit
 def test_the_real_alpha_rows_load_only_when_their_module_is_listed():
     from automated_security_helper.plugin_manifests import scanner_manifests
