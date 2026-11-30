@@ -2497,8 +2497,10 @@ class TestLinkRuleChainHead:
     lock file, and the packages below it, however deep they nest. A path is therefore
     read from the first ``node_modules`` whose parent directory holds such a file. That
     is not always the first one in the path: the analyzers refuse only a path that holds
-    ``/node_modules/`` as written, so a manifest below ``Node_Modules`` is walked and
-    analyzed, and the ``node_modules`` beside it is opened.
+    ``/node_modules/`` or ``/bower_components/`` as written, so a manifest below
+    ``Node_Modules`` is walked and analyzed, and the ``node_modules`` beside it is
+    opened. A manifest inside either directory, as written, is refused, so the
+    ``node_modules`` beside it starts no chain.
     """
 
     @staticmethod
@@ -2685,3 +2687,79 @@ class TestLinkRuleChainHead:
         link = LinkLeavingTree("Node_Modules/x/node_modules/dep", True)
 
         assert not dependency_check_reads_link(link, tmp_path)
+
+    @pytest.mark.parametrize(
+        "path, manifest",
+        [
+            ("node_modules/a/node_modules/b", "node_modules/a/package.json"),
+            ("node_modules/a/node_modules/b", "node_modules/a/package-lock.json"),
+            ("node_modules/a/node_modules/b", "node_modules/a/npm-shrinkwrap.json"),
+            ("web/node_modules/a/node_modules/b", "web/node_modules/a/package.json"),
+        ],
+        ids=[
+            "manifest",
+            "lock-file",
+            "shrinkwrap-file",
+            "below-a-directory",
+        ],
+    )
+    def test_a_manifest_inside_a_node_modules_as_written_starts_no_chain(
+        self, tmp_path, path, manifest
+    ):
+        """The analyzers refuse a path that holds ``/node_modules/``, so a manifest or
+        lock file inside a ``node_modules`` is never analyzed and the ``node_modules``
+        beside it is never opened. Nothing else holds a manifest, so no chain starts
+        and the link is not read."""
+        self._write(tmp_path, manifest)
+
+        link = LinkLeavingTree(path, True)
+
+        assert not dependency_check_reads_link(link, tmp_path)
+
+    def test_a_package_json_link_below_a_manifest_inside_a_node_modules_is_not_read(
+        self, tmp_path
+    ):
+        """The same holds for the ``package.json`` of a package in that chain: the
+        manifest at ``node_modules/a`` is refused, so no path below it is built."""
+        self._write(tmp_path, "node_modules/a/package.json")
+
+        link = LinkLeavingTree("node_modules/a/node_modules/b/package.json", False)
+
+        assert not dependency_check_reads_link(link, tmp_path)
+
+    def test_a_manifest_inside_bower_components_as_written_starts_no_chain(
+        self, tmp_path
+    ):
+        """The analyzers refuse ``/bower_components/`` as they do ``/node_modules/``,
+        so the manifest at ``bower_components/x`` is never analyzed and the
+        ``node_modules`` beside it is never opened."""
+        self._write(tmp_path, "bower_components/x/package.json")
+
+        link = LinkLeavingTree("bower_components/x/node_modules/y", True)
+
+        assert not dependency_check_reads_link(link, tmp_path)
+
+    def test_a_root_manifest_still_starts_the_chain_beside_a_nested_manifest(
+        self, tmp_path
+    ):
+        """The root holds a manifest and no ``node_modules`` is above it, so the chain
+        starts there. The manifest inside ``node_modules/a`` starts none of its own,
+        and the path below the ``node_modules`` beside it is still a package path of
+        the chain from the root."""
+        self._write(tmp_path, "package.json", "node_modules/a/package.json")
+
+        link = LinkLeavingTree("node_modules/a/node_modules/b", True)
+
+        assert dependency_check_reads_link(link, tmp_path)
+
+    def test_a_manifest_inside_bower_components_in_another_case_starts_a_chain(
+        self, tmp_path
+    ):
+        """The analyzers refuse ``/bower_components/`` as written, as they do
+        ``/node_modules/``, so a manifest inside ``Bower_Components`` is walked and
+        analyzed, and the ``node_modules`` beside it is opened."""
+        self._write(tmp_path, "Bower_Components/x/package.json")
+
+        link = LinkLeavingTree("Bower_Components/x/node_modules/y", True)
+
+        assert dependency_check_reads_link(link, tmp_path)
