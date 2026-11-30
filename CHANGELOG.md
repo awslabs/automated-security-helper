@@ -146,7 +146,10 @@
   Duplicate clusters leave it out. The ASFF, OCSF, GitLab SAST and GitHub code scanning
   exports leave it out too, and so does the Bedrock summary's `actionable_only`. ASFF
   still sends a suppressed one, archived, and GitHub code scanning still leaves out `open`
-  and `review` results. With `archive_resolved_findings` on, an earlier Security Hub
+  and `review` results. The GitHub code scanning export now holds a result of kind
+  `pass`, `notApplicable` or `informational` whose level or `issue_severity` reports a
+  problem, at its level and without its kind; it used to leave out every result whose
+  kind is not `fail`. With `archive_resolved_findings` on, an earlier Security Hub
   finding for such a result is archived at the next import when its scanner completed; the
   image note names no scanner, so its earlier finding stays active. A result of such a
   kind that does report a problem is a finding, graded as a failing result is: by its

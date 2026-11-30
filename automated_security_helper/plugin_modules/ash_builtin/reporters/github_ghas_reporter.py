@@ -235,8 +235,9 @@ def _component_scanner(component: Any) -> str:
 
 
 #: The kinds whose results a reader still has to judge (SARIF 3.27.9). A result of
-#: either is left out of this file with every other non-failing kind; the count
-#: per kind is logged, because a reader still has to judge them.
+#: either is left out of this file, as is every result that states no finding; a
+#: pass, notApplicable or informational result that reports a problem is kept. The
+#: count per kind is logged, because a reader still has to judge them.
 _UNJUDGED_KINDS = ("open", "review")
 
 
