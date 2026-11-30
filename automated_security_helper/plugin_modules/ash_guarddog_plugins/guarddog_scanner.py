@@ -697,9 +697,10 @@ def convert_guarddog_scan_result(
     the path of the field in GuardDog's JSON.
 
     A document whose ``risks`` is neither null nor a list raises ``ValueError``. The
-    reading step (``_scan_package``, ``_verify_manifest``) refuses such a document
-    before it gets here, so a caller that skips the step gets the refusal and not a
-    report whose correlated matches are graded lower.
+    reading step refuses such a document before it gets here: ``_scan_package``
+    fails the target in a scan, and in a verify ``_verify_manifest`` names the
+    problem and the scan loop skips the entry. A caller that skips the step gets
+    the refusal and not a report whose correlated matches are graded lower.
     """
     if _risks_not_a_list(document):
         raise ValueError(
