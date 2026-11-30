@@ -896,8 +896,13 @@ def _restore_paths(document: Dict[str, Any], copy: _Copy) -> None:
     KICS runs from inside the copy with ``--path=.``, so the paths it writes are
     relative to the copy's root, which is the target's own, and name no temporary
     directory. A string that does name the copy, written either way the copy's
-    directory can be spelled, is changed to name the target all the same. The converted
-    target's locations are then made absolute under its directory, as ASH reads them.
+    directory can be spelled, is changed to name the target all the same. A spelling
+    is changed only where it is a whole path, not inside a longer one and not as the
+    start of a longer name: the as-made spelling can be a part of the resolved one
+    (``/var/...`` in ``/private/var/...`` on macOS), and a string that names the
+    resolved copy then names the target, with nothing of the resolved spelling left
+    before it. The converted target's locations are then made absolute under its
+    directory, as ASH reads them.
     """
     real = copy.real.as_posix()
     spellings = tuple(
@@ -905,11 +910,20 @@ def _restore_paths(document: Dict[str, Any], copy: _Copy) -> None:
             (copy.root.as_posix(), Path(os.path.realpath(copy.root)).as_posix())
         )
     )
+    # A spelling names the copy only as a whole path: the character before it is not
+    # one a name holds (else it is the tail of a longer path) and neither is the
+    # character after it (else it is the start of a longer name). The longer
+    # spelling is tried first, so one that holds the other is read whole.
+    name_character = r"[\w.~+@%-]"
+    alternatives = "|".join(
+        re.escape(spelling) for spelling in sorted(spellings, key=len, reverse=True)
+    )
+    names_the_copy = re.compile(
+        f"(?<!{name_character})(?:{alternatives})(?!{name_character})"
+    )
 
     def name_the_target(text: str) -> str:
-        for spelling in spellings:
-            text = text.replace(spelling, real)
-        return text
+        return names_the_copy.sub(lambda _match: real, text)
 
     _map_strings(document, name_the_target)
     if copy.absolute_uris:
@@ -1385,9 +1399,9 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
           over ``_VALUE_CHECK_LIMIT``. Each of these is recorded;
         * a link that leaves the target, to a file or to a directory, is recorded,
           wherever it is, ASH's output directory included;
-        * a link that stays inside the target is recorded outside ASH's output
-          directory, with whether what it leads to is in the copy, where KICS scans it
-          at its own path.
+        * a link that stays inside the target, or leads to the target itself, is
+          recorded outside ASH's output directory, with whether what it leads to is in
+          the copy, where KICS scans it at its own path.
 
         The records are ``inputs_not_scanned``, and the one warning of a run names each
         input KICS did not scan (``_left_out_warning``).
@@ -1470,6 +1484,16 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
                 real, all_files=files, directory_links=leaving_directory_links
             )
         )
+        # The walk counts a link to a directory as leaving the tree unless the link
+        # leads strictly below the directory. One that leads to the directory itself
+        # leaves nothing out: every file below the directory is in the copy, at its own
+        # path. It is recorded with the links inside the tree, below.
+        real_resolved = Path(os.path.realpath(real))
+        links_to_the_directory = {
+            name
+            for name in leaving_directory_links
+            if Path(os.path.realpath(real / name)) == real_resolved
+        }
         output_directories = [
             relative.as_posix() for relative in self._ash_output_dirs_inside(real)
         ]
@@ -1481,7 +1505,11 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
             )
 
         left_out: List[_LeftOut] = []
-        left_out.extend(_leaving_link(name, True) for name in leaving_directory_links)
+        left_out.extend(
+            _leaving_link(name, True)
+            for name in leaving_directory_links
+            if name not in links_to_the_directory
+        )
         inside_file_links: List[str] = []
         copied: Set[str] = set()
         roots = (os.fspath(real), os.fspath(root))
@@ -1529,7 +1557,6 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
             while parent and parent not in copied_directories:
                 copied_directories.add(parent)
                 parent = posixpath.dirname(parent)
-        real_resolved = Path(os.path.realpath(real))
         for name in inside_file_links:
             try:
                 leads_to = (
@@ -1545,6 +1572,10 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
                 left_out.append(
                     _link_inside(name, True, leads_to in copied_directories)
                 )
+        # A link to the scanned directory leads to everything the copy holds.
+        for name in links_to_the_directory:
+            if not in_output_directory(name):
+                left_out.append(_link_inside(name, True, bool(copied)))
 
         left_out.sort()
         self.inputs_not_scanned = [
