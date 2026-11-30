@@ -19,7 +19,7 @@ or, for one run:
 ash scan --ash-plugin-modules automated_security_helper.plugin_modules.ash_kics_plugins
 ```
 
-Only the operator can load this module. A config file inside the scanned tree or any git checkout, such as the repository's own `.ash/.ash.yaml`, or one an MCP client delivers, cannot: its `ash_plugin_modules` entry for the package, or a module inside it, is ignored with a warning. KICS makes three requests of its own, which ASH turns off, and the refusal stays as a second layer.
+Only the operator can load this module. A config file inside the scanned tree or any git checkout, such as the repository's own `.ash/.ash.yaml`, cannot: an `ash_plugin_modules` entry there that names the package, or a module inside it, is dropped with a warning, and the scan reports itself incomplete, naming the entry. A config an MCP client delivers with such an entry is refused whole under the server's default policy. KICS makes three requests of its own, which ASH turns off, and the refusal stays as a second layer.
 
 With the module listed, `kics` runs by default. `scanners.kics.enabled: false` turns it off again. It runs beside the builtin IaC scanners, so a misconfiguration more than one of them finds is reported by each.
 

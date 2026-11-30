@@ -18,7 +18,7 @@ scanners:
     enabled: true
 ```
 
-Only the operator can load this module, because the scan uploads your files. A config file inside the scanned tree or any git checkout, such as the repository's own `.ash/.ash.yaml`, or one an MCP client delivers, cannot: its `ash_plugin_modules` entry for the package, or a module inside it, is ignored with a warning. Name the module with `--ash-plugin-modules`, `ASH_PLUGIN_MODULES`, `--config-overrides`, or a config file outside every git checkout and the scanned directory.
+Only the operator can load this module, because the scan uploads your files. A config file inside the scanned tree or any git checkout, such as the repository's own `.ash/.ash.yaml`, cannot: an `ash_plugin_modules` entry there that names the package, or a module inside it, is dropped with a warning, and the scan reports itself incomplete, naming the entry. A config an MCP client delivers with such an entry is refused whole under the server's default policy. Name the module with `--ash-plugin-modules`, `ASH_PLUGIN_MODULES`, `--config-overrides`, or a config file outside every git checkout and the scanned directory.
 
 Export the key before the scan:
 
