@@ -754,7 +754,10 @@ class TestTheCopy:
         for inside in (tree, tmp_path / "out"):
             assert not copy.is_relative_to(inside.resolve()), (copy, inside)
         assert copy.is_relative_to(temp_root.resolve())
-        assert copy.name.startswith("ash-kics-")
+        # A copy a lock holds carries the name a later run's sweep matches (pinned in
+        # TestAnotherRunsSweep). Where no lock can be taken, as on Windows, it keeps a
+        # name no sweep matches.
+        assert copy.name.startswith(("ash-kics-", "ash-unswept-kics-"))
 
     def test_the_copy_is_removed_when_the_run_ends(
         self, tree, tmp_path, kics_install, monkeypatch, temp_root
@@ -2761,3 +2764,102 @@ class TestFacetsDeclaration:
         assert "relative to the copy KICS ran in" in (
             facets.file_path.native_field or ""
         )
+
+
+def _another_run_sweeps(
+    temp_root: Path, seen: Dict[str, Any]
+) -> Callable[[Path], None]:
+    """A ``during`` hook for ``FakeKics``: another run sweeps while KICS is running.
+
+    The copy is made old first, so only its name and its lock decide whether the sweep
+    takes it. ``seen`` gets the copy's name, and whether it was still there afterwards.
+    """
+
+    def sweep(copy: Path) -> None:
+        old = time.time() - 7200
+        os.utime(copy, (old, old))
+        seen["name"] = copy.name
+        ks._sweep_abandoned_copies(temp_root, older_than=60, keep=())
+        seen["survived"] = copy.exists()
+
+    return sweep
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="the liveness check uses flock, which is POSIX"
+)
+class TestAnotherRunsSweep:
+    """What another run's sweep may take while a run is still scanning its copy.
+
+    A sweep removes a directory whose name starts with the copy prefix, that is older
+    than the scan timeout and that no process holds a lock on. A copy is out of its
+    reach while its lock is held, and a copy whose lock could not be taken has to be
+    out of its reach by its name. The fake KICS runs the sweep from inside the run, as
+    a second ASH process would while this one is scanning.
+    """
+
+    def test_a_copy_staged_without_its_lock_is_not_removed_by_another_runs_sweep(
+        self, tree, tmp_path, kics_install, monkeypatch, temp_root
+    ):
+        """The copy has no lock when its directory cannot be opened for one or flock
+        refuses it, which can be a passing condition (a descriptor limit, a full lock
+        table) that is gone by the time another run sweeps. The copy is in use all the
+        same, and nothing but its name can then keep the sweep off it.
+        """
+        monkeypatch.setattr(ks, "_hold", lambda directory: None)
+        seen: Dict[str, Any] = {}
+        fake = FakeKics(during=_another_run_sweeps(temp_root, seen))
+
+        _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        copy = Path(fake.calls[0]["cwd"])
+        assert seen["survived"], (
+            "another run's sweep removed a copy this run was still scanning"
+        )
+        assert not copy.exists(), "the run did not remove its own copy"
+
+    def test_a_copy_staged_with_its_lock_is_left_by_the_sweep_under_the_name_it_matches(
+        self, tree, tmp_path, kics_install, monkeypatch, temp_root
+    ):
+        """A copy a lock holds carries the name the sweep matches, and the lock is what
+        keeps it from the sweep. A killed run drops its lock, and the name is then what
+        lets a later run's sweep find the copy."""
+        seen: Dict[str, Any] = {}
+        fake = FakeKics(during=_another_run_sweeps(temp_root, seen))
+
+        _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        copy = Path(fake.calls[0]["cwd"])
+        assert seen["name"].startswith(ks._COPY_PREFIX)
+        assert seen["survived"], (
+            "another run's sweep removed a copy whose lock this run holds"
+        )
+        assert not copy.exists(), "the run did not remove its own copy"
+
+    def test_a_copy_that_cannot_take_the_sweeps_name_is_still_scanned_and_removed(
+        self, tree, tmp_path, kics_install, monkeypatch, temp_root
+    ):
+        """A refused rename is not an error of the run: the copy keeps the name it was
+        made under, KICS runs in it and the run removes it."""
+
+        def refusing(real: Callable[..., Any]) -> Callable[..., Any]:
+            def refuse(source: Any, destination: Any, *args: Any, **kwargs: Any):
+                if Path(os.fsdecode(destination)).name.startswith(ks._COPY_PREFIX):
+                    raise OSError(errno.EACCES, "Permission denied")
+                return real(source, destination, *args, **kwargs)
+
+            return refuse
+
+        monkeypatch.setattr(os, "rename", refusing(os.rename))
+        monkeypatch.setattr(os, "replace", refusing(os.replace))
+        seen: Dict[str, Any] = {}
+        fake = FakeKics(during=_another_run_sweeps(temp_root, seen))
+
+        _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        copy = Path(fake.calls[0]["cwd"])
+        assert len(fake.calls) == 1, "KICS was run once"
+        assert seen["survived"], (
+            "another run's sweep removed a copy this run was still scanning"
+        )
+        assert not copy.exists(), "the run did not remove its own copy"
