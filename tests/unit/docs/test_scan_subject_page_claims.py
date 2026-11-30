@@ -20,8 +20,9 @@ What is pinned:
   scan, which ``ash scan fs`` refuses; what ``ash scan workspace`` refuses; and the
   workspace file that the page's example names.
 - how-to/migrate-to-scan-subjects.md: the workspace scan without its subject, the three
-  variables that name what a scan scans, the ``--scanners`` row, and what that row says
-  ``--add-scanners`` adds to.
+  variables that name what a scan scans, the ``--scanners`` row, what that row says
+  ``--add-scanners`` adds to, and the command a container scan gives its image whatever
+  spelling started it, with the pin a scan refuses for it.
 """
 
 from __future__ import annotations
@@ -152,6 +153,19 @@ _THE_SCANNERS_ROW = (
     + _THE_ADD_SCANNERS_SENTENCE
     + " `ASH_SCANNERS` is deprecated with `--scanners`. `--scanners` keeps its behavior "
     "and prints one `DeprecationWarning:` line that names no removal release. |"
+)
+
+#: migrate-to-scan-subjects.md: the command a 3.9 `ash` gives the image, and the pin it
+#: refuses for that.
+_THE_IMAGE_IS_GIVEN_THE_3_9_COMMAND = (
+    "In container mode a 3.9 `ash` starts `ash scan fs` inside the image, or "
+    "`ash scan workspace` for a workspace scan, whatever spelling you type, so the "
+    "image has to hold ASH 3.9 or later too."
+)
+_AN_OLDER_RELEASE_TAG_IS_REFUSED = (
+    "Give `--ash-revision-to-install` a revision from 3.9 or later, or leave it out to "
+    "build the image from the `ash` you run: a release tag before 3.9 is refused with "
+    "exit code 3 before anything is built."
 )
 
 ORCHESTRATOR_CREATE = (
@@ -734,3 +748,82 @@ def test_add_scanners_adds_to_a_default_set_and_is_the_whole_selection_without_o
     assert set(precommit["enabled_scanners"]) == {"grype", *PRECOMMIT_MODE_SCANNERS}
 
     assert_on_page(MIGRATE, _THE_ADD_SCANNERS_SENTENCE)
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        pytest.param(["scan", "fs", "src"], id="scan-fs"),
+        pytest.param(["scan", "--source-dir", "src"], id="scan-without-a-subject"),
+        pytest.param(["--source-dir", "src"], id="bare-ash"),
+    ],
+)
+def test_a_container_scan_gives_the_image_the_3_9_command_whatever_is_typed(
+    tmp_path, monkeypatch, spelling
+):
+    """migrate-to-scan-subjects.md (the paragraph after the note on pinning 3.8).
+
+    Every spelling of a container scan gives the container ``ash scan fs /src``, a
+    command an ASH before 3.9 does not have, so a ``--ash-revision-to-install``
+    release tag before 3.9 is refused with exit 3 and no runner command is started:
+    neither the build nor the run.
+    """
+    from automated_security_helper.interactions import run_ash_container as rac
+    from automated_security_helper.utils import subprocess_utils
+    from automated_security_helper.utils.subprocess_utils import (
+        create_completed_process,
+    )
+
+    assert_on_page(MIGRATE, _THE_IMAGE_IS_GIVEN_THE_3_9_COMMAND)
+    assert_on_page(MIGRATE, _AN_OLDER_RELEASE_TAG_IS_REFUSED)
+    started: list[list[str]] = []
+
+    def start(cmd, *_args, **_kwargs):
+        started.append([str(word) for word in cmd if word is not None])
+        return create_completed_process(
+            args=list(cmd), returncode=0, stdout="", stderr=""
+        )
+
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / "Dockerfile").write_text("FROM scratch AS non-root\n", encoding="utf-8")
+    monkeypatch.setattr(rac, "ASH_ASSETS_DIR", assets)
+    monkeypatch.setattr(rac, "_runner_supports_buildx", lambda _runner: False)
+    monkeypatch.setattr(
+        rac, "_find_runner", lambda _name: "/nonexistent/ash-test/docker"
+    )
+    monkeypatch.setattr(rac, "_host_is_windows", lambda: False)
+    monkeypatch.setattr(rac, "run_cmd_direct", start)
+    monkeypatch.setattr(rac, "_execute_container", start)
+    monkeypatch.setattr(subprocess_utils, "get_host_uid", lambda: 1000)
+    monkeypatch.setattr(subprocess_utils, "get_host_gid", lambda: 1000)
+    for name in (
+        "CI",
+        "IsCI",
+        "ISCI",
+        "CODEBUILD_BUILD_ID",
+        "ASH_IMAGE_NAME",
+        "OCI_RUNNER",
+        "OCI_RUNNER_WRAPPER",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path / "src").mkdir()
+    options = [
+        "--mode",
+        "container",
+        "--no-progress",
+        "--output-dir",
+        str(tmp_path / "out"),
+    ]
+
+    _invoke([*spelling, *options, "--no-build"])
+
+    (run,) = started
+    given = [run[i : i + 4] for i in range(len(run))]
+    assert ["ash", "scan", "fs", "/src"] in given, run
+
+    started.clear()
+    pinned = _invoke([*spelling, *options, "--ash-revision-to-install", "v3.8.0"])
+
+    assert pinned.exit_code == 3, pinned.output
+    assert started == [], started

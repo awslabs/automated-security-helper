@@ -14,6 +14,12 @@ ASH 4.0 removes the old spellings, and their deprecation lines say so, except th
 If you pin ASH 3.8 or older, keep the old spellings until you move the pin: the new ones
 arrive in 3.9.
 
+In container mode a 3.9 `ash` starts `ash scan fs` inside the image, or
+`ash scan workspace` for a workspace scan, whatever spelling you type, so the image has
+to hold ASH 3.9 or later too. Give `--ash-revision-to-install` a revision from 3.9 or
+later, or leave it out to build the image from the `ash` you run: a release tag
+before 3.9 is refused with exit code 3 before anything is built.
+
 ## Old and new spellings {#spellings}
 
 | Old spelling | New spelling | Notes |

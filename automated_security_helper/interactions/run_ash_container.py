@@ -544,6 +544,31 @@ def _revision_moves(revision: str | None) -> bool:
     )
 
 
+#: The release line that gave ASH's command line the scan subjects. The scan inside
+#: the container is ``ash scan fs`` (``ash scan workspace`` for a workspace scan),
+#: which an ASH from an earlier release line does not parse.
+_SCAN_SUBJECTS_RELEASE_LINE = (3, 9)
+
+
+def _release_line(revision: str) -> Tuple[int, int] | None:
+    """The major and minor version a revision names, when it is shaped like one of
+    ASH's release tags (:data:`_RELEASE_TAG_PATTERN`), else None.
+
+    A pre-release keeps the line of its release: ``v3.9.0-rc1`` is on 3.9. A
+    version without the ``v`` names none of ASH's release tags, and a branch, a
+    full commit id and ``LOCAL`` say nothing about the release they hold until they
+    are built. A revision the build cannot take (:func:`_validate_ash_revision`) is
+    None too: it has a refusal of its own, and the check keeps the numbers read
+    here to the digits 0-9.
+    """
+    if not _validate_ash_revision(revision):
+        return None
+    if not _RELEASE_TAG_PATTERN.fullmatch(revision):
+        return None
+    major, minor = revision[1:].split(".")[:2]
+    return int(major), int(minor)
+
+
 def validate_path(path: str | Path) -> Path:
     """
     Validate that a path is safe and convert it to a Path object.
@@ -3592,6 +3617,36 @@ def container_build_refusal(
         if refusal is not None:
             return 3, refusal
     return None
+
+
+def container_revision_refusal(
+    *, build: bool, run: bool, ash_revision_to_install: str | None
+) -> Tuple[int, str] | None:
+    """Why a scan cannot run the image a pinned revision builds: (exit code, message).
+
+    A release tag before v3.9.0 installs an ASH without the scan subjects, so the
+    image it builds rejects the command the scan inside is given, and the scan would
+    end at that usage error after a whole build. That is refused with exit 3, and
+    only for a build that runs a scan: ``--no-run`` builds an image and starts
+    nothing, and ``--no-build`` installs no revision. A branch or a commit id is not
+    judged, since only its build says which ASH it holds; an image built from one
+    that rejects the command ends at the usage error, whose message names the
+    revision. ``run_ash_scan`` checks this beside :func:`container_build_refusal`,
+    before it clears the previous run's output. None when the scan can go ahead.
+    """
+    if not (build and run) or ash_revision_to_install is None:
+        return None
+    line = _release_line(ash_revision_to_install)
+    if line is None or line >= _SCAN_SUBJECTS_RELEASE_LINE:
+        return None
+    first = ".".join(str(part) for part in _SCAN_SUBJECTS_RELEASE_LINE)
+    return 3, (
+        f"--ash-revision-to-install {ash_revision_to_install} installs an ASH older "
+        f"than {first}, which cannot run the command this ASH starts in the "
+        "container: `ash scan fs`, or `ash scan workspace` for a workspace scan. "
+        "Leave the option out to build the image from this ASH, or pin a revision "
+        "from this ASH's release line."
+    )
 
 
 def _host_ash_config() -> str | None:
