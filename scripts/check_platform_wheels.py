@@ -120,8 +120,9 @@ ORIGIN_MEASURED = (
     "scripts/platform_wheels.json to re-record"
 )
 COMMAND_TEMPLATE = (
-    "uv pip compile --no-build --no-config --python-platform <triple> "
-    "--python-version <python> --exclude-newer <exclude_newer> - "
+    "uv pip compile --no-build --no-config --default-index <index> "
+    "--python-platform <triple> --python-version <python> "
+    "--exclude-newer <exclude_newer> - "
     "(MACOSX_DEPLOYMENT_TARGET=14.0 for the macOS platforms)"
 )
 
@@ -498,6 +499,8 @@ def cell_command(
         "compile",
         "--no-build",
         "--no-config",
+        "--default-index",
+        INDEX,
         "--python-platform",
         platform.triple,
         "--python-version",
