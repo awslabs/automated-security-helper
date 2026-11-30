@@ -1489,10 +1489,24 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
         # leaves nothing out: every file below the directory is in the copy, at its own
         # path. It is recorded with the links inside the tree, below.
         real_resolved = Path(os.path.realpath(real))
+
+        def leads_to_the_directory(name: str) -> bool:
+            # By device and inode: a second path to the directory (a bind mount, as
+            # container mode makes) and its name in another case on a case-insensitive
+            # volume are the directory, though their real paths are not its own. The
+            # real paths decide where the identity cannot: a link or directory that
+            # cannot be read, or a file system with no inode numbers, which gives every
+            # directory on it one identity. A link they do not unify stays among the
+            # links that leave the tree, which names it.
+            try:
+                if os.stat(real).st_ino:
+                    return os.path.samefile(real / name, real)
+            except (OSError, ValueError):
+                pass
+            return Path(os.path.realpath(real / name)) == real_resolved
+
         links_to_the_directory = {
-            name
-            for name in leaving_directory_links
-            if Path(os.path.realpath(real / name)) == real_resolved
+            name for name in leaving_directory_links if leads_to_the_directory(name)
         }
         output_directories = [
             relative.as_posix() for relative in self._ash_output_dirs_inside(real)
