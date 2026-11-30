@@ -328,3 +328,160 @@ def test_an_entry_closed_as_completed_without_a_results_file_stays_completed(tmp
     assert progress["status"] == "completed"
     assert progress["is_complete"] is True
     assert progress["error_message"] is None
+
+
+# A results document in which no entry is an object. Each entry is left out of the
+# progress view, and a view with nothing left to show is a scan that examined
+# nothing, so the document is refused with each entry named: its scanner and the
+# type it was found as, never its value. A refusal names five entries at most and
+# counts the rest. Each case holds the entries, the text the error must carry, and
+# the text it must not.
+NO_ENTRY_IS_AN_OBJECT = {
+    "one_entry": (
+        {"bandit": 5},
+        ["scanner_results['bandit'] must be an object, found int"],
+        [],
+    ),
+    "two_entries_a_number_and_a_string": (
+        {"bandit": 5, "semgrep": "x"},
+        [
+            "scanner_results['bandit'] must be an object, found int",
+            "scanner_results['semgrep'] must be an object, found str",
+        ],
+        [],
+    ),
+    "three_entries_null_list_and_boolean": (
+        {"bandit": None, "semgrep": [1], "checkov": True},
+        [
+            "scanner_results['bandit'] must be an object, found NoneType",
+            "scanner_results['semgrep'] must be an object, found list",
+            "scanner_results['checkov'] must be an object, found bool",
+        ],
+        [],
+    ),
+    "seven_entries_five_named_and_two_counted": (
+        {f"scanner{n}": n for n in range(1, 8)},
+        [
+            "scanner_results['scanner1'] must be an object, found int",
+            "scanner_results['scanner2'] must be an object, found int",
+            "scanner_results['scanner3'] must be an object, found int",
+            "scanner_results['scanner4'] must be an object, found int",
+            "scanner_results['scanner5'] must be an object, found int",
+            "and 2 more",
+        ],
+        ["'scanner6'", "'scanner7'"],
+    ),
+}
+
+
+def _assert_the_entries_are_named(message, named, not_named):
+    """Every text in *named* is in the message, and no text in *not_named* is."""
+    for text in named:
+        assert text in message, message
+    for text in not_named:
+        assert text not in message, message
+
+
+@pytest.mark.parametrize(
+    "entries,named,not_named",
+    NO_ENTRY_IS_AN_OBJECT.values(),
+    ids=NO_ENTRY_IS_AN_OBJECT.keys(),
+)
+def test_a_file_with_no_entry_that_is_an_object_is_a_failure_naming_each_entry(
+    tmp_path, entries, named, not_named
+):
+    """A PENDING entry no runner owns is closed FAILED, with each entry named."""
+    registry = ScanRegistry()
+    content = json.dumps({"scanner_results": entries})
+    scan_id, output_dir = _register(registry, tmp_path, content)
+
+    progress = registry.check_scan_progress(scan_id)
+
+    _assert_reported_as_failed(progress, output_dir)
+    _assert_the_entries_are_named(progress["error_message"], named, not_named)
+    assert registry.get_scan(scan_id).status is MCScanStatus.FAILED
+
+
+@pytest.mark.parametrize(
+    "entries,named,not_named",
+    NO_ENTRY_IS_AN_OBJECT.values(),
+    ids=NO_ENTRY_IS_AN_OBJECT.keys(),
+)
+def test_a_completed_entry_whose_file_has_no_object_entry_is_reported_not_rewritten(
+    tmp_path, entries, named, not_named
+):
+    """The runner's word stands; the response says there are no results to read."""
+    registry = ScanRegistry()
+    content = json.dumps({"scanner_results": entries})
+    scan_id, output_dir = _register(registry, tmp_path, content)
+    registry.update_scan_status(scan_id, MCScanStatus.COMPLETED)
+    end_time = registry.get_scan(scan_id).end_time
+
+    progress = registry.check_scan_progress(scan_id)
+
+    _assert_the_completed_entry_was_left_alone(registry, scan_id, progress, output_dir)
+    _assert_the_entries_are_named(progress["error_message"], named, not_named)
+    assert registry.get_scan(scan_id).end_time == end_time
+
+
+@pytest.mark.parametrize(
+    "entries,named,not_named",
+    NO_ENTRY_IS_AN_OBJECT.values(),
+    ids=NO_ENTRY_IS_AN_OBJECT.keys(),
+)
+def test_the_progress_view_of_a_file_with_no_object_entry_is_failed_with_no_scanner(
+    tmp_path, entries, named, not_named
+):
+    """The progress view's own answer, before the registry decides anything."""
+    from automated_security_helper.core.resource_management.scan_tracking import (
+        create_scan_progress_from_files,
+    )
+
+    registry = ScanRegistry()
+    content = json.dumps({"scanner_results": entries})
+    scan_id, output_dir = _register(registry, tmp_path, content)
+
+    scan = create_scan_progress_from_files(scan_id, output_dir)
+
+    assert scan.status == "failed"
+    assert scan.scanners == {}
+    assert str(output_dir / RESULTS_FILE) in scan.error_message
+    _assert_the_entries_are_named(scan.error_message, named, not_named)
+
+
+# A document with an entry that is an object is not refused. The entries that are
+# not objects are left out, and the scan completes with the ones that are. An
+# object is an entry however little it holds.
+OBJECT_ENTRY_KEPT = {
+    "one_object_among_entries_that_are_not": (
+        {
+            "bandit": 5,
+            "semgrep": "x",
+            "checkov": VALID_DOCUMENT["scanner_results"]["bandit"],
+        },
+        {"checkov"},
+    ),
+    "an_object_with_nothing_in_it": ({"bandit": {}}, {"bandit"}),
+}
+
+
+@pytest.mark.parametrize(
+    "entries,kept",
+    OBJECT_ENTRY_KEPT.values(),
+    ids=OBJECT_ENTRY_KEPT.keys(),
+)
+def test_an_entry_that_is_an_object_is_kept_and_the_scan_is_not_refused(
+    tmp_path, entries, kept
+):
+    from automated_security_helper.core.resource_management.scan_tracking import (
+        create_scan_progress_from_files,
+    )
+
+    registry = ScanRegistry()
+    content = json.dumps({"scanner_results": entries})
+    scan_id, output_dir = _register(registry, tmp_path, content)
+
+    scan = create_scan_progress_from_files(scan_id, output_dir)
+
+    assert scan.status == "completed"
+    assert set(scan.scanners) == kept
