@@ -565,8 +565,10 @@ class PolarisScanner(ScannerPluginBase[PolarisScannerConfig]):
     def _index_target(self, target: Path) -> ObjectIndex:
         """(kind, name) -> [(namespace, uri, line)...] for the YAML under ``target``.
 
-        Regular files only (a link is not followed, so a file outside the tree is never
-        read for locations), none under ASH's own output directories, each at most
+        Regular files only (a symlink is not followed, so a file outside the tree is
+        never read for locations through one; on Windows under Python 3.11 ``os.walk``
+        enters a junction, so a file behind a junction that leaves the tree is read),
+        none under ASH's own output directories, each at most
         ``MAX_INDEXED_FILE_BYTES``. The uri is relative to ``target``.
         """
         index: ObjectIndex = {}
