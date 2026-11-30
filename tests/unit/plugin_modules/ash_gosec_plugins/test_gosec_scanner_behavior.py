@@ -758,7 +758,7 @@ class TestLinks:
             ("pkg/shared", "dir"),
             ("a/b/c", "dir"),
             ("pkg/_x", "dir"),
-            ("GO.MOD", "go.mod"),
+            ("sub/GO.MOD", "go.mod"),
             ("Go.Sum", "notes.txt"),
             ("Vendor/modules.txt", "notes.txt"),
             ("vendor/MODULES.TXT", "notes.txt"),
