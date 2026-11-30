@@ -100,7 +100,11 @@
   its container (container mode) and inside a Nix shell (nix mode) is now `ash scan fs`
   (`ash scan workspace` for a workspace scan), which a 3.8 `ash` does not parse, so
   `--ash-revision-to-install` and a published image must come from the same release line
-  as the `ash` that starts them. ASH's own callers keep working when you pin an ASH
+  as the `ash` that starts them. A container scan whose `--ash-revision-to-install` is a
+  release tag before v3.9.0 is refused with exit code 3 before the image is built; a build
+  with `--no-run` still takes it. An image built from another revision that rejects the
+  command ends at exit 3 with a message that names the `--ash-revision-to-install` it was
+  built from. ASH's own callers keep working when you pin an ASH
   before 3.9: the reusable scan workflow, the CDK stacks and constructs, the Terraform
   executor and CodeCommit gate modules, the Homebrew formula test and the CodeBuild
   example ask the installed ASH whether it has `ash scan fs`, `ash results merge` and
@@ -256,6 +260,14 @@
   and Bitbucket configuration frameworks, every time it starts, whichever frameworks
   run. Each is now left out of checkov's environment in an offline scan and when its
   framework does not run, and a framework that runs online gets its token as before.
+- **SKIPPED rows and selection refusals name the flag the run used.** A scanner that
+  `--only-scanners` or `--add-scanners` leaves out is recorded SKIPPED as `not named by`
+  that flag, and the selection refusals name the same flag; `--scanners` and
+  `ASH_SCANNERS` keep their wording. The results schema's `skipped_reason` and
+  `requested_scanners_not_run` descriptions name every flag that fills them.
+- **The off-host reporter messages name the results commands.** The warnings and the
+  refusal about an off-host reporter's config-file settings name `ash results report`
+  and `ash results merge`.
 
 ### Maintenance
 
