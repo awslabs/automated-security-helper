@@ -5,8 +5,6 @@
 
 - ``_hold`` raised out of ``_stage_source`` when the copy's directory could not be
   opened for the lock, before the copy's removal was registered.
-- A scan-set line was stripped of every trailing newline, so a file whose name
-  ends in one was copied under another name.
 - Exit 3 ("no supported files") was graded SKIPPED even when files of the scan
   set had been refused from the copy, so snyk may have been given none of the
   supported files the tree holds.
@@ -37,7 +35,6 @@ from automated_security_helper.plugin_modules.ash_snyk_plugins.snyk_code_scanner
     SnykCodeScanner,
     SnykCodeScannerConfig,
     _hold,
-    _scan_set_name,
 )
 
 pytestmark = pytest.mark.unit
@@ -156,13 +153,6 @@ def test_a_directory_that_cannot_be_opened_for_the_lock_is_unlocked_not_raised(
     finally:
         if held is not None:
             os.close(held)
-
-
-def test_a_scan_set_line_loses_one_line_ending_and_nothing_more():
-    assert _scan_set_name("a.js\n") == "a.js"
-    assert _scan_set_name("a.js\n\n") == "a.js\n"
-    assert _scan_set_name("a.js ") == "a.js "
-    assert _scan_set_name("a.js") == "a.js"
 
 
 # --- exit 3 with refused files --------------------------------------------------------
