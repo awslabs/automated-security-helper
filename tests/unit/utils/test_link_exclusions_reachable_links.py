@@ -710,6 +710,117 @@ def test_a_path_a_link_inside_a_skipped_directory_gives_a_link_is_not_asked_abou
     assert asked == []
 
 
+def _source_with_a_chain_through_a_skipped_directory(tmp_path: Path) -> Path:
+    """``real/leak`` leaves the tree, and links lead to it through a skipped directory.
+
+    ``skipped/hop`` leads to ``real`` and ``alias`` to ``skipped``. The tool never
+    opens ``skipped``, so it never reads ``skipped/hop/leak``. It enters ``alias``,
+    finds ``hop`` in it, follows that, and reads the link as ``alias/hop/leak``.
+    """
+    outside = _outside(tmp_path)
+    source = tmp_path / "source"
+    (source / "real").mkdir(parents=True)
+    (source / "skipped").mkdir()
+    (source / "real" / "leak").symlink_to(outside / "file.txt")
+    (source / "skipped" / "hop").symlink_to(source / "real", target_is_directory=True)
+    (source / "alias").symlink_to(source / "skipped", target_is_directory=True)
+    return source
+
+
+def _refusal_when_the_tool_skips_a_directory(source: Path) -> str | None:
+    """The refusal for a tool that reads no link and is told to skip ``skipped``."""
+    return reachable_link_refusal(
+        source,
+        "demo",
+        "why",
+        lambda link, root: False,
+        skip_directories=["skipped"],
+        through_directory_links=True,
+    )
+
+
+def test_a_chain_through_a_skipped_directory_is_followed_to_the_name_that_leaves_it(
+    tmp_path,
+):
+    """``skipped/hop/leak`` is a path the tool never opens, but ``alias`` leads into
+    ``skipped``, so the tool reads the link as ``alias/hop/leak``."""
+    source = _source_with_a_chain_through_a_skipped_directory(tmp_path)
+
+    asked = _asked(source, through_directory_links=True, skip_directories=["skipped"])
+
+    assert asked == ["real/leak", "alias/hop/leak"]
+
+
+def test_a_chain_through_a_skipped_directory_is_named_with_the_path_it_ends_at(
+    tmp_path,
+):
+    source = _source_with_a_chain_through_a_skipped_directory(tmp_path)
+
+    refusal = reachable_link_refusal(
+        source,
+        "demo",
+        "demo opens it.",
+        lambda link, root: link.path.startswith("alias/"),
+        skip_directories=["skipped"],
+        through_directory_links=True,
+    )
+
+    assert refusal == (
+        f"Not running demo on {source.as_posix()}: 'real/leak': "
+        "link leaves the scanned tree (reached as 'alias/hop/leak' through links "
+        "inside the tree), and demo opens it."
+    )
+
+
+def test_control_without_the_skip_the_chain_is_asked_about_at_every_name(tmp_path):
+    """The chain is real: with nothing skipped the tool reads the link at each of its
+    names, the one under ``skipped`` among them."""
+    source = _source_with_a_chain_through_a_skipped_directory(tmp_path)
+
+    assert _asked(source, through_directory_links=True) == [
+        "real/leak",
+        "skipped/hop/leak",
+        "alias/hop/leak",
+    ]
+
+
+def test_a_chain_through_a_skipped_directory_counts_toward_the_bound_on_its_length(
+    tmp_path, monkeypatch
+):
+    """The path under ``skipped`` is one link of the chain, and a bound of one link
+    stops the chain there."""
+    source = _source_with_a_chain_through_a_skipped_directory(tmp_path)
+    monkeypatch.setattr(link_exclusions, "MAX_LINK_DEPTH", 1)
+
+    refusal = _refusal_when_the_tool_skips_a_directory(source)
+
+    assert refusal == (
+        f"Not running demo on {source.as_posix()}: 'real/leak': "
+        "link leaves the scanned tree, and links inside the tree lead to it by a "
+        "chain of more links than ASH follows (over 1), so ASH cannot tell whether "
+        "demo reads it. Remove or rename the links inside the tree, or use "
+        "--exclude-scanners demo."
+    )
+
+
+def test_a_chain_through_a_skipped_directory_counts_toward_the_bound_on_paths(
+    tmp_path, monkeypatch
+):
+    """The path under ``skipped`` is built, so a bound of one path is passed by the
+    next."""
+    source = _source_with_a_chain_through_a_skipped_directory(tmp_path)
+    monkeypatch.setattr(link_exclusions, "MAX_REACHING_PATHS", 1)
+
+    refusal = _refusal_when_the_tool_skips_a_directory(source)
+
+    assert refusal == (
+        f"Not running demo on {source.as_posix()}: 'real/leak': "
+        "link leaves the scanned tree, and links inside the tree lead to it by more "
+        "paths than ASH follows (over 1), so ASH cannot tell whether demo reads it. "
+        "Remove or rename the links inside the tree, or use --exclude-scanners demo."
+    )
+
+
 # ---------------------------------------------------------------------------
 # A Windows junction inside the tree
 # ---------------------------------------------------------------------------
@@ -814,6 +925,109 @@ def test_a_junction_leaving_the_tree_is_a_leaving_link_and_is_not_entered(
     assert inside_tree_directory_links(source) == {}
     assert str(source / "pkg" / "junction") not in listed
     assert links_leaving_target(source) == [LinkLeavingTree("pkg/junction", True)]
+
+
+# ---------------------------------------------------------------------------
+# A link that spells its destination in another case
+# ---------------------------------------------------------------------------
+
+
+def _as_spelled_in_another_case(monkeypatch, link: Path, spelled: Path) -> None:
+    """Make ``os.path.realpath`` give the directory ``link`` leads to as ``spelled``.
+
+    On a volume that ignores case (macOS's default), a link written ``REAL`` opens
+    the directory listed as ``real``, and ``realpath``, which resolves a link by the
+    text it was written with, gives ``REAL`` back. Here ``link`` stays a plain link
+    to the directory under the name the listing gives, so it opens that directory by
+    device and inode, which is all such a volume adds. ``realpath`` is read off
+    ``os.path`` when called, so the stand-in is seen on every host, as
+    ``_as_a_junction`` has it.
+    """
+    where = os.path.abspath(link)
+    destination = os.path.abspath(spelled)
+    real_realpath = os.path.realpath
+
+    def realpath(path, *args, **kwargs):
+        text = os.fspath(path)
+        if isinstance(text, str):
+            absolute = os.path.abspath(text)
+            if absolute == where or absolute.startswith(where + os.sep):
+                return real_realpath(
+                    destination + absolute[len(where) :], *args, **kwargs
+                )
+        return real_realpath(path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, "realpath", realpath)
+
+
+def test_a_link_spelled_in_another_case_leads_to_the_directory_the_walk_lists(
+    tmp_path, monkeypatch
+):
+    """``alias`` is written ``REAL``, which a volume that ignores case opens as
+    ``real``. The walk lists the directory as ``real``, so that is what the link
+    leads to: the paths the walk builds are looked up by that name."""
+    source = _source_with_a_link_into_the_tree(tmp_path)
+    _as_spelled_in_another_case(monkeypatch, source / "alias", source / "REAL")
+
+    assert inside_tree_directory_links(source) == {"alias": "real"}
+
+
+def test_a_tool_that_follows_links_is_asked_about_the_path_a_case_spelled_link_gives(
+    tmp_path, monkeypatch
+):
+    """The tool opens ``alias`` as ``real`` whatever case it was written in, so it
+    reads ``real/leak`` as ``alias/leak`` too."""
+    source = _source_with_a_link_into_the_tree(tmp_path)
+    _as_spelled_in_another_case(monkeypatch, source / "alias", source / "REAL")
+
+    assert _asked(source, through_directory_links=True) == ["real/leak", "alias/leak"]
+
+
+def test_a_link_reached_through_a_link_spelled_in_another_case_is_named_with_that_path(
+    tmp_path, monkeypatch
+):
+    source = _source_with_a_link_into_the_tree(tmp_path)
+    _as_spelled_in_another_case(monkeypatch, source / "alias", source / "REAL")
+
+    refusal = reachable_link_refusal(
+        source,
+        "demo",
+        "demo opens it.",
+        lambda link, root: link.path.startswith("alias/"),
+        through_directory_links=True,
+    )
+
+    assert refusal == (
+        f"Not running demo on {source.as_posix()}: 'real/leak': "
+        "link leaves the scanned tree (reached as 'alias/leak' through links inside "
+        "the tree), and demo opens it."
+    )
+
+
+def test_control_a_directory_that_differs_in_case_alone_is_not_the_one_a_link_leads_to(
+    tmp_path,
+):
+    """On a volume that tells case apart ``REAL`` is a directory beside ``real``.
+
+    ``alias`` leads to ``real``, so the link in ``REAL`` is not read as
+    ``alias/leak2``.
+    """
+    outside = _outside(tmp_path)
+    source = tmp_path / "source"
+    (source / "real").mkdir(parents=True)
+    try:
+        (source / "REAL").mkdir()
+    except FileExistsError:
+        pytest.skip("this volume ignores case, so REAL is the directory real")
+    (source / "real" / "leak").symlink_to(outside / "file.txt")
+    (source / "REAL" / "leak2").symlink_to(outside / "file.txt")
+    (source / "alias").symlink_to(source / "real", target_is_directory=True)
+
+    assert _asked(source, through_directory_links=True) == [
+        "REAL/leak2",
+        "real/leak",
+        "alias/leak",
+    ]
 
 
 # ---------------------------------------------------------------------------
