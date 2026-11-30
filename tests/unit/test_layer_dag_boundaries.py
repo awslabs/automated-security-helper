@@ -108,7 +108,10 @@ KNOWN_VIOLATIONS: Dict[Tuple[str, str], int] = {
     # 73 -> 74: npm_audit_scanner's normalize-results harness entry resolves the
     # scanner model's AshConfig forward reference before it builds one (landed on
     # main with the consolidated fixes).
-    ("plugin_modules", "config"): 74,
+    # 74 -> 75: the snyk code scanner runs the Snyk CLI from an empty directory of
+    # its own (config.tool_config_trust.empty_tool_directory), the way the trivy
+    # scanners do.
+    ("plugin_modules", "config"): 75,
     # 70 -> 75: the sdist lock harvester (core.constants, core.exceptions), the MCP
     # config scanner (core.enums), cdk-nag (core.exceptions) and trivy
     # (core.container_engine) read core types the way the other plugins do.

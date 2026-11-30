@@ -13,8 +13,9 @@ from automated_security_helper.core.enums import AshExitCode, ExportFormat
 from automated_security_helper.models.vocab import SEVERITY_VALUES, SeverityThreshold
 
 # Defined with the other path helpers, where the config and plugin layers import it;
-# named here too for the modules that import it from this one.
-from automated_security_helper.utils.path_stat import is_anchored
+# named here too for the modules that import it from this one. Spelled ``as`` so it
+# is an explicit re-export under mypy's ``no_implicit_reexport``.
+from automated_security_helper.utils.path_stat import is_anchored as is_anchored
 from automated_security_helper.utils.severity_ladder import (
     SEVERITY_THRESHOLDS,
     normalize_threshold,

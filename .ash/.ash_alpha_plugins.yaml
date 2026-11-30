@@ -25,8 +25,8 @@ global_settings:
         the line is pinned so that a bind elsewhere in the file still reports.
     - rule_id: API_KEY_OR_SECRET
       path: automated_security_helper/config/tool_config_trust.py
-      line_start: 139
-      line_end: 139
+      line_start: 141
+      line_end: 141
       reason: >-
         False positive. ferret-scan reports this one line of the file, measured with
         2.6.1 over the tree. It is the SCANNER_CONFIG_FILE_OPTIONS row that pairs
@@ -125,8 +125,8 @@ global_settings:
         ferret-scan does not read.
     - rule_id: API_KEY_OR_SECRET
       path: tests/unit/plugin_modules/ash_betterleaks_plugins/test_betterleaks_scanner.py
-      line_start: 746
-      line_end: 746
+      line_start: 769
+      line_end: 769
       reason: >-
         False positive. The line holds the commit the betterleaks v1.10.1 tag points at,
         which the pinned-release test compares against the Dockerfile's pin. It is a
@@ -1469,18 +1469,18 @@ global_settings:
       reason: "The entrypoint reads one variable by name, ASH_MCP_AUTH_HEADER_VALUE_SECRET_ARN, the secret it needs to resolve; nothing else in the environment."
     - rule_id: threat-filesystem-read
       path: automated_security_helper/plugin_modules/ash_builtin/converters/archive_converter.py
-      line_start: 145
-      line_end: 145
+      line_start: 146
+      line_end: 146
       reason: "'.git-credentials' is an entry of SCANNABLE_MEMBER_NAMES, the archive member names the converter extracts so the secret scanners can read them; a name in a table, not a read."
     - rule_id: threat-filesystem-read
       path: automated_security_helper/plugin_modules/ash_builtin/converters/archive_converter.py
-      line_start: 148
-      line_end: 148
+      line_start: 149
+      line_end: 149
       reason: "'.env' is an entry of SCANNABLE_MEMBER_NAMES, the archive member names the converter extracts so the secret scanners can read them; a name in a table, not a read."
     - rule_id: threat-filesystem-read
       path: automated_security_helper/plugin_modules/ash_builtin/converters/archive_converter.py
-      line_start: 175
-      line_end: 175
+      line_start: 176
+      line_end: 176
       reason: "'.env' is the dotfile stem whose stage-suffixed variants (.env.local) the converter admits for scanning; a name in a table, not a read."
     - rule_id: threat-filesystem-read
       path: automated_security_helper/plugin_modules/ash_builtin/scanners/npm_audit_scanner.py
