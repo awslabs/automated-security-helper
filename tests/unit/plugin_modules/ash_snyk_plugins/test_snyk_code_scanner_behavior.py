@@ -1048,9 +1048,11 @@ def test_the_exit_code_of_each_target_is_its_own(
 ):
     """One scanner, two targets: the source run's exit 1 is not the converted run's.
 
-    _process_command_response keeps the largest code any run returned. Without
-    _record_target_exit_code, the converted target's clean run (exit 0, no results)
-    would be read as exit 1 with no results, which is a scanner error.
+    _process_command_response folds each run's code into exit_code by the plugin's
+    ranking (_folded_exit_code), which keeps a 1 beside a 0. So scan() resets the
+    code at the start of each target and _record_target_exit_code records the run's
+    own: the converted target's clean run (exit 0, no results) is read as exit 0, not
+    as exit 1 with no results, which is a scanner error.
     """
     converted = plugin_context.work_dir / "jupyter"
     converted.mkdir(parents=True)
