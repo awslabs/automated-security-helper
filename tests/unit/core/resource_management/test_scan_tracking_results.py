@@ -44,6 +44,7 @@ pytestmark = pytest.mark.unit
 
 _MODULE = "automated_security_helper.core.resource_management.scan_tracking"
 _RESULTS_FILE = "ash_aggregated_results.json"
+_CUT_FILE_TEXT = "does not parse as a whole document yet (still being written)"
 
 
 def _aggregated_doc(**extra):
@@ -115,9 +116,10 @@ class TestGetScannerProgress:
         writing (_read_scanner_result_document): nothing is counted from it,
         its target is not a completed one (create_scan_progress_from_files
         reports the same file as running, and the two views used to disagree),
-        and nothing is warned about, as the per-file reader both progress paths
-        share decides. It used to be read through parse_scanner_result_file
-        and warned about; patching that name no longer reaches the read."""
+        and the file is named once in a warning, as the per-file reader both
+        progress paths share decides. It used to be read through
+        parse_scanner_result_file and warned about; patching that name no
+        longer reaches the read."""
         out = tmp_path / "ash_output"
         path = _write_scanner_result(
             out, "bandit", "source", {"scanner_name": "bandit"}
@@ -131,7 +133,10 @@ class TestGetScannerProgress:
         assert progress["bandit"]["finding_count"] == 0
         assert progress["bandit"]["targets_completed"] == []
         assert progress["bandit"]["targets_count"] == 0
-        logger.warning.assert_not_called()
+        messages = [call.args[0] for call in logger.warning.call_args_list]
+        assert len(messages) == 1
+        assert str(path) in messages[0]
+        assert _CUT_FILE_TEXT in messages[0]
 
     def test_findings_from_each_target_are_accumulated(self, tmp_path):
         out = tmp_path / "ash_output"
@@ -383,10 +388,11 @@ class TestCreateScanProgressFromFiles:
     ):
         """A file that is not a JSON object yet (empty, truncated, mid-write) is a
         scanner that has not finished writing, reported as running until a later
-        poll reads a document; not one that PASSED with 0 findings, and not a
-        warning. (The per-shape cases are in test_scan_tracking_progress_views.)
-        It used to be read through parse_scanner_result_file and skipped with a
-        warning; patching that name no longer reaches the read."""
+        poll reads a document; not one that PASSED with 0 findings. The file is
+        named once in a warning. (The per-shape cases are in
+        test_scan_tracking_progress_views.) It used to be read through
+        parse_scanner_result_file and skipped with a warning; patching that name
+        no longer reaches the read."""
         out = tmp_path / "ash_output"
         path = _write_scanner_result(out, "bandit", "source", {"findings": []})
         path.write_text('{"findings": [')
@@ -398,7 +404,10 @@ class TestCreateScanProgressFromFiles:
         assert progress.completed_scanners == 0
         assert progress.scanner_status_counts["running"] == 1
         assert progress.scanners["bandit"]["source"].finding_count == 0
-        logger.warning.assert_not_called()
+        messages = [call.args[0] for call in logger.warning.call_args_list]
+        assert len(messages) == 1
+        assert str(path) in messages[0]
+        assert _CUT_FILE_TEXT in messages[0]
 
 
 class TestGetScanProgressInfo:
