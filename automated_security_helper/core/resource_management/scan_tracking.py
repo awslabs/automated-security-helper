@@ -1499,11 +1499,30 @@ def summarize_scanner_statuses(
             continue
 
         status = info.get("status")
+        # The status is read as scanner_status_from_results reads it from the
+        # same document, case-insensitively, and reported in the form the
+        # enum writes, so one payload does not say "missing" here and
+        # "MISSING" in skipped_scanners for the same scanner. A status that is
+        # not a string is reported as recorded.
+        recorded_status = status.upper() if isinstance(status, str) else None
         excluded = _recorded_flag(info.get("excluded"), False)
-        dependencies_satisfied = _recorded_flag(
-            info.get("dependencies_satisfied"), True
+        # A dependency flag that is there and cannot be read falls back to what
+        # the scanner's own status says: a MISSING scanner is one whose tool or
+        # dependency was not found, so its dependencies are not satisfied, and
+        # any other status reads them as satisfied. A flag that is absent reads
+        # as the results model's own default, satisfied.
+        satisfied_if_unreadable = (
+            recorded_status != ScannerStatus.MISSING.value
+            if "dependencies_satisfied" in info
+            else True
         )
-        for flag, default in (("excluded", False), ("dependencies_satisfied", True)):
+        dependencies_satisfied = _recorded_flag(
+            info.get("dependencies_satisfied"), satisfied_if_unreadable
+        )
+        for flag, default in (
+            ("excluded", False),
+            ("dependencies_satisfied", satisfied_if_unreadable),
+        ):
             if flag in info and not _flag_is_readable(info[flag]):
                 _report_once(
                     results_path,
@@ -1512,12 +1531,6 @@ def summarize_scanner_statuses(
                     f"boolean; the summary reads it as {default}",
                 )
 
-        # The status is read as scanner_status_from_results reads it from the
-        # same document, case-insensitively, and reported in the form the
-        # enum writes, so one payload does not say "missing" here and
-        # "MISSING" in skipped_scanners for the same scanner. A status that is
-        # not a string is reported as recorded.
-        recorded_status = status.upper() if isinstance(status, str) else None
         statuses[scanner_name] = {
             "status": recorded_status if recorded_status is not None else status,
             "excluded": excluded,
