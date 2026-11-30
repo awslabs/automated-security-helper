@@ -798,6 +798,26 @@ class TestLinks:
         assert "--exclude-scanners gosec" in text
         assert fake.calls == []
 
+    def test_no_refused_link_row_collides_with_a_tree_file_by_letter_case(self, tree):
+        """A refused row never links at a path the tree holds, in any letter case.
+
+        A case-insensitive volume, the macOS default, resolves a link path that differs
+        from a file in letter case alone to that file, so ``symlink_to`` raises
+        ``FileExistsError`` and the case errors instead of testing the refusal. A row
+        for the upper-case spelling of a name the tree holds links it in a directory
+        the tree does not write.
+        """
+        refused = self.test_a_link_the_toolchain_reads_is_refused_before_the_tool_starts
+        marks = [mark for mark in refused.pytestmark if mark.name == "parametrize"]
+        assert len(marks) == 1, marks
+        rows = marks[0].args[1]
+        assert rows, "the refused-link parametrization lists no rows"
+        written = {
+            entry.relative_to(tree).as_posix().lower() for entry in tree.rglob("*")
+        }
+        colliding = sorted(rel for rel, _ in rows if rel.lower() in written)
+        assert colliding == [], colliding
+
     @pytest.mark.parametrize(
         "rel, leads_to",
         [
