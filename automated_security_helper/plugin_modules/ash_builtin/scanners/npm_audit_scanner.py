@@ -2238,7 +2238,7 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
         Empty when the entry lists no copy or no advisory with a range. An item
         of ``nodes`` that is not a path is not a copy (``_entry_nodes``).
         """
-        nodes = [node for node in vuln_info.get("nodes") or [] if isinstance(node, str)]
+        nodes = [node for node in _entry_node_items(vuln_info) if isinstance(node, str)]
         advisories = [
             via for via in via_items if isinstance(via, dict) and via.get("range")
         ]
@@ -2291,7 +2291,7 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
         """
         if any(isinstance(via, str) for via in via_items):
             return set()
-        nodes = vuln_info.get("nodes") or []
+        nodes = _entry_node_items(vuln_info)
         advisories = [
             via for via in via_items if isinstance(via, dict) and via.get("range")
         ]
@@ -2346,10 +2346,12 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
         Every reader of an entry's copies goes through here (the entry's own
         advisories, its transitive result, and the root references other
         entries carry to it), so an item that is not a path is never turned
-        into a result URI or a lockfile key. ``warn`` is off for the readers
-        that visit an entry the conversion loop has already named.
+        into a result URI or a lockfile key. A ``nodes`` that is not a list
+        lists no copy (``_entry_node_items``), whatever it holds. ``warn`` is
+        off for the readers that visit an entry the conversion loop has
+        already named.
         """
-        nodes = vuln_info.get("nodes") or []
+        nodes = _entry_node_items(vuln_info)
         usable = [node for node in nodes if isinstance(node, str)]
         if warn and len(usable) != len(nodes):
             ASH_LOGGER.warning(
@@ -2386,7 +2388,7 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
         )
         return [
             node
-            for node in vuln_info.get("nodes") or []
+            for node in _entry_node_items(vuln_info)
             if isinstance(node, str) and node in outside
         ]
 
@@ -2934,32 +2936,71 @@ class NpmAuditScanner(ScannerPluginBase[NpmAuditScannerConfig]):
         )
 
     def _without_unreadable_entries(self, report: Dict[str, Any]) -> Dict[str, Any]:
-        """*report* without the ``vulnerabilities`` entries that are not objects.
+        """*report* without the ``vulnerabilities`` entries that cannot be read: an
+        entry that is not an object, and one whose ``nodes`` is a number or
+        ``true``.
 
         npm writes one object for each package, so an entry that is a string, a
         number or null is not an entry npm wrote and has no advisory to read. It
         is left out and counted on the record, with the place of the map it was in
         and not its name, and the other entries are converted: reading it as an
         object crashed the conversion, and the scan ended in ERROR over one
-        entry. Such an entry is one result read and one left out. The results of
-        the other entries are counted where they are converted: one for each
-        installed copy an advisory covers and one for each copy of a transitive
-        result, so the two numbers the record tells are both results. The report
-        is not changed.
+        entry. Such an entry is one result read and one left out.
+
+        An entry's ``nodes`` lists its installed copies and is read through
+        ``_entry_node_items``. A number other than zero, or ``true``, cannot be
+        read as a list: iterating it raised and ended the scan in ERROR, so the
+        entry is left out and counted the same way, under the place of its
+        ``nodes``, and the log names the package. A non-empty string or object is
+        not read as one path for each character or key, which put results at
+        paths that do not exist: the entry is kept and read as one that lists no
+        copy, so each advisory gets its one result by package name, and the drop
+        is noted once.
+
+        The results of the other entries are counted where they are converted:
+        one for each installed copy an advisory covers and one for each copy of a
+        transitive result, so the two numbers the record tells are both results.
+        The report is not changed: a map without the left-out entries is a new
+        one.
         """
         entries = report.get("vulnerabilities")
         if not isinstance(entries, dict):
             return report
-        readable = {
+        objects = {
             name: entry for name, entry in entries.items() if isinstance(entry, dict)
         }
-        self._ingest_record.results_read += len(entries) - len(readable)
-        for _ in range(len(entries) - len(readable)):
+        self._ingest_record.results_read += len(entries) - len(objects)
+        for _ in range(len(entries) - len(objects)):
             self._ingest_record.note(
                 "left_out",
                 "result_unreadable:model_type",
                 ("vulnerabilities", "*"),
             )
+        place = ("vulnerabilities", "*", "nodes")
+        readable: Dict[str, Any] = {}
+        for name, entry in objects.items():
+            nodes = entry.get("nodes")
+            repairs: List[str] = []
+            if not _listed_part(nodes, "nodes_unreadable", repairs)[1]:
+                # A number or true: the entry's copies cannot be placed, so no
+                # result of it can be. It is one result read and one left out, as
+                # an entry that is not an object is.
+                self._ingest_record.results_read += 1
+                self._ingest_record.note(
+                    "left_out", unreadable_code(TypeError()), place
+                )
+                ASH_LOGGER.warning(
+                    f"npm-audit: leaving out {name}: the nodes of its entry are "
+                    f"not a list ({type(nodes).__name__})",
+                    extra=NO_MARKUP,
+                )
+                continue
+            # A string or an object was dropped by that read. The entry is kept,
+            # and every reader of its copies reads none (_entry_node_items), so
+            # it gets one result by package name, as an entry with no nodes does.
+            for code in repairs:
+                self._ingest_record.note("dropped", code, place)
+            readable[name] = entry
         if len(readable) == len(entries):
             return report
         return {**report, "vulnerabilities": readable}
@@ -4351,6 +4392,24 @@ def _listed_part(value: Any, code: str, repairs: List[str]) -> tuple[List[Any], 
         repairs.append(code)
         return [], True
     return [], False
+
+
+def _entry_node_items(vuln_info: Dict[str, Any]) -> List[Any]:
+    """The installed-copy paths an npm 7 entry lists in ``nodes``: its items when
+    it is a list, and no items when it is not.
+
+    ``nodes`` is read as ``_listed_part`` reads a list part. A list is its own
+    items, and an absent, null, false or zero part, an empty string or an empty
+    object, is no items. A non-empty string or object is not read as one item
+    for each character or key, and a number or ``true`` is not iterated: both
+    are no items here, so no reader raises on the container or builds a path
+    from a character or a key. The items are not checked for being paths; each
+    reader keeps its own test. What an entry with such a ``nodes`` is read as,
+    and the note of it, are decided once where the report is filtered
+    (``NpmAuditScanner._without_unreadable_entries``), so no repair is noted
+    here. Defined last in the module, for the reason ``_cwe_tags`` is.
+    """
+    return _listed_part(vuln_info.get("nodes"), "nodes_unreadable", [])[0]
 
 
 if __name__ == "__main__":

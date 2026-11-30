@@ -328,6 +328,15 @@
   whole text, and a scan of a converted target still adds a copy whose file the re-scan
   spells with a relative path in a part ASH does not rewrite back.
 
+- **npm-audit no longer ends in `ERROR`, or builds paths from the letters of a string,
+  when an entry's `nodes` is not a list.** A `nodes` that is a number other than zero,
+  or `true`, made the conversion raise, so the row read `ERROR` with no reason and
+  every lockfile's findings were lost; ASH now leaves that entry out, counts it as a
+  result it could not read, and converts the others. A `nodes` that is a non-empty
+  string or object was read as one installed copy for each character or key, so results
+  sat at paths that do not exist; ASH now reads it as an entry that lists no copy, so
+  each advisory gets one result by package name, and counts the repair once.
+
 - **`Invoke-ASH` now matches `./ash` and the `ash` CLI on two container-run details.**
   It passes `GITHUB_ACTIONS`, `TF_BUILD` and `TEAMCITY_VERSION` into the container when
   set (by name, or with their values when `OCI_RUNNER_WRAPPER` is set; a value that holds
