@@ -59,7 +59,7 @@ import json
 import struct
 import tokenize
 from dataclasses import dataclass
-from typing import Any, Collection, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Collection, Dict, Iterable, List, Optional, Sequence, Tuple
 
 #: The id of the canonical form: the record format, ``LAYOUT``, the prelude and
 #: the policy tables together. Recorded in every tree entry and part of every
@@ -136,7 +136,7 @@ class _Walker:
         self.line_breaks = policy.line_breaks
         # The end of the last T or G record, for the line-feed bit.
         self.last = 0
-        self._names: dict = {}
+        self._names: Dict[str, bytes] = {}
 
     def raw(self, data: bytes) -> None:
         self.out += data

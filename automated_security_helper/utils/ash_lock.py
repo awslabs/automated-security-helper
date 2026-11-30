@@ -96,7 +96,7 @@ import stat as stat_module
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from automated_security_helper.utils.invalidation_scope import InvalidationScope
 from automated_security_helper.core.exceptions import ASHConfigValidationError
@@ -573,7 +573,7 @@ def _kind_value(kind: Any) -> Optional[str]:
 def _converted_scopes(scopes: Iterable[LockScope]) -> List[LockScope]:
     """A version 1 entry's scopes as tree-entry scopes: each ``file``, and
     case-variant duplicates collapsed to one."""
-    seen: set = set()
+    seen: Set[Tuple[str, str]] = set()
     converted: List[LockScope] = []
     for scope in sorted(scopes):
         identity = (scope.rule_id.casefold(), scope.symbol)
@@ -726,7 +726,7 @@ class _RepeatSignal(Exception):
     """Raised by the fast parse when an object holds a repeated key."""
 
 
-class _Pairs(dict):
+class _Pairs(Dict[str, Any]):
     """A JSON object read with its pairs kept in order, repeats included: a
     dict keeps only the last of two equal keys."""
 
@@ -1033,8 +1033,8 @@ class AshLock:
                 )
             current = _converted_scopes(entry.scopes)
         else:
-            for recorded in entry.scopes:
-                state = check_scope(entry, recorded, locked)
+            for entry_scope in entry.scopes:
+                state = check_scope(entry, entry_scope, locked)
                 if state.state != "ok":
                     why = f": {state.reason}" if state.reason else ""
                     if state.state == "gone":
@@ -1048,7 +1048,7 @@ class AshLock:
                         )
                     raise AshLockError(
                         f"{key} changed since its suppressions were reviewed "
-                        f"({recorded.describe_with_kind()} is {state.state}{why}); "
+                        f"({entry_scope.describe_with_kind()} is {state.state}{why}); "
                         f"{next_step}"
                     )
             current = list(entry.scopes)
@@ -1328,7 +1328,9 @@ def _undefined(key: str, symbol: str) -> str:
     )
 
 
-def _unknown_keys(where: str, what: str, value: Dict[str, Any], allowed: set) -> None:
+def _unknown_keys(
+    where: str, what: str, value: Dict[str, Any], allowed: Set[str]
+) -> None:
     unknown = sorted(set(value) - allowed)
     if unknown:
         # Quoted as written; _pointer_segment says why.
@@ -1406,7 +1408,7 @@ def _tree_entry(where: str, key: str, raw: Dict[str, Any]) -> LockEntry:
     ):
         raise AshLockError(f"{where} has a malformed grammar for {key}")
     parsed: List[LockScope] = []
-    seen: set = set()
+    seen: Set[Tuple[str, str]] = set()
     for scope in scopes:
         if not isinstance(scope, dict):
             raise AshLockError(f"{where} has a malformed scope for {key}")

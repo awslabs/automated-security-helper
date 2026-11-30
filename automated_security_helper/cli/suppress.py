@@ -14,7 +14,7 @@ converts version 1 entries whose files are unchanged.
 
 import shlex
 from pathlib import Path
-from typing import Annotated, Any, Dict, List, NoReturn, Optional
+from typing import Annotated, Any, Dict, Iterable, List, NoReturn, Optional
 
 import typer
 import yaml
@@ -28,6 +28,7 @@ from automated_security_helper.utils.ash_lock import (
     REFRESH_COMMAND,
     AshLock,
     AshLockError,
+    LockProblem,
     LockScope,
     add_command_for,
     file_is_gone,
@@ -396,7 +397,7 @@ def add(
     _note_legacy(lock)
 
 
-def _scopes_text(scopes) -> str:
+def _scopes_text(scopes: Iterable[LockScope]) -> str:
     return ", ".join(s.describe() for s in sorted(scopes)) or "no scopes"
 
 
@@ -630,7 +631,7 @@ def refresh(
         raise typer.Exit(1)
 
 
-def _problem_line(root: Path, problem) -> str:
+def _problem_line(root: Path, problem: LockProblem) -> str:
     key = problem.key
     quoted = shlex.quote(key)
     scopes = _scopes_text(problem.scopes)
@@ -771,7 +772,7 @@ def migrate(
         Optional[str],
         typer.Option("--source-dir", help=_SOURCE_DIR_HELP),
     ] = None,
-):
+) -> None:
     """Convert version 1 lock entries whose files are unchanged.
 
     A version 1 entry is bound to the raw bytes of its file, so any byte change,
