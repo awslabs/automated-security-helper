@@ -456,7 +456,12 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
         or the scanned directory, or by an MCP client, the option is ignored with
         one warning per scan. Offline the checks never run, whatever this returns.
         """
-        if not self.config.options.fetch_terraform_modules:
+        # model_post_init gives every scanner a config, so None here means it was
+        # cleared after the scanner was built.
+        config = self.config
+        if config is None:
+            raise ScannerError(f"{self.__class__.__name__} has no configuration")
+        if not config.options.fetch_terraform_modules:
             return False
         return self._operator_gated(
             _FETCH_TERRAFORM_MODULES,
