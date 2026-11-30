@@ -1598,7 +1598,7 @@ THIRD_PARTY_LICENSES: dict[str, ThirdPartyLicense] = {
                 "polaris", "https://github.com/FairwindsOps/polaris", "LICENSE"
             ),
         ),
-        version_probe=("polaris", "version"),
+        version_args=("version",),
     ),
     # The wheel's dist-info holds no license file, only METADATA's
     # `License-Expression: LGPL-2.1-or-later`, so both files come from the

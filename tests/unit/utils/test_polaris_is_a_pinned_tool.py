@@ -6,8 +6,9 @@
 Polaris is pinned by its own module (``ash_polaris_plugins/polaris_install.py``)
 rather than ``tool_downloads``' shared tables, so the agreement the shared
 coverage test gives TOOL_VERSIONS tools -- a license entry recording the same
-release the installer places -- is asserted here instead. The entry's version
-probe is ``polaris version`` because ``polaris --version`` is an unknown flag.
+release the installer places -- is asserted here instead. The entry asks for the
+version with ``polaris version`` (its ``version_args``), as an executable on PATH,
+because ``polaris --version`` is an unknown flag.
 """
 
 from __future__ import annotations
@@ -45,7 +46,8 @@ def test_the_license_entry_names_the_installers_pin():
 
 def test_the_version_check_is_the_version_subcommand():
     entry = THIRD_PARTY_LICENSES["polaris"]
-    assert entry.version_probe == ("polaris", "version")
+    assert entry.version_args == ("version",)
+    assert entry.version_probe == ()
     assert not entry.executables
 
 

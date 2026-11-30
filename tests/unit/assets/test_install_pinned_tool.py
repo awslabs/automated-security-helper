@@ -1093,9 +1093,10 @@ def test_the_version_match_is_a_whole_version(output, version, expected):
 # not read from the entry's ``version_args``. A fake built from the field the check
 # reads would agree with whatever the table said, so a removed or misspelled entry
 # would still pass. crane has no ``--version`` flag ("Error: unknown flag:
-# --version") and prints its release from a ``version`` subcommand; every other
+# --version") and prints its release from a ``version`` subcommand, and polaris
+# takes the same subcommand (``polaris --version`` is an unknown flag); every other
 # pinned executable takes ``--version``.
-_VERSION_COMMANDS = {"crane": ("version",)}
+_VERSION_COMMANDS = {"crane": ("version",), "polaris": ("version",)}
 
 
 def _version_command(tool: str) -> "tuple[str, ...]":
@@ -1353,9 +1354,9 @@ class TestVerifyThirdParty:
                 f"{found}, not to a program of this test's own"
             )
             reached[tool] = probe[0]
-        # Control for the loop itself: it reached polaris, whose program the fixture
-        # fakes, and the rules bundle's, which runs under the test's interpreter.
-        assert {"polaris", "aws-guard-rules-registry"} <= set(reached), reached
+        # Control for the loop itself: it reached the rules bundle's probe, whose
+        # program runs under the test's interpreter.
+        assert {"aws-guard-rules-registry"} <= set(reached), reached
 
     def _fails(self, pins, third_party, path, needle, site_dirs=()):
         site_dirs = list(site_dirs)
@@ -1410,8 +1411,13 @@ class TestVerifyThirdParty:
         table = pins / "utils" / "tool_downloads.py"
         source = table.read_text()
         crane = 'version_args=("version",),'
-        assert source.count(crane) == 1, "crane's entry moved; update this test"
-        table.write_text(source.replace(crane, declared))
+        # polaris's entry spells the same arguments, so only crane's, from its key to
+        # its closing parenthesis, is rewritten.
+        start = source.index('"crane": ThirdPartyLicense(')
+        end = source.index("\n    ),\n", start)
+        entry = source[start:end]
+        assert entry.count(crane) == 1, "crane's entry moved; update this test"
+        table.write_text(source[:start] + entry.replace(crane, declared) + source[end:])
         pinned = THIRD_PARTY_LICENSES["crane"].version.lstrip("v")
 
         problems = self._fails(

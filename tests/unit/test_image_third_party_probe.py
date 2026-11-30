@@ -400,3 +400,19 @@ def test_the_host_spec_lists_crane_as_an_executable_on_path():
     spec = host.build_spec(host._load_pins())
     by_tool = {t["tool"]: t for t in spec["tools"]}
     assert by_tool["crane"]["executables"] == ["crane"]
+
+
+def test_the_host_spec_lists_polaris_as_an_executable_on_path():
+    """polaris is checked like crane: an executable on PATH asked its version with
+    `version`, and no probe argv.
+
+    Fails before this commit: its version_probe left the entry no executables.
+    """
+    from automated_security_helper.utils.tool_downloads import THIRD_PARTY_LICENSES
+
+    spec = host.build_spec(host._load_pins())
+    by_tool = {t["tool"]: t for t in spec["tools"]}
+    assert by_tool["polaris"]["executables"] == ["polaris"]
+    entry = THIRD_PARTY_LICENSES["polaris"]
+    assert entry.version_args == ("version",)
+    assert entry.version_probe == ()
