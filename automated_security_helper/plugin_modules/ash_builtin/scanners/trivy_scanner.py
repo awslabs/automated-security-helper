@@ -810,7 +810,8 @@ class TrivyScanner(TrivyScannerBase[TrivyScannerConfig]):
             if pulled is None:
                 raise ScannerError(
                     f"container image at {image.shown()} has neither a reference "
-                    "nor a saved archive for trivy image to read"
+                    "nor a saved archive for trivy image to read",
+                    reason=FailureReason(ReasonCode.NO_IMAGE_ASSET),
                 )
             target_token = checked_image_reference(pulled)
 

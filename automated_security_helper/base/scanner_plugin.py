@@ -23,7 +23,11 @@ from automated_security_helper.base.uv_tool_mixin import (
     tool_name,
 )
 from automated_security_helper.core.enums import OfflineStrategy, ScannerToolType
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
+    ScannerError,
+)
 from automated_security_helper.models.core import IgnorePathWithReason, ToolArgs
 from automated_security_helper.models.vocab import TargetType
 from automated_security_helper.schemas.cyclonedx_bom_1_6_schema import CycloneDXReport
@@ -442,7 +446,12 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         """
         config = self.config
         if config is None:
-            raise ScannerError(f"{self.__class__.__name__} has no configuration")
+            raise ScannerError(
+                f"{self.__class__.__name__} has no configuration",
+                reason=FailureReason(
+                    ReasonCode.CONSTRUCTION_FAILED, "it has no configuration"
+                ),
+            )
         return config
 
     #: Human-readable target coverage ("Terraform", "Python"), for the docs graphics.
@@ -732,7 +741,10 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         name = self.config.name
         if name is None:
             raise ScannerError(
-                f"Unable to initialize {self.__class__.__name__}! Its configuration has no name."
+                f"Unable to initialize {self.__class__.__name__}! Its configuration has no name.",
+                reason=FailureReason(
+                    ReasonCode.NAME_REFUSED, "its configuration has no name"
+                ),
             )
         self.results_dir = self.context.output_dir.joinpath("scanners").joinpath(name)
 
@@ -1075,7 +1087,10 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         # that carries those and is not a plugin.
         context = self.context
         if context is None:
-            raise ScannerError(f"No context provided for {self.__class__.__name__}!")
+            raise ScannerError(
+                f"No context provided for {self.__class__.__name__}!",
+                reason=FailureReason(ReasonCode.NO_PLUGIN_CONTEXT),
+            )
         cwd = cwd_outside_scanned_tree(
             context.source_dir,
             results_dir=self.results_dir or context.output_dir,

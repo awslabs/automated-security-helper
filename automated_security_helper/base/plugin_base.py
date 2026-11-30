@@ -1152,7 +1152,12 @@ class PluginBase(UVToolMixin, BaseModel):
         """
         work_dir = self._require_context().work_dir
         if work_dir is None:
-            raise ScannerError(f"{self.__class__.__name__} has no work directory")
+            raise ScannerError(
+                f"{self.__class__.__name__} has no work directory",
+                reason=FailureReason(
+                    ReasonCode.CONSTRUCTION_FAILED, "it has no work directory"
+                ),
+            )
         return work_dir
 
     def _require_results_dir(self) -> Path:
@@ -1166,7 +1171,10 @@ class PluginBase(UVToolMixin, BaseModel):
         """
         results_dir = self.results_dir
         if results_dir is None:
-            raise ScannerError(f"{self.__class__.__name__} has no results directory")
+            raise ScannerError(
+                f"{self.__class__.__name__} has no results directory",
+                reason=FailureReason(ReasonCode.NO_RESULTS_DIRECTORY),
+            )
         return Path(results_dir)
 
     def __init__(self, **data: Any) -> None:

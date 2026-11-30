@@ -1078,7 +1078,12 @@ class BanditScanner(ScannerPluginBase[BanditScannerConfig]):
         # runs on an object that carries only a configuration.
         config = self.config
         if config is None:
-            raise ScannerError(f"{self.__class__.__name__} has no configuration")
+            raise ScannerError(
+                f"{self.__class__.__name__} has no configuration",
+                reason=FailureReason(
+                    ReasonCode.CONSTRUCTION_FAILED, "it has no configuration"
+                ),
+            )
         configured = config.options.tool_version
         if configured:
             return configured
