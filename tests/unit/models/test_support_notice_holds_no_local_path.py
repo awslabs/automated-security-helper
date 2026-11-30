@@ -31,6 +31,10 @@ from tests.unit.models._support_notice_helpers import cpu_notice, upgrade_path
 
 pytestmark = pytest.mark.unit
 
+#: A backslash, named by its code point so the unicode escape below is spelled out
+#: without writing a backslash and a ``u`` in a row in this file.
+BACKSLASH = chr(0x5C)
+
 LOCAL_PATHS = {
     "an absolute path": "/home/alice/.local/share/uv/tools/ash/bin/python",
     "a macOS home": "/Users/alice/Library/Caches/uv",
@@ -70,6 +74,16 @@ LOCAL_PATHS = {
     "a share with a slash and a backslash": "/\\fileserver\\share\\alice",
     "a share with a backslash and a slash": "\\/fileserver/share/alice",
     "a share with its backslashes doubled": "\\\\\\\\fileserver\\\\share\\\\alice",
+    # What the guard refuses still, now that it leaves a URL's own text and an escape
+    # alone. The text after a URL is not the URL's; a flag's or a key's value is a path
+    # whatever stands before it; and a root of the drive is one unless a single letter
+    # follows its backslash, as an escape's does (\n), so a segment of two letters, one
+    # that starts like an escape (\U) too, is refused.
+    "a path after a URL": "https://host/x and /home/alice/.venv",
+    "a path that is the value of a flag": "--prefix=/home/alice/.venv",
+    "a path that is the value of a key": "root=/Users/alice/work",
+    "a drive root with a short first segment": "\\tmp\\alice\\work",
+    "a drive root starting like an escape": "\\Uploads\\alice\\work",
 }
 
 #: Ordinary text a notice holds, each in a spelling a path guard could get wrong.
@@ -101,6 +115,23 @@ PLAIN_TEXT = {
         "ubuntu:22.04 started at 20:54, the ratio was 3:1 and s3://bucket/key held "
         "polars:runtime-32."
     ),
+    # A URL's path is the URL's. GitLab's "/-/" and a path in a query start a token by
+    # the character before them, and are no path on the machine that wrote the notice.
+    "a GitLab URL": "https://gitlab.com/gitlab-org/gitlab/-/issues/1",
+    "a GitLab URL in a sentence": (
+        "Tracked at https://gitlab.com/group/project/-/merge_requests/3 for details."
+    ),
+    "a URL with a path in its query": "https://example.com/login?next=/docs",
+    "a URL with a port and a dash segment": "http://localhost:8080/-/health",
+    "a URL of another scheme with a dash segment": "s3://bucket/-/key",
+    "a host and a path with a dash segment": "gitlab.com/group/project/-/wikis/home",
+    # Escaped text read from the host or written by repr(): an escape at the start of
+    # a token is not the start of a path from the root of a drive.
+    "an issue banner": "Debian GNU/Linux 12 \\n \\l",
+    "a carriage return and a line feed": "(\\r\\n)",
+    "a tab escape": "one \\t two",
+    "a hex escape": "value \\x41",
+    "a unicode escape": f"name {BACKSLASH}u00e9",
 }
 
 
