@@ -111,6 +111,15 @@
   and Bitbucket configuration frameworks, every time it starts, whichever frameworks
   run. Each is now left out of checkov's environment in an offline scan and when its
   framework does not run, and a framework that runs online gets its token as before.
+- **Every child ASH starts is given git's safety settings in its environment.** ASH's own
+  git commands start with `-c core.fsmonitor=false -c core.hooksPath=/dev/null`, which
+  outrank the configuration of the repository they run in. The child of every scanner,
+  sandboxed or not, now gets the same two settings and `safe.bareRepository=explicit` as
+  a `GIT_CONFIG_COUNT` block, which git reads at the precedence of `-c`: a `git` a scanner
+  starts runs no fsmonitor command and no hook, and uses a bare repository only when one
+  is named (`--git-dir`, `GIT_DIR`), never one it finds by walking up from its working
+  directory. The three entries follow a `GIT_CONFIG_*` block ASH was started with, so they
+  take precedence over it, and opengrep's `safe.directory` entry comes before them.
 
 ### Maintenance
 
