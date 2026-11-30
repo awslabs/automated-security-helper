@@ -140,6 +140,25 @@ def assert_scan_state_with_semgrep_left_out(scan):
     }
 
 
+def cut_file_text(path):
+    """What a per-target progress view says of a file whose text ends before its
+    document does: it is still being written, and the view reads it again."""
+    return (
+        f"{path} does not parse as a whole document yet (still being written); "
+        "the progress view reads it again"
+    )
+
+
+def assert_cut_file_named_once(capture, path):
+    """One WARNING on the ash logger names the cut file, in the views' words."""
+    named = [
+        record.getMessage()
+        for record in ash_warnings(capture)
+        if cut_file_text(path) in record.getMessage()
+    ]
+    assert len(named) == 1, [record.getMessage() for record in ash_warnings(capture)]
+
+
 def test_the_control_reads_every_scanner_in_both_views(tmp_path, capture):
     out = tmp_path / "ash_output"
     write_targets(out)
@@ -412,12 +431,14 @@ def test_a_file_cut_inside_a_character_at_its_end_is_still_being_written(
         written.decode("utf-8")
     assert cut_short.value.reason == "unexpected end of data"
     write_targets(out)
-    write_target_bytes(out, "semgrep", written)
+    path = write_target_bytes(out, "semgrep", written)
     scan, statuses = scan_view(out)
     assert statuses["semgrep"][2] == "running"
     assert scan.scanner_status_counts["running"] == 1
     assert progress_view(out)["semgrep"][2] == []
-    assert_no_ash_warning(capture)
+    # A file that is still being written is read again on the next poll, and it
+    # is named once, not left unsaid.
+    assert_cut_file_named_once(capture, path)
 
 
 def test_a_repeated_key_leaves_out_the_one_document_and_names_it(tmp_path, capture):
@@ -442,13 +463,16 @@ def test_a_repeated_key_leaves_out_the_one_document_and_names_it(tmp_path, captu
     )
 
 
-def test_a_truncated_file_reads_as_not_finished_and_is_silent(tmp_path, capture):
+def test_a_truncated_file_reads_as_not_finished_and_is_named_once(tmp_path, capture):
     out = tmp_path / "ash_output"
     text = cut_inside(json_text(TARGET_DOCUMENTS["semgrep"]), '"critical"')
-    write_targets(out, {"semgrep": text})
-    assert progress_view(out)["semgrep"][2] == []
-    assert scan_view(out)[0].scanner_status_counts["running"] == 1
-    assert_no_ash_warning(capture)
+    files = write_targets(out, {"semgrep": text})
+    # Both views read the same bytes on two polls each: the file reads as
+    # running every time, and is named once, not once per view or per poll.
+    for _poll in range(2):
+        assert progress_view(out)["semgrep"][2] == []
+        assert scan_view(out)[0].scanner_status_counts["running"] == 1
+    assert_cut_file_named_once(capture, files["semgrep"])
 
 
 def test_an_unknown_field_is_kept_and_silent(tmp_path, capture):

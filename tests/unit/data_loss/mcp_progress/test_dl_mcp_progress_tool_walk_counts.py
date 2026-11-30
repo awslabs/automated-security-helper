@@ -20,7 +20,9 @@ from automated_security_helper.core.resource_management.scan_registry import (
     get_scan_registry,
 )
 from automated_security_helper.core.resource_management.scan_tracking import (
+    create_scan_progress_from_files,
     empty_severity_counts,
+    get_scanner_progress,
 )
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     CANARY,
@@ -84,8 +86,9 @@ def producer_view(scan_id):
     }
 
 
-def walk(tmp_path, monkeypatch, texts=None, raw=None, before=None):
-    """Write each scanner's file (text, or bytes from *raw*), then run the tool."""
+def walk(tmp_path, monkeypatch, texts=None, raw=None, before=None, polls=1):
+    """Write each scanner's file (text, or bytes from *raw*), then run the tool
+    *polls* times, each with a new producer view, and return the last answer."""
     out = tmp_path / "project" / ".ash" / "ash_output"
     out.mkdir(parents=True)
     scan_id = get_scan_registry().register_scan(
@@ -103,7 +106,7 @@ def walk(tmp_path, monkeypatch, texts=None, raw=None, before=None):
     monkeypatch.setattr(
         mcp_server,
         "mcp_get_scan_progress",
-        AsyncMock(return_value=producer_view(scan_id)),
+        AsyncMock(side_effect=lambda *args, **kwargs: producer_view(scan_id)),
     )
     monkeypatch.setattr(
         mcp_server,
@@ -114,8 +117,9 @@ def walk(tmp_path, monkeypatch, texts=None, raw=None, before=None):
         },
     )
     ctx = fake_context()
-    result = asyncio.run(mcp_server.get_scan_progress(ctx, scan_id))
-    assert "error" not in result, result
+    for _poll in range(polls):
+        result = asyncio.run(mcp_server.get_scan_progress(ctx, scan_id))
+        assert "error" not in result, result
     return result, ctx, files
 
 
@@ -168,6 +172,15 @@ def case_fold_text(name):
     return (
         f"severity count {name!r} written in more than one case; "
         "the values are added together"
+    )
+
+
+def cut_file_text(path):
+    """What a per-target progress view says of a file whose text ends before its
+    document does."""
+    return (
+        f"{path} does not parse as a whole document yet (still being written); "
+        "the progress view reads it again"
     )
 
 
@@ -530,10 +543,43 @@ def test_a_repeated_key_leaves_out_the_one_document_and_names_it(
 
 def test_a_truncated_file_is_left_out_and_named(tmp_path, monkeypatch, capture):
     text = cut_inside(json_text(WALK_DOCUMENTS["semgrep"]), '"low"')
-    result, ctx, files = walk(tmp_path, monkeypatch, {"semgrep": text})
+    result, ctx, files = walk(tmp_path, monkeypatch, {"semgrep": text}, polls=2)
     assert result["severity_counts"] == expected_counts(high=2, medium=1, low=1)
-    assert any("Error reading result file" in t for t in client_texts(ctx, "warning"))
-    assert_ash_warning_naming(capture, str(files["semgrep"]))
+    # Two polls read the same bytes: the file is named once, not once per poll.
+    assert_said_once(capture, ctx, "Error reading result file", str(files["semgrep"]))
+    assert_nothing_else_said(capture, ctx, 1)
+
+
+def test_an_unreadable_bucket_is_named_once_over_two_polls(
+    tmp_path, monkeypatch, capture
+):
+    mutated = with_value_at(
+        WALK_DOCUMENTS["semgrep"], "/severity_counts/medium", CANARY
+    )
+    result, ctx, files = walk(tmp_path, monkeypatch, semgrep_text(mutated), polls=2)
+    assert result["severity_counts"] == expected_counts(medium=1)
+    assert_said_once(capture, ctx, str(files["semgrep"]), "'medium'", "not counted")
+    assert_nothing_else_said(capture, ctx, 1)
+    assert_nothing_echoed(capture, ctx)
+
+
+def test_one_file_cut_mid_write_is_named_once_by_each_view(
+    tmp_path, monkeypatch, capture
+):
+    # One byte string, read by the walk and by both per-target progress views,
+    # two polls each: each view names the file once, none of them once per poll.
+    text = cut_inside(json_text(WALK_DOCUMENTS["semgrep"]), '"low"')
+    _result, ctx, files = walk(tmp_path, monkeypatch, {"semgrep": text}, polls=2)
+    out = tmp_path / "project" / ".ash" / "ash_output"
+    for _poll in range(2):
+        progress = get_scanner_progress(out)
+        assert progress["semgrep"]["targets_completed"] == []
+        scan = create_scan_progress_from_files("scan-1", out)
+        assert scan.scanner_status_counts["running"] == 1
+    path = str(files["semgrep"])
+    assert len(said(log_texts(capture), "Error reading result file", path)) == 1
+    assert len(said(client_texts(ctx, "warning"), path)) == 1
+    assert len(said(log_texts(capture), cut_file_text(path))) == 1
 
 
 def test_an_unknown_field_is_kept_and_silent(tmp_path, monkeypatch, capture):

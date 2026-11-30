@@ -76,8 +76,12 @@ def case_fold_text(name):
     )
 
 
-def run_monitor(tmp_path, texts=None, raw=None, prepare=None):
-    """Write the three files, process each in order, return (ctx, files)."""
+def run_monitor(tmp_path, texts=None, raw=None, prepare=None, completed=None):
+    """Write the three files, process each in order, return (ctx, files).
+
+    *completed* is the set of finished scanners the monitor keeps between its
+    passes; it is a new set when none is given.
+    """
     out = tmp_path / "proj" / ".ash" / "ash_output"
     files = {}
     for name, document in MONITOR_DOCUMENTS.items():
@@ -89,7 +93,7 @@ def run_monitor(tmp_path, texts=None, raw=None, prepare=None):
             text = (texts or {}).get(name, json_text(document))
             files[name] = write_target_text(out, name, text)
     ctx = fake_context()
-    completed: set = set()
+    completed = set() if completed is None else completed
 
     async def process_all():
         for name in MONITOR_DOCUMENTS:
@@ -470,6 +474,50 @@ def test_a_truncated_file_is_left_out_and_said(tmp_path, capture):
     assert progress_messages(ctx) == [CONTROL[0], CONTROL[2]]
     warnings = client_texts(ctx, "warning")
     assert len(warnings) == 1 and "semgrep/source" in warnings[0]
+
+
+def process_again(tmp_path, completed):
+    """One more pass over semgrep's file, as the monitor's next poll makes it."""
+    out = tmp_path / "proj" / ".ash" / "ash_output"
+    ctx = fake_context()
+    asyncio.run(
+        progress_monitor._process_scanner_result(
+            ctx, target_file(out, "semgrep"), completed, 3, True
+        )
+    )
+    return ctx
+
+
+def test_a_file_cut_mid_write_is_announced_once_when_it_is_whole(tmp_path, capture):
+    cut = cut_inside(json_text(MONITOR_DOCUMENTS["semgrep"]), '"critical"')
+    completed = set()
+    first, _files = run_monitor(tmp_path, {"semgrep": cut}, completed=completed)
+    # The first pass leaves the cut file out and names it, and keeps it out of
+    # the finished set, so that the next pass reads it again.
+    assert progress_messages(first) == [CONTROL[0], CONTROL[2]]
+    assert "semgrep/source" not in completed
+    assert_said_once(capture, first, "semgrep/source")
+    out = tmp_path / "proj" / ".ash" / "ash_output"
+    write_target_text(out, "semgrep", json_text(MONITOR_DOCUMENTS["semgrep"]))
+    second = process_again(tmp_path, completed)
+    # The file is whole now: its line is sent once, and nothing more is said.
+    assert progress_messages(second) == [CONTROL[1]]
+    assert "semgrep/source" in completed
+    assert client_texts(second, "warning") == []
+    assert len(log_texts(capture)) == 1
+
+
+def test_a_file_that_stays_cut_keeps_its_one_warning_and_no_line(tmp_path, capture):
+    cut = cut_inside(json_text(MONITOR_DOCUMENTS["semgrep"]), '"critical"')
+    completed = set()
+    first, _files = run_monitor(tmp_path, {"semgrep": cut}, completed=completed)
+    second = process_again(tmp_path, completed)
+    assert progress_messages(first) == [CONTROL[0], CONTROL[2]]
+    assert progress_messages(second) == []
+    assert "semgrep/source" not in completed
+    # The second pass reads the same bytes and does not name the file again.
+    assert client_texts(second, "warning") == []
+    assert len(log_texts(capture)) == 1
 
 
 def test_an_unknown_field_is_kept_and_silent(tmp_path, capture):

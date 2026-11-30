@@ -269,14 +269,30 @@ def test_a_repeated_key_is_said_once_per_version_of_the_file(tmp_path, capture):
     assert all(str(path) in record.getMessage() for record in said())
 
 
+def cut_file_text(path):
+    """What a progress view says of a file whose text ends before its document
+    does: it is still being written, and the view reads it again."""
+    return (
+        f"{path} does not parse as a whole document yet (still being written); "
+        "the progress view reads it again"
+    )
+
+
 def test_a_truncated_document_is_empty_here_and_named_in_the_other_view(
     tmp_path, capture
 ):
     text = cut_inside(json_text(SUMMARY_DOCUMENT), '"dependencies_satisfied"')
     got, path, out = summary_of(tmp_path, text=text)
     assert got == EMPTY
-    # Text that does not parse may be a file being written: said nothing here.
-    assert_no_ash_warning(capture)
+    # Text that does not parse may be a file being written: the summary stays
+    # empty, reads the file again on the next poll, and names it once.
+    assert scan_tracking.summarize_scanner_statuses(out) == EMPTY
+    named = [
+        record.getMessage()
+        for record in ash_warnings(capture)
+        if cut_file_text(path) in record.getMessage()
+    ]
+    assert len(named) == 1, [record.getMessage() for record in ash_warnings(capture)]
     scan = scan_tracking.create_scan_progress_from_files("scan-1", out)
     assert str(path) in scan.error_message
     assert "Invalid JSON format" in scan.error_message
