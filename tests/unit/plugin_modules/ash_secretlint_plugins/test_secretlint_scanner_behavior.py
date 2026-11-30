@@ -948,6 +948,66 @@ class TestDependencyCheck:
         scanner.dependency_unavailable_reason = "refused"
         assert scanner.validate_plugin_dependencies() is False
 
+    def test_tool_present_and_node_absent_is_unsatisfied_and_names_node(
+        self, tree, tmp_path, monkeypatch
+    ):
+        """A secretlint on PATH cannot run without node, so it is missing."""
+        monkeypatch.setattr(
+            ss,
+            "find_executable",
+            lambda cmd: None if cmd == "node" else f"/fake/bin/{cmd}",
+        )
+        scanner = _scanner(tree, tmp_path)
+        warnings: List[str] = []
+        monkeypatch.setattr(
+            ss.ASH_LOGGER, "warning", lambda m, *a, **k: warnings.append(m)
+        )
+        assert scanner.validate_plugin_dependencies() is False
+        assert any("Node.js 22 or later" in w for w in warnings)
+        assert not any("executable not found" in w for w in warnings)
+
+    def test_tool_present_and_node_present_is_satisfied_without_a_warning(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        scanner = _scanner(tree, tmp_path)
+        warnings: List[str] = []
+        monkeypatch.setattr(
+            ss.ASH_LOGGER, "warning", lambda m, *a, **k: warnings.append(m)
+        )
+        assert scanner.validate_plugin_dependencies() is True
+        assert warnings == []
+
+    def test_tool_absent_and_node_absent_is_unsatisfied_and_names_only_node(
+        self, tree, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(ss, "find_executable", lambda cmd: None)
+        scanner = _scanner(tree, tmp_path)
+        warnings: List[str] = []
+        monkeypatch.setattr(
+            ss.ASH_LOGGER, "warning", lambda m, *a, **k: warnings.append(m)
+        )
+        assert scanner.validate_plugin_dependencies() is False
+        assert any("Node.js 22 or later" in w for w in warnings)
+        assert not any("executable not found" in w for w in warnings)
+
+    def test_tool_absent_with_node_present_is_unsatisfied_with_the_install_hint(
+        self, tree, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(
+            ss, "find_executable", lambda cmd: "/fake/node" if cmd == "node" else None
+        )
+        scanner = _scanner(tree, tmp_path)
+        warnings: List[str] = []
+        monkeypatch.setattr(
+            ss.ASH_LOGGER, "warning", lambda m, *a, **k: warnings.append(m)
+        )
+        assert scanner.validate_plugin_dependencies() is False
+        assert any(
+            "secretlint executable not found" in w and "--tool secretlint" in w
+            for w in warnings
+        )
+        assert not any("Node.js" in w for w in warnings)
+
 
 class TestInstall:
     def test_install_commands_cover_every_platform(self, tmp_path):
