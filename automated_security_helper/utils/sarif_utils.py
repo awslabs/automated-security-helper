@@ -1408,16 +1408,18 @@ def _written_entry_clause(
     ``path`` and ``AshSuppression.id``, which is built from it, would quote the
     value. The empty string then leaves the sentence without a parenthetical.
 
-    The text is escaped for the markup the warning is logged with.
+    The text is raw. A warning logged with MARKUP escapes it with its other values
+    (``escape_markup``), once, where it puts it in the message; escaped here as
+    well, it would be shown text that the caller shows again.
     """
     written = (recorded_fields or {}).get(id(suppression))
     if not written:
         return ""
     path = written.get("path")
     if isinstance(path, str) and path:
-        return f" (path '{escape_markup(path)}')"
+        return f" (path '{path}')"
     written_id = written_suppression_id(suppression, recorded_fields or {})
-    return f" (id '{escape_markup(written_id)}')"
+    return f" (id '{written_id}')"
 
 
 def _written_value(
@@ -1497,9 +1499,9 @@ def _apply_config_suppression(
         and warned_rule_less.get(id(matching_suppression)) is not matching_suppression
     ):
         warned_rule_less[id(matching_suppression)] = matching_suppression
+        entry_clause = _written_entry_clause(matching_suppression, recorded_fields)
         ASH_LOGGER.warning(
-            f"A suppression that names no rule_id"
-            f"{_written_entry_clause(matching_suppression, recorded_fields)} "
+            f"A suppression that names no rule_id{escape_markup(entry_clause)} "
             f"covers npm-audit findings, first at rule "
             f"'{escape_markup(result.ruleId)}' in "
             f"'{escape_markup(flat_finding.file_path)}'. npm-audit findings "
