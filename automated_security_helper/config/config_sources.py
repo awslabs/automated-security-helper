@@ -4581,7 +4581,7 @@ def _still_describes(
             return None
         if isinstance(node, list):
             try:
-                node = node[segment]
+                node = typing.cast(Any, node)[segment]
             except (TypeError, IndexError):
                 return None
             model = None
