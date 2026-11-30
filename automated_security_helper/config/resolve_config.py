@@ -4758,9 +4758,14 @@ def _place_after(
     it was (a ``test``, an operation at another place, or one inside the list
     there). The operation's pointer steps are compared with *place*'s with every
     ``-`` read as ``_``, which is wider than the chain load's own step match, the
-    step as written or with one uniform respelling (``_resolve_dict_key``); a key of
-    its value matches as ``_sections_hold`` matches it, with *by_repository* where
-    the operation is a repository file's."""
+    step as written or with one uniform respelling (``_resolve_dict_key``). For the
+    ``remove`` of a repository file that is too wide: the load resolves a pointer's
+    step as written before it respells it, so a ``remove`` that spells a step below
+    the section key otherwise than *place* does may take a key beside the list and
+    not the list. It is read as leaving the earlier write as it was (None), the
+    reading that holds the floor. A key of an operation's value matches as
+    ``_sections_hold`` matches it, with *by_repository* where the operation is a
+    repository file's."""
     if not isinstance(operation, dict):
         return None
     name = operation.get("op")
@@ -4783,6 +4788,8 @@ def _place_after(
     ):
         return None
     if name == "remove":
+        if by_repository and tuple(steps[1:]) != tuple(place[1 : len(steps)]):
+            return None
         return False
     if name not in VALUE_WRITING_OPS:
         return None
