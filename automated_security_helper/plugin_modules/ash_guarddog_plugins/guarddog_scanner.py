@@ -696,11 +696,10 @@ def convert_guarddog_scan_result(
     is fingerprinted as it is. Each is noted on *record*, when one is given, with
     the path of the field in GuardDog's JSON.
 
-    A document whose ``risks`` is neither null nor a list is refused with a
-    ``ValueError``, before anything is converted. The reading step fails that
-    target first (``_scan_package``, ``_verify_manifest``), so no caller reaches
-    the refusal: without its risks, the matches they correlate would be reported as
-    uncorrelated ones, at LOW, below the level GuardDog gave them.
+    A document whose ``risks`` is neither null nor a list raises ``ValueError``. The
+    reading step (``_scan_package``, ``_verify_manifest``) refuses such a document
+    before it gets here, so a caller that skips the step gets the refusal and not a
+    report whose correlated matches are graded lower.
     """
     if _risks_not_a_list(document):
         raise ValueError(
