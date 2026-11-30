@@ -362,7 +362,7 @@
   where a requirement has no wheel: `nono-py` on musl, `tree-sitter` on musl aarch64, and
   `cryptography` on Intel macOS and Windows on arm64. The new workflow
   `.github/workflows/ash-platform-wheels.yml` runs the check with `--require-complete`
-  and `--controls` on pull requests that touch the requirements, the lock, the plugin
+  and `--controls` when a change touches the requirements, the lock, the plugin
   register or the check itself, and every Wednesday, and lists expired cooldown
   exclusions on the schedule. `tests/unit/test_check_platform_wheels.py` covers it.
 - Added `scripts/sync_alpha_extra.py`, which renders the PyPI pins in
@@ -817,6 +817,213 @@
   `tests/unit/interactions/test_nix_mode_refusal_on_windows.py`,
   `tests/unit/express/test_client_names_the_unavailable_express_row.py` and
   `tests/integration/express/test_express_support_notice.py` cover it.
+- Added a collector for the run mode, Nix, wrapper, sandbox and pre-commit tables,
+  `scripts/_matrix_modes.py`, with `tests/unit/test_matrix_modes.py`. `COLLECTOR` (named
+  `modes`) returns five typed matrices, each with a README view and a docs view.
+  `run-modes` has a row for each run mode, with the scanner set the shared scanner
+  availability reader gives for it, so the set follows the pre-commit constant and the
+  manifests. `nix-systems` has a row for each system in the flake's `systems` list,
+  which a small lexer and parser read and which refuse any shape of the binding they do
+  not know (an attribute path, an addition of lists, an interpolated string, a repeated
+  binding). `wrappers-and-shells` has the entry script and its two helpers, with the
+  PowerShell helper once for each branch that behaves differently, and the shell each
+  script names on its first line. `sandbox-backends` has a row for each sandbox mode
+  other than `off` and `auto`, with its platforms and its place in the auto order read
+  from the backend tables, and the architectures of the socket filter read from the
+  wrapper script's source without importing it. `pre-commit-hooks` has a row for each
+  hook id of the hook manifest, with the mode its entry selects. Whether a row is
+  tested is read apart from what the code declares, through the workflow reader (the
+  runner labels, the events and the workflow that runs the validator), and a row that
+  no job runs reads `declared, not tested`. Every sentence the collector states by
+  hand is a cited fact: its text, its file and a line that file must still hold. A
+  reworded threshold or a removed requirement stops the generator and names the row,
+  and a fact filed under a row that does not exist is refused. So are a run mode, a
+  sandbox mode or a hook with no declared facts, a runner label the workflow reader
+  does not list, a scan method nobody classified and a run-hooks expression of another
+  shape, each by name. The scanner cells of the local run mode name the machine they
+  hold for and what is installed on it (Linux x86-64 with every tool, the cdk extra,
+  Node.js, npm and Ruby), whenever the shared reader gives another answer on another
+  operating system or CPU, so a Windows reader no longer takes the Linux answer as
+  their own. A mode whose scanners do not depend on the machine names none, and the
+  collector holds no rule about which scanner runs where, because it asks the reader
+  about every machine the reader knows. Nothing renders these matrices into a page yet.
+  `tests/unit/test_matrix_modes.py` plants each refused input, checks the machine in
+  each scanner cell, and takes each cited fact out of a copy of the tree in turn to
+  check that the collection reads it.
+- A results file that holds a support notice written by another ASH version can be
+  read again. The notice is a declared field of the results, so one notice this
+  version cannot accept (a fact the support register does not declare, a moment or a
+  level it has no word for, or a path kind it does not know) failed the whole file:
+  `ash report` and the MCP tools lost every finding in it, `ash merge` turned the
+  shard into a coverage error, and a `--use-existing` run failed when it read the file
+  a second time. A read that passes the context of `warning_of_dropped_keys` now drops
+  what it cannot read and counts it in that warning. A fact the register does not
+  declare is dropped alone and its notice stays, a notice with anything else this
+  version cannot accept is dropped whole, and a file left with no notice records none.
+  The warning gives counts and names no id, fact or value, because those come from the
+  file. `ash report`, `ash merge`, `ash inspect`, both reads of a `--use-existing` run
+  (so it prints the warning twice), the MCP tools `get_scan_results`,
+  `explain_finding`, `diff_scan_results` and `suggest_suppression`, and the coverage
+  that the MCP scan registry and the progress view assess all pass that context. A
+  notice built in code, or validated with no such context, is refused as before, and a
+  `support_notices` value that is not a list still fails the read. The baseline,
+  `ash diff`, `ash trend` and the read-back of an inner container or nix run still
+  read without the context. A source test lists every validation of the results model
+  and how each one reads, so a read added without the context fails it.
+  A project of a workspace scan that failed after its scan returned (the reduction
+  raised, the configuration was refused, or the run was cancelled) now keeps the
+  support notices its scan recorded in the unified results file. Before, a notice that
+  only that project met was missing from it, and with no other notice the file had no
+  `support_notices` key. The CloudWatch Logs and Amazon Simple Storage Service
+  reporters send every key of a support notice (`polyfill`, `found`, `facts` and
+  `paths`, null or empty when unset) whether code built the notice or a results file
+  gave it, and a run that recorded no notice still sends no key. The id of a support
+  notice or of an upgrade path refuses
+  control characters, format characters such as a bidirectional override or a
+  zero-width space, and line and paragraph separators, because the warning for a notice
+  that runs read differently writes the id into the log. The refusal names the field
+  and quotes nothing it was given. The guard that keeps a path on the machine that
+  wrote a notice out of the notice no longer reads a URL or an escape as a path: a URL
+  is cut out before the pattern reads the text, a slash after a dash does not start a
+  path, and a backslash starts the root of a drive only when two word characters follow
+  it that do not begin an escape such as `\n` or `\t`. A `file:` URI, a drive written
+  `C://Users` and a home path that follows a URL are still refused.
+  `tests/unit/models/test_a_results_file_drops_the_support_notices_it_cannot_read.py`,
+  `tests/unit/cli/test_merge_reads_a_shard_that_holds_a_notice_another_version_wrote.py`,
+  `tests/unit/cli/mcp/test_the_mcp_tools_read_a_results_file_that_holds_a_notice_another_version_wrote.py`,
+  `tests/unit/core/test_a_use_existing_run_reports_over_a_file_that_holds_a_notice_another_version_wrote.py`,
+  `tests/unit/core/resource_management/test_the_coverage_of_a_scan_is_read_from_a_file_that_holds_a_notice_another_version_wrote.py`,
+  `tests/unit/test_results_file_reads_pass_the_tolerant_context.py`,
+  `tests/unit/workspace/test_a_failed_project_keeps_the_support_notices_its_scan_recorded.py`,
+  `tests/unit/models/test_a_support_notice_is_sent_off_the_host_in_the_shape_a_file_gives_it.py`,
+  `tests/unit/models/test_a_support_notice_id_holds_no_control_character.py` and
+  `tests/unit/models/test_support_notice_holds_no_local_path.py` cover it, and the AWS
+  reporter snapshots of the `support-notices` variant are regenerated for the added
+  keys.
+- The support matrix's scanner section says more exactly what its cells hold. Its intro
+  said that a scanner that loads on its own needs no setting. It now says that such a
+  scanner needs no entry in `ash_plugin_modules`, and that a platform cell can still
+  read `off by default` for it, as the opengrep cell for Windows on x86-64 does. The
+  sources of the two macOS columns said `Darwin`, the word `platform.system()` returns,
+  and now say macOS, as the column headers and the rest of the page do. The register
+  and the rows are still keyed by the system's own word, so nothing that compares it
+  with a host changes. The contributor guide no longer says that the docs view of a
+  matrix holds every column: the README view holds the summary columns, the docs view
+  holds the detail columns, and a column can sit in one view or in both, as the
+  Operating systems column of the scanners matrix sits in the README view only. The
+  module docstring of `scripts/_matrix_scan.py` names what the scanners collector
+  refuses today: a class with no operational facets, a class no plugin package
+  registers and a class the register cannot be asked about.
+  `docs/content/reference/support-matrix.md` is regenerated, and no other line of it
+  changes. `tests/unit/test_support_matrices.py` reads the real scanners matrix and
+  requires the intro to drop the unscoped claim and to mention `off by default`, every
+  column source to leave out `Darwin`, and the two macOS columns to name macOS.
+- Added tests that drive the support-matrix check of the docs gate to a failure, in
+  `tests/unit/test_support_matrices.py` and
+  `tests/unit/test_docs_freshness_gate_can_fail.py`. The check in
+  `scripts/verify_docs_freshness.py` runs the generator's self-test and a second
+  source. The wiring tests replaced it with a stub, and the test that named it called
+  the second source directly, so it could have stopped calling either half with every
+  test green. One test now compares the function the gate registers under the support
+  title with `check_support_matrices` and requires the gate to define it, where the
+  test of the registry read only the titles and a registration that pointed the title
+  at another check passed. The helper that reads the registry now reads it from the
+  file of the module it is given, where it ignored that argument. Three tests call the
+  real check: one replaces each half with a planted line, requires both lines in the
+  result and requires the second source to receive the gate root and its comparison,
+  one plants a root whose committed page lacks a real row and requires a failure that
+  names it, and one requires an empty result on the real tree. The comment above the
+  gate wiring table no longer counts the first seven checks as the ones with a gate
+  layer, a count that was already stale. Nothing ASH ships changes.
+- Added a collector for the CI deploy patterns, `scripts/_matrix_deploy_ci.py`, with
+  `tests/unit/test_matrix_deploy_ci.py`. `COLLECTOR` (named `deploy-ci`) returns three
+  typed matrices, each with a README view and a docs view. `ci-systems` has a row for
+  each member of `CI_KINDS` in the docs checks, with its local runner, the events that
+  runner can emulate, whether the docs examples run, and whether the Docs CI Runners
+  workflow tests the runner on a pull request. A kind with no local runner (Azure
+  Pipelines and the YAML Jenkins definition) reads `static checks only`.
+  `reusable-workflows` has a row for each workflow under `.github/workflows` that other
+  workflows can call, with each input and its default read through the docs checks, the
+  runner label looked up in the matrix reader's table, and container mode read as
+  `declared, not tested` until a caller in this repository passes it. The workflow that
+  publishes this repository's documentation site is declared internal and has no row.
+  `ci-recipes` has a row for each CI kind whose guide page shows a complete pipeline,
+  the first one that is not a fragment of another: the image or agent, the Python it
+  names, the extras and tools it installs and the runtimes its packages provide. Its
+  scanner set comes from `scripts/_install_routes.py`, so a tool taken out of a recipe
+  shows as a missing scanner. Which pipelines run is the docs checks' runner census to
+  say. It is read over the guide pages and every page a leg of the Docs CI Runners
+  workflow names, so a page whose pipelines are all marked as run by no runner, or that
+  holds none, no longer decides a system's row when a leg runs a pipeline of that kind
+  on another page, and a leg that names a page that does not exist is refused. A recipe
+  the census leaves to no runner reads `documented, not run in ASH's CI`, and a system
+  whose only pipelines are left that way reads `static checks only` for its docs
+  examples and as tested. Every sentence the collector states by hand is a cited fact
+  with a needle that must still occur in its file, a fact filed under a row that does
+  not exist is refused, and so is a CI kind or a reusable workflow with no row. Nothing
+  renders these matrices into a page yet, so their second sources stay dormant until a
+  page does. `tests/unit/test_matrix_deploy_ci.py` plants a CI page, a docs runner
+  workflow and reusable workflows in a temporary tree and requires each matrix to
+  follow them.
+- The platform wheels check reports on every change, and a red run holds a dependency
+  bump. `.github/workflows/ash-platform-wheels.yml` started only for pull requests that
+  touched one of the check's inputs, so it never reported on any other change, a
+  maintainer could not make it a required check, and a merge queue entry got no verdict
+  from it. The job now starts on every pull request, every merge queue entry and every
+  push to main that touches an input, and weekly and on dispatch. Its first step diffs
+  the change from the commit the branch left against the files the check reads, and the
+  steps after it follow the answer: a change that touches none of them ends the job
+  green with a line in the summary saying that nothing was measured. A diff that cannot
+  be read runs the check instead of skipping it, and so does an empty base or head
+  commit name, which git would read as `HEAD` against `HEAD` and find no changed file.
+  The report takes standard error as well as standard output, so a run that cannot
+  measure says why in the summary. `.github/workflows/ash-dependabot-auto-merge.yml`
+  now holds a bump while the head's latest run of the platform wheels check or of the
+  alpha extra drift check concluded `FAILURE`, whether or not the repository's rules
+  require either. Before, the decision counted required checks only and approved a bump
+  over a red run. Making either check required stays with the maintainers. In
+  `scripts/check_platform_wheels.py`, every resolution now passes `--default-index`
+  with the index the record names. Before, the record named an index that no resolution
+  asked uv for, so a runner whose environment pointed uv elsewhere would have measured
+  that index and recorded the default's name. `scripts/platform_wheels.json` is
+  recorded again with uv 0.13.0, the version the workflow installs, and all 192 cells
+  read as they did. The base install is compared with and without the alpha extra cell
+  by cell, on the pins each cell resolved. It was compared as sorted lists of the
+  versions in one universal resolution of each, so a package that swapped versions
+  between two platforms when an alpha requirement was added passed. A version that
+  differs in a cell where both sides resolve is reported with the first cell it was
+  found in and how many others share it, a cell where either side does not resolve is
+  left to the record, and a run in which no cell resolves both sides says so instead of
+  passing on nothing. The anyio control resolves the base install on the anchor
+  platform first and plants `anyio<V` for the version V it got. A fixed `anyio<4.16`
+  moved nothing once the base install's anyio sat at or below it, and the control then
+  failed although the check was sound. A base install that holds anyio at several
+  versions in that cell stops the control with a message of its own. A failed or
+  timed-out resolution names the platform and Python version of its cell, and a
+  requirement with a version range that holds a comma, such as
+  `tree-sitter>=0.26.0,<=0.26.3`, is no longer read as a distribution named after the
+  end of its range. `tests/unit/test_check_platform_wheels.py`,
+  `tests/unit/test_dependabot_auto_merge_waits_for_green_gates.py` and
+  `tests/unit/test_workflows_cancel_superseded_runs_outside_main.py` cover it.
+- Added `apk` as an install provider for `ash dependencies install`. It joins `apt`,
+  `dnf`, `yum` and `zypper` as a privileged system package manager. Its install prefix
+  is `apk --no-cache --no-interactive add`, with the global options ahead of the verb,
+  and a plugin-declared `apk` command is now a native package command owned by `apk`
+  instead of a custom one, so its default route is the declared argv. The provider
+  inspects nothing on the host and ASH adds no `sudo`: a run that is not root and a tool
+  with no `apk` row are refused, a uv tool routed to `apk` drops its version range with
+  the caveat `apt` gets, and `apk` is never part of the default order. An `apk add`
+  that exits non-zero is tried up to three times, with the 2 s and 5 s pauses that an
+  `apt-get install` gets, because both fetch from a package mirror that can fail on a
+  fresh runner. The `apk` verb is looked for among the four arguments after `apk`,
+  where the global options end, and the retry line names the command it retries.
+  Installs with `dnf`, `yum`, `zypper` and `pnpm`, and a command declared for the
+  shell, still run once. The `--providers` help and `docs/content/reference/cli.md`
+  list `apk` after `zypper`, the providers table and the root-only sentence on the
+  install page name it, and `yum` is described as the yum front end of the Red Hat
+  family. `tests/unit/utils/test_install_providers.py` and
+  `tests/unit/cli/test_dependencies_apt_install_is_retried.py` cover it, with the two
+  help snapshots of `ash dependencies install`.
 
 ### Deprecations
 
