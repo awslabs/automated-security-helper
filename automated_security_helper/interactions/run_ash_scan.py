@@ -3414,7 +3414,9 @@ def _committed_entries_this_run_writes(opts: ScanOptions) -> List[Path]:
     * container mode, for a workspace too, clears the output directory on the
       host before the container starts (``_discard_prior_run_artifacts``), and
       the scan inside it cannot ask the host's git, so everything it writes is
-      checked here;
+      checked here; Nix mode clears it on the host before the shell starts, in
+      full for a workspace whether or not ``--use-existing`` is given, so a
+      workspace's root is checked the same way;
     * any other scan starts fresh and writes every results path.
 
     See core/committed_output.py.
@@ -3443,7 +3445,7 @@ def _committed_entries_this_run_writes(opts: ScanOptions) -> List[Path]:
         opts.output_dir,
         _workspace_project_outputs(opts),
         root_files=(*WORKSPACE_ROOT_FILES, *LOG_FILE_NAMES),
-        every_results_path_at_the_root=opts.mode == RunMode.container,
+        every_results_path_at_the_root=opts.mode in (RunMode.container, RunMode.nix),
     )
 
 
