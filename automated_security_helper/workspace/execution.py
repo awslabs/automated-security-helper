@@ -1556,6 +1556,7 @@ def _scan_one_project(
         )
         cancelled.output_written = handed
         cancelled.secret_values = _exposed_values_without_raising(results, project)
+        cancelled.support_notices = _support_notices_recorded_by(results)
         return cancelled
     except ASHConfigValidationError as exc:
         # The label the single-directory CLI prints ("Scan refused" for committed
@@ -1586,6 +1587,7 @@ def _scan_one_project(
         )
         refused.output_written = handed
         refused.secret_values = _exposed_values_without_raising(results, project)
+        refused.support_notices = _support_notices_recorded_by(results)
         return refused
     except Exception as exc:  # noqa: BLE001 -- one project must not sink the workspace
         ASH_LOGGER.error(f"Project '{project.key}' failed: {error_text(exc)}")
@@ -1614,7 +1616,23 @@ def _scan_one_project(
         # scan returned (the reduction): the masking pass over every project's
         # output reads them from the outcome, and the outcome was built here.
         failed.secret_values = _exposed_values_without_raising(results, project)
+        # And the support notices the scan recorded, which the workspace results
+        # unite across projects: a project that raised in the reduction met the
+        # same configurations as one that finished.
+        failed.support_notices = _support_notices_recorded_by(results)
         return failed
+
+
+def _support_notices_recorded_by(results: Any) -> Optional[List[Any]]:
+    """The scan's ``metadata.support_notices``, or None when it recorded none.
+
+    Read by the arm of ``_scan_one_project`` that builds a failed outcome after the
+    scan returned, as well as by the reduction of a finished one, so the workspace
+    results list the configurations a project's scan met that ASH supports only in
+    part however the project ended. None as well when the scan raised before it
+    returned any results.
+    """
+    return getattr(getattr(results, "metadata", None), "support_notices", None)
 
 
 def _exposed_values_without_raising(results: Any, project: ProjectPlan) -> Set[str]:
@@ -1940,9 +1958,7 @@ def _reduce_project_scan(
             getattr(getattr(results, "metadata", None), "plugin_load_errors", None)
             or {}
         ),
-        support_notices=getattr(
-            getattr(results, "metadata", None), "support_notices", None
-        ),
+        support_notices=_support_notices_recorded_by(results),
         output_written=True,
     )
 
