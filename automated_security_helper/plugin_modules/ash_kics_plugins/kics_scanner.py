@@ -936,7 +936,12 @@ def _make_locations_absolute(document: Dict[str, Any], real: str) -> None:
                         else None
                     )
                     uri = artifact.get("uri") if isinstance(artifact, dict) else None
-                    if isinstance(uri, str) and uri and not _ABSOLUTE_URI.match(uri):
+                    if (
+                        isinstance(artifact, dict)
+                        and isinstance(uri, str)
+                        and uri
+                        and not _ABSOLUTE_URI.match(uri)
+                    ):
                         artifact["uri"] = posixpath.normpath(posixpath.join(real, uri))
 
 
@@ -1355,7 +1360,7 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
     # The copy
     # ------------------------------------------------------------------
 
-    def _stage_target(self, target: Path, target_type: str) -> _Copy:
+    def _stage_target(self, target: Path, target_type: TargetType) -> _Copy:
         """Copy the regular files of ``target`` into a new directory, and return it.
 
         KICS can read any link that leaves the target and has no option that leaves one
@@ -1402,6 +1407,8 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
         )
 
         real = Path(os.path.abspath(target))
+        if self.context is None:
+            raise ScannerError("KicsScanner has no plugin context")
         output = Path(self.context.output_dir)
         source = Path(self.context.source_dir)
         temp_root = Path(os.path.realpath(tempfile.gettempdir()))
@@ -1463,7 +1470,7 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
             if in_output_directory(name):
                 continue
             try:
-                source = open_in_scanned_tree(real / name, real)
+                handle = open_in_scanned_tree(real / name, real)
             except TreeInputRefused as refusal:
                 if refusal.reason == REASON_SYMLINK:
                     inside_file_links.append(name)
@@ -1477,9 +1484,9 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
                     )
                 )
                 continue
-            with source:
+            with handle:
                 try:
-                    why = _copy_file(source, root / name, name, roots)
+                    why = _copy_file(handle, root / name, name, roots)
                 except OSError as error:
                     # Said without the error's own text: it names the copy's path.
                     raise ScannerError(
@@ -1602,7 +1609,7 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
     def _execute_scan(
         self,
         target: Path,
-        target_type: Literal["source", "converted"],
+        target_type: TargetType,
         global_ignore_paths: List[IgnorePathWithReason],
     ) -> Tuple[List[str], Path, Optional[Dict[str, str]]]:
         """Resolve the argv, the environment and the SARIF report path for one KICS run.

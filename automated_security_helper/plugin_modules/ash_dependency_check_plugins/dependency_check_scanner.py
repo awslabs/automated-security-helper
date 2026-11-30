@@ -327,6 +327,7 @@ from automated_security_helper.core.enums import OfflineStrategy, ScannerToolTyp
 from automated_security_helper.core.exceptions import ScannerError
 from automated_security_helper.base.plugin_base import CustomCommand
 from automated_security_helper.models.core import IgnorePathWithReason, ToolArgs
+from automated_security_helper.models.vocab import TargetType
 from automated_security_helper.plugins.decorators import ash_scanner_plugin
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
 from automated_security_helper.utils.download_utils import (
@@ -476,7 +477,7 @@ _UNRATED = ("MEDIUM", _WARNING)
 def rate_rule(properties: Any) -> Tuple[str, str]:
     """``(issue_severity, SARIF level)`` for one rule's ``properties`` object."""
     if isinstance(properties, dict):
-        raw = properties.get("security-severity")
+        raw: Any = properties.get("security-severity")
         try:
             return severity_for_score(float(raw))
         except (TypeError, ValueError):
@@ -1170,7 +1171,7 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
     def _execute_scan(
         self,
         target: Path,
-        target_type: Literal["source", "converted"],
+        target_type: TargetType,
         global_ignore_paths: List[IgnorePathWithReason],
     ) -> Tuple[List[str], Path, Optional[Dict[str, str]]]:
         # A target in which dependency-check would read outside the tree is refused
@@ -1237,7 +1238,8 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
         for result in run.get("results") or []:
             if not isinstance(result, dict):
                 continue
-            severity, level = by_rule.get(result.get("ruleId"), _UNRATED)
+            rule_id: Any = result.get("ruleId")
+            severity, level = by_rule.get(rule_id, _UNRATED)
             result["level"] = level
             result["kind"] = "fail"
             properties = result.get("properties")
