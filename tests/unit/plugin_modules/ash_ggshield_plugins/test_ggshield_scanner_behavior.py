@@ -22,7 +22,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import pytest
 
@@ -33,7 +33,10 @@ from automated_security_helper.base.scanner_facets import (
 )
 from automated_security_helper.config.default_config import get_default_config
 from automated_security_helper.core.enums import OfflineStrategy
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    ScannerError,
+    ScanSetUnreadableError,
+)
 from automated_security_helper.models.core import IgnorePathWithReason
 from automated_security_helper.plugin_modules import ash_ggshield_plugins
 from automated_security_helper.plugin_modules.ash_ggshield_plugins import (
@@ -49,7 +52,11 @@ from automated_security_helper.plugin_modules.ash_ggshield_plugins.ggshield_scan
     link_exclusion_pattern,
 )
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
-from automated_security_helper.utils import link_exclusions, subprocess_utils
+from automated_security_helper.utils import (
+    link_exclusions,
+    scan_output_dirs,
+    subprocess_utils,
+)
 from automated_security_helper.utils.install_providers import (
     ForcedBinary,
     record_forced_binaries,
@@ -59,6 +66,10 @@ from automated_security_helper.utils.link_exclusions import (
     links_leaving_target,
 )
 from automated_security_helper.utils.sandbox.policy import SandboxRequirements
+from automated_security_helper.utils.scanned_tree import (
+    TreeInputRefused,
+    open_in_scanned_tree,
+)
 from tests.utils.stand_ins import write_stand_in
 
 pytestmark = pytest.mark.unit
@@ -150,8 +161,34 @@ POSITIVE_EXPECTED = [
 NEGATIVE = _report([])
 
 
+def _given(command: List[str], source: Path) -> List[str]:
+    """The files ggshield is given: every file below each path after ``--``, sorted.
+
+    A directory gives the files below it, named relative to it, which is how a copy
+    names them as the tree does. A file gives its own name relative to ``source``.
+    Read while the subprocess "ran": a copy is removed with the run.
+    """
+    names: List[str] = []
+    for token in command[command.index("--") + 1 :] if "--" in command else []:
+        path = Path(token)
+        if path.is_dir():
+            names.extend(
+                p.relative_to(path).as_posix() for p in path.rglob("*") if p.is_file()
+            )
+        elif path.is_file():
+            try:
+                names.append(path.relative_to(source).as_posix())
+            except ValueError:
+                names.append(path.as_posix())
+    return sorted(names)
+
+
 class FakeGgshield:
-    """Stands in for _run_subprocess: records the call, writes the report."""
+    """Stands in for _run_subprocess: records the call, writes the report.
+
+    ``report_from`` is given the directory ggshield was handed (the last word of the
+    argv) and returns the report text, for a test whose report names files below it.
+    """
 
     def __init__(
         self,
@@ -159,9 +196,11 @@ class FakeGgshield:
         exit_code: int = 1,
         stderr: str = "",
         timed_out: bool = False,
+        report_from: Optional[Callable[[str], str]] = None,
     ):
         self.report_text, self.exit_code = report_text, exit_code
         self.stderr, self.timed_out = stderr, timed_out
+        self.report_from = report_from
         self.calls: List[Dict[str, Any]] = []
 
     def __call__(self, scanner):
@@ -172,6 +211,7 @@ class FakeGgshield:
             self.calls.append(
                 {
                     "argv": list(command),
+                    "given": _given(command, Path(scanner.context.source_dir)),
                     "env": env,
                     "timeout": timeout,
                     "cwd": cwd,
@@ -191,10 +231,15 @@ class FakeGgshield:
             if self.timed_out:
                 scanner.exit_code = -9
                 return {"timed_out": True}
-            if self.report_text is not None:
+            text = (
+                self.report_from(command[-1])
+                if self.report_from is not None
+                else self.report_text
+            )
+            if text is not None:
                 path = Path(_flag(command, "--output="))
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(self.report_text, encoding="utf-8")
+                path.write_text(text, encoding="utf-8")
             scanner.exit_code = self.exit_code
             return {
                 "returncode": self.exit_code,
@@ -651,6 +696,202 @@ class TestInvocation:
             )
         assert fake.calls == []
         assert scanner.exit_code is None
+
+
+@pytest.mark.usefixtures("deps_ok")
+class TestWhatGgshieldIsGiven:
+    """Nothing ASH was told to leave out is given to ggshield, which uploads it.
+
+    ggshield sends every file it reads to GitGuardian. The files it is given are those
+    of ASH's scan set, which a ``.gitignore`` or ``.ignore`` file narrows, and under
+    ``--mode precommit --staged`` the staged files the scan set keeps. Each test reads
+    what ggshield could read while the fake ran (``_given``: the files below the paths
+    after ``--``), so it holds whether ggshield is handed the tree, a copy or a list.
+    """
+
+    @staticmethod
+    def _call(scanner, monkeypatch) -> Dict[str, Any]:
+        """The one call ggshield is started with."""
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+        _run(scanner, fake, monkeypatch)
+        assert len(fake.calls) == 1
+        return fake.calls[0]
+
+    @pytest.mark.parametrize("ignore_file", [".gitignore", ".ignore"])
+    def test_a_file_an_ignore_file_leaves_out_is_not_given(
+        self, tree, tmp_path, monkeypatch, ignore_file
+    ):
+        (tree / ignore_file).write_text("secrets.env\n", encoding="utf-8")
+        (tree / "secrets.env").write_text("KEY=not-a-real-value\n", encoding="utf-8")
+
+        given = self._call(_scanner(tree, tmp_path), monkeypatch)["given"]
+
+        assert "secrets.env" not in given
+        # The files the scan set keeps are given, the ignore file among them.
+        assert {"app.py", "services/settings.py", ignore_file} <= set(given)
+
+    def test_control_without_an_ignore_file_every_file_is_given(
+        self, tree, tmp_path, monkeypatch
+    ):
+        """So the absence above is the ignore file's doing."""
+        (tree / "secrets.env").write_text("KEY=not-a-real-value\n", encoding="utf-8")
+
+        given = self._call(_scanner(tree, tmp_path), monkeypatch)["given"]
+
+        assert {"app.py", "services/settings.py", "secrets.env"} <= set(given)
+
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
+    )
+    def test_a_link_to_an_ignored_file_does_not_carry_it_out(
+        self, tree, tmp_path, monkeypatch
+    ):
+        """ggshield reads a link and sends what it leads to under the link's name."""
+        (tree / ".gitignore").write_text("secrets.env\n", encoding="utf-8")
+        (tree / "secrets.env").write_text("KEY=not-a-real-value\n", encoding="utf-8")
+        (tree / "alias.txt").symlink_to(tree / "secrets.env")
+
+        given = self._call(_scanner(tree, tmp_path), monkeypatch)["given"]
+
+        assert "secrets.env" not in given
+        assert "alias.txt" not in given
+        assert "app.py" in given
+
+    def test_a_checkout_holding_only_git_is_given_as_it_is(
+        self, tree, tmp_path, monkeypatch
+    ):
+        """``.git`` is not a file ASH left out: ggshield skips it by its own defaults."""
+        (tree / ".git").mkdir()
+        (tree / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+
+        argv = self._call(_scanner(tree, tmp_path), monkeypatch)["argv"]
+
+        assert argv[-2:] == ["--", tree.absolute().as_posix()]
+
+    def test_the_report_of_a_copy_is_mapped_back_to_the_trees_paths(
+        self, tree, tmp_path, monkeypatch
+    ):
+        (tree / ".gitignore").write_text("secrets.env\n", encoding="utf-8")
+        (tree / "secrets.env").write_text("KEY=not-a-real-value\n", encoding="utf-8")
+        scanner = _scanner(tree, tmp_path)
+        # ggshield names each file below the directory it was given.
+        fake = FakeGgshield(
+            exit_code=1,
+            report_from=lambda root: _report(
+                [_result("Private Key", f"{root}/services/settings.py", 7)]
+            ),
+        )
+
+        report = _run(scanner, fake, monkeypatch)
+
+        assert _findings(report) == [
+            ("Private Key", "error", "CRITICAL", "services/settings.py", 7)
+        ]
+
+    def test_under_staged_only_the_staged_files_are_given(
+        self, tree, tmp_path, monkeypatch
+    ):
+        (tree / "staged.py").write_text("STAGED = 1\n", encoding="utf-8")
+        # A tracked file with an edit that is not staged, and a file git does not track.
+        (tree / "modified.py").write_text("MODIFIED = 1\n", encoding="utf-8")
+        (tree / "untracked.py").write_text("UNTRACKED = 1\n", encoding="utf-8")
+        scanner = _scanner(tree, tmp_path)
+        scanner.context.staged_files = ["staged.py"]
+
+        given = self._call(scanner, monkeypatch)["given"]
+
+        assert "staged.py" in given
+        assert "modified.py" not in given
+        assert "untracked.py" not in given
+        assert given == ["staged.py"]
+
+    def test_a_staged_file_the_scan_set_leaves_out_is_not_given(
+        self, tree, tmp_path, monkeypatch
+    ):
+        """A file added by force to a tree whose ignore file names it."""
+        (tree / ".gitignore").write_text("forced.env\n", encoding="utf-8")
+        (tree / "forced.env").write_text("KEY=not-a-real-value\n", encoding="utf-8")
+        scanner = _scanner(tree, tmp_path)
+        scanner.context.staged_files = ["app.py", "forced.env"]
+
+        given = self._call(scanner, monkeypatch)["given"]
+
+        assert given == ["app.py"]
+
+    def test_staged_files_the_scan_set_leaves_all_out_start_nothing(
+        self, tree, tmp_path, monkeypatch
+    ):
+        (tree / ".gitignore").write_text("forced.env\n", encoding="utf-8")
+        (tree / "forced.env").write_text("KEY=not-a-real-value\n", encoding="utf-8")
+        scanner = _scanner(tree, tmp_path)
+        scanner.context.staged_files = ["forced.env"]
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        _run(scanner, fake, monkeypatch)
+
+        assert fake.calls == []
+
+    @pytest.mark.parametrize("staged", [False, True])
+    def test_a_scan_set_that_cannot_be_read_refuses_the_run(
+        self, tree, tmp_path, monkeypatch, staged
+    ):
+        """What ASH was told to leave out is not known, so nothing is guessed.
+
+        The template reads a scan set it cannot read as leaving nothing out, which for
+        a tool that uploads every file it reads is the wrong failure.
+        """
+        (tree / "staged.py").write_text("STAGED = 1\n", encoding="utf-8")
+        scanner = _scanner(tree, tmp_path)
+        if staged:
+            scanner.context.staged_files = ["staged.py"]
+
+        def unreadable(context):
+            raise ScanSetUnreadableError("The scan set could not be read: not there")
+
+        monkeypatch.setattr(scan_output_dirs, "scan_set_of", unreadable)
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        with pytest.raises(ScannerError, match="scan set could not be read"):
+            _run(scanner, fake, monkeypatch)
+
+        assert fake.calls == []
+
+    def test_a_file_that_cannot_be_copied_is_recorded_as_not_evaluated(
+        self, tree, tmp_path, monkeypatch
+    ):
+        (tree / ".gitignore").write_text("secrets.env\n", encoding="utf-8")
+        (tree / "secrets.env").write_text("KEY=not-a-real-value\n", encoding="utf-8")
+
+        def refusing(path, root, **kwargs):
+            if Path(path).name == "settings.py":
+                raise TreeInputRefused("services/settings.py", "it is not regular")
+            return open_in_scanned_tree(path, root, **kwargs)
+
+        monkeypatch.setattr(gs, "open_in_scanned_tree", refusing, raising=False)
+        scanner = _scanner(tree, tmp_path)
+
+        given = self._call(scanner, monkeypatch)["given"]
+
+        assert "services/settings.py" not in given
+        assert "app.py" in given
+        assert "services/settings.py" in scanner.unevaluated_targets
+
+    def test_a_copy_that_cannot_be_written_refuses_the_run(
+        self, tree, tmp_path, monkeypatch
+    ):
+        (tree / ".gitignore").write_text("secrets.env\n", encoding="utf-8")
+        (tree / "secrets.env").write_text("KEY=not-a-real-value\n", encoding="utf-8")
+
+        def failing(path, *args, **kwargs):
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(gs, "open_for_write_bytes", failing, raising=False)
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        with pytest.raises(ScannerError):
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert fake.calls == []
 
 
 #: What a hostile repository would plant: a ggshield config that moves the instance

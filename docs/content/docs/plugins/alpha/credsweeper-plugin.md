@@ -99,7 +99,7 @@ global_settings:
       reason: a documented example value, not a credential
 ```
 
-Package-scoped and symbol-scoped suppressions do not apply: no CredSweeper finding names a package or a symbol.
+Package-scoped suppressions do not apply: no CredSweeper finding names a package. Symbol-scoped suppressions (a function or class) do apply to a finding in a source file ASH can parse, because ASH matches them on the finding's file and lines and every CredSweeper finding with a line carries both; a finding in any other file never matches one.
 
 ## Offline and air-gapped use
 

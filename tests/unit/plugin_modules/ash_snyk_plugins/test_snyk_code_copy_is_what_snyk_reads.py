@@ -28,6 +28,7 @@ copy holds. Six readings that went wrong before:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -44,6 +45,7 @@ from automated_security_helper.config.default_config import get_default_config
 from automated_security_helper.core.enums import ScannerStatus
 from automated_security_helper.core.exceptions import ScannerError
 from automated_security_helper.core.phases.scanner_executor import ScannerExecutor
+from automated_security_helper.models.core import IgnorePathWithReason
 from automated_security_helper.plugin_modules.ash_snyk_plugins import snyk_code_scanner
 from automated_security_helper.plugin_modules.ash_snyk_plugins.snyk_code_scanner import (
     SnykCodeScanner,
@@ -508,3 +510,67 @@ def test_a_run_with_an_uncopied_file_is_not_graded_passed(tmp_path, tested):
     assert container.status == ScannerStatus.ERROR, container.status
     errors: List[str] = [str(error) for error in container.errors or []]
     assert any("alias.js" in error for error in errors), errors
+
+
+# --- the operator's ignore paths under --ignore-suppressions ----------------------
+#
+# The flag lifts suppressions from the findings, and the executor then hands scan() no
+# ignore path at all (``models.core.ignore_paths_that_skip_scanning``), as these tests'
+# ``_scan`` does by passing none. It says which findings are reported, not which files
+# leave the host, so a file under the operator's ignore paths is not given to snyk.
+
+
+def _ignoring(context: PluginContext, *paths: str) -> None:
+    """Set the operator's ignore paths on the context's config."""
+    context.config.global_settings.ignore_paths = [
+        IgnorePathWithReason(path=path, reason="vendored") for path in paths
+    ]
+
+
+def _given_to_snyk(
+    context: PluginContext, tested: dict, target_type: str = "source"
+) -> List[str]:
+    """The files snyk was given: none when the scanner refused to start it."""
+    with contextlib.suppress(ScannerError):
+        _scan(context, target_type=target_type)
+    return tested.get("files", [])
+
+
+def test_under_ignore_suppressions_a_file_under_an_ignore_path_is_not_given_to_snyk(
+    tmp_path, tested
+):
+    context = _context(tmp_path, ignore_suppressions=True)
+    _ignoring(context, "thirdparty/**")
+    _write(context.source_dir, "app.js")
+    _write(context.source_dir, "thirdparty/lib.js")
+
+    given = _given_to_snyk(context, tested)
+
+    assert "thirdparty/lib.js" not in given, given
+
+
+def test_control_under_ignore_suppressions_without_an_ignore_path_the_file_is_given(
+    tmp_path, tested
+):
+    """So the absence above is the ignore path's doing, not the flag's."""
+    context = _context(tmp_path, ignore_suppressions=True)
+    _write(context.source_dir, "app.js")
+    _write(context.source_dir, "thirdparty/lib.js")
+
+    given = _given_to_snyk(context, tested)
+
+    assert given == ["app.js", "thirdparty/lib.js"], given
+
+
+def test_under_ignore_suppressions_a_converted_file_under_an_ignore_path_is_not_given(
+    tmp_path, tested
+):
+    """A converted file is tested where ASH wrote it; only the refusal guards it."""
+    context = _context(tmp_path, ignore_suppressions=True)
+    _ignoring(context, "**/vendor/**")
+    _write(context.work_dir, "archive/ok.js")
+    _write(context.work_dir, "archive/vendor/m.js")
+
+    given = _given_to_snyk(context, tested, target_type="converted")
+
+    assert "archive/vendor/m.js" not in given, given

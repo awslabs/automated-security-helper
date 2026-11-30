@@ -524,8 +524,14 @@ class PolarisScanner(ScannerPluginBase[PolarisScannerConfig]):
     ) -> Tuple[List[str], Path, Optional[Dict[str, str]]]:
         """Resolve the argv and results path for one Polaris run.
 
-        ``global_ignore_paths`` is not translated: it is applied to every scanner's
-        SARIF by ``apply_suppressions_to_sarif``.
+        ``global_ignore_paths`` is not translated into Polaris options. ASH applies
+        the ignore paths to the findings after the scan
+        (``apply_suppressions_to_sarif``), matching each location's path as the report
+        gives it. For the source target that is a path below the source directory. For
+        the converted target it is a path below the work directory (``_index_target``
+        makes the uri relative to the target), which that step reads as a source path,
+        so an ignore path matches a converted file's finding only where the two paths
+        coincide.
 
         A target holding a link leaving it whose name ends in ``.yaml`` or ``.yml`` is
         refused before anything else, with no exit code (``_refuse_links_leaving``):

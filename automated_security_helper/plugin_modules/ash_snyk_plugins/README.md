@@ -145,7 +145,7 @@ uv run ash --output-dir ../ash_output --config-overrides "ash_plugin_modules+=[\
 
 ### Severity Filtering
 
-Configure the minimum severity level for reported vulnerabilities:
+Configure the minimum severity level at which a finding fails the scan. Every finding Snyk reports is still reported; the threshold decides which of them count as failures:
 
 ```yaml
 scanners:
@@ -254,7 +254,7 @@ Snyk Code results are integrated into ASH's unified reporting system:
 - **JSON/CSV**: Structured data for analysis and tracking
 - **Markdown**: Human-readable summaries for pull requests
 
-`snyk code test` exits 0 when it finds nothing and 1 when it finds something. ASH treats both as a completed scan and reports the findings from the SARIF file Snyk writes, each at the level Snyk gave it (`error` as CRITICAL, `warning` as MEDIUM, `note` as LOW) and a finding Snyk marks ignored as suppressed. Whether the scan then fails is decided by ASH's severity threshold, as for every scanner. A run that exits 1 but whose SARIF file holds no results, and any other exit code except 3, such as 2 (a failed run), is reported as a snyk-code scanner error. Exit code 3, no supported files found, evaluated nothing and is reported SKIPPED (see Troubleshooting).
+`snyk code test` exits 0 when it finds nothing and 1 when it finds something. ASH treats both as a completed scan and reports the findings from the SARIF file Snyk writes, each at the level Snyk gave it (`error` as CRITICAL, `warning` as MEDIUM, `note` as LOW) and a finding Snyk marks ignored as suppressed. Whether the scan then fails is decided by ASH's severity threshold, as for every scanner. A run that exits 1 but whose SARIF file holds no results, and any other exit code except 3, such as 2 (a failed run), is reported as a snyk-code scanner error. Exit code 3, no supported files found, evaluated nothing and is reported SKIPPED (see Troubleshooting), unless the copy left out files of the scan set (see "What ASH sends to Snyk"): those files were not judged, so the run is reported ERROR.
 
 ## What snyk-code refuses to run on
 
@@ -262,15 +262,15 @@ Snyk Code results are integrated into ASH's unified reporting system:
 
 - ASH's output directory. By default it is inside the scanned tree (`.ash/ash_output`) and holds an earlier run's reports and logs, so snyk-code refuses the source directory. Pass `--output-dir` with a directory outside the scanned tree to run it. The `.gitignore` ASH writes in an output directory inside the tree is not relied on, since that snyk honors it is read from snyk's sources and not measured. The converted files are still scanned, as their own target.
 - A link whose target is outside the directory, to a file or to a directory (`creds -> ~/.aws`). Remove the link, or exclude snyk-code for that scan. The check reads no ignore file, so a link in a directory a `.gitignore` excludes, such as the interpreter link in a virtual environment, counts.
-- A file that `global_settings.ignore_paths` matches. Each file is matched as ASH matches the location snyk reports for a finding in it, so snyk-code refuses a file exactly when ASH would drop its findings. The check reads no ignore file either, so an ignore path that matches only files a `.gitignore` excludes still refuses. Narrow `ignore_paths`, or exclude snyk-code with `--exclude-scanners snyk-code`. ASH's own default exclusions for bandit and checkov, such as `node_modules/`, are not ignore paths and do not stop snyk-code. This applies to the operator's ignore paths: the ignore paths in a config an MCP client delivered drop their findings but do not stop the upload, so a client that does not want its files sent leaves snyk-code out with the `excluded_scanners` argument of `run_ash_workspace_scan`.
+- A file that `global_settings.ignore_paths` matches. Each file is matched as ASH matches the location snyk reports for a finding in it, so snyk-code refuses a file exactly when ASH would drop its findings. The check reads no ignore file either, so an ignore path that matches only files a `.gitignore` excludes still refuses. Narrow `ignore_paths`, or exclude snyk-code with `--exclude-scanners snyk-code`. ASH's own default exclusions for bandit and checkov, such as `node_modules/`, are not ignore paths and do not stop snyk-code. This applies to the operator's ignore paths, and `--ignore-suppressions` does not lift it: that flag says which findings are reported, not which files are sent. The ignore paths in a config an MCP client delivered keep their findings, marked suppressed, and do not stop the upload, so a client that does not want its files sent leaves snyk-code out with the `excluded_scanners` argument of `run_ash_workspace_scan`.
 
 ## What ASH sends to Snyk
 
 `snyk code test` uploads the files of the directory it tests, and it has no option that leaves a path out. For the source directory, once it holds none of what snyk-code refuses above, ASH therefore runs it on a copy of the scan set. The copy is made in a new directory under the system temporary directory (`TMPDIR`), outside both the scanned directory and the output directory, and is removed when the scan of that directory ends; snyk-code reports an error rather than run when `TMPDIR` is inside either of them. A run that is killed (with SIGKILL, or SIGTERM) leaves its copy behind. On Linux and macOS, each later snyk-code run removes such copies: the user's own `ash-snyk-code-*` directories that no running scan holds and that were last modified longer ago than the scan timeout (`scanners.snyk-code.options.scan_timeout`, 1800 seconds by default, or an hour when it is null). On Windows, remove them yourself. Under the scanner sandbox, the Snyk CLI is given read access to that directory for its run. The copy leaves out:
 
-- files under `global_settings.ignore_paths`, matched the way ASH matches findings against ignore paths;
+- files under the operator's `global_settings.ignore_paths`, whatever `--ignore-suppressions` says, matched the way ASH matches findings against ignore paths;
 - files that a `.gitignore` or `.ignore` file excludes from the scan set, and ASH's own output directory, apart from the files git tracks there;
-- symlinks, files with more than one hard link, paths outside the scanned directory, and files ASH cannot read, which ASH counts in a warning.
+- symlinks, files with more than one hard link, paths outside the scanned directory, and files ASH cannot read. ASH counts them in a warning and records each as not evaluated, so snyk-code is reported `ERROR` naming them. A symlink to a file the copy holds is not one of them: snyk tests that file under its own name.
 
 If ASH cannot write the copy, because the disk is full for example, snyk-code reports a scanner error instead of testing part of the tree. It reports one too when it leaves out every file it would have sent, so a tree of links is not reported as a clean scan. When the scan set holds no file to send, nothing is sent, snyk-code does not run, and the log says so. Files the converters wrote are tested where ASH wrote them. Making the copy takes time and disk space in proportion to the scan set. As for every scanner, a finding in a file under an ignore path is also left out of the reports.
 
