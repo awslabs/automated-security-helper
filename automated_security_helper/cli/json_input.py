@@ -276,7 +276,7 @@ def build_skeleton(command: Any, ctx: Context) -> dict[str, Any]:
     The command's ``skeleton_omits`` are not listed. A document that names one
     is still read: the template leaves it out, the parameter is not refused.
     """
-    omitted = getattr(command, "skeleton_omits", frozenset())
+    omitted: frozenset[str] = getattr(command, "skeleton_omits", frozenset())
     skeleton: dict[str, Any] = {}
     for param in json_input_parameters(command, ctx):
         if param.name in omitted:

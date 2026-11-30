@@ -41,6 +41,10 @@ from typing import Annotated, Any, Callable, Iterable, Optional
 import typer
 from typer.core import TyperGroup
 
+# The vendored click, as in cli/json_input.py: Typer's contexts are instances of
+# this copy. Typing ctx with it tells mypy that `ctx.fail()` never returns.
+from typer._click.core import Context
+
 from automated_security_helper.cli.json_input import (
     CLI_JSON_INPUT_FLAG,
     CliJsonInputCommand,
@@ -449,7 +453,7 @@ class ScanTyperGroup(TyperGroup):
             args = self._routed(ctx, list(args))
         return super().parse_args(ctx, args)
 
-    def _routed(self, ctx: Any, args: list[str]) -> list[str]:
+    def _routed(self, ctx: Context, args: list[str]) -> list[str]:
         # The tokens are read with every option the engine has and every option a
         # subject declares (_routing_params), so the value of an option is never read
         # as the subject, whether the form with no subject takes it (``--workspace``,
@@ -634,7 +638,7 @@ def _variable_that_set(ctx: Any, spelling: str) -> str | None:
     return None
 
 
-def _extract_archive(ctx: Any, archive: str) -> str:
+def _extract_archive(ctx: Context, archive: str) -> str:
     """Extract ``--archive`` into a temporary directory and return it as the directory
     to scan.
 
