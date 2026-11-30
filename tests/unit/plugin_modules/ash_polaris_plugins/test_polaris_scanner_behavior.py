@@ -906,3 +906,193 @@ class TestInstall:
             # A command is a CustomCommand whose argv runs the module-local installer.
             argv = " ".join(str(a) for a in commands[0].args)
             assert "polaris_install" in argv and platform in argv and arch in argv
+
+
+class TestUnlocatedObjects:
+    """An object no indexed file defines has no place in the report.
+
+    Polaris's JSON names an object and no file, so ASH finds the file by indexing the
+    tree's YAML. When the index holds no file that defines the object, its failed
+    checks cannot be reported, and they are not a clean result either: each such
+    object is recorded as unevaluated, so a run that reported nothing else is not
+    graded PASSED.
+    """
+
+    #: A file that defines another object, so the report's Deployment has no place.
+    ELSEWHERE = "kind: Service\nmetadata:\n  name: x\n"
+
+    #: How the run names the Deployment of POSITIVE once it cannot place it.
+    DEPLOYMENT = "Deployment/web in namespace demo"
+
+    @staticmethod
+    def _unlocated_warnings(scanner, fake, monkeypatch) -> List[str]:
+        """The warnings one run gives for checks that no file could place."""
+        warned: List[str] = []
+        monkeypatch.setattr(
+            ps.ASH_LOGGER, "warning", lambda m, *a, **k: warned.append(str(m))
+        )
+        _run(scanner, fake, monkeypatch)
+        return [w for w in warned if w.startswith("polaris reported")]
+
+    @staticmethod
+    def _row(scanner, fake, monkeypatch):
+        """The row the executor grades for one run of ``scanner`` over its source."""
+        from unittest.mock import MagicMock
+
+        from automated_security_helper.core.phases.scanner_executor import (
+            ScannerExecutor,
+        )
+
+        monkeypatch.setattr(scanner, "_run_subprocess", fake(scanner))
+        executor = ScannerExecutor(
+            plugin_context=scanner.context,
+            progress_display=MagicMock(),
+            scanner_tasks=[],
+        )
+        targets = [{"path": scanner.context.source_dir, "type": "source"}]
+        (row,) = executor._execute_scanner("polaris", scanner, targets)
+        return row
+
+    @staticmethod
+    def _unevaluated_lines(row) -> List[str]:
+        """The lines of a row that name a target no rule was evaluated against."""
+        return [str(e) for e in row.errors if "no rule was evaluated" in str(e)]
+
+    def test_an_object_no_file_defines_is_recorded_as_unevaluated(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        (tree / "k8s" / "deploy.yaml").write_text(self.ELSEWHERE)
+        scanner = _scanner(tree, tmp_path)
+
+        report = _run(scanner, FakePolaris(), monkeypatch)
+
+        assert _findings(report) == []
+        assert scanner.unevaluated_targets == [self.DEPLOYMENT]
+
+    def test_an_object_defined_in_a_file_the_index_skipped_is_recorded_too(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        # deploy.yaml defines the Deployment and is one byte over what the index reads.
+        monkeypatch.setattr(ps, "MAX_INDEXED_FILE_BYTES", len(DEPLOY_YAML) - 1)
+        scanner = _scanner(tree, tmp_path)
+        assert scanner._index_target(tree) == {}
+
+        report = _run(scanner, FakePolaris(), monkeypatch)
+
+        assert _findings(report) == []
+        assert scanner.unevaluated_targets == [self.DEPLOYMENT]
+
+    def test_the_warning_names_only_what_the_index_read(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        (tree / "k8s" / "deploy.yaml").write_text(self.ELSEWHERE)
+
+        (text,) = self._unlocated_warnings(
+            _scanner(tree, tmp_path), FakePolaris(), monkeypatch
+        )
+
+        assert text == (
+            "polaris reported 4 check failure(s) on 1 object(s) that no YAML file ASH "
+            "read defines; they are not reported. ASH reads regular .yaml and .yml "
+            "files of at most 8 MiB, so the file that defines them may be one it did "
+            "not read"
+        )
+
+    def test_the_warning_claims_nothing_of_a_file_the_index_skipped(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        # deploy.yaml defines the Deployment, so a warning that the tree holds no file
+        # that does would be false: the index did not read it.
+        monkeypatch.setattr(ps, "MAX_INDEXED_FILE_BYTES", len(DEPLOY_YAML) - 1)
+
+        (text,) = self._unlocated_warnings(
+            _scanner(tree, tmp_path), FakePolaris(), monkeypatch
+        )
+
+        assert "that no YAML file ASH read defines" in text
+        assert "in the scanned tree" not in text
+        assert text.endswith("may be one it did not read")
+
+    def test_a_located_object_is_not_recorded(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        scanner = _scanner(tree, tmp_path)
+
+        warned = self._unlocated_warnings(scanner, FakePolaris(), monkeypatch)
+
+        assert warned == []
+        assert scanner.unevaluated_targets == []
+
+    def test_only_the_object_no_file_defines_is_recorded(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        doc = copy.deepcopy(POSITIVE)
+        pod_checks = doc["Results"][0]["PodResult"]["Results"]
+        doc["Results"].append(
+            {
+                "Name": "db",
+                "Namespace": "demo",
+                "Kind": "StatefulSet",
+                "Results": copy.deepcopy(pod_checks),
+            }
+        )
+        scanner = _scanner(tree, tmp_path)
+
+        report = _run(scanner, FakePolaris(document=doc), monkeypatch)
+
+        assert _findings(report) == POSITIVE_EXPECTED
+        assert scanner.unevaluated_targets == ["StatefulSet/db in namespace demo"]
+
+    def test_an_unlocated_check_that_is_not_a_finding_is_not_recorded(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        (tree / "k8s" / "deploy.yaml").write_text(self.ELSEWHERE)
+        doc = copy.deepcopy(POSITIVE)
+        entry = doc["Results"][0]
+        for checks in (
+            entry["Results"],
+            entry["PodResult"]["Results"],
+            entry["PodResult"]["ContainerResults"][0]["Results"],
+        ):
+            for check in checks.values():
+                check["Severity"] = "ignore"
+        scanner = _scanner(tree, tmp_path)
+
+        warned = self._unlocated_warnings(
+            scanner, FakePolaris(document=doc), monkeypatch
+        )
+
+        assert warned == []
+        assert scanner.unevaluated_targets == []
+
+    def test_a_run_with_an_unlocated_object_is_not_graded_complete(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        from automated_security_helper.core.enums import ScannerStatus
+
+        (tree / "k8s" / "deploy.yaml").write_text(self.ELSEWHERE)
+
+        row = self._row(_scanner(tree, tmp_path), FakePolaris(), monkeypatch)
+
+        assert row.status == ScannerStatus.ERROR
+        lines = self._unevaluated_lines(row)
+        assert lines == [f"no rule was evaluated against {self.DEPLOYMENT}"]
+
+    def test_a_clean_run_is_still_graded_complete(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        from automated_security_helper.core.enums import ScannerStatus
+
+        row = self._row(
+            _scanner(tree, tmp_path),
+            FakePolaris(document=NEGATIVE, exit_code=0),
+            monkeypatch,
+        )
+
+        assert row.status == ScannerStatus.PASSED
+        assert self._unevaluated_lines(row) == []
+
+    def test_the_register_says_what_becomes_of_an_object_no_file_defines(self):
+        reason = PolarisScanner.facets.resource_id.reason
+
+        assert "recorded as unevaluated" in (reason or "")
