@@ -23732,25 +23732,35 @@ def test_the_ggshield_page_names_the_release_the_off_switch_the_key_gate_and_the
 def test_the_ggshield_page_names_the_environment_a_sandboxed_run_gets() -> None:
     """ggshield-plugin.md (Enabling it, the gate).
 
-    Under the scanner sandbox ggshield gets a network, and its environment is the
-    sandbox's allowlist: the fixed names, the ``LC_``, ``ASH_``, ``UV_`` and ``PYTHON``
-    prefixes, the variables ``sandbox.environment`` lists (by default the proxy
-    settings and the certificate bundle paths), and what the scanner declares, the
-    ``GITGUARDIAN_`` prefix and ``GITGUARDIAN_API_KEY`` by name. ``filter_env`` of the
-    sandbox policy builds it. The page does not say the scanner gets only the
-    ``GITGUARDIAN_`` variables.
+    Under the scanner sandbox ggshield gets the network its own declaration asks for
+    (``GgshieldScanner.sandbox_requirements``, ``network=True``), unless a
+    ``sandbox.network_scanners`` list leaves it out: the operator's list replaces
+    every scanner's declaration (``build_scanner_policy``), a list in a config file
+    the scanned tree could have written only takes a network away, and in both cases
+    the scanner is still started, without one (``scope`` says so in one INFO line for
+    the operator's list). Its environment is the sandbox's allowlist: the fixed
+    names, the ``LC_``, ``ASH_``, ``UV_`` and ``PYTHON`` prefixes, the variables
+    ``sandbox.environment`` lists (by default the proxy settings and the certificate
+    bundle paths), and what the scanner declares, the ``GITGUARDIAN_`` prefix and
+    ``GITGUARDIAN_API_KEY`` by name. ``filter_env`` of the sandbox policy builds it.
+    The page does not say the scanner gets only the ``GITGUARDIAN_`` variables, and
+    it does not give the network without that condition.
 
-    Fails before this commit, because the page said that.
+    Fails before this commit, because the page gave the network with no condition.
     """
     assert_on_page(
         GGSHIELD_PLUGIN,
-        "Under `--sandbox` the scanner gets network access and the sandbox's "
-        "environment allowlist (`PATH`, `TZ`, the locale, terminal and color "
-        "settings, `VIRTUAL_ENV`, `JAVA_HOME`, `GEM_HOME`, `GEM_PATH`, "
-        "`SYSTEMROOT`, names starting with `ASH_`, `UV_`, `PYTHON` or `LC_`, and "
-        "the variables `sandbox.environment` lists, by default the proxy settings "
-        "and certificate bundle paths), plus the `GITGUARDIAN_` variables it "
-        "declares, `GITGUARDIAN_API_KEY` by name.",
+        "Under `--sandbox` the scanner gets network access (it declares that it "
+        "needs one, but a `sandbox.network_scanners` list that leaves out "
+        "`ggshield` withholds the network from it: the operator's list replaces "
+        "the declarations, and a list in a config file inside a git checkout or "
+        "the scanned directory can only take a network away; ASH still starts the "
+        "scanner, without a network) and the sandbox's environment allowlist "
+        "(`PATH`, `TZ`, the locale, terminal and color settings, `VIRTUAL_ENV`, "
+        "`JAVA_HOME`, `GEM_HOME`, `GEM_PATH`, `SYSTEMROOT`, names starting with "
+        "`ASH_`, `UV_`, `PYTHON` or `LC_`, and the variables `sandbox.environment` "
+        "lists, by default the proxy settings and certificate bundle paths), plus "
+        "the `GITGUARDIAN_` variables it declares, `GITGUARDIAN_API_KEY` by name.",
     )
 
 
@@ -24306,11 +24316,24 @@ def test_the_kingfisher_page_names_the_pin_the_exit_codes_and_that_validation_is
     # test_kingfisher_scanner_behavior.py.
     assert KingfisherScannerConfigOptions().validate_credentials is False
     # The option's own description says about the sandbox and about an offline scan
-    # what the page says.
+    # what the page says. build_scanner_policy (utils/sandbox/policy.py) gives a
+    # scanner a network from its own declaration, which Kingfisher's strict default
+    # leaves empty, or from the operator's sandbox.network_scanners list when one is
+    # set, so the description names that list beside the sandbox being off by default.
     field = KingfisherScannerConfigOptions.model_fields["validate_credentials"]
     described = field.description or ""
-    assert "grants no network when it is on" in described, described
+    grant_clause = (
+        "grants no network when it is on, unless the operator's "
+        "`sandbox.network_scanners` names `kingfisher`"
+    )
+    assert grant_clause in described, described
     assert "`sandbox.mode` is off by default" in described, described
+    send_clause = (
+        "validation requests go out only when the operator turns validation on, "
+        "the scan is online, and either the sandbox is off or "
+        "`sandbox.network_scanners` names `kingfisher`"
+    )
+    assert send_clause in described, described
     assert "In an offline scan Kingfisher never validates" in described, described
     assert "`kingfisher scan --no-validate` whatever this option says" in (described), (
         described
