@@ -3181,3 +3181,104 @@ class TestAnotherRunsSweep:
             "another run's sweep removed a copy this run was still scanning"
         )
         assert not copy.exists(), "the run did not remove its own copy"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0,
+    reason="root lists every directory, whatever its mode",
+)
+class TestADirectoryTheWalkCannotList:
+    """A directory the user cannot list is named and recorded, and nothing is copied.
+
+    The walk that makes the copy goes on past a directory it cannot list. The scan
+    set's own walk warns of one in the source directory, and no step does for the
+    converted directory, so a copy that lacked the directory looked like a whole one:
+    nothing in ``inputs_not_scanned`` and nothing in the run's warning.
+    """
+
+    @pytest.fixture
+    def unlistable(self, request):
+        """Lock a directory; its mode comes back when the test ends."""
+
+        def lock(directory: Path) -> Path:
+            mode = directory.stat().st_mode & 0o7777
+            request.addfinalizer(lambda: directory.chmod(mode))
+            directory.chmod(0)
+            return directory
+
+        return lock
+
+    def test_one_in_the_converted_target_is_recorded_and_named(
+        self, tree, tmp_path, kics_install, monkeypatch, caplog, unlistable
+    ):
+        """The copy of a converted target lacks the directory, and the run says so."""
+        converted = tmp_path / "out" / "converted"
+        (converted / "pkg" / "open").mkdir(parents=True)
+        (converted / "pkg" / "locked").mkdir()
+        (converted / "x.tf").write_text('resource "aws_s3_bucket" "b" {}\n')
+        (converted / "pkg" / "open" / "ok.tf").write_text(
+            'resource "aws_s3_bucket" "o" {}\n'
+        )
+        (converted / "pkg" / "locked" / "hidden.tf").write_text(
+            'resource "aws_s3_bucket" "h" {}\n'
+        )
+        unlistable(converted / "pkg" / "locked")
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeKics()
+
+        with caplog.at_level(logging.WARNING):
+            _run(scanner, fake, monkeypatch, target=converted, target_type="converted")
+
+        copy = _the_copy(fake)
+        assert sorted(copy["files"]) == ["pkg/open/ok.tf", "x.tf"]
+        assert set(_listed(scanner)) == {"pkg/locked"}
+        reason = _listed(scanner)["pkg/locked"]
+        assert reason.startswith("it could not be listed"), reason
+        (warning,) = _warnings(caplog)
+        assert "'pkg/locked': it could not be listed" in warning
+        assert "1 input of the directory was left out of the copy" in warning
+
+    def test_one_in_the_source_target_is_recorded_and_named(
+        self, tree, tmp_path, kics_install, monkeypatch, caplog, unlistable
+    ):
+        """The record does not change the scanner's status: KICS reports the rest."""
+        (tree / "iac" / "locked").mkdir(parents=True)
+        (tree / "iac" / "locked" / "hidden.tf").write_text(
+            'resource "aws_s3_bucket" "h" {}\n'
+        )
+        unlistable(tree / "iac" / "locked")
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeKics()
+
+        with caplog.at_level(logging.WARNING):
+            report = _run(scanner, fake, monkeypatch)
+
+        assert list(_the_copy(fake)["files"]) == ["main.tf"]
+        assert set(_listed(scanner)) == {"iac/locked"}
+        (warning,) = _warnings(caplog)
+        assert "'iac/locked': it could not be listed" in warning
+        assert _findings(report) == POSITIVE_EXPECTED
+
+    def test_every_one_is_named_once_and_in_path_order(
+        self, tree, tmp_path, kics_install, monkeypatch, caplog, unlistable
+    ):
+        """The staging walks the tree twice and each walk meets each directory, so a
+        directory is one record, and the records are in path order."""
+        names = ["z/locked", "a/b/locked", "m/locked"]
+        for name in names:
+            (tree / name).mkdir(parents=True)
+            (tree / name / "hidden.tf").write_text('resource "aws_s3_bucket" "h" {}\n')
+        for name in names:
+            unlistable(tree / name)
+        scanner = _scanner(tree, tmp_path)
+
+        with caplog.at_level(logging.WARNING):
+            _run(scanner, FakeKics(), monkeypatch)
+
+        recorded = [item["path"] for item in scanner.inputs_not_scanned]
+        assert recorded == ["a/b/locked", "m/locked", "z/locked"]
+        (warning,) = _warnings(caplog)
+        assert "3 inputs of the directory were left out of the copy" in warning
+        positions = [warning.index(repr(name)) for name in recorded]
+        assert positions == sorted(positions), "named in path order"

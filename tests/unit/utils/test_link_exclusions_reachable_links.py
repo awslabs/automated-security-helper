@@ -1040,3 +1040,226 @@ def test_the_function_the_windows_rules_read_says_no_off_windows():
     test makes another host act as Windows by replacing it. This file is skipped on
     Windows, so it answers here for a host that is not."""
     assert link_exclusions.windows_host() is False
+
+
+# ---------------------------------------------------------------------------
+# A directory the walk cannot list
+# ---------------------------------------------------------------------------
+
+from automated_security_helper.utils import get_scan_set
+
+needs_a_user_who_can_be_refused = pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0,
+    reason="root lists every directory, whatever its mode",
+)
+
+
+@pytest.fixture
+def unlistable(request):
+    """Lock a directory; its mode comes back when the test ends."""
+
+    def lock(directory: Path) -> Path:
+        mode = directory.stat().st_mode & 0o7777
+        request.addfinalizer(lambda: directory.chmod(mode))
+        directory.chmod(0)
+        return directory
+
+    return lock
+
+
+def _source_with_a_locked_directory(tmp_path: Path, unlistable) -> Path:
+    """``sub/locked`` cannot be listed, and a link leaving the tree lies in it.
+
+    ``sub/locked/leak`` and ``sub/locked/inner.txt`` are made before the directory is
+    locked, so the walks pass them by. Beside it are ``app.py``, ``sub/ok.txt`` and
+    ``in_dir``, a link inside the tree to ``sub``.
+    """
+    outside = _outside(tmp_path)
+    source = tmp_path / "source"
+    (source / "sub" / "locked").mkdir(parents=True)
+    (source / "app.py").write_text("x = 1\n", encoding="utf-8")
+    (source / "sub" / "ok.txt").write_text("ok\n", encoding="utf-8")
+    (source / "sub" / "locked" / "inner.txt").write_text("hidden\n", encoding="utf-8")
+    (source / "sub" / "locked" / "leak").symlink_to(outside / "file.txt")
+    (source / "in_dir").symlink_to(source / "sub", target_is_directory=True)
+    unlistable(source / "sub" / "locked")
+    return source
+
+
+@needs_a_user_who_can_be_refused
+def test_the_walk_names_a_directory_it_cannot_list(tmp_path, unlistable):
+    """The walk goes on past it, as it always did, and now says which it passed."""
+    source = _source_with_a_locked_directory(tmp_path, unlistable)
+    files: List[str] = []
+    unlisted: List[str] = []
+
+    links = get_scan_set.file_links_leaving_tree(
+        source, all_files=files, unlisted=unlisted
+    )
+
+    assert unlisted == ["sub/locked"]
+    assert sorted(files) == ["app.py", "sub/ok.txt"]
+    assert links == [], "the link in the directory is not found"
+
+
+@needs_a_user_who_can_be_refused
+def test_a_walk_given_no_list_goes_on_as_it_did(tmp_path, unlistable):
+    source = _source_with_a_locked_directory(tmp_path, unlistable)
+    files: List[str] = []
+
+    links = get_scan_set.file_links_leaving_tree(source, all_files=files)
+
+    assert sorted(files) == ["app.py", "sub/ok.txt"]
+    assert links == []
+
+
+@needs_a_user_who_can_be_refused
+def test_a_target_that_cannot_be_listed_is_named_as_a_dot(tmp_path, unlistable):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "app.py").write_text("x = 1\n", encoding="utf-8")
+    unlistable(source)
+    files: List[str] = []
+    unlisted: List[str] = []
+
+    get_scan_set.file_links_leaving_tree(source, all_files=files, unlisted=unlisted)
+
+    assert unlisted == ["."]
+    assert files == []
+
+
+def test_an_entry_whose_type_cannot_be_read_is_named(tmp_path, monkeypatch):
+    """The walk cannot tell a file from a directory there, so it names the entry
+    and not only passes it by: the type test is what raises, as it does on a file
+    system whose listing gives no type."""
+    source = tmp_path / "source"
+    (source / "sub").mkdir(parents=True)
+    (source / "sub" / "ok.txt").write_text("ok\n", encoding="utf-8")
+    (source / "sub" / "odd").write_text("odd\n", encoding="utf-8")
+    real = get_scan_set._entry_is_link_to_directory
+
+    def unreadable(entry):
+        if entry.name == "odd":
+            raise PermissionError("Permission denied")
+        return real(entry)
+
+    monkeypatch.setattr(get_scan_set, "_entry_is_link_to_directory", unreadable)
+    files: List[str] = []
+    unlisted: List[str] = []
+
+    get_scan_set.file_links_leaving_tree(source, all_files=files, unlisted=unlisted)
+
+    assert unlisted == ["sub/odd"]
+    assert files == ["sub/ok.txt"]
+
+
+@needs_a_user_who_can_be_refused
+def test_the_search_names_a_directory_it_cannot_list(tmp_path, unlistable):
+    source = _source_with_a_locked_directory(tmp_path, unlistable)
+    unlisted: List[str] = []
+
+    found = inside_tree_directory_links(source, unlisted=unlisted)
+
+    assert found == {"in_dir": "sub"}
+    assert unlisted == ["sub/locked"]
+
+
+def test_the_search_names_an_entry_it_cannot_read(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    (source / "sub").mkdir(parents=True)
+    (source / "sub" / "odd").write_text("odd\n", encoding="utf-8")
+    real = link_exclusions._entry_is_link_to_directory
+
+    def unreadable(entry):
+        if entry.name == "odd":
+            raise PermissionError("Permission denied")
+        return real(entry)
+
+    monkeypatch.setattr(link_exclusions, "_entry_is_link_to_directory", unreadable)
+    unlisted: List[str] = []
+
+    found = inside_tree_directory_links(source, unlisted=unlisted)
+
+    assert found == {}
+    assert unlisted == ["sub/odd"]
+
+
+@needs_a_user_who_can_be_refused
+def test_links_leaving_target_names_what_it_could_not_list(tmp_path, unlistable):
+    source = _source_with_a_locked_directory(tmp_path, unlistable)
+    (source / "sub" / "leak").symlink_to(tmp_path / "outside" / "file.txt")
+    unlisted: List[str] = []
+
+    found = links_leaving_target(source, unlisted=unlisted)
+
+    assert found == [LinkLeavingTree("sub/leak", False)]
+    assert unlisted == ["sub/locked"]
+
+
+@needs_a_user_who_can_be_refused
+def test_a_link_the_walk_cannot_reach_draws_no_refusal_and_its_directory_is_named(
+    tmp_path, unlistable
+):
+    """The refusal is as it was: a link in a directory the walk cannot list is not
+    found, so a tool that reads every link is not refused for it. What the caller
+    gets now is the directory, to record and name."""
+    source = _source_with_a_locked_directory(tmp_path, unlistable)
+    unlisted: List[str] = []
+
+    refusal = reachable_link_refusal(
+        source, "demo", "why", lambda link, root: True, unlisted=unlisted
+    )
+
+    assert refusal is None
+    assert unlisted == ["sub/locked"]
+
+
+@needs_a_user_who_can_be_refused
+def test_a_link_the_walk_reaches_is_refused_as_before_and_the_directory_is_named_once(
+    tmp_path, unlistable
+):
+    """``in_dir`` leads to ``sub``, so the search through links walks the tree again;
+    it meets the same directory and says nothing of it a second time."""
+    source = _source_with_a_locked_directory(tmp_path, unlistable)
+    (source / "sub" / "leak").symlink_to(tmp_path / "outside" / "file.txt")
+    unlisted: List[str] = []
+
+    refusal = reachable_link_refusal(
+        source,
+        "demo",
+        "demo opens it.",
+        lambda link, root: link.path.startswith("in_dir/"),
+        through_directory_links=True,
+        unlisted=unlisted,
+    )
+
+    expected = link_refusal_text(
+        source, "demo", "sub/leak", "demo opens it.", reached_as="in_dir/leak"
+    )
+    assert refusal == expected
+    assert unlisted == ["sub/locked"]
+
+
+@needs_a_user_who_can_be_refused
+def test_snyk_codes_refusal_names_what_it_could_not_list(tmp_path, unlistable):
+    source = _source_with_a_locked_directory(tmp_path, unlistable)
+    unlisted: List[str] = []
+
+    refusal = links_leaving_refusal(
+        source, "snyk code test", "it uploads.", unlisted=unlisted
+    )
+
+    assert refusal is None
+    assert unlisted == ["sub/locked"]
+
+
+@needs_a_user_who_can_be_refused
+def test_walked_files_names_what_it_could_not_list(tmp_path, unlistable):
+    source = _source_with_a_locked_directory(tmp_path, unlistable)
+    unlisted: List[str] = []
+
+    files, links = link_exclusions.walked_files(source, unlisted=unlisted)
+
+    assert files == ["app.py", "sub/ok.txt"]
+    assert links == []
+    assert unlisted == ["sub/locked"]
