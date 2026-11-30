@@ -15999,7 +15999,7 @@ def test_report_and_merge_read_a_recorded_section_as_the_recording_scan_read_it(
     test adds a second spelling, ``CSV``, that turns csv off and gives it another
     extension. ``ash report --format csv`` and ``ash merge`` of those results, run
     from an empty directory outside the trees, must exit 0 and warn, naming ``'csv'
-    and 'CSV'`` and that ``'csv'`` is read, without the extension's value; ``ash
+    and 'CSV'`` and that ``'csv'`` wins, without the extension's value; ``ash
     merge`` writes ``reports/ash.csv``, the section the scan read. The controls
     record a ``CSV`` that agrees with ``csv``, and no second spelling: no warning.
     """
@@ -16026,7 +16026,7 @@ def test_report_and_merge_read_a_recorded_section_as_the_recording_scan_read_it(
     text = _squeezed(result.stdout + result.stderr)
     warning = _squeezed(
         "The recorded configuration's reporters section holds 'csv' and 'CSV' for one "
-        "plugin; the scan that recorded it read 'csv', so that is read here, not 'CSV'."
+        "plugin; where both set a key, 'csv' wins, and a key only 'CSV' sets is kept."
     )
 
     assert result.returncode == 0, _output_tail(result)
