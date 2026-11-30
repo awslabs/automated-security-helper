@@ -69,8 +69,8 @@ You can customize the ASH execution by modifying the `ash` commands in the build
 build:
   commands:
     - |
-      # The probe's lines from buildspec.yml come first in this block: they set ASH_SCAN_FS.
-      if [ "$ASH_SCAN_FS" = yes ]; then
+      # The probe's lines from buildspec.yml come first in this block: they set SCAN_FS.
+      if [ "$SCAN_FS" = yes ]; then
         ash scan fs --mode container --build-target ci --no-progress --output-dir .ash/ash_output --scanners bandit,semgrep
       else
         ash --mode container --build-target ci --no-progress --output-dir .ash/ash_output --scanners bandit,semgrep

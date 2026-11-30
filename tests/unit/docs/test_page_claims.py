@@ -3947,11 +3947,11 @@ def test_a_container_workspace_scan_marks_or_refuses_its_config_by_where_it_is(
 ) -> None:
     """run-in-a-container.md (The config file), and scale-large-repos.md (Workspaces).
 
-    ``ash scan workspace <file> --mode container``, with the file given as the older
-    ``--workspace`` option, runs against a fake container runtime that records each
-    command it is given, for a workspace inside a git checkout and a ``--config``
-    that grants. A config in another checkout is mounted with its base and marked, so
-    the scan inside limits it; one outside every checkout is mounted and not marked.
+    ``ash scan workspace <file> --mode container`` runs against a fake container
+    runtime that records each command it is given, for a workspace inside a git
+    checkout and a ``--config`` that grants. A config in another checkout is mounted
+    with its base and marked, so the scan inside limits it; one outside every checkout
+    is mounted and not marked.
 
     These are refused with exit code 3 before the runtime is called at all, image build
     included: a config inside the workspace root, one in the checkout around the root,
@@ -4426,9 +4426,12 @@ def test_a_nix_scan_resolves_its_config_on_the_host_before_the_shell_starts(
         pytest.param(["scan", "fs"], "one-directory", id="ash-scan-fs"),
         pytest.param(["scan"], "one-directory", id="ash-scan"),
         pytest.param([], "one-directory", id="ash"),
-        # A workspace has no subject of its own yet, so it keeps `ash scan --workspace`.
+        # The two spellings `ash scan workspace FILE` replaces, then the subject.
         pytest.param(["scan"], "workspace", id="ash-scan-workspace"),
         pytest.param([], "workspace", id="ash-workspace"),
+        pytest.param(
+            ["scan", "workspace"], "workspace", id="ash-scan-workspace-subject"
+        ),
     ],
 )
 @pytest.mark.parametrize(
@@ -4451,7 +4454,7 @@ def test_container_mode_mounts_the_ash_config_file_and_marks_each_file_by_where_
     ``--config`` outside every checkout and ``ASH_CONFIG`` naming a file that extends
     a base beside it. For a one-directory scan of a directory in a git checkout (the
     PATH argument of ``scan fs``, ``--source-dir`` for the others) and a workspace
-    scan in one (``--workspace``, which has no subject of its own yet), the file and
+    scan in one (``scan workspace FILE``, ``--workspace`` for the others), the file and
     its base must be mounted read-only under ``/ash-env-config``,
     and the scan inside must be passed ``--ash-config-from-host
     /ash-env-config/ash.yaml``. Each of the two files must be marked on its own with
@@ -4485,7 +4488,9 @@ def test_container_mode_mounts_the_ash_config_file_and_marks_each_file_by_where_
     runtime = tmp_path / "recording_runtime.py"
     runtime.write_text(_RECORDING_RUNTIME.format(record=str(record)), encoding="utf-8")
     api = str(workspace.parent / "api")
-    if scan == "workspace":
+    if command == ["scan", "workspace"]:
+        target = [str(workspace)]
+    elif scan == "workspace":
         target = ["--workspace", str(workspace)]
     elif command == ["scan", "fs"]:
         target = [api]
@@ -19510,7 +19515,7 @@ _UNWRAPPED = {"COLUMNS": "4096"}
 _REPORT_WITH_A_NUL_IN_THE_OUTPUT_DIR = (
     "import sys\n"
     "from automated_security_helper.cli.entrypoint import main\n"
-    "sys.argv = ['ash', 'report', '--output-dir', 'out\\x00dir']\n"
+    "sys.argv = ['ash', 'results', 'report', '--output-dir', 'out\\x00dir']\n"
     "main()\n"
 )
 

@@ -412,8 +412,8 @@ ash --install-completion
 ```
 
 `ash --show-completion` prints the script instead, to copy it or to put it where you
-keep your shell configuration. Both work for bash, zsh, fish, and PowerShell, and take
-the shell's name (`ash --show-completion bash`) when it cannot be detected.
+keep your shell configuration. Both work for bash, zsh, fish, and PowerShell, and
+detect the shell you run them from.
 
 **`./ash`**, the wrapper that runs ASH in a container on a host with no Python, prints a
 bash completion function of its own. It is generated from the same tables the wrapper

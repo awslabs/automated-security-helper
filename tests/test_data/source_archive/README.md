@@ -58,7 +58,7 @@ git archive --format=zip -o ../git-archive.zip HEAD
 
 Plain `zip` also writes an extended-timestamp field and a Unix owner field into every
 header, and the owner field is the numeric user and group id of the account that ran
-it. `-X` leaves both out, so the two Info-ZIP archives carry no account ids.
+it. `zip -X` leaves both out, so the two Info-ZIP archives carry no account ids.
 
 Tool versions: git 2.50.1, Zip 3.0 (July 5th 2008) and UnZip 6.00 for the checks
 (`unzip -tq`, and `diff -r` of an extraction against the tree). The files are bytes in

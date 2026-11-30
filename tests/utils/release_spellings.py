@@ -26,7 +26,8 @@ import re
 #: ``--only-scanners`` and ``--add-scanners``.
 SUBJECTS_RELEASE = (3, 9, 0)
 
-#: What ``ash scan`` can be told to scan once the subjects exist. ``workspace``, ``image``
+#: What ``ash scan`` takes as a subject in 3.9 (``fs``, ``workspace``), and what it
+#: will take once those subjects land (``image``, ``git``). ``workspace``, ``image``
 #: and ``git`` are no subjects in 3.8, so a page pinned to 3.8 must not name them as
 #: subjects. A workspace is ``ash scan --workspace FILE`` there, and a render for 3.8
 #: writes it that way (scripts/version_template_manager.py).
