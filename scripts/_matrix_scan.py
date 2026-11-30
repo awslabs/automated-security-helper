@@ -245,7 +245,8 @@ LIBC_COLUMNS = (
     ("linux/arm64", "libc_arm64", "Linux arm64 libc", "arm64"),
 )
 
-#: What the config reference calls each operating system in a per-platform default.
+#: What a reader calls each operating system: the config reference in a per-platform
+#: default, and the source sentence of each platform column.
 _CONFIG_LABELS = {"Linux": "Linux", "Darwin": "macOS", "Windows": "Windows"}
 
 YES = "yes"
@@ -309,14 +310,17 @@ _DATABASES_PATTERN = rf"none|{_DATABASE}(?:, {_DATABASE})*"
 
 
 def _platform_column(pair: str, key: str, header: str, os_name: str) -> Column:
+    # The register and the rows key a system by the word ``platform.system()`` returns
+    # (Darwin). A reader sees the word the page uses everywhere else (macOS).
+    label = _CONFIG_LABELS[os_name]
     return Column(
         key=key,
         header=header,
         views=_DOCS_ONLY,
         kind=STATE,
         source=(
-            f"The scanner's own refusal of {os_name}, then whether the facets name a "
-            f"download for {pair}, then the scanner's enabled setting on {os_name}, "
+            f"The scanner's own refusal of {label}, then whether the facets name a "
+            f"download for {pair}, then the scanner's enabled setting on {label}, "
             "then the facets' provisionable platforms. The first that applies is "
             "shown."
         ),
@@ -487,11 +491,13 @@ COLUMNS = (
 INTRO = (
     "One row for every scanner manifest: supported scanners first, then deprecated "
     "ones, then alpha ones, each group by name. A scanner that loads on its own needs "
-    "no setting. Any other scanner loads only when `ash_plugin_modules` lists its "
-    "module. The install columns say how the scanner's tool reaches a machine and "
-    "where it is offered, the platform columns say what ASH declares about running "
-    "the scanner on each operating system and CPU, and the libc columns say which C "
-    "library the downloaded Linux build links."
+    "no entry in `ash_plugin_modules`, and any other scanner loads only when that "
+    "setting lists its module. A platform cell can still read `off by default` for a "
+    "scanner that loads on its own: its configuration turns the scanner off on that "
+    "operating system until you enable it. The install columns say how the scanner's "
+    "tool reaches a machine and where it is offered, the platform columns say what "
+    "ASH declares about running the scanner on each operating system and CPU, and "
+    "the libc columns say which C library the downloaded Linux build links."
 )
 
 #: What each phrase of a state column means, in the order the notes list them. A phrase
