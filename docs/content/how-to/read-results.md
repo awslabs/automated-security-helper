@@ -286,8 +286,8 @@ their own file give fewer of them:
 - actionlint, cfn-guard, cfn-nag, guarddog and npm-audit read their tool's standard
   output, so these reasons do not describe them. A cfn-nag report that holds no SARIF
   run is a template no rule was evaluated against (`not_evaluated`), and a guarddog
-  document with no results object is a failed target (`targets_failed`); neither reads
-  as a scan that found nothing.
+  document with no results object, or with a `risks` that is neither a list nor null,
+  is a failed target (`targets_failed`); neither reads as a scan that found nothing.
 - hadolint reads standard output too, one chunk of Dockerfiles at a time. When no chunk
   can be used it gives `results_empty` if the output is only white space or a
   byte-order mark, `results_no_run` if it holds no run, and `results_unreadable` for
