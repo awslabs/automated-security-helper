@@ -69,7 +69,9 @@ from automated_security_helper.core.scanner_selection import (
     SelectionLayers,
     SelectionOrigin,
     cli_selection_origin,
+    outer_selection_flag,
     refuse_unmet_selection_marker,
+    scan_selection_origin,
     selection_marker,
 )
 from automated_security_helper.core.enums import (
@@ -3416,7 +3418,9 @@ def _committed_entries_this_run_writes(opts: ScanOptions) -> List[Path]:
     * container mode, for a workspace too, clears the output directory on the
       host before the container starts (``_discard_prior_run_artifacts``), and
       the scan inside it cannot ask the host's git, so everything it writes is
-      checked here;
+      checked here; Nix mode clears it on the host before the shell starts, in
+      full for a workspace whether or not ``--use-existing`` is given, so a
+      workspace's root is checked the same way;
     * any other scan starts fresh and writes every results path.
 
     See core/committed_output.py.
@@ -3445,7 +3449,7 @@ def _committed_entries_this_run_writes(opts: ScanOptions) -> List[Path]:
         opts.output_dir,
         _workspace_project_outputs(opts),
         root_files=(*WORKSPACE_ROOT_FILES, *LOG_FILE_NAMES),
-        every_results_path_at_the_root=opts.mode == RunMode.container,
+        every_results_path_at_the_root=opts.mode in (RunMode.container, RunMode.nix),
     )
 
 
@@ -4551,6 +4555,17 @@ def _run_container_mode(
         only_scanners=container_selection.only_scanners,
         add_scanners=container_selection.add_scanners,
         require_scanner_selection=container_selection.marker,
+        # The flag the operator gave, for the scan inside to name its selection by
+        # when the lists above reach it under another one. An image older than this
+        # ASH does not read it and names --scanners for every folded name.
+        outer_selection_flag=_outer_selection_flag(
+            opts,
+            cli_selection_origin(
+                container_selection.only_scanners or None,
+                container_selection.scanners,
+                container_selection.add_scanners,
+            ),
+        ),
         exclude_scanners=opts.excluded_scanners,
         progress=opts.progress,
         output_formats=opts.output_formats,
@@ -5073,7 +5088,19 @@ def _run_nix_mode(
         # did not finish is not read back as a verdict. See utils/inner_run_outcome.py.
         outer_run_id = new_outer_run_id()
         nix_result = run_ash_nix(
-            argv=_nix_inner_argv(opts), debug=opts.debug, outer_run_id=outer_run_id
+            argv=_nix_inner_argv(opts),
+            debug=opts.debug,
+            outer_run_id=outer_run_id,
+            # The legacy names cross as --add-scanners (_nix_inner_argv), so the scan
+            # inside is told the flag the operator gave, to name its selection by.
+            outer_selection_flag=_outer_selection_flag(
+                opts,
+                cli_selection_origin(
+                    opts.only_scanners or None,
+                    [],
+                    [*(opts.scanners or []), *(opts.add_scanners or [])],
+                ),
+            ),
         )
     except NixModeRefused as e:
         # `nix` missing, or the recursion guard. A message and exit 1, not a traceback.
@@ -5329,11 +5356,26 @@ def _selection_origin(opts: ScanOptions) -> SelectionOrigin:
     """Who made the selection, so a SKIPPED row and a selection refusal name it.
 
     The MCP workspace tool sets its own origin; a CLI run is named for the inclusion
-    flag it was given (scanner_selection.cli_selection_origin).
+    flag it was given, and the scan a container or a Nix shell runs for a host is
+    named for the flag the host was given (scanner_selection.scan_selection_origin).
     """
     if opts.selection_origin != "cli":
         return opts.selection_origin
-    return cli_selection_origin(opts.only_scanners, opts.scanners, opts.add_scanners)
+    return scan_selection_origin(opts.only_scanners, opts.scanners, opts.add_scanners)
+
+
+def _outer_selection_flag(opts: ScanOptions, inner: SelectionOrigin) -> Optional[str]:
+    """The flag to hand the scan a container or a Nix shell runs for this one.
+
+    *inner* is the origin that scan reads from the lists it is handed. None when it is
+    this run's own, and for the MCP workspace tool's selection, which no flag names.
+    """
+    if opts.selection_origin != "cli":
+        return None
+    return outer_selection_flag(
+        cli_selection_origin(opts.only_scanners, opts.scanners, opts.add_scanners),
+        inner,
+    )
 
 
 class _ContainerSelection(NamedTuple):

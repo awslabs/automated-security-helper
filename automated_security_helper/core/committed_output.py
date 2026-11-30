@@ -543,8 +543,8 @@ def committed_entries_in_a_workspace_output(
     """The committed entries a workspace scan into *output_dir* would touch.
 
     At the root, *root_files* and :data:`WORKSPACE_ROOT_DIRECTORIES`, or every
-    results path with *every_results_path_at_the_root* (container mode clears
-    them on the host); the spool, :data:`WORKSPACE_SPOOL_DIR_NAME`, and anything
+    results path with *every_results_path_at_the_root* (container and Nix mode
+    clear them on the host); the spool, :data:`WORKSPACE_SPOOL_DIR_NAME`, and anything
     under it; and every results path in each of *project_output_dirs*. One check
     for the CLI and the MCP workspace tool, so that they refuse the same
     workspaces. When git could not answer, one :class:`UnverifiedOutputFilesError`

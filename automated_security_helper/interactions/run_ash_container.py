@@ -67,6 +67,7 @@ from automated_security_helper.core.cancellation import (
     raise_if_cancelled,
     record_tool_pid,
 )
+from automated_security_helper.core.scanner_selection import OUTER_SELECTION_FLAG_ENV
 from automated_security_helper.interactions.container_leftovers import (
     discard_record,
     leftover_records,
@@ -3977,6 +3978,7 @@ CONTAINER_ENV_NOT_PASSED = frozenset(
         "ASH_OFFLINE",
         "ASH_SCAN_SOURCE",
         OUTER_RUN_ID_ENV,
+        OUTER_SELECTION_FLAG_ENV,
         "COLUMNS",
         "LINES",
         # ASH's own settings.
@@ -4816,6 +4818,7 @@ def _assemble_run_command(
     require_scanner_selection: str | None = None,
     log_level: AshLogLevel | str | None = None,
     outer_run_id: str | None = None,
+    outer_selection_flag: str | None = None,
     environment_names: List[str] | None = None,
     env_file: Path | None = None,
     reads: OperatorConfigReads | None = None,
@@ -4854,6 +4857,9 @@ def _assemble_run_command(
             ``--workspace-config``.
         outer_run_id: Handed to the in-container run, which writes it into its
             results file when it completes (utils/inner_run_outcome.py).
+        outer_selection_flag: The flag the host's selection was given as, set for
+            the scan inside when it is handed the names under another flag, so it
+            names that one (scanner_selection.OUTER_SELECTION_FLAG_ENV).
         environment_names: The variables the operator's config files read
             (:func:`operator_environment_names`), passed by name: the runner reads
             each value from its own environment.
@@ -4918,6 +4924,10 @@ def _assemble_run_command(
             cmd.extend(["-e", f"{OUTER_RUN_ID_ENV}={outer_run_id}"])
         else:
             cmd.extend(["-e", OUTER_RUN_ID_ENV])
+    if outer_selection_flag is not None:
+        # By value, through a wrapper or not: a flag's name is no secret, and a
+        # wrapper need not pass this process's environment on.
+        cmd.extend(["-e", f"{OUTER_SELECTION_FLAG_ENV}={outer_selection_flag}"])
 
     # The mounted directory within its repository, worked out here because inside
     # the container it is always /src and git there sees only the mount (see
@@ -5452,6 +5462,7 @@ def run_ash_container(
     add_scanners: List[str] | None = None,
     require_scanner_selection: str | None = None,
     outer_run_id: str | None = None,
+    outer_selection_flag: str | None = None,
     reads: OperatorConfigReads | None = None,
 ):
     """Build and run the ASH container image.
@@ -5494,6 +5505,8 @@ def run_ash_container(
             mounted and forwarded as ``--workspace-config``.
         outer_run_id: Handed to the in-container run, which writes it into its
             results file when it completes (utils/inner_run_outcome.py).
+        outer_selection_flag: Forwarded to the run command; see
+            _assemble_run_command.
         ignore_suppressions: Forwarded to the in-container invocation, so its
             scanners read the files under ignore paths.
 
@@ -5992,6 +6005,7 @@ def run_ash_container(
                     require_scanner_selection=require_scanner_selection,
                     log_level=log_level,
                     outer_run_id=outer_run_id,
+                    outer_selection_flag=outer_selection_flag,
                     environment_names=environment_names,
                     env_file=env_file,
                     reads=reads,
