@@ -54,16 +54,17 @@
   scanned tree still marks the candidates it lists as known, as before, but its
   `plugins_used` and `filters_used` are not applied: the scan runs the plugins
   `scan_settings` names (the default plugins when it names none) with the
-  filters `scan_settings` names. The same holds for a baseline that
-  `baseline_file` names when the file is inside the scanned tree or a git
-  checkout that holds the scan root, or when a config you did not write names
-  it. The scan logs one warning that names the baseline file and what it lists
-  that the scan does not run as listed (plugins that do not run, plugins and
-  filters that run with other parameters, filters that do not apply; a baseline
-  written by `detect-secrets scan` without `--no-verify` is named for its
-  verification filter, which ASH applies only from your own settings), or an
-  INFO line when everything it lists runs as listed. To keep applying a
-  baseline's plugins and filters, set
+  filters `scan_settings` names (detect-secrets' default filters when it names
+  none). The same holds for a baseline that `baseline_file` names when the
+  file is inside the scanned tree or a git checkout that holds the scan root,
+  or when a config you did not write names it. The scan logs one warning that
+  names the baseline file and what it lists that the scan does not run as
+  listed (plugins that do not run, plugins and filters that run with other
+  parameters, filters that do not apply), or an INFO line when everything it
+  lists runs as listed or only its verification filter differs: a baseline
+  written by `detect-secrets scan` without `--no-verify` lists that filter, and
+  ASH applies it only from your own settings. To keep applying a baseline's
+  plugins and filters, set
   `scanners.detect-secrets.options.baseline_file` in your own settings to a
   baseline file outside the scanned tree and any git checkout that holds the
   scan root, and leave `scan_settings.plugins_used` empty. With the scanner
@@ -74,9 +75,16 @@
   warning. To keep a baseline's exclusions without naming it, copy the entries
   you rely on from its `filters_used` into `scan_settings.filters_used`; once
   any filter is listed there, detect-secrets' default filters no longer apply
-  unless you list them too. A scan that no longer skips the files a baseline's
-  exclusions covered reads more of the tree, so a large tree can reach
-  `scan_timeout` or `max_worker_output_mib`.
+  unless you list them too. A baseline the scan reads from an enclosing
+  checkout (a monorepo's, reached through a link) writes its
+  `should_exclude_file` patterns relative to that checkout, so rewrite a copied
+  pattern to be relative to the scanned directory. Leave the verification
+  filter out of that copy: ASH never verifies candidates from a repository's
+  own files, only your own settings (a config file outside every checkout,
+  `ASH_CONFIG` or `--config-overrides`) may name it, and offline mode turns
+  verification off from every source. A scan that no longer skips the files a
+  baseline's exclusions covered reads more of the tree, so a large tree can
+  reach `scan_timeout` or `max_worker_output_mib`.
 - **`ash merge` records the merged run in the scan history.** With
   `global_settings.history.enabled` in the merged configuration (the shards'
   recorded config, with `--config-overrides` applied), the merge appends one run

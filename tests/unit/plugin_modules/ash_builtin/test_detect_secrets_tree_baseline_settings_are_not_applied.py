@@ -21,12 +21,17 @@ standard baseline's ``limit: 4.5`` is no difference), a filter that does not
 apply, and a filter that runs with other parameters. A plugin or a filter the
 baseline lists twice counts as its last entry. A baseline whose plugins and
 filters all run as listed is reported at INFO, and one that lists no plugin and
-no filter is not reported at all.
+no filter is not reported at all. A baseline that differs only in the
+verification filter, which ASH applies only from the operator's own settings, is
+reported at INFO as well: nothing it excludes is lost.
 
 The warning's advice for keeping a baseline's exclusions is to copy the entries
-of its ``filters_used`` into ``scan_settings.filters_used``. It does not point at
+of its ``filters_used`` into ``scan_settings.filters_used``, and it is given only
+when a filter other than the verification filter differs. It does not point at
 ``global_settings.ignore_paths``, whose entries are globs with a reason that drop
-every scanner's findings under their path.
+every scanner's findings under their path. For a baseline the scan reads from the
+directory of an enclosing checkout, the text also says where its patterns are
+written from, because a pattern copied as it is matches nothing.
 """
 
 from __future__ import annotations
@@ -42,8 +47,13 @@ from automated_security_helper.base.plugin_context import PluginContext
 from automated_security_helper.config.default_config import get_default_config
 from automated_security_helper.config.resolve_config import resolve_config
 from automated_security_helper.core.constants import ASH_WORK_DIR_NAME
+from automated_security_helper.plugin_modules.ash_builtin.scanners import (
+    detect_secrets_scanner as scanner_module,
+)
 from automated_security_helper.plugin_modules.ash_builtin.scanners.detect_secrets_scanner import (
     IS_BASELINE_FILE_FILTER,
+    SHOULD_EXCLUDE_FILE_FILTER,
+    WORDLIST_FILTER,
     DetectSecretsScanner,
     DetectSecretsScannerConfig,
     DetectSecretsScannerConfigOptions,
@@ -63,6 +73,7 @@ SECRET_TYPE = "AWS Access Key"  # pragma: allowlist secret
 # keyword detector reads a quoted value assigned to such a name as a secret.
 EXCLUDE_VALUE_FILTER = "detect_secrets.filters.regex.should_exclude_secret"
 EXCLUDE_LINE_FILTER = "detect_secrets.filters.regex.should_exclude_line"
+SEQUENTIAL_FILTER = "detect_secrets.filters.heuristic.is_sequential_string"
 NOT_APPLIED = "plugins and filters were not applied"
 # What the scan runs instead, and what a baseline has to be for its settings to
 # apply; the warning says both, whichever way the baseline was not taken.
@@ -85,6 +96,28 @@ NOT_APPLIED_FILTERS = "filters that do not apply: "
 OTHER_FILTER_PARAMETERS = "filters that run with other parameters: "
 # What the INFO line says of a baseline that lists nothing the scan does not run.
 SAME_AS_THE_RUN = "lists no plugin or filter that the scan does not run as listed"
+# What the warning opens with for a baseline that is the operator's when
+# scan_settings names plugins of its own: that list took precedence.
+PLUGIN_LIST_TOOK_PRECEDENCE = (
+    "is the operator's, but its plugins and filters were not applied: the "
+    "operator's own plugin list (scan_settings.plugins_used) took precedence"
+)
+# What the text says of the filters the scan runs when the configuration lists none.
+DEFAULT_FILTERS_STILL_APPLY = (
+    "detect-secrets' default filters still apply when it lists none"
+)
+# What the text says of the verification filter: ASH policy, not an exclusion to copy.
+NEVER_VERIFIES_FROM_REPOSITORY_FILES = (
+    "ASH never verifies candidates from a repository's own files; only the "
+    "operator's own settings (their config file outside every checkout, "
+    "ASH_CONFIG, or --config-overrides) may name the verification filter, and "
+    "offline mode turns verification off from every source"
+)
+# What the text says of a baseline read from a directory above the scanned one.
+PATTERNS_WRITTEN_RELATIVE_TO = "its patterns are written relative to "
+REWRITE_RELATIVE_TO_THE_SCANNED_DIRECTORY = (
+    "rewrite a pattern you copy so that it is relative to the scanned directory"
+)
 # The warning's advice for keeping a baseline's exclusions: a copy of its filters,
 # and what listing a filter does to the defaults.
 HOW_TO_KEEP_EXCLUSIONS = (
@@ -124,10 +157,11 @@ def _scanner(
     baseline_file: str | None = None,
     scanned_root: Path | None = None,
     scan_settings: DetectSecretsScanSettings | None = None,
+    source_dir: Path | None = None,
 ):
     monkeypatch.chdir(tmp_path)
     context = PluginContext(
-        source_dir=tmp_path,
+        source_dir=source_dir or tmp_path,
         output_dir=tmp_path / "out",
         work_dir=tmp_path / "out" / "converted",
         config=get_default_config(),
@@ -339,7 +373,10 @@ def test_a_trusted_baseline_does_not_replace_the_plugins_the_operator_pinned(
     """A trusted baseline fills in the settings the operator left empty. The
     operator who named plugins has chosen them, and the option's documentation
     gives ``scan_settings`` precedence over the baseline, so neither the
-    baseline's plugins nor its filters are loaded."""
+    baseline's plugins nor its filters are loaded. The exclusions among those
+    filters stop applying, and the operator asked for the baseline, so the scan
+    says so: one warning that opens with the operator's plugin list taking
+    precedence and names what the baseline lists that the scan does not run."""
     operator_dir = tmp_path_factory.mktemp("operator")
     named = operator_dir / "shared.baseline"
     named.write_text(json.dumps(_baseline_document()), encoding="utf-8")
@@ -356,7 +393,50 @@ def test_a_trusted_baseline_does_not_replace_the_plugins_the_operator_pinned(
     assert _plugin_names(scanner) == {"JwtTokenDetector"}
     assert EXCLUDE_VALUE_FILTER not in _filter_paths(scanner)
     assert EXCLUDE_LINE_FILTER not in _filter_paths(scanner)
+    warnings = _not_applied_warnings(caplog)
+    assert len(warnings) == 1, warnings
+    (warning,) = warnings
+    assert PLUGIN_LIST_TOOK_PRECEDENCE in warning
+    assert "shared.baseline" in warning
+    # The baseline is the operator's, so the lead of the other cases is false of it.
+    assert "was not taken as the operator's" not in warning
+    assert sorted(_listed(warning, NOT_RUN)) == [
+        "Base64HighEntropyString",
+        "KeywordDetector",
+    ]
+    assert sorted(_listed(warning, NOT_APPLIED_FILTERS)) == sorted(
+        [EXCLUDE_VALUE_FILTER, EXCLUDE_LINE_FILTER]
+    )
+
+
+def test_a_trusted_baseline_that_lists_what_the_pinned_plugins_run_is_reported_at_info(
+    tmp_path, tmp_path_factory, monkeypatch, caplog
+):
+    """Control: the operator's plugin list took precedence, and the baseline
+    lists nothing the scan does not run as listed, so it is said at INFO, as for
+    any baseline that runs as listed."""
+    named = tmp_path_factory.mktemp("operator") / "shared.baseline"
+    named.write_text(
+        json.dumps(
+            {
+                "version": "1.5.0",
+                "plugins_used": [{"name": "JwtTokenDetector"}],
+                "results": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    pinned = DetectSecretsScanSettings(
+        plugins_used=[DetectSecretsScanSettingsPluginsUsed(name="JwtTokenDetector")]
+    )
+
+    with caplog.at_level(logging.INFO, logger=ASH_LOGGER.name):
+        _scanner(tmp_path, monkeypatch, baseline_file=str(named), scan_settings=pinned)
+
     assert _not_applied_warnings(caplog) == []
+    (info,) = _not_applied_messages(caplog, logging.INFO)
+    assert PLUGIN_LIST_TOOK_PRECEDENCE in info
+    assert SAME_AS_THE_RUN in info
 
 
 def test_a_baseline_outside_the_tree_named_by_a_config_the_operator_did_not_write(
@@ -549,22 +629,27 @@ def test_a_default_baseline_is_named_only_for_its_verification_filter(
 ):
     """Without ``--no-verify``, ``detect-secrets scan`` also writes the
     verification filter. ASH applies that filter only from the operator's own
-    settings, so a baseline in the tree that lists it is warned of, naming that
-    filter and nothing else the scan runs."""
+    settings, so a baseline in the tree that lists it is named for that filter
+    and nothing else the scan runs. That is ASH policy and not a lost exclusion,
+    so it is said at INFO, with the policy in place of advice to copy a filter
+    that would turn verification on."""
     document = _standard_baseline()
     document["filters_used"].append(
         {"path": IS_BASELINE_FILE_FILTER, "filename": ".secrets.baseline"}
     )
     (tmp_path / ".secrets.baseline").write_text(json.dumps(document), encoding="utf-8")
 
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.INFO, logger=ASH_LOGGER.name):
         _scanner(tmp_path, monkeypatch)
 
-    (warning,) = _not_applied_warnings(caplog)
-    assert _listed(warning, NOT_APPLIED_FILTERS) == [VERIFICATION_FILTER]
-    assert NOT_RUN not in warning
-    assert OTHER_PARAMETERS not in warning
-    assert OTHER_FILTER_PARAMETERS not in warning
+    assert _not_applied_warnings(caplog) == []
+    (info,) = _not_applied_messages(caplog, logging.INFO)
+    assert _listed(info, NOT_APPLIED_FILTERS) == [VERIFICATION_FILTER]
+    assert NOT_RUN not in info
+    assert OTHER_PARAMETERS not in info
+    assert OTHER_FILTER_PARAMETERS not in info
+    assert NEVER_VERIFIES_FROM_REPOSITORY_FILES in info
+    assert "copy the entries" not in info
 
 
 def test_the_warning_names_only_the_filters_the_scan_does_not_run(
@@ -1094,3 +1179,443 @@ def test_the_warning_is_one_line_whatever_a_name_holds(tmp_path, monkeypatch, ca
     assert "\r" not in warning
     assert "First\\x0a2026-01-01" in warning
     assert "second\\x0d\\x0aforged.filter" in warning
+
+
+# ---------------------------------------------------------------------------
+# An entry copied from the baseline is no difference
+# ---------------------------------------------------------------------------
+
+
+def _word_list_package_is_installed(monkeypatch) -> None:
+    """The word list filter needs the optional ``pyahocorasick`` package, which this
+    environment may not have. What these tests assert on is the comparison."""
+    monkeypatch.setattr(scanner_module, "_module_importable", lambda name: True)
+
+
+def _tree_baseline_listing(directory: Path, filters: list[dict]) -> None:
+    """A ``.secrets.baseline`` in *directory* that lists the plugin every scan runs
+    as listed, and *filters*."""
+    document = {
+        "version": "1.5.0",
+        "plugins_used": [{"name": "AWSKeyDetector"}],
+        "filters_used": filters,
+        "results": {},
+    }
+    (directory / ".secrets.baseline").write_text(json.dumps(document), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        {"file_name": "words.txt"},
+        {"min_length": 3, "file_name": "words.txt", "file_hash": "0" * 40},
+    ],
+    ids=["file-name-only", "as-detect-secrets-writes-it"],
+)
+def test_a_word_list_filter_copied_exactly_from_the_baseline_is_not_named(
+    tmp_path, monkeypatch, caplog, written
+):
+    """The warning advises copying the entries one relies on from the baseline's
+    ``filters_used`` into ``scan_settings.filters_used``. The scan rewrites the
+    copy before it runs it: a word list's name is made absolute, and its
+    ``min_length`` and ``file_hash`` are filled in. The comparison read the copy as
+    rewritten and the baseline's entry as written, so an exact copy was named as a
+    filter that runs with other parameters on every scan, and following the advice
+    never cleared the warning."""
+    _word_list_package_is_installed(monkeypatch)
+    (tmp_path / "words.txt").write_text("EXAMPLEWORD\n", encoding="utf-8")
+    entry = {"path": WORDLIST_FILTER, **written}
+    _tree_baseline_listing(tmp_path, [entry])
+    copied = DetectSecretsScanSettings(filters_used=[entry])
+
+    with caplog.at_level(logging.INFO, logger=ASH_LOGGER.name):
+        scanner = _scanner(tmp_path, monkeypatch, scan_settings=copied)
+
+    # The premise: the copy is kept, rewritten with the file's absolute name.
+    (kept,) = scanner.config.options.scan_settings.filters_used
+    assert kept.file_name == Path(os.path.realpath(tmp_path / "words.txt")).as_posix()
+    assert _not_applied_warnings(caplog) == []
+    (info,) = _not_applied_messages(caplog, logging.INFO)
+    assert SAME_AS_THE_RUN in info
+
+
+def test_a_word_list_filter_that_names_another_file_is_still_named(
+    tmp_path, monkeypatch, caplog
+):
+    """Control: the baseline's entry is rewritten the way the copy is, so only a
+    real difference is left, here the list the entry names."""
+    _word_list_package_is_installed(monkeypatch)
+    for name in ("words.txt", "other.txt"):
+        (tmp_path / name).write_text("EXAMPLEWORD\n", encoding="utf-8")
+    _tree_baseline_listing(
+        tmp_path, [{"path": WORDLIST_FILTER, "file_name": "words.txt"}]
+    )
+    other = DetectSecretsScanSettings(
+        filters_used=[{"path": WORDLIST_FILTER, "file_name": "other.txt"}]
+    )
+
+    with caplog.at_level(logging.WARNING):
+        _scanner(tmp_path, monkeypatch, scan_settings=other)
+
+    (warning,) = _not_applied_warnings(caplog)
+    assert _listed(warning, OTHER_FILTER_PARAMETERS) == [WORDLIST_FILTER]
+
+
+def test_a_file_filter_copied_exactly_from_the_baseline_is_not_named_for_its_spelling(
+    tmp_path, monkeypatch, caplog
+):
+    """A ``file://`` entry is kept by the scan under the path it resolves to, so
+    one spelled through a link was named as a filter that does not apply even
+    when the operator had copied it exactly."""
+    source = tmp_path / "src"
+    source.mkdir()
+    host = tmp_path / "host"
+    host.mkdir()
+    (host / "mine.py").write_text(
+        "def allow(secret):\n    return False\n", encoding="utf-8"
+    )
+    alias = tmp_path / "alias-of-host"
+    try:
+        alias.symlink_to(host, target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:  # pragma: no cover - Windows
+        pytest.skip(f"symlinks unavailable on this platform: {exc}")
+    spelled = f"file://{(alias / 'mine.py').as_posix()}::allow"
+    _tree_baseline_listing(source, [{"path": spelled}])
+    copied = DetectSecretsScanSettings(filters_used=[{"path": spelled}])
+
+    with caplog.at_level(logging.INFO, logger=ASH_LOGGER.name):
+        scanner = _scanner(
+            tmp_path, monkeypatch, scan_settings=copied, source_dir=source
+        )
+
+    # The premise: the copy is kept under the path the link resolves to.
+    (kept,) = scanner.config.options.scan_settings.filters_used
+    resolved = Path(os.path.realpath(host / "mine.py")).as_posix()
+    assert kept.path == f"file://{resolved}::allow"
+    assert kept.path != spelled
+    assert _not_applied_warnings(caplog) == []
+    (info,) = _not_applied_messages(caplog, logging.INFO)
+    assert SAME_AS_THE_RUN in info
+
+
+# ---------------------------------------------------------------------------
+# The advice fits what differs
+# ---------------------------------------------------------------------------
+
+
+def test_the_advice_to_copy_filters_is_not_given_when_no_filter_differs(
+    tmp_path, monkeypatch, caplog
+):
+    """There is nothing to copy when the baseline's filters all run as listed, so
+    a baseline that differs only in a plugin is told what it takes for its
+    settings to apply, and is not told to copy its filters."""
+    document = _standard_baseline(verification=False)
+    for entry in document["plugins_used"]:
+        if entry["name"] == "Base64HighEntropyString":
+            entry["limit"] = 7.5
+    (tmp_path / ".secrets.baseline").write_text(json.dumps(document), encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING):
+        _scanner(tmp_path, monkeypatch)
+
+    (warning,) = _not_applied_warnings(caplog)
+    assert _listed(warning, OTHER_PARAMETERS) == ["Base64HighEntropyString"]
+    assert WHAT_APPLIES in warning
+    assert "copy the entries" not in warning
+
+
+def test_the_advice_to_copy_filters_never_names_the_verification_filter(
+    tmp_path, monkeypatch, caplog
+):
+    """A baseline written by ``detect-secrets scan`` also lists an exclusion the
+    scan does not apply. The advice to copy filters stays, and the verification
+    filter the same baseline lists is left out of it: copying that one would turn
+    verification on, which sends each candidate secret to the service that issued
+    it, so the text gives ASH's policy for that filter instead."""
+    document = _standard_baseline()
+    document["filters_used"].append(
+        {"path": EXCLUDE_VALUE_FILTER, "pattern": ["PLANTED-FILTER-PATTERN"]}
+    )
+    (tmp_path / ".secrets.baseline").write_text(json.dumps(document), encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING):
+        _scanner(tmp_path, monkeypatch)
+
+    (warning,) = _not_applied_warnings(caplog)
+    assert sorted(_listed(warning, NOT_APPLIED_FILTERS)) == sorted(
+        [VERIFICATION_FILTER, EXCLUDE_VALUE_FILTER]
+    )
+    assert HOW_TO_KEEP_EXCLUSIONS in warning
+    advice = warning[warning.index(HOW_TO_KEEP_EXCLUSIONS) :]
+    assert VERIFICATION_FILTER not in advice
+    assert NEVER_VERIFIES_FROM_REPOSITORY_FILES in warning
+    assert "PLANTED-FILTER-PATTERN" not in warning
+
+
+def test_the_warning_says_the_default_filters_still_apply_when_none_are_listed(
+    tmp_path, monkeypatch, caplog
+):
+    """A configuration that lists no filter is not one that runs none:
+    detect-secrets' default filters still apply, and the text says so instead of
+    "with the configuration's own filters" alone."""
+    (tmp_path / ".secrets.baseline").write_text(
+        json.dumps(_baseline_document()), encoding="utf-8"
+    )
+
+    with caplog.at_level(logging.WARNING):
+        _scanner(tmp_path, monkeypatch)
+
+    (warning,) = _not_applied_warnings(caplog)
+    assert WHAT_RUNS in warning
+    assert DEFAULT_FILTERS_STILL_APPLY in warning
+
+
+def test_the_info_line_says_the_default_filters_still_apply_when_none_are_listed(
+    tmp_path, monkeypatch, caplog
+):
+    document = _standard_baseline(verification=False)
+    (tmp_path / ".secrets.baseline").write_text(json.dumps(document), encoding="utf-8")
+
+    with caplog.at_level(logging.INFO, logger=ASH_LOGGER.name):
+        _scanner(tmp_path, monkeypatch)
+
+    (info,) = _not_applied_messages(caplog, logging.INFO)
+    assert SAME_AS_THE_RUN in info
+    assert WHAT_RUNS in info
+    assert DEFAULT_FILTERS_STILL_APPLY in info
+
+
+def _monorepo_exclusion() -> dict:
+    """The file-exclusion filter ``detect-secrets scan`` writes into a baseline
+    made at the root of a monorepo for the tests of its ``service`` directory."""
+    return {"path": SHOULD_EXCLUDE_FILE_FILTER, "pattern": ["^service/tests/"]}
+
+
+def _monorepo_service(tmp_path: Path) -> tuple[Path, Path]:
+    """``repo/service`` is the scanned directory, and its ``.secrets.baseline`` is
+    a link to the checkout's own, which ``detect-secrets scan`` wrote from
+    ``repo``: its pattern for the tests reads ``^service/tests/``, relative to
+    ``repo`` and not to ``repo/service``."""
+    checkout = tmp_path / "repo"
+    (checkout / ".git").mkdir(parents=True)
+    (checkout / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    service = checkout / "service"
+    (service / "tests").mkdir(parents=True)
+    _tree_baseline_listing(checkout, [_monorepo_exclusion()])
+    try:
+        (service / ".secrets.baseline").symlink_to(Path("..") / ".secrets.baseline")
+    except (OSError, NotImplementedError) as exc:  # pragma: no cover - Windows
+        pytest.skip(f"symlinks unavailable on this platform: {exc}")
+    return checkout, service
+
+
+def test_a_baseline_read_from_an_enclosing_checkout_names_that_directory(
+    tmp_path, monkeypatch, caplog
+):
+    """``detect-secrets scan`` writes a baseline from the directory it runs in, so
+    a monorepo's shared baseline lists ``^service/tests/``. The scan reads it from
+    the checkout's directory, but the patterns of ``scan_settings.filters_used``
+    are matched from the scanned directory, so the advice to copy the filter gave
+    a pattern that matched nothing and left the tests directory in the scan with
+    no message. The warning says where the baseline's patterns are written from,
+    and that a copied pattern has to be rewritten."""
+    checkout, service = _monorepo_service(tmp_path)
+
+    with caplog.at_level(logging.WARNING):
+        scanner = _scanner(tmp_path, monkeypatch, source_dir=service)
+
+    assert scanner._baseline_in_use()
+    assert scanner._baseline_entries_trusted() is False
+    (warning,) = _not_applied_warnings(caplog)
+    where = Path(os.path.realpath(checkout)).as_posix()
+    assert _listed(warning, NOT_APPLIED_FILTERS) == [SHOULD_EXCLUDE_FILE_FILTER]
+    assert f"{PATTERNS_WRITTEN_RELATIVE_TO}{where}" in warning
+    assert REWRITE_RELATIVE_TO_THE_SCANNED_DIRECTORY in warning
+
+
+def test_a_pattern_copied_as_it_is_from_such_a_baseline_is_still_called_out(
+    tmp_path, monkeypatch, caplog
+):
+    """After an exact copy the filter runs as the baseline lists it, so nothing
+    differs, yet ``^service/tests/`` is tested against ``tests/fixture.py`` from
+    the scanned directory and matches nothing. The INFO line says where the
+    pattern was written from."""
+    checkout, service = _monorepo_service(tmp_path)
+    copied = DetectSecretsScanSettings(filters_used=[_monorepo_exclusion()])
+
+    with caplog.at_level(logging.INFO, logger=ASH_LOGGER.name):
+        _scanner(tmp_path, monkeypatch, scan_settings=copied, source_dir=service)
+
+    where = Path(os.path.realpath(checkout)).as_posix()
+    assert _not_applied_warnings(caplog) == []
+    (info,) = _not_applied_messages(caplog, logging.INFO)
+    assert SAME_AS_THE_RUN in info
+    assert f"{PATTERNS_WRITTEN_RELATIVE_TO}{where}" in info
+    assert REWRITE_RELATIVE_TO_THE_SCANNED_DIRECTORY in info
+
+
+@pytest.mark.parametrize(
+    "home", [".", ".ash"], ids=["in-the-scanned-directory", "in-its-ash-directory"]
+)
+def test_a_baseline_read_from_the_scanned_directory_names_no_other_directory(
+    tmp_path, monkeypatch, caplog, home
+):
+    """Control: a baseline in the scanned directory, or in the ``.ash`` directory
+    under it, is read from the scanned directory, so its patterns need no
+    rewriting and the text names no other directory."""
+    directory = tmp_path / home
+    directory.mkdir(exist_ok=True)
+    exclusion = {"path": SHOULD_EXCLUDE_FILE_FILTER, "pattern": ["^tests/"]}
+    _tree_baseline_listing(directory, [exclusion])
+
+    with caplog.at_level(logging.WARNING):
+        _scanner(tmp_path, monkeypatch)
+
+    (warning,) = _not_applied_warnings(caplog)
+    assert _listed(warning, NOT_APPLIED_FILTERS) == [SHOULD_EXCLUDE_FILE_FILTER]
+    assert PATTERNS_WRITTEN_RELATIVE_TO not in warning
+
+
+# ---------------------------------------------------------------------------
+# The model of what detect-secrets applies
+# ---------------------------------------------------------------------------
+
+
+def _warm_the_library_caches() -> None:
+    """Make what detect-secrets caches on first use before a test replaces part of
+    its settings class, so that the stand-in is met by the scanner's comparison
+    and not by the library's own first call."""
+    from detect_secrets.core.plugins.util import (
+        get_mapping_from_secret_type_to_class,
+    )
+    from detect_secrets.settings import get_settings
+
+    get_settings()
+    get_mapping_from_secret_type_to_class()
+
+
+def _settings_class_that_cannot_be_built(self) -> None:
+    raise RuntimeError("the settings class cannot be built")
+
+
+@pytest.mark.parametrize(
+    ("drift", "operator_lists_a_filter"),
+    [("attribute-renamed", True), ("constructor-raises", False)],
+    ids=["a-renamed-attribute", "a-constructor-that-raises"],
+)
+def test_a_filter_model_that_cannot_be_read_does_not_stop_the_scanner_or_its_report(
+    tmp_path, monkeypatch, caplog, drift, operator_lists_a_filter
+):
+    """The comparison reads detect-secrets' ``Settings`` class for the filters it
+    applies, and a release of the library can rename what is read or change how
+    the class is built. That read sits in the report, which runs inside the
+    scanner's constructor, and only a library that is absent was guarded: any
+    other failure left the constructor, and a scanner that cannot be built is
+    left out of the run, for every tree that has a baseline. The scanner is built
+    and the warning is logged, naming what the baseline lists against the filters
+    the configuration lists, as it does for a library that is absent. Which part
+    of the class is read depends on whether the configuration lists a filter, so
+    each failure is paired with the case that reaches it."""
+    from detect_secrets.settings import Settings
+
+    (tmp_path / ".secrets.baseline").write_text(
+        json.dumps(_baseline_document()), encoding="utf-8"
+    )
+    listed = [DetectSecretsScanSettingsFiltersUsed(path=SEQUENTIAL_FILTER)]
+    own = DetectSecretsScanSettings(
+        filters_used=listed if operator_lists_a_filter else []
+    )
+    _warm_the_library_caches()
+    if drift == "attribute-renamed":
+        monkeypatch.delattr(Settings, "DEFAULT_FILTERS")
+    else:
+        monkeypatch.setattr(Settings, "__init__", _settings_class_that_cannot_be_built)
+
+    with caplog.at_level(logging.WARNING):
+        scanner = _scanner(tmp_path, monkeypatch, scan_settings=own)
+
+    assert scanner._baseline_in_use()
+    (warning,) = _not_applied_warnings(caplog)
+    assert _listed(warning, OTHER_PARAMETERS) == ["Base64HighEntropyString"]
+    assert sorted(_listed(warning, NOT_APPLIED_FILTERS)) == sorted(
+        [EXCLUDE_VALUE_FILTER, EXCLUDE_LINE_FILTER]
+    )
+
+
+LIBRARY_SETTINGS = [
+    pytest.param(
+        {
+            "plugins_used": [
+                {"name": "AWSKeyDetector"},
+                {"name": "Base64HighEntropyString", "limit": 5.0},
+            ],
+        },
+        id="no-filter-listed",
+    ),
+    pytest.param(
+        {
+            "plugins_used": [
+                {"name": "KeywordDetector", "keyword_exclude": "example"},
+            ],
+            "filters_used": [
+                {"path": SEQUENTIAL_FILTER},
+                {"path": EXCLUDE_VALUE_FILTER, "pattern": ["^abc"]},
+            ],
+        },
+        id="filters-listed",
+    ),
+    pytest.param(
+        {
+            "plugins_used": [
+                {"name": "Base64HighEntropyString", "limit": 3.0},
+                {"name": "Base64HighEntropyString", "limit": 6.0},
+            ],
+            "filters_used": [
+                {"path": EXCLUDE_VALUE_FILTER, "pattern": ["^first"]},
+                {"path": EXCLUDE_VALUE_FILTER, "pattern": ["^second"]},
+            ],
+        },
+        id="a-name-and-a-path-listed-twice",
+    ),
+]
+
+
+@pytest.mark.parametrize("settings", LIBRARY_SETTINGS)
+def test_the_model_of_the_applied_settings_is_what_detect_secrets_applies(settings):
+    """The comparison models what detect-secrets runs: the filters it keeps
+    (``_applied_filters``) and the plugins it initializes with their parameters,
+    so a baseline's entry is named only when the library would run it
+    differently. The worker hands its settings to ``transient_settings``; each
+    sample is applied through it here, and what the library holds is compared
+    with what the model says. A release of detect-secrets that changes the rules
+    of ``configure_filters`` or ``configure_plugins`` (which filters survive a
+    list, which entry of a repeated name wins, what a plugin's parameters default
+    to) turns the model's drift into this failure and not into a warning that is
+    wrong about what runs. New coverage: the model was never compared with the
+    library."""
+    from detect_secrets.settings import get_plugins, get_settings, transient_settings
+
+    scan_settings = DetectSecretsScanSettings(**settings)
+
+    with transient_settings(settings):
+        library_filters = {
+            path: {key: value for key, value in config.items() if key != "path"}
+            for path, config in get_settings().filters.items()
+        }
+        serialized = [plugin.json() for plugin in get_plugins()]
+    library_plugins = {
+        entry["name"]: {key: value for key, value in entry.items() if key != "name"}
+        for entry in serialized
+    }
+
+    modeled_filters = DetectSecretsScanner._applied_filters(scan_settings.filters_used)
+    defaults = DetectSecretsScanner._plugin_default_parameters()
+    modeled_plugins = {
+        item.name: DetectSecretsScanner._effective_plugin_parameters(
+            defaults, item.name, item.model_dump(exclude_none=True)
+        )
+        for item in scan_settings.plugins_used
+    }
+
+    assert modeled_filters == library_filters
+    assert modeled_plugins == library_plugins
