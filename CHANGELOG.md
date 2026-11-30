@@ -222,8 +222,12 @@
   file that holds anything besides one zip: bytes before, between or after its members,
   an end record that does not match the file (a zip64 locator that places its end record
   anywhere but where it lies is refused in the same words on every Python), or a local
-  header that disagrees with the central directory. A zip that cannot be read is refused
-  in the same words by both, the upload is removed, and the answer names no exception
+  header that disagrees with the central directory. A zip64 archive whose end record
+  disagrees with its zip64 end record (a member count, the directory's size or its
+  offset stated as a value that is neither the zip64 marker nor what the zip64 end
+  record gives) is refused as not a zip too, naming the field and both values. A zip
+  that cannot be read is refused in the same words by both, the upload is removed, and
+  the answer names no exception
   class. The MCP tool descriptions use the 3.9 spellings: `resolve_ash_workspace` and
   `run_ash_workspace_scan` are the MCP equivalents of `ash scan workspace FILE` (they
   said `ash --workspace FILE`), and `set_source_zip_finalize` lists every kind of zip it
@@ -263,7 +267,14 @@
 - **SKIPPED rows and selection refusals name the flag the run used.** A scanner that
   `--only-scanners` or `--add-scanners` leaves out is recorded SKIPPED as `not named by`
   that flag, and the selection refusals name the same flag; `--scanners` and
-  `ASH_SCANNERS` keep their wording. The results schema's `skipped_reason` and
+  `ASH_SCANNERS` keep their wording. A scan in a container or a Nix shell names the flag
+  the host was given, and `ash scan workspace --dry-run` refuses a selection naming the
+  flag the real run names. In container mode, when the operator's `default_scanners`
+  selects nothing, the host hands every name over as `--scanners`, which an image built
+  from any ASH reads, so an image built from an ASH older than this release (a branch or
+  commit `--ash-revision-to-install` names, an image `--no-build` reuses, or a
+  `--custom-containerfile` build) names `--scanners` for `--only-scanners` and
+  `--add-scanners` alike. The results schema's `skipped_reason` and
   `requested_scanners_not_run` descriptions name every flag that fills them.
 - **The off-host reporter messages name the results commands.** The warnings and the
   refusal about an off-host reporter's config-file settings name `ash results report`
@@ -731,6 +742,13 @@
 - Docs: a page pinned to a release before 3.9 now writes `./ash` container-wrapper
   commands in that release's spelling. The container page told 3.8.0 readers to run
   `./ash scan fs --offline`, which 3.8.0 refuses; it now says `./ash scan --offline`.
+- A Nix workspace scan stops before it deletes a file git tracks in its output
+  directory. Nix mode clears the output directory on the host before the shell starts,
+  and for a workspace scan it clears in full, with or without `--use-existing`. The check
+  of committed files made before that clear covered a workspace's root only as far as a
+  workspace scan run on the host writes it, so a committed file under `scanners/`,
+  `analysis/` or `converted/` there was deleted. It now exits 3 naming the file, as
+  container mode does.
 
 ## v3.8.0 (2026-11-12)
 

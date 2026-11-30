@@ -243,7 +243,7 @@ Each `scanner_results` row has:
 | `excluded` | `true` when the run left the scanner out: `--only-scanners`, `--exclude-scanners`, `enabled: false`, `--python-only`, the shard split, or a platform it does not support. |
 | `exit_code` | The tool's exit code, the highest over the targets it ran on, or `null` when no tool ran: a `MISSING` or excluded scanner, one that had nothing to scan, or one that started no tool for its targets. |
 | `missing_reason` | On a `MISSING` row, why: the tool that was not found and where ASH looked, what the scanner's own dependency check reported, that the tool was found only inside the scanned directory, which ASH does not run unless you allow it (see [Tools inside the scanned directory](../docs/advanced-usage.md#tools-inside-the-scanned-directory)), or that the scanner could not be sandboxed. `null` otherwise. |
-| `skipped_reason` | On a `SKIPPED` row, why: the option that left it out, such as `not named by --only-scanners`, or what it had nothing to scan, such as `no CloudFormation template in the scanned files`. `null` otherwise. |
+| `skipped_reason` | On a `SKIPPED` row, why: the option that left it out, such as `not named by --only-scanners`, or what it had nothing to scan, such as `no CloudFormation template in the scanned files`. `null` otherwise. In container mode with no `default_scanners` in the operator's config, an image built from an older ASH names `--scanners` for `--only-scanners` and `--add-scanners` alike. |
 
 <!-- doctest: config kind=ash-output model=automated_security_helper.models.asharp_model.AshAggregatedResults.scanner_results -->
 ```json
