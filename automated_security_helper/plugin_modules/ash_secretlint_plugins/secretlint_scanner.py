@@ -717,13 +717,16 @@ class SecretlintScanner(ScannerPluginBase[SecretlintScannerConfig]):
         if self.dependency_unavailable_reason:
             return False
         found = find_executable(self.command or "secretlint")
-        if not found:
+        # Secretlint is a Node.js program: a copy on PATH with no node to run it is
+        # as missing as no copy, so node is probed on every route.
+        node = find_executable("node")
+        if not found or not node:
             hint = (
                 "`ash dependencies install --config-overrides "
                 "'ash_plugin_modules+=[\"automated_security_helper.plugin_modules."
                 "ash_secretlint_plugins\"]' --tool secretlint`"
             )
-            if not find_executable("node"):
+            if not node:
                 ASH_LOGGER.warning(
                     "secretlint needs Node.js 22 or later, and node was not found in "
                     f"PATH. Install Node.js, then run {hint}."
@@ -732,7 +735,7 @@ class SecretlintScanner(ScannerPluginBase[SecretlintScannerConfig]):
                 ASH_LOGGER.warning(
                     f"secretlint executable not found in PATH. Install it with {hint}."
                 )
-        return found is not None
+        return bool(found and node)
 
 
 __all__ = [
