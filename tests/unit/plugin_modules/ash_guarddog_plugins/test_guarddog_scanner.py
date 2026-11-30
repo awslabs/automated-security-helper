@@ -1773,6 +1773,35 @@ def test_a_scan_whose_risks_is_not_a_list_is_a_failed_target(tmp_path, fake, ris
     assert len(rows) >= 8
 
 
+@pytest.mark.parametrize("risks", RISKS_NOT_A_LIST)
+@pytest.mark.unit
+def test_a_scan_with_errors_and_risks_that_is_not_a_list_fails_on_the_risks(
+    tmp_path, fake, risks
+):
+    """The reading step tests ``risks`` before ``errors``, so a document that has
+    errors and a ``risks`` that is not a list fails its target with the risks reason
+    and never reaches the converter."""
+    repo = _repo(tmp_path)
+    document = _capture("scan_go_go_suspicious.json")
+    document["risks"] = risks
+    document["errors"] = {"rule-x": "yara failed"}
+    fake.overrides[("go", "go_suspicious")] = {
+        "returncode": 0,
+        "stdout": json.dumps(document),
+    }
+    scanner = _scanner(repo, tmp_path)
+
+    with pytest.raises(ScannerError) as raised:
+        scanner.scan(target=repo, target_type="source")
+
+    assert f"go scan of go_suspicious: {NOT_GRADED}" in str(raised.value)
+    assert scanner.targets_failed == 1
+    rows = _rows_on_disk(scanner)
+    # Nothing of the package is reported, at HIGH or at LOW; the others' findings are.
+    assert not [row for row in rows if row[2].startswith("go_suspicious/")]
+    assert len(rows) >= 8
+
+
 @pytest.mark.parametrize(
     "change",
     [
