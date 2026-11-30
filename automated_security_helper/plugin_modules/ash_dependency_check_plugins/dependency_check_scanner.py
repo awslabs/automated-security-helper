@@ -576,7 +576,8 @@ def dependency_check_reads_link(link: LinkLeavingTree, target: Path) -> bool:
     ``node_modules``, ``node_modules/<name>``, ``node_modules/@<scope>/<name>`` and
     the ``package.json`` inside a package, at any depth, below a directory that holds
     a regular ``package.json`` or npm lock file. The chain starts at the first
-    ``node_modules``, in any case, whose parent directory holds one, and a
+    ``node_modules``, in any case, whose parent directory holds one and has no
+    ``node_modules`` or ``bower_components`` in its path, as written, and a
     ``node_modules`` above it, in a directory that holds none, starts no chain. The
     names the analyzers look up (``package.json``, ``node_modules`` and the lock file
     names) are compared without regard to case, since a case-insensitive volume opens
@@ -592,11 +593,14 @@ def dependency_check_reads_link(link: LinkLeavingTree, target: Path) -> bool:
     nodes = [index for index, element in enumerate(folded) if element == NODE_MODULES]
     holders = (*NPM_LOCK_FILES, PACKAGE_MANIFEST)
     # The chain starts at the first node_modules whose parent holds a manifest or lock.
+    # A manifest inside a node_modules or bower_components as written is refused by the
+    # analyzers, so the node_modules beside it starts no chain.
     head = next(
         (
             index
             for index in nodes
-            if _holds_a_file(root.joinpath(*elements[:index]), holders)
+            if not any(name in _NPM_SKIPPED_DIRECTORIES for name in elements[:index])
+            and _holds_a_file(root.joinpath(*elements[:index]), holders)
         ),
         None,
     )
