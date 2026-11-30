@@ -270,6 +270,16 @@ def requirement_name(spec: str) -> str:
         return match.group(0) if match else spec.strip()
 
 
+def _is_own_interpreter_pip_install(parts: Sequence[str]) -> bool:
+    """Whether ``parts`` starts ``<ASH's interpreter> -m pip install``.
+
+    How ``classify_install_command`` recognizes a declared install command that
+    installs into the environment running ASH. It compares strings: nothing is
+    downloaded or run here.
+    """
+    return tuple(parts[:4]) == (sys.executable, "-m", "pip", "install")
+
+
 def classify_install_command(
     argv: Sequence[str], shell: bool = False, tool_key: Optional[str] = None
 ) -> InstallRequest:
@@ -317,7 +327,7 @@ def classify_install_command(
             with_dependencies=with_dependencies,
         )
 
-    if parts[:4] == (sys.executable, "-m", "pip", "install"):
+    if _is_own_interpreter_pip_install(parts):
         return InstallRequest(
             CommandKind.PYTHON_ENV,
             parts,

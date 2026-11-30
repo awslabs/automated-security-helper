@@ -387,6 +387,15 @@ entries:
   span_at_migration:
   - 935
   - 966
+- config: .ash.yaml
+  rule_id: threat-process-download-exec
+  path: automated_security_helper/utils/install_providers.py
+  old_line_start: 280
+  old_line_end: 280
+  symbol: _is_own_interpreter_pip_install
+  span_at_migration:
+  - 273
+  - 280
 - config: .ash/.ash_alpha_plugins.yaml
   rule_id: B104
   path: automated_security_helper/cli/mcp/__init__.py
@@ -563,6 +572,15 @@ entries:
   span_at_migration:
   - 568
   - 639
+- config: .ash/.ash_alpha_plugins.yaml
+  rule_id: threat-process-download-exec
+  path: automated_security_helper/utils/install_providers.py
+  old_line_start: 280
+  old_line_end: 280
+  symbol: _is_own_interpreter_pip_install
+  span_at_migration:
+  - 273
+  - 280
 kept:
 - config: .ash.yaml
   rule_id: threat-filesystem-read
