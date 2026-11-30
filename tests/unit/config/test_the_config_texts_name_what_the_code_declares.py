@@ -28,7 +28,7 @@ import re
 from typing import Dict, Iterable, Iterator, List, Set
 
 import pytest
-from pydantic import ValidationError
+from pydantic import RootModel, ValidationError
 
 from automated_security_helper.base.plugin_config import plugin_config_key
 from automated_security_helper.base.plugin_manifest import resolve_ref
@@ -251,6 +251,47 @@ def test_a_second_spelling_that_is_not_a_mapping_is_dropped_whole(ash_log):
     """The same sentence from the other side: the declared mapping stands."""
     segment = ReporterConfigSegment.model_validate(
         {"csv": {"extension": "txt"}, "CSV": "log"},
+        context={TOLERATE_STORED_CONFIG: []},
+    )
+
+    assert set(_spelling_warnings(ash_log)) == {_NOT_TWO_MAPPINGS_WARNING}
+    assert segment.csv.extension == "txt"
+    assert segment.csv.enabled is True
+
+
+class _Note(RootModel[str]):
+    """A model, and no mapping: it dumps to the text it wraps."""
+
+
+def test_a_declared_model_that_dumps_to_text_is_read_whole(ash_log):
+    """A model counts as the mapping it dumps to, and this one dumps to text.
+
+    So the pair is a mapping and a string, not two mappings, whatever the declared
+    spelling is held as. The merge takes the declared spelling's value whole, so the
+    section is validated from that text alone and, being no mapping, is refused.
+    """
+    with pytest.raises(ValidationError) as refused:
+        ReporterConfigSegment.model_validate(
+            {
+                "csv": _Note("txt"),
+                "CSV": {"extension": "log", "enabled": False},
+            },
+            context={TOLERATE_STORED_CONFIG: []},
+        )
+
+    assert set(_spelling_warnings(ash_log)) == {_NOT_TWO_MAPPINGS_WARNING}
+    refusals = [(error["loc"], error["input"]) for error in refused.value.errors()]
+    assert (("csv",), "txt") in refusals, refusals
+
+
+def test_a_second_spelling_model_that_dumps_to_text_is_dropped_whole(ash_log):
+    """The same sentence from the other side: the declared mapping stands.
+
+    The second spelling is held as a model that dumps to text, so nothing of it is
+    kept beside the mapping.
+    """
+    segment = ReporterConfigSegment.model_validate(
+        {"csv": {"extension": "txt"}, "CSV": _Note("log")},
         context={TOLERATE_STORED_CONFIG: []},
     )
 
