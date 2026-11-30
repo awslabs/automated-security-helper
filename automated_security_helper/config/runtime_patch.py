@@ -1042,15 +1042,20 @@ def config_document_denials(
     document holds as the operator's own reference. ``own_references`` are the
     references a copy of the operator's profile was filled from, each at the
     place the fill read it (``environment_record.fill_environment_references``;
-    ``ResolvedConfigDocument.filled_references``), so the document holds the
-    operator's value there and not one it chose. A reference counts only when
-    ``document_path`` is given and the reference's ``origin`` names that
+    ``ResolvedConfigDocument.filled_references``). The fill puts in the value of
+    every reference the load kept, one a later file wrote over included, so the
+    document holds the operator's value, and not one it chose, only where the
+    reference produced the value ``config`` has there. A reference counts only
+    when ``document_path`` is given and the reference's ``origin`` names that
     document; any other is ignored. The leaf is the operator's own reference when
-    ``config`` recorded exactly one reference text at its place and the
-    document's references at exactly that pointer, in the document's keys, have
-    that text and no other. Two texts at one place, a reference at another place
-    or under another spelling of the section, and a reference inside a list entry
-    never qualify, and the leaf stays refused.
+    ``config`` recorded exactly one reference text at its place, the record of
+    ``config`` itself names a reference with that text there (a value rewrite,
+    which the load makes only for a reference whose value the configuration
+    holds), and the document's references at exactly that pointer, in the
+    document's keys, have that text and no other. Two texts at one place, a
+    reference a later file wrote over, a reference at another place or under
+    another spelling of the section, and a reference inside a list entry never
+    qualify, and the leaf stays refused.
 
     A write at or under a pattern in ``exempt`` is not checked against
     ``denied_paths``, though value patterns still apply to it. A write at or
@@ -1123,8 +1128,9 @@ def config_document_denials(
             # A leaf whose trusted value came from the environment gets no
             # exemption in either comparison: an equal value there is the one
             # oracle a denied field must not answer. Unless the document holds
-            # the operator's own reference there, whose value the fill put in
-            # and the document did not choose.
+            # the operator's own reference there, the one that produced the
+            # trusted value, whose value the fill put in and the document did
+            # not choose.
             environment_read = kind != "key" and _covered(
                 environment_pointers, path, plugin_keys
             )
@@ -1162,33 +1168,57 @@ def _text_written(record: Any) -> str:
     return _bare(written) if isinstance(written, str) else ""
 
 
+class _PlaceTexts(NamedTuple):
+    """The reference texts the trusted config's files wrote at one place."""
+
+    #: Every distinct text, whichever file wrote it: a base's reference that a
+    #: later file wrote over is among them.
+    written: Tuple[str, ...]
+    #: The texts among them that the configuration's own record names for the
+    #: place (a value rewrite of ``_written_references``). The load makes one only
+    #: for a reference whose value the configuration holds there. A reference that
+    #: a later file of the chain, an operator's overlay or a replacing override
+    #: wrote over stays among the reads, so redaction still masks its value, and
+    #: has none.
+    held: FrozenSet[str]
+
+
 def _environment_read_texts(
     config: AshConfig, dump: Dict[str, Any]
-) -> Dict[str, Tuple[str, ...]]:
+) -> Dict[str, _PlaceTexts]:
     """The JSON pointers, in ``dump``'s keys, of the values ``config``'s files read
-    from the environment, each with the distinct texts the files wrote there: the
-    leaves ``config_document_denials``' repeat exemption never applies to, and
-    what could stand for the operator's own reference at each.
+    from the environment, each with the distinct texts the files wrote there and
+    the ones the configuration's record holds there: the leaves
+    ``config_document_denials``' repeat exemption never applies to, and what could
+    stand for the operator's own reference at each.
 
     From the record's value rewrites (``_written_references``) and the
     references the load kept (``_environment_references``), each placed in the
     dump as a runtime patch's pointers name it (config_validator.dumped_path). A
     reference with no place in the dump names no leaf. A base and the file that
-    extends it can both read one field, each with its own text.
+    extends it can both read one field, each with its own text. Only a rewrite
+    says the configuration holds a reference's value at the place, so only its
+    text is ``held``: a reference the load kept for the reads alone, because a
+    later file wrote the place over, is in ``written`` and nowhere else.
     """
     from automated_security_helper.config.config_validator import dumped_path
 
-    found: List[Tuple[Tuple[Any, ...], str]] = []
+    found: List[Tuple[Tuple[Any, ...], str, bool]] = []
     for rewrite in getattr(config, "_written_references", None) or []:
         if getattr(rewrite, "kind", None) == "value":
-            found.append((tuple(rewrite.path), _text_written(rewrite)))
+            found.append((tuple(rewrite.path), _text_written(rewrite), True))
     for reference in getattr(config, "_environment_references", None) or ():
         if not getattr(reference, "key", False):
             found.append(
-                (tuple(getattr(reference, "path", ()) or ()), _text_written(reference))
+                (
+                    tuple(getattr(reference, "path", ()) or ()),
+                    _text_written(reference),
+                    False,
+                )
             )
     texts: Dict[str, List[str]] = {}
-    for path, text in found:
+    held: Dict[str, Set[str]] = {}
+    for path, text, in_the_record in found:
         if not path:
             continue
         at = dumped_path(config, dump, path)
@@ -1199,7 +1229,12 @@ def _environment_read_texts(
             here = texts.setdefault(pointer, [])
             if text not in here:
                 here.append(text)
-    return {pointer: tuple(here) for pointer, here in texts.items()}
+            if in_the_record:
+                held.setdefault(pointer, set()).add(text)
+    return {
+        pointer: _PlaceTexts(tuple(here), frozenset(held.get(pointer, ())))
+        for pointer, here in texts.items()
+    }
 
 
 def _own_reference_texts(
@@ -1233,7 +1268,7 @@ def _own_reference_texts(
 
 def _holds_the_operators_reference(
     pointer: str,
-    environment_texts: Mapping[str, Sequence[str]],
+    environment_texts: Mapping[str, _PlaceTexts],
     own_texts: Mapping[str, AbstractSet[str]],
     plugin_keys: PluginKeys,
 ) -> bool:
@@ -1241,23 +1276,31 @@ def _holds_the_operators_reference(
 
     The trusted config's files wrote exactly one reference text at the place
     ``pointer`` names (``environment_texts``, matched as pointers are equal under
-    every spelling a denial reads: not a pointer above it, nor one below it), and
-    the document's own references at exactly ``pointer`` (``own_texts``) wrote
-    that text and no other. The leaf then holds the value the fill read for that
-    reference, which is the operator's. A place with two texts (a base and the
-    file that extends it each read the field) or none, and a place the document's
-    references name under another spelling, never qualify.
+    every spelling a denial reads: not a pointer above it, nor one below it), the
+    configuration's own record of the place names that text (``held``), and the
+    document's own references at exactly ``pointer`` (``own_texts``) wrote that
+    text and no other. The leaf then holds the value the fill read for the
+    reference that produced the value the configuration has there, which is the
+    operator's.
+
+    The record is what says the reference produced that value. The fill reads
+    every reference the load kept, one a later file wrote over included, and the
+    value of that one is not the configuration's: a leaf that holds it and is not
+    refused answers whether it equals what the later file wrote. So a text that
+    is not ``held`` never qualifies, however it matches. Neither does a place with
+    two texts (a base and the file that extends it each read the field) or none,
+    or one the document's references name under another spelling.
     """
     own = own_texts.get(pointer)
     if not own:
         return False
-    trusted = {
-        text
-        for known, texts in environment_texts.items()
-        if _same_place(known, pointer, plugin_keys)
-        for text in texts
-    }
-    return len(trusted) == 1 and own == trusted
+    written: Set[str] = set()
+    held: Set[str] = set()
+    for known, texts in environment_texts.items():
+        if _same_place(known, pointer, plugin_keys):
+            written.update(texts.written)
+            held.update(texts.held)
+    return len(written) == 1 and own == written and written <= held
 
 
 def _built_in_reporter_names() -> frozenset:
