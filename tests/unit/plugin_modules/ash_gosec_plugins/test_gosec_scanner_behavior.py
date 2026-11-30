@@ -264,9 +264,20 @@ class TestInvocation:
     def test_flags_that_read_config_hide_findings_or_reach_the_network_are_not_passed(
         self, tree, tmp_path, on_path, monkeypatch, flag
     ):
+        converted = tmp_path / "converted"
+        converted.mkdir()
+        (converted / "x.go").write_text("package x\n")
+        scanner = _scanner(tree, tmp_path)
         fake = FakeGosec()
-        _run(_scanner(tree, tmp_path), fake, monkeypatch)
-        assert not any(a == flag or a.startswith(flag + "=") for a in fake.argv)
+        _run(scanner, fake, monkeypatch)
+        _run(scanner, fake, monkeypatch, target=converted, target_type="converted")
+        # The scanner runs over the source and then the converted tree, so the flag
+        # is looked for in every argv gosec was started with, not the first alone.
+        argvs = [call["argv"] for call in fake.calls]
+        assert len(argvs) == 2
+        for argv in argvs:
+            assert argv[0] == "gosec"
+            assert not any(a == flag or a.startswith(flag + "=") for a in argv)
 
     def test_the_converted_target_is_scanned_by_absolute_path(
         self, tree, tmp_path, on_path, monkeypatch
@@ -1047,7 +1058,29 @@ class TestLinks:
     def test_a_link_to_a_file_is_judged_by_its_name_beside_a_go_work(
         self, tree, tmp_path, outside, on_path, monkeypatch
     ):
-        """Control: only a link to a directory is read under any name."""
+        """Only a link to a directory is read under any name: of the two links beside a
+        go.work, the one to a directory is refused, and the one to a file is judged
+        by its name and never named."""
+        self._write(tree, {"go.work": "go 1.22\n"})
+        # No import path can spell ``x@v1``, so the first pass lets it go and the
+        # go.work is looked for. ``pkg/link.txt`` sorts before it, so a rule that read
+        # a link to a file under any name would be the one to name it.
+        self._link(tree, "pkg/link.txt", outside / "notes.txt")
+        self._link(tree, "x@v1", outside / "dir")
+        assert links_leaving_target(tree) == [
+            LinkLeavingTree("pkg/link.txt", False),
+            LinkLeavingTree("x@v1", True),
+        ]
+
+        text = self._refusal(tree, tmp_path, monkeypatch, "x@v1")
+
+        assert "pkg/link.txt" not in text, text
+
+    def test_a_link_to_a_file_alone_is_run_on_beside_a_go_work(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        """Control: the link to a file of the test above, with no link to a directory
+        beside it. Nothing met one, so the go.work is not looked for."""
         self._write(tree, {"go.work": "go 1.22\n"})
         self._link(tree, "pkg/link.txt", outside / "notes.txt")
 
