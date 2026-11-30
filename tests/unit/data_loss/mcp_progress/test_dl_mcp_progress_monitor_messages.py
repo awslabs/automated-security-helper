@@ -9,11 +9,13 @@ of the other scanners must be unchanged.
 import asyncio
 import os
 import re
+import sys
 from unittest.mock import AsyncMock
 
 import pytest
 
 from automated_security_helper.cli.mcp import progress_monitor
+from automated_security_helper.core.resource_management import scan_tracking
 from automated_security_helper.core.resource_management.error_handling import (
     MCPResourceError,
     create_error_response,
@@ -110,6 +112,7 @@ def semgrep_only(document):
 
 
 def assert_siblings_unchanged(messages):
+    assert len(messages) == len(CONTROL)
     assert messages[0] == CONTROL[0]
     assert messages[-1] == CONTROL[2]
 
@@ -411,10 +414,11 @@ def test_a_negative_bucket_is_named_and_the_critical_finding_is_kept(tmp_path, c
         [message for message in messages if not message.startswith("semgrep ")],
         bad_index=None,
     )
-    assert messages[1] == (
+    line = (
         "semgrep completed source scan: 1 critical; "
         "severity count(s) 'low' could not be read"
     )
+    assert messages == [CONTROL[0], line, CONTROL[2]]
     assert_ash_warning_naming(
         capture, str(files["semgrep"]), "'low'", "could not be read"
     )
@@ -430,6 +434,24 @@ def test_a_large_file_is_refused_and_named(tmp_path, capture):
     warnings = client_texts(ctx, "warning")
     assert len(warnings) == 1
     assert "semgrep/source" in warnings[0] and "larger than" in warnings[0]
+    assert_ash_warning_naming(capture, "semgrep/source", "larger than")
+
+
+def test_a_file_of_exactly_the_bound_is_read(tmp_path, capture):
+    # The monitor and the scan tracking views read to one bound, and a file of
+    # exactly that size is within it: it is read and announced, never refused.
+    assert (
+        progress_monitor._MAX_SCANNER_RESULTS_BYTES
+        == scan_tracking._SCANNER_RESULT_FILE_MAX_BYTES
+    )
+    text = padded_to(
+        json_text(MONITOR_DOCUMENTS["semgrep"]),
+        progress_monitor._MAX_SCANNER_RESULTS_BYTES,
+    )
+    ctx, _files = run_monitor(tmp_path, {"semgrep": text})
+    assert progress_messages(ctx) == CONTROL
+    assert client_texts(ctx, "warning") == []
+    assert_no_ash_warning(capture)
 
 
 def test_a_count_name_with_a_lone_surrogate_is_shown_as_an_escape(tmp_path, capture):
@@ -452,6 +474,7 @@ def test_an_undecodable_file_is_left_out_and_said(tmp_path, capture):
     warnings = client_texts(ctx, "warning")
     assert len(warnings) == 1
     assert "semgrep/source" in warnings[0] and "utf-8" in warnings[0]
+    assert_ash_warning_naming(capture, "semgrep/source", "utf-8")
 
 
 def test_a_repeated_key_leaves_out_the_one_file_and_names_it(tmp_path, capture):
@@ -474,6 +497,7 @@ def test_a_truncated_file_is_left_out_and_said(tmp_path, capture):
     assert progress_messages(ctx) == [CONTROL[0], CONTROL[2]]
     warnings = client_texts(ctx, "warning")
     assert len(warnings) == 1 and "semgrep/source" in warnings[0]
+    assert_ash_warning_naming(capture, "semgrep/source")
 
 
 def process_again(tmp_path, completed):
@@ -1055,7 +1079,7 @@ def test_summary_stats_that_are_not_an_object_never_read_as_clean(
         and "summary_stats is a list" in text
         for text in warnings
     )
-    assert "Scan completed with no findings." not in client_texts(ctx, "info")
+    assert client_texts(ctx, "info") == []
     assert_not_echoed(warnings)
     assert_not_echoed(ash_messages(capture))
 
@@ -1069,7 +1093,12 @@ def test_severity_counts_that_are_not_an_object_never_read_as_clean(
         "severity_counts of summary_stats" in text
         for text in client_texts(ctx, "warning")
     )
-    assert "Scan completed with no findings." not in client_texts(ctx, "info")
+    assert client_texts(ctx, "info") == []
+    assert_ash_warning_naming(
+        capture,
+        "Scan completed, but its finding counts could not be read",
+        "severity_counts of summary_stats",
+    )
 
 
 def test_a_negative_count_is_named_and_the_other_counts_stand(
@@ -1095,6 +1124,11 @@ def test_a_negative_total_is_named_and_the_severities_are_summed(
     ctx = complete(monkeypatch, tmp_path, reply)
     assert client_texts(ctx, "info") == ["Scan completed with 1 findings: 1 critical"]
     assert any("total of summary_stats" in t for t in client_texts(ctx, "warning"))
+    assert_ash_warning_naming(
+        capture,
+        "Scan completed, but its finding counts could not be read",
+        "total of summary_stats",
+    )
 
 
 def test_a_reply_total_below_its_buckets_is_named_and_the_buckets_are_counted(
@@ -1149,6 +1183,11 @@ def test_a_text_count_beside_a_total_is_named_and_the_summary_is_kept(
     ctx = complete(monkeypatch, tmp_path, reply)
     assert client_texts(ctx, "info") == ["Scan completed with 4 findings: 1 critical"]
     assert any("'low'" in text for text in client_texts(ctx, "warning"))
+    assert_ash_warning_naming(
+        capture,
+        "Scan completed, but its finding counts could not be read",
+        "'low'",
+    )
 
 
 def test_a_completion_bucket_that_is_a_whole_number_float_is_counted(
@@ -1211,6 +1250,7 @@ def test_a_completion_bucket_in_another_case_is_shown_in_lower_case_and_says_not
     assert_no_ash_warning(capture)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="links need a privilege on Windows")
 def test_a_link_at_a_result_name_is_refused_and_named(tmp_path, capture):
     elsewhere = tmp_path / "elsewhere.json"
     elsewhere.write_text(json_text({"severity_counts": {"critical": 9}}))
@@ -1227,6 +1267,7 @@ def test_a_link_at_a_result_name_is_refused_and_named(tmp_path, capture):
     warnings = client_texts(ctx, "warning")
     assert len(warnings) == 1
     assert "semgrep/source" in warnings[0] and "is a link" in warnings[0]
+    assert_ash_warning_naming(capture, "semgrep/source", "is a link")
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
@@ -1240,3 +1281,4 @@ def test_a_named_pipe_at_a_result_name_is_refused_without_blocking(tmp_path, cap
     assert progress_messages(ctx) == [CONTROL[0], CONTROL[2]]
     warnings = client_texts(ctx, "warning")
     assert len(warnings) == 1 and "not a regular file" in warnings[0]
+    assert_ash_warning_naming(capture, "semgrep/source", "not a regular file")
