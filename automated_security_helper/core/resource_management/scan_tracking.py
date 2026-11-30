@@ -771,6 +771,12 @@ def _read_scanner_result_document(result_file: Path) -> Optional[Dict[str, Any]]
             element,
             f"{element} in {result_file} cannot be read; {consequence}",
         )
+    _report_declared_beyond_the_buckets(
+        result_file,
+        "summary counts beyond the buckets",
+        f"Result file {result_file}",
+        data,
+    )
     return data
 
 
@@ -796,6 +802,65 @@ def _status_of_document(data: Dict[str, Any]) -> Optional[str]:
 _SEVERITY_SUMMARY_KEYS = frozenset({"total", "actionable"})
 
 
+def _declared_beyond_the_buckets(
+    data: Dict[str, Any],
+) -> Optional[Tuple[List[str], int]]:
+    """The summary keys of a ``severity_counts`` that declare findings its buckets
+    do not hold, and how many, or None.
+
+    Read only for a document that records no usable ``finding_count``: a recorded
+    count is the count of the findings, and the buckets are graded against it.
+    What is declared is the largest readable value among the summary keys
+    (``total`` and ``actionable``; the values are never added). What is held is
+    the sum of the readable buckets that are not ``suppressed``, which is how
+    ASH's own ``total`` is made, so a total equal to that sum, or below it,
+    declares nothing beyond the buckets. The keys are named through ``repr``,
+    never by value.
+    """
+    count = data.get("finding_count")
+    if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
+        return None
+    counts = data.get("severity_counts")
+    if not isinstance(counts, dict):
+        return None
+    names: List[str] = []
+    declared: Optional[int] = None
+    held = 0
+    for key, value in counts.items():
+        name = str(key).lower()
+        usable = isinstance(value, int) and not isinstance(value, bool) and value >= 0
+        if name in _SEVERITY_SUMMARY_KEYS:
+            names.append(repr(str(key)))
+            if usable:
+                declared = max(declared or 0, value)
+        elif usable and name != "suppressed":
+            held += value
+    if declared is None or declared <= held:
+        return None
+    return names, declared - held
+
+
+def _report_declared_beyond_the_buckets(
+    path: Path, element: str, where: str, data: Dict[str, Any]
+) -> None:
+    """Name, once per version of *path* and *element*, the findings a total adds
+    beyond the buckets of *data*, which are counted as unknown severity.
+
+    *where* names the document in the text: the file for a per-target document,
+    the scanner's entry in the aggregated results file for that one.
+    """
+    beyond = _declared_beyond_the_buckets(data)
+    if beyond is None:
+        return
+    names, extra = beyond
+    _report_once(
+        path,
+        element,
+        f"{where} records summary count(s) {', '.join(names)} beyond its severity "
+        f"buckets, and {extra} finding(s) were counted as unknown severity",
+    )
+
+
 def _counts_of_document(
     data: Dict[str, Any],
 ) -> Tuple[Optional[int], Optional[Dict[str, int]]]:
@@ -810,7 +875,12 @@ def _counts_of_document(
     The summary fields a severity-count object can carry beside its buckets
     (``total`` and ``actionable``, the totals ``ScannerSeverityCount`` exposes)
     are not buckets: read as one, each added its value under ``unknown``, a
-    finding that does not exist.
+    finding that does not exist. What they declare is read, not dropped: a
+    document that records no ``finding_count`` and declares more findings than
+    its buckets hold has the difference counted under ``unknown``
+    (:func:`_declared_beyond_the_buckets`), as the progress walk and the monitor
+    read it, so a file that records only a total keeps its findings. A total at
+    or below the buckets adds nothing.
     """
     count = data.get("finding_count")
     counts = data.get("severity_counts")
@@ -828,6 +898,9 @@ def _counts_of_document(
                 and name not in _SEVERITY_SUMMARY_KEYS
             ):
                 buckets[name] = buckets.get(name, 0) + value
+        beyond = _declared_beyond_the_buckets(data)
+        if beyond is not None:
+            buckets[UNKNOWN_SEVERITY] = buckets.get(UNKNOWN_SEVERITY, 0) + beyond[1]
     return (
         count
         if isinstance(count, int) and not isinstance(count, bool) and count >= 0
@@ -870,6 +943,11 @@ def _progress_counts_of_document(
     when the aggregated file appears. The same holds for a recorded count
     beside buckets that do not add up to it: the difference lands in
     ``unknown``, where it used to stay in the total and in no bucket.
+
+    A document that records no ``finding_count`` and holds a ``total`` beyond its
+    buckets, or only a ``total``, has the difference in ``unknown`` and in the
+    count: :func:`_counts_of_document` reads it, for this view and for the
+    aggregated one alike.
     """
     findings = _findings_of_document(document)
     recorded_count, recorded_counts = _counts_of_document(document)
@@ -1655,6 +1733,12 @@ def _add_aggregated_scanner_progress(
                     f"{element} of {where} in {results_path} cannot be read; "
                     f"{consequence}",
                 )
+            _report_declared_beyond_the_buckets(
+                results_path,
+                f"summary counts of {where}",
+                f"{where} in {results_path}",
+                scanner_info,
+            )
         if not recorded_counts:
             # An object that names no usable bucket ({} or only unusable
             # values) records nothing, as it does for the per-target file
