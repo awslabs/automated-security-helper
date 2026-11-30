@@ -87,6 +87,13 @@ refused archive leaves the destination as it was.
    zip64 archive, its end record and the locator that places that record where it
    lies, since readers differ in where they look for it; then the end record and its
    comment.
+   The end record of a zip64 archive states each of its four values, the two member
+   counts and the central directory's size and offset, as its marker (0xFFFF for a
+   count, 0xFFFFFFFF for the size and the offset) or as the value the zip64 end
+   record gives, the two forms writers write; one that states anything else is
+   refused, since a reader of the end record alone, as ``zipimport`` before the
+   releases that read the zip64 record is, is handed another directory than the one
+   the scan reads.
    A local header that gives another name (the bytes, or the UTF-8 flag that says how
    they are decoded), compression method, data descriptor flag, CRC-32 or size than
    its central directory entry is refused too, since a reader of the local headers
@@ -309,8 +316,11 @@ _LONGEST_DATA_DESCRIPTOR = len(_DATA_DESCRIPTOR_SIGNATURE) + max(
 _EXTRA_BLOCK_HEAD = struct.Struct("<HH")
 #: The extra field block that gives a member's zip64 sizes and offset.
 _ZIP64_EXTRA = 0x0001
-#: A size in a local header that its zip64 block gives instead.
+#: A four-byte size or offset a zip64 record gives instead: in a local header, its
+#: zip64 block's; in the end record, the zip64 end record's.
 _ZIP64_SIZE_MARKER = 0xFFFFFFFF
+#: A two-byte count in the end record that the zip64 end record gives instead.
+_ZIP64_COUNT_MARKER = 0xFFFF
 #: The Unicode path field (rule 3): a version byte and a CRC-32 before the name.
 _UNICODE_PATH_EXTRA = 0x7075
 _UNICODE_PATH_HEAD = 5
@@ -613,6 +623,31 @@ def _refuse_anything_but_one_zip(
         )
     zip64 = _zip64_end_record(handle, end)
     if zip64 is not None:
+        # The end record states each of its values as the marker or as the zip64
+        # end record's value, the two forms writers write; a reader of the end
+        # record alone reads another directory when it states anything else.
+        if on_this_disk not in (_ZIP64_COUNT_MARKER, zip64[6]):
+            raise _not_a_zip(
+                f"the archive's end record counts {on_this_disk} members on this "
+                f"disk, and its zip64 end record counts {zip64[6]}"
+            )
+        if in_all not in (_ZIP64_COUNT_MARKER, zip64[7]):
+            raise _not_a_zip(
+                f"the archive's end record counts {in_all} members in all, and its "
+                f"zip64 end record counts {zip64[7]}"
+            )
+        if directory_size not in (_ZIP64_SIZE_MARKER, zip64[8]):
+            raise _not_a_zip(
+                "the archive's end record gives its central directory "
+                f"{directory_size} bytes, and its zip64 end record gives it "
+                f"{zip64[8]}"
+            )
+        if directory_offset not in (_ZIP64_SIZE_MARKER, zip64[9]):
+            raise _not_a_zip(
+                "the archive's end record places its central directory at byte "
+                f"{directory_offset}, and its zip64 end record places it at byte "
+                f"{zip64[9]}"
+            )
         on_this_disk, in_all, directory_size, directory_offset = zip64[6:10]
     # zipfile puts the central directory where it lies, before the end records, and
     # takes any difference from where the end record says for bytes the zip was
