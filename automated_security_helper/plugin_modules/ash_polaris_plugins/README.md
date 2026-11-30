@@ -27,7 +27,7 @@ This installs the pinned Polaris release. If `polaris` is already on `PATH`, ASH
 
 The plugin has no options of its own, only the shared ones (`severity_threshold`,
 `scan_timeout`, `offline`). It passes no Polaris config file, and it turns Polaris
-exemptions off (`--disallow-exemptions`), so the scanned tree cannot hide findings with
+exemptions off (`polaris audit --disallow-exemptions`), so the scanned tree cannot hide findings with
 `polaris.fairwinds.com/<check>-exempt` annotations. Use ASH suppressions instead.
 
 ## Links leaving the tree

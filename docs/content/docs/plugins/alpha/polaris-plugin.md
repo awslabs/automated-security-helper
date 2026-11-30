@@ -6,7 +6,6 @@ Runs [Polaris](https://github.com/FairwindsOps/polaris) (Apache-2.0) over the Ku
 
 The scanner is on once its module is listed:
 
-<!-- doctest: illustrative reason="runs a full scan, which needs every scanner installed" -->
 ```yaml
 ash_plugin_modules:
   - automated_security_helper.plugin_modules.ash_polaris_plugins
@@ -27,7 +26,7 @@ A download that does not hash to its pin is refused. If `polaris` is already on 
 
 ## Configuration
 
-The plugin has no options of its own, only the shared ones (`severity_threshold`, `scan_timeout`, `offline`). It passes no Polaris config file, and it turns Polaris exemptions off (`--disallow-exemptions`), so the scanned tree cannot hide findings with `polaris.fairwinds.com/<check>-exempt` annotations. Use ASH suppressions instead.
+The plugin has no options of its own, only the shared ones (`severity_threshold`, `scan_timeout`, `offline`). It passes no Polaris config file, and it turns Polaris exemptions off (`polaris audit --disallow-exemptions`), so the scanned tree cannot hide findings with `polaris.fairwinds.com/<check>-exempt` annotations. Use ASH suppressions instead.
 
 ## Links leaving the tree
 

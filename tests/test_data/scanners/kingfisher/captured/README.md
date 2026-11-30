@@ -10,7 +10,7 @@ kingfisher scan --no-validate --no-update-check --quiet --redact --no-ignore \
 ```
 
 Only the scanned directory's absolute path, the run id and the timings are replaced
-(`/scanned/dir`, an all-zero run id); the snippet is Kingfisher's own `--redact`
+(`/scanned/dir`, an all-zero run id); the snippet is Kingfisher's own `kingfisher scan --redact`
 output, `[REDACTED:<hash>]`, so no secret is in either file. Both files hold the same
 bytes the unit tests used to carry inline; they were moved here so the facets register
 can read them as its corpus.

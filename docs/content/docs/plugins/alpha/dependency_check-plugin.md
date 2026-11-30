@@ -29,7 +29,7 @@ Two things must be true for it to run, and ASH checks both before starting the t
 - **Java.** Dependency-Check is a Java program. With no `java` on `PATH` the scanner is `MISSING`.
 - **Network.** The vulnerability database is downloaded from the NVD. Like `snyk-code`, the scanner is skipped under `--offline` and not run.
 
-`NVD_API_KEY` is optional. Without it Dependency-Check still works, but the first database download is slow and rate limited, and ASH logs a warning. When the variable is set, ASH writes it to a mode 0600 properties file (`nvd.api.key`) in a directory outside the scanned tree that is removed when the run ends, and passes `--propertyfile=<file>`. The key is never on the command line, which ASH logs and the process table shows. The variable is passed through the scanner sandbox by name.
+`NVD_API_KEY` is optional. Without it Dependency-Check still works, but the first database download is slow and rate limited, and ASH logs a warning. When the variable is set, ASH writes it to a mode 0600 properties file (`nvd.api.key`) in a directory outside the scanned tree that is removed when the run ends, and passes `dependency-check --propertyfile=<file>`. The key is never on the command line, which ASH logs and the process table shows. The variable is passed through the scanner sandbox by name.
 
 ## Installing Dependency-Check
 
@@ -43,25 +43,25 @@ Two things must be true for it to run, and ASH checks both before starting the t
 
 ASH runs `dependency-check` from the source directory with the source target as `.`, so the report names files relative to the source. The tool writes absolute `file://` URIs; ASH rewrites those under the source directory to relative paths and leaves any other as it is.
 
-Flags ASH passes, each as one `--flag=value` token:
+Flags ASH passes, each flag and its value as one token joined by an equals sign:
 
-- `--format=SARIF` and `--out=<directory>`: the report, `dependency-check-report.sarif`.
-- `--scan=.`: the target. `--scan` takes its value and has no `--` form.
-- `--disableOssIndex`: OSS Index sends package coordinates to a third party and needs an account, so it is off.
+- `--format=SARIF` and `dependency-check --out=<directory>`: the report, `dependency-check-report.sarif`.
+- `dependency-check --scan=.`: the target. `dependency-check --scan` takes its value and has no `--` form.
+- `dependency-check --disableOssIndex`: OSS Index sends package coordinates to a third party and needs an account, so it is off.
 - `dependency-check --disableMSBuild`: the MSBuild project analyzer, on by default, looks for `Directory.Build.props` and `Directory.Packages.props` in the directory of each `.csproj` and `.vbproj` file and in every parent directory up to the filesystem root, and follows the relative `<Import>` paths in them. That search reads above the scan root and ASH cannot bound it, so the analyzer is off, and .NET project files (`.csproj` and `.vbproj`) are not analyzed.
-- `--disableYarnAudit`, `--disablePnpmAudit`, `--disableBundleAudit`, `--disableMixAudit`, `--disableGolangMod` and `--disableAssembly`: dependency-check starts none of `yarn`, `pnpm`, `bundle-audit`, `mix_audit`, `go` and `dotnet`, the programs those six analyzers run. Each of these six analyzers starts a program of its own, and that program reads its settings and project files from the scanned directory, where ASH cannot bound what they ask of it. What each would have started, and where: ASH runs the tool from the source directory, so the tool's working directory is the source directory.
+- `dependency-check --disableYarnAudit`, `dependency-check --disablePnpmAudit`, `dependency-check --disableBundleAudit`, `dependency-check --disableMixAudit`, `dependency-check --disableGolangMod` and `dependency-check --disableAssembly`: dependency-check starts none of `yarn`, `pnpm`, `bundle-audit`, `mix_audit`, `go` and `dotnet`, the programs those six analyzers run. Each of these six analyzers starts a program of its own, and that program reads its settings and project files from the scanned directory, where ASH cannot bound what they ask of it. What each would have started, and where: ASH runs the tool from the source directory, so the tool's working directory is the source directory.
   - Yarn audit: `yarn --version` in the tool's working directory, then `yarn audit` (`yarn npm audit` from yarn 2) in the directory of each `yarn.lock`.
   - pnpm audit: `pnpm --help` in the tool's working directory, then `pnpm audit` in the directory of each pnpm lock file.
   - Bundler audit: `bundle-audit version` in the tool's temporary directory, then `bundle-audit check` in the directory of each `Gemfile.lock`.
-  - Mix audit: `mix_audit --version` in the tool's temporary directory, then `mix_audit` in the directory of each `mix.lock`. The tool leaves it off until `--enableExperimental`.
-  - Go modules: `go mod edit` in the tool's temporary directory, then `go list -json -m -mod=readonly all` in the directory of each `go.mod`. The tool leaves it off until `--enableExperimental`.
+  - Mix audit: `mix_audit --version` in the tool's temporary directory, then `mix_audit` in the directory of each `mix.lock`. The tool leaves it off until `dependency-check --enableExperimental`.
+  - Go modules: `go mod edit` in the tool's temporary directory, then `go list -json -m -mod=readonly all` in the directory of each `go.mod`. The tool leaves it off until `dependency-check --enableExperimental`.
   - .NET assemblies: `dotnet --info` (only when no dotnet path is set), then `dotnet` on the tool's GrokAssembly helper, once on its own and then over each `.dll` and `.exe`, all in the tool's working directory.
 
   ASH passes all six flags, the two experimental ones included, so a change to the tool's defaults cannot turn them on. The yarn audit, pnpm audit and Bundler audit analyzers are the ones that audit `yarn.lock`, pnpm lock files and `Gemfile.lock`, and the assembly analyzer is the one that analyzes `.dll` and `.exe` files, so those audits and that analysis do not run. The npm analyzers stay on, because they start no program: the npm audit request is listed under [What it sends](#what-it-sends).
-- `--exclude=**/<directory>/**`: ASH's own output directory when it is inside the source tree, so the copies of files ASH converted are not analyzed.
-- `--propertyfile=<file>`: only when `NVD_API_KEY` is set.
+- `dependency-check --exclude=**/<directory>/**`: ASH's own output directory when it is inside the source tree, so the copies of files ASH converted are not analyzed.
+- `dependency-check --propertyfile=<file>`: only when `NVD_API_KEY` is set.
 
-ASH never passes `--failOnCVSS` (ASH rates the findings), `--noupdate`, `--purge`, `--updateonly`, `--suppression`, `--hints`, `--symLink` (the walk would then follow every link), or any flag that names a credential, a database connection or an artifact repository. The other analyzers keep the tool's defaults, so the Maven Central lookups run, and the tool's own `--enableExperimental` analyzers do not.
+ASH never passes `dependency-check --failOnCVSS` (ASH rates the findings), `dependency-check --noupdate`, `dependency-check --purge`, `dependency-check --updateonly`, `dependency-check --suppression`, `dependency-check --hints`, `dependency-check --symLink` (the walk would then follow every link), or any flag that names a credential, a database connection or an artifact repository. The other analyzers keep the tool's defaults, so the Maven Central lookups run, and the tool's own `dependency-check --enableExperimental` analyzers do not.
 
 ## What it sends
 
@@ -118,7 +118,7 @@ With no v3 or v4 score, the CVSS v2 word names the rating: HIGH, MEDIUM or LOW. 
 
 ## Exit status
 
-Without `--failOnCVSS` the tool exits 0 when the run finished, whether or not it found anything. Any other exit code fails the scan even when a report is on disk: 14 means an analyzer did not finish, so the report may be partial, and 11 to 13 are database, report and fatal analysis errors. Tool output is never copied into the scan's errors, because it names the files analyzed; the failure message names the scanner's log file instead.
+Without `dependency-check --failOnCVSS` the tool exits 0 when the run finished, whether or not it found anything. Any other exit code fails the scan even when a report is on disk: 14 means an analyzer did not finish, so the report may be partial, and 11 to 13 are database, report and fatal analysis errors. Tool output is never copied into the scan's errors, because it names the files analyzed; the failure message names the scanner's log file instead.
 
 ## Suppressions
 
@@ -133,11 +133,11 @@ global_settings:
       reason: the vulnerable class is removed from this jar
 ```
 
-Dependency-Check's own suppression files are not read: ASH does not pass `--suppression`, so a file in the scanned tree cannot drop findings before ASH sees them. Package-scoped and symbol-scoped suppressions do not apply.
+Dependency-Check's own suppression files are not read: ASH does not pass `dependency-check --suppression`, so a file in the scanned tree cannot drop findings before ASH sees them. Package-scoped and symbol-scoped suppressions do not apply.
 
 ## Offline and air-gapped use
 
-The tool needs its vulnerability database. ASH passes neither `--noupdate` nor `--data`, so it cannot use a database prepared elsewhere, and under `--offline` the scanner is skipped. A scan that must run without the network needs a change to the plugin that exposes a database directory; none exists today. Online, the database lives where the tool keeps it by default, inside the unpacked release. Whether that location persists between runs under a scanner sandbox that discards writes was not measured; if it does not, every run downloads the database again, and an API key matters more.
+The tool needs its vulnerability database. ASH passes neither `dependency-check --noupdate` nor `dependency-check --data`, so it cannot use a database prepared elsewhere, and under `--offline` the scanner is skipped. A scan that must run without the network needs a change to the plugin that exposes a database directory; none exists today. Online, the database lives where the tool keeps it by default, inside the unpacked release. Whether that location persists between runs under a scanner sandbox that discards writes was not measured; if it does not, every run downloads the database again, and an API key matters more.
 
 ## Limits of this page
 

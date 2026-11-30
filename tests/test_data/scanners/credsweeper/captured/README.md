@@ -16,7 +16,7 @@ The positive input was a directory of three files: `app.py` (two lines that look
 AWS secret key assignment and a password assignment, plus a harmless third line),
 `cfg.yml` (one `api_key:` line) and `clean.py` (one `print`). The tool reported one
 credential, the password at `app.py` line 2; the AWS-shaped line and the `api_key` line
-were not reported, so one capture holds one finding. With `--hashed` the report's `line`,
+were not reported, so one capture holds one finding. With `credsweeper --hashed` the report's `line`,
 `variable` and `value` fields are SHA-256 digests of the fabricated text, not the text. The
 tool wrote the keys in the order rule, severity, confidence, ml_probability and
 `line_data_list`; the repository's pretty-format-json hook rewrote both files with sorted keys and
@@ -25,7 +25,7 @@ tool wrote the keys in the order rule, severity, confidence, ml_probability and
 The negative input was a directory with only `clean.py`; the tool exits 0 and writes an empty
 array (the four bytes `[\n\n]`, which the hook rewrote to `[]`). A run over an empty directory exits 0 and writes no file at all,
 which ASH treats as a failed scan (see the scanner's module header). Exit status was 0 for
-all three runs, as `--no-error` makes it.
+all three runs, as `credsweeper --no-error` makes it.
 
 Facts the captures show and the scanner relies on:
 

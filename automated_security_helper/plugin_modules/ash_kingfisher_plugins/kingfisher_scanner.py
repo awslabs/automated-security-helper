@@ -262,7 +262,7 @@ class KingfisherScannerConfigOptions(ScannerOptionsBase):
                 "`sandbox.mode` is off by default, so validation requests go out "
                 "once the operator turns validation on and the scan is online. In "
                 "an offline scan Kingfisher never validates: ASH passes "
-                "`--no-validate` whatever this option says. "
+                "`kingfisher scan --no-validate` whatever this option says. "
                 f"{SET_BY_THE_OPERATOR} Set by such a config, it is ignored with a "
                 "warning."
             ),

@@ -4,7 +4,7 @@ Real output of `polaris audit` v10.2.6 (linux/amd64, release archive SHA256
 `87856194124409f7f21912775c0d6ac0804061ddaded5b527a1326f1850e9491`), run on 2026-11-25
 from the directory that holds `in/`:
 
-```
+```text
 polaris audit --audit-path=in/pos --format=json --only-show-failed-tests=true \
   --set-exit-code-on-danger=true --disallow-exemptions=true --output-file=pos.json
 polaris audit --audit-path=in/neg --format=json --only-show-failed-tests=true \

@@ -23381,8 +23381,12 @@ def test_the_dependency_check_page_lists_the_six_analyzers_that_start_a_program(
     assert "--disableNodeAudit" not in argv, argv
     assert_on_page(
         DEPENDENCY_CHECK_PLUGIN,
-        "`--disableYarnAudit`, `--disablePnpmAudit`, `--disableBundleAudit`, "
-        "`--disableMixAudit`, `--disableGolangMod` and `--disableAssembly`: "
+        "`dependency-check --disableYarnAudit`, "
+        "`dependency-check --disablePnpmAudit`, "
+        "`dependency-check --disableBundleAudit`, "
+        "`dependency-check --disableMixAudit`, "
+        "`dependency-check --disableGolangMod` and "
+        "`dependency-check --disableAssembly`: "
         "dependency-check starts none of `yarn`, `pnpm`, `bundle-audit`, `mix_audit`, "
         "`go` and `dotnet`, the programs those six analyzers run. Each of these six "
         "analyzers starts a program of its own, and that program reads its settings "
@@ -23408,12 +23412,12 @@ def test_the_dependency_check_page_lists_the_six_analyzers_that_start_a_program(
         (
             "Mix audit: `mix_audit --version` in the tool's temporary directory, then "
             "`mix_audit` in the directory of each `mix.lock`. The tool leaves it off "
-            "until `--enableExperimental`."
+            "until `dependency-check --enableExperimental`."
         ),
         (
             "Go modules: `go mod edit` in the tool's temporary directory, then `go "
             "list -json -m -mod=readonly all` in the directory of each `go.mod`. The "
-            "tool leaves it off until `--enableExperimental`."
+            "tool leaves it off until `dependency-check --enableExperimental`."
         ),
         (
             ".NET assemblies: `dotnet --info` (only when no dotnet path is set), then "
@@ -23812,7 +23816,7 @@ def test_the_kics_page_names_the_flags_the_exit_rule_and_the_severity_table(
         "ASH also removes `SENTRY_DSN` from the environment it gives KICS, because "
         "KICS' Sentry client falls back to that variable.",
     )
-    assert_on_page(KICS_PLUGIN, "ASH passes `--disable-full-descriptions`.")
+    assert_on_page(KICS_PLUGIN, "ASH passes `kics scan --disable-full-descriptions`.")
     assert_on_page(
         KICS_PLUGIN,
         "KICS has no switch for this one, so ASH sets `KICS_DESCRIPTIONS_ENDPOINT` to "
@@ -24029,7 +24033,7 @@ def test_the_kingfisher_page_names_the_pin_the_exit_codes_and_that_validation_is
     assert_on_page(
         KINGFISHER_PLUGIN,
         "Set in a config inside one, it is ignored with a warning and Kingfisher "
-        "still runs with `--no-validate`.",
+        "still runs with `kingfisher scan --no-validate`.",
     )
     assert_on_page(
         KINGFISHER_PLUGIN,
@@ -24044,16 +24048,16 @@ def test_the_kingfisher_page_names_the_pin_the_exit_codes_and_that_validation_is
         "The scanner sandbox grants Kingfisher no network when it is on, and "
         "`sandbox.mode` is off by default, so validation requests go out once the "
         "operator turns validation on and the scan is online. In an offline scan "
-        "Kingfisher never validates: ASH passes `--no-validate` whatever "
-        "`validate_credentials` says.",
+        "Kingfisher never validates: ASH passes `kingfisher scan --no-validate` "
+        "whatever `validate_credentials` says.",
     )
     assert_on_page(
         KINGFISHER_PLUGIN,
         "Validation needs network access to each credential's issuer, so it never "
         "runs in an offline scan: under `ash scan --offline`, with "
         "`ASH_OFFLINE=YES`, or with `scanners.kingfisher.options.offline: true`, "
-        "ASH passes `--no-validate` whatever `validate_credentials` says, and one "
-        "INFO line in the scan log says the option was not used.",
+        "ASH passes `kingfisher scan --no-validate` whatever `validate_credentials` "
+        "says, and one INFO line in the scan log says the option was not used.",
     )
     from automated_security_helper.config.ash_config import ALWAYS_DENIED_PATHS
     from automated_security_helper.plugin_modules.ash_kingfisher_plugins.kingfisher_scanner import (
@@ -24083,7 +24087,9 @@ def test_the_kingfisher_page_names_the_pin_the_exit_codes_and_that_validation_is
     assert "grants no network when it is on" in described, described
     assert "`sandbox.mode` is off by default" in described, described
     assert "In an offline scan Kingfisher never validates" in described, described
-    assert "`--no-validate` whatever this option says" in described, described
+    assert "`kingfisher scan --no-validate` whatever this option says" in (described), (
+        described
+    )
     scanner, source, report = _alpha_scanner(KingfisherScanner, tmp_path)
     argv = scanner._build_arguments(source, report)
     assert argv[:2] == ["kingfisher", "scan"], argv

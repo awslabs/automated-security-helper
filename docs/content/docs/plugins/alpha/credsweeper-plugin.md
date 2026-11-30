@@ -37,7 +37,7 @@ ash dependencies install --config-overrides 'ash_plugin_modules+=["automated_sec
 
 ## What is scanned
 
-**Links leaving the tree**: CredSweeper skips every link while it walks, to a file or to a directory, so ASH gives it no exclusion for one and does not refuse a directory that holds one, except on Windows (below). ASH passes a directory as `--path`, never a file, because a file named there is read even when it is a link. On Windows a junction, which is a link to a directory, is not a link to the check CredSweeper makes, and the `os.walk` of Python 3.10 and 3.11 enters it, and the interpreter ASH asks uv for can be 3.11. So there ASH does not run CredSweeper on a directory that holds a link to a directory leaving it: CredSweeper is then `ERROR`, the error names the link, and it is not started. Remove the link, or exclude CredSweeper for that scan. A link to a file is still skipped. This is read from the source of CredSweeper 1.19.7, not measured with a run, and the Windows rule was not run on Windows.
+**Links leaving the tree**: CredSweeper skips every link while it walks, to a file or to a directory, so ASH gives it no exclusion for one and does not refuse a directory that holds one, except on Windows (below). ASH passes a directory as `credsweeper --path`, never a file, because a file named there is read even when it is a link. On Windows a junction, which is a link to a directory, is not a link to the check CredSweeper makes, and the `os.walk` of Python 3.10 and 3.11 enters it, and the interpreter ASH asks uv for can be 3.11. So there ASH does not run CredSweeper on a directory that holds a link to a directory leaving it: CredSweeper is then `ERROR`, the error names the link, and it is not started. Remove the link, or exclude CredSweeper for that scan. A link to a file is still skipped. This is read from the source of CredSweeper 1.19.7, not measured with a run, and the Windows rule was not run on Windows.
 
 CredSweeper is handed the whole target and walks it itself. Its rules and its model ship in the package. A finding is reported at the file and line. ASH passes `credsweeper --hashed`, so the report the tool writes holds no credential text, and ASH never reads the matched line or value: the SARIF snippet is always `REDACTED`.
 
@@ -65,14 +65,13 @@ ASH does not expose CredSweeper's own config, rules, ML threshold, deny list or 
 
 ## How ASH runs it
 
-Each option is one `--flag=value` token:
+Each option and its value are one token, joined by an equals sign:
 
-<!-- doctest: config kind=other reason="the argv ASH builds, not an ASH configuration" -->
 ```text
 credsweeper --path=. --save-json=<results>/source/credsweeper.json --no-stdout --no-color --no-progress --hashed --no-error
 ```
 
-`--no-error` keeps the exit code at 0 whether or not credentials are found, because CredSweeper uses 1 both for "found credentials" (with `--error`) and for a failed scan. A run that exits with anything other than 0 fails the scan, even if a report is on disk.
+`credsweeper --no-error` keeps the exit code at 0 whether or not credentials are found, because CredSweeper uses 1 both for "found credentials" (with `credsweeper --error`) and for a failed scan. A run that exits with anything other than 0 fails the scan, even if a report is on disk.
 
 ## Severity
 

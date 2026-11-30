@@ -19,7 +19,7 @@ listed below). The scanner tests read them in `tests/unit/plugin_modules/ash_kic
 The argv the scanner builds, run from inside the fixture directory, with `<assets>` the
 directory holding `queries` and `libraries` and `<out>` the report directory:
 
-```
+```text
 kics scan --no-progress --no-color --silent --disable-secrets \
   --disable-full-descriptions --ignore-on-exit=results --exclude-gitignore \
   --report-formats=json,sarif --output-name=kics --output-path=<out> \
@@ -34,13 +34,13 @@ passes it with `--config`, so KICS reads no `kics.config` from the scanned direc
 
 The scanner runs KICS with the environment `kics_environment` builds: the parent's,
 without `SENTRY_DSN` and every `KICS_*` name, and with `DISABLE_CRASH_REPORT=false` and
-`KICS_DESCRIPTIONS_ENDPOINT=http://127.0.0.1:9`. With `--disable-full-descriptions` it
+`KICS_DESCRIPTIONS_ENDPOINT=http://127.0.0.1:9`. With `kics scan --disable-full-descriptions` it
 turns off the three requests KICS makes on its own (the scanner module's "What KICS
 sends" lists them).
 
 ## What the captures ran with
 
-Both captures ran the argv above without `--disable-full-descriptions`, with `--config`
+Both captures ran the argv above without `kics scan --disable-full-descriptions`, with `--config`
 naming a file called `stub.json` (the argv in `../transcripts.json` shows it) instead of
 `kics-no-config.json`, and both exited 0. The file held `{}`, as the scanner's does. ASH
 added the flag and the environment after the captures, so no capture used either.

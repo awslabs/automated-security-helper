@@ -40,12 +40,12 @@ Every run carries these flags, none of them configurable except where the valida
 
 | Flag | Why |
 |---|---|
-| `--no-validate` | Kingfisher checks each finding against the provider's live API by default, which sends the candidate credential to a third party. See [Live validation](#live-validation). |
-| `--no-update-check` | Kingfisher does not look for a newer release itself. |
+| `kingfisher scan --no-validate` | Kingfisher checks each finding against the provider's live API by default, which sends the candidate credential to a third party. See [Live validation](#live-validation). |
+| `kingfisher scan --no-update-check` | Kingfisher does not look for a newer release itself. |
 | `--quiet` | No progress output. |
-| `--redact` | Secrets are hashed in the report. |
-| `--no-ignore` | Inline ignore directives in the scanned files hide nothing from ASH, where suppressions are reported and counted. |
-| `--git-history=none` | Scan the working tree, not commit history. |
+| `kingfisher scan --redact` | Secrets are hashed in the report. |
+| `kingfisher scan --no-ignore` | Inline ignore directives in the scanned files hide nothing from ASH, where suppressions are reported and counted. |
+| `kingfisher scan --git-history=none` | Scan the working tree, not commit history. |
 | `--format=sarif --output=<file>` | SARIF is the format ASH reads. Kingfisher's own help marks it experimental. |
 
 Kingfisher does not read a `kingfisher.yaml` unless it is given `--config`, which ASH never passes, so the scanned repository does not choose the rules.
@@ -72,7 +72,7 @@ scanners:
 
 Validation is Kingfisher's default: it contacts the issuer of each credential it matched (a cloud provider, a SaaS API) to see whether the credential works. ASH turns it off, because that sends what may be a live secret from the scanned tree to a third party, and the scanned repository must not be able to cause that.
 
-`validate_credentials: true` removes `--no-validate`. Like the options of the other community plugins that widen what a scan does, it is used only when the operator sets it, with `--config-overrides` or in a config file outside every git checkout and the scanned directory. Set in a config inside one, it is ignored with a warning and Kingfisher still runs with `--no-validate`. An MCP client cannot configure Kingfisher at all: its whole section, `/scanners/kingfisher/**`, is denied to every client, as for each scanner that can send data off the host. For a client the outcome is a refusal: the denial refuses its setting first, so the setting never reaches the scanner's own clause that ignores it with a warning, which stays as a second layer. The scanner sandbox grants Kingfisher no network when it is on, and `sandbox.mode` is off by default, so validation requests go out once the operator turns validation on and the scan is online. In an offline scan Kingfisher never validates: ASH passes `--no-validate` whatever `validate_credentials` says.
+`validate_credentials: true` removes `kingfisher scan --no-validate`. Like the options of the other community plugins that widen what a scan does, it is used only when the operator sets it, with `--config-overrides` or in a config file outside every git checkout and the scanned directory. Set in a config inside one, it is ignored with a warning and Kingfisher still runs with `kingfisher scan --no-validate`. An MCP client cannot configure Kingfisher at all: its whole section, `/scanners/kingfisher/**`, is denied to every client, as for each scanner that can send data off the host. For a client the outcome is a refusal: the denial refuses its setting first, so the setting never reaches the scanner's own clause that ignores it with a warning, which stays as a second layer. The scanner sandbox grants Kingfisher no network when it is on, and `sandbox.mode` is off by default, so validation requests go out once the operator turns validation on and the scan is online. In an offline scan Kingfisher never validates: ASH passes `kingfisher scan --no-validate` whatever `validate_credentials` says.
 
 With validation on, Kingfisher exits 205 when a credential is confirmed live; ASH treats that as a successful scan, as it does 0 (nothing found) and 200 (something found).
 
@@ -108,7 +108,7 @@ Package-scoped and symbol-scoped suppressions do not apply: no Kingfisher findin
 
 ## Offline and air-gapped use
 
-With `--no-validate` and `--no-update-check`, Kingfisher reads only the files it is given and its rules are compiled into the binary, so a scan with validation off behaves the same offline. Install it before going offline. Validation needs network access to each credential's issuer, so it never runs in an offline scan: under `ash scan --offline`, with `ASH_OFFLINE=YES`, or with `scanners.kingfisher.options.offline: true`, ASH passes `--no-validate` whatever `validate_credentials` says, and one INFO line in the scan log says the option was not used.
+With `kingfisher scan --no-validate` and `kingfisher scan --no-update-check`, Kingfisher reads only the files it is given and its rules are compiled into the binary, so a scan with validation off behaves the same offline. Install it before going offline. Validation needs network access to each credential's issuer, so it never runs in an offline scan: under `ash scan --offline`, with `ASH_OFFLINE=YES`, or with `scanners.kingfisher.options.offline: true`, ASH passes `kingfisher scan --no-validate` whatever `validate_credentials` says, and one INFO line in the scan log says the option was not used.
 
 ## License
 

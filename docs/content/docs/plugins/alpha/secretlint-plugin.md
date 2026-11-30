@@ -36,11 +36,11 @@ Secretlint is a Node.js tool and requires Node.js 22 or later. The ASH container
 
 Secretlint is handed the glob `**/*` from the source directory (an absolute glob for a converted target) and walks it itself. ASH passes:
 
-- `--secretlintrcJSON` with the recommended preset, so a `.secretlintrc.*` in the scanned tree is never looked up. Without it, Secretlint searches from the working directory upward for one, and the scanned repository would choose the rules.
-- `--no-gitignore`, so files a `.gitignore` lists, where credentials often sit, are scanned.
-- `--output`, `--format=@secretlint/secretlint-formatter-sarif`, `--no-color` and `--no-terminalLink`.
+- `secretlint --secretlintrcJSON` with the recommended preset, so a `.secretlintrc.*` in the scanned tree is never looked up. Without it, Secretlint searches from the working directory upward for one, and the scanned repository would choose the rules.
+- `secretlint --no-gitignore`, so files a `.gitignore` lists, where credentials often sit, are scanned.
+- `--output`, `secretlint --format=@secretlint/secretlint-formatter-sarif`, `--no-color` and `secretlint --no-terminalLink`.
 
-Secretlint masks secret values in its messages by default, and ASH never passes `--no-maskSecrets`. ASH's own output directory sits inside the source tree by default, so Secretlint reads it; ASH drops every result under it, except for a file the repository committed there. Secretlint makes no network calls while scanning.
+Secretlint masks secret values in its messages by default, and ASH never passes `secretlint --no-maskSecrets`. ASH's own output directory sits inside the source tree by default, so Secretlint reads it; ASH drops every result under it, except for a file the repository committed there. Secretlint makes no network calls while scanning.
 
 ## Configuration
 

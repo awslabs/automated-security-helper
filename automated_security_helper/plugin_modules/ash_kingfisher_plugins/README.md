@@ -44,7 +44,7 @@ scanners:
       severity_threshold: null
 ```
 
-In an offline scan (`ash scan --offline`, `ASH_OFFLINE=YES`, or `scanners.kingfisher.options.offline: true`) Kingfisher never validates: ASH passes `--no-validate` whatever `validate_credentials` says, and one INFO line in the scan log says the option was not used.
+In an offline scan (`ash scan --offline`, `ASH_OFFLINE=YES`, or `scanners.kingfisher.options.offline: true`) Kingfisher never validates: ASH passes `kingfisher scan --no-validate` whatever `validate_credentials` says, and one INFO line in the scan log says the option was not used.
 
 ## Links leaving the tree
 
