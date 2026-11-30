@@ -18290,7 +18290,8 @@ def test_the_ci_tutorial_names_the_job_check_and_artifact_ci_creates() -> None:
     assert_on_page(
         CI_TUTORIAL,
         "- A check run named **ASH Scan JUnit Test Report**, which lists each actionable "
-        "finding as a failed test.",
+        "finding as a failed test, except some results of kind `pass`, `informational` "
+        "or `notApplicable` (see JUnit).",
     )
     assert_on_page(
         CI_TUTORIAL,
@@ -23206,3 +23207,114 @@ def test_the_findings_explorer_lists_a_result_that_states_no_finding_apart() -> 
     assert asyncio.run(status_at_start()) == (
         "Showing 1 of 2 · Suppressed hidden · 1 information hidden · Enter: details"
     )
+
+
+#: export-reports.md (JUnit) on the results ``ash.junit.xml`` passes or skips while the
+#: scan fails on them.
+_JUNIT_DIFFERS_FROM_THE_SCAN = (
+    "Suppressed findings and findings below the severity threshold are written as "
+    "skipped test cases, and actionable findings as `<error>` elements, with three "
+    "exceptions where a CI test view and the scan disagree. A result of kind `pass` "
+    "or `informational` at level `note`, or at level `none` or `null` with an "
+    "`issue_severity` above INFO, is a passing test case where another finding would "
+    "be an `<error>`, though the scan fails on it at or above the threshold. A "
+    "`notApplicable` result is a skipped test case whatever its level, while the scan "
+    "counts one whose level or `issue_severity` reports a problem."
+)
+
+#: reporters.md (junitxml) on ``respect_severity_threshold``, written from the option's
+#: description.
+_JUNIT_THRESHOLD_OPTION = (
+    "Either way a result of kind `pass` or `informational` at level `note`, `none` or "
+    "`null` is a passing test case where another finding would be an error, and a "
+    "`notApplicable` result is skipped as not evaluated, so the exit code can fail on "
+    "a result this report does not show as an error."
+)
+
+#: security-reviewer.md on the JUnit check run.
+_SECURITY_REVIEWER_JUNIT = (
+    "each actionable finding as a failed test in a check run, apart from the exceptions "
+    "JUnit lists, and `ash.ghas.sarif` uploaded to code scanning"
+)
+
+
+@pytest.mark.unit
+def test_junit_passes_or_skips_a_result_the_scan_fails_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """export-reports.md (JUnit); reporters.md (junitxml); security-reviewer.md;
+    ci.md (2. Open a pull request and watch the scan).
+
+    The code half. At the default threshold, MEDIUM, four results the exit-code gate
+    fails on: a failing one at level error is a JUnit error; one of kind pass at
+    level none, and one of kind pass with a null level, each declaring
+    ``issue_severity`` HIGH, are passing test cases; one of kind notApplicable at
+    level warning is a skipped case. It passes before and after the pages change.
+    """
+    from junitparser import Error, JUnitXml, Skipped
+
+    from automated_security_helper.base.plugin_context import PluginContext
+    from automated_security_helper.config.ash_config import AshConfig
+    from automated_security_helper.config.default_config import get_default_config
+    from automated_security_helper.interactions.run_ash_scan import (
+        _result_fails_its_scanner_threshold,
+        _scanner_threshold_lookup,
+    )
+    from automated_security_helper.models.asharp_model import AshAggregatedResults
+    from automated_security_helper.plugin_modules.ash_builtin.reporters.junitxml_reporter import (
+        JunitXmlReporter,
+    )
+    from automated_security_helper.schemas.sarif_schema_model import SarifReport
+
+    assert_on_page(EXPORT_REPORTS, _JUNIT_DIFFERS_FROM_THE_SCAN)
+    assert_on_page("reference/reporters.md", _JUNIT_THRESHOLD_OPTION)
+    assert_on_page("personas/security-reviewer.md", _SECURITY_REVIEWER_JUNIT)
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    results = [
+        {"ruleId": "R-FAIL", "level": "error", "message": {"text": "R-FAIL"}},
+        {
+            "ruleId": "R-SEVERITY",
+            "kind": "pass",
+            "level": "none",
+            "message": {"text": "R-SEVERITY"},
+            "properties": {"issue_severity": "HIGH"},
+        },
+        {
+            "ruleId": "R-NULL-SEVERITY",
+            "kind": "pass",
+            "level": None,
+            "message": {"text": "R-NULL-SEVERITY"},
+            "properties": {"issue_severity": "HIGH"},
+        },
+        {
+            "ruleId": "R-NOT-EVALUATED",
+            "kind": "notApplicable",
+            "level": "warning",
+            "message": {"text": "R-NOT-EVALUATED"},
+        },
+    ]
+    model = AshAggregatedResults()
+    model.ash_config = get_default_config()
+    model.sarif = SarifReport.model_validate(
+        {
+            "version": "2.1.0",
+            "runs": [{"tool": {"driver": {"name": "bandit"}}, "results": results}],
+        }
+    )
+    null_level = model.sarif.runs[0].results[2]
+    assert "level" in null_level.model_fields_set and null_level.level is None
+    threshold_for = _scanner_threshold_lookup(model)
+    assert threshold_for(None) == "MEDIUM"
+    for result in model.sarif.runs[0].results:
+        assert _result_fails_its_scanner_threshold(result, threshold_for), result.ruleId
+
+    context = PluginContext(
+        source_dir=tmp_path, output_dir=tmp_path, config=AshConfig(project_name="junit")
+    )
+    text = JunitXmlReporter(context=context).report(model)
+    report = JUnitXml.fromstring(text)
+    cases = {case.classname: case for suite in report for case in suite}
+    assert [type(r) for r in cases["R-FAIL"].result] == [Error]
+    assert list(cases["R-SEVERITY"].result) == []
+    assert list(cases["R-NULL-SEVERITY"].result) == []
+    assert [type(r) for r in cases["R-NOT-EVALUATED"].result] == [Skipped]
