@@ -213,13 +213,6 @@ def _hold(directory: Path) -> int | None:
     return fd
 
 
-def _scan_set_name(name: str) -> str:
-    """A scan-set line as the path it names: without the one line ending a cached
-    list leaves, and nothing more. ``rstrip`` took every trailing newline, so a file
-    whose name ends in one was copied under a different name, or skipped."""
-    return name.removesuffix("\n")
-
-
 def _sweep_abandoned_copies(
     temp_root: Path, older_than: float, *, keep: Iterable[Path] = ()
 ) -> None:
@@ -1327,9 +1320,11 @@ class SnykCodeScanner(ScannerPluginBase[SnykCodeScannerConfig]):
             run_id=getattr(self.context, "run_id", None),
             workspace_output_dir=getattr(self.context, "workspace_output_dir", None),
         ):
-            # Only the line ending a cached list leaves: "a.js " is its own file,
-            # and so is a name that ends in a newline (_scan_set_name).
-            path = Path(_scan_set_name(name))
+            # The name exactly as scan_set gives it, with nothing stripped: a walk
+            # returns each file's own name, and a recorded list is read back with only
+            # its separators removed. "a.js " is its own file, and so is a name that
+            # ends in a newline.
+            path = Path(name)
             try:
                 relative = path.relative_to(root)
             except ValueError:
