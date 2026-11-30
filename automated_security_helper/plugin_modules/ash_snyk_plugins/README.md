@@ -229,8 +229,10 @@ scanners:
 uv run ash --scanners snyk-code,bandit,semgrep --output-dir ../ash_output
 
 # Use with alpha plugins
-uv run ash --scanners snyk-code,trivy-repo --output-dir ../ash_output --config .ash/.ash_alpha_plugins.yaml --ash-plugin-modules automated_security_helper.plugin_modules.ash_snyk_plugins
+uv run ash --scanners snyk-code,trivy-repo --output-dir ../ash_output --config .ash/.ash_alpha_plugins.yaml --ash-plugin-modules automated_security_helper.plugin_modules.ash_snyk_plugins --config-overrides scanners.trivy-repo.options.fetch_terraform_modules=true
 ```
+
+The last command above passes `--config-overrides` because trivy-repo no longer fetches remote Terraform modules by default, and the override opts this scan back in.
 
 ### CI/CD Integration
 

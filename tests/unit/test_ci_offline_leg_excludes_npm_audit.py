@@ -193,10 +193,14 @@ _OVERRIDES = [
     "scanners.grype.options.config_file=.ash/.grype.yaml",
 ]
 #: The alpha config's own `use_default_config: false` is ignored for the same
-#: reason, so the alpha legs set it the same way.
+#: reason, so the alpha legs set it the same way. They also turn on trivy-repo's
+#: Terraform checks, which the default leaves out and a config file inside the
+#: scanned tree cannot turn on.
 _ALPHA_OVERRIDES = [
     "--config-overrides",
     "scanners.ferret-scan.options.use_default_config=false",
+    "--config-overrides",
+    "scanners.trivy-repo.options.fetch_terraform_modules=true",
 ]
 #: No ASH_* variable besides the ASH_TEST_* inputs reaches the scan.
 _NO_ASH_ENV = [_ENV_MARK]
