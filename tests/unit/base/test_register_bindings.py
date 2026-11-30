@@ -21,7 +21,6 @@ from __future__ import annotations
 import dataclasses
 import importlib
 import inspect
-import platform
 import re
 from pathlib import Path
 from typing import Optional
@@ -39,6 +38,7 @@ from automated_security_helper.core import enums
 from automated_security_helper.plugin_manifests import scanner_manifests
 from automated_security_helper.utils import tool_downloads as td
 from automated_security_helper.utils.install_providers import INSTALL_PROVIDERS
+from tests.utils.planted_host import plant_host
 from tests.utils.scanner_enumeration import load_scanner_universe
 
 pytestmark = pytest.mark.unit
@@ -86,9 +86,12 @@ def _context(tmp_path_factory):
 # ---------------------------------------------------------------------------
 
 
-def test_the_build_engine_enum_names_only_the_runner_beside_the_build_target() -> None:
-    assert [member.name for member in enums.BuildEngine] == ["RUNNER"]
+def test_the_build_engine_enum_names_the_runner_and_buildah_beside_the_build_target() -> (
+    None
+):
+    assert [member.name for member in enums.BuildEngine] == ["RUNNER", "BUILDAH"]
     assert enums.BuildEngine.RUNNER.value == "runner"
+    assert enums.BuildEngine.BUILDAH.value == "buildah"
     assert issubclass(enums.BuildEngine, str)
     source = inspect.getsource(enums)
     assert (
@@ -269,9 +272,9 @@ def test_a_pins_platform_marker_is_where_the_scanner_says_it_cannot_install(
     (pin,) = prov.provisioning_for(name).pypi_pins
     instance = _class_named(name)(context=_context)
 
-    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    plant_host(monkeypatch, "linux")
     assert instance.unsupported_platform_reason() is None
-    monkeypatch.setattr(platform, "system", lambda: "Windows")
+    plant_host(monkeypatch, "windows")
     unsupported_on_windows = instance.unsupported_platform_reason() is not None
 
     assert bool(pin.platform_marker) == unsupported_on_windows, name
@@ -541,7 +544,9 @@ def _host_match_of(which: str) -> type:
 #: written without its comma is a string: ``in`` then becomes a substring test, so a
 #: row for ``ubuntu-core`` matched ubuntu 24.04, a row for ``opensuse-tumbleweed``
 #: matched opensuse, and ``versions="3.24"`` made every prefix one character long, so
-#: alpine 3.18 matched the prefix ``3``.
+#: alpine 3.18 matched the prefix ``3``. ``arches`` is recorded and never matched, but a
+#: string there reads as a run of one-character architectures, so it is held to the
+#: same shape.
 _REFUSED_HOST_MATCHES = {
     "ids as a string that holds another id": (
         {"ids": "ubuntu-core"},
@@ -573,12 +578,32 @@ _REFUSED_HOST_MATCHES = {
         {"ids": ("alpine",), "versions": ("3.24", " ")},
         "no blank version prefix",
     ),
+    "arches as a string": (
+        {"ids": ("debian",), "arches": "amd64"},
+        "tuple of strings",
+    ),
+    "arches as a list": (
+        {"ids": ("debian",), "arches": ["amd64"]},
+        "tuple of strings",
+    ),
+    "an arch that is not a string": (
+        {"ids": ("debian",), "arches": (64,)},
+        "tuple of strings",
+    ),
+    "a blank arch": (
+        {"ids": ("debian",), "arches": ("",)},
+        "no blank architecture",
+    ),
+    "a blank arch beside a real one": (
+        {"ids": ("debian",), "arches": ("amd64", " ")},
+        "no blank architecture",
+    ),
 }
 
 
 @pytest.mark.parametrize("which", _BOTH_HOST_MATCHES)
 @pytest.mark.parametrize("case", sorted(_REFUSED_HOST_MATCHES))
-def test_a_host_match_whose_ids_or_versions_are_not_a_tuple_of_strings_is_refused(
+def test_a_host_match_whose_ids_versions_or_arches_are_malformed_is_refused(
     which: str, case: str
 ) -> None:
     kwargs, words = _REFUSED_HOST_MATCHES[case]
@@ -596,13 +621,16 @@ def test_a_host_match_whose_ids_or_versions_are_not_a_tuple_of_strings_is_refuse
         {"ids": ("alpine",), "versions": ("3.24",)},
         {"ids": ("rhel", "rocky"), "versions": ("9", "10")},
         {"ids": ("debian",), "versions": ("12",), "arches": ("amd64",)},
+        {"ids": ("alpine",), "versions": ("3.24",), "arches": ("amd64", "arm64")},
     ],
 )
 def test_the_tuple_forms_of_those_host_matches_are_accepted(
     which: str, kwargs: dict
 ) -> None:
-    """The control for the refusals above: the same ids and versions, as tuples."""
+    """The control for the refusals above: the same ids, versions and arches, as
+    tuples."""
     match = _host_match_of(which)(**kwargs)
 
     assert match.ids == kwargs["ids"]
     assert match.versions == kwargs.get("versions", ())
+    assert match.arches == kwargs.get("arches", ())
