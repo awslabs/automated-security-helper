@@ -21,7 +21,7 @@ CredSweeper is a Python tool and ASH installs it with uv:
 ash dependencies install --config-overrides 'ash_plugin_modules+=["automated_security_helper.plugin_modules.ash_credsweeper_plugins"]' --tool credsweeper
 ```
 
-The default constraint is `>=1.19.6,<2.0.0`, installed into Python `>=3.11,<3.14`. Set `scanners.credsweeper.options.tool_version` to change the constraint. The scanner needs uv, or a `credsweeper` already on `PATH`.
+The default constraint is `>=1.19.6,<2.0.0`, installed into Python `>=3.11,<3.14`. Set `scanners.credsweeper.options.tool_version` in the operator's configuration (`--config-overrides`, or a config file outside every git checkout and the scanned directory) to change the constraint; a value any other config sets is replaced by the operator's value or the default, with a warning. The scanner needs uv, or a `credsweeper` already on `PATH`.
 
 ## Configuration
 

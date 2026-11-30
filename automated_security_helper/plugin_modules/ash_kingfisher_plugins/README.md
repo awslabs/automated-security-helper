@@ -25,7 +25,7 @@ With the module listed, `kingfisher` runs by default. `scanners.kingfisher.enabl
 
 ## Installing the tool
 
-ASH pins Kingfisher v2.19.1 in `utils/tool_downloads.py`: `ash dependencies install --tool kingfisher` downloads the release archive for the current platform, refuses a digest mismatch (archive and executable both), and puts `kingfisher` on `PATH`; the container image installs it the same way. A `kingfisher` already on `PATH` is left alone. Without either, the scanner is reported `MISSING`.
+ASH pins Kingfisher v2.19.1 in `utils/tool_downloads.py`: `ash dependencies install --config-overrides 'ash_plugin_modules+=["automated_security_helper.plugin_modules.ash_kingfisher_plugins"]' --tool kingfisher` downloads the release archive for the current platform, refuses a digest mismatch (archive and executable both), and puts `kingfisher` on `PATH`; the container image installs it the same way. A `kingfisher` already on `PATH` is left alone. Without either, the scanner is reported `MISSING`.
 
 ## Configuration
 
