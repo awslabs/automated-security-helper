@@ -184,8 +184,12 @@ packages, [hadolint](../docs/plugins/alpha/hadolint-plugin.md) for Dockerfiles,
 [Polaris](../docs/plugins/alpha/polaris-plugin.md) for Kubernetes manifests,
 [Snyk Code](../docs/plugins/alpha/snyk-plugin.md) for SAST, and
 [Trivy](../docs/plugins/alpha/trivy-plugin.md) for repository scanning. A scan runs
-one once `ash_plugin_modules` names its module; the
-[alpha plugins](../docs/plugins/alpha/index.md) page lists them.
+one only when `ash_plugin_modules` or `--ash-plugin-modules` names its module; the
+[alpha plugins](../docs/plugins/alpha/index.md) page lists them. A repository's own
+config file can't name the modules of Dependency-Check, ggshield, KICS, Kingfisher or
+Snyk Code, so pass those with `--ash-plugin-modules`. ggshield also stays off until you
+turn its scanner on with `enabled: true`, because it sends the scanned files to
+GitGuardian.
 
 The full scan takes a minute or two the first time, most of it grype downloading its
 vulnerability database. Later scans of this project take about 20 seconds. The scan

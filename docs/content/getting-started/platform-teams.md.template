@@ -46,10 +46,13 @@ site-packages. It can't load plugin code from the repository or any other checko
 one of ASH's off-host packages (`ash_aws_plugins`, `ash_dependency_check_plugins`,
 `ash_ggshield_plugins`, `ash_kics_plugins`, `ash_kingfisher_plugins` or
 `ash_snyk_plugins`) unless an operator source names it, or turn on
-a reporter that sends findings off the host. It logs that only to `ash.log`, and the warning says how to keep the setting: put it in a
-config file outside every git checkout and the scanned directory, or pass it with
-`--config-overrides`
-([Configuration trust model](../concepts/trust-model.md#how-the-tier-is-decided)). This
+a reporter that sends findings off the host. ASH logs each of these as a warning that
+says how to keep the setting: put it in a config file outside every git checkout and
+the scanned directory, or pass it with `--config-overrides`
+([Configuration trust model](../concepts/trust-model.md#how-the-tier-is-decided)). A
+plugin module that ASH drops is also recorded in the scan's results, and while
+`fail_on_incomplete_scanners` is on, as it is by default and in the config below, the
+scan prints an error that names the module and exits 1. This
 tutorial uses `$HOME/ash-operator/ash.yaml`; on shared runners, a path such as
 `/etc/ash/ash.yaml` is a better choice.
 
