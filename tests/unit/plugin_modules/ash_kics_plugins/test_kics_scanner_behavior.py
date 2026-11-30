@@ -805,7 +805,7 @@ class TestTheCopy:
         with pytest.raises(ScannerError, match="TMPDIR") as refused:
             _run(_scanner(tree, tmp_path), fake, monkeypatch)
 
-        assert "scanned directory" in str(refused.value)
+        assert "which is inside the scanned directory" in str(refused.value)
         assert fake.calls == []
         assert _copies_in(inside) == [], "no copy was made there"
 
@@ -969,9 +969,26 @@ class TestTheCopy:
         os.utime(victim, (then, then))
         link = temp_root / "ash-kics-link"
         link.symlink_to(victim, target_is_directory=True)
+        stale = _stale_copy(
+            temp_root, "ash-kics-stale", scanner._effective_scan_timeout() + 60
+        )
+        # ``shutil.rmtree`` refuses a link and ``ignore_errors`` swallows the refusal,
+        # so the link and its target survive even a sweep that follows the link. What
+        # tells them apart is what the sweep hands to ``rmtree``.
+        offered: List[str] = []
+        real_rmtree = ks.shutil.rmtree
+
+        def recording_rmtree(path, *args, **kwargs):
+            offered.append(Path(os.fspath(path)).name)
+            return real_rmtree(path, *args, **kwargs)
+
+        monkeypatch.setattr(ks.shutil, "rmtree", recording_rmtree)
 
         _run(scanner, FakeKics(), monkeypatch)
 
+        assert not stale.exists(), "the sweep did not remove an old copy"
+        assert "ash-kics-stale" in offered, "the sweep's removals were not recorded"
+        assert "ash-kics-link" not in offered, "the link was offered for removal"
         assert (victim / "keep.txt").exists()
         assert link.is_symlink()
 
@@ -999,23 +1016,39 @@ class TestTheCopy:
     ):
         """Both can sit in the temporary directory under a name that starts like a copy's.
 
-        The output directory already holds the directories the run writes in, so the
-        run does not make it look new before the sweep sees it.
+        The run makes the output directory look new before it sweeps (it creates its
+        work directory there), and the fake KICS creates the report directory again
+        after it. So both directories are aged again as the sweep starts, and the
+        output directory holds a file of its own: only a directory the sweep spared
+        still has it.
         """
         source = temp_root / "ash-kics-source"
         source.mkdir()
         (source / "main.tf").write_text('resource "aws_s3_bucket" "b" {}\n')
         output = temp_root / "ash-kics-output"
         (output / "scanners" / "kics" / "source").mkdir(parents=True)
+        (output / "kept.txt").write_text("kept\n", encoding="utf-8")
         scanner = _scanner(source, tmp_path, output_dir=output)
+        stale = _stale_copy(
+            temp_root, "ash-kics-stale", scanner._effective_scan_timeout() + 60
+        )
         then = time.time() - scanner._effective_scan_timeout() - 60
         os.utime(source, (then, then))
         os.utime(output, (then, then))
+        sweep = ks._sweep_abandoned_copies
+
+        def sweep_with_both_aged(*args, **kwargs):
+            os.utime(source, (then, then))
+            os.utime(output, (then, then))
+            return sweep(*args, **kwargs)
+
+        monkeypatch.setattr(ks, "_sweep_abandoned_copies", sweep_with_both_aged)
 
         _run(scanner, FakeKics(), monkeypatch)
 
+        assert not stale.exists(), "the sweep did not remove an old copy"
         assert (source / "main.tf").is_file(), "the scanned directory was removed"
-        assert output.is_dir(), "the output directory was removed"
+        assert (output / "kept.txt").is_file(), "the output directory was removed"
 
     @pytest.mark.skipif(
         sys.platform == "win32", reason="the liveness check uses flock, which is POSIX"
@@ -2002,8 +2035,21 @@ class TestReport:
     def test_results_are_marked_as_iac_findings_and_info_is_informational(
         self, tree, tmp_path, kics_install, monkeypatch
     ):
+        # KICS' own kind says the opposite of each query's severity, so the kinds read
+        # back are the ones ASH gives.
+        opposite = [
+            (
+                query_id,
+                name,
+                severity,
+                level,
+                "informational" if kind == "fail" else "fail",
+                line,
+            )
+            for query_id, name, severity, level, kind, line in CAPTURED_QUERIES
+        ]
         scanner = _scanner(tree, tmp_path)
-        report = _run(scanner, FakeKics(), monkeypatch)
+        report = _run(scanner, FakeKics(sarif=_sarif_document(opposite)), monkeypatch)
         kinds = [getattr(r.kind, "value", r.kind) for r in report.get_all_results()]
         assert kinds == ["fail", "fail", "fail", "fail", "informational"]
         for result in report.get_all_results():
@@ -2527,10 +2573,16 @@ class TestExitStatus:
         scanner = _scanner(tree, tmp_path)
         scanner.exit_code = 126
         results = tmp_path / "out" / "source" / "kics.sarif"
+        # The tool's text is there to be quoted: in its log and in the error lines.
+        log = results.parent / f"{KicsScanner.__name__}.stderr.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text("PLANTED-LINE from a scanned file\n", encoding="utf-8")
+        scanner.errors = ["PLANTED-ERROR from a scanned file"]
         message = scanner._describe_scan_failure(ScannerError("boom"), results)
         assert "stderr.log" in message
         assert "exit code 126" in message
         assert "not quoted" in message
+        assert "PLANTED" not in message
 
     def test_a_failure_before_the_tool_started_has_no_exit_code(
         self, tree, tmp_path, kics_install
