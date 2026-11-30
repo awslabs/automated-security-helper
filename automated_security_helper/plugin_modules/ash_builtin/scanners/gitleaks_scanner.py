@@ -1480,16 +1480,21 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
         if not relatives:
             return
         # This reads the tool's raw document, before the reading step. A document
-        # of another shape is left to that step, which refuses it, and a result
-        # that cannot be keyed is not compared: the step reads it as it reads any
-        # other result.
+        # of another shape is left to that step, which refuses it, so the row is
+        # the same with and without a .gitleaksignore. That includes a run whose
+        # results are present and are neither a list nor null. Absent or null
+        # results are a run that found nothing. A result that cannot be keyed is
+        # not compared: the step reads it as it reads any other result.
         if not isinstance(raw, dict):
             return
         runs = raw.get("runs")
         if not isinstance(runs, list) or not runs or not isinstance(runs[0], dict):
             return
-        results = runs[0].setdefault("results", None) or []
-        if not isinstance(results, list):
+        # Read without writing, so a return below leaves the document as it was.
+        results = runs[0].get("results")
+        if results is None:
+            results = []
+        elif not isinstance(results, list):
             return
         runs[0]["results"] = results
 

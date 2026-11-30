@@ -311,12 +311,15 @@
   loses the findings. gitleaks does it when its re-scan report has a non-empty `runs`
   that is not a list, a run that is not an object, or a run whose `results` is neither a
   list nor `null`: those were skipped, and the row graded on the first report alone, so a
-  row that was `FAILED` on a finding in that report is now `ERROR`. The reason says which
-  way the file was the problem for syft, detect-secrets, cfn-lint and gitleaks, and is
-  `nothing_scanned` for semgrep and opengrep. cfn-nag counts the template as one no rule
-  was evaluated against (`not_evaluated`), and guarddog counts the target as failed
-  (`targets_failed`). Each of these rows is incomplete, so under the default
-  `fail_on_incomplete_scanners` the scan exits 1.
+  row that was `FAILED` on a finding in that report is now `ERROR`. gitleaks does the
+  same for the first report when the scanned tree's `.gitleaksignore` names a file and
+  the first run's `results` is an empty object, an empty string, zero or `false`: ASH
+  read that value as an empty list, and the row graded as if the report held no result.
+  The reason says which way the file was the problem for syft, detect-secrets, cfn-lint
+  and gitleaks, and is `nothing_scanned` for semgrep and opengrep. cfn-nag counts the
+  template as one no rule was evaluated against (`not_evaluated`), and guarddog counts
+  the target as failed (`targets_failed`). Each of these rows is incomplete, so under the
+  default `fail_on_incomplete_scanners` the scan exits 1.
 
 - **`Invoke-ASH` now matches `./ash` and the `ash` CLI on two container-run details.**
   It passes `GITHUB_ACTIONS`, `TF_BUILD` and `TEAMCITY_VERSION` into the container when
