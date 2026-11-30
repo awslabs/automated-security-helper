@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from datetime import datetime, timezone
-from typing import Annotated, Literal, TYPE_CHECKING
+from typing import Annotated, Any, Literal, TYPE_CHECKING
 
 from pydantic import Field, field_validator
 
@@ -127,7 +127,7 @@ class TextReporterConfig(ReporterPluginConfigBase):
     options: TextReporterConfigOptions = TextReporterConfigOptions()
 
 
-def _support_notices_text(notices: list[dict]) -> list[str]:
+def _support_notices_text(notices: list[dict[str, Any]]) -> list[str]:
     """The CONFIGURATION SUPPORT section, as lines.
 
     One entry per notice, worst first as the summary lists them: the level, the
