@@ -43,11 +43,15 @@ object (``Name``, ``Namespace``, ``Kind``), whose checks sit in ``Results`` (the
 controller), in ``PodResult.Results`` (the pod template) and in
 ``PodResult.ContainerResults[].Results`` (one set per container). Each check is
 ``{ID, Message, Details, Success, Severity, Category}``. This module converts that
-document to SARIF, and finds the file by reading the YAML under the scanned directory
-for the object's ``kind``, ``metadata.name`` and ``metadata.namespace``. The reported
-line is the line of ``metadata.name`` in that document. An object found in two files is
-reported against both. An object that no regular file in the tree defines is dropped
-and counted in a warning.
+document to SARIF, and finds the file by reading the YAML files ``_index_target`` reads
+under the scanned directory (not every file there: see its docstring) for the object's
+``kind``, ``metadata.name`` and ``metadata.namespace``. The reported line is the line
+of ``metadata.name`` in that document. An object found in two files is reported
+against both. An object that no file ``_index_target`` read defines has no location, so
+its failed checks cannot be reported. Each such object is recorded as unevaluated
+(``PluginBase.unevaluated_targets``): a run that would grade PASSED is graded ERROR,
+naming the object, and one warning counts the checks. The file that defines such an
+object may be one ``_index_target`` did not read.
 
 Links leaving the tree
 ----------------------
@@ -269,9 +273,11 @@ class PolarisScanner(ScannerPluginBase[PolarisScannerConfig]):
         resource_id=FacetDecl(
             state=FacetState.DROPPED,
             native_field="entry Kind, Name and Namespace (Deployment web in demo)",
-            reason="the object is a Kubernetes resource, but the adapter folds it "
-            "into the message text and never writes ash_resource_id; binding "
-            "resource-scoped suppressions is its own decision",
+            reason="the object is a Kubernetes resource, but the adapter writes no "
+            "ash_resource_id: it folds the Kind and Name into the message text of "
+            "each result it writes, and the Namespace only picks the file; an "
+            "object no file ASH read defines gets no result and is recorded as "
+            "unevaluated; binding resource-scoped suppressions is its own decision",
         ),
         resource_type=FacetDecl(
             state=FacetState.DROPPED,
@@ -546,7 +552,11 @@ class PolarisScanner(ScannerPluginBase[PolarisScannerConfig]):
         return final_args, results_file, None
 
     def _read_results_file(self, results_file: Path) -> Optional[Dict[str, Any]]:
-        """Refuse an unfinished run, then turn Polaris's JSON into a SARIF document."""
+        """Refuse an unfinished run, then turn Polaris's JSON into a SARIF document.
+
+        Each object the index cannot place is recorded as unevaluated, so a run whose
+        other objects were placed and clean is not graded PASSED.
+        """
         if self.exit_code not in self.success_exit_codes:
             raise ScannerError(
                 f"polaris exited {self.exit_code}; it exits 0 when no danger-level "
@@ -556,7 +566,17 @@ class PolarisScanner(ScannerPluginBase[PolarisScannerConfig]):
         if raw is None:
             return None
         target = self._audit_target or self._source_dir()
-        return self.convert_polaris_output(raw, self._index_target(Path(target)))
+        unlocated: List[str] = []
+        sarif = self.convert_polaris_output(
+            raw, self._index_target(Path(target)), unlocated_objects=unlocated
+        )
+        # Polaris evaluated these objects and ASH can place none of their failures,
+        # so the report holds no verdict for them: the row names each one, and a run
+        # with nothing else to report is not graded PASSED
+        # (``PluginBase.unevaluated_targets``).
+        for label in unlocated:
+            self.record_unevaluated_target(label)
+        return sarif
 
     # ------------------------------------------------------------------
     # Locating objects
@@ -642,8 +662,16 @@ class PolarisScanner(ScannerPluginBase[PolarisScannerConfig]):
         cls,
         document: Any,
         index: ObjectIndex,
+        unlocated_objects: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """Polaris audit JSON -> a SARIF 2.1.0 document.
+
+        An object that no file in ``index`` defines has no location to report its
+        checks against, so none of them is written. Each such object is added to
+        ``unlocated_objects``, when the caller gives one, as ``Kind/Name`` with its
+        namespace when it has one, for the caller to record as unevaluated, and one
+        warning counts the checks. A check of severity ``ignore`` is no finding,
+        placed or not, and is not counted.
 
         Raises ``ScannerError`` for anything that is not a Polaris audit document.
         """
@@ -663,7 +691,8 @@ class PolarisScanner(ScannerPluginBase[PolarisScannerConfig]):
 
         rules: Dict[str, Dict[str, Any]] = {}
         results: List[Dict[str, Any]] = []
-        unlocated = 0
+        unlocated_checks = 0
+        unlocated_labels: List[str] = []
         for entry in entries:
             if not isinstance(entry, dict):
                 raise ScannerError("its results are not a Polaris audit document")
@@ -677,7 +706,21 @@ class PolarisScanner(ScannerPluginBase[PolarisScannerConfig]):
             ]
             checks = cls._failed_checks(entry)
             if checks and not places:
-                unlocated += len(checks)
+                # No file the index read defines this object, so its failures have no
+                # place in the report. A check of severity ignore is no finding, so
+                # it is not one lost here either.
+                lost = [
+                    check
+                    for _container, check in checks
+                    if str(check.get("Severity") or "") != "ignore"
+                ]
+                if lost:
+                    unlocated_checks += len(lost)
+                    label = f"{kind}/{name}"
+                    if namespace:
+                        label += f" in namespace {namespace}"
+                    if label not in unlocated_labels:
+                        unlocated_labels.append(label)
                 continue
             for container, check in checks:
                 severity = str(check.get("Severity") or "")
@@ -730,11 +773,16 @@ class PolarisScanner(ScannerPluginBase[PolarisScannerConfig]):
                             },
                         }
                     )
-        if unlocated:
+        if unlocated_labels:
             ASH_LOGGER.warning(
-                f"polaris reported {unlocated} check failure(s) on objects that no "
-                "regular YAML file in the scanned tree defines; they are not reported"
+                f"polaris reported {unlocated_checks} check failure(s) on "
+                f"{len(unlocated_labels)} object(s) that no YAML file ASH read "
+                "defines; they are not reported. ASH reads regular .yaml and .yml "
+                f"files of at most {MAX_INDEXED_FILE_BYTES // (1024 * 1024)} MiB, "
+                "so the file that defines them may be one it did not read"
             )
+            if unlocated_objects is not None:
+                unlocated_objects.extend(unlocated_labels)
         return {
             "version": "2.1.0",
             "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
