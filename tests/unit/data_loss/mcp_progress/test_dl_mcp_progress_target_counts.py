@@ -169,6 +169,10 @@ def test_the_control_reads_every_scanner_in_both_views(tmp_path, capture):
     assert progress["grype"][0] == 1
     assert all(info[2] == ["source"] for info in progress.values())
     assert scan.total_findings == 9
+    # The per-target files alone leave the scan in progress: only the aggregated
+    # results file completes it.
+    assert scan.status == "in_progress"
+    assert not scan.is_complete
     assert statuses["bandit"][2] == "failed"
     assert statuses["semgrep"][2] == "failed"
     assert statuses["grype"][2] == "completed"
@@ -362,18 +366,42 @@ def test_two_buckets_that_differ_only_in_case_are_added_and_named(tmp_path, capt
     )
 
 
-def test_a_file_over_the_bound_is_left_out_and_named(tmp_path, capture):
+def test_a_file_over_the_bound_shows_its_scanner_as_failed_and_is_named_once(
+    tmp_path, capture
+):
+    expected_progress, expected_scan = control_views(tmp_path)
+    capture.clear()
     out = tmp_path / "ash_output"
     text = padded_to(
         json_text(TARGET_DOCUMENTS["semgrep"]),
         scan_tracking._SCANNER_RESULT_FILE_MAX_BYTES + 1,
     )
     files = write_targets(out, {"semgrep": text})
-    assert progress_view(out).get("semgrep", (0, {}, []))[2] == []
-    scan, statuses = scan_view(out)
-    assert "semgrep" not in statuses
-    assert_scan_state_with_semgrep_left_out(scan)
+    for _ in range(2):
+        progress = progress_view(out)
+        scan, statuses = scan_view(out)
+    assert "semgrep" in statuses
+    assert statuses["semgrep"][2] == "failed"
+    assert progress["semgrep"][2] == []
+    assert scan.total_findings == 4
+    assert scan.scanner_status_counts == {
+        "passed": 1,
+        "failed": 2,
+        "skipped": 0,
+        "running": 0,
+        "pending": 0,
+    }
+    assert scan.status == "in_progress"
+    assert not scan.is_complete
+    assert_other_scanners_unchanged(expected_progress, progress)
+    assert_other_scanners_unchanged(expected_scan, statuses)
     assert_ash_warning_naming(capture, str(files["semgrep"]), "larger than")
+    named = [
+        record
+        for record in ash_warnings(capture)
+        if "larger than" in record.getMessage()
+    ]
+    assert len(named) == 1
 
 
 def test_a_status_with_a_lone_surrogate_is_read_as_failed(tmp_path, capture):
