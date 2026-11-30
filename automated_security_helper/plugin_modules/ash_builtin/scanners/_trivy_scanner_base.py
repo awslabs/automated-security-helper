@@ -246,10 +246,13 @@ TRIVY_SARIF_FACETS = ScannerFacets(
 #: resolves Maven dependencies from the scanned tree and the local Maven repository
 #: (``~/.m2/repository``) only. The one fetch the flag does not stop is the
 #: misconfiguration scanner's: its Terraform checks download the module sources a
-#: .tf file names, online and offline alike. Offline ASH leaves those checks out
-#: (``TrivyScannerBase._offline_misconfig_args``); online they run as trivy's own
-#: defaults, so an online ``misconfig`` scan can reach registry.terraform.io, git
-#: and the archive URLs the scanned repository's modules name.
+#: .tf file names, online and offline alike. ASH leaves those checks out offline
+#: (``TrivyScannerBase._offline_misconfig_args``) and, in a trivy-repo scan, online
+#: unless the operator turns ``fetch_terraform_modules`` on
+#: (``TrivyScannerBase._without_terraform_checks``); the builtin trivy scanner runs
+#: ``misconfig`` only when the operator chose it. So an online scan reaches
+#: registry.terraform.io, git and the archive URLs the scanned repository's modules
+#: name only by the operator's choice.
 SCAN_FLAGS = ("--offline-scan",)
 
 #: The flag an online scan gets so trivy does not check for a new version. Without
@@ -308,8 +311,42 @@ def trivy_timeout(seconds: Optional[float]) -> str:
 
 
 #: The trivy misconfiguration scanner that downloads the module sources a .tf file
-#: names. See TrivyScannerBase._offline_misconfig_args.
+#: names. See TrivyScannerBase._without_terraform_checks.
 _TERRAFORM_MISCONFIG_SCANNER = "terraform"
+
+
+class TerraformChecksOff(NamedTuple):
+    """How a scan words leaving trivy's Terraform checks out.
+
+    ``TrivyScannerBase._without_terraform_checks`` leaves them out for two
+    reasons: an offline scan, where they never run, and an online trivy-repo scan
+    whose operator has not turned the module fetch on. What is removed, and how,
+    is the same for both; only the texts differ.
+    """
+
+    #: Completes "trivy's misconfiguration checks are ..." in the messages that say
+    #: the whole misconfiguration scanner was left out.
+    skipped: str
+    #: The message when only the Terraform checks are left out.
+    kept: str
+    #: The level ``kept`` is logged at.
+    kept_level: int
+    #: Ends the message for an operator's list that holds only the Terraform
+    #: checks, after "..., which download module sources, ".
+    alone: str
+
+
+#: The offline texts, as offline scans have always logged them.
+_OFFLINE_TERRAFORM_CHECKS_OFF = TerraformChecksOff(
+    skipped="skipped offline",
+    kept=(
+        "trivy's Terraform checks are skipped offline: trivy downloads the module "
+        "sources a .tf file names, and has no setting that stops it. checkov still "
+        "checks Terraform."
+    ),
+    kept_level=logging.WARNING,
+    alone="and those are not run offline.",
+)
 
 #: What trivy runs when nothing names its scanners: no ``--scanners`` flag, no
 #: ``TRIVY_SCANNERS`` and no ``scan.scanners`` in its config file (pkg/flag/scan_flags.go,
@@ -2227,7 +2264,17 @@ class TrivyScannerBase(ScannerPluginBase[C], Generic[C]):
         return self._scanner_offline()
 
     def _offline_misconfig_args(self, final_args: List[str]) -> List[str]:
-        """``final_args`` without trivy's Terraform checks, for an offline scan.
+        """Leave trivy's Terraform checks out of an offline scan.
+
+        See ``_without_terraform_checks``; this passes the offline texts.
+        """
+        return self._without_terraform_checks(final_args, _OFFLINE_TERRAFORM_CHECKS_OFF)
+
+    def _without_terraform_checks(
+        self, final_args: List[str], wording: TerraformChecksOff
+    ) -> List[str]:
+        """``final_args`` without trivy's Terraform checks, for a scan in which they
+        must not run.
 
         trivy's Terraform scanner fetches the source of every ``module`` block it
         evaluates, with every offline flag ASH passes and with
@@ -2235,12 +2282,14 @@ class TrivyScannerBase(ScannerPluginBase[C], Generic[C]):
         source contacted registry.terraform.io, a ``git::`` source ran the host's
         git, with the operator's git configuration and credentials, against the URL
         the repository chose, and an ``https://`` archive was downloaded. trivy has
-        no setting that stops it. So offline, trivy gets ``--misconfig-scanners``
-        naming the list it would otherwise run without ``terraform``: the
-        operator's own choice when one is set (``TRIVY_MISCONFIG_SCANNERS`` in the
-        scan's environment, then ``misconfiguration.scanners`` in the config file
-        the run passes, the order trivy reads them in), else trivy's own default
-        list. An operator's narrower set is kept narrow.
+        no setting that stops it. So where those checks must not run (offline, and
+        online in a trivy-repo scan whose operator has not turned
+        ``fetch_terraform_modules`` on), trivy gets ``--misconfig-scanners`` naming
+        the list it would otherwise run without ``terraform``: the operator's own
+        choice when one is set (``TRIVY_MISCONFIG_SCANNERS`` in the scan's
+        environment, then ``misconfiguration.scanners`` in the config file the run
+        passes, the order trivy reads them in), else trivy's own default list. An
+        operator's narrower set is kept narrow.
 
         The operator's names are checked against the list trivy prints for the
         flag (``_default_misconfig_scanners``: the DEFAULT list, which is all the
@@ -2253,7 +2302,7 @@ class TrivyScannerBase(ScannerPluginBase[C], Generic[C]):
         would have brought the module fetch back. A name trivy does not know is
         dropped with a warning that names the variable or key and counts the
         names, never their text (the environment chose them). When trivy's list
-        cannot be read, the misconfiguration scanner is not run offline at all,
+        cannot be read, the misconfiguration scanner is not run at all,
         rather than guessed at, whether or not the operator chose names: it is
         taken out of the ``--scanners`` value, or, when the set came from
         ``TRIVY_SCANNERS`` or the config file and the command carries no such
@@ -2262,8 +2311,12 @@ class TrivyScannerBase(ScannerPluginBase[C], Generic[C]):
         then leaves nothing to run, and the scan is refused. checkov still
         checks Terraform.
 
-        Shared by ``trivy-repo``, which runs ``misconfig`` by default, and ``trivy``,
-        which runs it when the operator adds it to ``scanners``.
+        Shared by ``trivy-repo``, which runs ``misconfig`` by default and leaves the
+        Terraform checks out offline and, unless the operator turns
+        ``fetch_terraform_modules`` on, online, and ``trivy``, which runs
+        ``misconfig`` when the operator adds it to ``scanners`` and leaves the
+        Terraform checks out offline only. ``wording`` holds the texts for the
+        reason the checks are left out (``TerraformChecksOff``).
         """
         if "misconfig" not in self._effective_scanners(final_args):
             return final_args
@@ -2296,18 +2349,16 @@ class TrivyScannerBase(ScannerPluginBase[C], Generic[C]):
                 self._warned_inputs.add(dropped)
                 self._plugin_log(dropped, level=logging.WARNING)
         if kept:
-            message = (
-                "trivy's Terraform checks are skipped offline: trivy downloads the "
-                "module sources a .tf file names, and has no setting that stops it. "
-                "checkov still checks Terraform."
-            )
+            message = wording.kept
+            level = wording.kept_level
             head = [command, *self.subcommands]
             insert_at = len(head) if args[: len(head)] == head else len(args)
             args[insert_at:insert_at] = [f"--misconfig-scanners={','.join(kept)}"]
         else:
+            level = logging.WARNING
             if operators_own and known is None:
                 message = (
-                    "trivy's misconfiguration checks are skipped offline: the "
+                    f"trivy's misconfiguration checks are {wording.skipped}: the "
                     f"operator chose misconfiguration scanners ({operators_key}), "
                     "and ASH could not read trivy's list of them from "
                     f"{help_command} to check the names against, so it cannot tell "
@@ -2316,7 +2367,7 @@ class TrivyScannerBase(ScannerPluginBase[C], Generic[C]):
                 )
             elif operators_own and not chosen:
                 message = (
-                    "trivy's misconfiguration checks are skipped offline: none of "
+                    f"trivy's misconfiguration checks are {wording.skipped}: none of "
                     f"the {len(operators_own)} misconfiguration scanner name(s) in "
                     f"{operators_key} is in this trivy's default list "
                     f"({help_command}), and trivy given a name it does not know "
@@ -2326,14 +2377,13 @@ class TrivyScannerBase(ScannerPluginBase[C], Generic[C]):
                 )
             elif operators_own:
                 message = (
-                    "trivy's misconfiguration checks are skipped offline: the "
+                    f"trivy's misconfiguration checks are {wording.skipped}: the "
                     "misconfiguration scanners the operator chose are only the "
-                    "Terraform checks, which download module sources, and those are "
-                    "not run offline."
+                    f"Terraform checks, which download module sources, {wording.alone}"
                 )
             else:
                 message = (
-                    "trivy's misconfiguration checks are skipped offline: ASH could "
+                    f"trivy's misconfiguration checks are {wording.skipped}: ASH could "
                     f"not read trivy's list of them from {help_command}, so it "
                     "cannot leave out the Terraform checks, which download module "
                     "sources."
@@ -2368,7 +2418,7 @@ class TrivyScannerBase(ScannerPluginBase[C], Generic[C]):
                 args[insert_at:insert_at] = ["--scanners", ",".join(remaining)]
         if message not in self._warned_inputs:
             self._warned_inputs.add(message)
-            self._plugin_log(message, level=logging.WARNING)
+            self._plugin_log(message, level=level)
         return args
 
     def _default_misconfig_scanners(self, binary: str) -> Optional[List[str]]:
@@ -2752,12 +2802,15 @@ class TrivyScannerBase(ScannerPluginBase[C], Generic[C]):
         results by :func:`attach_trivy_resources`. It runs only when the command
         had the misconfig scanner on, and never offline: trivy's Terraform checks
         fetch the source of every module a ``.tf`` file names, which offline mode
-        exists to prevent, and a command from which ASH took those checks out must
-        not get them back by a second run. It leaves no trace on the scan's record
-        (``_run_unrecorded``): a run that fails or times out attaches nothing and
-        the scan reports as it would have, because a missing resource only fails
-        closed. ``final_args`` is the command as it ran, so the second run reads
-        the same cache, config and skip lists the first did, with no update.
+        exists to prevent and which an online trivy-repo scan allows only when the
+        operator turns ``fetch_terraform_modules`` on, and a command from which ASH
+        took those checks out must not get them back by a second run. The second
+        run copies the first's ``--misconfig-scanners``, so it cannot. It leaves no
+        trace on the scan's record (``_run_unrecorded``): a run that fails or times
+        out attaches nothing and the scan reports as it would have, because a
+        missing resource only fails closed. ``final_args`` is the command as it ran,
+        so the second run reads the same cache, config and skip lists the first did,
+        with no update.
         """
         if self._offline():
             return sarif_report

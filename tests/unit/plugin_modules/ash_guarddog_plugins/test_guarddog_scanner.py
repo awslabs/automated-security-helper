@@ -1027,7 +1027,9 @@ def test_verify_offline_is_not_attempted_and_is_an_error(tmp_path, fake, monkeyp
     monkeypatch.setenv("ASH_OFFLINE", "true")
     repo = _repo(tmp_path)
     (repo / "requirements.txt").write_text("six==1.16.0\n")
-    scanner = _scanner(repo, tmp_path, verify=True, ecosystems=["pypi"])
+    scanner = _scanner(
+        repo, tmp_path, config=_operator_config(), verify=True, ecosystems=["pypi"]
+    )
     with pytest.raises(ScannerError) as raised:
         scanner.scan(target=repo, target_type="source")
     assert "pypi verify of requirements.txt: not attempted" in str(raised.value)
@@ -1045,7 +1047,12 @@ def test_verify_online_reads_the_manifest_and_its_findings(tmp_path, fake):
         "stderr": "INFO: Scanning using at most 8 parallel worker threads\n",
     }
     scanner = _scanner(
-        repo, tmp_path, verify=True, ecosystems=["pypi"], include_capabilities=True
+        repo,
+        tmp_path,
+        config=_operator_config(),
+        verify=True,
+        ecosystems=["pypi"],
+        include_capabilities=True,
     )
     report = scanner.scan(target=repo, target_type="source")
     verify_calls = [c for c in fake.calls if c[2] == "verify"]
@@ -1064,7 +1071,9 @@ def test_verify_that_logged_an_error_and_printed_nothing_is_not_clean(tmp_path, 
         "stdout": "[]",
         "stderr": "ERROR: Received error HTTPSConnectionPool(host='pypi.org', port=443): Max retries exceeded\n",
     }
-    scanner = _scanner(repo, tmp_path, verify=True, ecosystems=["pypi"])
+    scanner = _scanner(
+        repo, tmp_path, config=_operator_config(), verify=True, ecosystems=["pypi"]
+    )
     with pytest.raises(ScannerError, match="Max retries exceeded"):
         scanner.scan(target=repo, target_type="source")
 
@@ -1087,6 +1096,7 @@ def test_verify_uses_its_own_timeout_and_parallelism(tmp_path, fake, monkeypatch
     scanner = _scanner(
         repo,
         tmp_path,
+        config=_operator_config(),
         verify=True,
         ecosystems=["pypi"],
         verify_timeout=7,
@@ -1095,6 +1105,77 @@ def test_verify_uses_its_own_timeout_and_parallelism(tmp_path, fake, monkeypatch
     with pytest.raises(ScannerError, match="timed out after 7.0s"):
         scanner.scan(target=repo, target_type="source")
     assert seen == {"timeout": 7.0, "parallelism": "3"}
+
+
+_VERIFY_KEY = "scanners.guarddog.options.verify"
+
+
+def _tree_config(repo: Path) -> AshConfig:
+    """A config read from a file inside the scanned tree."""
+    config = AshConfig()
+    record_provenance(config, in_tree=[repo / ".ash.yaml"], trusted=AshConfig())
+    return config
+
+
+@pytest.mark.unit
+def test_verify_set_by_the_tree_is_refused_with_a_warning(tmp_path, fake, caplog):
+    repo = _repo(tmp_path)
+    (repo / "requirements.txt").write_text("six==1.16.0\n")
+    scanner = _scanner(
+        repo, tmp_path, config=_tree_config(repo), verify=True, ecosystems=["pypi"]
+    )
+    with caplog.at_level(logging.WARNING, logger="ash"):
+        scanner.scan(target=repo, target_type="source")
+    assert fake.calls and all(c[2] == "scan" for c in fake.calls)
+    assert f"{_VERIFY_KEY} is true in a config inside a git checkout" in caplog.text
+
+
+@pytest.mark.unit
+def test_verify_set_by_an_mcp_client_is_refused(tmp_path, fake, caplog):
+    repo = _repo(tmp_path)
+    (repo / "requirements.txt").write_text("six==1.16.0\n")
+    config = AshConfig()
+    record_provenance(
+        config,
+        in_tree=[],
+        trusted=AshConfig(),
+        client_overrides=[f"{_VERIFY_KEY}=true"],
+    )
+    scanner = _scanner(repo, tmp_path, config=config, verify=True, ecosystems=["pypi"])
+    with caplog.at_level(logging.WARNING, logger="ash"):
+        scanner.scan(target=repo, target_type="source")
+    assert all(c[2] == "scan" for c in fake.calls)
+    assert f"{_VERIFY_KEY} is true" in caplog.text
+
+
+@pytest.mark.unit
+def test_verify_set_by_the_tree_is_refused_for_its_own_reason_offline(
+    tmp_path, fake, monkeypatch, caplog
+):
+    monkeypatch.setenv("ASH_OFFLINE", "true")
+    repo = _repo(tmp_path)
+    (repo / "requirements.txt").write_text("six==1.16.0\n")
+    scanner = _scanner(
+        repo, tmp_path, config=_tree_config(repo), verify=True, ecosystems=["pypi"]
+    )
+    with caplog.at_level(logging.WARNING, logger="ash"):
+        scanner.scan(target=repo, target_type="source")  # no ScannerError
+    assert all(c[2] == "scan" for c in fake.calls)
+    assert f"{_VERIFY_KEY} is true" in caplog.text
+
+
+@pytest.mark.unit
+def test_a_refused_verify_is_warned_about_once_per_scan(tmp_path, fake, caplog):
+    repo = _repo(tmp_path)
+    (repo / "requirements.txt").write_text("six==1.16.0\n")
+    (repo / "sub").mkdir()
+    (repo / "sub" / "requirements.txt").write_text("six==1.16.0\n")
+    scanner = _scanner(
+        repo, tmp_path, config=_tree_config(repo), verify=True, ecosystems=["pypi"]
+    )
+    with caplog.at_level(logging.WARNING, logger="ash"):
+        scanner.scan(target=repo, target_type="source")
+    assert caplog.text.count(f"{_VERIFY_KEY} is true") == 1
 
 
 # --------------------------------------------------------------------------- #
@@ -1670,6 +1751,7 @@ def test_verify_passes_the_rule_options(tmp_path, fake):
     scanner = _scanner(
         repo,
         tmp_path,
+        config=_operator_config(),
         verify=True,
         ecosystems=["pypi"],
         exclude_rules=["typosquatting"],
@@ -1689,7 +1771,9 @@ def test_a_dependency_guarddog_could_not_check_is_a_failed_target(tmp_path, fake
         "returncode": 0,
         "stdout": json.dumps(entries),
     }
-    scanner = _scanner(repo, tmp_path, verify=True, ecosystems=["pypi"])
+    scanner = _scanner(
+        repo, tmp_path, config=_operator_config(), verify=True, ecosystems=["pypi"]
+    )
     with pytest.raises(ScannerError, match="six: download-package: 404 Not Found"):
         scanner.scan(target=repo, target_type="source")
 

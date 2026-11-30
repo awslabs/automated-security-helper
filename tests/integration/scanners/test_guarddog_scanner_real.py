@@ -158,9 +158,14 @@ def test_real_guarddog_verify_reads_a_requirements_file(tmp_path):
     repo = tmp_path / "src"
     repo.mkdir()
     (repo / "requirements.txt").write_text("six==1.16.0\n")
+    # verify is the operator's to turn on: this config is built from no file in the
+    # scanned tree.
+    config = AshConfig()
+    record_provenance(config, in_tree=[])
     scanner = _scanner(
         tmp_path,
         repo,
+        config=config,
         ecosystems=["pypi"],
         verify=True,
         include_capabilities=True,

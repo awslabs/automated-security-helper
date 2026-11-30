@@ -44,7 +44,7 @@ scanners:
     enabled: true               # once the module is listed; false turns it off
     options:
       ecosystems: [pypi, npm, go, github_action, rubygems, crates]
-      verify: false             # downloads dependencies; refused offline
+      verify: false             # downloads dependencies; operator only, refused offline
       verify_timeout: 600       # seconds per manifest
       verify_parallelism: 8     # GUARDDOG_PARALLELISM for verify
       sandbox: auto             # auto | required | disabled

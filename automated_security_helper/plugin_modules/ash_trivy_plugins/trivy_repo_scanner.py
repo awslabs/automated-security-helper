@@ -25,6 +25,7 @@ from automated_security_helper.models.core import ToolArgs
 from automated_security_helper.plugin_modules.ash_builtin.scanners._trivy_scanner_base import (
     TRIVY_SARIF_FACETS,
     TrivyScannerBase,
+    TerraformChecksOff,
     reset_trivy_default_misconfig_scanners as reset_trivy_default_misconfig_scanners,
     trivy_default_misconfig_scanners,
     trivy_timeout,
@@ -44,9 +45,31 @@ from automated_security_helper.base.uv_tool_mixin import guarded_values_read
 from automated_security_helper.utils.error_text import text_without_values
 from automated_security_helper.utils.log import VERBOSE_LEVEL
 from automated_security_helper.utils.get_shortest_name import get_shortest_name
-from automated_security_helper.config.confinement_remedy import SET_BY_THE_OPERATOR
+from automated_security_helper.config.confinement_remedy import (
+    KEEP_A_SETTING,
+    SET_BY_THE_OPERATOR,
+)
 from automated_security_helper.utils.sarif_utils import attach_scanner_details
 from automated_security_helper.utils.process_env import snapshot_environ
+
+
+#: The option that turns trivy's Terraform module fetch on. It is used only when
+#: the operator sets it; see TrivyRepoScanner._terraform_module_fetch_allowed.
+_FETCH_TERRAFORM_MODULES = "scanners.trivy-repo.options.fetch_terraform_modules"
+
+#: How an online scan words leaving the Terraform checks out when the operator
+#: has not turned the module fetch on.
+_TERRAFORM_CHECKS_LEFT_OUT = TerraformChecksOff(
+    skipped="skipped",
+    kept=(
+        "trivy's Terraform checks are left out: they download the source of every "
+        "module a .tf file names, from the address the scanned repository chose, "
+        f"and run only when the operator turns {_FETCH_TERRAFORM_MODULES} on. "
+        "checkov still checks Terraform."
+    ),
+    kept_level=logging.INFO,
+    alone=f"and those run only when the operator turns {_FETCH_TERRAFORM_MODULES} on.",
+)
 
 
 class TrivyRepoScannerConfigOptions(ScannerOptionsBase):
@@ -61,6 +84,27 @@ class TrivyRepoScannerConfigOptions(ScannerOptionsBase):
         "misconfig",
         "license",
     ]
+    fetch_terraform_modules: Annotated[
+        bool,
+        Field(
+            description=(
+                "Run trivy's Terraform misconfiguration checks in an online scan. "
+                "They download the source of every module block a .tf file names, "
+                "from the address the scanned repository chose: a module from "
+                "registry.terraform.io, a git:: source cloned by the host's git with "
+                "the operator's git configuration and credentials, or an https:// "
+                "archive. trivy has no setting that stops those downloads, so while "
+                "this is off ASH passes trivy --misconfig-scanners "
+                "without terraform: trivy's other misconfiguration checks run and its "
+                "Terraform checks do not (checkov still checks Terraform). When that "
+                "list cannot be read from trivy repository --help, the "
+                "misconfiguration scanner is left out of the scan, with a warning. "
+                "Offline the Terraform checks never run, whatever this says. "
+                f"{SET_BY_THE_OPERATOR} Set by such a config, it is ignored with a "
+                "warning."
+            )
+        ),
+    ] = False
     license_full: Annotated[
         bool,
         Field(
@@ -191,9 +235,10 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
     #: The facets register row (base/scanner_facets.py). Declaration only.
     #: trivy-repo shares trivy's SARIF reading through TrivyScannerBase but
     #: classifies its own output: its default scanners are vuln, secret,
-    #: misconfig and license, so the misconfig resource facet applies to its
-    #: DEFAULT run (M0 settled it: the address exists natively in JSON and
-    #: dies at the SARIF format ASH reads).
+    #: misconfig and license, but its Terraform checks run only when the
+    #: operator turns fetch_terraform_modules on, so the misconfig resource facet
+    #: applies to a run with that option on (the address exists natively in
+    #: JSON and dies at the SARIF format ASH reads).
     #: Native fields are quoted from the committed trivy SARIF
     #: (tests/test_data/scanners/trivy/trivy-0.69.3.vuln.sarif) and from the
     #: M0 misconfig capture (tests/test_data/scanners/trivy/captured/
@@ -245,9 +290,11 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
                     "(declared for trivy-repo)"
                 ),
                 unconfirmed=(
-                    "the default scanner set is all four, so the online Terraform module "
-                    "fetch and the offline misconfig degradation apply by default here, "
-                    "unlike the builtin trivy scanner"
+                    "the default scanner set is all four, so the misconfig "
+                    "degradation applies by default here, unlike the builtin trivy "
+                    "scanner: offline, and online unless the operator turns "
+                    "fetch_terraform_modules on, the Terraform checks are left out "
+                    "and no module source is fetched"
                 ),
             ),
             output=opsf.OutputFacet(
@@ -265,7 +312,11 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
                     opsf.TargetKind.DOCKERFILES,
                 ),
                 tool_type=ScannerToolType.SCA,
-                selection="`trivy repository` over the target; scanners default to vuln, secret, misconfig and license",
+                selection=(
+                    "`trivy repository` over the target; scanners default to vuln, "
+                    "secret, misconfig and license, with the Terraform checks only "
+                    "when the operator turns fetch_terraform_modules on"
+                ),
                 covers_note="an alpha scanner; it declares no covers display string",
                 tool_type_note=(
                     "was SAST, which contradicted what it runs (vuln, secret, misconfig "
@@ -320,7 +371,11 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
             extensibility=opsf.ExtensibilityFacet(
                 custom_rules=opsf.CustomRules.NONE,
                 env_prefixes=("TRIVY_",),
-                options_surface="typed options (scanners, ignore_unfixed, license_full); ASH always passes its own --config",
+                options_surface=(
+                    "typed options (scanners, fetch_terraform_modules, ignore_unfixed, "
+                    "license_full); ASH always passes its own --config; "
+                    "fetch_terraform_modules is used only when the operator sets it"
+                ),
             ),
             exit_codes=opsf.ExitCodesFacet(
                 success_exit_codes=(0,),
@@ -331,6 +386,7 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
                 selection_surfaces=(
                     "ash_trivy_plugins in ash_plugin_modules",
                     "options.scanners (all four on by default)",
+                    "options.fetch_terraform_modules (off by default, operator only)",
                 ),
                 upstream_license=(
                     "Apache-2.0 (source: utils/tool_downloads.py "
@@ -390,6 +446,27 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
         than the base module's; both name the same function.
         """
         return trivy_default_misconfig_scanners(binary, list(self.subcommands))
+
+    def _terraform_module_fetch_allowed(self) -> bool:
+        """Whether this scan may run trivy's Terraform checks online.
+
+        They download the source of every module block a .tf file names, from the
+        address the scanned repository chose, so they run only when the operator
+        turned ``fetch_terraform_modules`` on. Set by a config inside a git checkout
+        or the scanned directory, or by an MCP client, the option is ignored with
+        one warning per scan. Offline the checks never run, whatever this returns.
+        """
+        if not self.config.options.fetch_terraform_modules:
+            return False
+        return self._operator_gated(
+            _FETCH_TERRAFORM_MODULES,
+            True,
+            False,
+            f"{_FETCH_TERRAFORM_MODULES} is true in a config inside a git checkout "
+            "or the scanned directory, or from an MCP client, so it is ignored: "
+            "trivy's Terraform checks are left out, and trivy downloads no module "
+            f"source. {KEEP_A_SETTING}",
+        )
 
     def _pinned_config_args(self) -> List[str]:
         """``--config`` and ``--module-dir``, so trivy loads neither from where it runs.
@@ -592,8 +669,15 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
                 )
             )
             final_args[insert_at:insert_at] = inserted
+            # The operator's choice is read first, so that a value set by a config
+            # in the scanned tree is refused with its own warning offline as well.
+            fetch_allowed = self._terraform_module_fetch_allowed()
             if self._offline():
                 final_args = self._offline_misconfig_args(final_args)
+            elif not fetch_allowed:
+                final_args = self._without_terraform_checks(
+                    final_args, _TERRAFORM_CHECKS_LEFT_OUT
+                )
             subprocess_env = (
                 {**snapshot_environ(), **self.extra_env} if self.extra_env else None
             )

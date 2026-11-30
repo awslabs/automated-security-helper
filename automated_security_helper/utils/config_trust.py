@@ -79,6 +79,8 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
+from pydantic import TypeAdapter, ValidationError
+
 from automated_security_helper.config.confinement_remedy import KEEP_A_SETTING
 from automated_security_helper.models.vocab import PluginKind
 
@@ -284,6 +286,11 @@ def _comparable(value: Any) -> Any:
     return value
 
 
+#: How an options model reads a boolean field: pydantic's lax bool, which takes
+#: texts such as "yes", "on" and "1" (and their opposites) as well as booleans.
+_LAX_BOOL = TypeAdapter(bool)
+
+
 def _same_value(expected: Any, value: Any) -> bool:
     """Whether the trusted value and the value about to be used are the same.
 
@@ -295,7 +302,18 @@ def _same_value(expected: Any, value: Any) -> bool:
     the operator's by a leading or trailing character (whitespace, or one of the
     separators ``str.strip`` also removes that the config model keeps) names a
     different path and is not the operator's.
+
+    A boolean about to be used is compared with a text the way an options model
+    reads the text. A ``--config-overrides`` value other than ``true`` or
+    ``false``, such as ``verify=yes``, stays a string in a plugin section the
+    config does not declare, and the plugin's options model reads ``"yes"`` as
+    true, so the two are the same value. A text the model would refuse is not.
     """
+    if isinstance(value, bool) and isinstance(expected, str):
+        try:
+            return _LAX_BOOL.validate_python(expected) is value
+        except ValidationError:
+            return False
     as_paths = isinstance(expected, os.PathLike) or isinstance(value, os.PathLike)
     expected, value = _comparable(expected), _comparable(value)
     if as_paths and isinstance(expected, str) and isinstance(value, str):

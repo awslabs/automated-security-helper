@@ -81,7 +81,7 @@ scanners:
 Available scanner types:
 - `vuln`: Vulnerability detection
 - `secret`: Secret detection  
-- `misconfig`: Misconfiguration detection
+- `misconfig`: Misconfiguration detection (the Terraform checks only when the operator turns `fetch_terraform_modules` on)
 - `license`: License scanning
 
 ### Advanced Options
@@ -96,6 +96,7 @@ scanners:
       license_full: true          # Deep license scanning (default: true)
       ignore_unfixed: true        # Only show fixed vulnerabilities (default: true)
       disable_telemetry: true     # Disable usage analytics (default: true)
+      fetch_terraform_modules: false  # Run trivy's Terraform checks online; operator only (default: false)
       ignore_file: /etc/ash/trivyignore  # Passed as trivy --ignorefile; must be outside the scanned tree
       secret_config_file: /etc/ash/trivy-secret.yaml  # Passed as trivy --secret-config; same rule
 ```
@@ -106,6 +107,13 @@ through `--config-overrides` or a config file outside every git checkout and the
 scanned directory, for paths outside the scanned tree. Without `config_file`,
 `TRIVY_CONFIG` names the config when it is a file outside the scanned tree; a
 relative path in it is taken from the working directory ASH runs in.
+
+`fetch_terraform_modules` (default `false`) turns trivy's Terraform checks on in an
+online scan. They download the source of every `module` block a `.tf` file names, from
+the address the scanned repository chose, so the option is used only when set through
+`--config-overrides` or a config file outside every git checkout and the scanned
+directory. While it is off, trivy's other misconfiguration checks still run; offline
+the Terraform checks never run.
 
 trivy-repo always passes `trivy --ignorefile` and `trivy --secret-config`, so a `.trivyignore` or
 `trivy-secret.yaml` committed to the scanned repository is not read. Without the
@@ -148,6 +156,9 @@ scanners:
       scanners: ["misconfig"]
       severity_threshold: "MEDIUM"
 ```
+
+trivy's Terraform checks are not among these unless the operator also passes
+`--config-overrides 'scanners.trivy-repo.options.fetch_terraform_modules=true'`.
 
 ### Combined with Other Scanners
 

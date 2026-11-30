@@ -21,7 +21,7 @@ Alpha plugins run only when you load their module with `ash_plugin_modules` or
 | Other dependency manifests and lockfiles (`go.mod`, `pom.xml`, and the others grype and trivy recognize) | grype, trivy, syft | guarddog, trivy-repo |
 | CloudFormation templates | cfn-nag, cfn-lint, cfn-guard, cdk-nag, checkov | trivy-repo |
 | AWS CDK apps | cfn-nag, cfn-lint, cfn-guard, cdk-nag, checkov (on the templates `cdk synth` writes to `cdk.out`); bandit, semgrep, opengrep (on the app code; bandit reads only Python) | trivy-repo |
-| Terraform | checkov | trivy-repo |
+| Terraform | checkov | trivy-repo (its Terraform checks run only when the operator turns `fetch_terraform_modules` on) |
 | Terraform plans as JSON (`terraform show -json`) | checkov | |
 | Terragrunt units (`terragrunt.hcl`) | detect-secrets, gitleaks (secrets only; see below) | |
 | Kubernetes manifests and the other formats checkov supports | checkov | trivy-repo |

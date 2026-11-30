@@ -56,11 +56,22 @@ each finding once.
 
 ### Dependency verification (`verify`, off by default)
 
-With `options.verify: true`, ASH also runs `guarddog <ecosystem> verify <manifest>` on
-each dependency manifest: `requirements.txt` and `requirements-dev.txt` (pypi),
-`package.json` (npm), `go.mod` (go), `Gemfile.lock` (rubygems), `Cargo.lock` (crates)
-and workflow files under `.github/workflows/` (github_action). GuardDog downloads every
-dependency the manifest names from its registry and scans it.
+With `options.verify: true` set by the operator, ASH also runs
+`guarddog <ecosystem> verify <manifest>` on each dependency manifest: `requirements.txt`
+and `requirements-dev.txt` (pypi), `package.json` (npm), `go.mod` (go), `Gemfile.lock`
+(rubygems), `Cargo.lock` (crates) and workflow files under `.github/workflows/`
+(github_action). GuardDog downloads every dependency the manifest names from its
+registry and scans it.
+
+`verify` is used only when the operator sets it, with `--config-overrides` or in a
+config file outside every git checkout and the scanned directory. Set by a config inside
+one, or by an MCP client, it is ignored with a warning, and GuardDog runs its local scan
+only. For example, with `ash_guarddog_plugins` in `ash_plugin_modules`:
+
+<!-- doctest: illustrative reason="runs a scan that needs GuardDog installed and network access" -->
+```bash
+ash --config-overrides 'scanners.guarddog.options.verify=true'
+```
 
 This needs network access and can take a long time on a large manifest. Each manifest
 is bounded by `options.verify_timeout` (600 seconds by default). A finding in a
@@ -152,12 +163,12 @@ config.
 to be installed beforehand; the ASH container image includes it. With GuardDog absent
 offline, the scanner is reported `MISSING`, with the install command in the log.
 
-`verify` downloads packages, so under `ASH_OFFLINE` ASH does not attempt it: each
-manifest it would have read is a failed target and the scanner reports `ERROR`, naming
-the reason. Set `options.verify: false` for offline scans. Online, a `verify` run in
-which GuardDog logged an error is also a failed target: when the registry cannot be
-reached, GuardDog prints an empty result and exits 0, which would otherwise read as a
-clean scan.
+`verify` downloads packages, so under `ASH_OFFLINE` ASH does not attempt a `verify` the
+operator turned on: each manifest it would have read is a failed target and the scanner
+reports `ERROR`, naming the reason. Leave `verify` off for offline scans. Online, a
+`verify` run in which GuardDog logged an error is also a failed target: when the
+registry cannot be reached, GuardDog prints an empty result and exits 0, which would
+otherwise read as a clean scan.
 
 GuardDog is not packaged in nixpkgs, so `ash scan --mode nix` does not provide it.
 Enabled under Nix without a separately installed GuardDog, the scanner is `MISSING`.
@@ -184,7 +195,8 @@ directory. `options.sandbox` controls it:
 - `disabled`: never use it.
 
 The sandbox applies to `scan` only; GuardDog does not offer it for `verify`. Under ASH's
-own `--sandbox`, `verify` gets no network access, so it cannot download dependencies.
+own `--sandbox`, a `verify` the operator turned on gets no network access, so it cannot
+download dependencies.
 
 On macOS, ASH's `--sandbox` runs the scan under `sandbox-exec`, and macOS does not allow
 a second sandbox inside it: GuardDog's own would fail with `Sandbox initialization
@@ -233,7 +245,7 @@ scanners:
     enabled: true               # once the module is listed; false turns it off
     options:
       ecosystems: [pypi, npm, go, github_action, rubygems, crates]
-      verify: false             # downloads dependencies; refused offline
+      verify: false             # downloads dependencies; operator only, refused offline
       verify_timeout: 600       # seconds per manifest
       verify_parallelism: 8     # GUARDDOG_PARALLELISM for verify, 1 to 64
       sandbox: auto             # auto | required | disabled

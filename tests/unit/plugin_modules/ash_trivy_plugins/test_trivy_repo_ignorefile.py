@@ -20,6 +20,9 @@ from automated_security_helper.base.plugin_context import PluginContext
 from automated_security_helper.config.ash_config import AshConfig
 from automated_security_helper.config.path_trust import reset_path_refusal_warnings
 from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.plugin_modules.ash_trivy_plugins import (
+    trivy_repo_scanner,
+)
 from automated_security_helper.plugin_modules.ash_trivy_plugins.trivy_repo_scanner import (
     TrivyRepoScanner,
     TrivyRepoScannerConfig,
@@ -309,11 +312,21 @@ def test_a_refused_option_does_not_hide_the_operators_environment_file(
     assert _ignorefile(argv) == operator.resolve()
 
 
-def test_the_flags_follow_the_subcommand_however_the_target_is_spelled(tmp_path):
+def test_the_flags_follow_the_subcommand_however_the_target_is_spelled(
+    tmp_path, monkeypatch
+):
     """On Windows the argv can carry the target with backslashes."""
     source = _tree(tmp_path)
     output = tmp_path / "out"
     output.mkdir()
+    # The default scan names misconfig, and an online trivy-repo scan leaves
+    # trivy's Terraform checks out of it, so trivy's own list of them is needed.
+    monkeypatch.setattr(
+        trivy_repo_scanner,
+        "trivy_default_misconfig_scanners",
+        lambda *a, **k: ["dockerfile", "terraform"],
+        raising=False,
+    )
     scanner = TrivyRepoScanner(
         context=PluginContext(source_dir=source, output_dir=output, config=AshConfig()),
         config=TrivyRepoScannerConfig(),
@@ -328,13 +341,15 @@ def test_the_flags_follow_the_subcommand_however_the_target_is_spelled(tmp_path)
         scanner.scan(target=source, target_type="source")
     argv = run.call_args.kwargs["command"]
     assert argv[:2] == ["trivy", "repository"]
-    assert argv[2].startswith("--ignorefile=")
-    assert argv[3].startswith("--secret-config=")
-    # The config and modules directory trivy-repo also pins, and the deadline it
-    # matches to ASH's scan timeout, are the only additions.
+    assert argv[2] == "--misconfig-scanners=dockerfile"
+    assert argv[3].startswith("--ignorefile=")
+    assert argv[4].startswith("--secret-config=")
+    # The Terraform checks left out, the config and modules directory trivy-repo
+    # also pins, and the deadline it matches to ASH's scan timeout, are the only
+    # additions.
     assert [
         a
-        for a in argv[4:]
+        for a in argv[5:]
         if not a.startswith(("--config=", "--module-dir=", "--timeout="))
     ] == resolved[2:]
 
