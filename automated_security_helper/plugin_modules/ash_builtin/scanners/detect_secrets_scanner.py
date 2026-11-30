@@ -1563,13 +1563,17 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         it runs with parameters other than the baseline lists, the paths of the
         filters it does not apply, and the paths of the filters it applies with
         parameters other than the baseline lists. Parameters are compared as
-        the plugin or filter runs with them: a plugin's own defaults, then what
-        the entry sets, so a baseline's ``limit: 4.5`` on a plugin whose default
-        is 4.5 is no difference. A name or a path listed twice counts as its
-        last entry, as detect-secrets keeps it. The baseline's file-name filter
-        (``IS_BASELINE_FILE_FILTER``) is never handed to the worker for any
-        baseline, and the baseline file is scanned like any file, so it is not
-        counted.
+        the plugin or filter runs with them. A plugin runs with its own
+        defaults, then what the entry sets, so a baseline's ``limit: 4.5`` on a
+        plugin whose default is 4.5 is no difference. A filter runs as the scan
+        rewrites its entry (``_filter_as_run``), and the baseline's entry is
+        rewritten the same way, so an entry copied exactly into
+        ``scan_settings.filters_used`` is no difference either, whatever the
+        rewrite made of its word list or its ``file://`` path. A name or a path
+        listed twice counts as its last entry, as detect-secrets keeps it. The
+        baseline's file-name filter (``IS_BASELINE_FILE_FILTER``) is never
+        handed to the worker for any baseline, and the baseline file is
+        scanned like any file, so it is not counted.
         """
         settings = self.config.options.scan_settings
         defaults = self._plugin_default_parameters()
@@ -1596,12 +1600,20 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         applied = self._applied_filters(settings.filters_used)
         not_applied: List[str] = []
         other_filter_parameters: List[str] = []
-        for path, entry in {item["path"]: item for item in filter_entries}.items():
-            if path == IS_BASELINE_FILE_FILTER:
+        # Met under the path the scan runs an entry under, which is where the
+        # operator's copy of a baseline entry is, and named by the path the
+        # baseline wrote. A later entry replaces an earlier one of the same
+        # path and keeps its place in the order.
+        listed: Dict[str, Tuple[str, Dict[str, Any]]] = {}
+        for entry in filter_entries:
+            run_path, parameters = self._filter_as_run(entry)
+            listed[run_path] = (entry["path"], parameters)
+        for run_path, (path, parameters) in listed.items():
+            if run_path == IS_BASELINE_FILE_FILTER:
                 continue
-            if path not in applied:
+            if run_path not in applied:
                 not_applied.append(path)
-            elif self._filter_parameters(entry) != applied[path]:
+            elif parameters != applied[run_path]:
                 other_filter_parameters.append(path)
         return not_run, other_parameters, not_applied, other_filter_parameters
 
@@ -1702,6 +1714,47 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
             for key, value in entry.items()
             if key != "path" and value is not None
         }
+
+    def _filter_as_run(self, entry: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
+        """The path and the parameters a baseline's filter entry runs with once copied.
+
+        The scan rewrites an operator's ``filters_used`` entry before it runs it,
+        and the comparison reads the entry as rewritten: a ``file://`` path
+        becomes the path it resolves to (``_drop_in_tree_settings_paths``), and a
+        word list's ``file_name`` becomes the absolute path of the file, with the
+        ``min_length`` and ``file_hash`` that detect-secrets' own ``initialize``
+        defaults to filled in (``_wordlist_filter_refusal``). A baseline's entry
+        is written as ``detect-secrets scan`` writes it, so it is rewritten the
+        same way here, and an operator's exact copy of it is no difference. A
+        relative word list name is taken from the directory of the baseline file,
+        where the entry was written (``_wordlist_anchor``).
+
+        Nothing is logged or refused here: whether an entry may run is judged on
+        the operator's copy, where the scan makes it. An entry that cannot be
+        rewritten (a name the system refuses) is compared as the baseline wrote
+        it.
+        """
+        from automated_security_helper.config.path_trust import resolved_path
+
+        path = entry["path"]
+        parameters = self._filter_parameters(entry)
+        try:
+            if path.startswith("file://"):
+                file_part, separator, function = path[len("file://") :].partition("::")
+                if Path(file_part).is_absolute():
+                    resolved = resolved_path(file_part, Path(self.context.source_dir))
+                    path = f"file://{resolved.as_posix()}{separator}{function}"
+            elif path == WORDLIST_FILTER:
+                file_name = parameters.get("file_name")
+                if isinstance(file_name, str) and file_name.strip():
+                    anchor = self._wordlist_anchor(True)
+                    resolved = resolved_path(file_name, anchor)
+                    parameters["file_name"] = resolved.as_posix()
+                parameters.setdefault("min_length", WORDLIST_DEFAULT_MIN_LENGTH)
+                parameters.setdefault("file_hash", "")
+        except (OSError, ValueError):
+            return entry["path"], self._filter_parameters(entry)
+        return path, parameters
 
     @staticmethod
     def _applied_filters(filters: Iterable[Any]) -> Dict[str, Dict[str, Any]]:

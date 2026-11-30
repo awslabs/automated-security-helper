@@ -42,8 +42,12 @@ from automated_security_helper.base.plugin_context import PluginContext
 from automated_security_helper.config.default_config import get_default_config
 from automated_security_helper.config.resolve_config import resolve_config
 from automated_security_helper.core.constants import ASH_WORK_DIR_NAME
+from automated_security_helper.plugin_modules.ash_builtin.scanners import (
+    detect_secrets_scanner as scanner_module,
+)
 from automated_security_helper.plugin_modules.ash_builtin.scanners.detect_secrets_scanner import (
     IS_BASELINE_FILE_FILTER,
+    WORDLIST_FILTER,
     DetectSecretsScanner,
     DetectSecretsScannerConfig,
     DetectSecretsScannerConfigOptions,
@@ -124,10 +128,11 @@ def _scanner(
     baseline_file: str | None = None,
     scanned_root: Path | None = None,
     scan_settings: DetectSecretsScanSettings | None = None,
+    source_dir: Path | None = None,
 ):
     monkeypatch.chdir(tmp_path)
     context = PluginContext(
-        source_dir=tmp_path,
+        source_dir=source_dir or tmp_path,
         output_dir=tmp_path / "out",
         work_dir=tmp_path / "out" / "converted",
         config=get_default_config(),
@@ -1094,3 +1099,120 @@ def test_the_warning_is_one_line_whatever_a_name_holds(tmp_path, monkeypatch, ca
     assert "\r" not in warning
     assert "First\\x0a2026-01-01" in warning
     assert "second\\x0d\\x0aforged.filter" in warning
+
+
+# ---------------------------------------------------------------------------
+# An entry copied from the baseline is no difference
+# ---------------------------------------------------------------------------
+
+
+def _word_list_package_is_installed(monkeypatch) -> None:
+    """The word list filter needs the optional ``pyahocorasick`` package, which this
+    environment may not have. What these tests assert on is the comparison."""
+    monkeypatch.setattr(scanner_module, "_module_importable", lambda name: True)
+
+
+def _tree_baseline_listing(directory: Path, filters: list[dict]) -> None:
+    """A ``.secrets.baseline`` in *directory* that lists the plugin every scan runs
+    as listed, and *filters*."""
+    document = {
+        "version": "1.5.0",
+        "plugins_used": [{"name": "AWSKeyDetector"}],
+        "filters_used": filters,
+        "results": {},
+    }
+    (directory / ".secrets.baseline").write_text(json.dumps(document), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        {"file_name": "words.txt"},
+        {"min_length": 3, "file_name": "words.txt", "file_hash": "0" * 40},
+    ],
+    ids=["file-name-only", "as-detect-secrets-writes-it"],
+)
+def test_a_word_list_filter_copied_exactly_from_the_baseline_is_not_named(
+    tmp_path, monkeypatch, caplog, written
+):
+    """The warning advises copying the entries one relies on from the baseline's
+    ``filters_used`` into ``scan_settings.filters_used``. The scan rewrites the
+    copy before it runs it: a word list's name is made absolute, and its
+    ``min_length`` and ``file_hash`` are filled in. The comparison read the copy as
+    rewritten and the baseline's entry as written, so an exact copy was named as a
+    filter that runs with other parameters on every scan, and following the advice
+    never cleared the warning."""
+    _word_list_package_is_installed(monkeypatch)
+    (tmp_path / "words.txt").write_text("EXAMPLEWORD\n", encoding="utf-8")
+    entry = {"path": WORDLIST_FILTER, **written}
+    _tree_baseline_listing(tmp_path, [entry])
+    copied = DetectSecretsScanSettings(filters_used=[entry])
+
+    with caplog.at_level(logging.INFO, logger=ASH_LOGGER.name):
+        scanner = _scanner(tmp_path, monkeypatch, scan_settings=copied)
+
+    # The premise: the copy is kept, rewritten with the file's absolute name.
+    (kept,) = scanner.config.options.scan_settings.filters_used
+    assert kept.file_name == Path(os.path.realpath(tmp_path / "words.txt")).as_posix()
+    assert _not_applied_warnings(caplog) == []
+    (info,) = _not_applied_messages(caplog, logging.INFO)
+    assert SAME_AS_THE_RUN in info
+
+
+def test_a_word_list_filter_that_names_another_file_is_still_named(
+    tmp_path, monkeypatch, caplog
+):
+    """Control: the baseline's entry is rewritten the way the copy is, so only a
+    real difference is left, here the list the entry names."""
+    _word_list_package_is_installed(monkeypatch)
+    for name in ("words.txt", "other.txt"):
+        (tmp_path / name).write_text("EXAMPLEWORD\n", encoding="utf-8")
+    _tree_baseline_listing(
+        tmp_path, [{"path": WORDLIST_FILTER, "file_name": "words.txt"}]
+    )
+    other = DetectSecretsScanSettings(
+        filters_used=[{"path": WORDLIST_FILTER, "file_name": "other.txt"}]
+    )
+
+    with caplog.at_level(logging.WARNING):
+        _scanner(tmp_path, monkeypatch, scan_settings=other)
+
+    (warning,) = _not_applied_warnings(caplog)
+    assert _listed(warning, OTHER_FILTER_PARAMETERS) == [WORDLIST_FILTER]
+
+
+def test_a_file_filter_copied_exactly_from_the_baseline_is_not_named_for_its_spelling(
+    tmp_path, monkeypatch, caplog
+):
+    """A ``file://`` entry is kept by the scan under the path it resolves to, so
+    one spelled through a link was named as a filter that does not apply even
+    when the operator had copied it exactly."""
+    source = tmp_path / "src"
+    source.mkdir()
+    host = tmp_path / "host"
+    host.mkdir()
+    (host / "mine.py").write_text(
+        "def allow(secret):\n    return False\n", encoding="utf-8"
+    )
+    alias = tmp_path / "alias-of-host"
+    try:
+        alias.symlink_to(host, target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:  # pragma: no cover - Windows
+        pytest.skip(f"symlinks unavailable on this platform: {exc}")
+    spelled = f"file://{(alias / 'mine.py').as_posix()}::allow"
+    _tree_baseline_listing(source, [{"path": spelled}])
+    copied = DetectSecretsScanSettings(filters_used=[{"path": spelled}])
+
+    with caplog.at_level(logging.INFO, logger=ASH_LOGGER.name):
+        scanner = _scanner(
+            tmp_path, monkeypatch, scan_settings=copied, source_dir=source
+        )
+
+    # The premise: the copy is kept under the path the link resolves to.
+    (kept,) = scanner.config.options.scan_settings.filters_used
+    resolved = Path(os.path.realpath(host / "mine.py")).as_posix()
+    assert kept.path == f"file://{resolved}::allow"
+    assert kept.path != spelled
+    assert _not_applied_warnings(caplog) == []
+    (info,) = _not_applied_messages(caplog, logging.INFO)
+    assert SAME_AS_THE_RUN in info
