@@ -794,7 +794,11 @@ class KingfisherScanner(ScannerPluginBase[KingfisherScannerConfig]):
 
         Kingfisher is given the whole target, so when the output directory is inside
         it (the default ``.ash/ash_output``) it reads ASH's own files. A result in a
-        file the repository committed there is kept.
+        file the repository committed there is kept: in a git checkout, a file git
+        tracks (``_committed_file_test``). Where git cannot list the files it tracks,
+        because the scan is outside a git checkout or git could not read the
+        repository, no file there reads as committed and every result under the
+        directory is dropped.
         """
         if self.context is None:
             return

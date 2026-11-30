@@ -24,11 +24,15 @@ statement, not something ASH checks). Because of that:
   variable is accepted; credentials that ``ggshield auth login`` stores in the
   user's configuration are not read, so the opt-in is always explicit.
 * It is skipped under ``ASH_OFFLINE`` (``OfflineStrategy.SKIP_OFFLINE``).
-* It refuses a target that would upload ASH's own output directory, and a run
+* It refuses a target that holds this run's output directory, and a run
   that has ``global_settings.ignore_paths`` set, because ASH cannot give ggshield
   its ignore paths exactly (the patterns of ``--exclude`` are a dialect of their
   own, see "Links leaving the tree") and an ignored file would be uploaded all the
   same.
+* The refusal for the output directory exists because ggshield would upload it with
+  the rest of the tree. It compares the target with this run's output directory
+  only: an earlier run's ``.ash/ash_output`` left in the tree, with this run's output
+  directory elsewhere, does not refuse the run.
 
 What ASH runs
 -------------

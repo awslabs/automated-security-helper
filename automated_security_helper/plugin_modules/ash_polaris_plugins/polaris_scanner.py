@@ -570,12 +570,14 @@ class PolarisScanner(ScannerPluginBase[PolarisScannerConfig]):
         enters a junction, so a file behind a junction that leaves the tree is read),
         none under ASH's own output directories, each at most
         ``MAX_INDEXED_FILE_BYTES``. The uri is relative to ``target``.
+
+        ASH's own output directories are the ones ``_ash_output_dirs_inside`` names:
+        this run's output directory whole when git lists no committed file under it,
+        and ASH's own directories in it otherwise, so a manifest the repository
+        committed there is indexed like any other.
         """
         index: ObjectIndex = {}
-        output_dirs = list(self._ash_output_dirs_inside(target))
-        own = self._output_dir_inside(target)
-        if own is not None:
-            output_dirs.append(own)
+        output_dirs = self._ash_output_dirs_inside(target)
         skip = {(target / rel).absolute() for rel in output_dirs}
         base = target.absolute()
         roots = [base] if base.is_dir() else []

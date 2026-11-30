@@ -18,9 +18,11 @@ Flags, read from gosec v2.30.0 ``cmd/gosec/main.go`` (the pinned version)
     ``-tests`` is passed only when ``options.include_tests`` is on.
     ``--`` ends the flags, so no scan path is read as one.
     ``-no-fail`` is not passed: gosec exits 0 for a clean scan and 1 for "at least
-    one unsuppressed finding or processing error", so exit 1 with an empty report
-    means gosec could not process the code (for instance packages that did not
-    load), and the scan fails instead of passing as clean.
+    one unsuppressed finding or processing error", so exit 1 with no result left in
+    the scanned tree (an empty report, or one whose results are all in files ASH
+    wrote under its own output directory and drops) means gosec could not process the
+    code (for instance packages that did not load), and the scan fails instead of
+    passing as clean.
 
 Severity
     gosec's SARIF result level comes from the issue severity only: LOW is
@@ -931,30 +933,38 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
         return final_args, results_file, gosec_environment(snapshot_environ())
 
     def _read_results_file(self, results_file: Path) -> Optional[Dict[str, Any]]:
-        """Refuse a run gosec did not finish, and exit 1 with nothing to show for it."""
+        """Refuse a run gosec did not finish."""
         if self.exit_code not in self.success_exit_codes:
             raise ScannerError(
                 f"gosec exited {self.exit_code}; it exits 0 for a clean scan and 1 "
                 "when it finds issues, so this run failed"
             )
-        data = super()._read_results_file(results_file)
-        if self.exit_code == 1:
-            runs = (data or {}).get("runs") if isinstance(data, dict) else None
-            if not any((run or {}).get("results") for run in runs or []):
-                raise ScannerError(
-                    "gosec exited 1 but reported no findings: it exits 1 for a "
-                    "processing error too (for example packages that did not load "
-                    "because of missing module dependencies), so the scan is not "
-                    "treated as clean. ASH runs the go command with GOPROXY=off and "
-                    "GOTOOLCHAIN=local and reads no `go env -w` settings (GOENV=off), "
-                    "so the module dependencies must already be in the module cache "
-                    "(run `go mod download` in the module before the scan) or "
-                    "vendored (`go mod vendor`). A `go` line in go.mod that is newer "
-                    "than the installed Go needs that Go installed, and a GOMODCACHE "
-                    "set only with `go env -w` must be set in the environment "
-                    "instead"
-                )
-        return data
+        return super()._read_results_file(results_file)
+
+    def _refuse_exit_one_with_no_findings(self, sarif_report: SarifReport) -> None:
+        """Refuse an exit 1 with no result left in the scanned tree.
+
+        gosec exits 1 for "at least one unsuppressed finding or processing error", so
+        a run that exited 1 and left no result has shown no finding and may not have
+        processed the code at all. It is read after the drop of ASH's own files, so a
+        run whose only results were in files ASH wrote is not taken for a clean scan.
+        """
+        if self.exit_code != 1:
+            return
+        if any(run.results for run in sarif_report.runs or []):
+            return
+        raise ScannerError(
+            "gosec exited 1 but reported no findings in the scanned tree: it exits 1 "
+            "for a processing error too (for example packages that did not load "
+            "because of missing module dependencies), so the scan is not treated as "
+            "clean. ASH runs the go command with GOPROXY=off and GOTOOLCHAIN=local and "
+            "reads no `go env -w` settings (GOENV=off), so the module dependencies "
+            "must already be in the module cache (run `go mod download` in the module "
+            "before the scan) or vendored (`go mod vendor`). A `go` line in go.mod "
+            "that is newer than the installed Go needs that Go installed, and a "
+            "GOMODCACHE set only with `go env -w` must be set in the environment "
+            "instead"
+        )
 
     def _process_command_response(self, response: Dict[str, Any]) -> None:
         """Count the exit code, and keep gosec's stderr (it quotes source) out of errors.
@@ -966,46 +976,19 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
             {key: value for key, value in response.items() if key != "stderr"}
         )
 
-    def _drop_results_under_output_dir(
-        self, sarif_report: SarifReport, target: Path
-    ) -> None:
-        """Remove results located under ASH's own output directory inside ``target``."""
-        outputs = []
-        own = self._output_dir_inside(target)
-        if own is not None:
-            outputs.append(own)
-        outputs.extend(
-            o for o in self._ash_output_dirs_inside(target) if o not in outputs
-        )
-        if not outputs:
-            return
-        target_abs = Path(target).absolute()
-        roots = [Path(os.path.normpath(target_abs / o)) for o in outputs]
-
-        def under_output(result: Any) -> bool:
-            for location in result.locations or []:
-                physical = location.physicalLocation
-                artifact = physical.root.artifactLocation if physical else None
-                uri = artifact.uri if artifact else None
-                if uri and any(
-                    Path(os.path.normpath(target_abs / uri)).is_relative_to(root)
-                    for root in roots
-                ):
-                    return True
-            return False
-
-        for run in sarif_report.runs or []:
-            if run.results:
-                run.results = [r for r in run.results if not under_output(r)]
-
     def _post_process_sarif(
         self,
         sarif_report: SarifReport,
         final_args: List[str],
         target: Path,
     ) -> SarifReport:
-        """Drop ASH's own files and rate every result; see "Severity" above."""
+        """Drop ASH's own files, then rate every result; see "Severity" above.
+
+        The exit 1 check reads what the drop leaves, so a run whose only results were
+        in files ASH wrote is not taken for a clean scan.
+        """
         self._drop_results_under_output_dir(sarif_report, target)
+        self._refuse_exit_one_with_no_findings(sarif_report)
         rule_severities = _rule_severities(sarif_report)
         for result in sarif_report.get_all_results():
             severity = severity_for(

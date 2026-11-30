@@ -34,7 +34,7 @@ ASH pins Kingfisher v2.19.1 in `utils/tool_downloads.py`, so `ash dependencies i
 
 Kingfisher is handed the whole target and walks it itself. Its rules are compiled into the binary. A finding is reported at the file and line. ASH passes `kingfisher scan --redact`, which makes Kingfisher write the matched text as `[REDACTED:<hash>]`, and rewrites a region snippet that is not in that form to `REDACTED`. Any other snippet on a Kingfisher result, a context region's snippet included, is masked whole by ASH's report-wide secret masking before results are saved or reported.
 
-ASH's own output directory sits inside the source tree by default, so Kingfisher reads it; ASH drops every result under it, except for a file the repository committed there.
+ASH's own output directory sits inside the source tree by default, so Kingfisher reads it; ASH drops every result under it, except for a file the repository committed there. Where git cannot list the files it tracks, because the scan is outside a git checkout or git could not read the repository, ASH reads the directory as holding no committed file and drops every result under it.
 
 Every run carries these flags, none of them configurable except where the validation section says so:
 

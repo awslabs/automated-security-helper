@@ -93,7 +93,9 @@ directory and the source target is ``.``.
   it starts no program, and its request is listed under Sends. The other analyzers keep
   the tool's defaults.
 * ``--exclude=**/<dir>/**``: ASH's own output directory when it is inside the
-  target, so the converted copies ASH writes there are not analyzed.
+  target, so the converted copies ASH writes there are not analyzed. Where git lists
+  a file the repository committed under it, only ASH's own directories in it that hold
+  no committed file are excluded, and the committed file is analyzed like any other.
 * ``--propertyfile=<file>``: only when ``NVD_API_KEY`` is set. The key goes in a
   mode 0600 properties file (``nvd.api.key``, the key ``dependencycheck.properties``
   declares) in a directory that is removed with the run, never on the argv, which
@@ -191,7 +193,7 @@ modules unless named.
   directory or dangling, from the listing before the include test (Ant
   ``DirectoryScanner.java`` L1223-1229), and only a listed file reaches the engine
   (``App.java`` L271 and L420-423). ``--exclude`` is the only control over the walk, and
-  ASH gives it its own output directory only.
+  ASH gives it its own output directories only.
 * Some analyzers open paths of their own, and no option reaches them (``--symLink``
   reaches only the walk, ``App.java`` L268). For a walked ``package-lock.json``,
   ``npm-shrinkwrap.json`` or ``package.json``, the npm package analyzer requires
@@ -257,8 +259,9 @@ name, since its paths cannot be listed and the tool's parser is not ASH's. A loc
 parses and holds neither object holds no name to join, and is left alone. A lock over
 ``_LOCK_READ_LIMIT`` (256 MiB) is refused too. A path a lock names under ASH's own
 output directory is checked like any other: ``--exclude`` reaches the tool's walk, not
-a path an analyzer opens. A lock located in that directory is not read, since the walk
-never gives the analyzer one.
+a path an analyzer opens. A lock located in a directory ASH excludes is not read,
+since the walk never gives the analyzer one; a lock the repository committed under
+the output directory is read like any other.
 
 Not covered. The ``resolved`` paths of a lock's link entries and the other fields of an
 entry were not read for what the analyzer opens, so no rule covers them. The MSBuild
@@ -1090,15 +1093,14 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
         return Path(target).absolute().as_posix()
 
     def _output_dirs_to_skip(self, target: Path) -> List[Path]:
-        """ASH's output directories inside ``target``, relative to it."""
-        found: List[Path] = []
-        own = self._output_dir_inside(target)
-        if own is not None:
-            found.append(own)
-        for relative in self._ash_output_dirs_inside(target):
-            if relative not in found:
-                found.append(relative)
-        return found
+        """ASH's output directories inside ``target``, relative to it.
+
+        The directories ``_ash_output_dirs_inside`` names: this run's output directory
+        whole when git lists no committed file under it, and ASH's own directories in
+        it otherwise. A file the repository committed under the output directory is
+        analyzed like any other, and the lock file check reads it too.
+        """
+        return self._ash_output_dirs_inside(target)
 
     def _excluded_output_dirs(self, target: Path) -> List[str]:
         """Ant patterns for ASH's output directories inside ``target``."""
@@ -1156,12 +1158,13 @@ class DependencyCheckScanner(ScannerPluginBase[DependencyCheckScannerConfig]):
         builds from a walked file (``dependency_check_reads_link``), and a regular npm
         lock file that names a path leaving ``target`` or that ASH cannot read or
         parse (``_lock_refusal``). The tool's walk is not told to skip any directory
-        but ASH's own output directory, so a lock below that one is not looked at,
-        and a link below it is not put to the rule at its own path. Every other
-        directory is looked at. A link below ASH's own output directory is still put
-        to the rule at the paths a link inside the tree gives it, and a path a lock
-        names under that directory is checked all the same: the exclusion reaches the
-        walk, not a path an analyzer opens.
+        but those ``_output_dirs_to_skip`` names, so a lock below one of them is not
+        looked at, and a link below one is not put to the rule at its own path. Every
+        other directory is looked at, and so is a file the repository committed under
+        ASH's own output directory. A link below ASH's own output directory is still
+        put to the rule at the paths a link inside the tree gives it, and a path a
+        lock names under that directory is checked all the same: the exclusion reaches
+        the walk, not a path an analyzer opens.
 
         Raises:
             ScannerError: Naming the first link, or else the first lock file and key.
