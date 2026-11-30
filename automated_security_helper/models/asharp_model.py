@@ -78,7 +78,10 @@ from automated_security_helper.utils.secret_masking import (
     SecretValueShape,
     mask_secrets_in_results,
 )
-from automated_security_helper.utils.terminal_text import shown_on_one_line
+from automated_security_helper.utils.terminal_text import (
+    is_shown_as_escape,
+    shown_on_one_line,
+)
 
 if TYPE_CHECKING:
     import polars as pl
@@ -477,6 +480,31 @@ def _count_dropped_record_keys(
         context[_DROPPED_RECORD_KEYS] += sum(
             1 for key in data if key not in model.model_fields
         )
+
+
+#: The validation-context keys under which a read of a results file counts the support
+#: notices it drops, and the facts of a support notice it drops, for the same warning.
+#: A notice is strict where code builds it, and a results file can hold one that
+#: another ASH version wrote, which this version cannot read; refused, it would fail the
+#: whole file. A read that asks for the counts drops what it cannot read instead, and
+#: every other read refuses it as before.
+_DROPPED_SUPPORT_NOTICES = "dropped_support_notices"
+_DROPPED_SUPPORT_FACTS = "dropped_support_facts"
+
+
+def _counts_what_it_drops(info: ValidationInfo, key: str, count: int = 1) -> bool:
+    """Add *count* to the count the validation context carries under *key*, and say
+    whether it carries one.
+
+    True means the read asked for the count, so the caller drops what it cannot read.
+    False means it did not (a notice built in code, a model validated with no
+    context), and the caller refuses.
+    """
+    context = info.context
+    if isinstance(context, dict) and key in context:
+        context[key] += count
+        return True
+    return False
 
 
 class RefusedInputInfo(StrippedRecordModel):
@@ -970,8 +998,16 @@ _THIS_MACHINE_PATH_KINDS = frozenset({"same-os", "container", "wsl"})
 #: ``//server/share``), a root whose leading separator is doubled (``//home/alice``),
 #: an extended-length or device path (``\\?\C:\Users\alice``, ``\\.\C:\Users\alice``)
 #: or a file URI in any case (``file:///home/alice``, ``FILE:///home/alice``). It has
-#: to start a token, so a slash inside a word (``windows/arm64``, ``n/a``), the path of
-#: a URL and a relative path (``./check``) are not one.
+#: to start a token, so a slash inside a word (``windows/arm64``, ``n/a``) and a
+#: relative path (``./check``) are not one, and neither is a slash after a dash: the
+#: ``/-/`` of GitLab (``gitlab.com/group/project/-/issues/1``) is a URL's.
+#:
+#: A URL is cut out of the text before the pattern reads it (``_URL``): its path and
+#: its query are the URL's, whatever they hold, so ``https://example.com/a?next=/docs``
+#: and ``s3://bucket/-/key`` are no path on the machine that wrote the notice. What
+#: follows a URL after a space is not the URL's (``https://host/x and /home/alice``). A
+#: ``file:`` URI is a path and is not cut out. A scheme is two characters or more, so
+#: the ``C://`` of ``C://Users/alice`` is a drive and stays in.
 #:
 #: Two separators in a row start a share or a doubled root whatever they are, slash or
 #: backslash in any mix, and however many, unless a colon comes before them: that is
@@ -983,11 +1019,18 @@ _THIS_MACHINE_PATH_KINDS = frozenset({"same-os", "container", "wsl"})
 #:
 #: The drive in an extended-length path follows a backslash, which is never the start
 #: of a token, so the drive rule does not see it. The backslash after the ``?`` does
-#: start one (a ``?`` is no word character), and the rule for a backslash and a word
-#: character refuses the path there.
+#: start one (a ``?`` is no word character), and the rule for a drive after a
+#: backslash refuses the path there.
+#:
+#: A backslash starts the root of the current drive (``\Users\alice``) only when two
+#: word characters follow it and they do not read as the start of an escape (``\xNN``,
+#: ``\uNNNN``, ``\UNNNNNNNN``). The escapes text read from the host holds or repr()
+#: writes (``\n``, ``\r``, ``\t``, ``\l``, ``\x41``, ``\u00e9``) are no path, so a
+#: segment of one letter is not a root, and a segment of two or more letters is, an
+#: escape's own letter at its start (``\Uploads``, ``\tmp``) included.
 _LOCAL_PATH = re.compile(
     r"""
-    (?<![\w/.\\~])               # the start of a token
+    (?<![\w/.\\~-])              # the start of a token
     (?:
         /[\w.~+@%-]              # /home/alice
       | (?<!:)[/\\]{2,}[\w.?$]   # //server/share, //home/alice, /\server; not https://
@@ -995,11 +1038,18 @@ _LOCAL_PATH = re.compile(
       | [A-Za-z]:[\\/]           # C:\Users or c:/work
       | [A-Za-z]:[\w.~$%@+-]     # C:Users, relative to the drive's own directory
       | \\\\[\w.$-]              # \\server\share and \\.\C:\Users
-      | \\\w                     # \Users\alice, and the \C: of \\?\C:\Users
+      | \\[A-Za-z]:[\\/]         # the \C: of \\?\C:\Users
+      | \\(?![xuU][0-9A-Fa-f]{2})\w\w   # \Users\alice, not \n or an escape
       | (?i:file:/)              # file:///home/alice, in any case
     )
     """,
     re.VERBOSE,
+)
+
+#: A URL: a scheme of two characters or more, ``://`` and everything up to the next
+#: space. Not a ``file:`` URI, which names a path on a machine.
+_URL = re.compile(
+    r"(?<![A-Za-z0-9+.-])(?!file:)[A-Za-z][A-Za-z0-9+.-]+://\S*", re.IGNORECASE
 )
 
 
@@ -1011,12 +1061,33 @@ def _refuse_a_local_path(name: str, text: str) -> str:
     interpreter and the layout of the machine. A notice carries tokens, ids and public
     sentences. The text is refused, not rewritten, so a writer's mistake fails the
     test that builds the notice instead of reaching a results file in a changed form.
+    A URL in it is cut out before the pattern reads the text: its path is the URL's.
     The refusal quotes nothing it was given.
     """
-    if _LOCAL_PATH.search(text):
+    if _LOCAL_PATH.search(_URL.sub(" ", text)):
         raise ValueError(
             f"{name} holds a path on the machine that wrote the notice, and a "
             "support notice carries none, because results are shared"
+        )
+    return text
+
+
+def _refuse_a_control_character(name: str, text: str) -> str:
+    """*text*, which a support notice holds as *name*, or a refusal when it holds a
+    character a terminal or a log viewer acts on instead of showing.
+
+    An id is a token the support register spells in plain characters, and it is named
+    in the warning ASH logs when runs read a notice differently. It comes from a
+    results file, so an id with a newline in it would write the next line of that
+    log, which on a CI runner can be a workflow command, and one with an escape could
+    overwrite the line before it. The set is the one ``is_shown_as_escape`` names:
+    controls, format characters such as a bidirectional override or a zero-width
+    space, and line and paragraph separators. The refusal quotes nothing it was given.
+    """
+    if any(is_shown_as_escape(character) for character in text):
+        raise ValueError(
+            f"{name} holds a control character, and an id carries none, because "
+            "ids are written into logs"
         )
     return text
 
@@ -1087,6 +1158,11 @@ class UpgradePathNotice(StrippedRecordModel):
     @classmethod
     def _hold_no_local_path(cls, value: str, info: ValidationInfo) -> str:
         return _refuse_a_local_path(str(info.field_name), value)
+
+    @field_validator("id", mode="after")
+    @classmethod
+    def _hold_no_control_character(cls, value: str, info: ValidationInfo) -> str:
+        return _refuse_a_control_character(str(info.field_name), value)
 
     @model_validator(mode="after")
     def _group_follows_kind(self) -> "UpgradePathNotice":
@@ -1245,17 +1321,37 @@ class SupportNotice(StrippedRecordModel):
             return value
         return _refuse_a_local_path(str(info.field_name), value)
 
+    @field_validator("id", mode="after")
+    @classmethod
+    def _hold_no_control_character(cls, value: str, info: ValidationInfo) -> str:
+        return _refuse_a_control_character(str(info.field_name), value)
+
     @field_validator("facts", mode="before")
     @classmethod
-    def _facts_are_named_as_the_register_names_them(cls, value: Any) -> Any:
+    def _facts_are_named_as_the_register_names_them(
+        cls, value: Any, info: ValidationInfo
+    ) -> Any:
         # Before the keys are checked against the closed list, because the error for a
         # key outside it carries the key in its location, and a refusal quotes nothing
         # it was given.
         if isinstance(value, Mapping) and not _SUPPORT_FACT_NAMES.issuperset(value):
-            raise ValueError(
-                "a fact has a name the support register does not declare, and a "
-                "support notice carries no other, because results are shared"
-            )
+            known = {
+                name: token
+                for name, token in value.items()
+                if name in _SUPPORT_FACT_NAMES
+            }
+            # A results file another ASH version wrote can hold a fact this version
+            # does not declare. A read that counts what it drops (the context of
+            # warning_of_dropped_keys) drops that fact alone and keeps the notice; a
+            # notice built in code, or validated with no such context, is refused.
+            if not _counts_what_it_drops(
+                info, _DROPPED_SUPPORT_FACTS, len(value) - len(known)
+            ):
+                raise ValueError(
+                    "a fact has a name the support register does not declare, and a "
+                    "support notice carries no other, because results are shared"
+                )
+            return known
         return value
 
     @field_validator("facts", mode="after")
@@ -1606,6 +1702,44 @@ class ReportMetadata(StrippedRecordModel):
             ),
         ),
     ] = None
+
+    @field_validator("support_notices", mode="wrap")
+    @classmethod
+    def _drop_the_notices_this_version_cannot_read(
+        cls, value: Any, handler: Any, info: ValidationInfo
+    ) -> Any:
+        """A notice this version of ASH cannot read is dropped from a results file, and
+        counted, instead of failing the file.
+
+        A results file another version wrote can hold a notice with a word, a fact or a
+        path kind this version does not know, and a later version can retire one this
+        version still writes. Read with the context of ``warning_of_dropped_keys``, as
+        ``ash report``, ``ash merge``, ``--use-existing``, ``ash inspect`` and the MCP
+        tools read a results file, each notice is checked on its own: one that is
+        refused is dropped and counted, and a fact it dropped before that is not
+        counted with it. Read with no such context, as code that builds the metadata is
+        and as the readers listed as known gaps in
+        tests/unit/test_results_file_reads_pass_the_tolerant_context.py still are, a
+        notice that is refused fails the value, as it always did. The shape of the
+        field is not relaxed: a value that is no list fails in either case.
+        """
+        context = info.context
+        if (
+            not isinstance(value, list)
+            or not value
+            or not isinstance(context, dict)
+            or _DROPPED_SUPPORT_NOTICES not in context
+        ):
+            return handler(value)
+        kept: List[Any] = []
+        for record in value:
+            facts_dropped_before = context.get(_DROPPED_SUPPORT_FACTS, 0)
+            try:
+                kept.extend(handler([record]))
+            except ValidationError:
+                context[_DROPPED_SUPPORT_FACTS] = facts_dropped_before
+                context[_DROPPED_SUPPORT_NOTICES] += 1
+        return kept or None
 
     @field_validator("project_name")
     @classmethod
@@ -2032,6 +2166,12 @@ class AshAggregatedResults(RecordModel):
         fields alone left it out of a live scan's send while the same results
         read back from a file carried it. It is added whenever it holds
         something.
+
+        The support notices are dumped whole, with every key of a notice. A dump of
+        the set fields leaves out the keys a notice was built without (``polyfill``,
+        ``found``, ``facts``, ``paths``), while the same notice read back from a
+        results file, which sets every key, keeps them, so what a reader of the send
+        got depended on how the run's notice was made.
         """
         from automated_security_helper.config.config_validator import (
             record_of_metadata,
@@ -2042,6 +2182,10 @@ class AshAggregatedResults(RecordModel):
             dumped["validation_summary"] = self.metadata.model_dump(
                 by_alias=True, include={"validation_summary"}, mode=mode
             )["validation_summary"]
+        if self.metadata.support_notices:
+            dumped["support_notices"] = self.metadata.model_dump(
+                by_alias=True, include={"support_notices"}, mode=mode
+            )["support_notices"]
         return record_of_metadata(self.ash_config, dumped)
 
     def metadata_only(self) -> dict:
@@ -2716,25 +2860,51 @@ def _resolve_forward_refs() -> None:
 
 @contextmanager
 def warning_of_dropped_keys(source: str | Path) -> Iterator[Dict[str, int]]:
-    """The validation context for reading a results file, as ash report, ash merge
-    and --use-existing do:
+    """The validation context for reading a results file, as ash report, ash merge,
+    --use-existing, ash inspect and the MCP tools do:
     ``AshAggregatedResults.model_validate_json(text, context=context)``.
 
     A refused-input record and a failed-input record keep only the keys they
-    define. When the file's records held others, one warning after the read says
-    how many were dropped and from which file. It names neither a key nor its
-    value, which come from the file.
+    define. A support notice this version of ASH cannot read, because a later
+    version wrote a word, a fact or a path kind it does not know or an earlier one
+    wrote what it has retired, is dropped whole, and a fact the support register
+    does not declare is dropped from the notice that holds it, so that a notice
+    another version wrote does not fail the whole file. When the file's records
+    held any of these, one warning after the read says how many were dropped and
+    from which file. It names no key, id, fact or value, which come from the file.
+
+    Every validation of the results model is listed, with how it reads, in
+    tests/unit/test_results_file_reads_pass_the_tolerant_context.py, which names the
+    readers of a file another run wrote that do not pass this context yet.
     """
-    context: Dict[str, int] = {_DROPPED_RECORD_KEYS: 0}
+    context: Dict[str, int] = {
+        _DROPPED_RECORD_KEYS: 0,
+        _DROPPED_SUPPORT_NOTICES: 0,
+        _DROPPED_SUPPORT_FACTS: 0,
+    }
     yield context
-    dropped = context[_DROPPED_RECORD_KEYS]
+    dropped: List[str] = []
+    keys = context[_DROPPED_RECORD_KEYS]
+    if keys:
+        dropped.append(
+            f"{keys} {'key' if keys == 1 else 'keys'} that a refused-input record "
+            "or a failed-input record does not define"
+        )
+    notices = context[_DROPPED_SUPPORT_NOTICES]
+    if notices:
+        dropped.append(
+            f"{notices} support {'notice' if notices == 1 else 'notices'} that "
+            "this version of ASH cannot read"
+        )
+    facts = context[_DROPPED_SUPPORT_FACTS]
+    if facts:
+        dropped.append(
+            f"{facts} {'fact' if facts == 1 else 'facts'} of a support notice that "
+            "this version of ASH does not declare"
+        )
     if dropped:
-        noun = "key" if dropped == 1 else "keys"
         ASH_LOGGER.warning(
-            shown_on_one_line(
-                f"Dropped {dropped} {noun} that a refused-input record or a "
-                f"failed-input record does not define from '{source}'"
-            )
+            shown_on_one_line(f"Dropped {_joined(dropped)} from '{source}'")
         )
 
 
