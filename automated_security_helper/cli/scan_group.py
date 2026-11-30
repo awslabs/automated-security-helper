@@ -580,7 +580,7 @@ def _declared(
     Typer reads a command's parameters from its signature and its annotations, so both
     are set; the function itself only hands what it is given on.
     """
-    function.__signature__ = signature  # type: ignore[attr-defined]
+    function.__signature__ = signature  # type: ignore[attr-defined]  # ty: ignore[unresolved-attribute]
     function.__annotations__ = {
         name: parameter.annotation
         for name, parameter in signature.parameters.items()
