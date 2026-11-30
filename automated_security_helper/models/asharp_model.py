@@ -2107,6 +2107,12 @@ class AshAggregatedResults(RecordModel):
         fields alone left it out of a live scan's send while the same results
         read back from a file carried it. It is added whenever it holds
         something.
+
+        The support notices are dumped whole, with every key of a notice. A dump of
+        the set fields leaves out the keys a notice was built without (``polyfill``,
+        ``found``, ``facts``, ``paths``), while the same notice read back from a
+        results file, which sets every key, keeps them, so what a reader of the send
+        got depended on how the run's notice was made.
         """
         from automated_security_helper.config.config_validator import (
             record_of_metadata,
@@ -2117,6 +2123,10 @@ class AshAggregatedResults(RecordModel):
             dumped["validation_summary"] = self.metadata.model_dump(
                 by_alias=True, include={"validation_summary"}, mode=mode
             )["validation_summary"]
+        if self.metadata.support_notices:
+            dumped["support_notices"] = self.metadata.model_dump(
+                by_alias=True, include={"support_notices"}, mode=mode
+            )["support_notices"]
         return record_of_metadata(self.ash_config, dumped)
 
     def metadata_only(self) -> dict:
