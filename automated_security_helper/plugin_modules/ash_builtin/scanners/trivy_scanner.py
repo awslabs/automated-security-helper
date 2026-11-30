@@ -903,6 +903,7 @@ class TrivyScanner(TrivyScannerBase[TrivyScannerConfig]):
             read_layer_index,
         )
         from automated_security_helper.utils.offline_tool_env import (
+            offline_tool_scope,
             with_offline_tool_environment,
         )
         from automated_security_helper.utils.subprocess_utils import spawn_run
@@ -937,7 +938,13 @@ class TrivyScanner(TrivyScannerBase[TrivyScannerConfig]):
             )
             return 0
         env = {**snapshot_environ(), **self.extra_env} if self.extra_env else None
-        env = with_offline_tool_environment(env, self._scanner_offline())
+        # One verdict for the environment and for the spawn below. The sandbox's
+        # allowlist drops the offline variables from the environment, and the spawn
+        # puts them back only for an offline run or inside an offline_tool_scope, so
+        # the scope is opened for the verdict the environment was built from, as
+        # PluginBase._run_subprocess does for the scan's own run.
+        offline = self._scanner_offline()
+        env = with_offline_tool_environment(env, offline)
         # What is LEFT of the scan's one budget, not a second full one: the
         # SARIF run already spent part of it, and an attribution pass must not
         # double the time an operator bounded. The floor keeps a nearly-spent
@@ -953,15 +960,16 @@ class TrivyScanner(TrivyScannerBase[TrivyScannerConfig]):
 
                 elapsed = (datetime.now(timezone.utc) - self.start_time).total_seconds()
                 budget = max(1.0, budget - elapsed)
-            completed = spawn_run(
-                argv,
-                capture_output=True,
-                text=True,
-                timeout=budget,
-                check=False,
-                cwd=self._subprocess_cwd(json_path.parent),
-                env=env,
-            )
+            with offline_tool_scope(offline):
+                completed = spawn_run(
+                    argv,
+                    capture_output=True,
+                    text=True,
+                    timeout=budget,
+                    check=False,
+                    cwd=self._subprocess_cwd(json_path.parent),
+                    env=env,
+                )
             if completed.returncode != 0:
                 raise ScannerError(f"trivy exited {completed.returncode}")
             index = read_layer_index(json_path)
