@@ -550,11 +550,16 @@ session workspaces, and the files in them together may not pass 8 GiB, counting 
 of an ended session left behind. A session that has no workspace yet is refused while the server
 holds 256. An upload, a zip extraction, or a clone is refused before it writes anything when the
 workspaces already hold so much that it could take them past 8 GiB, counting an upload as 100 MiB,
-a clone as 500 MiB, and an extraction as the size of the tree it unpacks. Each refusal has
-`error_type` `session_workspace_unavailable`. A refused finalize keeps its uploaded zip and the
-session's tree, so the same call can be sent again once another session has ended or its workspace
-has been removed for going unused. These bounds apply to deliveries; they do not stop a scan from
-writing its results. The server's config limits how many scans run and for how long; see
+a clone as 500 MiB, and an extraction as the size of the tree it unpacks. A delivery keeps that room
+until it ends, so deliveries that start at the same moment cannot pass the bound together. An
+upload keeps its 100 MiB for as long as its partial archive exists: until its last chunk makes it a
+zip, which counts as its own size, or until its session ends or its workspace is removed for being
+unused. A clone or an extraction keeps its room until its tree is written, however that ends. A
+delivery is also refused when the server cannot read its workspace root to tell what the workspaces
+hold. Each refusal has `error_type` `session_workspace_unavailable`. A refused finalize keeps its
+uploaded zip and the session's tree, so the same call can be sent again once another session has
+ended or its workspace has been removed for going unused. These bounds apply to deliveries; they do
+not stop a scan from writing its results. The server's config limits how many scans run and for how long; see
 [Limit how many scans run and for how long](#limit-how-many-scans-run-and-for-how-long).
 
 ## What a delivered config cannot set

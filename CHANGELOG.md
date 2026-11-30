@@ -138,9 +138,13 @@
   at most 8 GiB in them together. A session that has no workspace yet is refused while the
   server holds 256. An upload, a zip extraction or a clone is refused before it writes
   anything when the workspaces already hold so much that it could take them past 8 GiB (an
-  upload counts as 100 MiB, a clone as 500 MiB, an extraction as the tree it unpacks). Each
-  refusal has `error_type` `session_workspace_unavailable`, and a refused finalize keeps its
-  uploaded zip and the session's tree, so the same call can be sent again once another
+  upload counts as 100 MiB, a clone as 500 MiB, an extraction as the tree it unpacks). A
+  delivery keeps that room until it ends, so deliveries that start at the same moment cannot
+  pass the 8 GiB together: an upload keeps its 100 MiB while its partial archive exists, and
+  a clone or an extraction keeps its room until its tree is written. A delivery is also
+  refused when the server cannot read its workspace root to tell what the workspaces hold.
+  Each refusal has `error_type` `session_workspace_unavailable`, and a refused finalize keeps
+  its uploaded zip and the session's tree, so the same call can be sent again once another
   session has ended or its workspace has been removed for going unused.
 
 ### Maintenance
