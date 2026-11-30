@@ -18,7 +18,8 @@ gives the advisory none of its level, rule, location or message. That holds for 
 object, a number, ``true``, ``false``, zero, an empty string and an empty object alike.
 Null, a missing part and an empty list are no items, with no note. A CWE id that yarn 1
 writes as one string is that id, and an empty one is no ids, with no note. Every other
-advisory of the report is kept as it was.
+advisory of the report is kept as it was. The part is read the same way whether the
+first lockfile's audit holds it or the second's.
 """
 
 from __future__ import annotations
@@ -49,7 +50,8 @@ IS_ODD = "https://github.com/advisories/GHSA-bbbb-bbbb-bbbb"
 #: Stands for a result with no installed version in the lists of findings below.
 NO_VERSION = "(no installed version)"
 
-# The lockfile ``a`` holds the malformed advisory and the lockfile ``b`` a good one.
+# The lockfile ``a`` holds the malformed advisory and the lockfile ``b`` a good one; a
+# test with WHERE can swap them. B_FINDING is the good one's result in ``b``.
 B_FINDING = ("GHSA-bbbb-bbbb-bbbb", "is-odd", "3.0.0", "b/yarn.lock")
 
 #: Values a list part can hold that are not a list and that the rows for text and for
@@ -63,6 +65,13 @@ NEITHER_LIST_NOR_TEXT = (
     ("empty_text", ""),
     ("an_empty_object", {}),
 )
+
+#: Where the malformed report is: in the first lockfile's audit (``a``) or in the
+#: second's (``b``). The other lockfile holds the good advisory.
+WHERE = [
+    pytest.param("first", id="in_the_first"),
+    pytest.param("second", id="in_the_second"),
+]
 
 
 @pytest.fixture
@@ -112,7 +121,8 @@ def _yarn_4_line(
 
 
 def _yarn_4_b() -> str:
-    """The good advisory of the lockfile ``b``: is-odd 3.0.0."""
+    """The good advisory of the lockfile ``b``: is-odd 3.0.0. With the malformed report
+    in ``b``, the good one answers for ``a``."""
     return _yarn_4_line("is-odd", ID=2, URL=IS_ODD, **{"Tree Versions": ["3.0.0"]})
 
 
@@ -173,7 +183,8 @@ def _yarn_1_stdout(*advisories: dict[str, Any]) -> str:
 
 
 def _yarn_1_b() -> str:
-    """The good advisory of the lockfile ``b``: is-odd 3.0.0."""
+    """The good advisory of the lockfile ``b``: is-odd 3.0.0. With the malformed report
+    in ``b``, the good one answers for ``a``."""
     return _yarn_1_stdout(
         _yarn_1_advisory(
             "is-odd",
@@ -206,12 +217,35 @@ def _scan(plugin_context, yarn_version: str, returncode: int, **outputs: str):
     return scanner, report
 
 
-def _scan_yarn_4(plugin_context, a: str):
-    return _scan(plugin_context, "4.9.1", 1, a=a, b=_yarn_4_b())
+def _reports(malformed: str, good: str, where: str) -> dict[str, str]:
+    """What each lockfile's audit answers with: the malformed report in the first
+    lockfile (``a``) or in the second (``b``), as ``where`` says, and the good one in
+    the other."""
+    first, second = (malformed, good) if where == "first" else (good, malformed)
+    return {"a": first, "b": second}
 
 
-def _scan_yarn_1(plugin_context, a: str):
-    return _scan(plugin_context, "1.22.22", 8, a=a, b=_yarn_1_b())
+def _lockfiles(where: str) -> tuple[str, str]:
+    """The lockfile that holds the malformed report and the one that holds the good
+    one, as ``where`` says."""
+    if where == "first":
+        return "a/yarn.lock", "b/yarn.lock"
+    return "b/yarn.lock", "a/yarn.lock"
+
+
+def _good_finding(lockfile: str) -> tuple[Any, ...]:
+    """The result of the good advisory, is-odd 3.0.0, in the lockfile that holds it."""
+    return (*B_FINDING[:3], lockfile)
+
+
+def _scan_yarn_4(plugin_context, malformed: str, where: str = "first"):
+    reports = _reports(malformed, _yarn_4_b(), where)
+    return _scan(plugin_context, "4.9.1", 1, **reports)
+
+
+def _scan_yarn_1(plugin_context, malformed: str, where: str = "first"):
+    reports = _reports(malformed, _yarn_1_b(), where)
+    return _scan(plugin_context, "1.22.22", 8, **reports)
 
 
 def _findings(report: SarifReport) -> list[tuple[Any, ...]]:
@@ -306,12 +340,13 @@ YARN_4_TEXT_OR_OBJECT = [
 ]
 
 
+@pytest.mark.parametrize("where", WHERE)
 @pytest.mark.parametrize(
     ("changes", "installed", "code"),
     [*YARN_4_CANNOT_BE_A_LIST, *YARN_4_TEXT_OR_OBJECT],
 )
 def test_a_yarn_4_part_that_is_not_a_list_is_dropped_and_the_advisory_kept(
-    plugin_context, changes, installed, code
+    plugin_context, changes, installed, code, where
 ):
     """A number or ``true`` raised a TypeError out of the reader, which failed this
     lockfile's audit and then the scan, so the other lockfile's findings were lost
@@ -319,13 +354,18 @@ def test_a_yarn_4_part_that_is_not_a_list_is_dropped_and_the_advisory_kept(
     note. Text was read a character at a time, so ``1.2.3`` made the versions ``1``,
     ``.``, ``2`` and ``3``, and an object was read a key at a time. None of them gives
     the advisory its level, rule or message: it is kept, and the note says what was
-    dropped."""
-    scanner, report = _scan_yarn_4(plugin_context, _yarn_4_line(**changes))
+    dropped. The audit that holds the part is the first lockfile's or the second's, and
+    the other lockfile's findings are kept either way."""
+    malformed_lock, good_lock = _lockfiles(where)
+    scanner, report = _scan_yarn_4(plugin_context, _yarn_4_line(**changes), where)
 
     assert _findings(report) == sorted(
-        [("GHSA-aaaa-aaaa-aaaa", "left-pad", installed, "a/yarn.lock"), B_FINDING]
+        [
+            ("GHSA-aaaa-aaaa-aaaa", "left-pad", installed, malformed_lock),
+            _good_finding(good_lock),
+        ]
     )
-    (extra,) = _extras_of(report, "a/yarn.lock")
+    (extra,) = _extras_of(report, malformed_lock)
     assert extra.get("dependents") is None
     summary = scanner.output_ingest_record
     assert (summary["results_read"], summary["repaired"], summary["left_out"]) == (
@@ -501,27 +541,33 @@ YARN_1_TEXT_OR_OBJECT = [
 ]
 
 
+@pytest.mark.parametrize("where", WHERE)
 @pytest.mark.parametrize(
     ("changes", "installed", "paths", "cwe", "code"),
     [*YARN_1_CANNOT_BE_A_LIST, *YARN_1_TEXT_OR_OBJECT],
 )
 def test_a_yarn_1_part_that_is_not_a_list_is_dropped_and_the_advisory_kept(
-    plugin_context, changes, installed, paths, cwe, code
+    plugin_context, changes, installed, paths, cwe, code, where
 ):
     """A number or ``true`` raised a TypeError out of the reader, which failed the
     audit and then the scan, so the other lockfile's findings were lost too. Zero,
     ``false``, an empty string and an empty object were read as no items with no note;
     text was read a character at a time and an object a key at a time. None of them
     gives the advisory its level, rule or message: it is kept, and the note says what
-    was dropped."""
+    was dropped. The audit that holds the part is the first lockfile's or the second's,
+    and the other lockfile's findings are kept either way."""
+    malformed_lock, good_lock = _lockfiles(where)
     scanner, report = _scan_yarn_1(
-        plugin_context, _yarn_1_stdout(_yarn_1_advisory(**changes))
+        plugin_context, _yarn_1_stdout(_yarn_1_advisory(**changes)), where
     )
 
     assert _findings(report) == sorted(
-        [("GHSA-aaaa-aaaa-aaaa", "left-pad", installed, "a/yarn.lock"), B_FINDING]
+        [
+            ("GHSA-aaaa-aaaa-aaaa", "left-pad", installed, malformed_lock),
+            _good_finding(good_lock),
+        ]
     )
-    (extra,) = _extras_of(report, "a/yarn.lock")
+    (extra,) = _extras_of(report, malformed_lock)
     assert extra.get("dependency_paths") == paths
     assert extra.get("cwe", []) == cwe
     summary = scanner.output_ingest_record
@@ -601,18 +647,23 @@ def test_a_yarn_1_cwe_written_as_one_string_is_one_id_and_an_empty_one_is_none(
     assert scanner.output_ingest_record is None
 
 
-def test_a_yarn_1_advisory_with_true_for_cwe_is_kept_with_a_note(plugin_context):
+@pytest.mark.parametrize("where", WHERE)
+def test_a_yarn_1_advisory_with_true_for_cwe_is_kept_with_a_note(plugin_context, where):
     """``list(True)`` raised a TypeError out of the reader and failed the scan. The
     advisory keeps its level, rule, location and message without its CWE ids, and the
-    note says the ids were dropped."""
+    note says the ids were dropped, whichever lockfile's audit holds the advisory."""
+    malformed_lock, good_lock = _lockfiles(where)
     scanner, report = _scan_yarn_1(
-        plugin_context, _yarn_1_stdout(_yarn_1_advisory(cwe=True))
+        plugin_context, _yarn_1_stdout(_yarn_1_advisory(cwe=True)), where
     )
 
     assert _findings(report) == sorted(
-        [("GHSA-aaaa-aaaa-aaaa", "left-pad", "1.1.0", "a/yarn.lock"), B_FINDING]
+        [
+            ("GHSA-aaaa-aaaa-aaaa", "left-pad", "1.1.0", malformed_lock),
+            _good_finding(good_lock),
+        ]
     )
-    (extra,) = _extras_of(report, "a/yarn.lock")
+    (extra,) = _extras_of(report, malformed_lock)
     assert extra.get("cwe", []) == []
     summary = scanner.output_ingest_record
     assert (summary["results_read"], summary["repaired"], summary["left_out"]) == (
@@ -700,21 +751,24 @@ def test_a_yarn_1_advisory_repeated_per_path_keeps_each_copy_when_one_paths_is_a
     assert "unreadable" not in record
 
 
+@pytest.mark.parametrize("where", WHERE)
 def test_a_yarn_1_advisory_repeated_per_path_gives_a_result_for_each_copy(
-    plugin_context,
+    plugin_context, where
 ):
-    """Through the scan: the copy whose paths could not be read is still a finding at
-    its own version, the other copy keeps its version, and the report notes one drop."""
+    """Through the scan, in the first lockfile's audit or in the second's: the copy
+    whose paths could not be read is still a finding at its own version, the other copy
+    keeps its version, and the report notes one drop."""
     good = _yarn_1_advisory()
     bad = _yarn_1_advisory(findings=[{"version": "1.2.0", "paths": 5}])
+    malformed_lock, good_lock = _lockfiles(where)
 
-    scanner, report = _scan_yarn_1(plugin_context, _yarn_1_stdout(good, bad))
+    scanner, report = _scan_yarn_1(plugin_context, _yarn_1_stdout(good, bad), where)
 
     assert _findings(report) == sorted(
         [
-            ("GHSA-aaaa-aaaa-aaaa", "left-pad", "1.1.0", "a/yarn.lock"),
-            ("GHSA-aaaa-aaaa-aaaa", "left-pad", "1.2.0", "a/yarn.lock"),
-            B_FINDING,
+            ("GHSA-aaaa-aaaa-aaaa", "left-pad", "1.1.0", malformed_lock),
+            ("GHSA-aaaa-aaaa-aaaa", "left-pad", "1.2.0", malformed_lock),
+            _good_finding(good_lock),
         ]
     )
     summary = scanner.output_ingest_record
@@ -728,8 +782,28 @@ def test_a_yarn_1_advisory_repeated_per_path_gives_a_result_for_each_copy(
     ]
 
 
-def test_a_pnpm_advisory_with_findings_that_are_a_number_is_kept_with_a_note(tmp_path):
-    """pnpm and yarn 2 and 3 write the same advisories under ``advisories``."""
+#: The values an advisory's ``findings`` takes that are not a list: text, an object
+#: and the six of NEITHER_LIST_NOR_TEXT. They are the ``findings_*`` rows of
+#: YARN_1_CANNOT_BE_A_LIST and YARN_1_TEXT_OR_OBJECT, and each is dropped with the
+#: same note.
+FINDINGS_NOT_A_LIST = [
+    pytest.param("1.1.0", id="findings_text"),
+    pytest.param({"1.1.0": ["app>left-pad"]}, id="findings_an_object"),
+    *[
+        pytest.param(value, id=f"findings_{kind}")
+        for kind, value in NEITHER_LIST_NOR_TEXT
+    ],
+]
+
+
+@pytest.mark.parametrize("findings", FINDINGS_NOT_A_LIST)
+def test_a_pnpm_advisory_with_findings_that_are_not_a_list_is_kept_with_a_note(
+    tmp_path, findings
+):
+    """pnpm and yarn 2 and 3 write the same advisories under ``advisories``. A
+    ``findings`` that is not a list, of any of the eight kinds, is dropped with the note
+    it has for yarn 1: the advisory is kept with its CWE ids, and with no installed
+    version and no paths."""
     good = _yarn_1_advisory(
         "is-odd",
         id=2,
@@ -737,7 +811,7 @@ def test_a_pnpm_advisory_with_findings_that_are_a_number_is_kept_with_a_note(tmp
         cwe="CWE-79",
         findings=[{"version": "3.0.0", "paths": [".>is-odd"]}],
     )
-    bad = _yarn_1_advisory(findings=5)
+    bad = _yarn_1_advisory(findings=findings)
     audit = {
         "advisories": {"1": bad, "2": good},
         "metadata": {"vulnerabilities": {"high": 2}},
@@ -749,6 +823,11 @@ def test_a_pnpm_advisory_with_findings_that_are_a_number_is_kept_with_a_note(tmp
         "GHSA-aaaa-aaaa-aaaa",
         "GHSA-bbbb-bbbb-bbbb",
     ]
+    (kept,) = [r for r in report.runs[0].results if r.ruleId == "GHSA-aaaa-aaaa-aaaa"]
+    extra = kept.properties.model_extra
+    assert extra.get("installed_version", NO_VERSION) == NO_VERSION
+    assert extra.get("dependency_paths") is None
+    assert extra["cwe"] == ["CWE-79"]
     summary = _ingest_of(report)
     assert (summary["results_read"], summary["repaired"], summary["left_out"]) == (
         2,
