@@ -192,6 +192,13 @@ _SCANS_NOTHING = (
     "there is no archive to read."
 )
 
+#: Why an image option cannot be given with the PATH argument of ``fs``. A refusal
+#: reads "<image option> cannot be combined with the PATH argument: <reason>", the
+#: reason the scan command gives for an image beside a directory (cli/scan.py).
+_ONE_SUBJECT_BESIDE_A_PATH = (
+    "one scan has one subject. Scan the directory and the image as two runs."
+)
+
 #: The refusal for a directory named twice, as the PATH argument and with --source-dir.
 _NAMED_TWICE = (
     "Name the directory once: as the PATH argument or with --source-dir, not both."
@@ -724,6 +731,19 @@ def run_ash_scan_fs_cli_command(*args: Any, **kwargs: Any) -> Any:
                 "--source-git cannot be combined with the PATH argument: the clone "
                 "is the directory that is scanned."
             )
+        # The scan command refuses an image beside a directory as well, but it is
+        # handed the PATH as its source_dir and would name --source-dir, which was not
+        # given. So it is refused here, naming the PATH, as the --archive refusals do.
+        for image_option, given in (
+            ("--image", bool(kwargs.get("image"))),
+            ("--image-archive", kwargs.get("image_archive") is not None),
+            ("--image-layout", kwargs.get("image_layout") is not None),
+        ):
+            if given:
+                ctx.fail(
+                    f"{image_option} cannot be combined with the PATH argument: "
+                    f"{_ONE_SUBJECT_BESIDE_A_PATH}"
+                )
         # A path typed on the command line in the subject-less form is a word that
         # is not a subject (it reaches here after `--`, which the group does not
         # read). One from a --cli-json-input document arrives as a default, and its
