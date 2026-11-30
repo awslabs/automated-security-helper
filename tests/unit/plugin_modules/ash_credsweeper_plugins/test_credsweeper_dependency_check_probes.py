@@ -201,7 +201,10 @@ def test_a_scanner_offline_through_its_own_options_probes_uv_offline(
         argv = call.args[0]
         assert argv[:3] == [UV_PATH, "tool", "run"], argv
         assert "--offline" in argv, argv
-        assert call.kwargs["env"].get("UV_OFFLINE") == "1", argv
+        # The one value, narrowed into a local first, so a failure prints it and
+        # never the environment mapping (tests/utils/env_assertions.py).
+        uv_offline = call.kwargs["env"].get("UV_OFFLINE")
+        assert uv_offline == "1", argv
 
 
 def test_control_an_online_scanner_probes_uv_online(tmp_path, monkeypatch, uv_probes):
@@ -216,7 +219,10 @@ def test_control_an_online_scanner_probes_uv_online(tmp_path, monkeypatch, uv_pr
     assert uv_probes.call_args_list, "premise: the check probed uv"
     for call in uv_probes.call_args_list:
         assert "--offline" not in call.args[0], call.args[0]
-        assert "UV_OFFLINE" not in call.kwargs["env"]
+        # The names, narrowed into a local first, so a failure prints them and
+        # never the environment's values (tests/utils/env_assertions.py).
+        names = set(call.kwargs["env"])
+        assert "UV_OFFLINE" not in names
 
 
 # ---------------------------------------------------------------------------
