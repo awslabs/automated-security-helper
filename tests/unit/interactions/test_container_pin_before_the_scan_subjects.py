@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """A container scan pinned to an ASH release before 3.9 is refused before it builds.
 
 The scan inside the container is ``ash scan fs`` (``ash scan workspace`` for a

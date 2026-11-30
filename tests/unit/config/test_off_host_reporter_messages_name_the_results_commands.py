@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The off-host reporter warnings name the commands as they are spelled now.
 
 ``ash results report`` and ``ash results merge`` read a config file that may be the

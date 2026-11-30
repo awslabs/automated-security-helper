@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """A scan's SKIPPED rows and selection refusals name the flag the run used.
 
 ``--only-scanners`` states the whole selection, ``--add-scanners`` adds to the mode's

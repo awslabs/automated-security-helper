@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The results field for unmatched scanner names names the flags that fill it.
 
 ``metadata.requested_scanners_not_run`` holds the names a scan was asked for that
