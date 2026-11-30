@@ -216,6 +216,9 @@ def test_strings_heredocs_and_comments_tokenize_as_the_grammar_does():
         ('x = "a\\\nb"', "a backslash at the end of a line inside a string"),
         ('x = "${a"', "an unterminated interpolation"),
         ('x = "${a ${b"', "an unterminated interpolation"),
+        # With no `}` after the nested `${`, the scan stops there. A `}` earlier in
+        # the text must not close it: the scan does not start over from the top.
+        ('a = {}\nx = "${a ${b', "an unterminated interpolation"),
         ('x = "${"abc}"', "an unterminated interpolation"),
         ('x = "${}"', "an empty interpolation"),
         ('x = "${a ${}"', "an empty interpolation"),
@@ -480,6 +483,126 @@ def test_the_external_modules_folders_are_read_when_they_are_inside_the_target(
         assert _refusal(target, checkout, text, external_modules_folders=[name]) is None
 
 
+@pytest.mark.parametrize("name", [".external_modules", "cache"])
+@pytest.mark.parametrize(
+    "leads_to",
+    [
+        pytest.param("repo/shared", id="into_another_part_of_the_checkout"),
+        pytest.param("elsewhere", id="out_of_the_checkout"),
+    ],
+)
+def test_an_external_modules_folder_that_is_a_link_out_of_the_target_is_refused(
+    tmp_path, name, leads_to
+):
+    # The repository holds the link, so the name is no operator's choice even when
+    # the operator wrote it: checkov joins the name to the directory it scans and
+    # follows the link. A name written outside the target is another matter (above).
+    checkout = tmp_path / "repo"
+    mark_git_checkout(checkout)
+    target = checkout / "app"
+    target.mkdir()
+    text = f"the git checkout at {checkout.as_posix()}"
+    destination = tmp_path / leads_to
+    destination.mkdir(parents=True)
+    (target / name).symlink_to(destination, target_is_directory=True)
+    named = [] if name == ".external_modules" else [name]
+    refusal = _refusal(target, checkout, text, external_modules_folders=named)
+    assert refusal is not None
+    assert f"'{name}': the external modules folder resolves to" in refusal
+    assert os.path.realpath(destination) in refusal
+
+
+def test_a_directory_link_below_the_external_modules_folder_is_entered(tmp_path):
+    # checkov reaches a module directory below the folder by joining its path, and
+    # follows links on the way. The link leads inside the checkout and outside the
+    # scanned directory, so only the link reaches the module's files.
+    checkout = tmp_path / "repo"
+    mark_git_checkout(checkout)
+    target = checkout / "app"
+    text = f"the git checkout at {checkout.as_posix()}"
+    outside = tmp_path / "outside"
+    _module(checkout / "shared" / "o" / "r" / "main.tf", outside.as_posix())
+    folder = target / ".external_modules"
+    folder.mkdir(parents=True)
+    (folder / "github.com").symlink_to(checkout / "shared", target_is_directory=True)
+    refusal = _refusal(target, checkout, text)
+    assert refusal is not None
+    assert "'.external_modules/github.com/o/r/main.tf'" in refusal
+    assert f"outside {text}" in refusal
+
+
+def test_a_directory_link_that_leaves_the_checkout_is_refused(tmp_path):
+    # The same link leading outside the checkout is refused by name: ASH reads
+    # nothing there, and checkov would.
+    checkout = tmp_path / "repo"
+    mark_git_checkout(checkout)
+    target = checkout / "app"
+    text = f"the git checkout at {checkout.as_posix()}"
+    elsewhere = tmp_path / "elsewhere"
+    _module(elsewhere / "o" / "r" / "main.tf", "./inside")
+    folder = target / ".external_modules"
+    folder.mkdir(parents=True)
+    (folder / "github.com").symlink_to(elsewhere, target_is_directory=True)
+    refusal = _refusal(target, checkout, text)
+    assert refusal is not None
+    assert "'.external_modules/github.com': a link to a directory outside" in refusal
+    assert f"outside {text}" in refusal
+
+
+def test_a_directory_reached_by_two_links_is_read_once(tmp_path, monkeypatch):
+    checkout = tmp_path / "repo"
+    mark_git_checkout(checkout)
+    target = checkout / "app"
+    text = f"the git checkout at {checkout.as_posix()}"
+    shared = checkout / "shared"
+    shared.mkdir(parents=True)
+    (shared / "main.tf").write_text("", encoding="utf-8")
+    folder = target / ".external_modules"
+    folder.mkdir(parents=True)
+    # Two links to one directory, and a link back to the folder itself.
+    for name in ("a", "b"):
+        (folder / name).symlink_to(shared, target_is_directory=True)
+    (folder / "loop").symlink_to(folder, target_is_directory=True)
+    read = []
+    check_file = _Reader.check_file
+
+    def counting(self, path, current, depth):
+        read.append(os.path.realpath(path))
+        check_file(self, path, current, depth)
+
+    monkeypatch.setattr(_Reader, "check_file", counting)
+    assert _refusal(target, checkout, text) is None
+    assert read == [os.path.realpath(shared / "main.tf")]
+
+
+@pytest.mark.parametrize(
+    "unlisted",
+    [
+        pytest.param(".external_modules", id="the_folder"),
+        pytest.param(".external_modules/github.com", id="a_directory_below_it"),
+    ],
+)
+def test_a_directory_that_cannot_be_listed_is_refused(tmp_path, unlisted):
+    if os.geteuid() == 0:
+        pytest.skip("root lists any directory")
+    checkout = tmp_path / "repo"
+    mark_git_checkout(checkout)
+    target = checkout / "app"
+    text = f"the git checkout at {checkout.as_posix()}"
+    _module(target / ".external_modules" / "github.com" / "o" / "main.tf", "./x")
+    directory = target / unlisted
+    # The owner may search a directory it cannot read. checkov reaches a module
+    # below it by its path, and ASH cannot list what the directory holds.
+    directory.chmod(0o311)
+    try:
+        refusal = _refusal(target, checkout, text)
+    finally:
+        directory.chmod(0o755)
+    assert refusal is not None
+    assert f"'{unlisted}'" in refusal
+    assert "cannot be listed" in refusal
+
+
 def test_a_plan_enrichment_directory_is_read_whatever_the_frameworks_and_skip_values(
     tmp_path,
 ):
@@ -522,6 +645,26 @@ def test_a_plan_enrichment_directory_outside_the_boundary_or_missing_is_not_read
             app, checkout, text, plan_enrichment_directories=[directory.as_posix()]
         )
         assert refusal is None
+
+
+def test_a_plan_enrichment_link_out_of_the_boundary_is_refused(tmp_path):
+    # The directory is named inside the checkout, but the repository holds it as a
+    # link that leads out, and checkov parses where it leads.
+    checkout = tmp_path / "repo"
+    mark_git_checkout(checkout)
+    app = checkout / "app"
+    app.mkdir()
+    text = f"the git checkout at {checkout.as_posix()}"
+    elsewhere = tmp_path / "elsewhere"
+    _module(elsewhere / "main.tf", "../../../outside")
+    plans = checkout / "plans"
+    plans.symlink_to(elsewhere, target_is_directory=True)
+    refusal = _refusal(
+        app, checkout, text, plan_enrichment_directories=[plans.as_posix()]
+    )
+    assert refusal is not None
+    assert "repo-root-for-plan-enrichment" in refusal
+    assert f"it resolves to '{os.path.realpath(elsewhere)}', outside {text}" in refusal
 
 
 def test_a_plan_enrichment_directory_is_read_with_its_external_modules_folders(

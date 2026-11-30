@@ -378,17 +378,31 @@ def test_a_quoted_span_in_an_interpolation_has_no_escape(tmp_path):
     assert "'../../outside'" in _refusal(tmp_path, repo / "app")
 
 
-def test_a_nested_interpolation_does_not_hide_the_next_block(tmp_path):
+#: A string holding a nested interpolation, which the grammar ends at its first `}`.
+#: The second holds a quote there. A scan that reads the nested `${` as plain text
+#: takes that quote for the start of a span that runs on through the module block.
+_NESTED = pytest.mark.parametrize(
+    "string",
+    [
+        pytest.param('"${a ${b} c}"', id="plain"),
+        pytest.param('"${a ${"} c}"', id="holding_a_quote"),
+    ],
+)
+
+
+@_NESTED
+def test_a_nested_interpolation_does_not_hide_the_next_block(tmp_path, string):
     repo = _checkout(tmp_path)
-    text = 'x = "${a ${b} c}"\n' + _block("../../outside")
+    text = f"x = {string}\n" + _block("../../outside")
     _write(repo / "app" / "main.tf", text)
     assert "'../../outside'" in _refusal(tmp_path, repo / "app")
 
 
-def test_a_nested_interpolation_is_not_an_unreadable_file(tmp_path):
+@_NESTED
+def test_a_nested_interpolation_is_not_an_unreadable_file(tmp_path, string):
     repo = _checkout(tmp_path)
     _write(repo / "app" / "modules" / "x" / "main.tf")
-    text = 'x = "${a ${b} c}"\n' + _block("./modules/x")
+    text = f"x = {string}\n" + _block("./modules/x")
     _write(repo / "app" / "main.tf", text)
     _runs(tmp_path, repo / "app")
 
@@ -515,6 +529,11 @@ def test_no_module_source_is_read_without_the_terraform_framework(tmp_path, opti
     repo = _checkout(tmp_path)
     _write(repo / "app" / "main.tf", _block("../../outside"))
     _runs(tmp_path, repo / "app", **options)
+    # The tree is kept because Terraform does not run, not because nothing is read:
+    # with the Terraform framework among the others, the same tree is refused.
+    frameworks = [*options["frameworks"], "terraform"]
+    message = _refusal(tmp_path, repo / "app", frameworks=frameworks)
+    assert "'../../outside'" in message
 
 
 def test_all_with_terraform_skipped_is_read_as_a_run_of_terraform(tmp_path):
@@ -620,6 +639,10 @@ def test_a_module_below_the_external_modules_folder_that_stays_inside_runs(tmp_p
     _write(repo / _DOWNLOADED / "modules" / "vpc" / "main.tf")
     _write(repo / _DOWNLOADED / "main.tf", _block("./modules/vpc"))
     _runs(tmp_path, repo)
+    # The module is kept because its source stays inside, not because the modules
+    # below the folder go unjudged: with a source that leaves, it is refused.
+    _write(repo / _DOWNLOADED / "main.tf", _block("../../../../../../outside"))
+    assert "'../../../../../../outside'" in _refusal(tmp_path, repo)
 
 
 def test_a_link_below_the_external_modules_folder_is_judged_as_in_a_module(tmp_path):
@@ -630,6 +653,64 @@ def test_a_link_below_the_external_modules_folder_is_judged_as_in_a_module(tmp_p
     message = _refusal(tmp_path, repo)
     assert "a link to a file outside the git checkout at" in message
     assert "'.external_modules/github.com/o/r/latest/evil.tf'" in message
+
+
+def test_an_external_modules_folder_that_is_a_link_out_of_the_target_is_refused(
+    tmp_path,
+):
+    # The default name is no operator's choice: the repository holds the link, and
+    # checkov joins the name to the directory it scans and follows it.
+    repo = _checkout(tmp_path)
+    app = repo / "app"
+    app.mkdir()
+    outside = tmp_path / "outside"
+    (app / ".external_modules").symlink_to(outside, target_is_directory=True)
+    message = _refusal(tmp_path, app)
+    assert "'.external_modules': the external modules folder resolves to" in message
+    assert os.path.realpath(outside) in message
+
+
+def test_a_directory_link_below_the_external_modules_folder_is_entered(tmp_path):
+    # checkov reaches a module directory below the folder by joining its path and
+    # follows links on the way. The link leads inside the checkout and outside the
+    # scanned directory, so only the link reaches the module's files.
+    repo = _checkout(tmp_path)
+    app = repo / "app"
+    outside = (tmp_path / "outside").as_posix()
+    _write(repo / "shared" / "o" / "r" / "main.tf", _block(outside))
+    folder = app / ".external_modules"
+    folder.mkdir(parents=True)
+    (folder / "github.com").symlink_to(repo / "shared", target_is_directory=True)
+    message = _refusal(tmp_path, app)
+    assert "'.external_modules/github.com/o/r/main.tf'" in message
+    assert f"'{outside}'" in message
+
+
+def test_a_directory_link_that_leaves_the_checkout_is_refused(tmp_path):
+    repo = _checkout(tmp_path)
+    folder = repo / ".external_modules"
+    folder.mkdir()
+    (folder / "github.com").symlink_to(tmp_path / "outside", target_is_directory=True)
+    message = _refusal(tmp_path, repo)
+    assert "'.external_modules/github.com': a link to a directory outside" in message
+    assert "the git checkout at" in message
+
+
+def test_a_folder_that_cannot_be_listed_is_refused(tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("root lists any directory")
+    repo = _checkout(tmp_path)
+    folder = repo / ".external_modules"
+    _write(folder / "github.com" / "o" / "r" / "main.tf")
+    # The owner may search a directory it cannot read. checkov reaches a module
+    # below it by its path, and ASH cannot list what the folder holds.
+    folder.chmod(0o311)
+    try:
+        message = _refusal(tmp_path, repo)
+    finally:
+        folder.chmod(0o755)
+    assert "'.external_modules'" in message
+    assert "cannot be listed" in message
 
 
 def test_a_folder_the_environment_names_is_read(tmp_path, monkeypatch):
@@ -701,6 +782,13 @@ def test_a_plan_enrichment_directory_whose_sources_stay_inside_runs(tmp_path):
     _write(repo / "app" / "main.tf", _block("../modules/x"))
     config = _enrichment_config(tmp_path, (repo / "app").as_posix())
     _runs(tmp_path, repo / "app", config_file=config, frameworks=["terraform_plan"])
+    # The directory is kept because its source stays inside, not because its sources
+    # go unjudged: with a source that leaves, it is refused.
+    _write(repo / "app" / "main.tf", _block("../../outside"))
+    app = repo / "app"
+    message = _refusal(tmp_path, app, config_file=config, frameworks=["terraform_plan"])
+    assert "repo-root-for-plan-enrichment" in message
+    assert "'../../outside'" in message
 
 
 def test_a_plan_enrichment_directory_above_the_target_is_read_as_a_root(tmp_path):
@@ -736,6 +824,22 @@ def test_a_plan_enrichment_directory_outside_the_checkout_is_the_operators_own_c
     _write(repo / "app" / "main.tf")
     config = _enrichment_config(tmp_path, plans.as_posix())
     _runs(tmp_path, repo / "app", config_file=config, frameworks=["terraform_plan"])
+
+
+def test_a_plan_enrichment_link_out_of_the_checkout_is_refused(tmp_path):
+    # The directory is named inside the checkout, but the repository holds it as a
+    # link that leads out, and checkov parses where it leads.
+    repo = _checkout(tmp_path)
+    app = repo / "app"
+    _write(app / "main.tf")
+    outside = tmp_path / "outside"
+    plans = repo / "plans"
+    plans.symlink_to(outside, target_is_directory=True)
+    config = _enrichment_config(tmp_path, plans.as_posix())
+    message = _refusal(tmp_path, app, config_file=config, frameworks=["terraform_plan"])
+    assert "repo-root-for-plan-enrichment" in message
+    assert f"it resolves to '{os.path.realpath(outside)}', outside" in message
+    assert "the git checkout at" in message
 
 
 @pytest.mark.parametrize(
