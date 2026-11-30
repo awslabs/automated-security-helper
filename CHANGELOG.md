@@ -111,6 +111,25 @@
   and Bitbucket configuration frameworks, every time it starts, whichever frameworks
   run. Each is now left out of checkov's environment in an offline scan and when its
   framework does not run, and a framework that runs online gets its token as before.
+- **checkov is not run on a directory whose Terraform module source names a path outside
+  the git checkout.** checkov reads the `.tf` and `.hcl` files of the directory a
+  `module` block's `source` names, and of the module sources in those, with no
+  `--skip-path` applied there. ASH now reads those sources before it starts checkov and
+  fails checkov's scan of the directory, naming the file, when one resolves outside the
+  git checkout that holds the scanned directory (the workspace root or the scanned
+  directory when no checkout holds it, and the converted files for a converted target),
+  is a `git::` source that git reads as a path on the host, or reaches a module
+  directory holding a link to a file outside that boundary. git reads a `git::` source
+  written as a host name with no scheme, such as `git::github.com/org/repo`, that way
+  too; write it with its scheme (`git::https://github.com/org/repo.git`). With
+  `CHECKOV_EXPERIMENTAL_TERRAFORM_MANAGED_MODULES` set, each directory
+  `.terraform/modules/modules.json` names is checked the same way. So are the Terraform
+  files below the external modules folder, where checkov keeps the modules it
+  downloaded and uses one that is already there (`.external_modules`, or the folder
+  `EXTERNAL_MODULES_DIR` or the checkov config file names), and the directories the
+  config file's `repo-root-for-plan-enrichment` names, which checkov parses with its
+  Terraform parser whichever frameworks run. A source inside the checkout, such as a
+  shared module directory above the scanned directory in a monorepo, runs as before.
 
 ### Maintenance
 

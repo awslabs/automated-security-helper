@@ -74,6 +74,9 @@ from automated_security_helper.utils.process_env import snapshot_environ
 from automated_security_helper.utils.sandbox.fs_guard import open_for_atomic_write
 from automated_security_helper.utils.scanned_tree import REASON_LINK_LEAVES_TREE
 from automated_security_helper.utils.suppression_matcher import active_ignore_paths
+from automated_security_helper.utils.terraform_module_sources import (
+    module_source_refusal,
+)
 from automated_security_helper.utils.uv_tool_runner import get_uv_tool_command
 
 
@@ -319,17 +322,43 @@ def _skip_path_root(target: Path) -> str:
     return Path(target).as_posix().rstrip("/")
 
 
-def _given_skip_paths(extra_args: List[ToolExtraArg]) -> List[str]:
-    """The ``--skip-path`` values already in ``extra_args``, in order: the known
-    ignore paths and the operator's ``skip_path``."""
+def _given_flag_values(extra_args: List[ToolExtraArg], flag: str) -> List[str]:
+    """The values of ``flag`` already in ``extra_args``, in order, whether it is
+    given as ``--flag=value`` or as ``--flag`` with a value."""
     values = []
     for arg in extra_args:
         key = str(arg.key)
-        if key.startswith("--skip-path="):
-            values.append(key[len("--skip-path=") :])
-        elif key == "--skip-path" and arg.value is not None:
+        if key.startswith(f"{flag}="):
+            values.append(key[len(flag) + 1 :])
+        elif key == flag and arg.value is not None:
             values.append(str(arg.value))
     return values
+
+
+def _given_skip_paths(extra_args: List[ToolExtraArg]) -> List[str]:
+    """The ``--skip-path`` values already in ``extra_args``, in order: a config
+    file's ``skip-path`` entries, the known ignore paths, and the operator's
+    ``skip_path``."""
+    return _given_flag_values(extra_args, "--skip-path")
+
+
+def _config_file_names(file_values: Mapping[str, Any], key: str) -> Tuple[str, ...]:
+    """The strings a checkov config file gives ``key``: one string, or a list of them.
+
+    checkov's own spelling of the key has dashes. The spelling with underscores is
+    read too, which can only add names; a blank name and a value that is not a
+    string are left out.
+    """
+    names: List[str] = []
+    for spelling in (key, key.replace("-", "_")):
+        value = file_values.get(spelling)
+        if isinstance(value, str):
+            value = [value]
+        if isinstance(value, list):
+            names.extend(
+                item for item in value if isinstance(item, str) and item.strip()
+            )
+    return tuple(names)
 
 
 def checkov_repo_file_path(file_path: str, cwd: str) -> str:
@@ -1433,6 +1462,12 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
     # builds runs, read by an offline scan to say what each one checks
     # (_warn_offline_vcs_frameworks).
     _vcs_frameworks_run: Tuple[str, ...] = PrivateAttr(default=())
+    # The names the checkov config file this scanner passes gives
+    # ``external-modules-download-path``, kept by _process_config_options for the
+    # module source check (_execute_scan). ASH never passes the option itself.
+    _config_external_modules_folders: Tuple[str, ...] = PrivateAttr(default=())
+    # The names the same file gives ``repo-root-for-plan-enrichment``, as written.
+    _config_plan_enrichment_names: Tuple[str, ...] = PrivateAttr(default=())
 
     def model_post_init(self, context):
         if self.config is None:
@@ -1747,6 +1782,21 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
                 )
                 break
 
+        # checkov joins its external modules folder to each directory it scans and
+        # uses the modules already there, and ASH passes no
+        # --external-modules-download-path, so a config file can set it (a flag on
+        # the command line outranks the file, and ASH gives none). The module source
+        # check reads the folder it names (_execute_scan).
+        self._config_external_modules_folders = _config_file_names(
+            file_values, "external-modules-download-path"
+        )
+        # The same goes for repo-root-for-plan-enrichment: checkov parses each
+        # directory it names with its Terraform parser, which follows local module
+        # sources and gets no --skip-path (_execute_scan reads them too).
+        self._config_plan_enrichment_names = _config_file_names(
+            file_values, "repo-root-for-plan-enrichment"
+        )
+
         # --skip-download is decided per scan, in _execute_scan: the offline mode
         # is read at the moment it is asked (_scanner_offline), and this runs at
         # construction, so a scanner built before --offline took effect ran online.
@@ -2000,6 +2050,34 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
                 "drops checkov's findings there.",
                 extra=NO_MARKUP,
             )
+        # The environment checkov runs with: the host's, with a conf directory
+        # below the results directory for each VCS configuration framework whose
+        # variable the operator did not set. One read of the host's environment
+        # decides which directories are ASH's, what checkov inherits, and what the
+        # module source check below assumes about checkov's environment.
+        subprocess_env = snapshot_environ()
+        # checkov reads the directory each Terraform module source names with no
+        # --skip-path applied, so a source that leads out of the repository is
+        # refused here, once the --skip-path list is final.
+        boundary, boundary_text = self._module_source_boundary(target, target_type)
+        refusal = module_source_refusal(
+            target,
+            boundary=boundary,
+            boundary_text=boundary_text,
+            skip_values=[*given, *skips],
+            staged_files=self._staged_scan_files,
+            environment=subprocess_env,
+            frameworks=_given_flag_values(original_extra_args, "--framework"),
+            skip_frameworks=_given_flag_values(original_extra_args, "--skip-framework"),
+            external_modules_folders=self._config_external_modules_folders,
+            plan_enrichment_directories=self._plan_enrichment_directories(
+                target_results_dir
+            ),
+        )
+        if refusal:
+            raise ScannerError(
+                f"Not running checkov on {Path(target).as_posix()}: {refusal}"
+            )
         self.args.extra_args = [
             *original_extra_args,
             *skips_offline,
@@ -2014,11 +2092,9 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
             )
         finally:
             self.args.extra_args = original_extra_args
-        # The environment checkov runs with: the host's, with a conf directory
-        # below the results directory for each VCS configuration framework whose
-        # variable the operator did not set. One read of the host's environment
-        # decides both which directories are ASH's and what checkov inherits.
-        subprocess_env = snapshot_environ()
+        # The environment read above, with a conf directory below the results
+        # directory for each VCS configuration framework whose variable the
+        # operator did not set.
         ash_named = _ash_named_vcs_conf_dirs(target_results_dir, subprocess_env)
         self._remove_earlier_vcs_conf(
             target_results_dir.joinpath(_VCS_CONF_ROOT_NAME), ash_named.values()
@@ -2053,6 +2129,60 @@ class CheckovScanner(ScannerPluginBase[CheckovScannerConfig]):
                 subprocess_env[fetch_var] = "False"
             self._warn_offline_vcs_frameworks(ash_named)
         return _directory_as_one_token(final_args), results_file, subprocess_env
+
+    def _module_source_boundary(
+        self, target: Path, target_type: TargetType
+    ) -> Tuple[Path, str]:
+        """The directory no Terraform module source may name a path outside of, and
+        its name in a refusal: for a converted target the converted files, which hold
+        what ASH wrote at places it chose; otherwise the nearest git checkout holding
+        the target; with none, the workspace root a workspace scan covers, or the
+        target."""
+        # Imported here for the import cycle path_trust.py names; the names are read
+        # when the scan runs, so a test can replace them.
+        from automated_security_helper.config.sandbox_grants import (
+            innermost_checkout,
+            is_within,
+        )
+
+        if target_type == TargetType.CONVERTED:
+            return target, f"the converted files at {target.as_posix()}"
+        real = Path(os.path.realpath(target))
+        checkout = innermost_checkout(real)
+        if checkout is not None:
+            return checkout, f"the git checkout at {checkout.as_posix()}"
+        workspace = getattr(
+            getattr(self.context, "config", None), "_scanned_root", None
+        )
+        if workspace is not None and is_within(real, Path(workspace)):
+            root = Path(os.path.realpath(workspace))
+            return root, f"the workspace at {root.as_posix()}"
+        return real, f"the scanned directory {real.as_posix()}"
+
+    def _plan_enrichment_directories(self, results_dir: Path) -> List[str]:
+        """The directories the checkov config file names with
+        ``repo-root-for-plan-enrichment``, as absolute paths.
+
+        ASH passes no such option, so the file is where it comes from. checkov parses
+        each directory it names with its Terraform parser, whichever frameworks run
+        (``module_source_refusal`` says how it is read). checkov resolves a relative
+        name with ``os.path.abspath`` in the directory it runs in, which is the one
+        ``_subprocess_cwd`` gives, or the source directory when it gives none, so a
+        relative name is resolved from there. A name that leads outside the git
+        checkout (or the other boundary) is the operator's own choice and is not read.
+        """
+        directories: List[str] = []
+        working_directory: Optional[Path] = None
+        for name in self._config_plan_enrichment_names:
+            if os.path.isabs(name):
+                directories.append(os.path.abspath(name))
+                continue
+            if working_directory is None:
+                working_directory = self._subprocess_cwd(results_dir) or Path(
+                    self.context.source_dir
+                )
+            directories.append(os.path.abspath(os.path.join(working_directory, name)))
+        return directories
 
     def _remove_earlier_vcs_conf(
         self, conf_root: Path, conf_dirs: Iterable[Path]

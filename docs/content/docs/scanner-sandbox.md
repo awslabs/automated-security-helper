@@ -695,6 +695,17 @@ Out of scope:
   compile into its one regex for checkov; a comma, or a path another file's path
   holds, for ferret-scan), that scanner is not run on the directory, and the scan
   fails naming the link. snyk-code tests a copy of the scan set.
+- Terraform module sources. checkov reads the `.tf` and `.hcl` files of the directory
+  each `module` block's `source` names, and follows the module sources in those, with
+  no `checkov --skip-path` applied there. ASH reads those sources before it starts
+  checkov and does not run checkov on a directory where one resolves outside the git
+  checkout that holds the scanned directory, is a `git::` source that git reads as a
+  path on the host, or reaches a module directory holding a link to a file outside
+  that checkout; the scan fails naming the file. When no checkout holds the scanned
+  directory, the same rule uses the workspace root of a workspace scan, or else the
+  scanned directory, in its place; for the files ASH converts, it uses the converted
+  files. A source inside the checkout, such as a monorepo's shared module directory
+  above the scanned directory, still works.
 - Plugin modules. A config file can list `ash_plugin_modules`, which ASH imports into
   its own process, so they run unsandboxed. From a config file inside the scanned
   tree or any git checkout, only ASH's own plugin modules and installed modules

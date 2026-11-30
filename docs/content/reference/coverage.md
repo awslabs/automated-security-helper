@@ -65,7 +65,7 @@ them to the tool.
 | cfn-guard | IaC | Selected files: CloudFormation templates, against the `wa-Security-Pillar` ruleset by default | no | no |
 | cfn-lint | IaC | Selected files: CloudFormation templates | yes | no |
 | cfn-nag | IaC | Selected files: CloudFormation templates | no | no |
-| checkov | IaC | Whole directory, every checkov framework (`--framework all`), skipping `.venv/`, `venv/`, and `node_modules/` | yes | yes |
+| checkov | IaC | Whole directory, every checkov framework (`--framework all`), skipping `.venv/`, `venv/`, and `node_modules/`; for Terraform, also the directories its `module` sources name inside the git checkout, or inside the scanned workspace or directory when no checkout holds it | yes | yes |
 | detect-secrets | Secrets | Selected files: every file in the scan set except generated lockfiles | yes | yes |
 | gitleaks | Secrets | Whole directory: the files on disk, not git history | no | no |
 | grype | SCA | Whole directory: the packages it catalogs from manifests and lockfiles | no | no |
