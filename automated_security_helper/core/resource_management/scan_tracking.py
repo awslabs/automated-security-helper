@@ -1714,7 +1714,8 @@ def _add_aggregated_scanner_progress(
 
     ``results`` has already passed ``validate_result_structure``. That checks the
     containers, not the entries in them, so an entry that is not an object is
-    rejected here with its scanner named.
+    left out here, named once per version of the file by its scanner and its
+    type, and the other entries are kept.
     """
     from automated_security_helper.utils.sarif_utils import is_result_suppressed
 
@@ -1743,15 +1744,27 @@ def _add_aggregated_scanner_progress(
         )
 
     scanner_results = results.get("scanner_results") or {}
-    for scanner_name, scanner_info in scanner_results.items():
-        if not isinstance(scanner_info, dict):
-            raise _UnusableResultsError(
-                f"scanner_results[{scanner_name!r}] must be an object, found "
-                f"{type(scanner_info).__name__}"
-            )
 
     # Create scanner progress objects for each completed scanner
     for scanner_name, scanner_info in scanner_results.items():
+        if not isinstance(scanner_info, dict):
+            # Left out, and the scanners around it are kept: named once per
+            # version of the file, by its type and never its value. The status
+            # summary names the same entry under its own key, in its own words.
+            where = f"scanner_results[{scanner_name!r}]"
+            message = (
+                f"{where} must be an object, found {type(scanner_info).__name__}; "
+                "the progress view leaves it out"
+            )
+            if results_path is None:
+                _logger.warning(message)
+            else:
+                _report_once(
+                    results_path,
+                    f"{where} must be an object",
+                    f"{message} of {results_path}",
+                )
+            continue
         # Filter findings for this scanner
         scanner_findings = [f for f in findings if f.get("scanner") == scanner_name]
 
