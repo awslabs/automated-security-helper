@@ -50,6 +50,7 @@ from automated_security_helper.core.enums import (
 from automated_security_helper.core.scanner_selection import (
     SelectionLayers,
     SelectionOrigin,
+    with_operator_default,
 )
 from automated_security_helper.core.constants import (
     ASH_WORK_DIR_NAME,
@@ -515,9 +516,11 @@ class ASHScanOrchestrator(BaseModel):
         SelectionOrigin,
         Field(
             description=(
-                "Who made the scanner selection: 'cli' for --scanners and "
-                "--exclude-scanners, 'mcp' for the MCP workspace tool's scanners and "
-                "excluded_scanners parameters. A SKIPPED row names what was used."
+                "Who made the scanner selection: 'cli-only' for --only-scanners, "
+                "'cli-add' for --add-scanners alone, 'cli' for the deprecated "
+                "--scanners, each beside --exclude-scanners, and 'mcp' for the MCP "
+                "workspace tool's scanners and excluded_scanners parameters. A "
+                "SKIPPED row names what was used."
             ),
         ),
     ] = "cli"
@@ -970,7 +973,7 @@ class ASHScanOrchestrator(BaseModel):
             if folded.origin == "operator":
                 selection_origin = "config"
             elif folded.origin == "cli+operator":
-                selection_origin = "cli+config"
+                selection_origin = with_operator_default(selection_origin)
 
         # Under this scan's run id, so the context records its directories on
         # *config* as this run's (config/path_trust.derived_roots_scope) and

@@ -1100,9 +1100,10 @@ class ScanPhase(EnginePhase):
             shard_count: Total number of shards. Requires shard_index.
             selection_origin: Who made the selection, so a SKIPPED row and the
                 refusal of an allowlist that matches no scanner name what the
-                caller used: "cli" for --scanners and --exclude-scanners, "mcp"
+                caller used: "cli-only" for --only-scanners, "cli-add" for
+                --add-scanners alone, "cli" for the deprecated --scanners, "mcp"
                 for the MCP workspace tool's scanners and excluded_scanners
-                parameters.
+                parameters (scanner_selection.SelectionOrigin).
             **kwargs: Additional arguments
 
         Returns:

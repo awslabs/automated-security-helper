@@ -6293,10 +6293,10 @@ def test_scanner_rows_say_whether_the_tool_was_found_was_left_out_and_how_it_exi
 
     One scan selects detect-secrets and a plugin scanner whose tool does not exist,
     so that row is MISSING wherever the test runs; bandit is left out by
-    ``--scanners``. The MISSING row has ``dependencies_satisfied`` false, no exit
-    code and a ``missing_reason``; bandit's has ``excluded`` true, no exit code and
-    the reason ``--scanners`` gives. The control is detect-secrets' row, which ran:
-    its tool was found, it was not left out, and it has an exit code.
+    ``--only-scanners``. The MISSING row has ``dependencies_satisfied`` false, no
+    exit code and a ``missing_reason``; bandit's has ``excluded`` true, no exit code
+    and the reason ``--only-scanners`` gives. The control is detect-secrets' row,
+    which ran: its tool was found, it was not left out, and it has an exit code.
     """
     for sentence in (
         "| `dependencies_satisfied` | `false` on a `MISSING` row. |",
@@ -6316,7 +6316,7 @@ def test_scanner_rows_say_whether_the_tool_was_found_was_left_out_and_how_it_exi
         ),
         (
             "| `skipped_reason` | On a `SKIPPED` row, why: the option that left it out, "
-            "such as `not named by --scanners`,"
+            "such as `not named by --only-scanners`,"
         ),
     ):
         assert_on_page(_OUTPUTS_PAGE, sentence)
@@ -6343,7 +6343,7 @@ def test_scanner_rows_say_whether_the_tool_was_found_was_left_out_and_how_it_exi
     assert "page-claims-absent-tool" in (missing.get("missing_reason") or ""), missing
     assert bandit["status"] == "SKIPPED" and bandit["excluded"] is True, bandit
     assert bandit["exit_code"] is None, bandit
-    assert bandit.get("skipped_reason") == "not named by --scanners", bandit
+    assert bandit.get("skipped_reason") == "not named by --only-scanners", bandit
     assert ran["dependencies_satisfied"] is True and ran["excluded"] is False, ran
     assert isinstance(ran["exit_code"], int), ran
 

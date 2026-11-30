@@ -34,10 +34,22 @@ from automated_security_helper.core.exceptions import (
     ScannerSelectionError,
 )
 
-#: Who made the scanner selection: the CLI's ``--scanners`` and
-#: ``--exclude-scanners``, or the MCP workspace tool's ``scanners`` and
-#: ``excluded_scanners`` parameters. Only the MCP tool sets "mcp".
-SelectionOrigin = Literal["cli", "mcp", "config", "cli+config", "mcp-config"]
+#: Who made the scanner selection, so a SKIPPED row and a selection refusal name it:
+#: the CLI's ``--only-scanners`` ("cli-only"), ``--add-scanners`` alone ("cli-add")
+#: or the deprecated ``--scanners`` ("cli"), each beside ``--exclude-scanners``, or
+#: the MCP workspace tool's ``scanners`` and ``excluded_scanners`` parameters
+#: ("mcp"). "config", "mcp-config" and the "+config" origins are selections the
+#: operator's default_scanners make or join. Only the MCP tool sets "mcp".
+SelectionOrigin = Literal[
+    "cli",
+    "cli-only",
+    "cli-add",
+    "mcp",
+    "config",
+    "cli+config",
+    "cli-add+config",
+    "mcp-config",
+]
 
 AllowlistOrigin = Literal["mode", "operator", "precommit", "cli", "cli+operator"]
 
@@ -63,6 +75,16 @@ _SELECTION_NAMES: Dict[str, SelectionNames] = {
         exclusion="--exclude-scanners",
         drop_one="Drop one of the two flags.",
     ),
+    "cli-only": SelectionNames(
+        allowlist="--only-scanners",
+        exclusion="--exclude-scanners",
+        drop_one="Drop one of the two flags.",
+    ),
+    "cli-add": SelectionNames(
+        allowlist="--add-scanners",
+        exclusion="--exclude-scanners",
+        drop_one="Drop one of the two flags.",
+    ),
     "mcp": SelectionNames(
         allowlist="the scanners parameter",
         exclusion="the excluded_scanners parameter",
@@ -70,6 +92,14 @@ _SELECTION_NAMES: Dict[str, SelectionNames] = {
     ),
     "cli+config": SelectionNames(
         allowlist="--scanners and default_scanners in the ASH config",
+        exclusion="--exclude-scanners",
+        drop_one=(
+            "Drop the exclusion, or change the flags or default_scanners in the "
+            "operator's ASH config."
+        ),
+    ),
+    "cli-add+config": SelectionNames(
+        allowlist="--add-scanners and default_scanners in the ASH config",
         exclusion="--exclude-scanners",
         drop_one=(
             "Drop the exclusion, or change the flags or default_scanners in the "
@@ -146,6 +176,36 @@ class SelectionLayers:
 def selection_names(origin: SelectionOrigin = "cli") -> SelectionNames:
     """The names for *origin*'s selection inputs; the CLI's for any other value."""
     return _SELECTION_NAMES.get(origin, _SELECTION_NAMES["cli"])
+
+
+def cli_selection_origin(
+    only_scanners: Optional[Sequence[str]],
+    scanners: Optional[Sequence[str]],
+    add_scanners: Optional[Sequence[str]],
+) -> SelectionOrigin:
+    """The origin of a CLI selection, named for the flag the run was given.
+
+    ``--only-scanners`` is the whole selection, and the CLI refuses it beside either
+    additive flag. ``--add-scanners`` alone names itself. The deprecated
+    ``--scanners`` (``ASH_SCANNERS`` included, which click reads as that option)
+    keeps its name, beside ``--add-scanners`` too, since the two fold into one list.
+    With none of the three, the selection is the mode's or the operator's, and the
+    origin stays "cli", as before.
+    """
+    if only_scanners is not None:
+        return "cli-only"
+    if add_scanners and not scanners:
+        return "cli-add"
+    return "cli"
+
+
+def with_operator_default(origin: SelectionOrigin) -> SelectionOrigin:
+    """*origin* once the operator's default_scanners join a CLI run's additive names.
+
+    ``--add-scanners`` is named beside them; any other origin reads as the deprecated
+    ``--scanners`` beside them, as every run did before.
+    """
+    return "cli-add+config" if origin == "cli-add" else "cli+config"
 
 
 def selection_after_exclusions(

@@ -68,6 +68,7 @@ from automated_security_helper.core.constants import (
 from automated_security_helper.core.scanner_selection import (
     SelectionLayers,
     SelectionOrigin,
+    cli_selection_origin,
     refuse_unmet_selection_marker,
     selection_marker,
 )
@@ -325,7 +326,8 @@ class ScanOptions(BaseModel):
     required_scanner_selection: Optional[str] = None
     # Who gave the two lists above: "mcp" only from the MCP workspace tool, whose
     # SKIPPED rows and selection refusals then name its scanners and
-    # excluded_scanners parameters instead of the CLI's flags.
+    # excluded_scanners parameters instead of the CLI's flags. A CLI run leaves
+    # "cli" here, and _selection_origin names the flag it was given.
     selection_origin: SelectionOrigin = "cli"
     progress: bool = True
     output_formats: Optional[List[ExportFormat]] = Field(default_factory=list)
@@ -5289,6 +5291,17 @@ def _selection_layers(opts: ScanOptions, logger) -> SelectionLayers:
     )
 
 
+def _selection_origin(opts: ScanOptions) -> SelectionOrigin:
+    """Who made the selection, so a SKIPPED row and a selection refusal name it.
+
+    The MCP workspace tool sets its own origin; a CLI run is named for the inclusion
+    flag it was given (scanner_selection.cli_selection_origin).
+    """
+    if opts.selection_origin != "cli":
+        return opts.selection_origin
+    return cli_selection_origin(opts.only_scanners, opts.scanners, opts.add_scanners)
+
+
 class _ContainerSelection(NamedTuple):
     scanners: List[str]
     only_scanners: Optional[List[str]]
@@ -5682,6 +5695,7 @@ def _run_local_mode(
             staged_files=staged_files,
             enabled_scanners=final_scanners,
             selection_layers=selection_layers,
+            selection_origin=_selection_origin(opts),
             excluded_scanners=list(opts.excluded_scanners or []),
             config_path=config,
             config_overrides=opts.config_overrides or [],
@@ -6117,7 +6131,7 @@ def build_project_scan_settings(opts: ScanOptions) -> "ProjectScanSettings":
         # concatenate otherwise (_folded_scanner_allowlist).
         enabled_scanners=tuple(_folded_scanner_allowlist(opts)),
         excluded_scanners=tuple(opts.excluded_scanners or []),
-        selection_origin=opts.selection_origin,
+        selection_origin=_selection_origin(opts),
         selection_layers=workspace_selection_layers(opts),
         required_scanner_selection=opts.required_scanner_selection,
         output_formats=tuple(
