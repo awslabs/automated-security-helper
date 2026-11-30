@@ -12,6 +12,7 @@ The tests run on every platform without Node.js or Secretlint installed.
 from __future__ import annotations
 
 import json
+import logging
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -303,14 +304,20 @@ class TestInvocation:
     ):
         (tree / ".secretlintignore").write_text("secrets/\n")
         scanner = _scanner(tree, tmp_path)
-        logged: List[str] = []
+        logged: List[tuple] = []
         monkeypatch.setattr(
             scanner,
             "_plugin_log",
-            lambda *msgs, **kw: logged.append(" ".join(str(m) for m in msgs)),
+            lambda *msgs, **kw: logged.append((" ".join(str(m) for m in msgs), kw)),
         )
         _run(scanner, FakeSecretlint(), monkeypatch)
-        assert any(".secretlintignore" in m and "not reported" in m for m in logged)
+        notes = [
+            kw
+            for text, kw in logged
+            if ".secretlintignore" in text and "not reported" in text
+        ]
+        assert notes, "the ignore file was not mentioned"
+        assert all(kw.get("level") == logging.WARNING for kw in notes)
 
 
 @pytest.mark.skipif(
@@ -628,8 +635,22 @@ class TestReport:
     def test_results_are_marked_as_secret_findings(
         self, tree, tmp_path, on_path, monkeypatch
     ):
-        report = _run(_scanner(tree, tmp_path), FakeSecretlint(), monkeypatch)
-        for result in report.get_all_results():
+        # The SARIF model reads a result that states no kind as "fail", so each
+        # result here states another kind: only the scanner can make its report
+        # say "fail".
+        document = json.loads(POSITIVE)
+        results = document["runs"][0]["results"]
+        kinds = ("informational", "review", "open", "pass")
+        for raw, kind in zip(results, kinds):
+            raw["kind"] = kind
+        report = _run(
+            _scanner(tree, tmp_path),
+            FakeSecretlint(sarif_text=json.dumps(document)),
+            monkeypatch,
+        )
+        found = report.get_all_results()
+        assert len(found) == len(results) == len(kinds)
+        for result in found:
             assert getattr(result.kind, "value", result.kind) == "fail"
             assert {"secret", "security"} <= set(result.properties.tags)
 
@@ -669,7 +690,17 @@ class TestReport:
     def test_the_formatters_constant_version_is_not_reported(
         self, tree, tmp_path, on_path, monkeypatch
     ):
-        report = _run(_scanner(tree, tmp_path), FakeSecretlint(), monkeypatch)
+        # The formatter writes the constant "1.0.0" as the driver's version, so the
+        # input carries it in both version fields and only the scanner can drop it.
+        document = json.loads(POSITIVE)
+        written = document["runs"][0]["tool"]["driver"]
+        written["version"] = "1.0.0"
+        written["semanticVersion"] = "1.0.0"
+        report = _run(
+            _scanner(tree, tmp_path),
+            FakeSecretlint(sarif_text=json.dumps(document)),
+            monkeypatch,
+        )
         driver = report.runs[0].tool.driver
         assert driver.semanticVersion is None
         assert driver.version is None
@@ -850,10 +881,19 @@ class TestExitStatus:
         scanner = _scanner(tree, tmp_path)
         scanner.exit_code = 2
         results = tmp_path / "out" / "source" / "secretlint.sarif"
+        # The tool's words sit where a message could quote them from: in the log
+        # file the message names, and in the scan's error lines.
+        planted = "PLANTED-LOG-LINE from the scanned tree"
+        log = results.parent / f"{scanner.__class__.__name__}.stderr.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(f"{planted}\n", encoding="utf-8")
+        scanner.errors.append(planted)
         message = scanner._describe_scan_failure(ScannerError("boom"), results)
         assert "stderr.log" in message
+        assert log.as_posix() in message
         assert "exit code 2" in message
         assert "not quoted" in message
+        assert planted not in message
 
     def test_a_failure_before_the_tool_started_has_no_exit_code(
         self, tree, tmp_path, on_path
@@ -893,6 +933,10 @@ class TestDependencyCheck:
         )
         _scanner(tree, tmp_path).validate_plugin_dependencies()
         assert any("--tool secretlint" in w for w in warnings)
+        assert any(
+            w.startswith("secretlint executable not found in PATH") for w in warnings
+        )
+        assert not any("Node.js" in w for w in warnings)
 
     def test_a_present_binary_satisfies_them(self, tree, tmp_path, on_path):
         assert _scanner(tree, tmp_path).validate_plugin_dependencies() is True
