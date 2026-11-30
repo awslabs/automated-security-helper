@@ -80,9 +80,10 @@ and the page for a real tree is the same function over real inputs. ASH is impor
 inside the readers and the second source, never at module level, so loading this file
 costs nothing and a unit test of the pure parts needs no ASH.
 
-A limit: a scanner class that declares no operational facets, that no plugin package
-registers, or whose refusal cannot be read from its class alone (an override that needs
-``self``) is refused rather than shown with a guessed cell.
+A limit: a scanner class that declares no operational facets, or that no plugin package
+registers, is refused rather than shown with a guessed cell. So is a class the support
+register cannot be asked about, because a platform refusal on the page is always a row
+of that register, read for the class and the operating system.
 """
 
 from __future__ import annotations
