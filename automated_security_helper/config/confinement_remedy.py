@@ -27,14 +27,18 @@ states it: the options ``config/tool_config_trust.py`` takes from the trusted ba
 may set them with it, so the descriptions, the JSON schemas built from them and the
 reference pages say the same thing.
 
-Kept free of imports, so any of those modules can use it without an import cycle.
+:data:`KEEP_A_SETTING` and :data:`SET_BY_THE_OPERATOR` are declared in
+``base/confinement_remedy.py``, where a scanner plugin can read them without
+importing the config layer, and are re-exported here, where every other module has
+always imported them from. That module imports nothing and this one imports only it,
+so any of those modules can use this one without an import cycle.
 """
 
-#: The remedy every confinement warning gives.
-KEEP_A_SETTING = (
-    "To keep a setting, move the file outside every git checkout, or pass the "
-    "setting with --config-overrides. A file inside the scanned directory has to "
-    "move out of it as well."
+# The ``as`` spellings are explicit re-exports, which the project's mypy settings
+# (no_implicit_reexport) require for a name another module imports from here.
+from automated_security_helper.base.confinement_remedy import (
+    KEEP_A_SETTING as KEEP_A_SETTING,
+    SET_BY_THE_OPERATOR as SET_BY_THE_OPERATOR,
 )
 
 #: What to do about a file ASH read as the repository's only because resolving its
@@ -61,12 +65,4 @@ KEEP_A_SETTING_WHEN_THE_WALK_STOPPED = (
 KEEP_A_SETTING_BESIDE_A_LOCATED_FILE = (
     f"{KEEP_A_SETTING} For a file whose name walk stopped, instead "
     f"{LET_THE_WALK_FINISH}."
-)
-
-#: Who sets an option that only the operator chooses, as the option's description
-#: gives it.
-SET_BY_THE_OPERATOR = (
-    "Used only when the operator sets it, with --config-overrides or in a config "
-    "file outside every git checkout and the scanned directory: a config file "
-    "inside one, or one an MCP client delivered, does not choose it."
 )

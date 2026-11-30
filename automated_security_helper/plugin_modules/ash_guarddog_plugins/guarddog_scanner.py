@@ -135,7 +135,7 @@ from automated_security_helper.base.scanner_plugin import (
     ScannerPluginBase,
     ScannerPluginConfigBase,
 )
-from automated_security_helper.config.confinement_remedy import (
+from automated_security_helper.base.confinement_remedy import (
     KEEP_A_SETTING,
     SET_BY_THE_OPERATOR,
 )
