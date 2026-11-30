@@ -433,10 +433,11 @@ class KingfisherScanner(ScannerPluginBase[KingfisherScannerConfig]):
                 sandbox_network=opsf.SandboxNetwork.NONE,
                 sandbox_tension=(
                     "the validation requests need a network and the sandbox "
-                    "declaration grants none, so they go out only when sandbox.mode "
-                    "is off, its default, the operator has turned "
-                    "options.validate_credentials on and the scan is not offline; a "
-                    "run that leaves it off, or is offline, sends nothing under "
+                    "declaration grants none, so they go out only when the operator "
+                    "has turned options.validate_credentials on, the scan is not "
+                    "offline, and either sandbox.mode is off, its default, or the "
+                    "operator's sandbox.network_scanners names kingfisher; a run "
+                    "that leaves validation off, or is offline, sends nothing under "
                     "either sandbox setting"
                 ),
                 source=(

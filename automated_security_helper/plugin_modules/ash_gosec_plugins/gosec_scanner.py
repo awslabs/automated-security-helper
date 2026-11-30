@@ -142,7 +142,9 @@ Offline
     and names compared in upper case. So a scan downloads nothing, online or offline.
 
     The module dependencies have to be in the local module cache already (run
-    ``go mod download`` in the module before the scan) or vendored
+    ``go mod download`` in the module before the scan; a ``--sandbox`` run does not use
+    that cache, because by default it is passed no Go environment variable and does
+    not see your home directory) or vendored
     (``go mod vendor``); ASH runs neither. Where they are not, the packages fail to
     load, gosec exits 1 with no findings, and the scan fails with a message that names
     both remedies and is never a clean scan. ``go env -w`` settings are not read, so a
@@ -960,7 +962,9 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
             "clean. ASH runs the go command with GOPROXY=off and GOTOOLCHAIN=local and "
             "reads no `go env -w` settings (GOENV=off), so the module dependencies "
             "must already be in the module cache (run `go mod download` in the module "
-            "before the scan) or vendored (`go mod vendor`). A `go` line in go.mod "
+            "before the scan; a --sandbox run does not use that cache, because by "
+            "default it is passed no Go environment variable and does not see your "
+            "home directory) or vendored (`go mod vendor`). A `go` line in go.mod "
             "that is newer than the installed Go needs that Go installed, and a "
             "GOMODCACHE set only with `go env -w` must be set in the environment "
             "instead"

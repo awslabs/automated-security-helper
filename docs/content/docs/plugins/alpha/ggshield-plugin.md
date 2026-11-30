@@ -29,7 +29,7 @@ Only the operator can load this module, because the scan uploads the scanned fil
 The gate:
 
 - **No key, no scan.** Without `GITGUARDIAN_API_KEY` in the environment the scanner is reported `MISSING`, with a message that names the variable, and the scan exits 1 (the incomplete-scan gate), so a scan never reads as clean because nothing was checked. A blank value counts as unset. ASH does not read the credentials `ggshield auth login` stores.
-- **Network required.** Every scan calls the GitGuardian API. Under `ASH_OFFLINE` the scanner is skipped. Under `--sandbox` the scanner gets network access and only the `GITGUARDIAN_` environment variables.
+- **Network required.** Every scan calls the GitGuardian API. Under `ASH_OFFLINE` the scanner is skipped. Under `--sandbox` the scanner gets network access and the sandbox's environment allowlist (`PATH`, `TZ`, the locale, terminal and color settings, `VIRTUAL_ENV`, `JAVA_HOME`, `GEM_HOME`, `GEM_PATH`, `SYSTEMROOT`, names starting with `ASH_`, `UV_`, `PYTHON` or `LC_`, and the variables `sandbox.environment` lists, by default the proxy settings and certificate bundle paths), plus the `GITGUARDIAN_` variables it declares, `GITGUARDIAN_API_KEY` by name.
 - **Nothing ASH was told to leave out is uploaded.** ASH cannot give ggshield its ignore paths exactly, since the patterns of `ggshield --exclude` are a dialect of their own, so a run is refused, with the reason in the error, when `global_settings.ignore_paths` is set, or when ASH's own output directory is inside the scanned tree (pass `--output-dir` with a directory outside the tree).
 - Your API key is not written to the scan log.
 

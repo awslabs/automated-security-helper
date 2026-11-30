@@ -28,7 +28,9 @@ This installs the pinned gosec release. It does not install Go. ASH runs the `go
 command that gosec starts with `GOPROXY=off`, `GOSUMDB=off`, `GOTOOLCHAIN=local` and
 `GOENV=off`, and without `GOPRIVATE` or `GONOPROXY`, so a scan downloads nothing,
 online or offline. gosec needs the project's module dependencies in the local module
-cache already (run `go mod download` in the module before the scan) or in a `vendor/`
+cache already (run `go mod download` in the module before the scan; a `--sandbox`
+run does not use that cache, because by default it is passed no Go environment
+variable and does not see your home directory) or in a `vendor/`
 directory (`go mod vendor`); ASH runs neither. A scan whose packages fail to load
 fails, with a message that names both, instead of passing as clean. `go env -w`
 settings are not read, so a `GOMODCACHE` set only that way has to be set in the

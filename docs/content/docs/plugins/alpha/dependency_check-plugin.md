@@ -137,7 +137,7 @@ Dependency-Check's own suppression files are not read: ASH does not pass `depend
 
 ## Offline and air-gapped use
 
-The tool needs its vulnerability database. ASH passes neither `dependency-check --noupdate` nor `dependency-check --data`, so it cannot use a database prepared elsewhere, and under `--offline` the scanner is skipped. A scan that must run without the network needs a change to the plugin that exposes a database directory; none exists today. Online, the database lives where the tool keeps it by default, inside the unpacked release. Whether that location persists between runs under a scanner sandbox that discards writes was not measured; if it does not, every run downloads the database again, and an API key matters more.
+The tool needs its vulnerability database. ASH passes neither `dependency-check --noupdate` nor `dependency-check --data`, so it cannot use a database prepared elsewhere, and under `--offline` the scanner is skipped. A scan that must run without the network needs a change to the plugin that exposes a database directory; none exists today. Online, the database lives where the tool keeps it by default, inside the unpacked release. Under a scanner sandbox that location is read-only: the sandbox gives the directories the `dependency-check` launcher runs from read access only, and the plugin declares no cache path for the sandbox to make writable, so the tool's writes to its database are refused, not discarded, and a sandboxed run cannot update it.
 
 ## Limits of this page
 
