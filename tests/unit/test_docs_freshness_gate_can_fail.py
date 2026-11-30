@@ -1087,7 +1087,7 @@ def test_the_md_corpus_includes_the_templates_docs_are_generated_from(gate):
 # callable, or that lost a tuple together with its NON_VACUITY_COVERAGE entry.
 #
 # So each check is driven through main() itself. Its innermost function, the
-# docs_checks one a wrapper calls or the gate function for the first seven, returns a
+# docs_checks one a wrapper calls or the gate function for a gate-layer row, returns a
 # planted finding and every other check returns nothing. main() must exit 1 and print
 # the planted finding under that check's FAIL line and nowhere else. The table below
 # is a third statement of the checks, beside main() and NON_VACUITY_COVERAGE, so
