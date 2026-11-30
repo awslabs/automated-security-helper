@@ -68,6 +68,14 @@ CONTROL = [
 ]
 
 
+def case_fold_text(name):
+    """What the monitor says of the bucket *name* written under two spellings."""
+    return (
+        f"severity count {name!r} written in more than one case; "
+        "the values are added together"
+    )
+
+
 def run_monitor(tmp_path, texts=None, raw=None, prepare=None):
     """Write the three files, process each in order, return (ctx, files)."""
     out = tmp_path / "proj" / ".ash" / "ash_output"
@@ -526,6 +534,37 @@ def test_a_negative_float_bucket_is_named_and_never_counted(tmp_path, capture):
     )
     assert_siblings_unchanged(messages)
     assert_ash_warning_naming(capture, str(files["semgrep"]), "'low'")
+
+
+def test_severity_names_that_differ_only_in_case_share_one_bucket(tmp_path, capture):
+    # One bucket written under two spellings: its counts are added in one
+    # bucket, and the file is named once.
+    mutated = semgrep_counts({"High": 1, "high": 2})
+    ctx, files = run_monitor(tmp_path, semgrep_only(mutated))
+    messages = progress_messages(ctx)
+    assert messages[1] == "semgrep completed source scan: 3 high"
+    assert_siblings_unchanged(messages)
+    assert_said_once(capture, ctx, str(files["semgrep"]), case_fold_text("high"))
+    assert_nothing_else_said(capture, ctx, 1)
+    assert_nothing_echoed(capture, ctx)
+
+
+@pytest.mark.parametrize(
+    "counts",
+    [
+        pytest.param({"Critical": 1, "low": 3}, id="a-name-in-title-case"),
+        pytest.param({"CRITICAL": 1, "LOW": 3}, id="names-in-upper-case"),
+    ],
+)
+def test_a_severity_name_in_another_case_is_shown_in_lower_case_and_says_nothing(
+    tmp_path, capture, counts
+):
+    # A bucket written in one case other than lower case is not a second
+    # bucket: the line is the control's, and nothing is said.
+    ctx, _files = run_monitor(tmp_path, semgrep_only(semgrep_counts(counts)))
+    assert progress_messages(ctx) == CONTROL
+    assert client_texts(ctx, "warning") == []
+    assert_no_ash_warning(capture)
 
 
 COUNTS_REPLY = {
@@ -1090,6 +1129,38 @@ def test_an_infinite_count_in_a_completion_reply_is_named_and_never_counted(
     assert client_texts(ctx, "info") == ["Scan completed with 1 findings: 1 critical"]
     assert any("'high'" in text for text in client_texts(ctx, "warning"))
     assert_ash_warning_naming(capture, "'high'")
+
+
+def test_a_completion_bucket_written_in_two_cases_is_counted_once_and_named(
+    monkeypatch, tmp_path, capture
+):
+    # One bucket written under two spellings: the reply's counts are added in
+    # one bucket, and the reply is named once.
+    reply = {
+        "success": True,
+        "summary_stats": {"severity_counts": {"High": 1, "high": 2}},
+    }
+    ctx = complete(monkeypatch, tmp_path, reply)
+    assert client_texts(ctx, "info") == ["Scan completed with 3 findings: 3 high"]
+    assert_said_once(
+        capture, ctx, "severity_counts of summary_stats", case_fold_text("high")
+    )
+    assert_nothing_else_said(capture, ctx, 1)
+
+
+def test_a_completion_bucket_in_another_case_is_shown_in_lower_case_and_says_nothing(
+    monkeypatch, tmp_path, capture
+):
+    reply = {
+        "success": True,
+        "summary_stats": {"severity_counts": {"Critical": 1, "LOW": 3}},
+    }
+    ctx = complete(monkeypatch, tmp_path, reply)
+    assert client_texts(ctx, "info") == [
+        "Scan completed with 4 findings: 1 critical, 3 low"
+    ]
+    assert client_texts(ctx, "warning") == []
+    assert_no_ash_warning(capture)
 
 
 def test_a_link_at_a_result_name_is_refused_and_named(tmp_path, capture):

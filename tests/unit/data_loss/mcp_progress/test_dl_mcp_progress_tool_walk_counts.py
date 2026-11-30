@@ -163,6 +163,14 @@ def residual_needles(file, names, beyond):
     )
 
 
+def case_fold_text(name):
+    """What the walk says of the bucket *name* written under two spellings."""
+    return (
+        f"severity count {name!r} written in more than one case; "
+        "the values are added together"
+    )
+
+
 def assert_nothing_echoed(capture, ctx):
     assert_not_echoed(ash_messages(capture))
     assert_not_echoed(client_texts(ctx, "warning"))
@@ -435,6 +443,35 @@ def test_a_bucket_that_is_a_whole_number_float_is_summed_as_that_number(
     result, ctx, _files = walk(tmp_path, monkeypatch, semgrep_text(mutated))
     assert result["severity_counts"] == expected_counts()
     assert isinstance(result["severity_counts"]["medium"], int)
+    assert result["scanners"]["semgrep"]["source"] == mutated
+    assert client_texts(ctx, "warning") == []
+    assert_no_ash_warning(capture)
+
+
+def test_severity_names_that_differ_only_in_case_share_one_bucket(
+    tmp_path, monkeypatch, capture
+):
+    # One bucket written under two spellings: the walk adds the two counts in
+    # that bucket, none goes to the catch-all, and the file is named once. The
+    # file's own 3 high findings come on top of the other files' 2 high.
+    mutated = semgrep_counts({"High": 1, "high": 2})
+    result, ctx, files = walk(tmp_path, monkeypatch, semgrep_text(mutated))
+    assert result["severity_counts"] == expected_counts(high=5, medium=1, low=1)
+    assert result["severity_counts"]["unknown"] == 0
+    assert result["scanners"]["semgrep"]["source"] == mutated
+    assert_said_once(capture, ctx, str(files["semgrep"]), case_fold_text("high"))
+    assert_nothing_else_said(capture, ctx, 1)
+    assert_nothing_echoed(capture, ctx)
+
+
+def test_a_severity_name_in_upper_case_is_counted_in_its_own_bucket(
+    tmp_path, monkeypatch, capture
+):
+    # A bucket written in one case other than lower case is not a second
+    # bucket and not an unknown one: it is counted as the control counts it.
+    mutated = semgrep_counts({"HIGH": 1, "medium": 2, "low": 4})
+    result, ctx, _files = walk(tmp_path, monkeypatch, semgrep_text(mutated))
+    assert result["severity_counts"] == expected_counts()
     assert result["scanners"]["semgrep"]["source"] == mutated
     assert client_texts(ctx, "warning") == []
     assert_no_ash_warning(capture)
