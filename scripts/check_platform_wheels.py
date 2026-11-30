@@ -33,7 +33,7 @@ Modes (exactly one):
 
     --check            measure every cell, compare with ``scripts/platform_wheels.json``
                        and compare the base install's dependency closure with and
-                       without the alpha requirements
+                       without the alpha requirements, cell by cell
     --record           measure every cell and write the record
     --controls         plant a requirement that must break a cell (scancode-toolkit,
                        which has no musl wheels) and one that must move the base
@@ -54,7 +54,10 @@ What ``--check`` fails on:
 * a recorded row this script no longer measures, or a platform or Python version the
   record lacks;
 * a version in the base install's closure that moves, or that goes missing, once the
-  alpha requirements are added (a new package, or a wider marker, is not a difference);
+  alpha requirements are added, in any cell where both resolve (a new package is not a
+  difference). The closure is read from the cell's own resolution, so a version that
+  moves between two platforms or two Python versions is found even when the set of
+  versions the base install uses stays the same;
 * with ``--require-complete``, any measured row that has no recorded row.
 
 Only the status of a cell is compared. Its detail (the distributions with no usable
@@ -126,8 +129,10 @@ COMMAND_TEMPLATE = (
 SCANCODE_REQUIREMENTS = ("scancode-toolkit==32.5.0", "pluggy<1.7")
 #: What the closure control plants: a pin below the version the base install resolves.
 ANYIO_PIN = "anyio<4.16"
-#: The platform the planted scancode must still resolve on, so a failure everywhere
-#: (a typo, an index outage read as a failure) is not mistaken for a musl failure.
+#: The platform the controls resolve on when one cell is enough. The planted scancode
+#: must still resolve there, so a failure everywhere (a typo, an index outage read as a
+#: failure) is not mistaken for a musl failure; the closure control plants its pin
+#: there.
 ANCHOR_PLATFORM = "linux-x86_64-glibc"
 
 
@@ -504,22 +509,6 @@ def cell_command(
     ]
 
 
-def closure_command(uv: str, python: str, exclude_newer: str) -> list[str]:
-    return [
-        uv,
-        "pip",
-        "compile",
-        "--universal",
-        "--no-build",
-        "--no-config",
-        "--python-version",
-        python,
-        "--exclude-newer",
-        exclude_newer,
-        "-",
-    ]
-
-
 def child_environment(
     base: Mapping[str, str], platform: Platform | None = None
 ) -> dict[str, str]:
@@ -580,8 +569,9 @@ _PIN = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?==([^\s;]+)")
 def parse_pins(output: str) -> dict[str, tuple[str, ...]]:
     """``{name: versions}`` from the requirements uv prints.
 
-    Comments, annotations and markers are skipped. A universal resolution can pin one
-    package at several versions for different markers, so a name keeps every version.
+    Comments, annotations and markers are skipped. A resolution for one platform pins a
+    package once, but a name keeps every version printed for it, so a second one is
+    read and compared, not dropped.
     """
     found: dict[str, set[str]] = {}
     for raw in output.splitlines():
@@ -799,6 +789,58 @@ def _cells(outcomes: Sequence[Resolution]) -> list[str]:
     return cells
 
 
+#: What uv answered for each cell: ``{row: {platform: {python: Resolution}}}``.
+Resolved = dict[str, dict[str, dict[str, Resolution]]]
+
+
+def resolve_sets(
+    runner: Runner,
+    uv: str,
+    sets: Mapping[str, Sequence[str]],
+    pythons: Sequence[str],
+    exclude_newer: str,
+    environment: Mapping[str, str],
+    platforms: Sequence[Platform] | None = None,
+) -> Resolved:
+    """What uv answers for every cell: ``{row: {platform: {python: Resolution}}}``.
+
+    Raises ResolverError and returns nothing when uv cannot answer for any cell: a
+    partial answer is never returned. Every cell keeps its own pins, so a later step
+    can compare a cell with itself and not only with the other platforms.
+    """
+    chosen = tuple(PLATFORMS if platforms is None else platforms)
+    resolved: Resolved = {}
+    for set_id, requirements in sets.items():
+        rows: dict[str, dict[str, Resolution]] = {
+            platform.key: {} for platform in chosen
+        }
+        for python in pythons:
+            for platform in chosen:
+                rows[platform.key][python] = _resolve(
+                    runner,
+                    cell_command(uv, platform, python, exclude_newer),
+                    requirements,
+                    child_environment(environment, platform),
+                    f"{set_id} / {platform.key} / {python}",
+                )
+        resolved[set_id] = rows
+    return resolved
+
+
+def cells_from(resolved: Resolved) -> dict[str, dict[str, dict[str, str]]]:
+    """``{row: {platform: {python: cell}}}`` from what uv answered."""
+    measured: dict[str, dict[str, dict[str, str]]] = {}
+    for set_id, rows in resolved.items():
+        keys = list(rows)
+        cells: dict[str, dict[str, str]] = {key: {} for key in keys}
+        for python in next(iter(rows.values()), {}):
+            outcomes = [rows[key][python] for key in keys]
+            for key, cell in zip(keys, _cells(outcomes), strict=True):
+                cells[key][python] = cell
+        measured[set_id] = cells
+    return measured
+
+
 def measure_sets(
     runner: Runner,
     uv: str,
@@ -810,25 +852,9 @@ def measure_sets(
 ) -> dict[str, dict[str, dict[str, str]]]:
     """``{row: {platform: {python: cell}}}``. Raises ResolverError and returns nothing
     when uv cannot answer for any cell: a partial measurement is never returned."""
-    chosen = tuple(PLATFORMS if platforms is None else platforms)
-    measured: dict[str, dict[str, dict[str, str]]] = {}
-    for set_id, requirements in sets.items():
-        rows: dict[str, dict[str, str]] = {platform.key: {} for platform in chosen}
-        for python in pythons:
-            outcomes = [
-                _resolve(
-                    runner,
-                    cell_command(uv, platform, python, exclude_newer),
-                    requirements,
-                    child_environment(environment, platform),
-                    f"{set_id} / {platform.key} / {python}",
-                )
-                for platform in chosen
-            ]
-            for platform, cell in zip(chosen, _cells(outcomes), strict=True):
-                rows[platform.key][python] = cell
-        measured[set_id] = rows
-    return measured
+    return cells_from(
+        resolve_sets(runner, uv, sets, pythons, exclude_newer, environment, platforms)
+    )
 
 
 def closure_differences(
@@ -861,39 +887,45 @@ def _because(resolution: Resolution) -> str:
     return ""
 
 
+def _across(line: str, cells: Sequence[str]) -> str:
+    """*line*, then the first cell it was found in and how many others share it."""
+    others = len(cells) - 1
+    more = f" and {others} more cell{'s' if others != 1 else ''}" if others else ""
+    return f"{line} ({cells[0]}{more})"
+
+
 def closure_findings(
-    runner: Runner,
-    uv: str,
-    core_requirements: Sequence[str],
-    alpha_requirements: Sequence[str],
-    python: str,
-    exclude_newer: str,
-    environment: Mapping[str, str],
+    base: Mapping[str, Mapping[str, Resolution]],
+    widened: Mapping[str, Mapping[str, Resolution]],
 ) -> list[str]:
     """What adding the alpha requirements changes in the base install's closure.
 
-    One universal resolution of the core alone and one of the core plus the alpha
-    requirements; a version of a base package that differs is a finding.
+    *base* and *widened* are two rows of ``resolve_sets``, ``{platform: {python:
+    Resolution}}``: the core alone, and the core with the alpha requirements. Each cell
+    is compared with itself, one platform on one Python version, because that is what a
+    person installs. A version of a base package that differs in a cell where both
+    sides resolve is a finding, and a cell where either side does not resolve is left
+    to the record, which holds its status. One resolution read across every platform
+    would hide a fork boundary that moves between the same two versions, so none is
+    used. Cells with the same difference share a line, named by the first of them.
     """
-    argv = closure_command(uv, python, exclude_newer)
-    env = child_environment(environment)
-    base = _resolve(runner, argv, core_requirements, env, "the base closure")
-    if not base.ok:
-        return [f"the base install does not resolve universally{_because(base)}"]
-    widened = _resolve(
-        runner,
-        argv,
-        [*core_requirements, *alpha_requirements],
-        env,
-        "the base closure with the alpha requirements",
-    )
-    if not widened.ok:
-        message = (
-            "the base install plus the alpha extra does not resolve "
-            f"universally{_because(widened)}"
+    shared: dict[str, list[str]] = {}
+    compared = 0
+    for platform, by_python in base.items():
+        for python, before in by_python.items():
+            after = widened.get(platform, {}).get(python)
+            if after is None or not (before.ok and after.ok):
+                continue
+            compared += 1
+            for line in closure_differences(before.pins, after.pins):
+                shared.setdefault(line, []).append(f"{platform} / {python}")
+    if not compared:
+        nothing = (
+            "no cell resolves both the base install and the base install with the "
+            "alpha requirements, so the closure was not compared"
         )
-        return [message]
-    return closure_differences(base.pins, widened.pins)
+        return [nothing]
+    return [_across(line, cells) for line, cells in shared.items()]
 
 
 # ---------------------------------------------------------------------------
@@ -966,12 +998,30 @@ def _anyio_control(
     environment: Mapping[str, str],
 ) -> ControlResult:
     name = "anyio-closure"
-    argv = closure_command(uv, python, exclude_newer)
-    env = child_environment(environment)
-    base = _resolve(runner, argv, core_requirements, env, "the base closure")
+    anchor = [p for p in PLATFORMS if p.key == ANCHOR_PLATFORM]
+    where = f"{ANCHOR_PLATFORM} / {python}"
+
+    def resolve(label: str, requirements: Sequence[str]) -> Resolution:
+        answer = resolve_sets(
+            runner,
+            uv,
+            {label: requirements},
+            (python,),
+            exclude_newer,
+            environment,
+            platforms=anchor,
+        )
+        return answer[label][ANCHOR_PLATFORM][python]
+
+    def cell(resolution: Resolution) -> dict[str, dict[str, Resolution]]:
+        return {ANCHOR_PLATFORM: {python: resolution}}
+
+    base = resolve("the base install", core_requirements)
     if not base.ok:
         return ControlResult(
-            name, False, "the base install does not resolve universally"
+            name,
+            False,
+            f"the base install does not resolve on {where}{_because(base)}",
         )
     if "anyio" not in base.pins:
         return ControlResult(
@@ -980,28 +1030,28 @@ def _anyio_control(
             "anyio is not in the base closure, so a pin below it moves nothing; point "
             "the control at a package that is",
         )
-    unconstrained = _resolve(
-        runner, argv, [*core_requirements, "anyio"], env, "the base plus anyio"
+    unconstrained = resolve(
+        "the base install plus anyio", [*core_requirements, "anyio"]
     )
-    planted = _resolve(
-        runner, argv, [*core_requirements, ANYIO_PIN], env, f"the base plus {ANYIO_PIN}"
+    planted = resolve(
+        f"the base install plus {ANYIO_PIN}", [*core_requirements, ANYIO_PIN]
     )
     if not unconstrained.ok:
         return ControlResult(
             name,
             False,
-            "the base install plus an unconstrained anyio does not resolve "
-            f"universally{_because(unconstrained)}",
+            "the base install plus an unconstrained anyio does not resolve on "
+            f"{where}{_because(unconstrained)}",
         )
     if not planted.ok:
         return ControlResult(
             name,
             False,
-            f"the planted {ANYIO_PIN} cannot be met next to the base install, so it "
-            "cannot show the check flagging a moved version; lower the pin until the "
-            f"base install accepts it{_because(planted)}",
+            f"the planted {ANYIO_PIN} cannot be met next to the base install on "
+            f"{where}, so it cannot show the check flagging a moved version; lower "
+            f"the pin until the base install accepts it{_because(planted)}",
         )
-    if closure_differences(base.pins, unconstrained.pins):
+    if closure_findings(cell(base), cell(unconstrained)):
         return ControlResult(
             name,
             False,
@@ -1009,7 +1059,7 @@ def _anyio_control(
         )
     moved = [
         line
-        for line in closure_differences(base.pins, planted.pins)
+        for line in closure_findings(cell(base), cell(planted))
         if line.startswith("anyio:")
     ]
     if not moved:
@@ -1376,7 +1426,8 @@ def _check(args: argparse.Namespace, runner: Runner, moment: datetime) -> int:
     blocks = load_blocks(args.registry)
     sets = requirement_sets(pyproject, blocks)
     uv_version = read_uv_version(runner, args.uv, os.environ)
-    measured = measure_sets(runner, args.uv, sets, pythons, cutoff, os.environ)
+    resolved = resolve_sets(runner, args.uv, sets, pythons, cutoff, os.environ)
+    measured = cells_from(resolved)
     if args.measured_out is not None:
         metadata = _metadata(
             uv_version, moment, cutoff, cooldown, pythons, ORIGIN_MEASURED
@@ -1395,15 +1446,7 @@ def _check(args: argparse.Namespace, runner: Runner, moment: datetime) -> int:
     )
     if candidates:
         closure_note = ""
-        closure = closure_findings(
-            runner,
-            args.uv,
-            sets["core"],
-            [r for c in candidates for r in c.requirements],
-            pythons[0],
-            cutoff,
-            os.environ,
-        )
+        closure = closure_findings(resolved["core"], resolved["core+alpha"])
     notes = [f for f in findings if not f.blocking]
     blocking = [f for f in findings if f.blocking]
     failed = bool(blocking or closure)
@@ -1437,7 +1480,10 @@ def _check(args: argparse.Namespace, runner: Runner, moment: datetime) -> int:
         lines += [f"- {line}" for line in closure]
         lines += ["", CLOSURE_ADVICE]
     else:
-        lines.append("- ok: the alpha requirements move no version of the base install")
+        lines.append(
+            "- ok: the alpha requirements move no version of the base install, in any "
+            "cell where both resolve"
+        )
     if notes:
         lines += ["", "### Notes"]
         lines += [f"- {f.kind}: {f.where}: {f.message}" for f in notes]

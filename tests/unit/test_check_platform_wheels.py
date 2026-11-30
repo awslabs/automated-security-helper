@@ -288,10 +288,9 @@ class ForkedUv:
     """``FakeUv`` for a package whose version depends on the platform and the Python.
 
     ``x`` is pinned at ``plain(triple, python)`` in a requirement set that carries no
-    ``mover``, and at ``moved(triple, python)`` in one that does. A universal
-    resolution, which is how the check used to read the base install's closure, prints
-    both versions of ``x`` with a marker each, split at Python 3.12 without ``mover``
-    and at 3.13 with it: the same two versions around a different boundary.
+    ``mover``, and at ``moved(triple, python)`` in one that does. The two can pin the
+    same two versions across the grid and still move the boundary between them, which
+    is what a comparison of the versions the whole grid uses cannot see.
     """
 
     def __init__(self, script, plain, moved):
@@ -307,19 +306,10 @@ class ForkedUv:
         result = self.fake(argv, stdin, env)
         if result.returncode != 0 or list(argv[1:]) == ["--version"]:
             return result
-        mover = "mover" in stdin
-        if "--universal" in argv:
-            split = "3.13" if mover else "3.12"
-            pins = (
-                f"x==1.0.0 ; python_full_version < '{split}'\n"
-                f"x==2.0.0 ; python_full_version >= '{split}'\n"
-            )
-        else:
-            triple = argv[argv.index("--python-platform") + 1]
-            python = argv[argv.index("--python-version") + 1]
-            version = (self.moved if mover else self.plain)(triple, python)
-            pins = f"x=={version}\n"
-        stdout = re.sub(r"(?m)^x==.*\n", lambda _: pins, result.stdout)
+        triple = argv[argv.index("--python-platform") + 1]
+        python = argv[argv.index("--python-version") + 1]
+        version = (self.moved if "mover" in stdin else self.plain)(triple, python)
+        stdout = re.sub(r"(?m)^x==.*\n", lambda _: f"x=={version}\n", result.stdout)
         return self.script.Result(0, stdout, result.stderr)
 
 
@@ -680,21 +670,6 @@ class TestTheCommands:
             "x86_64-unknown-linux-musl",
             "--python-version",
             "3.12",
-            "--exclude-newer",
-            CUTOFF,
-            "-",
-        ]
-
-    def test_the_closure_is_one_universal_no_build_compile(self, script):
-        assert script.closure_command("uv", "3.11", CUTOFF) == [
-            "uv",
-            "pip",
-            "compile",
-            "--universal",
-            "--no-build",
-            "--no-config",
-            "--python-version",
-            "3.11",
             "--exclude-newer",
             CUTOFF,
             "-",
@@ -1305,36 +1280,119 @@ class TestTheBaseClosure:
     def test_equal_closures_have_no_differences(self, script):
         assert script.closure_differences(self.CORE_CLOSURE, self.CORE_CLOSURE) == []
 
+    @staticmethod
+    def _findings(script, fake, *, pythons=("3.11",), alpha=("x>=1",)):
+        """``closure_findings`` over what *fake* answers for the core, and for the core
+        with *alpha*, on every platform and each of *pythons*."""
+        sets = {"core": CORE, "core+alpha": (*CORE, *alpha)}
+        resolved = script.resolve_sets(fake, "uv", sets, pythons, CUTOFF, ENVIRONMENT)
+        return script.closure_findings(resolved["core"], resolved["core+alpha"])
+
+    @staticmethod
+    def _row(script, cells):
+        """A row of ``resolve_sets`` from ``{(platform, python): pins}``."""
+        row = {}
+        for (platform, python), pins in cells.items():
+            row.setdefault(platform, {})[python] = script.Resolution(True, pins, ())
+        return row
+
     def test_a_requirement_that_does_not_move_the_base_passes(self, script):
         fake = FakeUv(script)
-        assert (
-            script.closure_findings(
-                fake, "uv", CORE, ("x>=1",), "3.11", CUTOFF, ENVIRONMENT
-            )
-            == []
-        )
-        assert all("--universal" in argv for argv, _, _ in fake.compiles())
+        assert self._findings(script, fake) == []
+        compiles = fake.compiles()
+        assert compiles
+        assert all("--python-platform" in argv for argv, _, _ in compiles)
+        assert not any("--universal" in argv for argv, _, _ in compiles)
 
     def test_a_requirement_that_moves_the_base_fails(self, script):
-        fake = FakeUv(script, moves_anyio={"x"})
-        lines = script.closure_findings(
-            fake, "uv", CORE, ("x>=1",), "3.11", CUTOFF, ENVIRONMENT
-        )
+        lines = self._findings(script, FakeUv(script, moves_anyio={"x"}))
         assert len(lines) == 1 and "anyio" in lines[0]
+        assert "linux-x86_64-glibc / 3.11 and 7 more cells" in lines[0], lines
 
-    def test_an_alpha_set_that_does_not_resolve_is_a_finding_not_an_error(self, script):
-        fake = FakeUv(script, broken={"x": {None}})
-        lines = script.closure_findings(
-            fake, "uv", CORE, ("x>=1",), "3.11", CUTOFF, ENVIRONMENT
-        )
-        assert len(lines) == 1 and "does not resolve" in lines[0]
+    def test_an_alpha_set_that_resolves_nowhere_is_a_finding_not_an_error(self, script):
+        lines = self._findings(script, FakeUv(script, broken={"x": {"*"}}))
+        assert len(lines) == 1 and "was not compared" in lines[0], lines
+
+    def test_a_cell_where_either_side_does_not_resolve_is_left_to_the_record(
+        self, script
+    ):
+        fake = FakeUv(script, broken={"x": MUSL_TRIPLES}, moves_anyio={"x"})
+        lines = self._findings(script, fake)
+        assert len(lines) == 1 and "anyio" in lines[0], lines
+        assert "linux-x86_64-glibc / 3.11 and 5 more cells" in lines[0], lines
+
+    def test_a_cell_that_resolves_on_neither_side_is_not_a_finding(self, script):
+        fake = FakeUv(script, broken={"requests": MUSL_TRIPLES})
+        assert self._findings(script, fake) == []
 
     def test_an_unreachable_index_stops_the_closure_check(self, script):
         fake = FakeUv(script, unreachable={"x"})
         with pytest.raises(script.ResolverError):
-            script.closure_findings(
-                fake, "uv", CORE, ("x>=1",), "3.11", CUTOFF, ENVIRONMENT
-            )
+            self._findings(script, fake)
+
+    def test_a_version_that_moves_in_one_cell_is_named_with_that_cell(self, script):
+        base = self._row(
+            script,
+            {("a", "3.11"): {"x": ("1.0.0",)}, ("a", "3.12"): {"x": ("1.0.0",)}},
+        )
+        widened = self._row(
+            script,
+            {("a", "3.11"): {"x": ("1.0.0",)}, ("a", "3.12"): {"x": ("2.0.0",)}},
+        )
+        expected = (
+            "x: the base install resolves 1.0.0; with the alpha requirements it "
+            "resolves 2.0.0 (a / 3.12)"
+        )
+        assert script.closure_findings(base, widened) == [expected]
+
+    def test_two_cells_that_swap_the_same_two_versions_are_two_differences(
+        self, script
+    ):
+        # Every version the grid uses is on both sides, and no cell has the version it
+        # had: a comparison of the whole grid's versions reads these rows as equal.
+        base = self._row(
+            script,
+            {("a", "3.12"): {"x": ("1.0.0",)}, ("b", "3.12"): {"x": ("2.0.0",)}},
+        )
+        widened = self._row(
+            script,
+            {("a", "3.12"): {"x": ("2.0.0",)}, ("b", "3.12"): {"x": ("1.0.0",)}},
+        )
+        lines = script.closure_findings(base, widened)
+        assert len(lines) == 2, lines
+        assert "resolves 1.0.0" in lines[0] and "(a / 3.12)" in lines[0]
+        assert "resolves 2.0.0" in lines[1] and "(b / 3.12)" in lines[1]
+
+    def test_cells_with_the_same_difference_share_a_line_named_by_the_first(
+        self, script
+    ):
+        was, now = {"x": ("1.0.0",)}, {"x": ("2.0.0",)}
+        cells = [("a", "3.11"), ("a", "3.12"), ("b", "3.11")]
+        base = self._row(script, dict.fromkeys(cells, was))
+        widened = self._row(script, dict.fromkeys(cells, now))
+        (line,) = script.closure_findings(base, widened)
+        assert line.endswith("(a / 3.11 and 2 more cells)"), line
+        (pair,) = script.closure_findings(
+            self._row(script, dict.fromkeys(cells[:2], was)),
+            self._row(script, dict.fromkeys(cells[:2], now)),
+        )
+        assert pair.endswith("(a / 3.11 and 1 more cell)"), pair
+
+    def test_a_cell_that_does_not_resolve_on_one_side_is_not_compared(self, script):
+        base = self._row(script, {("a", "3.11"): {"x": ("1.0.0",)}})
+        widened = self._row(script, {("a", "3.11"): {"x": ("2.0.0",)}})
+        base["b"] = {"3.11": script.Resolution(False, {}, ("y",))}
+        widened["b"] = {"3.11": script.Resolution(True, {"x": ("9.0.0",)}, ())}
+        (line,) = script.closure_findings(base, widened)
+        assert line.endswith("(a / 3.11)"), line
+
+    def test_nothing_compared_is_a_finding_so_a_check_cannot_pass_on_nothing(
+        self, script
+    ):
+        failed = {"a": {"3.11": script.Resolution(False, {}, ())}}
+        for base, widened in [({}, {}), (failed, failed)]:
+            (line,) = script.closure_findings(base, widened)
+            assert "was not compared" in line, line
 
 
 class TestTheControls:
@@ -1862,6 +1920,19 @@ class TestTheCommandLine:
         code, out = self._record_then_check(script, project, capsys, runner)
         assert code == 0, out
         assert "### Base closure" in out and "- ok:" in out
+
+    def test_every_resolution_is_for_one_platform_and_one_python(
+        self, script, register, project, monkeypatch
+    ):
+        self._with_a_mover(script, register, monkeypatch)
+        fake = FakeUv(script, broken={"scancode-toolkit": MUSL_TRIPLES})
+        for mode in ("--record", "--check", "--controls"):
+            assert script.main(_argv(project, mode), runner=fake, now=NOW) == 0
+        compiles = fake.compiles()
+        assert compiles
+        for argv, _, _ in compiles:
+            assert "--universal" not in argv, argv
+            assert "--python-platform" in argv and "--python-version" in argv, argv
 
     def test_every_resolution_is_asked_for_the_index_the_record_names(
         self, script, project, monkeypatch
