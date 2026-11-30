@@ -13,11 +13,16 @@ with Java was available; the integration notes in the plugin README say so.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import re
+import socket
 import stat
 import sys
+import tempfile
+import urllib.request
+import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -444,11 +449,14 @@ class TestInvocation:
     def test_ashs_output_directory_inside_the_tree_is_excluded(
         self, tree, tmp_path, on_path, monkeypatch
     ):
+        """The exclude is the Ant pattern for the directory's whole path below the scan
+        root, with ``**/`` before it and ``/**`` after it, so that it takes in every
+        file under the directory and not the directory's own entry alone."""
         scanner = _scanner(tree, tmp_path, output_dir=tree / ".ash" / "ash_output")
         fake = FakeDependencyCheck(tree)
         _run(scanner, fake, monkeypatch)
         excludes = [a for a in fake.argv if a.startswith("--exclude=")]
-        assert excludes and all("ash_output" in e for e in excludes)
+        assert excludes == ["--exclude=**/.ash/ash_output/**"], excludes
 
     def test_no_exclude_when_the_output_directory_is_outside_the_tree(
         self, tree, tmp_path, on_path, monkeypatch
@@ -1598,16 +1606,23 @@ class TestNvdApiKey:
     def test_the_key_file_is_outside_the_scanned_tree(
         self, tree, tmp_path, on_path, monkeypatch
     ):
+        """In ASH's default layout the output directory, which holds the scanner's
+        results directory, is inside the scanned tree. The key file belongs in
+        neither. The temporary directory is the test's own, outside the tree, so
+        where the file goes does not depend on the host's."""
+        private = tmp_path / "private-tmp"
+        private.mkdir(mode=0o700)
+        monkeypatch.setattr(tempfile, "tempdir", str(private))
         monkeypatch.setenv(ds.NVD_API_KEY_ENV, FAKE_KEY)
-        scanner = _scanner(tree, tmp_path)
+        scanner = _scanner(tree, tmp_path, output_dir=tree / ".ash" / "ash_output")
         fake = FakeDependencyCheck(tree)
         _run(scanner, fake, monkeypatch)
-        path = Path(
-            next(a for a in fake.argv if a.startswith("--propertyfile=")).split("=", 1)[
-                1
-            ]
-        )
-        assert not path.resolve().is_relative_to(tree.resolve())
+        results = Path(scanner.results_dir).resolve()
+        assert results.is_relative_to(tree.resolve()), "the results are in the tree"
+        argument = next(a for a in fake.argv if a.startswith("--propertyfile="))
+        path = Path(argument.split("=", 1)[1]).resolve()
+        assert not path.is_relative_to(results), path
+        assert not path.is_relative_to(tree.resolve()), path
 
     def test_a_newline_in_the_key_cannot_add_a_property(
         self, tree, tmp_path, on_path, monkeypatch
@@ -2122,13 +2137,21 @@ class TestExitStatus:
     def test_the_failure_message_names_the_log_and_does_not_quote_it(
         self, tree, tmp_path, on_path
     ):
+        """The tool's stderr names the files it analyzed. It is in the log and in the
+        scan's error lines when the message is built, and the message gives the
+        log's path and none of that text."""
         scanner = _scanner(tree, tmp_path)
         scanner.exit_code = 14
         results = tmp_path / "out" / "source" / ds.REPORT_NAME
+        log = results.parent / f"{type(scanner).__name__}.stderr.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text("analyzing PLANTED-LOG-LINE\n", encoding="utf-8")
+        scanner.errors.append("analyzing PLANTED-ERROR-LINE")
         message = scanner._describe_scan_failure(ScannerError("boom"), results)
-        assert "stderr.log" in message
-        assert "exit code 14" in message
-        assert "not quoted" in message
+        assert f"see {log.as_posix()}" in message, message
+        assert "exit code 14" in message, message
+        assert "not quoted" in message, message
+        assert "PLANTED" not in message, message
 
     def test_a_failure_before_the_tool_started_has_no_exit_code(
         self, tree, tmp_path, on_path
@@ -2167,19 +2190,34 @@ class TestMalformedOutput:
     def test_a_result_that_is_not_an_object_does_not_crash_the_rating(
         self, tree, tmp_path, on_path, monkeypatch
     ):
+        """The rating works on the parsed JSON, before the SARIF model reads the
+        report. It steps over a result that is no object and rates every other one as
+        it would have. The scan then fails on the model's refusal of that result, not
+        on a crash in the rating."""
         raw = sarif_for(tree)
         raw["runs"][0]["results"].insert(0, "junk")
         scanner = _scanner(tree, tmp_path)
-        try:
-            _run(
-                scanner,
-                FakeDependencyCheck(tree, sarif_text=json.dumps(raw)),
-                monkeypatch,
+
+        rated = json.loads(json.dumps(raw))["runs"][0]
+        scanner._rate_run(rated)
+        assert rated["results"][0] == "junk"
+        assert [
+            (
+                result["ruleId"],
+                result["level"],
+                result["properties"]["issue_severity"],
+                result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
             )
-        except ScannerError:
-            return  # refused by the SARIF model, which is also right
-        except Exception as exc:  # pragma: no cover - names the unexpected type
-            pytest.fail(f"unexpected {type(exc).__name__}: {exc}")
+            for result in rated["results"][1:]
+        ] == EXPECTED
+
+        fake = FakeDependencyCheck(tree, sarif_text=json.dumps(raw))
+        with pytest.raises(ScannerError) as refused:
+            _run(scanner, fake, monkeypatch)
+        text = str(refused.value)
+        assert "its results file is not SARIF ASH can read" in text, text
+        assert "has no attribute" not in text, text
+        assert len(fake.calls) == 1
 
 
 class TestDependencyCheck:
@@ -2313,8 +2351,108 @@ class TestInstall:
         assert f"v{DEPENDENCY_CHECK_VERSION}/" in DEPENDENCY_CHECK_URL
         assert DEPENDENCY_CHECK_URL.endswith(f"{DEPENDENCY_CHECK_VERSION}-release.zip")
 
-    def test_the_install_script_checks_the_digest_and_refuses_escaping_members(self):
-        script = ds._INSTALL_SCRIPT
-        assert "sha256 mismatch" in script
-        assert "outside the install directory" in script
-        compile(script, "<install script>", "exec")
+    #: What the install script looks for once it has unpacked the release asset.
+    RELEASE_SCRIPT = ("dependency-check/bin/dependency-check.sh", b"#!/bin/sh\n")
+
+    @staticmethod
+    def _release(*members: tuple[str, bytes]) -> bytes:
+        """A zip holding ``members``, shaped like the release asset."""
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as release:
+            for name, data in members:
+                release.writestr(name, data)
+        return buffer.getvalue()
+
+    @staticmethod
+    def _run_the_install_script(
+        monkeypatch, cwd: Path, bin_dir: Path, release: bytes, digest: str
+    ) -> None:
+        """Run ``_INSTALL_SCRIPT`` as ``python -c`` runs it, with ``release`` served as
+        the download, so the script's own checks run and nothing reaches a network."""
+
+        def serve(url, *args, **kwargs):
+            assert url == DEPENDENCY_CHECK_URL, url
+            return io.BytesIO(release)
+
+        def refuse(*args, **kwargs):
+            raise AssertionError("the install script reached the network")
+
+        cwd.mkdir(parents=True)
+        monkeypatch.chdir(cwd)
+        monkeypatch.setattr(urllib.request, "urlopen", serve)
+        monkeypatch.setattr(socket, "getaddrinfo", refuse)
+        monkeypatch.setattr(
+            sys, "argv", ["-c", DEPENDENCY_CHECK_URL, digest, str(bin_dir)]
+        )
+        exec(  # nosec B102 -- the product's own install script, download served here
+            compile(ds._INSTALL_SCRIPT, "<install script>", "exec"), {}
+        )
+
+    def test_the_install_script_refuses_a_download_whose_digest_differs(
+        self, tmp_path, monkeypatch
+    ):
+        """The script hashes what it downloaded and compares that with the digest it
+        was given, and it installs nothing before they agree."""
+        release = self._release(self.RELEASE_SCRIPT)
+        served = hashlib.sha256(release).hexdigest()
+        asked_for = hashlib.sha256(b"another release asset").hexdigest()
+        bin_dir = tmp_path / "bin"
+        with pytest.raises(SystemExit) as refused:
+            self._run_the_install_script(
+                monkeypatch, tmp_path / "cwd", bin_dir, release, asked_for
+            )
+        assert refused.value.code == (
+            "sha256 mismatch for the Dependency-Check release asset: got " + served
+        )
+        assert not (bin_dir / ".dependency-check" / "dependency-check").exists()
+        assert not (bin_dir / "dependency-check").exists()
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "../escape.txt",
+            "/escape-absolute.txt",
+            "../.dependency-check-sibling/escape.txt",
+        ],
+        ids=["parent-directory", "absolute-path", "sibling-directory"],
+    )
+    def test_the_install_script_refuses_a_member_outside_the_install_directory(
+        self, tmp_path, monkeypatch, name
+    ):
+        """The digest is the right one and the first member is the one the script
+        needs, so only the second member's path decides. The script refuses before
+        it unpacks anything, that first member included."""
+        release = self._release(self.RELEASE_SCRIPT, (name, b"outside\n"))
+        digest = hashlib.sha256(release).hexdigest()
+        bin_dir = tmp_path / "bin"
+        with pytest.raises(SystemExit) as refused:
+            self._run_the_install_script(
+                monkeypatch, tmp_path / "cwd", bin_dir, release, digest
+            )
+        assert refused.value.code == (
+            f"refusing an archive member outside the install directory: {name}"
+        )
+        assert not (bin_dir / ".dependency-check" / "dependency-check").exists()
+        assert not (bin_dir / "dependency-check").exists()
+
+    def test_the_install_script_installs_a_download_that_passes_both_checks(
+        self, tmp_path, monkeypatch
+    ):
+        """The control for the refusals above: the same script, run the same way,
+        installs an archive whose digest is right and whose members stay inside."""
+        release = self._release(
+            self.RELEASE_SCRIPT, ("dependency-check/lib/example.jar", b"PK")
+        )
+        digest = hashlib.sha256(release).hexdigest()
+        bin_dir = tmp_path / "bin"
+        self._run_the_install_script(
+            monkeypatch, tmp_path / "cwd", bin_dir, release, digest
+        )
+        installed = (bin_dir / ".dependency-check").resolve() / "dependency-check"
+        script = installed / "bin" / "dependency-check.sh"
+        assert script.read_bytes() == self.RELEASE_SCRIPT[1]
+        assert (installed / "lib" / "example.jar").read_bytes() == b"PK"
+        launcher = bin_dir / "dependency-check"
+        assert launcher.read_text(encoding="utf-8") == (
+            f'#!/bin/sh\nexec "{script}" "$@"\n'
+        )
