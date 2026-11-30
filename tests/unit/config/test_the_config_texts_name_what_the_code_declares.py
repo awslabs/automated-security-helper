@@ -11,8 +11,10 @@
   enforces and says how many there are. The model says which: the description of
   each of the others starts "Not enforced".
 * The warning for a recorded config that holds two spellings of one plugin's
-  section. The declared spelling wins where both set a key, and a key only the
-  other spelling sets is kept.
+  section. Where both are mappings, the declared spelling wins where both set a
+  key, and a key only the other spelling sets is kept. Where they are not both
+  mappings, the declared spelling's value is read whole and nothing of the other
+  is kept.
 
 The first reads each shipped scanner's class through its manifest, as the manifest
 registry tests do, and starts no scanner.
@@ -26,6 +28,7 @@ import re
 from typing import Dict, Iterable, Iterator, List, Set
 
 import pytest
+from pydantic import ValidationError
 
 from automated_security_helper.base.plugin_config import plugin_config_key
 from automated_security_helper.base.plugin_manifest import resolve_ref
@@ -191,3 +194,66 @@ def test_two_spellings_that_agree_read_alike_and_warn_of_nothing(ash_log):
 
     assert segment.csv.extension == "txt"
     assert not _spelling_warnings(ash_log)
+
+
+#: The warning for two spellings ends in one of two sentences, by the shape of the
+#: pair. The first is for two mappings, which the merge joins key by key. The second
+#: is for any other pair, where the merge takes the declared spelling's value whole.
+_TWO_MAPPINGS_WARNING = (
+    "The recorded configuration's reporters section holds 'csv' and 'CSV' for one "
+    "plugin; where both set a key, 'csv' wins, and a key only 'CSV' sets is kept."
+)
+_NOT_TWO_MAPPINGS_WARNING = (
+    "The recorded configuration's reporters section holds 'csv' and 'CSV' for one "
+    "plugin; they are not both mappings, so 'csv' is read whole and nothing of "
+    "'CSV' is kept."
+)
+
+
+def test_two_recorded_mappings_read_key_by_key_and_the_warning_says_so(ash_log):
+    """Control for the two below: the pair they are not is two mappings."""
+    segment = ReporterConfigSegment.model_validate(
+        {
+            "csv": {"extension": "txt"},
+            "CSV": {"extension": "log", "enabled": False},
+        },
+        context={TOLERATE_STORED_CONFIG: []},
+    )
+
+    assert set(_spelling_warnings(ash_log)) == {_TWO_MAPPINGS_WARNING}
+    assert segment.csv.extension == "txt"
+    assert segment.csv.enabled is False
+
+
+@pytest.mark.parametrize("declared", ["txt", 3, None], ids=["text", "number", "null"])
+def test_a_declared_section_that_is_not_a_mapping_is_read_whole(ash_log, declared):
+    """Nothing of a second spelling that is a mapping is kept beside it.
+
+    The merge takes the declared spelling's value as recorded when the pair is not
+    two mappings, so the section is validated from that value alone and, being no
+    mapping, is refused.
+    """
+    with pytest.raises(ValidationError) as refused:
+        ReporterConfigSegment.model_validate(
+            {
+                "csv": declared,
+                "CSV": {"extension": "log", "enabled": False},
+            },
+            context={TOLERATE_STORED_CONFIG: []},
+        )
+
+    assert set(_spelling_warnings(ash_log)) == {_NOT_TWO_MAPPINGS_WARNING}
+    refusals = [(error["loc"], error["input"]) for error in refused.value.errors()]
+    assert (("csv",), declared) in refusals, refusals
+
+
+def test_a_second_spelling_that_is_not_a_mapping_is_dropped_whole(ash_log):
+    """The same sentence from the other side: the declared mapping stands."""
+    segment = ReporterConfigSegment.model_validate(
+        {"csv": {"extension": "txt"}, "CSV": "log"},
+        context={TOLERATE_STORED_CONFIG: []},
+    )
+
+    assert set(_spelling_warnings(ash_log)) == {_NOT_TWO_MAPPINGS_WARNING}
+    assert segment.csv.extension == "txt"
+    assert segment.csv.enabled is True
