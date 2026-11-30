@@ -62,9 +62,10 @@ SUPERSEDING = {
     "ash-install-methods.yml",
     "ash-offline-scanners.yml",
     "ash-package.yml",
-    # Pull request, weekly schedule and dispatch, like the benchmark below: a pull
-    # request run is superseded by a newer push, and the weekly run is on main, so it
-    # is never cancelled.
+    # Pull request, merge queue entry, push to main, weekly schedule and dispatch: a
+    # run on a pull request or a queue entry is superseded by a newer one on the same
+    # ref, and a push to main and the weekly run are on main, so they are never
+    # cancelled.
     "ash-platform-wheels.yml",
     "ash-pr-title-check.yml",
     "ash-repo-scan-pr-head.yml",

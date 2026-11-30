@@ -15,8 +15,9 @@ name: ASH - Platform Wheels
 # cell in scripts/platform_wheels.json and fails when a measured cell no longer
 # matches its record, or when a measured row has no recorded row at all: a new extra
 # or a new alpha candidate is recorded in the pull request that adds it. It also
-# resolves the base install universally with and without the alpha requirements, and
-# fails when adding them moves a version the base install resolves.
+# compares what the base install resolves to, cell by cell, with and without the
+# alpha requirements, and fails when adding them moves a version the base install
+# resolves.
 #
 # The cutoff of every resolution is the cooldown uv.lock records, counted back from
 # the moment the job starts, so the job sees what `uv lock` could lock today and not
@@ -24,15 +25,40 @@ name: ASH - Platform Wheels
 #
 # WHEN IT RUNS
 #
-# Pull requests that touch one of the inputs, and every week. What PyPI publishes
-# changes without a commit here, so a pull request check alone would read green until
-# the next change to one of the inputs. The weekly run is the one that sees PyPI move.
+# The job starts on every pull request and on every merge queue entry, and its first
+# step reads which files the change touches. A change to one of the inputs below goes
+# on to resolve; any other change ends the job at that step, green, with a line in the
+# summary saying nothing was measured. So the check reports a conclusion on every pull
+# request and every queue entry, which is what lets a maintainer make it required: a
+# check that a `paths` filter keeps from starting never reports on a change outside the
+# filter, and a required check that never reports holds the merge for a verdict that
+# never arrives. merge_group takes no `paths` filter at all (ash-actions-pinned.yml
+# says the same), which is why the test is in the job and not in the trigger.
+#
+# A push to main that touches an input runs it as well, so two pull requests that each
+# pass alone cannot leave main's record stale until the weekly run. The weekly run and
+# a manual dispatch always resolve. What PyPI publishes changes without a commit here,
+# so a pull request check alone would read green until the next change to one of the
+# inputs; the weekly run is the one that sees PyPI move.
 #
 #   - pyproject.toml holds the requirements and the extras.
 #   - uv.lock holds the cooldown the cutoff comes from.
 #   - plugin_provisioning.py is the register that says which pins are candidates for
 #     the alpha extra.
 #   - the script, the record and this file, so a change to the check is run by itself.
+#
+# The list is written twice, as the paths of the push trigger and as INPUTS in the
+# step that reads the change, and a test pins that the two agree.
+#
+# WHAT GATES WHAT
+#
+# A red run of this check turns the check red on the pull request or the queue entry,
+# and that is all it does until a maintainer makes the check required in the
+# ruleset, which this file never does. One more gate stands before that:
+# ash-dependabot-auto-merge.yml holds a dependabot bump while the head's latest run of
+# this check, or of the alpha extra drift check, concluded FAILURE, so a bump is never
+# approved over a red run whether or not the ruleset requires it. Once the check is
+# required, the ruleset holds the merge itself, and the soft gate agrees with it.
 #
 # THE CONTROLS
 #
@@ -60,7 +86,12 @@ name: ASH - Platform Wheels
 # as a cell.
 
 on:
-  pull_request:
+  pull_request: {}
+  merge_group:
+    types: [checks_requested]
+  push:
+    branches:
+      - main
     paths:
       - "pyproject.toml"
       - "uv.lock"
@@ -80,8 +111,9 @@ permissions:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   # A newer push to a pull request or a branch makes the previous head's run moot.
-  # Runs on main and on tags are never cancelled: the weekly run is on main, and it is
-  # the only report that week gets.
+  # Runs on main and on tags are never cancelled: a push to main and the weekly run are
+  # the only reports their commits get. A merge_group entry has its own per-entry ref,
+  # so a second run in its group only means the entry was rebuilt.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
@@ -101,34 +133,96 @@ jobs:
     # any commit by whoever controls the action's repository; a SHA cannot. The
     # trailing comment is what Dependabot reads to keep the pin current.
     steps:
+      # The whole history, so the next step can read what a change touches against the
+      # point it branched from. A one-commit checkout holds neither the base of a pull
+      # request nor the commit the branch left from.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
+
+      # Whether this change touches a file the check reads. Every step after this one
+      # follows the answer, so a change that touches none of them leaves the job green
+      # with nothing measured. A pull request or a queue entry is diffed from the commit
+      # its branch left, which is what three dots mean, so what main gained meanwhile is
+      # not counted as the branch's change. If the diff cannot be read, the check runs:
+      # a check that skips on a doubt could hide a red run. Every other event measures.
+      # Only the paths of INPUTS can appear in the output, so no text of the change
+      # reaches the log.
+      - name: Read which files the change touches
+        id: inputs
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+          INPUTS: >-
+            pyproject.toml
+            uv.lock
+            automated_security_helper/base/plugin_provisioning.py
+            scripts/check_platform_wheels.py
+            scripts/platform_wheels.json
+            .github/workflows/ash-platform-wheels.yml
+        run: |
+          set -euo pipefail
+          measure=true
+          case "${EVENT_NAME}" in
+            pull_request | merge_group)
+              read -r -a inputs <<< "${INPUTS}"
+              if changed=$(git --literal-pathspecs diff --name-only --no-renames \
+                "${BASE_SHA}...${HEAD_SHA}" -- "${inputs[@]}"); then
+                if [ -z "${changed}" ]; then
+                  measure=false
+                else
+                  echo "The change touches:"
+                  echo "${changed}"
+                fi
+              else
+                echo "::warning::The files this change touches could not be read, so the check runs."
+              fi
+              ;;
+          esac
+          echo "measure=${measure}" >> "${GITHUB_OUTPUT}"
+          if [ "${measure}" = false ]; then
+            {
+              echo "### Platform wheels: nothing was measured"
+              echo
+              echo "This change touches none of the files the check reads:"
+              echo
+              printf -- '- `%s`\n' "${inputs[@]}"
+            } >> "${GITHUB_STEP_SUMMARY}"
+          fi
 
       # The script is standard library only; it needs Python 3.11 or later for tomllib.
       - name: Set up Python
+        if: ${{ steps.inputs.outputs.measure == 'true' }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
 
       # uv is pinned to the version the recorded cells were measured with, so a uv
       # release cannot move a cell. The record names the version it was taken with,
-      # and a run with another one prints a note. Bump the pin together with a
-      # re-record. No cache: this job reads index metadata, not packages, and
-      # setup-uv's default cache saves from every ref.
+      # and a run with another one prints a note; a test pins that this version and
+      # the record's agree. Bump the pin together with a re-record. No cache: this
+      # job reads index metadata, not packages, and setup-uv's default cache saves
+      # from every ref.
       - name: Install uv
+        if: ${{ steps.inputs.outputs.measure == 'true' }}
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.13.0"
           enable-cache: false
 
+      # Standard error goes into the report with standard output: a run that cannot
+      # measure says why on standard error and nothing on standard output, and the
+      # summary would be blank.
       - name: Compare the resolution with the record
+        if: ${{ steps.inputs.outputs.measure == 'true' }}
         run: |
           report="${RUNNER_TEMP}/platform-wheels-check.md"
           status=0
           python scripts/check_platform_wheels.py --check --require-complete \
             --measured-out "${RUNNER_TEMP}/platform_wheels.measured.json" \
-            > "$report" || status=$?
+            > "$report" 2>&1 || status=$?
           cat "$report" >> "$GITHUB_STEP_SUMMARY"
           cat "$report"
           exit "$status"
@@ -136,11 +230,11 @@ jobs:
       # Runs whether or not the comparison failed: a red comparison and a dead control
       # are two separate facts, and the run should report both.
       - name: Plant what must be flagged
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.inputs.outputs.measure == 'true' }}
         run: |
           report="${RUNNER_TEMP}/platform-wheels-controls.md"
           status=0
-          python scripts/check_platform_wheels.py --controls > "$report" || status=$?
+          python scripts/check_platform_wheels.py --controls > "$report" 2>&1 || status=$?
           cat "$report" >> "$GITHUB_STEP_SUMMARY"
           cat "$report"
           exit "$status"
@@ -149,7 +243,7 @@ jobs:
       # can be committed in place of scripts/platform_wheels.json when the change is
       # wanted, without a second round of resolutions.
       - name: Keep what was measured
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.inputs.outputs.measure == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: platform-wheels-measured
@@ -159,7 +253,7 @@ jobs:
 
   cooldown-report:
     name: Cooldown exclusions whose window has ended
-    # Never on a pull request; see THE COOLDOWN REPORT above.
+    # Only on the schedule and on a dispatch; see THE COOLDOWN REPORT above.
     if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     # ubuntu-slim: the step reads the register and the clock and runs no resolver.
     runs-on: ubuntu-slim
@@ -181,7 +275,7 @@ jobs:
         run: |
           report="${RUNNER_TEMP}/platform-wheels-cooldowns.md"
           status=0
-          python scripts/check_platform_wheels.py --cooldown-report > "$report" || status=$?
+          python scripts/check_platform_wheels.py --cooldown-report > "$report" 2>&1 || status=$?
           cat "$report" >> "$GITHUB_STEP_SUMMARY"
           cat "$report"
           exit "$status"
