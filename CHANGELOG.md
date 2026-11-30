@@ -128,8 +128,10 @@
   reports (the actionable view of a
   scan's results and its recounts under the `scanners` and `severities` filters, the
   progress of a scan and the summary of a completed one), and the counts of a workspace
-  run (a project's `finding_count` and `policy_origin_finding_count`, and the per-scanner
-  `finding_count` of the unified results). The listings show it as information. The HTML
+  run (a project's `finding_count` and `policy_origin_finding_count`, the per-scanner
+  `finding_count` of the unified results, and the `ceiling_unreachable_findings` of
+  a project the workspace ceiling tightened). The listings show it as information.
+  The HTML
   report lists it under Information, and the Markdown and text reports list it in an
   Information table when `include_findings_table` is on (it is off by default), each with
   its scanner, rule, message, file and `result_kind` and no severity. `ash inspect findings`
