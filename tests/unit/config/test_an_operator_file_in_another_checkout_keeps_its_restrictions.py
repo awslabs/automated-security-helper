@@ -4218,3 +4218,56 @@ def test_control_an_index_operation_is_left_out_where_a_repository_list_stands_b
     assert _mcp(config).remote_url_prefixes == [P]
     named = [w for w in _warnings(ash_log) if "remote_url_prefixes" in w]
     assert len(named) == 1, _warnings(ash_log)
+
+
+#: The operator's own plain remove of the key a repository base wrote spelled with
+#: both separators: the patch of the operator's file removes the key the options
+#: model would refuse, and the repository's own file writes the list under its own
+#: key. The chain load resolves the pointer's last step as written, so the patch
+#: takes the base's key and leaves the repository's list.
+OWN_PATCH_REMOVES_THE_RESPELLED_KEY = """\
+patch:
+  - op: remove
+    path: /scanners/mcp-config/options/remote-url_prefixes
+"""
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason=(
+        "the view respells an operator's remove of a key only a repository file "
+        "wrote onto the operator's own list, so that list is dropped and the "
+        "repository's list stands with no warning"
+    ),
+)
+def test_an_operator_s_own_remove_of_a_key_only_a_repository_file_wrote_keeps_its_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ash_log: List[logging.LogRecord]
+) -> None:
+    """The operator's own remove takes the key the repository's first base wrote, as
+    the chain load resolves the pointer, and leaves the repository's list; the
+    operator's own list, P alone, is the floor, and the warning names the setting.
+
+    A strict expected failure: the floors' view resolves the pointer's last step
+    against the operator's own keys, finds the operator's list as a respelling of
+    it and drops that list, so the floor is the trusted base's and the config keeps
+    the repository's list with no warning. Once the view resolves the step as the
+    load does, the test passes, the strict mark fails that run, and the mark goes."""
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    monkeypatch.delenv("ASH_MCP_ALLOWED_CONFIG_ROOTS", raising=False)
+    repository, operator = _own_file_over(
+        tmp_path,
+        {
+            "repo/first.yaml": REPOSITORY_BASE_WITH_THE_KEY_RESPELLED,
+            "a.yaml": SIBLING_P,
+            "repo/.ash.yaml": REPOSITORY_OTHER_AND_THIRD,
+        },
+        ["repo/first.yaml", "a.yaml", "repo/.ash.yaml"],
+        OWN_PATCH_REMOVES_THE_RESPELLED_KEY,
+    )
+
+    config = resolve_config(config_path=operator, source_dir=repository)
+
+    assert _mcp(config).remote_url_prefixes == [P]
+    named = [w for w in _warnings(ash_log) if "remote_url_prefixes" in w]
+    assert len(named) == 1, _warnings(ash_log)
