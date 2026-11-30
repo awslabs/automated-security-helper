@@ -146,15 +146,20 @@
   and `review` results. With `archive_resolved_findings` on, an earlier Security Hub
   finding for such a result is archived at the next import when its scanner completed; the
   image note names no scanner, so its earlier finding stays active. A result of such a
-  kind that does report a problem is a finding, graded as before: by its `issue_severity`
-  when that names an ASH severity, otherwise by its level. At the default threshold,
-  `MEDIUM`, the exit code changes for one input: a result of these kinds that sets its
-  level to `null` and declares no `issue_severity` that names an ASH severity. It states
-  no finding, yet its severity reads `MEDIUM`, so it failed that threshold unless it was
-  suppressed, and it no longer does. JUnit grades each result by its level, as
-  before, so it differs from the exit code for a result of these kinds at level `note`,
-  for one at level `none` whose `issue_severity` is above INFO, and for a `notApplicable`
-  result at any level, which it writes as a skipped case.
+  kind that does report a problem is a finding, graded as a failing result is: by its
+  `issue_severity` when that names an ASH severity, otherwise by its rule's
+  `security-severity` score, which ASH now reads for these kinds too, otherwise by its
+  level. At the default threshold, `MEDIUM`, the exit code therefore changes for a
+  result of these kinds that is not suppressed and declares no `issue_severity` that
+  names an ASH severity: at level `note` with a rule score from 4.0 to 10 it now fails
+  that threshold, and at level `warning` or `error` with a score above 0 and below 4.0
+  it no longer does. It also changes for one that sets its level to `null`. It states
+  no finding, yet its severity reads `MEDIUM`, so it failed that threshold, and it no
+  longer does. JUnit writes an error only for a result whose kind is `fail`, `open` or
+  `review` or whose level is `error` or `warning`, and it writes a `notApplicable`
+  result as a skipped case at any level, so a result of these kinds that the exit code
+  counts is not written as an error when its level is `note`, `none` or `null`, or when
+  its kind is `notApplicable`.
 
 ### Maintenance
 
