@@ -35,8 +35,12 @@ ASH_REQUIRE_PREINSTALLED_TOOLS=ggshield too (tests/integration/conftest.py), so 
 ggshield that is not installed or not found fails the run at its start, and the
 scanner's own install fails the test, where it would have put a copy in the test's
 home. The macOS leg of that job does not run the module, which is Linux only.
-Everywhere else, the ``integration-test`` job included, the same cases skip with their
-reason.
+Everywhere else the same cases skip with their reason. The ``integration-test`` job
+sets ASH_REQUIRE_PREINSTALLED_TOOLS to the tools it installed first, ggshield not among
+them, and does not set ASH_REQUIRE_REAL_SCANNER_TESTS. Where ``unshare -rn`` is refused
+there, the cases skip for that. Where it works, the ``ggshield`` fixture skips, naming
+the variable, and installs nothing. With the variable unset, as on a contributor's
+machine, it installs ggshield through the scanner's own uv path when it is absent.
 """
 
 from __future__ import annotations
@@ -69,6 +73,7 @@ from automated_security_helper.utils import (
 )
 from automated_security_helper.utils.sandbox.policy import SandboxUnavailable
 from tests.utils.helpers import REQUIRE_REAL_SCANNERS
+from tests.utils.preinstalled_tools import REQUIRE_PREINSTALLED, required_tools
 
 PluginContext.model_rebuild()
 
@@ -331,8 +336,13 @@ def _scanner(tmp_path: Path, source: Path) -> GgshieldScanner:
 
 
 @pytest.fixture
-def ggshield(tmp_path, unshare) -> str:
+def ggshield(request, tmp_path) -> str:
     """The pinned ggshield program, installed through the scanner's own uv path if need be.
+
+    A run that names its pre-installed tools (ASH_REQUIRE_PREINSTALLED_TOOLS) and does
+    not name ggshield skips here, before anything is started: the suite does not install
+    a tool that run did not install first. The variable unset, or naming ggshield,
+    changes nothing.
 
     Every installed ggshield is run here once, for its version, and each of those runs
     is made in the same network namespace as every other run in this file
@@ -341,6 +351,16 @@ def ggshield(tmp_path, unshare) -> str:
     tests use. Installing it is the one step that needs the network, and it is the
     scanner's own: it is not a run of ggshield.
     """
+    declared = required_tools()
+    if declared and "ggshield" not in declared:
+        _unavailable(
+            f"{REQUIRE_PREINSTALLED} names the tools this run installed before it "
+            "started, and ggshield is not one of them, so the scanner's dependency "
+            "check would install it from inside the suite"
+        )
+    # Asked for here, not as an argument, so a run that stops above never needs the
+    # namespace.
+    unshare = request.getfixturevalue("unshare")
     pinned = _pinned_version()
     if pinned is None:
         _unavailable(
@@ -645,6 +665,38 @@ def test_the_check_is_refused_ggshield_runs_and_its_install_goes_through(tmp_pat
     for module in _SPAWNERS:
         with pytest.raises(pytest.fail.Exception):
             module.spawn_run(probe)
+
+
+@pytest.mark.parametrize("required", [False, True], ids=["skips", "fails"])
+def test_the_ggshield_fixture_installs_nothing_where_the_run_names_other_tools(
+    request, monkeypatch, required
+):
+    """A run that names its pre-installed tools without ggshield never installs it.
+
+    The ``integration-test`` job is such a run. The fixture is requested here with
+    ``uv tool install`` turned into a failure of this test, and it has to stop before
+    it gets there, naming the variable that told it to: with a skip, or, where
+    ASH_REQUIRE_REAL_SCANNER_TESTS says a skip is not allowed, with a failure
+    (``fails``). No ggshield has to be installed, and none is started.
+    """
+    monkeypatch.setenv(REQUIRE_PREINSTALLED, "bandit,gitleaks")
+    if required:
+        monkeypatch.setenv(REQUIRE_REAL_SCANNERS, "1")
+    else:
+        monkeypatch.delenv(REQUIRE_REAL_SCANNERS, raising=False)
+
+    def install(self, tool_name, *args, **kwargs):
+        pytest.fail(f"the ggshield fixture ran `uv tool install` for {tool_name!r}")
+
+    monkeypatch.setattr(
+        uv_tool_runner.UVToolRunner, "install_tool_with_version", install
+    )
+
+    outcome = pytest.fail.Exception if required else pytest.skip.Exception
+    with pytest.raises(outcome) as stopped:
+        request.getfixturevalue("ggshield")
+
+    assert REQUIRE_PREINSTALLED in str(stopped.value), stopped.value
 
 
 def test_the_link_leaving_the_tree_is_listed_without_the_exclude_and_not_with_it(
