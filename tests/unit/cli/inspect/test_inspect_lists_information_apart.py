@@ -4,9 +4,11 @@
 """``ash inspect`` lists a result that states no finding as information.
 
 A SARIF result whose ``kind`` is ``pass``, ``notApplicable`` or ``informational``
-states no finding (SARIF 3.27.9). The note ASH writes when nothing scanned a
-container image is one. The findings table showed it as an active finding with the
-severity INFO, and the summary line counted it among the active findings.
+(SARIF 3.27.9) states no finding when nothing in it reports a problem: its level is
+``none`` or not stated, and no ``issue_severity`` it declares is above INFO. The
+note ASH writes when nothing scanned a container image is one. The findings table
+showed it as an active finding with the severity INFO, and the summary line counted
+it among the active findings.
 
 The table now names its severity INFORMATION, and the summary line counts it apart:
 ``1 active  ·  1 high  ·  1 information``. A suppressed one is still information, not

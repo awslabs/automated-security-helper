@@ -4,9 +4,11 @@
 """The MCP results tools list a result that states no finding and count it nowhere.
 
 A SARIF result whose ``kind`` is ``pass``, ``notApplicable`` or ``informational``
-states no finding (SARIF 3.27.9). The note ASH writes when nothing scanned a
-container image is one. At the ``ALL`` threshold the tools counted it as an
-actionable finding, in the findings list, in the total and in the INFO bucket.
+(SARIF 3.27.9) states no finding when nothing in it reports a problem: its level is
+``none`` or not stated, and no ``issue_severity`` it declares is above INFO. The
+note ASH writes when nothing scanned a container image is one. At the ``ALL``
+threshold the tools counted it as an actionable finding, in the findings list, in
+the total and in the INFO bucket.
 
 The findings list is the actionable view's, so the note never reaches it, and each
 entry names its kind in ``result_kind``

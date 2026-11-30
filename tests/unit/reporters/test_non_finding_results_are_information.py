@@ -4,10 +4,12 @@
 """A result that states no finding is listed as information and counted nowhere.
 
 A SARIF result whose ``kind`` is ``pass``, ``notApplicable`` or ``informational``
-states no finding (SARIF 3.27.9). The note ASH writes when nothing scanned a
-container image is one. The reports listed it and graded it like a finding: at the
-``ALL`` threshold it was an actionable card, a row of the findings overview, a line
-of the detailed findings and a count in the headline.
+(SARIF 3.27.9) states no finding when nothing in it reports a problem: its level is
+``none`` or not stated, and no ``issue_severity`` it declares is above INFO. The
+note ASH writes when nothing scanned a container image is one. The reports listed it
+and graded it like a finding: at the ``ALL`` threshold it was an actionable card, a
+row of the findings overview, a line of the detailed findings and a count in the
+headline.
 
 The CSV and flat JSON reports now keep its row and name its kind in ``result_kind``.
 The HTML, Markdown and text reports list it under Information: never as a card,
@@ -204,10 +206,11 @@ def test_the_changelog_gives_no_severity_only_to_the_human_listings():
     )
 
 
-def test_the_changelog_names_the_one_input_whose_exit_code_changes():
-    """At the default threshold the exit code changes for one input, a result of
-    these kinds with an explicit null level and no ``issue_severity`` that names a
-    severity; the entry says so and no longer says the exit code does not change."""
+def test_the_changelog_names_the_inputs_whose_exit_code_changes():
+    """At the default threshold the exit code changes for a result of these kinds
+    that declares no ``issue_severity`` naming an ASH severity: at level ``note``
+    with a rule score from 4.0 to 10, at level ``warning`` or ``error`` with a score
+    above 0 and below 4.0, and with a ``null`` level; the entry names all three."""
     changelog = " ".join(
         (Path(__file__).resolve().parents[3] / "CHANGELOG.md")
         .read_text(encoding="utf-8")
@@ -215,12 +218,57 @@ def test_the_changelog_names_the_one_input_whose_exit_code_changes():
     )
 
     assert "`MEDIUM`, the exit code does not change." not in changelog
+    assert "the exit code changes for one input:" not in changelog
     assert (
-        "At the default threshold, `MEDIUM`, the exit code changes for one input: a "
-        "result of these kinds that sets its level to `null` and declares no "
-        "`issue_severity` that names an ASH severity. It states no finding, yet its "
-        "severity reads `MEDIUM`, so it failed that threshold unless it was "
-        "suppressed, and it no longer does." in changelog
+        "At the default threshold, `MEDIUM`, the exit code therefore changes for a "
+        "result of these kinds that is not suppressed and declares no "
+        "`issue_severity` that names an ASH severity: at level `note` with a rule "
+        "score from 4.0 to 10 it now fails that threshold, and at level `warning` or "
+        "`error` with a score above 0 and below 4.0 it no longer does. It also "
+        "changes for one that sets its level to `null`. It states no finding, yet its "
+        "severity reads `MEDIUM`, so it failed that threshold, and it no longer "
+        "does." in changelog
+    )
+
+
+def test_the_changelog_grades_a_reporting_result_by_its_rules_score():
+    """A result of these kinds that reports a problem is graded as a failing result
+    is, by its rule's ``security-severity`` when it declares no ASH severity, which
+    ASH did not read for these kinds before; the entry says so and no longer says
+    that such a result is graded as before."""
+    changelog = " ".join(
+        (Path(__file__).resolve().parents[3] / "CHANGELOG.md")
+        .read_text(encoding="utf-8")
+        .split()
+    )
+
+    assert "is a finding, graded as before:" not in changelog
+    assert (
+        "A result of such a kind that does report a problem is a finding, graded as "
+        "a failing result is: by its `issue_severity` when that names an ASH "
+        "severity, otherwise by its rule's `security-severity` score, which ASH now "
+        "reads for these kinds too, otherwise by its level." in changelog
+    )
+
+
+def test_the_changelog_says_when_junit_writes_an_error():
+    """JUnit writes an error only for a kind that asserts a finding or a level of
+    ``error`` or ``warning``, and skips every ``notApplicable`` result; the entry
+    says so and no longer says that JUnit grades each result by its level."""
+    changelog = " ".join(
+        (Path(__file__).resolve().parents[3] / "CHANGELOG.md")
+        .read_text(encoding="utf-8")
+        .split()
+    )
+
+    assert "JUnit grades each result by its level" not in changelog
+    assert (
+        "JUnit writes an error only for a result whose kind is `fail`, `open` or "
+        "`review` or whose level is `error` or `warning`, and it writes a "
+        "`notApplicable` result as a skipped case at any level, so a result of these "
+        "kinds that the exit code counts is not written as an error when its level "
+        "is `note`, `none` or `null`, or when its kind is "
+        "`notApplicable`." in changelog
     )
 
 

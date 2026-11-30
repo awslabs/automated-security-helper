@@ -4,16 +4,19 @@
 """A result that states no finding is never new, never absent and never baselined.
 
 A SARIF result whose ``kind`` is ``pass``, ``notApplicable`` or ``informational``
-states no finding (SARIF 3.27.9). The note ASH writes when nothing scanned a
-container image is one. A diff reported it as a new finding when a scan gained it
-and as probably fixed when a scan lost it, a baseline removed it from the results
-as an old finding, and the trend tracked it as a finding that stays open.
+(SARIF 3.27.9) states no finding when nothing in it reports a problem: its level is
+``none`` or not stated, and no ``issue_severity`` it declares is above INFO. The
+note ASH writes when nothing scanned a container image is one. A diff reported it as
+a new finding when a scan gained it and as probably fixed when a scan lost it, a
+baseline removed it from the results as an old finding, and the trend tracked it as
+a finding that stays open.
 
 Now ``unique_findings`` returns the rows that state a finding, so ``ash diff``, the
 MCP diff and the baseline's own side never see the note; the baseline leaves it in
 the results; the history record names each row's kind; and the trend leaves out
-the rows whose kind states no finding. A record written before the key existed has
-none, and its rows count as before.
+the rows that state no finding, by the verdict the record stored for each row, else
+by its kind and severity. A record written before the kind's key existed has none,
+and its rows count as before.
 """
 
 import pytest

@@ -4,10 +4,12 @@
 """A suppressed result that states no finding is in no suppressed total.
 
 A SARIF result whose ``kind`` is ``pass``, ``notApplicable`` or ``informational``
-states no finding (SARIF 3.27.9), so there is nothing for a suppression to hide:
-the reports list the row under Information, and no total counts it, the suppressed
-total included. Flattening the results writes each scanner's suppressed count from
-the flat rows, and wrote the count of this row too.
+(SARIF 3.27.9) states no finding when nothing in it reports a problem: its level is
+``none`` or not stated, and no ``issue_severity`` it declares is above INFO. Such a
+result leaves nothing for a suppression to hide: the reports list the row under
+Information, and no total counts it, the suppressed total included. Flattening the
+results writes each scanner's suppressed count from the flat rows, and wrote the
+count of this row too.
 
 Two passes write the suppressed counts of a scanner that has a row: the metrics
 pass, which counts the SARIF results, and the flattening, which counts the flat rows
