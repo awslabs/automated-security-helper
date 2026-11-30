@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """Each scanner's own failures name a short reason, and the reason holds no path.
 
 A scanner raises ``ScannerError`` for the failures only it can tell apart: a config

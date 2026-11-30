@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A reason read back from a results file is checked before anything uses it.
 
 The scan phase writes a reason through ``FailureReason``, which refuses a sentence

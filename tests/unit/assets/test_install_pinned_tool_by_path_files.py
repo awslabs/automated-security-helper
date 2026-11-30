@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """The files install-pinned-tool.py loads by path load with no package installed.
 
 The installer runs before ASH is installed: in the image build, and in CI steps that

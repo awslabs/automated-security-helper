@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """The validator that refuses a plugin with no context records why.
 
 ``PluginBase.setup_paths`` is a pydantic after-validator that raises ``ScannerError``

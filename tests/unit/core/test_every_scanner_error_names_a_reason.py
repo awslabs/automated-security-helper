@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """Every ``ScannerError`` the package builds names a reason, and so does the reason.
 
 A scanner that fails raises ``ScannerError``. The text of the exception is for the

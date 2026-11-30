@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A refused grep scanner's code reaches the scanner's row, through the executor.
 
 ``test_a_grep_scanner_refusal_names_what_it_refused`` reads the code on the error the

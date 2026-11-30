@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A ScannerError can carry the reason a scanner failed, as a code and a sentence.
 
 ``ScannerError`` was a bare ``Exception`` with a message for the log, which holds

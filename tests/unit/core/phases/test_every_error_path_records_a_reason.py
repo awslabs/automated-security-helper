@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """Every way the scan phase grades a scanner ERROR files the reason it has for it.
 
 A scanner's row said ERROR and left the cause to the first sentence of an error

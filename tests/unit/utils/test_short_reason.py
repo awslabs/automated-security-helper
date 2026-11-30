@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """What a report may show as the reason a scanner failed.
 
 One check, in ``utils/short_reason.py``, read by the type that records a reason

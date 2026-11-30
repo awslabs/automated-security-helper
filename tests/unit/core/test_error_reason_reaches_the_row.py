@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A scanner that ended in ERROR says why, on its container, its row and its metrics.
 
 A SKIPPED or MISSING scanner's row carries the reason (``skipped_reason``,

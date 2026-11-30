@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """The code of a timeout says whether the timed-out run's tool was stopped.
 
 ``timed_out`` has the default sentence "it timed out and was killed", and
