@@ -34,6 +34,9 @@ from automated_security_helper.plugin_modules.ash_builtin.reporters.csv_reporter
 from automated_security_helper.plugin_modules.ash_builtin.reporters.flatjson_reporter import (
     FlatJSONReporter,
 )
+from automated_security_helper.plugin_modules.ash_builtin.reporters.github_ghas_reporter import (
+    GHASReporter,
+)
 from automated_security_helper.plugin_modules.ash_builtin.reporters.html_reporter import (
     HtmlReporter,
 )
@@ -289,6 +292,57 @@ def test_the_changelog_says_where_the_explorer_lists_such_a_result():
         "one; every other view, the one shown at start included, leaves it out, and "
         "the status bar's `Showing N of M` line names how many it hides." in changelog
     )
+
+
+def test_the_changelog_says_ghas_now_takes_such_a_result_that_reports_a_problem(
+    test_plugin_context,
+):
+    """A result of kind pass, notApplicable or informational that reports a problem
+    by its level or its declared ``issue_severity`` is in the GitHub code scanning
+    file, at its level and without its kind; one that states no finding is not. The
+    file used to leave out every result whose kind is not fail. The entry says so."""
+    changelog = " ".join(
+        (Path(__file__).resolve().parents[3] / "CHANGELOG.md")
+        .read_text(encoding="utf-8")
+        .split()
+    )
+    assert (
+        "The GitHub code scanning export now holds a result of kind `pass`, "
+        "`notApplicable` or `informational` whose level or `issue_severity` reports "
+        "a problem, at its level and without its kind; it used to leave out every "
+        "result whose kind is not `fail`." in changelog
+    )
+
+    results = [
+        {"ruleId": rule, "kind": "pass", "level": level, "message": {"text": rule}}
+        for rule, level in (("R-LEVEL", "warning"), ("R-NONE", "none"))
+    ]
+    results.append(
+        {
+            "ruleId": "R-SEVERITY",
+            "kind": "pass",
+            "level": "none",
+            "message": {"text": "R-SEVERITY"},
+            "properties": {"issue_severity": "HIGH"},
+        }
+    )
+    model = AshAggregatedResults()
+    model.sarif = SarifReport.model_validate(
+        {
+            "version": "2.1.0",
+            "runs": [{"tool": {"driver": {"name": "ASH"}}, "results": results}],
+        }
+    )
+
+    document = GHASReporter(context=test_plugin_context).report(model)
+    (run,) = json.loads(document)["runs"]
+    uploaded = {result["ruleId"]: result for result in run["results"]}
+    assert sorted(uploaded) == ["R-LEVEL", "R-SEVERITY"]
+    assert [uploaded[rule]["level"] for rule in ("R-LEVEL", "R-SEVERITY")] == [
+        "warning",
+        "none",
+    ]
+    assert all("kind" not in result for result in uploaded.values())
 
 
 # --- the emitter ----------------------------------------------------------------
