@@ -1048,8 +1048,9 @@ def candidate_order(
 #: download ASH built is ``release-download``'s. Neither is an install of its tool: a
 #: package manager or nix that carries the tool does not carry the command, so a
 #: rebuild by one of them installs something else and counts it as the install the
-#: command stood for. Every other kind is rebuilt by any provider that can carry its
-#: tool.
+#: command stood for. A kind that is not here is rebuilt by any provider that can
+#: carry its tool, except ``CommandKind.REFUSAL``: it installs nothing, so
+#: ``route_install`` serves it as declared, before any builder runs.
 _KIND_OWNERS: Mapping[CommandKind, str] = {
     CommandKind.CUSTOM: "custom",
     CommandKind.RELEASE_DOWNLOAD: "release-download",
