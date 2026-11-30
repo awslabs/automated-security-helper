@@ -32,7 +32,7 @@ ash dependencies install --config-overrides 'ash_plugin_modules+=["automated_sec
 ```
 
 - The default version constraint is `>=1.19.6,<2.0.0`, installed into a Python in `>=3.11,<3.14`. Set `scanners.credsweeper.options.tool_version` in the operator's configuration (`--config-overrides`, or a config file outside every git checkout and the scanned directory) to change the constraint; a value any other config sets is replaced by the operator's value or the default, with a warning.
-- Any `credsweeper` already on `PATH` is also used when uv is not available.
+- A `credsweeper` already on `PATH` is also used when uv is not available, but a copy whose `credsweeper --version` exits non-zero is refused. ASH cannot check the version constraint without uv, so it logs a warning and uses the copy unverified.
 - Container and Nix modes do not supply CredSweeper. Install it with `ash dependencies install`, or have it on `PATH`.
 
 ## What is scanned
