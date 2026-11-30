@@ -1855,10 +1855,14 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
         finished run, or no report. Its log is named for ``_describe_scan_failure``.
 
         A report that cannot be graded fails too, as the first run's does
-        (``_read_results_file``, ``scan``): gitleaks' writer always emits a
-        document with a run, so each of these is a write that did not finish, or
-        a file that is not what gitleaks wrote, and reading it as no dropped
-        findings would silently keep what the ignore file hid out of the report:
+        (``_read_results_file``, ``scan``). The re-scan's report is decoded
+        strictly, though, unlike the first run's read, which repairs a byte-order
+        mark, bytes that are not UTF-8 and a control character inside a string
+        (``read_json_tolerant``): each of the three fails the re-scan. Gitleaks'
+        writer always emits a document with a run, so each of these is a write
+        that did not finish, or a file that is not what gitleaks wrote, and
+        reading it as no dropped findings would silently keep what the ignore
+        file hid out of the report:
 
         * bytes that are not UTF-8, text that is not JSON, or JSON nested deeper
           than the decoder reads (the sentence names the re-scan's report and
