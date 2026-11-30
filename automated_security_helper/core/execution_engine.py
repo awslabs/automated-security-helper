@@ -280,12 +280,17 @@ class ScanExecutionEngine:
         operator_plugin_modules, untrusted_plugin_modules = plugin_modules_by_trust(
             self._context.config, ash_plugin_modules
         )
-        # A module this scan imports as the operator's is no drop, whatever the
-        # config's own entry for it said: confine_plugin_modules builds its trusted
-        # list from the operator's files and --config-overrides, so it dropped and
-        # recorded a tree's entry for a package --ash-plugin-modules also names. The
-        # scan phase copies the record into the results, so leave it out of the
-        # record before then, or the scan reads incomplete over plugins that ran.
+        # A module this scan imports as the operator's, under the exact name the
+        # operator gives it, is no drop, whatever the config's own entry for it
+        # said: confine_plugin_modules builds its trusted list from the operator's
+        # files and --config-overrides, so it dropped and recorded a tree's entry
+        # for a package --ash-plugin-modules also names. The scan phase copies the
+        # record into the results, so leave it out of the record before then, or
+        # the scan reads incomplete over plugins that ran. Only the exact name
+        # matches: a submodule of a package the operator names stays in the record
+        # although the package's own import can run its plugins, and the scan then
+        # reads incomplete (it fails closed, and the messages say only that those
+        # plugins may not have run).
         forget_dropped_plugin_modules_the_operator_loads(
             self._context.config, operator_plugin_modules
         )

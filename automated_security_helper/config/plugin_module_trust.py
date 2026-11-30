@@ -1230,18 +1230,35 @@ def _record_dropped_plugin_modules(
 def dropped_plugin_modules_of(config: object) -> Dict[str, str]:
     """What ``config`` dropped, as ``metadata.dropped_plugin_modules`` holds it.
 
-    Module to reason, in the order the config's file wrote the modules. Every entry a
-    file read from the environment is shown as ``<value>`` (``shown_module_names``),
-    so several drops can share one key: their reasons are joined with ``"; "``, each
-    distinct one once, so no drop is lost. Empty for a config that dropped nothing,
-    and for one that has no record at all.
+    Module to reason, in the order the config's file wrote the modules, one key per
+    dropped module, so the number of keys is the number of modules. A module dropped
+    for several reasons has them joined with ``"; "``, each distinct one once, so no
+    drop is lost. Every entry a file read from the environment is shown as ``<value>``
+    (``shown_module_names``), so several modules can share one shown name: the first
+    keeps it and each later one is numbered ``<value>#2``, ``<value>#3``, as the
+    redaction of an MCP refusal's context numbers keys that hide to the same text,
+    which names no more of any module than ``<value>`` does. The modules behind a
+    shown name are the real names the config keeps beside the record
+    (``_dropped_plugin_module_real_names``); a pair with none recorded stands for one
+    module. Empty for a config that dropped nothing, and for one that has no record
+    at all.
     """
-    reasons: Dict[str, List[str]] = {}
-    for module, reason in getattr(config, "_dropped_plugin_modules", None) or ():
-        seen = reasons.setdefault(module, [])
-        if reason not in seen:
-            seen.append(reason)
-    return {module: "; ".join(seen) for module, seen in reasons.items()}
+    real_names = getattr(config, "_dropped_plugin_module_real_names", None)
+    if not isinstance(real_names, dict):
+        real_names = {}
+    # By shown name, each module that has it and the reasons it was dropped for.
+    behind: Dict[str, Dict[str, List[str]]] = {}
+    for shown, reason in getattr(config, "_dropped_plugin_modules", None) or ():
+        modules = behind.setdefault(shown, {})
+        for module in real_names.get((shown, reason)) or (shown,):
+            seen = modules.setdefault(module, [])
+            if reason not in seen:
+                seen.append(reason)
+    record: Dict[str, str] = {}
+    for shown, modules in behind.items():
+        for number, seen in enumerate(modules.values(), start=1):
+            record[shown if number == 1 else f"{shown}#{number}"] = "; ".join(seen)
+    return record
 
 
 def forget_dropped_plugin_modules_the_operator_loads(
@@ -1262,7 +1279,10 @@ def forget_dropped_plugin_modules_the_operator_loads(
     A drop is matched by the module's real name, never by the name the record shows:
     an entry a file read from the environment is ``<value>`` there, so several drops
     can share one pair, and the pair goes only when every name behind it is one of
-    ``operator_modules``. A pair with no real name recorded stays.
+    ``operator_modules``. A pair with no real name recorded stays. A pair only some of
+    whose names are the operator's stays too, and keeps only the names that are still
+    dropped, so the count of dropped modules (``dropped_plugin_modules_of``) does not
+    include one the scan imports as the operator's.
 
     Exact names only, and this errs one way. The loader imports each module as it is
     named (``load_additional_plugin_modules``, a plain ``importlib.import_module``),
@@ -1287,6 +1307,10 @@ def forget_dropped_plugin_modules_the_operator_loads(
     ]
     for pair in covered:
         del real_names[pair]
+    for pair, names in list(real_names.items()):
+        remaining = [name for name in names if name not in operator]
+        if len(remaining) != len(names):
+            real_names[pair] = remaining
     if covered:
         recorded[:] = [pair for pair in recorded if pair not in covered]
 

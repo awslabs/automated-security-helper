@@ -915,8 +915,8 @@ class GitLabSASTReporter(ReporterPluginBase[GitLabSASTReporterConfig]):
                     "level": "warn",
                     "value": (
                         f"ASH left plugins of plugin module {module} out of the "
-                        f"scan ({reason}); those plugins did not run, so what they "
-                        "would have found is absent from this report."
+                        f"scan ({reason}); those plugins may not have run, so what "
+                        "they would have found may be absent from this report."
                     ),
                 }
             )

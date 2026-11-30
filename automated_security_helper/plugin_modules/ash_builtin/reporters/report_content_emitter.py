@@ -731,10 +731,14 @@ class ReportContentEmitter:
                 sentences.append("Some inputs or scanners were not evaluated.")
             if dropped_modules:
                 # The count only: the module is the repository's config text, and
-                # the console and the logs name it.
+                # the console and the logs name it. The record holds one row per
+                # module (modules shown as <value> are numbered, not folded into
+                # one row), so the count is of modules. A row can be a module whose
+                # plugins ran, because the operator's modules are matched by exact
+                # name, so the sentence says only that they may not have.
                 sentences.append(
                     f"ASH left plugins of {len(dropped_modules)} plugin module(s) "
-                    "out of the scan, so those plugins did not run."
+                    "out of the scan, so those plugins may not have run."
                 )
             description = (
                 f"{actionable} actionable {finding_label}. {' '.join(sentences)}"
