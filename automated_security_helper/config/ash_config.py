@@ -910,9 +910,22 @@ class _PluginConfigSegment(RedactedSection):
                     # Two mappings (a model counts as the mapping it dumps to) are
                     # merged key by key below; for any other pair the merge takes
                     # the declared spelling's value whole. The warning says which.
-                    if all(
-                        isinstance(value, (dict, BaseModel))
-                        for value in (variant_value, data[target])
+                    # Each side is read as the merge dumps it (the variant whole,
+                    # the declared spelling with only the fields it was built
+                    # with), so the test below sees what the merge will. These
+                    # dumps only choose the sentence; the merge dumps again.
+                    variant_dumped = (
+                        variant_value.model_dump()
+                        if isinstance(variant_value, BaseModel)
+                        else variant_value
+                    )
+                    declared_dumped = (
+                        data[target].model_dump(exclude_unset=True)
+                        if isinstance(data[target], BaseModel)
+                        else data[target]
+                    )
+                    if isinstance(variant_dumped, dict) and isinstance(
+                        declared_dumped, dict
                     ):
                         outcome = (
                             f"where both set a key, '{target}' wins, and a key only "
