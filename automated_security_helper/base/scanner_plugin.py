@@ -1870,12 +1870,13 @@ class ScannerPluginBase(PluginBase, Generic[T]):
     def _record_target_exit_code(self, response: Any) -> None:
         """Make ``exit_code`` the code of the run that scanned this target.
 
-        ``_process_command_response`` keeps the largest code any run of this plugin
-        returned, and the sets are not ordered: with grype's ``{0, 2}`` a 2 from one
-        target would accept a 1 from the next. A response without a code (a test
-        double, the runner's own failure) leaves the value as it is. A negative
-        code, a signal death, is recorded as the shell reports it
-        (``exit_status``: 128 + N), which no accepted set admits.
+        ``_process_command_response`` folds each run's code into ``exit_code`` by the
+        plugin's ranking (``_folded_exit_code``), and the sets are not ordered: with
+        grype's ``{0, 2}`` a 1 left by one target would stay 1 beside the accepted 2
+        of the next. A response without a code (a test double, the runner's own
+        failure) leaves the value as it is. A negative code, a signal death, is
+        recorded as the shell reports it (``exit_status``: 128 + N), which no
+        accepted set admits.
 
         A flagged response without a code -- a timed-out run whose stop
         failed carries ``returncode: None`` because the tool never finished
@@ -2803,9 +2804,10 @@ class ScannerPluginBase(PluginBase, Generic[T]):
             global_ignore_paths = []
 
         # Per target. One plugin instance scans source and then converted, and
-        # _process_command_response keeps the largest code any run of the instance
-        # returned, so without this a target that returns before its tool runs (an
-        # empty tree, missing dependencies) reports the previous target's code.
+        # _process_command_response folds each run's code into the instance's by the
+        # plugin's ranking (_folded_exit_code), so without this a target that returns
+        # before its tool runs (an empty tree, missing dependencies) reports the
+        # previous target's code.
         self.exit_code = 0
         # The timing too: the instance's times belong to the last target it
         # scanned. An empty tree is timed from its own _post_scan, and a
