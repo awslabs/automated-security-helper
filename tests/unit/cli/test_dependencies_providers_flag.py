@@ -120,7 +120,9 @@ def test_the_list_is_a_permission_boundary_a_pinned_install_is_not_run_under_uv_
 
     assert scene.calls == [], scene.calls
     assert scene.result.exit_code == 1, scene.text
-    assert "uv does not support python tool installs" in " ".join(scene.text.split())
+    text = " ".join(scene.text.split())
+    assert "uv does not support pinned release downloads" in text, text
+    assert "list release-download to run it as declared" in text, text
 
 
 def test_release_download_listed_runs_the_pinned_install_as_declared(
@@ -367,26 +369,6 @@ def test_the_no_bin_directory_refusal_runs_as_declared_on_every_route(
     assert scene.result.exit_code == 1, scene.text
     assert "FAILED" in scene.text, scene.text
     assert "Installation Complete" not in scene.text, scene.text
-
-
-def test_release_download_still_refuses_a_command_of_a_tool_it_cannot_download(
-    tmp_path, monkeypatch
-):
-    """A custom command of a tool with no pinned download is refused.
-
-    cfn-nag declares the same refusal when it has no bin directory. The refusal is a
-    custom command, not a release download, and cfn-nag has no pinned release
-    asset, so release-download refuses it and nothing runs.
-    """
-    refusal = download_utils.refusing_install_command(download_utils.NO_BIN_DIRECTORY)
-    scene, _argv = _refusal_scene(tmp_path, monkeypatch, refusal, tool="cfn_nag_scan")
-
-    run_install(scene, monkeypatch, tmp_path, "--providers", "release-download")
-
-    assert scene.calls == [], scene.calls
-    assert scene.result.exit_code == 1, scene.text
-    assert "REFUSED BY PROVIDER" in scene.text, scene.text
-    assert "has no pinned release asset" in " ".join(scene.text.split()), scene.text
 
 
 #: A plugin's own install command, run through the shell: the shape a plugin from
