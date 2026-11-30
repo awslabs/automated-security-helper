@@ -933,6 +933,37 @@ class TestExitStatus:
         assert "was not started" in message
         assert "exit code" not in message
 
+    def test_a_failure_before_the_tool_starts_records_no_exit_code(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        """The scan raises after its results directory is made and before Secretlint
+        is started, and no exit code is recorded for it."""
+        scanner = _scanner(tree, tmp_path)
+
+        def refuse(*args, **kwargs):
+            raise ScannerError("the arguments could not be resolved")
+
+        monkeypatch.setattr(scanner, "_build_arguments", refuse)
+        fake = FakeSecretlint()
+        with pytest.raises(ScannerError) as raised:
+            _run(scanner, fake, monkeypatch)
+        assert fake.calls == []
+        assert str(raised.value).endswith("(secretlint was not started)")
+        assert scanner.exit_code is None
+
+    def test_a_run_ash_could_not_stop_has_no_exit_code(self, tree, tmp_path, on_path):
+        """Secretlint may still be running, and the code the timeout recorded is not
+        one it returned, so the message names no code."""
+        scanner = _scanner(tree, tmp_path)
+        scanner.exit_code = 124
+        scanner._scan_could_not_stop = "the tool outlived its timeout"
+        results = tmp_path / "out" / "source" / "secretlint.sarif"
+        message = scanner._describe_scan_failure(ScannerError("boom"), results)
+        assert "no exit code: ASH could not stop secretlint" in message
+        assert "exit code 124" not in message
+        assert "stderr.log" in message
+        assert "not quoted" in message
+
 
 class TestDependencyCheck:
     def test_tool_absent_is_reported_as_unsatisfied_dependencies(

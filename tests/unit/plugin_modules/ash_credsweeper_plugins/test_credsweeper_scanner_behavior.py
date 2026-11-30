@@ -774,6 +774,29 @@ class TestScan:
         with pytest.raises(ScannerError, match="timed out"):
             _run(_scanner(tree, tmp_path, scan_timeout=5), fake, monkeypatch)
 
+    def test_a_failed_run_names_its_exit_code_and_the_log(self, tree, tmp_path):
+        """The control: a tool that returned a code is described with it."""
+        scanner = _scanner(tree, tmp_path)
+        scanner.exit_code = 126
+        results = tmp_path / "out" / "source" / "credsweeper.json"
+        message = scanner._describe_scan_failure(ScannerError("boom"), results)
+        assert "exit code 126" in message
+        assert "stderr.log" in message
+        assert "not quoted" in message
+
+    def test_a_run_ash_could_not_stop_has_no_exit_code(self, tree, tmp_path):
+        """CredSweeper may still be running, and the code the timeout recorded is not
+        one it returned, so the message names no code."""
+        scanner = _scanner(tree, tmp_path)
+        scanner.exit_code = 124
+        scanner._scan_could_not_stop = "the tool outlived its timeout"
+        results = tmp_path / "out" / "source" / "credsweeper.json"
+        message = scanner._describe_scan_failure(ScannerError("boom"), results)
+        assert "no exit code: ASH could not stop credsweeper" in message
+        assert "exit code 124" not in message
+        assert "stderr.log" in message
+        assert "not quoted" in message
+
     @pytest.mark.parametrize(
         "text",
         ["{not json", '{"rule": "x"}', '"a string"', "[1, 2]"],

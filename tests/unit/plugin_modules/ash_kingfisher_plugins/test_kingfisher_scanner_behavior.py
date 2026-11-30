@@ -911,6 +911,24 @@ class TestExitStatus:
         with pytest.raises(ScannerError):
             _run(scanner, FakeKingfisher(sarif_text=None, exit_code=0), monkeypatch)
 
+    def test_a_failure_before_the_tool_starts_records_no_exit_code(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        """The scan raises after its results directory is made and before Kingfisher
+        is started, and no exit code is recorded for it."""
+        scanner = _scanner(tree, tmp_path)
+
+        def refuse(*args, **kwargs):
+            raise ScannerError("the arguments could not be resolved")
+
+        monkeypatch.setattr(scanner, "_build_arguments", refuse)
+        fake = FakeKingfisher()
+        with pytest.raises(ScannerError) as raised:
+            _run(scanner, fake, monkeypatch)
+        assert fake.calls == []
+        assert str(raised.value).endswith("(kingfisher was not started)")
+        assert scanner.exit_code is None
+
     def test_a_report_left_by_an_earlier_run_is_removed_before_the_next_one(
         self, tree, tmp_path, on_path, monkeypatch
     ):

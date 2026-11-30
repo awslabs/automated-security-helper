@@ -726,6 +726,24 @@ class TestExitStatusAndFailures:
         with pytest.raises(ScannerError):
             _run(_scanner(tree, tmp_path), FakePolaris(write=False), monkeypatch)
 
+    def test_a_failure_before_the_tool_starts_records_no_exit_code(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        """The scan raises after its results directory is made and before Polaris is
+        started, and no exit code is recorded for it."""
+        scanner = _scanner(tree, tmp_path)
+
+        def refuse(*args, **kwargs):
+            raise ScannerError("the arguments could not be resolved")
+
+        monkeypatch.setattr(scanner, "_build_arguments", refuse)
+        fake = FakePolaris()
+        with pytest.raises(ScannerError) as raised:
+            _run(scanner, fake, monkeypatch)
+        assert fake.calls == []
+        assert str(raised.value).endswith("(polaris was not started)")
+        assert scanner.exit_code is None
+
     def test_a_timeout_fails_the_scan_and_says_so(
         self, tree, tmp_path, on_path, monkeypatch
     ):

@@ -2850,15 +2850,42 @@ class TestExitStatus:
         assert "not quoted" in message
         assert "PLANTED" not in message
 
-    def test_a_failure_before_the_tool_started_has_no_exit_code(
+    def test_a_run_ash_could_not_stop_has_no_exit_code(
         self, tree, tmp_path, kics_install
     ):
+        """KICS may still be running, and the code the timeout recorded is not one it
+        returned, so the message names no code."""
         scanner = _scanner(tree, tmp_path)
-        message = scanner._describe_scan_failure(
-            ScannerError("boom"), None, tool_started=False
+        scanner.exit_code = 124
+        scanner._scan_could_not_stop = "the tool outlived its timeout"
+        results = tmp_path / "out" / "source" / "kics.sarif"
+        message = scanner._describe_scan_failure(ScannerError("boom"), results)
+        assert "no exit code: ASH could not stop kics" in message
+        assert "exit code 124" not in message
+        assert "stderr.log" in message
+        assert "not quoted" in message
+
+    def test_a_failure_before_the_tool_started_has_no_exit_code(
+        self, tree, tmp_path, monkeypatch
+    ):
+        """The real pre-start path: KICS is found and its assets are not, so the scan
+        raises before anything is run and records no exit code."""
+        bare = tmp_path / "bare"
+        bare.mkdir()
+        (bare / "kics").write_text("#!/bin/sh\n")
+        monkeypatch.setattr(
+            ks, "find_executable", lambda cmd: (bare / "kics").as_posix()
         )
-        assert "was not started" in message
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeKics()
+        with pytest.raises(ScannerError) as raised:
+            _run(scanner, fake, monkeypatch)
+        message = str(raised.value)
+        assert fake.calls == []
+        assert "queries" in message
+        assert message.endswith("(kics was not started)")
         assert "exit code" not in message
+        assert scanner.exit_code is None
 
 
 class TestDependencyCheck:

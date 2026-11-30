@@ -635,6 +635,23 @@ class TestInvocation:
             )
         assert fake.calls == []
 
+    def test_a_refusal_before_the_tool_starts_records_no_exit_code(
+        self, tree, tmp_path, deps_ok, monkeypatch
+    ):
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeGgshield(report_text=_positive(tree))
+        with pytest.raises(ScannerError, match="ignore_paths"):
+            _run(
+                scanner,
+                fake,
+                monkeypatch,
+                global_ignore_paths=[
+                    IgnorePathWithReason(path="vendor/", reason="third party")
+                ],
+            )
+        assert fake.calls == []
+        assert scanner.exit_code is None
+
 
 #: What a hostile repository would plant: a ggshield config that moves the instance
 #: and turns off certificate checks, and a .env that moves the API address and the key.
