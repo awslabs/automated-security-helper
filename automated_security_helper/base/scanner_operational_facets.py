@@ -141,10 +141,12 @@ class Fetched(str, Enum):
     #: call whose contents ASH has not read. It is not
     #: ``FetchKind.TOOL_UPDATES_ONLY``, which is an update check or telemetry that
     #: carries nothing from the scan. A row declares it whether or not ASH turns the
-    #: send off (KICS, dependency-check), and its ``source`` and ``unconfirmed``
-    #: text say which: the switches follow the tool's source, and its traffic was
-    #: not captured. The off-host table in ``config/plugin_module_trust.py`` is held
-    #: to these declarations by
+    #: send off. The two shipped rows that declare it, KICS and dependency-check,
+    #: name sends that ASH turns off through settings it passes the tool: each row's
+    #: ``source`` names those settings, and its ``unconfirmed`` says they were read
+    #: from the tool's source and that no run captured the tool's traffic. The
+    #: off-host table in ``config/plugin_module_trust.py`` is held to these
+    #: declarations by
     #: ``tests/unit/config/test_off_host_plugin_modules_from_repo_config.py``: a
     #: package outside ``ash_builtin`` whose scanner declares this member, or
     #: ``SOURCE_UPLOAD``, ``PACKAGE_METADATA`` or ``ISSUER_VERIFICATION``, must be

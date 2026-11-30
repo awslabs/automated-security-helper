@@ -76,6 +76,7 @@ from automated_security_helper.base.scanner_facets import (
 from automated_security_helper.base.scanner_operational_facets import (
     LICENSE_NOT_READ,
     OPERATIONAL_FACETS_ATTR,
+    PlatformsFacet,
     RuntimeKind,
 )
 from automated_security_helper.base.tool_transcript import (
@@ -1045,6 +1046,11 @@ def _row_facets(
     )
 
 
+#: What ``PlatformsFacet.note`` holds for everything the tree is silent on. It is the
+#: register's honest cell, resolved before promotion like an unread upstream license.
+_PLATFORMS_NOTE_UNREAD = "unread"
+
+
 def unconfirmed_cells(value: Any, path: str = "") -> Iterator[str]:
     """Every honest-ignorance cell under an operational register row, as ``path: what``."""
     if isinstance(value, BaseModel):
@@ -1053,6 +1059,13 @@ def unconfirmed_cells(value: Any, path: str = "") -> Iterator[str]:
             here = f"{path}.{field_name}" if path else field_name
             if field_name == "unconfirmed" and child is not None:
                 yield f"{path}: {child}"
+            elif (
+                isinstance(value, PlatformsFacet)
+                and field_name == "note"
+                and isinstance(child, str)
+                and child.strip() == _PLATFORMS_NOTE_UNREAD
+            ):
+                yield f"{here}: {_PLATFORMS_NOTE_UNREAD}"
             else:
                 yield from unconfirmed_cells(child, here)
     elif isinstance(value, (tuple, list)):
