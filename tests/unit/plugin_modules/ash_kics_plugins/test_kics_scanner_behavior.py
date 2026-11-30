@@ -2722,6 +2722,22 @@ class TestFacetsDeclaration:
             sorted(KicsScanner.success_exit_codes)
         )
 
+    def test_the_provenance_row_says_the_user_installs_kics_and_cites_no_pin(self):
+        """The register row says the user installs KICS, and its license source cites
+        the KICS v2.1.20 LICENSE as read in the release archive with the pin deferred,
+        because ASH has no download rows for KICS and so pins none.
+
+        Fails before this commit, because the license source said "the pinned KICS".
+        """
+        provenance = vars(KicsScanner)["operational_facets"].provenance
+        assert provenance.source is opsf.ProvenanceSource.USER_INSTALLED
+        expected = (
+            "Apache-2.0 (source: the KICS v2.1.20 LICENSE, "
+            "read in the release archive; pin deferred)"
+        )
+        assert provenance.upstream_license == expected
+        assert "pinned" not in provenance.upstream_license
+
     def test_the_severity_the_register_calls_mapped_is_read_from_the_json(self):
         from automated_security_helper.base.scanner_facets import FacetState
 

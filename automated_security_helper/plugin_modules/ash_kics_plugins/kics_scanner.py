@@ -1214,8 +1214,8 @@ class KicsScanner(ScannerPluginBase[KicsScannerConfig]):
             provenance=opsf.ProvenanceFacet(
                 source=opsf.ProvenanceSource.USER_INSTALLED,
                 selection_surfaces=("ash_kics_plugins in ash_plugin_modules",),
-                upstream_license="Apache-2.0 (source: the pinned KICS v2.1.20 "
-                "LICENSE, read in the release archive)",
+                upstream_license="Apache-2.0 (source: the KICS v2.1.20 LICENSE, "
+                "read in the release archive; pin deferred)",
             ),
             prerequisites=opsf.PrerequisitesFacet(
                 kinds=(opsf.Prerequisite.NONE,),

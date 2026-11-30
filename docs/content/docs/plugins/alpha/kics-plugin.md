@@ -127,4 +127,4 @@ The queries are installed with the binary and `kics scan` reads only the files i
 
 ## License
 
-KICS is Apache-2.0 licensed. ASH installs the unmodified release binary and queries on request and does not redistribute them.
+KICS is Apache-2.0 licensed. ASH does not install or redistribute KICS or its queries: you install both yourself, as [Installing KICS](#installing-kics) describes.

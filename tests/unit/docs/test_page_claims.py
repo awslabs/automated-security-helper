@@ -23963,6 +23963,35 @@ def test_the_kics_page_says_what_the_copy_is_and_what_it_leaves_out() -> None:
 
 
 @pytest.mark.unit
+def test_the_kics_page_says_in_its_license_that_the_user_installs_kics() -> None:
+    """kics-plugin.md (License).
+
+    The License section is one paragraph: KICS is Apache-2.0 licensed, ASH does not
+    install or redistribute KICS or its queries, and the reader installs both as the
+    Installing KICS section describes. The old sentence, that ASH installs the
+    unmodified release binary and queries on request, is gone from the page, and the
+    heading the paragraph's link names is on it. The paragraph is read with its link
+    target, which ``assert_on_page`` drops.
+
+    Fails before this commit, because the page said ASH installs the release.
+    """
+    page = f"docs/content/{KICS_PLUGIN}"
+    text = _page_text(KICS_PLUGIN)
+    headings = [line for line in text.splitlines() if line.startswith("## ")]
+    assert "## License" in headings, f"{page} has no License section"
+    assert "## Installing KICS" in headings, f"{page} has no Installing KICS section"
+    old_sentence = "ASH installs the unmodified release binary and queries on request"
+    assert old_sentence not in _normalize(text), f"{page} still says ASH installs KICS"
+    section = text.split("\n## License\n", 1)[1].split("\n## ", 1)[0]
+    paragraph = (
+        "KICS is Apache-2.0 licensed. ASH does not install or redistribute KICS or "
+        "its queries: you install both yourself, as "
+        "[Installing KICS](#installing-kics) describes."
+    )
+    assert " ".join(section.split()) == paragraph, section
+
+
+@pytest.mark.unit
 def test_the_kingfisher_page_names_the_pin_the_exit_codes_and_that_validation_is_off(
     tmp_path: Path,
 ) -> None:
