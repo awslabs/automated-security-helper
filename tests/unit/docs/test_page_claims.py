@@ -23808,6 +23808,81 @@ def test_the_gosec_page_says_what_the_go_command_is_told_and_what_it_needs() -> 
 
 
 @pytest.mark.unit
+def test_the_gosec_page_names_a_go_work_use_line_as_a_third_uncovered_case() -> None:
+    """gosec-plugin.md (What is scanned, Links leaving the tree).
+
+    A ``use`` line in a go.work names a module directory by file path, as the right
+    side of a ``replace`` in a go.mod does. ASH looks for a file named go.work only to
+    refuse the links to directories that leave the tree, and reads none of its lines,
+    so a ``use`` path that leaves the tree with no link at all makes the go command
+    read outside the tree where no link rule can see it. The page lists that beside
+    the cgo header and the local ``replace`` as the cases ASH does not cover: three.
+    The scanner's own tests hold the scan that goes on past such a go.work
+    (test_gosec_scanner_behavior.py).
+
+    Red at the base: the page says two cases are not covered and names no ``use``
+    line.
+    """
+    assert_on_page(GOSEC_PLUGIN, "Three cases are not covered.")
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "A `use` line in a `go.work` whose path leaves the tree with no link at all "
+        "(`use ../elsewhere`) makes the `go` command read outside the tree in the "
+        "same way. ASH reads no `use` line: it looks for a `go.work` by its name, "
+        "only to refuse the links to directories that leave the tree, so it does not "
+        "cover that case either.",
+    )
+    assert "Two cases are not covered" not in _normalize(_page_text(GOSEC_PLUGIN))
+
+
+@pytest.mark.unit
+def test_the_gosec_page_does_not_say_ignore_files_apply_to_the_findings() -> None:
+    """gosec-plugin.md (What is scanned).
+
+    ASH's ignore files decide ASH's scan set. No step of a scan applies a
+    ``.gitignore`` or ``.ignore`` file to gosec's findings: what is applied to them
+    after the scan is ``global_settings.ignore_paths``, and what is dropped is the
+    results under ASH's own output directory. The page no longer says that ASH's
+    ignore files apply to the findings after the scan.
+
+    Red at the base: the sentence is on the page.
+    """
+    text = _normalize(_page_text(GOSEC_PLUGIN))
+    assert (
+        "ASH's ignore files and `global_settings.ignore_paths` apply to the findings "
+        "after the scan" not in text
+    )
+
+
+@pytest.mark.unit
+def test_the_gosec_page_says_what_ash_does_with_its_ignore_files() -> None:
+    """gosec-plugin.md (What is scanned).
+
+    ASH's ignore files decide ASH's scan set, not what gosec scans: gosec is run over
+    ``./...`` from the source directory and is given no exclusion, and no ignore file
+    is applied to its findings, so it can report a file an ignore file excludes. What
+    is applied to the findings after the scan is ``global_settings.ignore_paths``, and
+    what is dropped is the results under ASH's own output directory. The scanner's
+    own tests hold the report of a finding in a file an ignore file excludes
+    (test_gosec_scanner_behavior.py).
+
+    Red at the base: the page says that ASH's ignore files apply to the findings.
+    """
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "ASH's ignore files (`.gitignore` and `.ignore`) decide ASH's scan set, not "
+        "what gosec scans: gosec reads the source directory itself, ASH passes it no "
+        "exclusion, and ASH applies no ignore file to its findings, so gosec can "
+        "report a file an ignore file excludes.",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "`global_settings.ignore_paths` apply to the findings after the scan, and "
+        "results under ASH's own output directory are dropped.",
+    )
+
+
+@pytest.mark.unit
 def test_the_kics_page_names_the_flags_the_exit_rule_and_the_severity_table(
     tmp_path: Path,
 ) -> None:

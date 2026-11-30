@@ -1028,6 +1028,22 @@ class TestLinks:
         assert _findings(report) == POSITIVE_EXPECTED
         assert len(fake.calls) == 1
 
+    def test_a_use_line_that_leaves_the_tree_is_run_on_when_no_link_is_there(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        """No link rule can see a ``use`` path that leaves the tree with no link at
+        all: the go command reads the module there, ASH reads no ``use`` line, and
+        the scan goes on. The gosec page names this among the cases ASH does not
+        cover."""
+        self._write(tree, {"go.work": "go 1.22\n\nuse ../elsewhere\n"})
+        fake = FakeGosec()
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert links_leaving_target(tree) == []
+        assert _findings(report) == POSITIVE_EXPECTED
+        assert len(fake.calls) == 1
+
     def test_a_link_to_a_file_is_judged_by_its_name_beside_a_go_work(
         self, tree, tmp_path, outside, on_path, monkeypatch
     ):
@@ -1140,6 +1156,21 @@ class TestReport:
     ):
         report = _run(_scanner(tree, tmp_path), FakeGosec(), monkeypatch)
         assert _findings(report) == POSITIVE_EXPECTED
+
+    def test_a_finding_in_a_file_an_ignore_file_excludes_is_reported(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        """``.gitignore`` and ``.ignore`` decide ASH's scan set, not what gosec scans
+        or reports: gosec is given no exclusion, and no ignore file is applied to its
+        findings. The gosec page says so."""
+        (tree / ".gitignore").write_text("pkg/\n", encoding="utf-8")
+        (tree / ".ignore").write_text("pkg/util.go\n", encoding="utf-8")
+        fake = FakeGosec()
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert _findings(report) == POSITIVE_EXPECTED
+        assert not any(arg.startswith(("-exclude", "-include")) for arg in fake.argv)
 
     def test_negative_control_is_clean(self, tree, tmp_path, on_path, monkeypatch):
         report = _run(

@@ -616,6 +616,20 @@ class TestReport:
         assert _findings(report) == []
         assert _scanner(tree, tmp_path)._index_target(tree) == {}
 
+    def test_the_index_text_says_when_a_junction_is_entered(self):
+        """``_index_target`` walks with ``os.walk(followlinks=False)`` and skips a
+        symlink to a file, so a symlink is not followed. On Windows under Python 3.11
+        the walk enters a junction, a link to a directory that ``os.path.islink`` does
+        not report, and a file behind one is no symlink itself, so it is read. The
+        text names that case and no longer says a link is never followed.
+
+        Red at the base: the text says a link is not followed, with no exception.
+        """
+        text = " ".join((PolarisScanner._index_target.__doc__ or "").split())
+        assert "on Windows under Python 3.11 ``os.walk`` enters a junction" in text
+        assert "so a file behind a junction that leaves the tree is read" in text
+        assert "(a link is not followed, so a file outside the tree" not in text
+
     def test_a_target_holding_a_link_leaving_it_is_refused(
         self, tree, tmp_path, on_path, monkeypatch
     ):
