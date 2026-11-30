@@ -26,7 +26,7 @@
           "symbol": "_run_declared_install_command"
         }
       ],
-      "sha256": "bf8b6c50a9d0c0c39309916be5ef9a6b903f558a9197c6ddfba219cadf4df013"
+      "sha256": "e7d034b686ee99d1bf2eb8178ef703eeacfe8f589d05be46b05878b082f3f2ae"
     },
     "automated_security_helper/cli/mcp/__init__.py": {
       "created": "2026-11-25T17:03:33Z",
@@ -46,7 +46,7 @@
           "symbol": "_validate_zip_member"
         }
       ],
-      "sha256": "e17db0c9766f6b023bad1457a5e057ac76ffadf757e132fb841e21cca20035ff"
+      "sha256": "078207fa4948d3ab40e71d50fb96ec57a631b38f6606e755360568d10dc465a5"
     },
     "automated_security_helper/interactions/run_ash_container.py": {
       "created": "2026-11-25T17:02:59Z",
@@ -66,7 +66,7 @@
           "symbol": "shown_flake_ref"
         }
       ],
-      "sha256": "60acdaf18deb0a27bad439a016e1d23fecb5704c98354a92ee3b6185ae719ec9"
+      "sha256": "7b4429da4ba42c27616b1f5d86b8608b0bf56180238169438608388eef82bb6b"
     },
     "automated_security_helper/plugin_modules/ash_builtin/scanners/npm_audit_scanner.py": {
       "created": "2026-11-25T17:03:12Z",
@@ -76,7 +76,7 @@
           "symbol": "NpmAuditScanner._probe_npm_version"
         }
       ],
-      "sha256": "49c62ce104564391a584d04cf113144e0873064e05e9b19d0bcb5271cdc5e9c5"
+      "sha256": "4838ef9d0a170cc5724edf6b927ce6ac539e198d70d3bbc61ed2f3839e55cae3"
     },
     "automated_security_helper/utils/content_db_refresh.py": {
       "created": "2026-11-25T17:03:23Z",

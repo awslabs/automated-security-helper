@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from datetime import datetime, timezone
-from typing import Annotated, Literal, TYPE_CHECKING
+from typing import Annotated, Any, Literal, TYPE_CHECKING
 
 from pydantic import Field, field_validator
 
@@ -27,10 +27,15 @@ from automated_security_helper.utils.ui_theme import FOOTER_CREDIT
 from automated_security_helper.plugin_modules.ash_builtin.reporters.report_content_emitter import (
     SUMMARY_BELOW_THRESHOLD,
     SUMMARY_POLICY_NOT_GATING,
+    SUPPORT_LEVEL_LABELS,
+    SUPPORT_LEVEL_POLYFILLED,
+    SUPPORT_NOTICES_INTRO,
+    SUPPORT_PATH_GROUPS,
     ReportContentEmitter,
     coverage_shortfall_text,
     deduplicated_summary_text,
     refuse_negative_limit,
+    support_notice_rows,
 )
 from automated_security_helper.utils.display_text import escape_controls
 from automated_security_helper.core.unified_metrics import (
@@ -122,14 +127,60 @@ class TextReporterConfig(ReporterPluginConfigBase):
     options: TextReporterConfigOptions = TextReporterConfigOptions()
 
 
+def _support_notices_text(notices: list[dict[str, Any]]) -> list[str]:
+    """The CONFIGURATION SUPPORT section, as lines.
+
+    One entry per notice, worst first as the summary lists them: the level, the
+    sentence, what ASH found, the ways out on this machine and elsewhere, and the
+    link to the documentation. A group with no way out is left out, and so is a link
+    the notice has no address for. A polyfilled notice names no way out, so it is one
+    line. Each line is the results file's text and is shown whole, on one line, so a
+    control character or a CI command in it is written out and not acted on.
+    """
+    lines = ["CONFIGURATION SUPPORT", "---------------------", SUPPORT_NOTICES_INTRO]
+    for notice in notices:
+        label = SUPPORT_LEVEL_LABELS[notice["level"]].upper()
+        found = notice["found"]
+        link = notice["docs_link"]
+        if notice["level"] == SUPPORT_LEVEL_POLYFILLED:
+            line = f"- [{label}] {notice['message']}"
+            if found:
+                line += f" Found: {found}"
+            if link:
+                line += f" Details: {link}"
+            lines.append(str(shown_on_one_line(line)))
+            continue
+        lines.append(str(shown_on_one_line(f"- [{label}] {notice['message']}")))
+        if found:
+            lines.append(str(shown_on_one_line(f"    Found: {found}")))
+        for key, heading in SUPPORT_PATH_GROUPS:
+            if notice[key]:
+                lines.append(f"    {heading}:")
+                lines.extend(
+                    str(shown_on_one_line(f"      - {way_out}"))
+                    for way_out in notice[key]
+                )
+        if link:
+            lines.append(f"    Details: {link}")
+    lines.append("")
+    return lines
+
+
 def _coverage_sections(model: "AshAggregatedResults") -> list[str]:
     """The sections that say what the scan did not examine, as lines.
 
-    Inputs a scanner found and did not scan, stale content databases, and
-    converter inputs nobody read. No scanner status carries them, so they stay
-    in the report whether or not its summary tables are on.
+    The configuration the scan ran on when ASH supports it only in part, inputs
+    a scanner found and did not scan, stale content databases, and converter
+    inputs nobody read. No scanner status carries them, so they stay in the
+    report whether or not its summary tables are on.
     """
     lines: list[str] = []
+
+    # The run's own record of a configuration ASH supports only in part: it is
+    # the reason to read the rest of the report with care, so it comes first.
+    support_notices = support_notice_rows(model)
+    if support_notices:
+        lines.extend(_support_notices_text(support_notices))
 
     # See the matching section in the markdown reporter: no status value says
     # which input went unexamined.
@@ -320,7 +371,7 @@ class TextReporter(ReporterPluginBase[TextReporterConfig]):
         # Coverage facts no scanner row carries: they follow the summary's
         # tables when it is on and stand in its place when it is off.
         coverage_parts = _coverage_sections(model)
-        if self.config.options.include_summary:
+        if self._require_config().options.include_summary:
             text_parts.append("SUMMARY")
             text_parts.append("-------")
 
@@ -394,7 +445,7 @@ class TextReporter(ReporterPluginBase[TextReporterConfig]):
 
             # Add top hotspots (files with most findings)
             top_hotspots = emitter.get_top_hotspots(
-                self.config.options.top_hotspots_limit
+                self._require_config().options.top_hotspots_limit
             )
             if top_hotspots:
                 text_parts.append(f"Top {len(top_hotspots)} Hotspots:")
@@ -412,7 +463,7 @@ class TextReporter(ReporterPluginBase[TextReporterConfig]):
             text_parts.extend(coverage_parts)
 
         # Add findings table if enabled
-        if self.config.options.include_findings_table:
+        if self._require_config().options.include_findings_table:
             findings = emitter.get_findings_overview()
             if findings:
                 text_parts.append("FINDINGS OVERVIEW")
@@ -421,9 +472,9 @@ class TextReporter(ReporterPluginBase[TextReporterConfig]):
                 text_parts.append("")
 
         # Add detailed findings if enabled
-        if self.config.options.include_detailed_findings:
+        if self._require_config().options.include_detailed_findings:
             detailed_findings = emitter.get_detailed_findings(
-                self.config.options.max_detailed_findings
+                self._require_config().options.max_detailed_findings
             )
             if detailed_findings:
                 text_parts.append("DETAILED FINDINGS")
@@ -494,7 +545,7 @@ class TextReporter(ReporterPluginBase[TextReporterConfig]):
             # The list above is the actionable findings. A finding the project's
             # outcome left out is counted in the summary, so it is named here.
             left_out = emitter.get_policy_not_gating_findings(
-                self.config.options.max_detailed_findings
+                self._require_config().options.max_detailed_findings
             )
             # A limit of 0 lists none of them, yet the summary still counts
             # them, so the section and the note follow the count.

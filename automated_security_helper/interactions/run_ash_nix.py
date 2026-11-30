@@ -357,12 +357,29 @@ def nix_executable_for_this_run() -> str:
         # Deliberately an error rather than a fallback to local mode. Silently downgrading
         # is exactly how a run ends up with MISSING scanners and a clean-looking report,
         # which is the failure Nix mode exists to prevent.
+        #
+        # On Windows the refusal is the support register's row: Nix mode is not
+        # supported there, and the row names the ways out (WSL 2, the image, local
+        # mode) where this text sent the reader to install a tool that cannot work on
+        # that machine. The notice module is imported only here, when a refusal needs
+        # it, and answers None on any other host, or when the host cannot be read.
+        try:
+            from automated_security_helper.core.support_notices import (
+                nix_on_windows_text,
+            )
+
+            windows_text = nix_on_windows_text()
+        except Exception:
+            windows_text = None
         raise NixModeRefused(
-            "--mode nix requires Nix, which was not found on PATH. Install it from "
-            "https://nixos.org/download/ (Linux and macOS; on Windows use WSL2), or "
-            "choose a different --mode. ASH will not fall back to --mode local here, "
-            "because that would scan with whatever tools happen to be installed and "
-            "report the absent ones as MISSING."
+            windows_text
+            or (
+                "--mode nix requires Nix, which was not found on PATH. Install it from "
+                "https://nixos.org/download/ (Linux and macOS; on Windows use WSL2), or "
+                "choose a different --mode. ASH will not fall back to --mode local "
+                "here, because that would scan with whatever tools happen to be "
+                "installed and report the absent ones as MISSING."
+            )
         )
     return nix_executable
 

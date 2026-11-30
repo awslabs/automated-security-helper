@@ -1,0 +1,934 @@
+"""The support notices of one run: what they say, where they go, and when.
+
+The support register (``base/support_register.py``) declares each configuration ASH
+supports only in part and what ASH does there. This module is the one place a run
+turns a matched row into text:
+
+* An unsupported row, and a degraded row whose ``cli`` is true, is written straight to
+  stderr with ASH's own ``echo``, so ``--quiet``, ``--simple`` and ``--log-level ERROR``
+  cannot hide it. The same notice also goes to the run's log files in a one-line form
+  that holds no command.
+* Any other degraded row is one WARNING log record.
+* Every polyfilled row of one raise is named in one INFO log record.
+* Every notice but a row that says ``results=False`` is kept for the results
+  (:meth:`SupportNoticeSink.records`), in the shape ``metadata.support_notices`` holds.
+* A row prints once per run, whether it is raised at the start or where a decision is
+  made. The ids already shown are an input, so a caller that knows another process
+  showed them can leave them out.
+
+The upgrade paths a notice offers carry commands in the CLI text only. A command can
+name the interpreter by its path under the user's home, so it is never in a log record
+or in the results, which are shared. Each command is built from the Typer app's own
+declarations, so a renamed command or option changes the notice with no edit here. This
+module is in the engine layer, which does not import the CLI, so the CLI hands the
+declarations over (``cli/support_notice_commands.py``, registered when ``cli.main`` is
+imported). A run that did not start from the CLI app prints its notices without the
+commands that need them.
+
+This module imports nothing heavy at the top. The express client reaches it on a host
+without express, before the CLI is imported, and a scan binds its sink before polars is.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import contextvars
+import logging
+import shlex
+import threading
+from dataclasses import dataclass, replace
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+    Protocol,
+    cast,
+)
+
+if TYPE_CHECKING:
+    from automated_security_helper.base.support_register import (
+        Evaluation,
+        HostFacts,
+        Register,
+        UpgradePath,
+    )
+    from automated_security_helper.models.asharp_model import SupportNotice
+    from automated_security_helper.utils.host_facts import HostReading
+
+__all__ = [
+    "COMMAND_BUILDERS",
+    "CliDeclarations",
+    "Emitter",
+    "LogEmitter",
+    "SupportNoticeSink",
+    "check_start",
+    "command_lines",
+    "current_sink",
+    "docs_url",
+    "express_unavailable_text",
+    "found_for",
+    "installed_version",
+    "nix_on_windows_text",
+    "raise_row",
+    "register_cli_declarations",
+    "render_cli",
+    "render_log_line",
+    "render_polyfill_line",
+    "run_facts",
+    "run_support_notices",
+    "start_facts",
+]
+
+#: The rows this module words a Found line for, by id.
+_CPU_ROW = "host.cpu.below-polars-runtime"
+_PYTHON_ROW = "host.python.outside-requires"
+_EXPRESS_ROW = "host.express.unavailable"
+_NIX_ON_WINDOWS_ROW = "host.mode.nix-on-windows"
+
+#: What the refusal of Nix mode said before the register worded it. It stays as the
+#: ``Found:`` line of the Windows notice, without its install hint: that hint sends a
+#: Windows user to a tool that cannot work on that machine.
+_NIX_NOT_FOUND = (
+    "--mode nix requires Nix, which was not found on PATH. ASH will not fall back to "
+    "--mode local here, because that would scan with whatever tools happen to be "
+    "installed and report the absent ones as MISSING."
+)
+
+#: What a notice offers when the register has no path for the host it ran on.
+_NO_PATH = "No upgrade path is declared for this configuration."
+
+_THIS_MACHINE = "Upgrade paths on this machine:"
+_ELSEWHERE = "Upgrade paths elsewhere (another machine or operating system):"
+
+
+# ---------------------------------------------------------------------------
+# Where a notice goes
+# ---------------------------------------------------------------------------
+
+
+class Emitter(Protocol):
+    """The three places a notice can go. A test hands the sink one that records."""
+
+    def stderr(self, text: str) -> None:
+        """Write *text* to stderr whatever the log level is."""
+
+    def log(self, level: int, text: str) -> None:
+        """One log record, to the console and the log files at the run's levels."""
+
+    def log_file(self, level: int, text: str) -> None:
+        """One log record for the run's log files only, never the console."""
+
+
+class LogEmitter:
+    """The emitter of a real run: ASH's console echo and ASH's logger.
+
+    *logger* is the logger to write to, ASH's own when none is given. *write* replaces
+    the stderr writer, for a caller that has its own (the express client has no console
+    to echo through); it is given the text as it is.
+    """
+
+    def __init__(
+        self,
+        logger: logging.Logger | None = None,
+        write: Callable[[str], None] | None = None,
+    ) -> None:
+        self._logger = logger
+        self._write = write
+
+    def _the_logger(self) -> logging.Logger:
+        if self._logger is not None:
+            return self._logger
+        from automated_security_helper.utils.log import ASH_LOGGER
+
+        return ASH_LOGGER
+
+    def stderr(self, text: str) -> None:
+        if self._write is not None:
+            self._write(text)
+            return
+        from automated_security_helper.utils.console import echo
+
+        echo(text, err=True)
+
+    def log(self, level: int, text: str) -> None:
+        self._the_logger().log(level, text)
+
+    def log_file(self, level: int, text: str) -> None:
+        """Hand one record to the logger's file handlers and to nothing else.
+
+        The record is built and filtered as the logger would build and filter it, and
+        each file handler takes it at its own level and through its own filters (the
+        run-scope filter among them), so it reaches the log of this run and no other.
+        The console handler is not asked, which is the point: the same notice is
+        already on stderr in full.
+        """
+        logger = self._the_logger()
+        if logger.disabled or not logger.isEnabledFor(level):
+            return
+        filename, lineno, function, stack = logger.findCaller(False)
+        record = logger.makeRecord(
+            logger.name, level, filename, lineno, text, (), None, function, None, stack
+        )
+        if not logger.filter(record):
+            return
+        for handler in list(logger.handlers):
+            if (
+                isinstance(handler, logging.FileHandler)
+                and record.levelno >= handler.level
+            ):
+                handler.handle(record)
+
+
+# ---------------------------------------------------------------------------
+# What a notice says
+# ---------------------------------------------------------------------------
+
+
+def docs_url(docs: str) -> str:
+    """The link of a row's docs section, from the register's page-and-anchor form.
+
+    ``how-to/supported-configurations.md#host-cpu-below-polars-runtime`` is the section
+    ``host-cpu-below-polars-runtime`` of the page
+    ``<docs site>/how-to/supported-configurations/``. The register accepts that one page
+    for every row, so the page is written out here, where the docs-links check reads it
+    and reports it when the page moves, and the row supplies the anchor.
+    """
+    from automated_security_helper.core.constants import ASH_DOCS_URL
+
+    anchor = docs.partition("#")[2]
+    url = f"{ASH_DOCS_URL}/how-to/supported-configurations/"
+    return f"{url}#{anchor}" if anchor else url
+
+
+def installed_version(name: str) -> str | None:
+    """The version of the installed distribution *name*, or None when it has none."""
+    from importlib import metadata
+
+    try:
+        return metadata.version(name)
+    except Exception:
+        return None
+
+
+def _what_ash_does(row: Any) -> str:
+    """The last line of a notice: what ASH does in this configuration."""
+    behavior = row.behavior.value
+    if behavior == "refuses":
+        return "ASH stops here."
+    if behavior == "skips-scanner":
+        return f"{row.scope} is skipped."
+    if behavior == "scanner-missing":
+        return f"{row.scope} is not run."
+    if behavior == "scanner-error":
+        return f"{row.scope} reports an error."
+    return "The scan continues."
+
+
+def render_cli(evaluation: Evaluation, found: str | None = None) -> str:
+    """A notice as the CLI prints it, one line per sentence, ASCII.
+
+    The first line gives the level and the reason. ``Found:`` follows when the row
+    recorded what it found. The upgrade paths come in two groups, each left out when
+    it holds none: the ones that change this machine, each with the commands its
+    builder spells, and the ones elsewhere. A row with no offered path says so in place
+    of both groups. ``Details:`` is the row's docs section, and the last line says what
+    ASH does.
+    """
+    row = evaluation.row
+    lines = [f"ASH: {row.level.value} configuration: {row.message}"]
+    if found:
+        lines.append(f"  Found: {found}")
+    here = [path for path in evaluation.paths if path.kind.here]
+    elsewhere = [path for path in evaluation.paths if not path.kind.here]
+    if not here and not elsewhere:
+        lines.append(f"  {_NO_PATH}")
+    if here:
+        lines.append(f"  {_THIS_MACHINE}")
+        for path in here:
+            lines.append(f"    - {path.summary}")
+            lines.extend(
+                f"        {command}"
+                for command in command_lines(path, evaluation.facts)
+            )
+    if elsewhere:
+        lines.append(f"  {_ELSEWHERE}")
+        for path in elsewhere:
+            lines.append(f"    - {path.summary}")
+            lines.extend(
+                f"        {command}"
+                for command in command_lines(path, evaluation.facts)
+            )
+    lines.append(f"  Details: {docs_url(row.docs)}")
+    lines.append(f"  {_what_ash_does(row)}")
+    return "\n".join(lines)
+
+
+def render_log_line(evaluation: Evaluation) -> str:
+    """A notice as one log line: level, reason, the paths' summaries and the link.
+
+    It holds no command and no ``Found`` text, so it can go in a log file that is
+    shared.
+    """
+    row = evaluation.row
+    if evaluation.paths:
+        summaries = "; ".join(path.summary.rstrip(".") for path in evaluation.paths)
+        paths = f"Upgrade paths: {summaries}."
+    else:
+        paths = _NO_PATH
+    return (
+        f"{row.level.value} configuration: {row.message} {paths} "
+        f"Details: {docs_url(row.docs)}"
+    )
+
+
+def render_polyfill_line(evaluations: Iterable[Evaluation]) -> str:
+    """The one INFO line that names every polyfill in use, with each row's link."""
+    items = list(evaluations)
+    cells = "; ".join(
+        item.polyfill.cell if item.polyfill is not None else item.row.cell
+        for item in items
+    )
+    links = " ".join(docs_url(item.row.docs) for item in items)
+    return f"ASH: running with polyfills: {cells}. Details: {links}"
+
+
+# ---------------------------------------------------------------------------
+# The commands an upgrade path prints
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CliDeclarations:
+    """What a notice's commands read from the CLI, as the CLI gives it.
+
+    *root* builds a fresh click root of the Typer app, so a builder reads it without
+    changing the shared one. *scan_function* and *image_build_function* are the
+    functions that the scan command and the container build command run: a builder
+    finds a command by its function, so a renamed command is still found.
+    *container_group_name* is the name the app gives the group of container commands.
+    """
+
+    root: Callable[[], Any]
+    scan_function: Any
+    image_build_function: Any
+    container_group_name: str | None
+
+
+_CLI_DECLARATIONS: Callable[[], CliDeclarations] | None = None
+
+
+def register_cli_declarations(
+    provider: Callable[[], CliDeclarations] | None,
+) -> None:
+    """Take the CLI's declarations from *provider*, or take none with None.
+
+    This module is in the engine layer, which does not import the CLI, so the CLI
+    gives it *provider* when ``cli.main`` is imported, in
+    ``cli/support_notice_commands.py``. *provider* is called each time a command is
+    built, so it reads the app as it is then; until a command is built it imports
+    nothing.
+    """
+    global _CLI_DECLARATIONS
+    _CLI_DECLARATIONS = provider
+
+
+def _cli() -> CliDeclarations:
+    """The CLI's declarations now. Raises when the CLI has given none, which every
+    builder takes as a command it cannot build."""
+    if _CLI_DECLARATIONS is None:
+        raise LookupError("the CLI has not handed over its declarations")
+    return _CLI_DECLARATIONS()
+
+
+def _cli_root() -> Any:
+    """A fresh click root of the real Typer app. The builders read it, and a test
+    replaces this to plant a renamed option or command."""
+    return _cli().root()
+
+
+def _program_name(root: Any) -> str:
+    return getattr(root, "name", None) or "ash"
+
+
+def _callback_of(command: Any) -> Any:
+    callback = getattr(command, "callback", None)
+    return getattr(callback, "__wrapped__", callback)
+
+
+def _visible_command_for(
+    commands: dict[str, Any], function: Any
+) -> tuple[str, Any] | None:
+    """The shown command in *commands* that runs *function*, with its name.
+
+    Read from what is built already (``dict.items``), so a lazy command nobody asked
+    for is not imported to answer. A hidden command is a deprecated spelling, never the
+    one a notice should name.
+    """
+    for name, command in dict.items(commands):
+        if getattr(command, "hidden", False) or hasattr(command, "commands"):
+            continue
+        if _callback_of(command) is function:
+            return name, command
+    return None
+
+
+def _option_spelling(
+    command: Any, parameter: str, value: str
+) -> tuple[str, str] | None:
+    """The long spelling the command gives *parameter*, with *value*, or None.
+
+    None when the command has no such parameter, or when the parameter takes a closed
+    set of values and *value* is not one of them: a notice never prints a line the CLI
+    would refuse. A closed set is read from the parameter's type by its shape (a
+    ``choices`` list), because Typer carries its own copy of click's types, and the
+    installed click's ``Choice`` is not an instance of them.
+    """
+    for option in getattr(command, "params", ()):
+        if getattr(option, "name", None) != parameter:
+            continue
+        spellings = [name for name in option.opts if name.startswith("--")] or list(
+            option.opts
+        )
+        if not spellings:
+            return None
+        kind = option.type
+        choices = getattr(kind, "choices", None)
+        if choices is not None:
+            names = [str(choice) for choice in choices]
+            if getattr(kind, "case_sensitive", True):
+                accepted = value in names
+            else:
+                accepted = value.lower() in [name.lower() for name in names]
+            if not accepted:
+                return None
+        return spellings[0], value
+    return None
+
+
+def _command_line(root: Any, path: list[str], options: list[tuple[str, str]]) -> str:
+    """The program, the command path and each option with its value, as one line."""
+    tokens = [_program_name(root), *path]
+    for spelling, value in options:
+        tokens.extend([spelling, value])
+    return " ".join(shlex.quote(token) for token in tokens)
+
+
+def _scan_line(*wanted: tuple[str, str]) -> tuple[str, ...]:
+    """``ash scan`` with each wanted ``(parameter, value)`` as its option."""
+    scan_function = _cli().scan_function
+    root = _cli_root()
+    found = _visible_command_for(root.commands, scan_function)
+    if found is None:
+        return ()
+    name, command = found
+    options: list[tuple[str, str]] = []
+    for parameter, value in wanted:
+        spelled = _option_spelling(command, parameter, value)
+        if spelled is None:
+            return ()
+        options.append(spelled)
+    return (_command_line(root, [name], options),)
+
+
+def _container_build_line() -> tuple[str, ...]:
+    """``ash container build``, named by the group and the command the app declares."""
+    declarations = _cli()
+    group_name = declarations.container_group_name
+    if group_name is None:
+        return ()
+    root = _cli_root()
+    group = root.commands.get(group_name)
+    if group is None or not hasattr(group, "commands"):
+        return ()
+    found = _visible_command_for(group.commands, declarations.image_build_function)
+    if found is None:
+        return ()
+    return (_command_line(root, [group_name, found[0]], []),)
+
+
+def _compat_runtime_line(_facts: HostFacts) -> tuple[str, ...]:
+    """ASH's own install hint with polars' compatibility-runtime extra, at the polars
+    version ASH uses. Nothing when polars is not installed to read a version from."""
+    version = installed_version("polars")
+    if version is None:
+        return ()
+    from automated_security_helper.utils.ash_install import install_command
+
+    return (install_command(f"polars[rtcompat]=={version}"),)
+
+
+def _mode_line(mode: str) -> Callable[[HostFacts], tuple[str, ...]]:
+    def build(_facts: HostFacts) -> tuple[str, ...]:
+        from automated_security_helper.core.enums import RunMode
+
+        return _scan_line(("mode", RunMode(mode).value))
+
+    return build
+
+
+def _local_sandboxed_line(_facts: HostFacts) -> tuple[str, ...]:
+    from automated_security_helper.core.enums import RunMode, SandboxMode
+
+    return _scan_line(
+        ("mode", RunMode.local.value), ("sandbox", SandboxMode.auto.value)
+    )
+
+
+def _native_image_line(_facts: HostFacts) -> tuple[str, ...]:
+    return _container_build_line()
+
+
+#: The command builder of each upgrade path that names one, by the register's id.
+#: ``tests/unit/core/test_support_notice_commands.py`` holds this to the register's
+#: declarations and each command to the Typer app's parser.
+COMMAND_BUILDERS: dict[str, Callable[[HostFacts], tuple[str, ...]]] = {
+    "container-image": _mode_line("container"),
+    "mode-local": _mode_line("local"),
+    "mode-local-sandboxed": _local_sandboxed_line,
+    "native-image": _native_image_line,
+    "polars-compat-runtime": _compat_runtime_line,
+}
+
+
+def command_lines(path: UpgradePath, facts: HostFacts) -> tuple[str, ...]:
+    """The commands *path* offers on *facts*, built now, or none.
+
+    A path with no builder, a builder that cannot read what it needs and a builder that
+    raises all give none: a notice is still worth printing without its command.
+    """
+    builder = COMMAND_BUILDERS.get(path.command_builder or "")
+    if builder is None:
+        return ()
+    try:
+        return tuple(builder(facts))
+    except Exception:
+        return ()
+
+
+# ---------------------------------------------------------------------------
+# The sink
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Entry:
+    evaluation: Evaluation
+    raised: str
+    found: str | None
+
+
+class SupportNoticeSink:
+    """The notices of one run: each row once, with how it was shown.
+
+    *shown* is the ids a caller knows were shown already. A row in it is not printed
+    here but is still recorded for the results and still counts for the end-of-run line.
+    One lock covers the sink, because scanners raise rows from worker threads.
+    """
+
+    def __init__(
+        self, shown: Iterable[str] = (), emitter: Emitter | None = None
+    ) -> None:
+        self._lock = threading.RLock()
+        self._shown: set[str] = set(shown)
+        self._seen: set[str] = set()
+        self._entries: list[_Entry] = []
+        self._unsupported = False
+        self._emitter: Emitter = emitter if emitter is not None else LogEmitter()
+
+    @property
+    def shown(self) -> frozenset[str]:
+        """The row ids shown: the ones given, and the ones printed here."""
+        with self._lock:
+            return frozenset(self._shown)
+
+    @property
+    def unsupported_raised(self) -> bool:
+        """True once an unsupported row was raised, shown here or before."""
+        with self._lock:
+            return self._unsupported
+
+    def mark_shown(self, ids: Iterable[str]) -> None:
+        with self._lock:
+            self._shown.update(ids)
+
+    def raise_notices(
+        self,
+        evaluations: Iterable[Evaluation],
+        *,
+        raised: str,
+        found: Mapping[str, str] | None = None,
+    ) -> tuple[Evaluation, ...]:
+        """Raise *evaluations*, and return the ones printed by this call.
+
+        *raised* is ``start`` or ``decision``, and is kept with the record. *found* has
+        the text a row found, by row id. A row raised before is neither printed nor
+        recorded again, whatever moment it came at the second time.
+        """
+        found = found or {}
+        printed: list[Evaluation] = []
+        polyfilled: list[Evaluation] = []
+        with self._lock:
+            for evaluation in evaluations:
+                row = evaluation.row
+                if row.notify.value == "matrix":
+                    continue
+                if row.id not in self._seen:
+                    self._seen.add(row.id)
+                    self._entries.append(_Entry(evaluation, raised, found.get(row.id)))
+                if row.level.value == "unsupported":
+                    self._unsupported = True
+                if row.id in self._shown:
+                    continue
+                self._shown.add(row.id)
+                printed.append(evaluation)
+                if row.level.value == "polyfilled":
+                    polyfilled.append(evaluation)
+                elif row.cli_on_stderr:
+                    self._say(
+                        self._emitter.stderr, render_cli(evaluation, found.get(row.id))
+                    )
+                    self._say(
+                        self._emitter.log_file,
+                        logging.WARNING,
+                        render_log_line(evaluation),
+                    )
+                else:
+                    self._say(
+                        self._emitter.log, logging.WARNING, render_log_line(evaluation)
+                    )
+            if polyfilled:
+                self._say(
+                    self._emitter.log, logging.INFO, render_polyfill_line(polyfilled)
+                )
+        return tuple(printed)
+
+    @staticmethod
+    def _say(write: Callable[..., None], *arguments: Any) -> None:
+        """One write, which never stops the run: a notice is not worth a failed scan."""
+        try:
+            write(*arguments)
+        except Exception:
+            pass
+
+    def records(self) -> list[SupportNotice]:
+        """The notices for the results, in the order raised, as the model holds them.
+
+        A row that says ``results=False`` is left out. The model refuses a record whose
+        text names a path on this machine, and that refusal is raised here.
+        """
+        from automated_security_helper.models.asharp_model import (
+            SupportFactNameText,
+            SupportLevelText,
+            SupportNotice,
+            SupportRaisedText,
+            UpgradePathNotice,
+        )
+
+        with self._lock:
+            entries = [entry for entry in self._entries if entry.evaluation.row.results]
+        notices = []
+        for entry in entries:
+            row = entry.evaluation.row
+            # The model types these as closed lists of words. The register's own enums
+            # and fact names hold the same words (a test holds the two equal), and the
+            # model checks each one again when it builds the record.
+            notices.append(
+                SupportNotice(
+                    id=row.id,
+                    scope=row.scope,
+                    dimension=row.dimension,
+                    level=cast(SupportLevelText, row.level.value),
+                    behavior=row.behavior.value,
+                    message=row.message,
+                    polyfill=row.polyfill,
+                    found=entry.found,
+                    facts=cast(
+                        dict[SupportFactNameText, str], dict(entry.evaluation.matched)
+                    ),
+                    raised=cast(SupportRaisedText, entry.raised),
+                    docs=row.docs,
+                    paths=[
+                        UpgradePathNotice(
+                            id=path.id,
+                            group="this-machine" if path.kind.here else "elsewhere",
+                            kind=path.kind.value,
+                            summary=path.summary,
+                            docs=path.docs,
+                        )
+                        for path in entry.evaluation.paths
+                    ],
+                )
+            )
+        return notices
+
+
+# ---------------------------------------------------------------------------
+# The run's sink
+# ---------------------------------------------------------------------------
+
+_SINK: contextvars.ContextVar[SupportNoticeSink | None] = contextvars.ContextVar(
+    "ash_support_notice_sink", default=None
+)
+
+
+def current_sink() -> SupportNoticeSink | None:
+    """The sink of the run this code runs in, or None outside every run.
+
+    A thread that was not given a copy of the run's context has none, so a worker pool
+    runs its tasks in ``contextvars.copy_context()``, as the scan's own pools do.
+    """
+    return _SINK.get()
+
+
+@contextlib.contextmanager
+def run_support_notices(
+    shown: Iterable[str] = (), emitter: Emitter | None = None
+) -> Iterator[SupportNoticeSink]:
+    """Bind a sink to the run that is about to start, and take it off when it ends.
+
+    A run inside another run's context (the MCP server hosts several, and a library
+    caller may nest one) joins the sink already bound: one run prints each row once.
+    """
+    existing = _SINK.get()
+    if existing is not None:
+        existing.mark_shown(shown)
+        yield existing
+        return
+    sink = SupportNoticeSink(shown=shown, emitter=emitter)
+    token = _SINK.set(sink)
+    try:
+        yield sink
+    finally:
+        _SINK.reset(token)
+
+
+# ---------------------------------------------------------------------------
+# Raising rows
+# ---------------------------------------------------------------------------
+
+
+def _the_sink(sink: SupportNoticeSink | None) -> SupportNoticeSink:
+    """*sink*, else the run's, else a sink of its own that prints as a run does."""
+    if sink is not None:
+        return sink
+    bound = current_sink()
+    return bound if bound is not None else SupportNoticeSink()
+
+
+def start_facts(
+    reading: HostReading,
+    *,
+    run_mode: str = "local",
+    sandbox_mode: str = "off",
+    express_requested: str = "no",
+) -> HostFacts:
+    """The facts the start rows match on: the host's reading and the run's own choices."""
+    from automated_security_helper.base.support_register import HostFacts, settle
+    from automated_security_helper.utils.host_facts import fact_tokens
+
+    return settle(
+        HostFacts(
+            **fact_tokens(reading),
+            os_release=reading.os_release,
+            run_mode=run_mode,
+            sandbox_mode=sandbox_mode,
+            express_requested=express_requested,
+        )
+    )
+
+
+def run_facts(
+    run_mode: str,
+    *,
+    sandbox_mode: str = "off",
+    express_requested: str = "no",
+) -> HostFacts:
+    """The facts a row matches on where a site other than the start check raises it:
+    this host as the reader answers, with the run's own choices on it.
+
+    The reader answers ``unknown`` for what it cannot read and does not raise, but a
+    notice is not worth losing to a reader that does. The facts are then the
+    register's reference host, a supported one, with the same choices on it, so a row
+    about the run's own choices (the container sandbox, the express flag) still
+    matches and a row about the host never does.
+    """
+    from automated_security_helper.base import support_register
+
+    try:
+        from automated_security_helper.utils import host_facts
+
+        return start_facts(
+            host_facts.read_host_facts(),
+            run_mode=run_mode,
+            sandbox_mode=sandbox_mode,
+            express_requested=express_requested,
+        )
+    except Exception:
+        return support_register.settle(
+            replace(
+                support_register.REFERENCE_FACTS,
+                run_mode=run_mode,
+                sandbox_mode=sandbox_mode,
+                express_requested=express_requested,
+            )
+        )
+
+
+def _flag_phrase(flags: tuple[str, ...]) -> str:
+    if len(flags) == 1:
+        return f"{flags[0]} is missing"
+    return f"{', '.join(flags[:-1])} and {flags[-1]} are missing"
+
+
+def found_for(evaluation: Evaluation, reading: HostReading) -> str | None:
+    """What a row found on this host, for the rows that can say, or None.
+
+    The processor row names the instructions the host lacks and the runtime polars
+    loaded. The Python row names the interpreter's version and the range ASH declares.
+    The rest have nothing to add to their reason.
+    """
+    row_id = evaluation.row.id
+    if row_id == _CPU_ROW:
+        flags = tuple(reading.cpu_missing_flags)
+        if not flags:
+            return None
+        distribution = (
+            f"polars-{reading.polars_runtime}"
+            if reading.polars_runtime in ("runtime-32", "runtime-64")
+            else None
+        )
+        version = installed_version(distribution) if distribution else None
+        which = f" ({distribution} {version})" if distribution and version else ""
+        return f"{_flag_phrase(flags)}{which}."
+    if row_id == _PYTHON_ROW:
+        version, requires = reading.python_version, reading.requires_python
+        if version == "unknown":
+            return None
+        if requires == "unknown":
+            return f"Python {version}."
+        return f"Python {version}; ASH declares {requires}."
+    return None
+
+
+def check_start(
+    run_mode: str,
+    *,
+    sandbox_mode: str = "off",
+    reading: HostReading | None = None,
+    register: Register | None = None,
+    sink: SupportNoticeSink | None = None,
+) -> tuple[Evaluation, ...]:
+    """Raise the start rows this host matches, and return the ones printed.
+
+    The check reads the host once (no process, no network, no polars import) and runs
+    before any mode does, so a polars crash on import comes after the text. It never
+    stops a scan: a reader or a register that raises raises no notice. A row that
+    refuses is left to the code that refuses, which words the refusal from the row.
+    """
+    try:
+        from automated_security_helper.base import support_register
+
+        if reading is None:
+            from automated_security_helper.utils import host_facts
+
+            reading = host_facts.read_host_facts()
+        facts = start_facts(reading, run_mode=run_mode, sandbox_mode=sandbox_mode)
+        rows = register if register is not None else support_register.REGISTER
+        evaluations = [
+            item
+            for item in rows.evaluate(
+                facts, "ash", notify=support_register.Notify.START
+            )
+            if item.row.behavior is not support_register.Behavior.REFUSES
+        ]
+        if not evaluations:
+            return ()
+        found = {
+            item.row.id: text
+            for item in evaluations
+            if (text := found_for(item, reading)) is not None
+        }
+        return _the_sink(sink).raise_notices(evaluations, raised="start", found=found)
+    except Exception:
+        return ()
+
+
+def raise_row(
+    row_id: str,
+    facts: HostFacts,
+    *,
+    found: str | None = None,
+    raised: str = "decision",
+    sink: SupportNoticeSink | None = None,
+    register: Register | None = None,
+) -> bool:
+    """Raise one row where a decision is made, and say whether this call printed it.
+
+    False when the facts do not match the row, when the row was shown before, and when
+    the register cannot answer. With no run sink bound the notice still prints, once.
+    """
+    try:
+        from automated_security_helper.base import support_register
+
+        rows = register if register is not None else support_register.REGISTER
+        row = rows.row(row_id)
+        matched = [
+            item for item in rows.evaluate(facts, row.scope) if item.row.id == row_id
+        ]
+        if not matched:
+            return False
+        printed = _the_sink(sink).raise_notices(
+            matched, raised=raised, found={row_id: found} if found else None
+        )
+        return bool(printed)
+    except Exception:
+        return False
+
+
+def _evaluation_of(row_id: str, facts: HostFacts) -> Evaluation | None:
+    from automated_security_helper.base import support_register
+
+    for item in support_register.REGISTER.evaluate(
+        facts, "ash", notify=support_register.Notify.START
+    ):
+        if item.row.id == row_id:
+            return item
+    return None
+
+
+def express_unavailable_text() -> str | None:
+    """Row ``host.express.unavailable`` as the CLI prints it, or None when it cannot.
+
+    For the express client on a host without express, when express was asked for by
+    name: the cold run that follows then prints no second copy of it.
+    """
+    try:
+        facts = replace(
+            run_facts("local", express_requested="yes"), express_available="no"
+        )
+        evaluation = _evaluation_of(_EXPRESS_ROW, facts)
+        return render_cli(evaluation) if evaluation is not None else None
+    except Exception:
+        return None
+
+
+def nix_on_windows_text() -> str | None:
+    """The refusal of Nix mode on Windows as the CLI prints it, from row
+    ``host.mode.nix-on-windows``, or None on any other host.
+
+    Called where ``nix`` is not found: the host is then asked whether it is Windows, and
+    only on Windows is the text the row's. Anywhere else the refusal keeps its own text.
+    The sentences the refusal said before are the ``Found:`` line, minus the install
+    hint, which sends a Windows user to a tool that cannot work on that machine.
+    """
+    try:
+        facts = run_facts("nix")
+        evaluation = _evaluation_of(_NIX_ON_WINDOWS_ROW, facts)
+        if evaluation is None:
+            return None
+        return render_cli(evaluation, found=_NIX_NOT_FOUND)
+    except Exception:
+        return None

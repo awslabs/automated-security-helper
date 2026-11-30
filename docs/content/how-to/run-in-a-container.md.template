@@ -311,9 +311,11 @@ To sandbox each scanner, scan with `--mode local --sandbox <mode>`. `./ash` refu
 
 A `sandbox.mode` from a config file or `--config-overrides` is not refused, so one config
 file serves local and container scans. The scan inside the container gets
-`sandbox.mode=off` as its last override, and `ash scan --mode container` logs a warning
-that names the mode, such as `The scanner sandbox (bwrap, from sandbox.mode in a config
-file, --config-overrides or the operator's config) is not applied in container mode`.
+`sandbox.mode=off` as its last override, and `ash scan --mode container` prints a notice
+on stderr that names the mode, such as `The per-scanner sandbox is not applied in
+container mode, so the container is the only boundary around the scanners.` followed by
+`Found: the scanner sandbox was asked for (bwrap, from sandbox.mode in a config file,
+--config-overrides or the operator's config)`.
 The mode can come from `--config-overrides`, the config file, a workspace project's
 config, or a trusted config whose mode applies under a repository's own: an operator
 `--config` under a workspace project's config, or `ASH_CONFIG` under an in-tree
