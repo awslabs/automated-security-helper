@@ -410,6 +410,26 @@ def _link(root: Path, rel: str, leads_to: Path) -> Path:
     return link
 
 
+def _spell_link_as(monkeypatch, link: Path, spelling: Path) -> None:
+    """Make ``os.path.realpath`` spell ``link`` as ``spelling``, and nothing else.
+
+    A directory can have a path that ``realpath`` does not fold into its own: a second
+    path to it, such as a bind mount, or its name in another case on a
+    case-insensitive volume. A test cannot make either on every platform, so the one
+    lookup the scanner makes of the link is changed. The link stays what it is, a link
+    to the directory, and by device and inode it still leads there.
+    """
+    real_realpath = os.path.realpath
+    named = os.fspath(link)
+
+    def realpath(path, *args, **kwargs):
+        if os.fspath(path) == named:
+            return os.fspath(spelling)
+        return real_realpath(path, *args, **kwargs)
+
+    monkeypatch.setattr(ks.os.path, "realpath", realpath)
+
+
 def _the_copy(fake: FakeKics) -> Dict[str, Any]:
     """What the copy KICS was run in held when it ran: ``files`` and ``links``."""
     assert len(fake.copies) == 1, "KICS was run once"
@@ -1663,6 +1683,100 @@ class TestLinksInsideTheTree:
         output = tree / ".ash" / "ash_output"
         (output / "scanners").mkdir(parents=True)
         _link(output, "scanners/self", tree)
+        scanner = _scanner(tree, tmp_path, output_dir=output)
+        fake = FakeKics()
+
+        with caplog.at_level(logging.WARNING):
+            _run(scanner, fake, monkeypatch)
+
+        copy = _the_copy(fake)
+        assert list(copy["files"]) == ["main.tf"]
+        assert copy["links"] == []
+        assert _listed(scanner) == {}
+        assert _warnings(caplog) == []
+
+    @pytest.mark.parametrize(
+        "second_path",
+        [True, False],
+        ids=["a second path to the directory", "the directory's name in another case"],
+    )
+    def test_a_link_to_the_scanned_directory_is_judged_by_identity_not_spelling(
+        self, tree, tmp_path, kics_install, monkeypatch, caplog, second_path
+    ):
+        """A second path to the directory (a bind mount) or its name in another case on
+        a case-insensitive volume is not the spelling ``realpath`` gives the directory.
+        A link that leads there still leads to the directory itself: everything below it
+        is in the copy, so it leaves nothing out."""
+        (tree / "deploy").mkdir()
+        (tree / "deploy" / "stack.yaml").write_text("Resources: {}\n", encoding="utf-8")
+        link = tree / "same"
+        link.symlink_to(tree, target_is_directory=True)
+        if second_path:
+            spelling = tmp_path / "second-path"
+            spelling.symlink_to(tree, target_is_directory=True)
+        else:
+            spelling = tree.parent / tree.name.upper()
+        _spell_link_as(monkeypatch, link, spelling)
+        assert os.path.realpath(link) != os.path.realpath(tree), "the spellings differ"
+        assert os.path.samefile(link, tree), "the link still leads to the directory"
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeKics()
+
+        with caplog.at_level(logging.WARNING):
+            report = _run(scanner, fake, monkeypatch)
+
+        copy = _the_copy(fake)
+        assert sorted(copy["files"]) == ["deploy/stack.yaml", "main.tf"]
+        assert copy["links"] == []
+        assert _listed(scanner) == {
+            "same": (
+                "a link to a directory inside the scanned directory; KICS scans the "
+                "files below that directory at their own paths, not under this name"
+            )
+        }
+        assert _warnings(caplog) == [], "nothing was left unscanned"
+        assert _findings(report) == POSITIVE_EXPECTED
+
+    def test_only_the_link_above_is_named_when_another_is_spelled_apart(
+        self, tree, tmp_path, kics_install, monkeypatch, caplog
+    ):
+        """A link that leads to the scanned directory is counted, whatever spelling
+        ``realpath`` gives it. One to the directory above is another directory, so it
+        leaves the tree and is named."""
+        same = tree / "same"
+        same.symlink_to(tree, target_is_directory=True)
+        (tree / "parent").symlink_to("..", target_is_directory=True)
+        second = tmp_path / "second-path"
+        second.symlink_to(tree, target_is_directory=True)
+        _spell_link_as(monkeypatch, same, second)
+        scanner = _scanner(tree, tmp_path)
+
+        with caplog.at_level(logging.WARNING):
+            _run(scanner, FakeKics(), monkeypatch)
+
+        listed = _listed(scanner)
+        assert set(listed) == {"same", "parent"}
+        assert listed["same"].startswith("a link to a directory inside the scanned")
+        assert listed["parent"].startswith("link leaves the scanned tree"), listed
+        (warning,) = _warnings(caplog)
+        assert "'parent'" in warning
+        assert "'same'" not in warning
+        assert "1 input of the directory was left out of the copy" in warning
+        assert "One link inside the directory was scanned at its target's path." in (
+            warning
+        )
+
+    def test_a_link_spelled_apart_under_ashs_output_directory_is_not_listed(
+        self, tree, tmp_path, kics_install, monkeypatch, caplog
+    ):
+        """Like any link to the scanned directory, it is named only outside ASH's
+        output directory, where the copy leaves out the rest."""
+        output = tree / ".ash" / "ash_output"
+        (output / "scanners").mkdir(parents=True)
+        link = _link(output, "scanners/self", tree)
+        second = tmp_path / "second-path"
+        second.symlink_to(tree, target_is_directory=True)
+        _spell_link_as(monkeypatch, link, second)
         scanner = _scanner(tree, tmp_path, output_dir=output)
         fake = FakeKics()
 
