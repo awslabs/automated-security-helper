@@ -568,8 +568,10 @@ class ConfigLinter:
         located = {advice(i) for i in result.issues if i.path and advice(i)}
         result.issues = [i for i in result.issues if i.path or advice(i) not in located]
 
-    #: The issue categories whose fixer edits one entry of
-    #: ``global_settings.suppressions``; their issues carry ``entry_id``.
+    #: The issue categories whose fixer edits one entry of the suppressions list
+    #: (``global_settings.suppressions``, under the spelling of the section the
+    #: file writes: ``_suppressions_as_the_file_spells``); their issues carry
+    #: ``entry_id``.
     _SUPPRESSION_FIX_CATEGORIES = frozenset(
         {
             LintCategory.SUPPRESSION_LINE_RANGE,
@@ -1922,6 +1924,49 @@ class ConfigLinter:
     _SUPPRESSION_KEYS: Tuple[str, ...] = ("global_settings", "suppressions")
 
     @classmethod
+    def _located_suppressions(
+        cls, config_data: Any
+    ) -> Optional[Tuple[Tuple[str, ...], List[Any]]]:
+        """Where ``config_data`` holds its suppressions, and the list there.
+
+        The keys are the ones the file writes (``_as_the_file_spells``), so a
+        section written ``global-settings`` is found as ``global_settings`` is.
+        The list is the one ``config_data`` holds, not a copy. None when the
+        file holds no list there.
+
+        Lint walks this list (``_check_suppression_issues``) and the fixers of
+        its issues edit the same one (``_suppressions_as_the_file_spells``), so
+        a fix lands in the entry the issue is about and leaves the key the file
+        wrote as it is.
+        """
+        located = cls._as_the_file_spells(config_data, cls._SUPPRESSION_KEYS)
+        if not located:
+            return None
+        spelled = located[0]
+        entries: Any = config_data
+        for key in spelled:
+            entries = entries.get(key) if isinstance(entries, dict) else None
+        if not isinstance(entries, list):
+            return None
+        return spelled, entries
+
+    @classmethod
+    def _suppressions_as_the_file_spells(cls, config_data: Any) -> List[Any]:
+        """The suppressions list lint walked, for the fixers of a suppression
+        issue (``_SUPPRESSION_FIX_CATEGORIES``): the list itself, so an edit
+        reaches ``config_data``. Empty when the file holds none.
+
+        ``_suppressions_of`` stays the reading of the unused-suppression flow:
+        it takes the list under the key ``global_settings`` as written, which
+        is the key ``--fix-unused`` edits in the text
+        (``_locate_suppressions_list``), and an issue is marked fixable by the
+        entries it finds (``_own_suppression_ids``). What that flow offers and
+        what it edits are one list.
+        """
+        located = cls._located_suppressions(config_data)
+        return located[1] if located else []
+
+    @classmethod
     def _check_suppression_issues(
         cls, config_data: Dict[str, Any], result: LintResult, shown_data: Any = None
     ) -> None:
@@ -1929,25 +1974,19 @@ class ConfigLinter:
 
         The suppressions are found where the file writes them: under the keys
         the loader reads as ``global_settings`` and ``suppressions``
-        (``_as_the_file_spells``), and a message names each entry by those keys
-        (``_shown_keys``).
+        (``_located_suppressions``, through ``_as_the_file_spells``), and a
+        message names each entry by those keys (``_shown_keys``). The fixers of
+        these issues read the same list (``_suppressions_as_the_file_spells``).
 
         ``shown_data`` is the copy of ``config_data`` a message quotes
         (``lint``); None quotes ``config_data``.
         """
         cls._check_ignore_path_expirations(config_data, result, shown_data)
 
-        located = cls._as_the_file_spells(config_data, cls._SUPPRESSION_KEYS)
-        if not located:
+        located = cls._located_suppressions(config_data)
+        if located is None:
             return
-        spelled = located[0]
-        suppressions: Any = config_data
-        for key in spelled:
-            suppressions = (
-                suppressions.get(key) if isinstance(suppressions, dict) else None
-            )
-        if not isinstance(suppressions, list):
-            return
+        spelled, suppressions = located
         shown_suppressions = cls._shown_entries(suppressions, shown_data, spelled)
         shown_keys = cls._shown_keys(result.file_references, spelled)
 
@@ -3533,7 +3572,7 @@ class ConfigLinter:
         loaded: Optional[List[Tuple[Any, Optional[str]]]] = None,
     ) -> bool:
         """Fix a suppression with line_start but missing line_end."""
-        suppressions = cls._suppressions_of(config_data)
+        suppressions = cls._suppressions_as_the_file_spells(config_data)
         idx = cls._suppression_index_for(suppressions, issue, loaded)
         if idx is None:
             return False
@@ -3589,13 +3628,15 @@ class ConfigLinter:
     ) -> List[Tuple[Any, Optional[str]]]:
         """The suppressions list as loaded, each entry with its id as loaded.
 
-        Taken once, before any fixer runs, so the fixers resolve their entries
-        against the ids lint recorded, not against entries other fixers have
-        changed since (a changed entry has a different id).
+        The list is the one lint walked (``_suppressions_as_the_file_spells``),
+        wherever the file writes it. Taken once, before any fixer runs, so the
+        fixers resolve their entries against the ids lint recorded, not against
+        entries other fixers have changed since (a changed entry has a
+        different id).
         """
         return [
             (entry, cls._entry_id_of(entry))
-            for entry in cls._suppressions_of(config_data)
+            for entry in cls._suppressions_as_the_file_spells(config_data)
         ]
 
     @classmethod
@@ -3670,7 +3711,7 @@ class ConfigLinter:
         loaded: Optional[List[Tuple[Any, Optional[str]]]] = None,
     ) -> bool:
         """Collapse a multi-line suppression reason onto a single line."""
-        suppressions = cls._suppressions_of(config_data)
+        suppressions = cls._suppressions_as_the_file_spells(config_data)
         idx = cls._suppression_index_for(suppressions, issue, loaded)
         if idx is None:
             return False
@@ -3700,7 +3741,7 @@ class ConfigLinter:
         loaded: Optional[List[Tuple[Any, Optional[str]]]] = None,
     ) -> bool:
         """Remove an expired suppression."""
-        suppressions = cls._suppressions_of(config_data)
+        suppressions = cls._suppressions_as_the_file_spells(config_data)
         idx = cls._suppression_index_for(suppressions, issue, loaded)
         if idx is None:
             return False
