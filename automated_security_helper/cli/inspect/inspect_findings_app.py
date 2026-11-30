@@ -971,11 +971,12 @@ def _summary_line(findings: list) -> Text:
     reaches it - and listed with the vetted text builders so the markup guard
     can hold every widget to them. A result that states no finding (kind pass,
     notApplicable or informational, with nothing in it that reports a problem)
-    is counted as information alone: never active, in no severity and never
-    suppressed.
+    is counted as information alone: never active and in no severity. The
+    information figure names how many of those a suppression accepted, as in
+    ``2 information (1 suppressed)``; the suppressed figure counts findings alone.
     """
     summary = Text()
-    information = sum(1 for finding in findings if _states_no_finding(finding))
+    information = [finding for finding in findings if _states_no_finding(finding)]
     counted = [finding for finding in findings if not _states_no_finding(finding)]
     active = [finding for finding in counted if not finding.get("suppressed")]
     summary.append(f"{len(active)} active", style=f"bold {COLORS['foreground']}")
@@ -988,7 +989,11 @@ def _summary_line(findings: list) -> Text:
     if suppressed_count:
         summary.append(f"  ·  {suppressed_count} suppressed", style=COLORS["muted"])
     if information:
-        summary.append(f"  ·  {information} information", style=COLORS["muted"])
+        figure = f"  ·  {len(information)} information"
+        held = sum(1 for finding in information if finding.get("suppressed"))
+        if held:
+            figure += f" ({held} suppressed)"
+        summary.append(figure, style=COLORS["muted"])
     return summary
 
 

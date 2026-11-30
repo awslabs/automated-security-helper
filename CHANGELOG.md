@@ -122,7 +122,10 @@
   Such a result is left out of the exit-code gate, of the `--min-severity` check and of a
   workspace project's verdict. It is left out of every count: the per-scanner and summary
   counts, the suppressed count included (so a suppressed result that states no finding is
-  in no suppressed figure), the counts the MCP server reports (the actionable view of a
+  in no suppressed figure; `ash inspect findings` names how many are suppressed beside
+  its information figure, as in `2 information (1 suppressed)`, and the scan summary
+  prints a line for each scanner that holds such results), the counts the MCP server
+  reports (the actionable view of a
   scan's results and its recounts under the `scanners` and `severities` filters, the
   progress of a scan and the summary of a completed one), and the counts of a workspace
   run (a project's `finding_count` and `policy_origin_finding_count`, and the per-scanner
