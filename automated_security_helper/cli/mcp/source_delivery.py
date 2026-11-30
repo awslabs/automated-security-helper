@@ -42,8 +42,9 @@ Two more bound all the session workspaces under the workspace root together:
 * ``_MAX_TOTAL_WORKSPACE_BYTES`` — bytes held in them together (default 8 GiB)
 
 The byte bound counts what the workspaces hold on disk and the room that deliveries
-under way have set aside and not yet written, so deliveries that start together cannot
-pass it together (``_SERVER_BYTES_LOCK``).
+under way have set aside until their trees are in place, so deliveries that start
+together cannot pass it together (``_SERVER_BYTES_LOCK``). A root, or a directory in it,
+that cannot be read refuses the delivery; what it holds is not read as nothing.
 
 Workspace root resolution order:
 
@@ -647,10 +648,11 @@ _WORKSPACE_CREATION_LOCK = threading.Lock()
 _SERVER_BYTES_LOCK = threading.Lock()
 
 #: The room each delivery under way keeps in the server's bound, by a token made for that
-#: delivery: a clone's largest tree or a zip's extraction, until its bytes are written or
-#: it fails. Read and changed under ``_SERVER_BYTES_LOCK``. What the delivery has already
-#: written is on disk and is counted there as well, so the bound errs on the safe side
-#: while a delivery runs. An upload spans many calls and keeps its room on disk instead
+#: delivery: a clone's largest tree or a zip's extraction, until its tree is in place and
+#: the tree it replaced is deleted, or it fails. Read and changed under
+#: ``_SERVER_BYTES_LOCK``. What the delivery has already written is on disk and is
+#: counted there as well, so the bound errs on the safe side while a delivery runs. An
+#: upload spans many calls and keeps its room on disk instead
 #: (:func:`_session_workspace_bytes`), which follows it through the end of its session,
 #: the TTL sweep and a clear without a call to release it. The ledger is not kept per
 #: workspace root: a process serves one, and a second one used in the same process would
@@ -665,27 +667,48 @@ _INCOMING_DIR_NAME = "incoming"
 _PARTIAL_UPLOAD_SUFFIX = ".zip.part"
 
 
-def _is_a_session_workspace(entry: "os.DirEntry[str]") -> bool:
+def _is_a_session_workspace(entry: "os.DirEntry[str]", *, strict: bool = False) -> bool:
     """Whether ``entry`` is a directory the server made as a session's workspace.
 
     A real directory, not a link, that carries the session marker as a regular file:
     what the TTL sweep asks of a directory before it removes it.
+
+    An entry that is gone, or no longer a directory, is not one. Nor is an entry that
+    cannot be read for another reason (a directory this process cannot search, a failing
+    disk), unless ``strict``: the count of bytes asks for that, because a workspace read
+    as no workspace leaves its bytes out of a bound that is there to count them.
+
+    Raises:
+        OSError: only when ``strict``, when the entry cannot be read for any reason but
+            being gone.
     """
     try:
         if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
             return False
         marker = os.lstat(os.path.join(entry.path, SESSION_MARKER))
+    except (FileNotFoundError, NotADirectoryError):
+        return False
     except OSError:
+        if strict:
+            raise
         return False
     return stat.S_ISREG(marker.st_mode)
 
 
 def _is_what_a_delete_left(entry: "os.DirEntry[str]") -> bool:
     """Whether ``entry`` is a directory under the hidden name an ended session's
-    workspace is renamed to before it is deleted, which may have lost its marker."""
+    workspace is renamed to before it is deleted, which may have lost its marker.
+
+    Only the byte count asks, so it reads as :func:`_is_a_session_workspace` does when
+    strict: an entry that is gone is not one, and one that cannot be read for another
+    reason raises.
+
+    Raises:
+        OSError: when the entry cannot be read for any reason but being gone.
+    """
     try:
         return is_a_deleting_name(entry.name) and entry.is_dir(follow_symlinks=False)
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return False
 
 
@@ -729,14 +752,15 @@ def _session_workspace_bytes(root: Path, *, stop_after: int) -> int:
     to stop at the first directory.
 
     Raises:
-        OSError: when ``root``, or a directory or file under it, cannot be read for any
-            reason but being gone (no descriptor left, a permission that changed, a failing
-            disk). A figure that read what it could not list as empty would switch the
-            bound off in exactly the conditions it is there for, so the delivery that
-            asked is refused instead (:func:`_refuse_past_the_server_bound`). That is an
-            availability cost taken on purpose: a directory this process cannot read
-            refuses every delivery until its session ends or is swept, and the log names
-            it. A ``root`` that does not exist yet holds nothing.
+        OSError: when ``root``, or a workspace, directory or file under it, cannot be read
+            for any reason but being gone (no descriptor left, a permission that changed,
+            a failing disk). A figure that read what it could not list as empty, or took a
+            workspace it could not search for no workspace, would switch the bound off in
+            exactly the conditions it is there for, so the delivery that asked is refused
+            instead (:func:`_refuse_past_the_server_bound`). That is an availability cost
+            taken on purpose: a directory this process cannot read refuses every delivery
+            until its session ends or is swept, and the log names it. A ``root`` that does
+            not exist yet holds nothing.
     """
     # (directory, whether it is a session workspace, whether it is a workspace's
     # ``incoming/``). What an ended session's delete left is a workspace no longer.
@@ -744,7 +768,7 @@ def _session_workspace_bytes(root: Path, *, stop_after: int) -> int:
     try:
         with os.scandir(root) as entries:
             for entry in entries:
-                if _is_a_session_workspace(entry):
+                if _is_a_session_workspace(entry, strict=True):
                     pending.append((entry.path, True, False))
                 elif _is_what_a_delete_left(entry):
                     pending.append((entry.path, False, False))
@@ -879,6 +903,12 @@ def _room_in_the_server_bound(root: Path, adding: int, what: str) -> Iterator[No
     written, failed or interrupted. What the delivery has written meanwhile is on disk and
     counted there as well, which makes the bound err on the safe side until it ends.
 
+    The block ends after the tree is in place and the one it replaced is deleted, not
+    when the tree is written. A scan that lists a session's directory before the staged
+    tree is renamed into place, and reaches it after, finds it under neither name and
+    reads the workspaces one tree short: the room kept for the tree is what counts it
+    until the delivery has ended.
+
     Raises:
         ServerWorkspaceLimitError: as :func:`_refuse_past_the_server_bound`, before the
             block runs.
@@ -905,6 +935,11 @@ def _admitting_the_first_chunk(root: Path) -> Iterator[None]:
     may grow to (:func:`_session_workspace_bytes`), so the room is held by the file and
     needs no entry in ``_SERVER_BYTES_RESERVED``; and the check and the file are one step,
     so uploads that start together are admitted one at a time.
+
+    A first chunk sent while that upload's own earlier ``.zip.part``, or its earlier
+    ``.zip``, is still in ``incoming/`` is charged for that file on disk and for its own
+    room, so a re-sent upload may need twice the room it will use: the bound errs on the
+    side of refusing.
 
     Raises:
         ServerWorkspaceLimitError: as :func:`_refuse_past_the_server_bound`, before the
@@ -3427,6 +3462,10 @@ def _finalize_zip_upload(
 
     swapped = False
     replaced: Optional[Path] = None
+    # The room the extraction keeps in the server's bound. It is taken once the archive
+    # has been validated, and given back by the ``finally`` below, whichever way the
+    # delivery ends, after the replaced tree is deleted or the staging directory is gone.
+    room = contextlib.ExitStack()
     try:
         # Pre-extraction validation pass: walk the namelist and the zipinfo
         # list, rejecting absolute paths, traversal components, oversize totals,
@@ -3495,13 +3534,17 @@ def _finalize_zip_upload(
             # Validation passed. The tree this unpacks lands beside whatever the
             # session already holds (its previous tree stays until the swap), so the
             # server's bound is read now, before anything is written, and the room the
-            # tree may take is kept for it until it is written, however that ends. A
+            # tree may take is kept for it until it is in place and the tree it replaced
+            # is deleted, however that ends, as a clone's is: a scan that straddles the
+            # renames of the swap reads the tree short (_room_in_the_server_bound). A
             # refusal here keeps the uploaded zip and the previous tree, as a failed swap
             # does: the same finalize can be sent again once there is room.
-            with _room_in_the_server_bound(
-                root, total_uncompressed, "extracting this zip"
-            ):
-                zf.extractall(staging)
+            room.enter_context(
+                _room_in_the_server_bound(
+                    root, total_uncompressed, "extracting this zip"
+                )
+            )
+            zf.extractall(staging)
 
         # Swap (_swap_into_place). The window in which neither tree is in place is
         # the rename of the staged tree into place (two renames when nothing refuses
@@ -3511,16 +3554,20 @@ def _finalize_zip_upload(
         # tree, and the record that names it, as they were.
         replaced = _swap_into_place(staging, target, session_dir, "extracted")
         swapped = True
+        _set_session_source_dir(session_id, target, workspace_root=workspace_root)
+        if replaced is not None:
+            # The new tree is in place and recorded; what is left of the old one is
+            # session scratch that the next delivery, clear_source or the end of the
+            # session removes.
+            _delete_replaced_tree(replaced)
     finally:
-        if not swapped:
-            _discard_staging(staging)
-
-    _set_session_source_dir(session_id, target, workspace_root=workspace_root)
-    if replaced is not None:
-        # The new tree is in place and recorded; what is left of the old one is
-        # session scratch that the next delivery, clear_source or the end of the
-        # session removes.
-        _delete_replaced_tree(replaced)
+        # A tree that did not get into place is discarded first, and the room it kept
+        # is given back after what it wrote is gone.
+        try:
+            if not swapped:
+                _discard_staging(staging)
+        finally:
+            room.close()
     # The on-disk zip is no longer needed. Best effort: the delivery took effect
     # at _set_session_source_dir, and a failed unlink of a scratch file must not
     # report that delivery as failed, which invites a retry of a done delivery.

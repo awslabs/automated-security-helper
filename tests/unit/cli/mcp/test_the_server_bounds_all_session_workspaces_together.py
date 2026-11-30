@@ -23,9 +23,10 @@ time. Two bounds cover every session workspace under the root together:
   delivery under way keeps that room until it ends, so deliveries that start at the same
   moment, or one after another before the first has written much, cannot pass the bound
   together: an upload keeps it for as long as its partial archive exists (the first
-  chunk's check and write are one step), a clone and an extraction until the write ends,
-  however it ends. A root the server cannot list refuses the delivery; it is not read as
-  empty.
+  chunk's check and write are one step), a clone and an extraction until its tree is in
+  place and the one it replaced is deleted, however it ends. A root the server cannot
+  list refuses the delivery, and so does a session workspace it cannot search; neither
+  is read as empty.
 
 Each refusal is a ``SessionWorkspaceError``, which the delivery tools answer with
 ``error_type`` ``session_workspace_unavailable``. A finalize that is refused for the byte
@@ -48,7 +49,7 @@ import os
 import threading
 import zipfile
 from pathlib import Path
-from typing import Callable, Dict, List, Tuple
+from typing import Any, Callable, Dict, List, Tuple
 
 import pytest
 
@@ -676,6 +677,165 @@ def test_a_delivery_that_fails_gives_its_room_back(root, monkeypatch) -> None:
     assert sd._SERVER_BYTES_RESERVED == {}
 
 
+def _the_same_place(one, other) -> bool:
+    """Whether two paths name one place, however each is spelled. The staged tree is gone
+    from its old name by the time the scan compares it, so it is compared by path."""
+    return os.path.realpath(os.fspath(one)) == os.path.realpath(os.fspath(other))
+
+
+@pytest.mark.parametrize(
+    ("replacing", "another"),
+    [(True, 10 * KIB), (False, 30 * KIB)],
+    ids=["replacing a tree", "a first tree"],
+)
+def test_a_finalize_keeps_its_room_while_its_tree_is_renamed_into_place(
+    root, monkeypatch, replacing: bool, another: int
+) -> None:
+    """A scan that is under way while the staged tree is renamed into place can read the
+    workspaces one tree short. It lists the session's directory before the rename and
+    reaches the staged tree after it, when the tree is not under the name the scan
+    listed, and was not listed under the name it has now. The room an extraction keeps
+    is what counts the tree then, so a delivery that starts in that window is admitted
+    against the tree and not past it.
+
+    In KiB, with a bound of 64: a stored zip of the tree is 20, so the zip and the tree
+    it replaces come to 40, and the finalize fits with the 20 it unpacks. A clone of 10
+    that scans in the window reads 40 and fits; counting the 20 the extraction keeps it
+    comes to 70 and does not. A first tree has its zip only: 20 and 30 fit, 40 and 30 do
+    not.
+    """
+    _bound(monkeypatch, "_MAX_ZIP_BYTES", 32 * KIB)
+    _bound(monkeypatch, "_MAX_TOTAL_WORKSPACE_BYTES", 64 * KIB)
+    if replacing:
+        earlier = _upload(_zip({"app.py": "x" * (20 * KIB)}), "earlier")
+        sd.set_source_zip_finalize(
+            upload_id="earlier", expected_sha256=earlier, session_id=SESSION
+        )
+    sha = _upload(_zip({"app.py": "y" * (20 * KIB)}), "later")
+    real_rename = sd._rename_with_retries
+    real_scandir = os.scandir
+    answers: List[str] = []
+
+    def another_delivery_starts(staging: Path, target: Path) -> None:
+        renamed: List[bool] = []
+
+        def scandir(path="."):
+            if _the_same_place(path, staging) and not renamed:
+                real_rename(staging, target)
+                renamed.append(True)
+            return real_scandir(path)
+
+        with monkeypatch.context() as scanning:
+            scanning.setattr(os, "scandir", scandir)
+            try:
+                with sd._room_in_the_server_bound(root, another, "a clone"):
+                    answers.append("admitted")
+            except sd.ServerWorkspaceLimitError:
+                answers.append("refused")
+        if not renamed:
+            real_rename(staging, target)
+
+    def rename(source: Path, target: Path) -> None:
+        if source.name.startswith(sd._STAGING_DIR_PREFIX) and target.name == "source":
+            another_delivery_starts(source, target)
+        else:
+            real_rename(source, target)
+
+    monkeypatch.setattr(sd, "_rename_with_retries", rename)
+
+    delivered = sd.set_source_zip_finalize(
+        upload_id="later", expected_sha256=sha, session_id=SESSION
+    )
+
+    assert answers == ["refused"]
+    assert (delivered / "app.py").read_text() == "y" * (20 * KIB)
+    # The delivery has ended and so has its room: the same clone fits again.
+    assert sd._SERVER_BYTES_RESERVED == {}
+    with sd._room_in_the_server_bound(root, another, "a clone"):
+        pass
+
+
+@pytest.mark.parametrize(
+    ("kind", "room"),
+    [("a clone", 64 * KIB), ("an extraction", 20 * KIB)],
+)
+def test_a_delivery_keeps_its_room_until_the_tree_it_replaced_is_deleted(
+    root, monkeypatch, kind: str, room: int
+) -> None:
+    """A delivery that replaces a tree keeps its room until the old tree is deleted. A
+    clone does: its room covers the clone, the swap and the delete. An extraction keeps
+    its room as long, so the bound errs on the safe side until the delivery has ended,
+    whichever way it was delivered."""
+    _bound(monkeypatch, "MAX_CLONE_BYTES", 64 * KIB)
+    _bound(monkeypatch, "_MAX_ZIP_BYTES", 4 * KIB)
+    _bound(monkeypatch, "_MAX_TOTAL_WORKSPACE_BYTES", 256 * KIB)
+    monkeypatch.setattr(sd, "_git_executable", lambda: "git")
+    monkeypatch.setattr(sd, "_clone", lambda *args, **kwargs: None)
+    archive = _zip({"app.py": "x" * (20 * KIB)}, compressed=True)
+    kept: List[int] = []
+    real_delete = sd._delete_replaced_tree
+
+    def delete(replaced: Path) -> None:
+        kept.append(sum(sd._SERVER_BYTES_RESERVED.values()))
+        real_delete(replaced)
+
+    def deliver(upload_id: str) -> None:
+        if kind == "a clone":
+            sd.set_source_git("https://example.test/org/repo.git", session_id=SESSION)
+        else:
+            sha = _upload(archive, upload_id)
+            sd.set_source_zip_finalize(
+                upload_id=upload_id, expected_sha256=sha, session_id=SESSION
+            )
+
+    monkeypatch.setattr(sd, "_delete_replaced_tree", delete)
+
+    deliver("first")
+    assert kept == []  # nothing was replaced, so nothing was deleted
+    deliver("second")
+
+    assert kept == [room]
+    assert sd._SERVER_BYTES_RESERVED == {}
+
+
+@pytest.mark.parametrize(
+    "failure", ["the rename into place", "the record of the new source"]
+)
+def test_an_extraction_that_ends_before_its_tree_is_recorded_gives_its_room_back(
+    root, monkeypatch, failure: str
+) -> None:
+    """The room an extraction keeps lasts past its swap, so every way out of the delivery
+    has to give it back: a tree that cannot be renamed into place, and a source that
+    cannot be recorded once it is."""
+    _bound(monkeypatch, "_MAX_ZIP_BYTES", 32 * KIB)
+    _bound(monkeypatch, "_MAX_TOTAL_WORKSPACE_BYTES", 70 * KIB)
+    sha = _upload(_zip({"app.py": "x" * (20 * KIB)}))
+    real_rename = sd._rename_with_retries
+
+    def rename(source: Path, target: Path) -> None:
+        if source.name.startswith(sd._STAGING_DIR_PREFIX) and target.name == "source":
+            raise OSError(errno.EIO, "the disk failed while the tree was moved")
+        real_rename(source, target)
+
+    def record(*args, **kwargs) -> None:
+        raise OSError(errno.EIO, "the disk failed while the source was recorded")
+
+    if failure == "the rename into place":
+        monkeypatch.setattr(sd, "_rename_with_retries", rename)
+    else:
+        monkeypatch.setattr(sd, "_set_session_source_dir", record)
+
+    with pytest.raises(OSError) as failed:
+        sd.set_source_zip_finalize(
+            upload_id="up", expected_sha256=sha, session_id=SESSION
+        )
+
+    # The failure is the disk's, not a refusal for the server's bound.
+    assert failed.value.errno == errno.EIO
+    assert not isinstance(failed.value, sd.ServerWorkspaceLimitError)
+    assert sd._SERVER_BYTES_RESERVED == {}
+
+
 def test_a_workspace_root_that_cannot_be_listed_refuses_a_delivery_instead_of_taking_it(
     root, monkeypatch
 ) -> None:
@@ -699,6 +859,93 @@ def test_a_workspace_root_that_cannot_be_listed_refuses_a_delivery_instead_of_ta
 
     assert "could not read" in str(refused.value)
     assert list((root / "late").rglob("*.part")) == []
+
+
+def test_a_workspace_this_process_cannot_search_refuses_a_delivery_instead_of_being_left_out(
+    root, monkeypatch
+) -> None:
+    """The marker that says a directory is a session workspace is the first thing this
+    process cannot read in one it cannot search. Read as no workspace, the directory would
+    leave its bytes out of the bound, which would switch itself off for exactly that
+    workspace (a permission that changed, one another account made)."""
+    _held(root, "readable", "source/app.py", 700)
+    _held(root, "locked-workspace", "source/big.bin", 7000)
+    marker = os.fspath(root / "locked-workspace" / SESSION_MARKER)
+    real_lstat = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        if os.fspath(path) == marker:
+            raise PermissionError(errno.EACCES, "Permission denied", marker)
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+
+    with pytest.raises(PermissionError):
+        sd._session_workspace_bytes(root, stop_after=10**9)
+    # The count of workspaces only decides whether one more may be made, and goes on
+    # without the one it cannot read.
+    assert sd._session_workspace_count(root) == 1
+    with pytest.raises(sd.SessionWorkspaceError) as refused:
+        _start_upload("late")
+
+    assert "could not read" in str(refused.value)
+    # The path that failed is below another session's workspace: it is logged, not told.
+    assert "locked-workspace" not in str(refused.value)
+    assert list((root / "late").rglob("*.part")) == []
+
+
+class _Unreadable:
+    """A directory entry whose type cannot be read: ``is_dir`` raises ``error``."""
+
+    def __init__(self, name: str, error: OSError) -> None:
+        self.name = name
+        self._error = error
+
+    def is_dir(self, *, follow_symlinks: bool = True) -> bool:
+        raise self._error
+
+
+def test_what_a_delete_left_that_cannot_be_read_is_not_taken_for_nothing() -> None:
+    name = hidden_deleting_name("ended")
+    unreadable: Any = _Unreadable(
+        name, PermissionError(errno.EACCES, "Permission denied")
+    )
+    gone: Any = _Unreadable(
+        name, FileNotFoundError(errno.ENOENT, "No such file or directory")
+    )
+
+    with pytest.raises(PermissionError):
+        sd._is_what_a_delete_left(unreadable)
+    # An entry that is gone is not one.
+    assert sd._is_what_a_delete_left(gone) is False
+
+
+@pytest.mark.parametrize(
+    ("gone", "number"),
+    [(FileNotFoundError, errno.ENOENT), (NotADirectoryError, errno.ENOTDIR)],
+    ids=["removed", "replaced by a file"],
+)
+def test_a_workspace_that_is_gone_while_it_is_read_is_skipped_and_does_not_refuse(
+    root, monkeypatch, gone, number: int
+) -> None:
+    """A control for the cell above: only a directory that cannot be read refuses a
+    delivery. One that vanishes between the listing and the read is on its way out (a
+    session that ends, a sweep), and refusing for it would refuse every delivery that
+    starts while one is removed."""
+    _held(root, "readable", "source/app.py", 700)
+    _held(root, "going", "source/big.bin", 7000)
+    marker = os.fspath(root / "going" / SESSION_MARKER)
+    real_lstat = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        if os.fspath(path) == marker:
+            raise gone(number, os.strerror(number), marker)
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+
+    assert sd._session_workspace_bytes(root, stop_after=10**9) == 700
+    assert sd._session_workspace_count(root) == 1
 
 
 # ---------------------------------------------------------------------------

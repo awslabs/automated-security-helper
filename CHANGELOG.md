@@ -141,11 +141,12 @@
   upload counts as 100 MiB, a clone as 500 MiB, an extraction as the tree it unpacks). A
   delivery keeps that room until it ends, so deliveries that start at the same moment cannot
   pass the 8 GiB together: an upload keeps its 100 MiB while its partial archive exists, and
-  a clone or an extraction keeps its room until its tree is written. A delivery is also
-  refused when the server cannot read its workspace root to tell what the workspaces hold.
-  Each refusal has `error_type` `session_workspace_unavailable`, and a refused finalize keeps
-  its uploaded zip and the session's tree, so the same call can be sent again once another
-  session has ended or its workspace has been removed for going unused.
+  a clone or an extraction keeps its room until its tree is in place. A delivery is also
+  refused when the server cannot read its workspace root, or a directory in it, to tell
+  what the workspaces hold. Each refusal has `error_type`
+  `session_workspace_unavailable`, and a refused finalize keeps its uploaded zip and the
+  session's tree, so the same call can be sent again once another session has ended or its
+  workspace has been removed for going unused.
 
 ### Maintenance
 

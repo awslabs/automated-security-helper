@@ -46,7 +46,7 @@
           "symbol": "_validate_zip_member"
         }
       ],
-      "sha256": "598940ac90be8bc6de29f8597e5e151aee42e1a0cf4003dd0b5f8d7c9041c602"
+      "sha256": "01498556b630867464327dd563f61b798a6f3e79e66015b1ab698e7ac2b9551d"
     },
     "automated_security_helper/interactions/run_ash_container.py": {
       "created": "2026-11-25T17:02:59Z",
