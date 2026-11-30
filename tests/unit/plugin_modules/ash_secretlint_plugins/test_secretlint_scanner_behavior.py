@@ -11,6 +11,7 @@ The tests run on every platform without Node.js or Secretlint installed.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import sys
@@ -34,8 +35,13 @@ from automated_security_helper.plugin_modules.ash_secretlint_plugins.secretlint_
     scan_glob_names_a_path,
 )
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
+from automated_security_helper.utils.install_providers import (
+    ForcedBinary,
+    record_forced_binaries,
+)
 from automated_security_helper.utils.link_exclusions import links_leaving_target
 from automated_security_helper.utils.sandbox.policy import SandboxRequirements
+from tests.utils.stand_ins import write_stand_in
 
 pytestmark = pytest.mark.unit
 
@@ -209,6 +215,29 @@ def tree(tmp_path) -> Path:
 @pytest.fixture
 def on_path(monkeypatch):
     monkeypatch.setattr(ss, "find_executable", lambda cmd: f"/fake/bin/{cmd}")
+
+
+@pytest.fixture
+def forced_secretlint(tmp_path, receipt_home) -> Path:
+    """A ``--binary-path`` force recorded for secretlint, in a home of the test's own.
+
+    The record names a stand-in that the dependency check reads and hashes and never
+    starts. ``receipt_home`` keeps the record out of the real ``~/.ash``.
+    """
+    tools = tmp_path / "forced-bin"
+    tools.mkdir()
+    # The file a start names: the script on POSIX, its .bat launcher on Windows.
+    program = write_stand_in(tools, "secretlint", "pass\n").files[-1]
+    record_forced_binaries(
+        [
+            ForcedBinary(
+                scanner_key="secretlint",
+                path=program,
+                sha256=hashlib.sha256(program.read_bytes()).hexdigest(),
+            )
+        ]
+    )
+    return program
 
 
 def _run(scanner, fake, monkeypatch, target=None, target_type="source"):
@@ -949,7 +978,7 @@ class TestDependencyCheck:
         assert scanner.validate_plugin_dependencies() is False
 
     def test_tool_present_and_node_absent_is_unsatisfied_and_names_node(
-        self, tree, tmp_path, monkeypatch
+        self, tree, tmp_path, monkeypatch, receipt_home
     ):
         """A secretlint on PATH cannot run without node, so it is missing."""
         monkeypatch.setattr(
@@ -967,7 +996,7 @@ class TestDependencyCheck:
         assert not any("executable not found" in w for w in warnings)
 
     def test_tool_present_and_node_present_is_satisfied_without_a_warning(
-        self, tree, tmp_path, on_path, monkeypatch
+        self, tree, tmp_path, on_path, monkeypatch, receipt_home
     ):
         scanner = _scanner(tree, tmp_path)
         warnings: List[str] = []
@@ -978,7 +1007,7 @@ class TestDependencyCheck:
         assert warnings == []
 
     def test_tool_absent_and_node_absent_is_unsatisfied_and_names_only_node(
-        self, tree, tmp_path, monkeypatch
+        self, tree, tmp_path, monkeypatch, receipt_home
     ):
         monkeypatch.setattr(ss, "find_executable", lambda cmd: None)
         scanner = _scanner(tree, tmp_path)
@@ -991,7 +1020,7 @@ class TestDependencyCheck:
         assert not any("executable not found" in w for w in warnings)
 
     def test_tool_absent_with_node_present_is_unsatisfied_with_the_install_hint(
-        self, tree, tmp_path, monkeypatch
+        self, tree, tmp_path, monkeypatch, receipt_home
     ):
         monkeypatch.setattr(
             ss, "find_executable", lambda cmd: "/fake/node" if cmd == "node" else None
@@ -1007,6 +1036,66 @@ class TestDependencyCheck:
             for w in warnings
         )
         assert not any("Node.js" in w for w in warnings)
+
+    def test_a_recorded_force_does_not_outvote_a_missing_node(
+        self, tree, tmp_path, monkeypatch, forced_secretlint
+    ):
+        """The record answers where secretlint is, never whether node can run it."""
+        monkeypatch.setattr(
+            ss, "find_executable", lambda cmd: "/fake/node" if cmd == "node" else None
+        )
+        scanner = _scanner(tree, tmp_path)
+        # Control: with node found the record alone satisfies the check.
+        assert scanner.validate_plugin_dependencies() is True
+
+        monkeypatch.setattr(ss, "find_executable", lambda cmd: None)
+        warnings: List[str] = []
+        debug: List[str] = []
+        monkeypatch.setattr(
+            ss.ASH_LOGGER, "warning", lambda m, *a, **k: warnings.append(m)
+        )
+        monkeypatch.setattr(ss.ASH_LOGGER, "debug", lambda m, *a, **k: debug.append(m))
+        assert scanner.validate_plugin_dependencies() is False
+        assert any("Node.js 22 or later" in w for w in warnings)
+        assert any(
+            "forced --binary-path record" in d and "Node.js 22 or later" in d
+            for d in debug
+        )
+
+    def test_a_recorded_force_satisfies_the_check_when_node_is_found(
+        self, tree, tmp_path, monkeypatch, forced_secretlint
+    ):
+        """Secretlint off PATH and node found: the record is the answer."""
+        monkeypatch.setattr(
+            ss, "find_executable", lambda cmd: "/fake/node" if cmd == "node" else None
+        )
+        scanner = _scanner(tree, tmp_path)
+        warnings: List[str] = []
+        monkeypatch.setattr(
+            ss.ASH_LOGGER, "warning", lambda m, *a, **k: warnings.append(m)
+        )
+        assert scanner.validate_plugin_dependencies() is True
+        assert warnings == []
+
+        # Control: with the record erased the same check finds no secretlint.
+        record_forced_binaries([], erase=["secretlint"])
+        assert scanner.validate_plugin_dependencies() is False
+
+    def test_the_forced_record_is_precluded_when_node_is_missing(
+        self, tree, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(ss, "find_executable", lambda cmd: None)
+        reason = _scanner(tree, tmp_path)._forced_binary_precluded_reason()
+        assert reason is not None
+        assert "Node.js 22 or later" in reason
+
+    def test_the_forced_record_is_not_precluded_when_node_is_found(
+        self, tree, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(
+            ss, "find_executable", lambda cmd: "/fake/node" if cmd == "node" else None
+        )
+        assert _scanner(tree, tmp_path)._forced_binary_precluded_reason() is None
 
 
 class TestInstall:
