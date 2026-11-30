@@ -3203,7 +3203,9 @@ def test_control_an_owned_patch_aimed_at_a_repository_list_is_left_to_the_reposi
 # counts wherever it reads as the list's with every - as _, since the chain load
 # can join such a key onto the list's own key where that key is already merged;
 # an owned file's key counts only where it is the list's key or one uniform
-# respelling of it.
+# respelling of it. A repository file's own remove takes the list only where its
+# pointer spells each step below the section key as the list's place does, since the
+# chain load resolves a pointer's step as written before it respells it.
 
 #: A base of the operator's own that turns grype off.
 SIBLING_GRYPE_OFF = """\

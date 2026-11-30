@@ -4824,8 +4824,10 @@ def _sections_after_owned_patch(
     that list: where, in the chain load, the last write of that place before the
     operation is a repository file's, a key a repository file wrote counting
     wherever it reads as the list's with every ``-`` as ``_``, and an owned file's
-    only where it is the list's key or one uniform respelling of it. The list the
-    owned files wrote then stands. The same reading leaves the operation out where
+    key only where it is the list's key or one uniform respelling of it (the
+    pointers of its operations are matched with every ``-`` as ``_``, wider than
+    the load matches them). The list the owned files wrote then stands. The same
+    reading leaves the operation out where
     an owned key spelled with both separators is joined onto the list after a
     repository file's write, or a repository key so spelled, written after the
     owned files' last write of the list, is kept beside it; the owned list then
@@ -5003,12 +5005,17 @@ def _with_operator_chain_plugins(
     values are, so where the trusted base is the operator's resolved chain (a
     workspace overlay, or an MCP client's overrides over the operator's own chain)
     the view holds the patched value the base holds. A ``remove`` of a place only a
-    repository file wrote is left out, as is an index operation where, in the chain
-    load, the last write of the list's place before it is a repository file's, in
-    any base's subtree, a key a repository file wrote counting wherever it reads as
-    the list's with every ``-`` as ``_``, and an owned file's only where it is the
-    list's key or one uniform respelling of it; the base's value, or the owned
-    files' list, then stands there. That reading also leaves an index operation out
+    repository file wrote is left out, except where a key the owned files wrote is a
+    respelling of the pointer's step (``_resolve_dict_key``): the view then takes
+    that key, the owned list, although the chain load resolves the step as written
+    first and takes the repository's key, so the owned list can be emptied there. An
+    index operation is left out where, in the chain load, the last write of the
+    list's place before it is a repository file's, in any base's subtree, a key a
+    repository file wrote counting wherever it reads as the list's with every ``-``
+    as ``_``, and an owned file's key only where it is the list's key or one uniform
+    respelling of it (the pointers of its operations are matched with every ``-`` as
+    ``_``, wider than the load matches them); the base's value, or the owned files'
+    list, then stands there. That reading also leaves an index operation out
     where an owned key spelled with both separators is joined onto the list after a
     repository file's write, or a repository key so spelled, written after the
     owned files' last write of the list, is kept beside it; the owned files' list

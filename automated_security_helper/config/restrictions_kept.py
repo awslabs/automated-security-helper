@@ -155,12 +155,18 @@ Limits
   operations under ``/scanners`` and ``/converters``, and one at the whole document,
   to what that file and its own bases wrote, as the chain load applies them, and the
   file that extends it then merges that result over its earlier bases'. A ``remove``
-  of a place only a repository file wrote is left out, as is an index operation
-  where the last write of the list's place before it, in the chain load, is a
-  repository file's, wherever it sits under that file, a key a repository file
-  wrote counting wherever it reads as the list's with every ``-`` as ``_``, and an
-  owned file's only where it is the list's key or one uniform respelling of it;
-  the trusted base's value, or the operator's own list, then stands there. An
+  of a place only a repository file wrote is left out, except where a key the
+  operator's own files wrote is a respelling of the pointer's step (the step as
+  written, or with every ``-`` as ``_`` or every ``_`` as ``-``): the view then
+  takes that key, the operator's own list, although the chain load resolves the
+  step as written first and takes the repository's key, so the operator's own list
+  can be emptied there. An index operation is left out where the last write of the
+  list's place before it, in the chain load, is a repository file's, wherever it
+  sits under that file, a key a repository file wrote counting wherever it reads
+  as the list's with every ``-`` as ``_``, and an owned file's key only where it is
+  the list's key or one uniform respelling of it (the pointers of its operations
+  are matched with every ``-`` as ``_``, wider than the load matches them); the
+  trusted base's value, or the operator's own list, then stands there. An
   append at ``-`` is not an index operation and applies to the operator's own
   list, and a non-index ``add`` or ``replace`` there sets the operation's own
   value. That reading of a key has a cost: where an owned file's key spelled with
