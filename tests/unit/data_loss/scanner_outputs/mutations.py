@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """One out-of-spec element at a time, and what each owes the report it sits in.
 
 Every case here takes a report a scanner wrote, changes ONE part of it so that it

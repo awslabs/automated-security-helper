@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A timeout's reason wins over a per-target code filed in the same pass.
 
 After a scan returns, the executor accounts for what the run left undone on each

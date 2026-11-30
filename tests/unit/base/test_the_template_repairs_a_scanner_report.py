@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """The scan template repairs a scanner's report before it grades it.
 
 One value the SARIF model refuses used to cost a scanner its whole report: the

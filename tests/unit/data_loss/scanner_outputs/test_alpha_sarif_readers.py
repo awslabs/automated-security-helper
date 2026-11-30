@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """ferret-scan, snyk-code and trivy-repo cost a scan only the element that is out of spec.
 
 Each of the three reads the SARIF file its tool wrote with the model alone, so one value

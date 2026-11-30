@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A results file that is the problem gives the syft row the reason the page names.
 
 syft writes its SBOM as CycloneDX and this scanner reads that file itself, in ``scan()``

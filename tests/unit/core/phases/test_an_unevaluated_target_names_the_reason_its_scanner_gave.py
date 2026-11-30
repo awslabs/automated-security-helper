@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A row that names unevaluated targets files the reason their scanner gave.
 
 The executor grades a run ERROR when its tool never evaluated one of its targets,

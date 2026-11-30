@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """The tools whose JSON ASH converts into SARIF itself.
 
 npm audit, GuardDog, detect-secrets, actionlint and cdk-nag write JSON that is not

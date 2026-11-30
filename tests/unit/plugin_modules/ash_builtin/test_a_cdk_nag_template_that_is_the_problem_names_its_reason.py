@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A cdk-nag template whose result is the problem gives the row the reason the page names.
 
 cdk-nag scans its templates one at a time and records each one it did not evaluate on the

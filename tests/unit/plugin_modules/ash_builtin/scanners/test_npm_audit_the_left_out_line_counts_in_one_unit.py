@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """npm-audit counts the results it read and the results it left out in one unit.
 
 The line a scanner's row and the reports carry reads "ASH left out N of the M

@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """One advisory npm-audit cannot convert is left out, and the rest of the report is read.
 
 The scanner reads a report from npm, yarn or pnpm and builds SARIF from it. A part

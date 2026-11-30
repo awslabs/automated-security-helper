@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """The scanner template's and fourteen scanners' remaining failures name a reason.
 
 ``test_scanner_own_failures_name_a_reason`` drives the failures of the scanners that

@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A checkov results file of the wrong shape gives the row ``results_unreadable``.
 
 checkov uses the template's ``scan()`` and reads its results through its own

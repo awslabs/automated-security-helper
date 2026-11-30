@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A results file that is not valid JSON gives the template's row ``results_unreadable``.
 
 The results page says that when a tool's results file is the problem, the row's reason

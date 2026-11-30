@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """Scanners that override ``scan()``, built over a tool run the test answers.
 
 A test of what an overriding scanner's failure says on its row has to drive that

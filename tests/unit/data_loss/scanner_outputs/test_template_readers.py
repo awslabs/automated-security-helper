@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A scan that reads one document for each template, batch or chunk loses only the unit that is out of spec.
 
 cfn-guard and cfn-nag are run once for each template and answer a SARIF document on

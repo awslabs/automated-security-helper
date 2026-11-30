@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A results file that is the problem gives the row the reason the results page names.
 
 The results page says that when a tool's results file is the problem, the row's reason

@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """The one list of cases whose outcome is to leave one unreadable result out.
 
 A result (or a component) that cannot be read without guessing a level, a kind, a

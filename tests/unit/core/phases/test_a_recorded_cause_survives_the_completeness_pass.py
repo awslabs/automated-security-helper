@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A cause the executor recorded is not replaced by the completeness pass's guess.
 
 A scanner whose run ended in an ERROR container (a timeout, a refused exit

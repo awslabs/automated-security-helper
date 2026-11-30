@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A paths file ASH cannot read no longer lets a scan of nothing grade as clean.
 
 semgrep and opengrep write the files they scanned to the file ``--json-output`` names

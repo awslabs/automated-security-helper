@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A batch file that is the problem gives the cfn-lint row the reason the page names.
 
 cfn-lint writes one SARIF file for each batch of templates, and this scanner reads that

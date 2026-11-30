@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """The suites of the formats that are not SARIF: a tool's own JSON and a CycloneDX SBOM.
 
 A scanner that builds its SARIF from the tool's JSON, or reads an SBOM, reads one

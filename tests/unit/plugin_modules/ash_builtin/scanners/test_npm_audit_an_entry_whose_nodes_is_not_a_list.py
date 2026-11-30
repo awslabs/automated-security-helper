@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """An npm 7 entry whose ``nodes`` is not a list is read as no copies, or left out.
 
 npm 7 and later write each entry of the report's ``vulnerabilities`` map with a

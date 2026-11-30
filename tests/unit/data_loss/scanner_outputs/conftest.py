@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """Fixtures of the scanner-output data-loss suites."""
 
 from __future__ import annotations

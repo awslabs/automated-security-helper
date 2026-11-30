@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A result ASH left out of a scanner's report reaches the row and the reports.
 
 When a scanner's tool wrote a report ASH could read only in part, ASH drops what

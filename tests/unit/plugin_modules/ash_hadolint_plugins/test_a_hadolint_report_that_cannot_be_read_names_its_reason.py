@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A hadolint report that cannot be read gives the row the reason the results page names.
 
 hadolint prints its SARIF report on standard output, one document for each group of

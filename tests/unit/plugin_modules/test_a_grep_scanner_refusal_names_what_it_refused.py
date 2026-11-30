@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """The guard that stops a refused grep scanner from running files the refusal's code.
 
 semgrep and opengrep record why they decline (``dependency_unavailable_reason``)

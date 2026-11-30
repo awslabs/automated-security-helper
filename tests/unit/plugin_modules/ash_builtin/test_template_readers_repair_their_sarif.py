@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """cfn-guard, cfn-lint and cfn-nag keep a template's findings when one part of its SARIF is out of spec.
 
 Each of the three reads the SARIF a tool writes for a template, or for a batch of

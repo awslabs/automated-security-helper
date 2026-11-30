@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """The cdk-nag worker's answer carries a failure's reason code and a template's count.
 
 The wrapper's response crosses the worker's process boundary as one JSON answer per

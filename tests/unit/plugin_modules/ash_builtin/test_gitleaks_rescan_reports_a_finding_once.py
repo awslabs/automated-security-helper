@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A finding both gitleaks runs report the same way is in the report once.
 
 When the scanned tree's ``.gitleaksignore`` names a file, ASH re-scans that file and

@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A yarn 4 advisory with a part that is not a list is kept or left out, not the scan.
 
 ``yarn npm audit --json`` (yarn 4) writes one line for each advisory and package.

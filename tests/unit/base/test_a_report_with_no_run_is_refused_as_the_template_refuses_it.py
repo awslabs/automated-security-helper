@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A report that holds no SARIF run is refused as the template refuses it.
 
 ``_refuse_a_report_with_no_run`` is what an overriding scanner calls once it has read

@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """An overriding scanner's refused exit code names the flag its run kept.
 
 actionlint, hadolint and snyk-code override ``scan()`` and refuse the exit code their

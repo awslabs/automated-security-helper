@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """Formats whose reader already costs only the part that is out of place.
 
 Five formats were measured as lossless on the base of this branch, so no case here

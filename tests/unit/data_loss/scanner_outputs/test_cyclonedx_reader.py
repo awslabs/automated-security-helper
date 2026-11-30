@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """An SBOM with one part CycloneDX 1.6 does not define keeps every component.
 
 syft is asked for CycloneDX 1.6 and the report model refuses any key outside it, so one

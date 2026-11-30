@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """The shared SARIF read path costs a scan only the element that is out of spec.
 
 Nine scanners (bandit, checkov, gitleaks, betterleaks, grype, semgrep, opengrep,

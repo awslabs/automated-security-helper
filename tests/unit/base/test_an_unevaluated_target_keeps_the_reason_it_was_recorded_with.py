@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A target recorded as unevaluated can carry the reason its result was not graded.
 
 The plugin base keeps the names of the targets its tool never evaluated

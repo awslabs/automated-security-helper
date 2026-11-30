@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A worker output that is the problem gives the detect-secrets row the page's reason.
 
 detect-secrets runs no tool of its own. It starts a worker, which writes the findings as

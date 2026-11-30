@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A cdk-nag template whose report needed no repair still adds its count to the scan's.
 
 cdk-nag reads each template's validation report in the worker's process and keeps what the

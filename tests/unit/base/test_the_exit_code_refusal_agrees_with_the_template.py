@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """The reason an override refuses an exit code with is the one the template gives.
 
 A scanner that overrides ``scan()`` raises where the template would, and a reason a

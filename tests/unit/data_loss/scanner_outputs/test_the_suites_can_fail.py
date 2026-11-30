@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """The checks of the data-loss suites fail on a reader that deserves it.
 
 A suite that cannot fail guards nothing. Each test here reads a case through a

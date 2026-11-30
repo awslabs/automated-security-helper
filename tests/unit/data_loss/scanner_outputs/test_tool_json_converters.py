@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A scanner that builds its SARIF from the tool's own JSON keeps a finding whose field it cannot convert.
 
 npm audit, GuardDog, detect-secrets, actionlint and cdk-nag turn the tool's JSON into

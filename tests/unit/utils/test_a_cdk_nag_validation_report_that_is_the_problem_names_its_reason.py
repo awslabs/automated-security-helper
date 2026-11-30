@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A validation report that is the problem gives cdk-nag's failure the code the page names.
 
 cdk-nag evaluates a template through CDK's policy validation framework and reads the one

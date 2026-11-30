@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A suppression written with SARIF's own ``status`` is kept, and hides its finding
 only when it is accepted.
 

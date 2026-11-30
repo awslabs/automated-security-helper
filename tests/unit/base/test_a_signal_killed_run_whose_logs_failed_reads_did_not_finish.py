@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A tool a signal ended whose stream logs then failed to write did not finish.
 
 One run's response can carry both ``signaled`` and ``post_run_error``: the tool died

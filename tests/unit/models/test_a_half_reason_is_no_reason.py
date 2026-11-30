@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A container holds a whole reason or none, and a whole one replaces half of one.
 
 ``record_error_reason`` assigns the code and the sentence together and keeps the

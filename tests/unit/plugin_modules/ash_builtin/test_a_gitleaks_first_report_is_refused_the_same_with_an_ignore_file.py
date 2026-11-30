@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A first gitleaks report the reading step refuses is refused the same way when the
 tree has an ignore file.
 

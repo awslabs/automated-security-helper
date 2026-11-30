@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A finding of an image scan keeps the package grype names in its message.
 
 grype writes the package of a finding in the finding's message, and ASH reads the name

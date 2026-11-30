@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """What makes a sentence fit to be shown as the reason a scanner failed.
 
 A report can be posted where the paths of the machine that ran the scan, and the

@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """One row per scanner output format ASH reads, and how a document reaches its reader.
 
 A row names the start fixture (a report a real tool wrote, or an authored one where

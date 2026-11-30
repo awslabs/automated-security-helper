@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """snyk-code counts only what is a result when it decides that a run found nothing.
 
 snyk exits 1 when it found issues. A run that exits 1 and holds no results has not

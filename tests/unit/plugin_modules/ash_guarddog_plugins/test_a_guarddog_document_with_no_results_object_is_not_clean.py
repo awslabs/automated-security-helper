@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A GuardDog document with no results object is a failed target, not a clean one.
 
 GuardDog prints one JSON document for a package. Its ``results`` object maps each rule

@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A tool that ended well and wrote no results file gives the row ``results_not_written``.
 
 ferret-scan, trivy-repo and snyk-code override ``scan()`` and read their own results

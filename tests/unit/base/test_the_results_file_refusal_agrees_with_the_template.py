@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A results file the tool never wrote is refused as the template refuses it.
 
 ``_refuse_a_results_file_the_tool_never_wrote`` is what an overriding scanner calls

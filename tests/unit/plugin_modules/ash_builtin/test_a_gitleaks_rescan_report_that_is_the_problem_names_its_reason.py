@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A re-scan report that is the problem gives the gitleaks row the reason the page names.
 
 gitleaks hides the findings its ignore file names, so ASH runs the tool again over copies

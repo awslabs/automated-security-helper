@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A cfn-nag report that holds no SARIF run is a template nothing evaluated.
 
 cfn_nag prints one SARIF document for each template it is handed, and the document
