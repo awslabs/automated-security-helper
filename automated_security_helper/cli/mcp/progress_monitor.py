@@ -6,6 +6,7 @@ Background scan-progress monitor for the ASH MCP server.
 """
 
 import asyncio
+import json
 import os
 import stat
 from pathlib import Path
@@ -33,6 +34,7 @@ from automated_security_helper.core.resource_management.scan_registry import (
 from automated_security_helper.core.resource_management.scan_tracking import (
     _SEVERITY_SUMMARY_KEYS,
     UNKNOWN_SEVERITY,
+    _report_once,
 )
 from automated_security_helper.utils.log import ASH_LOGGER
 from automated_security_helper.utils.repeated_keys import loads_refusing_repeated_keys
@@ -685,6 +687,19 @@ async def _emit_scanner_progress(
     return connection_alive
 
 
+def _is_cut_document(exc: BaseException) -> bool:
+    """True when *exc* says a file's text ends before its document does.
+
+    A JSON syntax error is that. A repeated key is not: it is refused for good,
+    by name. Neither is a document that is not an object. UTF-8 cut off at the
+    very end of the input is that too: CPython says "unexpected end of data" only
+    for a sequence that stops there. Such a file is still being written.
+    """
+    if isinstance(exc, UnicodeDecodeError):
+        return exc.reason == "unexpected end of data"
+    return isinstance(exc, json.JSONDecodeError)
+
+
 async def _process_scanner_result(
     ctx: Context,
     result_path: Path,
@@ -698,6 +713,12 @@ async def _process_scanner_result(
     True iff this call advanced the completed-scanners set (and therefore
     emitted progress). Errors during file parsing are logged and reported as a
     warning to the client without aborting the loop.
+
+    A file whose text ends before its document does is a file still being
+    written. It stays out of the completed-scanners set, so the next pass reads
+    it again and sends its line once it is whole, and it is named once per
+    version of the file, not once per pass. Every other refusal is final: the
+    scanner counts as finished and the file is not read again.
     """
     scanner_name = result_path.parent.parent.name
     target_type = result_path.parent.name
@@ -706,10 +727,11 @@ async def _process_scanner_result(
     if scanner_key in completed_scanners:
         return connection_alive, False
 
-    completed_scanners.add(scanner_key)
-
     try:
         counts, recorded_count, recorded_status = _read_scanner_severity(result_path)
+        # The scanner is finished once its file has been read whole: a file cut
+        # off mid-write never reaches this line, and is read again.
+        completed_scanners.add(scanner_key)
         severity_counts, unreadable, summary, folded = _readable_counts(counts or {})
         if unreadable:
             unreadable_message = (
@@ -782,12 +804,23 @@ async def _process_scanner_result(
         # ever called after the handler unwinds. It happens to work today only
         # because _safe_send invokes the callable before returning.
         warning_message = f"Error processing scanner results for {scanner_name}/{target_type}: {str(exc)}"
-        logger.warning(warning_message)
-        connection_alive = await _safe_send(
-            connection_alive,
-            lambda: ctx.warning(raw_controls_on_one_line(warning_message)),  # ty: ignore[deprecated]
-            "Failed to send warning message",
-        )
+        # A read that failed on a cut file leaves the scanner out of the set: the
+        # file is named once per version and read again on the next pass. Any
+        # other refusal is final, and the scanner counts as finished.
+        cut = scanner_key not in completed_scanners and _is_cut_document(exc)
+        if cut:
+            said = _report_once(result_path, warning_message, warning_message)
+        else:
+            completed_scanners.add(scanner_key)
+            logger.warning(warning_message)
+            said = True
+        if said:
+            connection_alive = await _safe_send(
+                connection_alive,
+                lambda: ctx.warning(raw_controls_on_one_line(warning_message)),  # ty: ignore[deprecated]
+                "Failed to send warning message",
+            )
+        return connection_alive, not cut
 
     return connection_alive, True
 

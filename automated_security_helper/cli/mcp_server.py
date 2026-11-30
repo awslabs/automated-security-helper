@@ -99,6 +99,7 @@ from automated_security_helper.core.resource_management.scan_registry import (
 from automated_security_helper.core.resource_management.scan_tracking import (
     _SEVERITY_SUMMARY_KEYS,
     UNKNOWN_SEVERITY,
+    _report_once,
     empty_severity_counts,
     resolves_to_directory_inside,
     summarize_scanner_statuses,
@@ -1860,24 +1861,27 @@ async def get_scan_progress(ctx: Context, scan_id: str) -> Dict[str, Any]:
                                         f"{', '.join(summary_keys)} are not"
                                     )
 
+                            # Each text is said once per version of the file, not
+                            # once per poll: to the log, and to the client only
+                            # when the log line was written.
                             for problem in problems:
-                                logger.warning(problem)
-                                await _tell_client(
-                                    ctx,
-                                    "warning",
-                                    raw_controls_on_one_line(problem),
-                                )
+                                if _report_once(result_file, problem, problem):
+                                    await _tell_client(
+                                        ctx,
+                                        "warning",
+                                        raw_controls_on_one_line(problem),
+                                    )
                         except Exception as e:
                             message = (
                                 f"Error reading result file {result_file}: "
                                 f"{error_text(e)}"
                             )
-                            logger.warning(message)
-                            await _tell_client(
-                                ctx,
-                                "warning",
-                                raw_controls_on_one_line(message),
-                            )
+                            if _report_once(result_file, message, message):
+                                await _tell_client(
+                                    ctx,
+                                    "warning",
+                                    raw_controls_on_one_line(message),
+                                )
 
         progress_info["scanners"] = scanner_results
         progress_info["severity_counts"] = severity_counts

@@ -617,13 +617,38 @@ def _file_version(path: Path) -> Any:
     return (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)
 
 
-def _report_once(path: Path, element: str, message: str) -> None:
-    """Log *message* as a WARNING once per version of *path* and *element*."""
+def _report_once(path: Path, element: str, message: str) -> bool:
+    """Log *message* as a WARNING once per version of *path* and *element*.
+
+    True when this call logged it, False when that version had said it already:
+    a caller that also tells a client tells it only on True.
+    """
     key = (str(path), element, _file_version(path))
     if key in _REPORTED_UNREADABLE:
-        return
+        return False
     _REPORTED_UNREADABLE.add(key)
     _logger.warning(message)
+    return True
+
+
+#: The element a file that does not parse as a whole document yet is said under.
+_STILL_BEING_WRITTEN = "still being written"
+
+
+def _report_cut_file(path: Path) -> bool:
+    """Name *path* once per version as a file that does not parse yet.
+
+    A text that ends before its document does is a file still being written: a
+    progress view leaves it out of this poll, reads it again on the next, and
+    says so once, not once per poll. The per-target views and the status summary
+    share the one text, and the file's path is what names it.
+    """
+    return _report_once(
+        path,
+        _STILL_BEING_WRITTEN,
+        f"{path} does not parse as a whole document yet (still being written); "
+        "the progress view reads it again",
+    )
 
 
 def _unreadable_counts(entry: Dict[str, Any]) -> List[Tuple[str, str]]:
@@ -720,11 +745,12 @@ def _read_scanner_result_document(result_file: Path) -> Optional[Dict[str, Any]]
     Read through :func:`_read_result_file_bytes` with the per-scanner bound, so
     the regular-file check, the bound and the read are one descriptor.
 
-    None is a file that is not readable yet (still being written) or is refused
-    by the regular-file check. ``_REFUSED_DOCUMENT`` is a document that will not
-    become readable by waiting: bytes that are not UTF-8 before the end of the
-    file, a repeated key, or a document that is not an object. It is named once
-    per version of the file.
+    None is a file that is not readable yet (still being written, and named once
+    per version of the file) or is refused by the regular-file check.
+    ``_REFUSED_DOCUMENT`` is a document that will not become readable by
+    waiting: bytes that are not UTF-8 before the end of the file, a repeated key,
+    or a document that is not an object. It is named once per version of the
+    file.
     """
     raw = _read_result_file_bytes(result_file, _SCANNER_RESULT_FILE_MAX_BYTES)
     if raw is None:
@@ -733,8 +759,9 @@ def _read_scanner_result_document(result_file: Path) -> Optional[Dict[str, Any]]
         text = raw.decode("utf-8")
     except UnicodeDecodeError as e:
         # CPython says "unexpected end of data" only for a sequence cut off at
-        # the very end of the input: a file still being written, not said.
+        # the very end of the input: a file still being written, named once.
         if e.reason == "unexpected end of data":
+            _report_cut_file(result_file)
             return None
         _report_once(
             result_file,
@@ -755,7 +782,9 @@ def _read_scanner_result_document(result_file: Path) -> Optional[Dict[str, Any]]
         )
         return _REFUSED_DOCUMENT
     except (ValueError, RecursionError):
-        # Text that does not parse is a file still being written: not said.
+        # Text that does not parse is a file still being written: named once,
+        # and read again on the next poll.
+        _report_cut_file(result_file)
         return None
     if not isinstance(data, dict):
         _report_once(
@@ -1331,6 +1360,8 @@ def summarize_scanner_statuses(
     this while a scan is still running, when the aggregated file does not exist
     yet, so absence is the ordinary case and not an error. A file that is not
     UTF-8 is the same: the text is not decoded, so it is not a results document.
+    A file cut off mid-write is the same, and is named once per version of the
+    file; the next poll reads it again.
 
     A ``MISSING`` scanner whose dependencies were satisfied did not run for a
     reason other than a missing tool (its filtering raised, or it could not be
@@ -1360,8 +1391,14 @@ def summarize_scanner_statuses(
         # passes a moment later: retried, where one read here reported a scan that
         # had skipped scanners as having skipped none.
         raw = _read_regular_file_text(results_path)
+    except UnicodeDecodeError as e:
+        # "unexpected end of data" is a sequence cut off at the very end of the
+        # input: a file still being written, named once. Any other bytes that are
+        # not UTF-8 are not a results document, as before.
+        if e.reason == "unexpected end of data":
+            _report_cut_file(results_path)
+        return empty
     except (OSError, ValueError, _NotARegularFile):
-        # ValueError: UnicodeDecodeError, a file that is not UTF-8.
         return empty
 
     try:
@@ -1375,7 +1412,9 @@ def summarize_scanner_statuses(
         )
         return empty
     except (ValueError, TypeError, RecursionError):
-        # A poll can land midway through the file being written.
+        # A poll can land midway through the file being written: it is named
+        # once, left out of this poll and read again on the next.
+        _report_cut_file(results_path)
         return empty
 
     if not isinstance(data, dict):
