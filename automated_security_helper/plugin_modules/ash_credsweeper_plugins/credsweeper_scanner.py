@@ -167,6 +167,10 @@ from automated_security_helper.utils.link_exclusions import (
 )
 from automated_security_helper.utils.sandbox.policy import SandboxRequirements
 from automated_security_helper.utils.scan_output_dirs import committed_output_files
+from automated_security_helper.utils.uri_separators import (
+    WINDOWS_ABSOLUTE,
+    sanitized_uri_text,
+)
 from automated_security_helper.utils.uv_tool_runner import get_uv_tool_command
 
 _COMMAND = "credsweeper"
@@ -210,9 +214,16 @@ def rate_confidence(confidence: Any) -> Tuple[str, str]:
 
 
 def _result_uri(path: str, source_dir: Path) -> str:
-    """A report path as a source-relative posix URI where it lies under the source."""
-    text = path.replace("\\", "/")
-    if posixpath.isabs(text):
+    """A report path as a source-relative posix URI where it lies under the source.
+
+    A backslash separates segments in a path written on Windows: any path on a
+    Windows host, and on any host one with a drive letter or a UNC prefix. It becomes
+    ``/`` there, and a path with a drive letter is absolute. In any other path it is a
+    character of a file's name, which the URI keeps (``utils/uri_separators.py`` holds
+    the rule).
+    """
+    text = sanitized_uri_text(path, Path(source_dir))
+    if posixpath.isabs(text) or WINDOWS_ABSOLUTE.match(text):
         base = Path(source_dir).absolute().as_posix().rstrip("/") + "/"
         if text.startswith(base):
             return text[len(base) :]
