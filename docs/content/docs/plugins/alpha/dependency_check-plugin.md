@@ -27,7 +27,7 @@ With the module listed, `dependency-check` runs by default, like every other sca
 Two things must be true for it to run, and ASH checks both before starting the tool.
 
 - **Java.** Dependency-Check is a Java program. With no `java` on `PATH` the scanner is `MISSING`.
-- **Network.** The vulnerability database is downloaded from the NVD. Like `snyk-code`, the scanner is skipped under `--offline` and not run.
+- **Network.** The vulnerability database is downloaded from the NVD. The scanner is skipped under `--offline` and not run.
 
 `NVD_API_KEY` is optional. Without it Dependency-Check still works, but the first database download is slow and rate limited, and ASH logs a warning. When the variable is set, ASH writes it to a mode 0600 properties file (`nvd.api.key`) in a directory outside the scanned tree that is removed when the run ends, and passes `dependency-check --propertyfile=<file>`. The key is never on the command line, which ASH logs and the process table shows. The variable is passed through the scanner sandbox by name.
 

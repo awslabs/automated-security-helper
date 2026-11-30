@@ -1004,6 +1004,9 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         A reason returned for a tree that does hold input would hide a MISSING
         scanner from the completeness gate. None, the default, means "cannot tell",
         and keeps MISSING.
+        A scanner skipped under ``--offline`` may also return a reason, whatever
+        its trees hold; it is then recorded SKIPPED, which the completeness gate
+        counts as complete.
         """
         return None
 

@@ -277,7 +277,7 @@ Offline
 The tool needs its vulnerability database, which the first online run downloads from
 the NVD (a long download without an API key, which is rate limited). ASH does not
 pass ``--noupdate`` or ``--data``, so it cannot use a database prepared elsewhere;
-under ``--offline`` the scanner is skipped (``SKIP_OFFLINE``), as snyk-code is.
+under ``--offline`` the scanner is skipped (``SKIP_OFFLINE``) and recorded SKIPPED.
 
 Sandbox
 -------
