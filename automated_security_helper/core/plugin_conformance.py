@@ -667,9 +667,12 @@ def _prep_polaris(
     tree it audited.
 
     The converter places each object by indexing the YAML under the audited tree, so
-    the transcript's fixture tree is that tree. The scanner is built only to index it,
-    the way the converter's own regeneration test does, with its output directory in
-    a scratch directory away from the tree.
+    the transcript's fixture tree is that tree. Polaris audits one directory per run,
+    so the transcript declares one tree and its sole path is the source the prep
+    indexes. A transcript with no fixture tree, or with more than one path (the first
+    of which would be an arbitrary pick), is refused by name. The scanner is built
+    only to index that tree, the way the converter's own regeneration test does,
+    with its output directory in a scratch directory away from the tree.
     """
     import tempfile
 
@@ -681,6 +684,14 @@ def _prep_polaris(
             "a polaris transcript names the tree its report was written for "
             "(fixture_tree), because the converter locates each object in it"
         )
+    paths = transcript.fixture_tree.paths
+    if len(paths) > 1:
+        raise ValueError(
+            "a polaris transcript names exactly one tree in its fixture_tree, "
+            "because polaris audits one directory per run and the converter locates "
+            f"each object in that tree; this one lists {len(paths)} paths, and the "
+            "first would be an arbitrary pick"
+        )
     cls = resolve_ref(
         "automated_security_helper.plugin_modules.ash_polaris_plugins."
         "polaris_scanner:PolarisScanner"
@@ -688,7 +699,8 @@ def _prep_polaris(
     # The scanner's model carries forward references to AshConfig; resolve them the
     # way the grype prep does.
     AshConfig.model_rebuild()
-    source = base / transcript.fixture_tree.paths[0]
+    # The refusal above leaves exactly one path, the tree polaris audited.
+    source = base / paths[0]
     with tempfile.TemporaryDirectory(prefix="conformance-polaris-") as scratch:
         scanner = cls(
             context=PluginContext(
