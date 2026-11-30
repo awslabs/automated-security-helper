@@ -272,6 +272,25 @@ def test_the_changelog_says_when_junit_writes_an_error():
     )
 
 
+def test_the_changelog_says_where_the_explorer_lists_such_a_result():
+    """The entry says that ``ash inspect findings`` lists a result that states no
+    finding only under its Show filter's Only information, where no Severity value
+    lists it, and that every other view leaves it out."""
+    changelog = " ".join(
+        (Path(__file__).resolve().parents[3] / "CHANGELOG.md")
+        .read_text(encoding="utf-8")
+        .split()
+    )
+
+    assert "`ash inspect findings` counts it as information. The CSV" not in changelog
+    assert (
+        "`ash inspect findings` counts it as information. It lists such a result only "
+        "when its Show filter is set to Only information, and no Severity value lists "
+        "one; every other view, the one shown at start included, leaves it out, and "
+        "the status bar's `Showing N of M` line names how many it hides." in changelog
+    )
+
+
 # --- the emitter ----------------------------------------------------------------
 
 

@@ -24,13 +24,19 @@ detail screen. Every other line of both screens is unchanged.
 A result of such a kind that reports a problem by its level contradicts its kind and
 is a finding: each finding dict carries the verdict the whole result gave, and the
 screens read it.
+
+In the explorer's table a result that states no finding is listed only under the
+Show option Only information, and no Severity value lists one. Every other view, the
+one at start included, lists findings alone, and the status bar names how many
+results that state no finding it leaves out. Sorted by severity, such a result ranks
+after every finding.
 """
 
 from types import SimpleNamespace
 
 import pytest
 from rich.console import Console
-from textual.widgets import Static
+from textual.widgets import Select, Static
 
 from automated_security_helper.cli.inspect.inspect_findings_app import (
     FindingDetailScreen,
@@ -41,6 +47,7 @@ from automated_security_helper.cli.inspect.inspect_findings_app import (
     _summary_line,
     extract_findings,
 )
+from automated_security_helper.models.vocab import SEVERITY_BUCKETS
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
 from automated_security_helper.utils.severity_ladder import is_not_a_finding
 from automated_security_helper.utils.ui_theme import COLORS
@@ -295,6 +302,9 @@ async def test_the_explorers_selected_finding_strip_names_the_note_information()
     app = FindingsExplorerApp([note])
     async with app.run_test(size=(120, 36)) as pilot:
         await pilot.pause()
+        # The note is information, which the Show option Only information lists.
+        app.query_one("#suppressed_select", Select).value = "information"
+        await pilot.pause()
         strip = str(app.query_one("#selected_finding", Static).render())
 
     assert strip.split("\n")[0] == f"{NOTE}  ·  bandit  ·  Information"
@@ -340,3 +350,228 @@ async def test_the_detail_screen_of_a_finding_still_opens_with_its_severity():
 
     assert first.plain == "HIGH"
     assert COLORS["high"] in str(first.style)
+
+
+def _result(rule_id, *, kind=None, level="error", suppressed=False):
+    """A SARIF result for ``extract_findings``; *level* None leaves the level unset."""
+    result = {
+        "ruleId": rule_id,
+        "message": {"text": f"result of {rule_id}"},
+        "properties": {"scanner_name": "bandit"},
+    }
+    if kind is not None:
+        result["kind"] = kind
+    if level is not None:
+        result["level"] = level
+    if suppressed:
+        result["suppressions"] = [{"kind": "external", "justification": "accepted"}]
+    return result
+
+
+def _extracted(*results):
+    """The findings ``extract_findings`` builds from *results*, as the explorer does."""
+    report = SarifReport.model_validate(
+        {
+            "version": "2.1.0",
+            "runs": [
+                {"tool": {"driver": {"name": "bandit"}}, "results": list(results)}
+            ],
+        }
+    )
+    return extract_findings(SimpleNamespace(sarif=report))
+
+
+def _rows():
+    """An active finding, a suppressed finding, a note and a suppressed note."""
+    return _extracted(
+        _result("B602"),
+        _result("B101", level="note", suppressed=True),
+        _result(NOTE, kind="informational", level="none"),
+        _result("R-NOTE-SUPPRESSED", kind="pass", level="none", suppressed=True),
+    )
+
+
+def _listed(app):
+    """The rule ids the explorer's table lists for its current view, in order."""
+    app._apply_filters()
+    app._apply_sorting()
+    return [finding["rule_id"] for finding in app.filtered_findings]
+
+
+def _status(app):
+    """The status bar's text."""
+    return str(app.query_one("#status_bar", Static).render())
+
+
+def test_the_view_at_start_lists_only_the_active_findings():
+    """The summary counts one active finding, one suppressed and two information; the
+    view at start, Only active, lists the active finding alone."""
+    rows = _rows()
+    app = FindingsExplorerApp(rows)
+
+    assert _summary_line(rows).plain.startswith(
+        "1 active  ·  1 critical  ·  1 suppressed  ·  2 information"
+    )
+    assert _listed(app) == ["B602"]
+
+
+def test_only_suppressed_lists_the_suppressed_finding_and_no_note():
+    app = FindingsExplorerApp(_rows())
+    app.suppression_filter = app.current_filter = "suppressed"
+    app.show_suppressed = True
+
+    assert _listed(app) == ["B101"]
+
+
+def test_all_findings_lists_every_finding_and_no_note():
+    app = FindingsExplorerApp(_rows())
+    app.show_suppressed = True
+
+    assert _listed(app) == ["B602", "B101"]
+
+
+def test_only_information_lists_every_result_that_states_no_finding():
+    """Suppressed or not, as the summary counts them."""
+    app = FindingsExplorerApp(_rows())
+    app.suppression_filter = "information"
+
+    assert _listed(app) == [NOTE, "R-NOTE-SUPPRESSED"]
+
+
+@pytest.mark.asyncio
+async def test_the_status_bar_names_the_information_the_view_hides():
+    app = FindingsExplorerApp(_rows())
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause()
+        at_start = ([f["rule_id"] for f in app.filtered_findings], _status(app))
+        app.action_toggle_suppressed()
+        await pilot.pause()
+        after_h = ([f["rule_id"] for f in app.filtered_findings], _status(app))
+
+    assert at_start == (
+        ["B602"],
+        "Showing 1 of 4 · Suppressed hidden · 2 information hidden · Enter: details",
+    )
+    assert after_h == (
+        ["B602", "B101"],
+        "Showing 2 of 4 · Suppressed visible · 2 information hidden · Enter: details",
+    )
+
+
+@pytest.mark.asyncio
+async def test_only_information_is_a_show_option_of_its_own():
+    """Only information lists the results that state no finding, and the status bar
+    says so; the toggle leaves that view for every finding, and reset restores the
+    view at start."""
+    app = FindingsExplorerApp(_rows())
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause()
+        app.query_one("#suppressed_select", Select).value = "information"
+        await pilot.pause()
+        information = ([f["rule_id"] for f in app.filtered_findings], _status(app))
+        app.action_toggle_suppressed()
+        await pilot.pause()
+        toggled = [f["rule_id"] for f in app.filtered_findings]
+        app.action_reset_filters()
+        await pilot.pause()
+        reset = [f["rule_id"] for f in app.filtered_findings]
+
+    assert information == (
+        [NOTE, "R-NOTE-SUPPRESSED"],
+        "Showing 2 of 4 · Information only · Enter: details",
+    )
+    assert toggled == ["B602", "B101"]
+    assert reset == ["B602"]
+
+
+@pytest.mark.asyncio
+async def test_h_from_only_information_shows_every_finding():
+    """Only information hides the suppressed findings, so the toggle shows them,
+    whatever the view was before."""
+    app = FindingsExplorerApp(_rows())
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause()
+        app.action_toggle_suppressed()
+        await pilot.pause()
+        app.query_one("#suppressed_select", Select).value = "information"
+        await pilot.pause()
+        app.action_toggle_suppressed()
+        await pilot.pause()
+        listed = [f["rule_id"] for f in app.filtered_findings]
+
+    assert listed == ["B602", "B101"]
+
+
+@pytest.mark.asyncio
+async def test_a_view_with_no_information_keeps_its_status_text():
+    """Control, green before and after: with no result that states no finding, the
+    status bar reads as it did."""
+    app = FindingsExplorerApp(_extracted(_result("B602")))
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause()
+        status = _status(app)
+
+    assert status == "Showing 1 of 1 · Suppressed hidden · Enter: details"
+
+
+@pytest.mark.asyncio
+async def test_a_view_that_lists_nothing_names_where_its_information_is():
+    """A report that holds only the note opens on an empty view, which says where the
+    note is listed."""
+    note = _result(NOTE, kind="informational", level="none")
+    app = FindingsExplorerApp(_extracted(note))
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause()
+        empty = str(app.query_one("#empty_findings", Static).render())
+
+    assert empty == (
+        "No findings match this view.\n\nPress r to reset filters and search.\n"
+        "Set Show to Only information (f shows or hides the filters) to list the "
+        "results that state no finding."
+    )
+
+
+def test_a_result_that_states_no_finding_sorts_after_every_finding():
+    """By severity such a result has a rank of its own, after every finding: the
+    summary counts it in no severity. The note names no level, so the ladder grades the
+    model's default level and its severity reads medium."""
+    rows = _extracted(
+        _result("R-LOW", level="note"),
+        _result("R-NOTE-MEDIUM", kind="informational", level=None),
+        _result("R-MEDIUM", level="warning"),
+    )
+    note = next(f for f in rows if f["rule_id"] == "R-NOTE-MEDIUM")
+    assert (note["severity"], note["states_no_finding"]) == ("medium", True)
+    app = FindingsExplorerApp(rows)
+    app.filtered_findings = list(rows)
+
+    app._apply_sorting()
+
+    assert [f["rule_id"] for f in app.filtered_findings] == [
+        "R-MEDIUM",
+        "R-LOW",
+        "R-NOTE-MEDIUM",
+    ]
+
+
+def test_no_severity_value_lists_a_result_that_states_no_finding():
+    """Such a result is in no severity. Only information lists both notes, in their
+    report order, the one graded medium included; no Severity value lists either,
+    while the same value still lists a finding in the view at start."""
+    app = FindingsExplorerApp(
+        _extracted(
+            _result("B602"),
+            _result(NOTE, kind="informational", level="none"),
+            _result("R-NOTE-MEDIUM", kind="informational", level=None),
+        )
+    )
+    app.suppression_filter = "information"
+    assert _listed(app) == [NOTE, "R-NOTE-MEDIUM"]
+
+    for level in SEVERITY_BUCKETS:
+        app.severity_filter = f"severity:{level}"
+        assert _listed(app) == [], level
+
+    app.suppression_filter = "all"
+    app.severity_filter = "severity:critical"
+    assert _listed(app) == ["B602"]

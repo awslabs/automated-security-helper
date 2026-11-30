@@ -23123,3 +23123,86 @@ def test_a_csv_raw_data_cell_holding_a_ci_command_form_is_not_json(
     flat_text = FlatJSONReporter(context=context).report(model)
     (flat_row,) = json.loads(flat_text)["findings"]
     assert json.loads(flat_row["raw_data"])["message"]["text"] == message
+
+
+#: read-results.md on how ``ash inspect findings`` lists a result that states no
+#: finding.
+_EXPLORER_LISTS_INFORMATION_APART = (
+    "A result of kind `pass`, `notApplicable` or `informational` states no finding "
+    "when its level is `none` or not stated and no `issue_severity` it declares is "
+    "above INFO, and the summary line above the table counts it as information. The "
+    "Show filter lists such results only when it is set to Only information, where "
+    "each reads `INFORMATION` and no Severity value lists one. Every other view, the "
+    "one shown at start included, leaves them out, and the status bar's `Showing N "
+    "of M` line names how many it hides."
+)
+
+
+@pytest.mark.unit
+def test_the_findings_explorer_lists_a_result_that_states_no_finding_apart() -> None:
+    """read-results.md (Explore findings with ``ash inspect findings``).
+
+    The code half. A finding at level warning and a note of kind informational at
+    level none, read as the explorer reads them: the summary line counts the note
+    as information and its severity cell reads INFORMATION. Only information lists
+    the note alone, under no Severity value, and every other view leaves it out,
+    with the status bar at start naming the one it hides.
+    """
+    from types import SimpleNamespace
+
+    from textual.widgets import Static
+
+    from automated_security_helper.cli.inspect.inspect_findings_app import (
+        FindingsExplorerApp,
+        _finding_cells,
+        _summary_line,
+        extract_findings,
+    )
+    from automated_security_helper.schemas.sarif_schema_model import SarifReport
+
+    assert_on_page(READ_RESULTS, _EXPLORER_LISTS_INFORMATION_APART)
+    results = [
+        {"ruleId": "R-FINDING", "level": "warning", "message": {"text": "a finding"}},
+        {
+            "ruleId": "R-NOTE",
+            "kind": "informational",
+            "level": "none",
+            "message": {"text": "a note"},
+        },
+    ]
+    report = SarifReport.model_validate(
+        {
+            "version": "2.1.0",
+            "runs": [{"tool": {"driver": {"name": "bandit"}}, "results": results}],
+        }
+    )
+    findings = extract_findings(SimpleNamespace(sarif=report))
+    assert _summary_line(findings).plain == "1 active  ·  1 medium  ·  1 information"
+    note = next(f for f in findings if f["rule_id"] == "R-NOTE")
+    assert _finding_cells(note, ["severity"])[0].plain == "INFORMATION"
+
+    def listed(show: str, severity: str = "all") -> List[str]:
+        app = FindingsExplorerApp(findings)
+        app.suppression_filter = show
+        app.show_suppressed = show in ("all", "suppressed")
+        app.current_filter = "suppressed" if show == "suppressed" else "all"
+        app.severity_filter = severity
+        app._apply_filters()
+        app._apply_sorting()
+        return [f["rule_id"] for f in app.filtered_findings]
+
+    for show in ("not_suppressed", "suppressed", "all"):
+        assert "R-NOTE" not in listed(show), show
+    assert listed("information") == ["R-NOTE"]
+    for level in ("critical", "high", "medium", "low", "info"):
+        assert listed("information", f"severity:{level}") == [], level
+
+    async def status_at_start() -> str:
+        app = FindingsExplorerApp(findings)
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause()
+            return str(app.query_one("#status_bar", Static).render())
+
+    assert asyncio.run(status_at_start()) == (
+        "Showing 1 of 2 · Suppressed hidden · 1 information hidden · Enter: details"
+    )
