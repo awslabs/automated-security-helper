@@ -24361,6 +24361,33 @@ def test_the_kingfisher_page_names_the_pass_that_covers_the_other_snippets() -> 
     assert _context_snippet_after_masking("bandit", context) == context
 
 
+@pytest.mark.unit
+def test_the_ggshield_page_names_the_pass_that_covers_the_other_snippets() -> None:
+    """ggshield-plugin.md (What is scanned).
+
+    The page says what rewrites a snippet to ``REDACTED`` and what covers the
+    rest. The scanner's own pass (``_post_process_sarif``) overwrites a region
+    snippet and nothing else. Any other snippet on a ggshield result, a context
+    region's included, is masked whole by the pass over the whole report, which
+    reads every ggshield result as a secret finding: each non-blank line of such a
+    snippet is ``MASKED_LINE``, which is not ``REDACTED``, and a blank line stays
+    blank. ``TestAContextRegionOfAGgshieldOrKingfisherResult`` (tests/unit/utils/
+    test_secret_masking_more_locations.py) runs that pass over a ggshield result,
+    so this test holds the page to it: the sentence that says so is on the page,
+    and the one that said ASH overwrites any snippet text with ``REDACTED`` is not.
+    """
+    assert_on_page(
+        GGSHIELD_PLUGIN,
+        "ASH overwrites a region snippet with `REDACTED`. Any other snippet on a "
+        "ggshield result, a context region's snippet included, is masked whole by "
+        "ASH's report-wide secret masking before results are saved or reported.",
+    )
+    page = f"docs/content/{GGSHIELD_PLUGIN}"
+    old_sentence = "ASH overwrites any snippet text with `REDACTED`."
+    text = _normalize(_page_text(GGSHIELD_PLUGIN))
+    assert old_sentence not in text, f"{page} still says ASH overwrites any snippet"
+
+
 # --------------------------------------------------------------------------- #
 # The five alpha pages whose module only the operator can load
 # --------------------------------------------------------------------------- #
