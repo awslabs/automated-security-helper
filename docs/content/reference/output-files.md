@@ -210,8 +210,9 @@ lines is `app.py|B602|*|*`. Entries that set package or symbol fields have more 
 `project_name`, else the `ASH_PROJECT_NAME` environment variable, else `ash-scan`),
 `tool_version` (the ASH version), `summary_stats`, `validation_summary`,
 `execution_discrepancy_report`, `shard` (set by `--shard-index`), `expected_scanners`,
-`requested_scanners_not_run` (the names in `--scanners` or `ASH_SCANNERS` that matched no
-scanner, or `null` when every name matched or no list was given; `ash results merge` records the
+`requested_scanners_not_run` (the names in `--only-scanners` or `--add-scanners`, or in the
+deprecated `--scanners` or `ASH_SCANNERS`, that matched no scanner, or `null` when every name
+matched or no list was given; `ash results merge` records the
 names of all the shards), `plugin_load_errors` (plugin groups that failed to import), and
 `changed_files_only`
 (`true` when `--changed-files-only` filtered the findings, `false` on a full scan,

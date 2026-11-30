@@ -14932,9 +14932,10 @@ _AN_UNMATCHED_SCANNERS_NAME_IS_RECORDED = (
 )
 #: output-files.md's entry for the field.
 _REQUESTED_SCANNERS_NOT_RUN_FIELD = (
-    "`requested_scanners_not_run` (the names in `--scanners` or `ASH_SCANNERS` that "
-    "matched no scanner, or `null` when every name matched or no list was given; `ash "
-    "results merge` records the names of all the shards)"
+    "`requested_scanners_not_run` (the names in `--only-scanners` or `--add-scanners`, "
+    "or in the deprecated `--scanners` or `ASH_SCANNERS`, that matched no scanner, or "
+    "`null` when every name matched or no list was given; `ash results merge` records "
+    "the names of all the shards)"
 )
 
 
@@ -14969,8 +14970,8 @@ def test_a_scanners_name_that_matched_no_scanner_is_recorded_and_listed(
 
     A scan of a one-file tree asks for ``detect-secrets`` and ``nosuchscanner``, with
     ``--only-scanners`` (the option the choose-scanners page gives) or with the
-    deprecated ``--scanners`` or ``ASH_SCANNERS`` (the pair the results field's entry
-    names): it must run detect-secrets, record ``["nosuchscanner"]`` in
+    deprecated ``--scanners`` or ``ASH_SCANNERS`` (which the results field's entry
+    names too): it must run detect-secrets, record ``["nosuchscanner"]`` in
     ``metadata.requested_scanners_not_run``, and print the page's line after the
     scanner table. With ``nosuchscanner`` in ``--exclude-scanners`` instead, a warning
     names it and the field is null; so it is when every name matches, and when no

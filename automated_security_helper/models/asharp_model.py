@@ -1016,12 +1016,13 @@ class ReportMetadata(StrippedRecordModel):
         Field(
             default=None,
             description=(
-                "The names in --scanners or ASH_SCANNERS that matched no "
+                "The names in --only-scanners or --add-scanners, or in the "
+                "deprecated --scanners or ASH_SCANNERS, that matched no "
                 "registered scanner, recorded by a scan that ran because other "
                 "names matched; sorted, each name once, in the spelling given. "
-                "Null when every name matched or no list was given. `ash merge` "
-                "records every shard's names, united. An unknown "
-                "--exclude-scanners name is never recorded."
+                "Null when every name matched or no list was given. "
+                "`ash results merge` records every shard's names, united. An "
+                "unknown --exclude-scanners name is never recorded."
             ),
         ),
     ] = None
