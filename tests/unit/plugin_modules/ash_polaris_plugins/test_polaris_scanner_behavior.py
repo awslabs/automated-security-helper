@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import copy
 import json
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -36,6 +37,7 @@ from automated_security_helper.plugin_modules.ash_polaris_plugins.polaris_scanne
     polaris_reads_link,
 )
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
+from automated_security_helper.utils import subprocess_utils
 from automated_security_helper.utils.link_exclusions import (
     LinkLeavingTree,
     links_leaving_target,
@@ -252,6 +254,45 @@ def _run(scanner, fake, monkeypatch, target_type="source"):
     return scanner.scan(
         target=Path(scanner.context.source_dir), target_type=target_type
     )
+
+
+def _spawn_ends(
+    monkeypatch, *, exit_code: int = 0, stderr: str = "", timed_out: bool = False
+) -> List[List[str]]:
+    """Replace only the call that would start Polaris; return each argv it was given.
+
+    ``_run_subprocess``, the stream-log writes and ``_process_command_response`` run
+    as in a scan, so what Polaris printed goes where it goes in a scan. The child ends
+    with ``exit_code`` having printed ``stderr`` or, with ``timed_out``, is killed at
+    its timeout with that much of its stderr read. It writes no report.
+    """
+    started: List[List[str]] = []
+
+    def run(args, **kwargs):
+        started.append(list(args))
+        if timed_out:
+            raise subprocess.TimeoutExpired(
+                cmd=args,
+                timeout=kwargs.get("timeout"),
+                output=b"",
+                stderr=stderr.encode("utf-8"),
+            )
+        return subprocess.CompletedProcess(args, exit_code, stdout="", stderr=stderr)
+
+    monkeypatch.setattr(subprocess_utils, "_run_plain", run)
+    # A name that resolves nowhere reaches the replaced runner on Windows too.
+    monkeypatch.setattr(subprocess_utils, "_refuse_unresolved_on_windows", False)
+    return started
+
+
+def _scan_the_source(scanner: PolarisScanner) -> Any:
+    """``scan()`` the source tree."""
+    return scanner.scan(target=Path(scanner.context.source_dir), target_type="source")
+
+
+def _stderr_log(scanner: PolarisScanner) -> Path:
+    """The file a scan of the source writes Polaris's stderr to."""
+    return Path(scanner.results_dir).absolute() / "source" / "PolarisScanner.stderr.log"
 
 
 class TestCommunityPlugin:
@@ -789,19 +830,49 @@ class TestExitStatusAndFailures:
     def test_stderr_is_not_copied_into_errors(
         self, tree, tmp_path, on_path, monkeypatch
     ):
-        scanner = _scanner(tree, tmp_path)
-        fake = FakePolaris(stderr='level=info msg="secret-path/in/tree"')
-        _run(scanner, fake, monkeypatch)
+        # A finished run's stderr goes to the log file and never into the response. A
+        # run killed at its timeout does hand the response what the tool had printed,
+        # so it shows where that stream ends up: in the log, and not in the errors.
+        scanner = _scanner(tree, tmp_path, scan_timeout=5)
+        stderr = 'level=info msg="secret-path/in/tree"\n'
+        started = _spawn_ends(monkeypatch, stderr=stderr, timed_out=True)
+        with pytest.raises(ScannerError, match="timed out"):
+            _scan_the_source(scanner)
+        log = _stderr_log(scanner).read_text(encoding="utf-8")
+        assert started, "the replaced spawn was never reached"
+        assert "secret-path/in/tree" in log
+        assert any("timed out" in e for e in scanner.errors)
         assert not any("secret-path" in e for e in scanner.errors)
 
     def test_the_failure_message_does_not_quote_the_log(
         self, tree, tmp_path, on_path, monkeypatch
     ):
-        fake = FakePolaris(exit_code=1, stderr="LEAKY-LOG-LINE")
+        scanner = _scanner(tree, tmp_path)
+        _spawn_ends(monkeypatch, exit_code=1, stderr="LEAKY-LOG-LINE\n")
         with pytest.raises(ScannerError) as raised:
-            _run(_scanner(tree, tmp_path), fake, monkeypatch)
-        assert "LEAKY-LOG-LINE" not in str(raised.value)
-        assert "stderr.log" in str(raised.value)
+            _scan_the_source(scanner)
+        message = str(raised.value)
+        log = _stderr_log(scanner)
+        sentence = "polaris' log is not quoted here; see"
+        assert f"(exit code 1). {sentence} {log.as_posix()}" in message
+        assert "LEAKY-LOG-LINE" not in message
+
+    def test_a_failure_after_an_accepted_exit_code_does_not_quote_the_log(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        # Exit 3 is Polaris's "a danger-level check failed", an accepted code. The run
+        # wrote no report, so the scan fails reading it, and the message is built
+        # beside a log that holds text from the scanned tree.
+        scanner = _scanner(tree, tmp_path)
+        _spawn_ends(monkeypatch, exit_code=3, stderr="LEAKY-LOG-LINE\n")
+        with pytest.raises(ScannerError) as raised:
+            _scan_the_source(scanner)
+        message = str(raised.value)
+        log = _stderr_log(scanner)
+        sentence = "polaris' log is not quoted here; see"
+        assert "LEAKY-LOG-LINE" in log.read_text(encoding="utf-8")
+        assert f"(exit code 3). {sentence} {log.as_posix()}" in message
+        assert "LEAKY-LOG-LINE" not in message
 
     def test_missing_binary_is_reported_as_unsatisfied_dependencies(
         self, tree, tmp_path, monkeypatch

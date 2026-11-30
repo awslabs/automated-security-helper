@@ -8,14 +8,18 @@ The report the scan() tests read is a capture of a real gosec v2.30.0 run
 inputs). Its expected findings are written out below by hand from that capture, not
 derived from the code under test. The synthetic SARIF helpers build only the edge
 cases a capture cannot hold (a rule whose tag cannot be read, a malformed report).
-The scan() tests replace the subprocess with a fake, so they run on every platform
-without gosec or the Go toolchain.
+Most scan() tests replace ``_run_subprocess`` with a fake that records the argv,
+writes the report and answers with the exit code. The test of what becomes of gosec's
+stderr replaces only the call that would start gosec, so ``_run_subprocess`` and
+``_process_command_response`` run as they do in a scan. No test needs gosec or the Go
+toolchain, so all of them run on every platform.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -38,6 +42,7 @@ from automated_security_helper.plugin_modules.ash_gosec_plugins.gosec_scanner im
     gosec_reads_link,
 )
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
+from automated_security_helper.utils import subprocess_utils
 from automated_security_helper.utils.link_exclusions import (
     LinkLeavingTree,
     links_leaving_target,
@@ -213,6 +218,45 @@ def _run(scanner, fake, monkeypatch, target=None, target_type="source"):
     return scanner.scan(
         target=Path(target or scanner.context.source_dir), target_type=target_type
     )
+
+
+def _spawn_ends(
+    monkeypatch, *, exit_code: int = 0, stderr: str = "", timed_out: bool = False
+) -> List[List[str]]:
+    """Replace only the call that would start gosec; return each argv it was given.
+
+    ``_run_subprocess``, the stream-log writes and ``_process_command_response`` run
+    as in a scan, so what gosec printed goes where it goes in a scan. The child ends
+    with ``exit_code`` having printed ``stderr`` or, with ``timed_out``, is killed at
+    its timeout with that much of its stderr read. It writes no report.
+    """
+    started: List[List[str]] = []
+
+    def run(args, **kwargs):
+        started.append(list(args))
+        if timed_out:
+            raise subprocess.TimeoutExpired(
+                cmd=args,
+                timeout=kwargs.get("timeout"),
+                output=b"",
+                stderr=stderr.encode("utf-8"),
+            )
+        return subprocess.CompletedProcess(args, exit_code, stdout="", stderr=stderr)
+
+    monkeypatch.setattr(subprocess_utils, "_run_plain", run)
+    # A name that resolves nowhere reaches the replaced runner on Windows too.
+    monkeypatch.setattr(subprocess_utils, "_refuse_unresolved_on_windows", False)
+    return started
+
+
+def _scan_the_source(scanner: GosecScanner) -> Any:
+    """``scan()`` the source tree."""
+    return scanner.scan(target=Path(scanner.context.source_dir), target_type="source")
+
+
+def _stderr_log(scanner: GosecScanner) -> Path:
+    """The file a scan of the source writes gosec's stderr to."""
+    return Path(scanner.results_dir).absolute() / "source" / "GosecScanner.stderr.log"
 
 
 class TestCommunityPlugin:
@@ -1360,8 +1404,19 @@ class TestExitStatus:
     def test_stderr_is_not_copied_into_errors(
         self, tree, tmp_path, on_path, monkeypatch
     ):
-        scanner = _scanner(tree, tmp_path)
-        _run(scanner, FakeGosec(stderr="QUOTED-SOURCE-LINE"), monkeypatch)
+        # A finished run's stderr goes to the log file and never into the response. A
+        # run killed at its timeout does hand the response what the tool had printed,
+        # so it shows where that stream ends up: in the log, and not in the errors.
+        scanner = _scanner(tree, tmp_path, scan_timeout=5)
+        started = _spawn_ends(
+            monkeypatch, stderr="QUOTED-SOURCE-LINE\n", timed_out=True
+        )
+        with pytest.raises(ScannerError, match="(?i)timed out"):
+            _scan_the_source(scanner)
+        log = _stderr_log(scanner).read_text(encoding="utf-8")
+        assert started, "the replaced spawn was never reached"
+        assert "QUOTED-SOURCE-LINE" in log
+        assert any("timed out" in str(line) for line in scanner.errors)
         assert "QUOTED-SOURCE-LINE" not in " ".join(map(str, scanner.errors))
 
 

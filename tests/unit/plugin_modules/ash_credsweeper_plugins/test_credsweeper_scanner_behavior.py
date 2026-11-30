@@ -13,6 +13,7 @@ the CredSweeper guide documents (a JSON array; per finding ``rule``, ``severity`
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -34,7 +35,7 @@ from automated_security_helper.plugin_modules.ash_credsweeper_plugins.credsweepe
     rate_confidence,
 )
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
-from automated_security_helper.utils import link_exclusions
+from automated_security_helper.utils import link_exclusions, subprocess_utils
 from automated_security_helper.utils.link_exclusions import (
     LinkLeavingTree,
     links_leaving_target,
@@ -183,6 +184,51 @@ def _run(scanner, fake, monkeypatch, *, deps: bool = True, target=None):
     monkeypatch.setattr(scanner, "_run_subprocess", fake(scanner))
     return scanner.scan(
         target=Path(target or scanner.context.source_dir), target_type="source"
+    )
+
+
+def _spawn_ends(
+    monkeypatch, *, exit_code: int = 0, stderr: str = "", timed_out: bool = False
+) -> List[List[str]]:
+    """Replace only the call that would start CredSweeper; return each argv it got.
+
+    ``_run_subprocess``, the stream-log writes and ``_process_command_response`` run
+    as in a scan, so what CredSweeper printed goes where it goes in a scan. The child
+    ends with ``exit_code`` having printed ``stderr`` or, with ``timed_out``, is
+    killed at its timeout with that much of its stderr read. It writes no report.
+    """
+    started: List[List[str]] = []
+
+    def run(args, **kwargs):
+        started.append(list(args))
+        if timed_out:
+            raise subprocess.TimeoutExpired(
+                cmd=args,
+                timeout=kwargs.get("timeout"),
+                output=b"",
+                stderr=stderr.encode("utf-8"),
+            )
+        return subprocess.CompletedProcess(args, exit_code, stdout="", stderr=stderr)
+
+    monkeypatch.setattr(subprocess_utils, "_run_plain", run)
+    # A name that resolves nowhere reaches the replaced runner on Windows too.
+    monkeypatch.setattr(subprocess_utils, "_refuse_unresolved_on_windows", False)
+    return started
+
+
+def _scan_the_source(scanner: CredSweeperScanner, monkeypatch) -> Any:
+    """``scan()`` the source tree, starting CredSweeper directly rather than via uv."""
+    monkeypatch.setattr(scanner, "validate_plugin_dependencies", lambda: True)
+    scanner.use_uv_tool = False
+    return scanner.scan(target=Path(scanner.context.source_dir), target_type="source")
+
+
+def _stderr_log(scanner: CredSweeperScanner) -> Path:
+    """The file a scan of the source writes CredSweeper's stderr to."""
+    return (
+        Path(scanner.results_dir).absolute()
+        / "source"
+        / "CredSweeperScanner.stderr.log"
     )
 
 
@@ -761,9 +807,18 @@ class TestScan:
     def test_stderr_is_not_copied_into_the_scanner_errors(
         self, tree, tmp_path, monkeypatch
     ):
-        scanner = _scanner(tree, tmp_path)
-        fake = FakeCredSweeper(response_extra={"stderr": "quoted tree text XYZZY"})
-        _run(scanner, fake, monkeypatch)
+        # A finished run's stderr goes to the log file and never into the response. A
+        # run killed at its timeout does hand the response what the tool had printed,
+        # so it shows where that stream ends up: in the log, and not in the errors.
+        scanner = _scanner(tree, tmp_path, scan_timeout=5)
+        stderr = "quoted tree text XYZZY\n"
+        started = _spawn_ends(monkeypatch, stderr=stderr, timed_out=True)
+        with pytest.raises(ScannerError, match="timed out"):
+            _scan_the_source(scanner, monkeypatch)
+        log = _stderr_log(scanner).read_text(encoding="utf-8")
+        assert started, "the replaced spawn was never reached"
+        assert "XYZZY" in log
+        assert any("timed out" in line for line in scanner.errors)
         assert not any("XYZZY" in line for line in scanner.errors)
 
     def test_tool_absent_skips_the_scan_without_starting_the_tool(

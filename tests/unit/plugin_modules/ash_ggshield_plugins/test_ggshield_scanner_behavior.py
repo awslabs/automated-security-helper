@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -44,7 +45,7 @@ from automated_security_helper.plugin_modules.ash_ggshield_plugins.ggshield_scan
     link_exclusion_pattern,
 )
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
-from automated_security_helper.utils import link_exclusions
+from automated_security_helper.utils import link_exclusions, subprocess_utils
 from automated_security_helper.utils.install_providers import (
     ForcedBinary,
     record_forced_binaries,
@@ -259,6 +260,48 @@ def _run(scanner, fake, monkeypatch, target_type="source", **kw):
     monkeypatch.setattr(scanner, "_run_subprocess", fake(scanner))
     return scanner.scan(
         target=Path(scanner.context.source_dir), target_type=target_type, **kw
+    )
+
+
+def _spawn_ends(
+    monkeypatch, *, exit_code: int = 0, stderr: str = "", timed_out: bool = False
+) -> List[List[str]]:
+    """Replace only the call that would start ggshield; return each argv it was given.
+
+    ``_run_subprocess``, the stream-log writes and ``_process_command_response`` run
+    as in a scan, so what ggshield printed goes where it goes in a scan. The child
+    ends with ``exit_code`` having printed ``stderr`` or, with ``timed_out``, is
+    killed at its timeout with that much of its stderr read. It writes no report.
+    """
+    started: List[List[str]] = []
+
+    def run(args, **kwargs):
+        started.append(list(args))
+        if timed_out:
+            raise subprocess.TimeoutExpired(
+                cmd=args,
+                timeout=kwargs.get("timeout"),
+                output=b"",
+                stderr=stderr.encode("utf-8"),
+            )
+        return subprocess.CompletedProcess(args, exit_code, stdout="", stderr=stderr)
+
+    monkeypatch.setattr(subprocess_utils, "_run_plain", run)
+    # A name that resolves nowhere reaches the replaced runner on Windows too.
+    monkeypatch.setattr(subprocess_utils, "_refuse_unresolved_on_windows", False)
+    return started
+
+
+def _scan_the_source(scanner: GgshieldScanner) -> Any:
+    """``scan()`` the source tree, starting ggshield directly rather than through uv."""
+    scanner.use_uv_tool = False
+    return scanner.scan(target=Path(scanner.context.source_dir), target_type="source")
+
+
+def _stderr_log(scanner: GgshieldScanner) -> Path:
+    """The file a scan of the source writes ggshield's stderr to."""
+    return (
+        Path(scanner.results_dir).absolute() / "source" / "GgshieldScanner.stderr.log"
     )
 
 
@@ -1344,26 +1387,55 @@ class TestExitStatus:
     def test_stderr_is_not_copied_into_the_errors(
         self, tree, tmp_path, deps_ok, monkeypatch
     ):
+        # A finished run's stderr goes to the log file and never into the response. A
+        # run killed at its timeout does hand the response what the tool had printed,
+        # so it shows where that stream ends up: in the log, and not in the errors.
         scanner = _scanner(tree, tmp_path)
-        fake = FakeGgshield(
-            report_text=_positive(tree), stderr="line quoted from the scanned tree"
+        started = _spawn_ends(
+            monkeypatch, stderr="line quoted from the scanned tree\n", timed_out=True
         )
-        _run(scanner, fake, monkeypatch)
+        with pytest.raises(ScannerError, match="timed out"):
+            _scan_the_source(scanner)
+        log = _stderr_log(scanner).read_text(encoding="utf-8")
+        assert started, "the replaced spawn was never reached"
+        assert "quoted from the scanned tree" in log
+        assert any("timed out" in line for line in scanner.errors)
         assert "quoted from the scanned tree" not in " ".join(scanner.errors)
 
     def test_the_failure_message_names_the_log_and_does_not_quote_it(
         self, tree, tmp_path, deps_ok, monkeypatch
     ):
         scanner = _scanner(tree, tmp_path)
-        fake = FakeGgshield(
-            report_text=None, exit_code=3, stderr="line quoted from the scanned tree"
+        _spawn_ends(
+            monkeypatch, exit_code=3, stderr="line quoted from the scanned tree\n"
         )
         with pytest.raises(ScannerError) as raised:
-            _run(scanner, fake, monkeypatch)
+            _scan_the_source(scanner)
         message = str(raised.value)
-        assert "stderr.log" in message
+        log = _stderr_log(scanner)
+        assert f"ggshield's log is not quoted here; see {log.as_posix()}" in message
+        assert "an authentication error" in message
+        assert "accepted codes are [0, 1]" in message
         assert "quoted from the scanned tree" not in message
         assert FAKE_KEY_VALUE not in message
+
+    def test_a_failure_after_an_accepted_exit_code_does_not_quote_the_log(
+        self, tree, tmp_path, deps_ok, monkeypatch
+    ):
+        # Exit 1 is ggshield's "found secrets", an accepted code. The run wrote no
+        # report, so the scan fails reading it, and the message is built beside a
+        # log that holds text from the scanned tree.
+        scanner = _scanner(tree, tmp_path)
+        _spawn_ends(
+            monkeypatch, exit_code=1, stderr="line quoted from the scanned tree\n"
+        )
+        with pytest.raises(ScannerError) as raised:
+            _scan_the_source(scanner)
+        message = str(raised.value)
+        log = _stderr_log(scanner)
+        assert "quoted from the scanned tree" in log.read_text(encoding="utf-8")
+        assert f"ggshield's log is not quoted here; see {log.as_posix()}" in message
+        assert "quoted from the scanned tree" not in message
 
     def test_a_timeout_fails_the_scan_and_says_so(
         self, tree, tmp_path, deps_ok, monkeypatch
