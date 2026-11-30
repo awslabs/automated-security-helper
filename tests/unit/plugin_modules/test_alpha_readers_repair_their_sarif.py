@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """ferret-scan, hadolint, snyk-code and trivy-repo keep a report's findings when one part of its SARIF is out of spec.
 
 Each of the four read the SARIF a tool wrote with the model alone, so one value it

@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """One malformed list field of a yarn advisory does not fail every lockfile's audit.
 
 yarn 4 writes ``Tree Versions`` and ``Dependents`` as lists. yarn 1, yarn 2 and 3 and

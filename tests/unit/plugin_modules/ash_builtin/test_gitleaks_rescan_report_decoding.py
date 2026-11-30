@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A re-scan report that cannot be decoded is refused, not raised as the decoder's error.
 
 ``_run_rescan`` promises ``ScannerError`` for a re-scan whose report cannot be graded.

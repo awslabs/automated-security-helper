@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """Read a scanner's report, repairing the parts ASH's model cannot hold.
 
 Every scanner hands ASH a report written by another program: SARIF from most of

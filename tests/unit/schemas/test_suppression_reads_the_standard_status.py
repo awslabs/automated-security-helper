@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A SARIF suppression written with the standard ``status`` field is read, not refused.
 
 SARIF 2.1.0 names the field that says whether a suppression has taken effect

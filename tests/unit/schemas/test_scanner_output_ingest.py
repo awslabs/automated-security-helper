@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A scanner's report is read through the ingest step, which repairs what the model refuses.
 
 One value the SARIF or CycloneDX model refuses, a region that starts on line 0, a

@@ -1,3 +1,5 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
 """A malformed ``nodes`` of one npm 7 audit entry does not fail every lockfile's audit.
 
 npm 7 and later write each vulnerable package's ``nodes`` as a list of lockfile paths,
