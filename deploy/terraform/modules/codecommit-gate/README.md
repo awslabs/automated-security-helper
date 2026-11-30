@@ -220,6 +220,12 @@ or how the verdict is reached, and refuses them in `ash_scan_extra_args`:
   `content_db_staleness: warn` in the base config;
 - `--honor-ignore-files` and `--no-honor-ignore-files`, since the gate passes
   `--no-honor-ignore-files` itself (see below);
+- `--offline` and `--no-offline`, because offline mode changes which rules and
+  checks some scanners run, and the gate decides it through `ash_offline_mode`;
+  `--offline-semgrep-rulesets` is reserved with them, a container-mode setting
+  with no effect of its own in the local mode the gate scans in;
+- `--ash-plugin-modules`, which imports plugin code that can change what a scan
+  reports;
 - the hidden options that hold the gate's config, or one file of its chain, to the
   limits of a config the scanned repository wrote or of one in another git checkout;
 - `--allow-in-tree-tools`, since nothing in the scan should run code from the pull
@@ -228,9 +234,11 @@ or how the verdict is reached, and refuses them in `ash_scan_extra_args`:
   before any scanner starts;
 - the options it passes itself.
 
-`GATE_OWNED_SCAN_OPTIONS` in `files/ash_pr_gate.py` is the full list. A refused
-option is not dropped: the scan reports an error outcome on every pull request,
-and any approval the gate gave is revoked, until the option is removed.
+`GATE_OWNED_SCAN_OPTIONS` in `files/ash_pr_gate.py` is the full list of long
+spellings, and `GATE_OWNED_SHORT_OPTIONS` there adds `-c`, the short form of
+`--config`, which is matched by prefix. A refused option is not dropped: the scan
+reports an error outcome on every pull request, and any approval the gate gave is
+revoked, until the option is removed.
 
 **Every scan includes the files the repository's own ignore files list.** By
 default ASH leaves out of its scan set the files that a `.gitignore` or `.ignore`
