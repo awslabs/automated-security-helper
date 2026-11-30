@@ -14,7 +14,7 @@ and keeps the outcome of that cell:
     ok           resolves, with no package older than the newest any platform got
     backtracked  resolves, but a package settled on an older version than the newest
                  any platform got, which is what uv does when the newest release has
-                 no wheel there
+                 no wheel there, or when a marker on a shared dependency holds it back
     fail         does not resolve
 
 The sets are ``core`` (``[project] dependencies``), ``core+<extra>`` for each extra in
@@ -518,6 +518,12 @@ def child_environment(
     return env
 
 
+def _flag_value(argv: Sequence[str], flag: str) -> str:
+    """The word after *flag* in *argv*, or an empty string when there is none."""
+    at = argv.index(flag) + 1 if flag in argv else 0
+    return argv[at] if 0 < at < len(argv) else ""
+
+
 def run_uv(argv: Sequence[str], stdin: str, env: Mapping[str, str]) -> Result:
     """The runner: uv with *argv*, *stdin* and *env*, and nothing else."""
     try:
@@ -533,8 +539,13 @@ def run_uv(argv: Sequence[str], stdin: str, env: Mapping[str, str]) -> Result:
             check=False,
         )
     except subprocess.TimeoutExpired as exc:
+        triple = _flag_value(argv, "--python-platform")
+        python = _flag_value(argv, "--python-version")
+        # A resolution names its platform and Python version, so a timeout can say
+        # which cell hung; any other command is named by its first words.
+        what = f"{triple} / {python}" if triple and python else " ".join(argv[1:4])
         raise ResolverError(
-            f"uv timed out after {UV_TIMEOUT_SECONDS} s: {' '.join(argv[1:4])}"
+            f"uv timed out after {UV_TIMEOUT_SECONDS} s on {what}"
         ) from exc
     except OSError as exc:
         raise ResolverError(f"cannot run {argv[0]}: {exc}") from exc
@@ -598,7 +609,7 @@ def resolution_failed(stderr: str) -> bool:
 
 
 _BLOCKER = re.compile(
-    r"([A-Za-z0-9][A-Za-z0-9._-]*)(?:[<>=!~][^\s,]*)?\s+(?:has|have) no "
+    r"([A-Za-z0-9][A-Za-z0-9._-]*)(?:[<>=!~]\S*)?\s+(?:has|have) no "
     r"(?:usable wheels|wheels)"
 )
 
@@ -639,7 +650,10 @@ def _resolve(
     env: Mapping[str, str],
     where: str,
 ) -> Resolution:
-    result = runner(argv, "".join(f"{line}\n" for line in requirements), env)
+    try:
+        result = runner(argv, "".join(f"{line}\n" for line in requirements), env)
+    except ResolverError as exc:
+        raise ResolverError(f"{where}: {exc}") from exc
     if result.returncode == 0:
         return Resolution(True, parse_pins(result.stdout), ())
     if resolution_failed(result.stderr):
@@ -774,8 +788,10 @@ def _cells(outcomes: Sequence[Resolution]) -> list[str]:
     """The cell of each platform's resolution, for one set and one Python version.
 
     A platform backtracked when a package settled on an older version than the newest
-    any platform resolved: uv does that when the newest release has no wheel there. The
-    platform held back is the one labelled, whichever platform comes first.
+    any platform resolved. uv does that when the newest release has no wheel there, and
+    also when a marker on a dependency the package shares with others holds it back on
+    that platform alone, with every wheel present: the cell says the version moved, not
+    why. The platform held back is the one labelled, whichever platform comes first.
     """
     newest = _newest(outcomes)
     cells = []
