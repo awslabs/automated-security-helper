@@ -91,12 +91,20 @@ class TestAnUnreadableScannerFileIsNotAPass:
         assert progress.finished_scanners == 0
         assert progress.scanner_status_counts["running"] == 1
 
-    def test_a_document_that_is_not_an_object_reads_as_failed(self, tmp_path, capture):
+    @pytest.mark.parametrize(
+        "text",
+        ['"a string"', "null", "[]", "false", "0", '""'],
+        ids=["a-string", "null", "empty-list", "false", "zero", "empty-string"],
+    )
+    def test_a_document_that_is_not_an_object_reads_as_failed(
+        self, tmp_path, capture, text
+    ):
         """A document that is not an object will not become one by waiting, so
         the scanner reads as failed on every poll, not as running, and the file
-        is named once over two polls."""
+        is named once over two polls. A string, null, a list, false, zero and an
+        empty string are all such documents."""
         out = tmp_path / "ash_output"
-        path = _write_result(out, "bandit", "source", '"a string"')
+        path = _write_result(out, "bandit", "source", text)
 
         first_poll = create_scan_progress_from_files("scan-1", out)
         second_poll = create_scan_progress_from_files("scan-1", out)
