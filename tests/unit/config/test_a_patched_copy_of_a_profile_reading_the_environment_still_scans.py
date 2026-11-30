@@ -22,12 +22,13 @@ The route is ``mcp_select_profile`` with ``patch_ops`` and then the real
 ``_run_scan_async`` up to config resolution, as tests/unit/cli/mcp/
 test_select_profile_patch_is_the_clients.py drives it.
 
-A profile's ``sandbox.extra_read_paths`` is judged the same way. A relative entry
-is taken from the profile's directory when the profile is loaded, so the session's
-copy holds the entry as that anchored path and the copy scans. A relative value read
-from the environment cannot be written to the copy as its reference, so the profile
-is refused when it is bound, without the value. The restrict-only check of a copy
-that does hold the operator's own reference for a grant is pinned in
+A profile's ``sandbox.extra_read_paths`` is judged by its text, against the
+trusted list. A relative entry is taken from the profile's directory when the
+profile is loaded, so the session's copy holds the entry as that anchored path
+and the copy scans. A relative value read from the environment cannot be written
+to the copy as its reference, so the profile is refused when it is bound, without
+the value. The restrict-only check of a copy that does hold a reference for a
+grant, which refuses it, is pinned in
 test_client_config_policy_sandbox_widenings_are_exact.py.
 """
 

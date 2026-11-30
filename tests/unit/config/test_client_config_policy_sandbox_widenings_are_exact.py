@@ -17,14 +17,12 @@
   ``env_scanners`` and ``ash_plugin_modules``.
 * A client's patched copy of the operator's profile holds a value the profile
   read from the environment as the reference text, and the load fills the
-  operator's value in. That entry is the operator's own, so it is not a
-  widening, even when the load changed the value after reading it (a relative
-  path is taken from the profile's directory, so the trusted config holds the
-  anchored path and the copy holds the value as the environment gave it). A
-  refusal beside it names what the client added and nothing the operator's
-  config read. An entry that is not at the place the profile read the
-  reference (a client put one ahead of it, or the document's own patch ops
-  moved it) is judged by its text, with the operator's value redacted.
+  operator's value in. Each ``extra_read_paths`` entry of the copy is judged by
+  its text against the trusted list, wherever it sits in the copy, so a value
+  the load changed after reading it is refused (a relative path is taken from
+  the profile's directory, so the trusted config holds the anchored path and the
+  copy holds the value as the environment gave it). The reason does not return
+  the operator's value.
 """
 
 from __future__ import annotations
@@ -247,7 +245,7 @@ def test_control_a_reason_names_an_entry_that_is_no_value_read_from_the_environm
 
 
 # ---------------------------------------------------------------------------
-# The operator's own entry in a client's patched copy of a profile
+# A client's patched copy of an operator's profile
 # ---------------------------------------------------------------------------
 
 #: The variable an operator's profile reads a read grant from, the reference the
@@ -269,8 +267,8 @@ def _the_operators_grant(
     The profile is read as the MCP server reads a registered profile: it sits
     outside the workspace root, so it is the operator's and its relative paths are
     taken from its directory. A relative ``value`` is held as that anchored path.
-    The config recorded the reference it read, which is what the check of a
-    patched copy compares the copy's entries with.
+    The config recorded the reference it read, which the check of a patched copy
+    fills the copy's reference from.
     """
     monkeypatch.setenv(_GRANT_VARIABLE, value)
     monkeypatch.setenv("ASH_MCP_WORKSPACE_ROOT", str(tmp_path / "ash-mcp"))
@@ -314,18 +312,24 @@ def _denials_for_the_copy(
     )
 
 
-def test_the_operators_own_relative_grant_is_not_a_widening_in_a_patched_copy(
+def test_a_relative_grant_in_a_patched_copy_is_judged_by_its_text(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The trusted config holds the grant taken from the profile's directory. The
-    copy holds the reference, and the fill puts the value as the environment gave
-    it, which is not that entry as a string. It is the operator's own value at the
-    place the profile read it, and the client chose nothing there."""
+    copy holds the reference where the profile read it, and the fill puts the
+    value as the environment gave it, which is not that entry as a string. The
+    entry is judged by its text like any other, so the copy is refused, and
+    neither the reason nor the message the client gets holds the value."""
     base, _ = _the_operators_grant(tmp_path, monkeypatch, _RELATIVE_GRANT)
 
     found = _denials_for_the_copy(base, tmp_path, [_GRANT_REFERENCE])
 
-    assert found == [], found
+    assert [denial.key for _, denials in found for denial in denials] == [
+        "sandbox.extra_read_paths"
+    ], found
+    [(refused, denials)] = found
+    message = ccp.denied_fields_message(refused, denials)
+    assert _RELATIVE_GRANT not in message, message
 
 
 def test_control_the_operators_own_absolute_grant_is_not_a_widening_in_a_patched_copy(
@@ -340,12 +344,13 @@ def test_control_the_operators_own_absolute_grant_is_not_a_widening_in_a_patched
     assert _denials_for_the_copy(base, tmp_path, [_GRANT_REFERENCE]) == []
 
 
-def test_a_refusal_beside_the_operators_own_relative_grant_names_the_added_entry_only(
+def test_a_refusal_beside_the_operators_relative_grant_does_not_return_its_value(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The client adds an entry beside the operator's own grant. The refusal names
-    the entry it added, and neither its reason nor the message the client gets
-    holds the value the operator's profile read from the environment."""
+    """The client adds an entry beside the operator's relative grant. Both are
+    judged by their text, the refusal names the entry the client added, and
+    neither its reason nor the message the client gets holds the value the
+    operator's profile read from the environment."""
     base, _ = _the_operators_grant(tmp_path, monkeypatch, _RELATIVE_GRANT)
 
     found = _denials_for_the_copy(base, tmp_path, [_GRANT_REFERENCE, _ADDED_ENTRY])
@@ -392,9 +397,9 @@ def test_an_entry_ahead_of_the_operators_own_grant_is_judged_by_its_text(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An entry a client puts ahead of the operator's moves the operator's reference
-    to another place than the one the profile read it at, so the entry there is not
-    recognized as the operator's. Both are judged by their text: the refusal names
-    the client's entry, and the operator's value is shown redacted."""
+    to another place than the one the profile read it at. Both entries are judged
+    by their text there, as at any place: the refusal names the client's entry, and
+    the operator's value is shown redacted."""
     base, _ = _the_operators_grant(tmp_path, monkeypatch, _RELATIVE_GRANT)
 
     found = _denials_for_the_copy(base, tmp_path, [_ADDED_ENTRY, _GRANT_REFERENCE])
@@ -406,14 +411,13 @@ def test_an_entry_ahead_of_the_operators_own_grant_is_judged_by_its_text(
     assert _RELATIVE_GRANT not in message, message
 
 
-def test_the_operators_references_name_no_entry_of_a_document_its_patch_ops_changed(
+def test_the_entries_a_documents_patch_ops_put_in_a_list_are_judged_by_their_text(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The check reads a document with its own ``patch`` ops applied, and an op can
-    put an entry where the operator's own reference was. The references name the
-    entries of the document as it was filled, so they name none of the entries it
-    reads, and each is judged by its text: the refusal names the entry the ops put
-    there, and the operator's value is shown redacted."""
+    put an entry where the operator's own reference was. Each entry of the patched
+    document is judged by its text: the refusal names the entry the ops put there,
+    and the operator's value is shown redacted."""
     base, _ = _the_operators_grant(tmp_path, monkeypatch, _RELATIVE_GRANT)
     patched = {"sandbox": {"extra_read_paths": [_ADDED_ENTRY, _RELATIVE_GRANT]}}
     monkeypatch.setattr(ccp, "_with_own_patch", lambda _document, _base: patched)
