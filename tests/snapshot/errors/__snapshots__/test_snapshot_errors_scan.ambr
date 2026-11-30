@@ -328,7 +328,7 @@
   dict({
     'exit_code': 5,
     'stderr': '''
-      DeprecationWarning: --scanners (and ASH_SCANNERS) is deprecated. Use --only-scanners to state the whole scanner selection, or --add-scanners to add scanners to the mode's default set. --scanners keeps its current behavior.
+      Deprecated: `--scanners` is deprecated and will be removed in ASH v4.0. Use `--only-scanners` to state the whole selection, or `--add-scanners` to add to the mode's default set; until then `--scanners` keeps its meaning.
   
     ''',
     'stdout': '''
@@ -357,7 +357,7 @@
   dict({
     'exit_code': 5,
     'stderr': '''
-      DeprecationWarning: --scanners (and ASH_SCANNERS) is deprecated. Use --only-scanners to state the whole scanner selection, or --add-scanners to add scanners to the mode's default set. --scanners keeps its current behavior.
+      Deprecated: `--scanners` is deprecated and will be removed in ASH v4.0. Use `--only-scanners` to state the whole selection, or `--add-scanners` to add to the mode's default set; until then `--scanners` keeps its meaning.
   
     ''',
     'stdout': '''

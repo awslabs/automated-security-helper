@@ -284,6 +284,49 @@ def plugin_config_key(plugin_class: type) -> str:
     )
 
 
+def read_plugin_section(
+    config: Any, plugin_type: str, plugin_class: type
+) -> tuple[Any, Optional[Exception]]:
+    """``(section, error)``: one read of *plugin_class*'s configured section.
+
+    *section* is what ``config.get_plugin_config`` returns for the class's config
+    key (:func:`plugin_config_key`), None when *config* is None or the lookup
+    raised; *error* is the exception the lookup raised, or None. A section that
+    cannot be read names nothing and disables nothing, so the declared name and the
+    enabled default stand; the caller can still tell the two cases apart without
+    reading again, because a second read can answer differently from the first.
+    """
+    if config is None:
+        return None, None
+    try:
+        return (
+            config.get_plugin_config(
+                plugin_type=plugin_type, plugin_name=plugin_config_key(plugin_class)
+            ),
+            None,
+        )
+    except Exception as error:  # noqa: BLE001 -- a section that cannot be read names nothing
+        return None, error
+
+
+def selectable_plugin_name(plugin_class: type, section: Any) -> Optional[str]:
+    """The name a selection picks *plugin_class* by, or None when it has none.
+
+    The configured *section*'s ``name`` when it sets one (a dict section as well as
+    a model), else the name the class declares (:func:`declared_plugin_name`). A
+    scan's engine matches a scanner selection against this name, the one ScanPhase
+    reads as ``config.name`` on the instance, and a workspace folds its selection
+    over the same names, so the two select alike.
+    """
+    if isinstance(section, dict):
+        name = section.get("name")
+    else:
+        name = getattr(section, "name", None)
+    if isinstance(name, str) and name:
+        return name
+    return declared_plugin_name(plugin_class)
+
+
 #: The spellings of false a string ``enabled`` is read as. The same set the
 #: config resolver reads for its own switches (``resolve_config._FALSE_SPELLINGS``),
 #: kept here because that module cannot be imported from this one.

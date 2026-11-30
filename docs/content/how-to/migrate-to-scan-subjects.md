@@ -8,8 +8,8 @@ as its file argument. The commands that read the results a scan already wrote mo
 The old spellings still work in 3.9. Each runs the same command as before and prints one
 deprecation line on standard error that names its replacement. Standard output, the
 options and the exit codes are unchanged, so a script keeps working while you move it.
-ASH 4.0 removes the old spellings, and their deprecation lines say so, except the line for
-`--scanners` and `ASH_SCANNERS`, which names no removal release.
+ASH 4.0 removes the old spellings, and their deprecation lines say so, the lines for
+`--scanners` and `ASH_SCANNERS` included.
 
 If you pin ASH 3.8 or older, keep the old spellings until you move the pin: the new ones
 arrive in 3.9.
@@ -22,7 +22,7 @@ arrive in 3.9.
 | `ash scan --mode local` | `ash scan fs --mode local` | `ash scan` with no subject runs the same scan. |
 | `ash scan fs --source-dir ../app` | `ash scan fs ../app` | The directory is the path argument, the current directory when you give none. `ash --source-dir ../app` and `ash scan --source-dir ../app` move the same way. A path argument and a different `--source-dir` together are a usage error, exit code 5. |
 | `ash scan --workspace project.code-workspace` | `ash scan workspace project.code-workspace` | `ash --workspace project.code-workspace` moves the same way. `--workspace-config`, `--allow-missing-projects` and `--dry-run` go with the subject: `ash scan fs` does not take them. |
-| `ash scan fs --scanners bandit,semgrep` | `ash scan fs --only-scanners bandit,semgrep` | `--only-scanners` states the whole selection. `--add-scanners` adds scanners to the default set of `--mode precommit`, or to the operator's `default_scanners.only`; with neither, the scanners it names are the whole selection. `ASH_SCANNERS` is deprecated with `--scanners`. `--scanners` keeps its behavior and prints one `DeprecationWarning:` line that names no removal release. |
+| `ash scan fs --scanners bandit,semgrep` | `ash scan fs --only-scanners bandit,semgrep` | `--only-scanners` states the whole selection, and `--add-scanners` adds scanners to the mode's default set. `ASH_SCANNERS` is deprecated with `--scanners`. `--scanners` keeps its behavior and prints one `Deprecated:` line that names its removal in ASH v4.0. |
 | `ash report` | `ash results report` | |
 | `ash merge` | `ash results merge` | |
 | `ash inspect findings` | `ash results inspect findings` | `ash inspect sarif-fields` moves the same way. |
@@ -121,4 +121,4 @@ grep -E 'Deprecated|DeprecationWarning' ash-stderr.log
 
 `grep` finds no line and exits 1, because this command line uses only the new spellings.
 The same search finds the other options 3.9 deprecates, such as `--scanners`, which
-prints a `DeprecationWarning:` line naming `--only-scanners` and `--add-scanners`.
+prints a `Deprecated:` line naming `--only-scanners` and `--add-scanners`.

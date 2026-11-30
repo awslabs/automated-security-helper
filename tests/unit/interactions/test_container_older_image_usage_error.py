@@ -231,7 +231,7 @@ def test_an_additive_flag_reaches_the_inner_scan_as_an_addition(container, tmp_p
     assert _values(run, MARKER)
 
 
-def test_a_legacy_scanners_flag_stays_the_legacy_flag_when_the_section_matters(
+def test_a_legacy_scanners_flag_crosses_as_an_addition_when_the_section_names_scanners(
     container, tmp_path
 ):
     config = _operator_config(tmp_path, "default_scanners:\n  only: [bandit]\n")
@@ -239,7 +239,9 @@ def test_a_legacy_scanners_flag_stays_the_legacy_flag_when_the_section_matters(
     _scan_with(tmp_path, config, "--scanners", "trivy")
 
     [run] = container["runs"]
-    assert _values(run, "--scanners") == ["trivy"]
+    assert _values(run, "--add-scanners") == ["trivy"]
+    assert _values(run, "--scanners") == []
+    assert _values(run, "--only-scanners") == []
     assert _values(run, MARKER)
 
 
@@ -258,7 +260,7 @@ def test_the_marker_is_bound_to_the_normalized_lists(container, tmp_path):
 
 
 @pytest.mark.parametrize("body", ["project_name: p\n", "default_scanners: {}\n"])
-def test_without_a_selection_the_forwarding_and_the_check_are_unchanged(
+def test_without_a_selection_the_flags_cross_as_given_and_nothing_is_checked(
     container, tmp_path, body
 ):
     config = _operator_config(tmp_path, body)
@@ -266,16 +268,17 @@ def test_without_a_selection_the_forwarding_and_the_check_are_unchanged(
     _scan_with(tmp_path, config, "--only-scanners", "trivy")
 
     [run] = container["runs"]
-    assert _values(run, "--scanners") == ["trivy"]
-    assert _values(run, "--only-scanners") == []
+    assert _values(run, "--only-scanners") == ["trivy"]
+    assert _values(run, "--scanners") == []
     assert MARKER not in run
 
 
-def test_with_no_config_at_all_the_forwarding_is_unchanged(container, tmp_path):
+def test_with_no_config_at_all_the_flag_crosses_as_given(container, tmp_path):
     _scan_with(tmp_path, None, "--add-scanners", "trivy")
 
     [run] = container["runs"]
-    assert _values(run, "--scanners") == ["trivy"]
+    assert _values(run, "--add-scanners") == ["trivy"]
+    assert _values(run, "--scanners") == []
     assert MARKER not in run
 
 

@@ -125,7 +125,10 @@ if TYPE_CHECKING:
     )
 
 DEFAULT_SCANNERS_FIELD = "default_scanners"
-DEFAULT_SCANNERS_KEYS = ("only", "add")
+#: The keys of a ``default_scanners`` mapping (DefaultScannersConfig). A plain
+#: list for the whole section is its ``only`` list, and
+#: RepositorySettings._without_default_scanners records it under ``only``.
+DEFAULT_SCANNERS_KEYS = ("only", "add", "exclude")
 
 #: Reporter section name -> the options in it only the operator may set.
 OPERATOR_ONLY_OPTIONS: Dict[str, Tuple[str, ...]] = {
@@ -530,6 +533,14 @@ class RepositorySettings:
         return stripped
 
     def _without_default_scanners(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """*data* without its ``default_scanners``, recording what it wrote.
+
+        A mapping's keys are recorded by name (``selection_written``) and any
+        other key as unknown (``selection_unknown``). A plain list is the
+        section's ``only`` list (DefaultScannersConfig), so it is recorded as
+        ``only`` and the warnings name ``default_scanners.only``; any other
+        value is recorded whole, under the section's name.
+        """
         if DEFAULT_SCANNERS_FIELD not in data:
             return data
         section = data[DEFAULT_SCANNERS_FIELD]
@@ -540,6 +551,8 @@ class RepositorySettings:
             for name in section:
                 if name not in DEFAULT_SCANNERS_KEYS:
                     self.selection_unknown.append(str(name))
+        elif isinstance(section, list):
+            self.selection_written["only"] = section
         elif section is not None:
             self.selection_written[DEFAULT_SCANNERS_FIELD] = section
         return {

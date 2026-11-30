@@ -22,6 +22,11 @@ is named either: a caller that cannot give a PATH beside a document (the contain
 of ``./ash``) hands the directory over in the variable. ``ash config`` reads
 ``ASH_SOURCE_DIR`` for its own option and is not touched.
 
+A deprecated option spelling (``--scanners``, or ``ASH_SCANNERS`` for it) is told
+by :func:`warn_deprecated_option`, with its row's line from
+``cli.list_parameters.DEPRECATED_OPTION_SPELLINGS``, once per invocation however
+many times the scan reads the spelling.
+
 Kept apart from ``cli.scan`` and ``cli.scan_group`` because both need it and
 neither may import the other's heavy parts; this module imports nothing at module
 scope beyond the standard library.
@@ -35,6 +40,8 @@ from typing import Any
 SCAN_NOUN_META = "ash.scan_noun"
 #: ``ctx.meta`` key set to ``"scan"`` when ``ash scan`` was given with no subject.
 SCAN_FORM_META = "ash.scan_form"
+#: ``ctx.meta`` key holding the deprecated option lines this invocation printed.
+WARNED_OPTIONS_META = "ash.warned_option_lines"
 
 REMOVAL = "ASH v4.0"
 
@@ -94,6 +101,27 @@ def warn_deprecated(message: str) -> None:
         f"[bold yellow]Deprecated:[/bold yellow] {escape_markup(message)}",
         highlight=False,
     )
+
+
+def warn_deprecated_option(ctx: Any, line: str) -> None:
+    """Print ``Deprecated: <line>`` once per invocation.
+
+    *line* is the ``line`` of a row of
+    ``cli.list_parameters.DEPRECATED_OPTION_SPELLINGS``. However many times the
+    scan reads the spelling, the line prints once: the lines already printed are
+    kept in ``ctx.meta`` under :data:`WARNED_OPTIONS_META`. click shares that dict
+    with every context nested in one invocation, so a second read in the same
+    command prints nothing more, and the next invocation starts with none
+    printed. A module-level set would last as long as the process, across the
+    CliRunner invocations of one test session and the calls the MCP server
+    handles. The scan body that calls this never runs under ``--help``, shell
+    completion or ``--generate-cli-skeleton``, so none of them prints the line.
+    """
+    printed = ctx.meta.setdefault(WARNED_OPTIONS_META, set())
+    if line in printed:
+        return
+    printed.add(line)
+    warn_deprecated(line)
 
 
 def warn_if_legacy_scan_form(ctx: Any, workspace: str | None = None) -> None:

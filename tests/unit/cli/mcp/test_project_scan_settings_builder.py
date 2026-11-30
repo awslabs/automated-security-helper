@@ -183,7 +183,7 @@ def _opts(tmp_path: Path) -> ScanOptions:
         offline=True,
         strategy=ExecutionStrategy.SEQUENTIAL,
         scanners=["bandit", "semgrep"],
-        excluded_scanners=["cdk-nag"],
+        exclude_scanners=["cdk-nag"],
         output_formats=[ExportFormat.CSV, ExportFormat.HTML],
         cleanup=True,
         phases=[ExecutionPhase.CONVERT, ExecutionPhase.SCAN],
@@ -237,10 +237,14 @@ def _expected(tmp_path: Path) -> Dict[str, Any]:
     ``ProjectScanSettings`` is frozen and read from ``max_parallel_projects``
     threads at once -- a list here would compare unequal and that is the point.
     """
+    from automated_security_helper.core.scanner_selection import ListEdit
+
     return {
         "output_dir": tmp_path / "out",
         "phases": ("convert", "scan"),
-        "enabled_scanners": ("bandit", "semgrep"),
+        # Empty: the builder hands the settle no allowlist; the settle folds the
+        # layers below and fills it before any project starts.
+        "enabled_scanners": (),
         "excluded_scanners": ("cdk-nag",),
         "output_formats": ("csv", "html"),
         "config_overrides": ("global_settings.severity_threshold=HIGH",),
@@ -279,9 +283,15 @@ def _expected(tmp_path: Path) -> Dict[str, Any]:
         # whether a SKIPPED row and the selection refusals name flags or parameters.
         "selection_origin": "mcp",
         # An MCP scanners argument is a limit, so the layers carry it as the
-        # replacement list, not as an addition.
-        "selection_layers": SelectionLayers(cli_only=["bandit", "semgrep"]),
+        # replacement list, not as an addition, with the exclusions beside it.
+        "selection_layers": SelectionLayers(
+            cli=ListEdit(only=("bandit", "semgrep"), exclude=("cdk-nag",))
+        ),
         "required_scanner_selection": _MARKER,
+        # Empty, as enabled_scanners is: the settle fills it from the fold.
+        "requested_additions": (),
+        # Empty as well: the settle fills it for a project whose names differ.
+        "project_selections": (),
     }
 
 
@@ -319,10 +329,18 @@ class TestTheFieldTableIsComplete:
         expected = _expected(tmp_path)
         defaults = _defaults()
 
+        # The fields the builder leaves at their defaults on purpose: the
+        # settle fills them (see _expected).
+        settled_later = {
+            "enabled_scanners",
+            "requested_additions",
+            "project_selections",
+        }
         colliding = {
             name: value
             for name, value in expected.items()
             if name in defaults and defaults[name] == value
+            if name not in settled_later
         }
         assert colliding == {}, (
             "these expected values equal the dataclass default, so a builder "

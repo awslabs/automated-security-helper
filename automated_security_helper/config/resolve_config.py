@@ -4140,6 +4140,42 @@ _SelectionChain = Tuple[
 ]
 
 
+def _selection_mapping(value: Any) -> Any:
+    """A ``default_scanners`` value as the mapping the model reads it as.
+
+    A plain list is the section's ``only`` list (DefaultScannersConfig), ``[]``
+    included, which narrows nothing. Any other value is returned as it is.
+    """
+    if isinstance(value, list):
+        return {"only": value}
+    return value
+
+
+def _selection_patch_op(op: Any, pointer: str, list_form: bool) -> Tuple[Any, bool]:
+    """*op* as it applies to the mapping form of ``default_scanners``, and
+    whether the section is a plain list once *op* has applied.
+
+    The operator chain's view is replayed on the mapping the model reads
+    (_selection_mapping), so a step into a plain list is a step into its
+    ``only`` list: ``/default_scanners/-`` appends to ``only``. A whole-section
+    ``add`` or ``replace`` with a list writes it as ``only``, and the section
+    stays a plain list; any other whole-section write, a ``remove`` included,
+    leaves a mapping. An op aimed elsewhere is returned unchanged.
+    """
+    if not isinstance(op, dict) or not isinstance(op.get("path"), str):
+        return op, list_form
+    path = op["path"]
+    if path == pointer:
+        if op.get("op") in VALUE_WRITING_OPS and isinstance(op.get("value"), list):
+            return {**op, "value": {"only": op["value"]}}, True
+        if op.get("op") in NODE_EDITING_OPS:
+            return op, False
+        return op, list_form
+    if list_form and path.startswith(pointer + "/"):
+        return {**op, "path": f"{pointer}/only{path.removeprefix(pointer)}"}, True
+    return op, list_form
+
+
 def _operator_chain_selection_writes(
     chain: Sequence[Path],
     repository_files: Sequence[Path],
@@ -4147,6 +4183,18 @@ def _operator_chain_selection_writes(
     environment_paths: Collection[Path],
     roots: int,
 ) -> Optional[Dict[str, Any]]:
+    """The ``default_scanners`` the operator chain's own files write, merged as
+    the loader merges them, or None when none writes one.
+
+    A mapping merges key by key and a plain list replaces what is below it
+    (deep_merge), as in the full document. A plain list is the section's
+    ``only`` list, so the result reads it as ``{only: [...]}`` -- ``[]``
+    included, which narrows nothing -- never as an empty selection. A file's
+    ``patch`` ops apply one at a time to the mapping form, a step into a list
+    becoming a step into ``only`` (_selection_patch_op), and a list that is
+    still a list after them is given back as one, so a later file's write
+    merges onto it as the loader merges it.
+    """
     from automated_security_helper.config.config_sources import PATCH_KEY, deep_merge
     from automated_security_helper.config.operator_only_options import (
         DEFAULT_SCANNERS_FIELD,
@@ -4173,15 +4221,23 @@ def _operator_chain_selection_writes(
             for op in (ops if isinstance(ops, list) else ())
         ):
             continue
-        merged = _operator_patch_reporters(
-            merged if isinstance(merged, dict) else {},
-            ops,
-            lambda key: key,
-            lambda value: value,
-            section=DEFAULT_SCANNERS_FIELD,
-        )
+        list_form = isinstance(merged, list)
+        view = _selection_mapping(merged)
+        merged = view if isinstance(view, dict) else {}
+        for op in ops:
+            replayed, list_form = _selection_patch_op(op, pointer, list_form)
+            merged = _operator_patch_reporters(
+                merged,
+                [replayed],
+                lambda key: key,
+                lambda value: value,
+                section=DEFAULT_SCANNERS_FIELD,
+            )
+        if list_form:
+            merged = merged.get("only", [])
     if merged is None:
         return None
+    merged = _selection_mapping(merged)
     return merged if isinstance(merged, dict) else {}
 
 

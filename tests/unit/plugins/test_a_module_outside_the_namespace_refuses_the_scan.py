@@ -72,7 +72,9 @@ def _scan(tmp_path, entries: str):
             str(tmp_path / "out"),
             "--no-progress",
             "--python-based-plugins-only",
-            "--add-scanners",
+            # detect-secrets alone: under no_tool_probes every uv tool reads as
+            # installed, and --add-scanners would run every enabled scanner.
+            "--only-scanners",
             "detect-secrets",
             "--ash-plugin-modules",
             entries,

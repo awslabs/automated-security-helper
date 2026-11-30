@@ -10,22 +10,23 @@ stays whatever it names), which operators found surprising: there was no way to
 shrink the set except ``--exclude-scanners``. The replacement surface is three
 things that say what they do: ``--only-scanners`` (the whole selection),
 ``--add-scanners`` (explicitly additive), and the config file's
-``precommit.only_scanners`` / ``precommit.add_scanners`` keys. ``--scanners``
-keeps its behavior and gains a deprecation line.
+``precommit.default_scanners`` section (``only``, ``add``, ``exclude``).
+``--scanners`` keeps its behavior and gains a deprecation line.
 
 The precedence under test, lowest to highest
 (``SelectionLayers.fold`` in ``core/scanner_selection.py`` is the one place it is
-implemented):
+implemented, over an explicit list of every registered scanner):
 
-1. mode default (``PRECOMMIT_MODE_SCANNERS`` in precommit mode, empty elsewhere)
-2. the operator's ``default_scanners`` (every mode), folded by the orchestrator
-   against its settled config
-3. config: ``precommit.only_scanners`` replaces the lower layers,
-   ``precommit.add_scanners`` adds (both at once is refused by the model)
-4. CLI: ``--only-scanners`` replaces everything above; ``--add-scanners`` and
-   the deprecated ``--scanners`` add
-5. ``--exclude-scanners`` applies after selection, in the engine, so exclusion
-   wins over inclusion -- these tests assert it is handed through untouched
+1. mode default (``PRECOMMIT_MODE_SCANNERS`` in precommit mode; every registered
+   scanner elsewhere)
+2. the operator's ``default_scanners`` (every mode), folded by the engine from
+   the orchestrator's settled config
+3. config: ``precommit.default_scanners`` edits the result the same way
+4. CLI: ``--only-scanners`` replaces everything above; ``--add-scanners``
+   appends; the deprecated ``--scanners`` appends to a lower layer that names
+   scanners and is the whole selection otherwise
+5. ``--exclude-scanners`` applies last; the excluded list also reaches the
+   engine untouched, so exclusion wins over inclusion
 
 No scanner runs here: the orchestrator's ``create`` is replaced and recorded,
 exactly as ``test_run_ash_scan_helpers_coverage`` does for the existing
@@ -45,7 +46,6 @@ from automated_security_helper.core.enums import RunMode
 from automated_security_helper.interactions.run_ash_scan import (
     PRECOMMIT_MODE_SCANNERS,
     ScanOptions,
-    _folded_scanner_allowlist,
     _run_local_mode,
 )
 from automated_security_helper.models.asharp_model import AshAggregatedResults
@@ -97,6 +97,16 @@ class _StubOrchestrator:
         return self._results
 
 
+#: Every scanner the selections below can name: the recorded layers are folded
+#: over it, so "every registered scanner" is an explicit list here.
+_UNIVERSE = (*PRECOMMIT_MODE_SCANNERS, "grype", "semgrep", "trivy")
+
+
+def _folded(created: Dict[str, Any]) -> List[str]:
+    """The selection the engine folds from the layers ``create`` was handed."""
+    return list(created["selection_layers"].fold(universe=_UNIVERSE).names)
+
+
 def _selected(opts: ScanOptions, logger: _RecordingLogger) -> List[str]:
     from automated_security_helper.core.orchestrator import ASHScanOrchestrator
 
@@ -109,7 +119,7 @@ def _selected(opts: ScanOptions, logger: _RecordingLogger) -> List[str]:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(ASHScanOrchestrator, "create", staticmethod(fake_create))
         _run_local_mode(opts, logger)
-    return list(recorded[0]["enabled_scanners"])
+    return _folded(recorded[0])
 
 
 @pytest.fixture
@@ -143,6 +153,15 @@ def _config_file(tmp_path: Path, body: str) -> str:
     return str(path)
 
 
+def _deprecation_lines(output: str, spelling: str) -> List[str]:
+    """The ``Deprecated:`` lines of *output* that name *spelling*."""
+    return [
+        line
+        for line in output.splitlines()
+        if line.startswith("Deprecated:") and spelling in line
+    ]
+
+
 # --------------------------------------------------------------------------- #
 # The precedence matrix, at the selection resolver
 # --------------------------------------------------------------------------- #
@@ -159,7 +178,8 @@ class TestSelectionPrecedence:
     def test_config_only_scanners_replaces_the_mode_default(self, tmp_path, logger):
         config = _config_file(
             tmp_path,
-            "project_name: t\nprecommit:\n  only_scanners:\n    - bandit\n",
+            "project_name: t\nprecommit:\n  default_scanners:\n"
+            "    only:\n      - bandit\n",
         )
         opts = _opts(tmp_path, tmp_path / "out", mode=RunMode.precommit, config=config)
 
@@ -168,7 +188,8 @@ class TestSelectionPrecedence:
     def test_config_add_scanners_adds_to_the_mode_default(self, tmp_path, logger):
         config = _config_file(
             tmp_path,
-            "project_name: t\nprecommit:\n  add_scanners:\n    - grype\n",
+            "project_name: t\nprecommit:\n  default_scanners:\n"
+            "    add:\n      - grype\n",
         )
         opts = _opts(tmp_path, tmp_path / "out", mode=RunMode.precommit, config=config)
 
@@ -182,7 +203,7 @@ class TestSelectionPrecedence:
             tmp_path,
             tmp_path / "out",
             mode=RunMode.precommit,
-            config_overrides=["precommit.only_scanners=[bandit]"],
+            config_overrides=["precommit.default_scanners.only=[bandit]"],
         )
 
         assert _selected(opts, logger) == ["bandit"]
@@ -190,7 +211,8 @@ class TestSelectionPrecedence:
     def test_cli_only_scanners_replaces_mode_default_and_config(self, tmp_path, logger):
         config = _config_file(
             tmp_path,
-            "project_name: t\nprecommit:\n  add_scanners:\n    - grype\n",
+            "project_name: t\nprecommit:\n  default_scanners:\n"
+            "    add:\n      - grype\n",
         )
         opts = _opts(
             tmp_path,
@@ -217,7 +239,8 @@ class TestSelectionPrecedence:
     def test_cli_add_scanners_adds_on_top_of_the_config_keys(self, tmp_path, logger):
         config = _config_file(
             tmp_path,
-            "project_name: t\nprecommit:\n  only_scanners:\n    - bandit\n",
+            "project_name: t\nprecommit:\n  default_scanners:\n"
+            "    only:\n      - bandit\n",
         )
         opts = _opts(
             tmp_path,
@@ -245,7 +268,8 @@ class TestSelectionPrecedence:
     def test_local_mode_ignores_the_precommit_config_keys(self, tmp_path, logger):
         config = _config_file(
             tmp_path,
-            "project_name: t\nprecommit:\n  only_scanners:\n    - bandit\n",
+            "project_name: t\nprecommit:\n  default_scanners:\n"
+            "    only:\n      - bandit\n",
         )
         opts = _opts(
             tmp_path,
@@ -271,7 +295,6 @@ class TestSelectionPrecedence:
             tmp_path,
             tmp_path / "out",
             mode=RunMode.precommit,
-            scanners=["bandit"],
             add_scanners=["bandit", "grype"],
         )
 
@@ -279,30 +302,6 @@ class TestSelectionPrecedence:
 
         assert selected.count("bandit") == 1
         assert set(selected) == set(PRECOMMIT_MODE_SCANNERS) | {"grype"}
-
-
-class TestFoldedAllowlist:
-    """The no-mode-default paths (workspace, the container's forwarded list)."""
-
-    def test_only_scanners_is_the_whole_list(self, tmp_path):
-        opts = _opts(
-            tmp_path,
-            tmp_path / "out",
-            only_scanners=["bandit"],
-            # A library caller may set these beside only_scanners; only_scanners
-            # wins by the documented precedence (the CLI refuses the combination).
-            scanners=["grype"],
-            add_scanners=["checkov"],
-        )
-
-        assert _folded_scanner_allowlist(opts) == ["bandit"]
-
-    def test_additive_flags_concatenate(self, tmp_path):
-        opts = _opts(
-            tmp_path, tmp_path / "out", scanners=["grype"], add_scanners=["checkov"]
-        )
-
-        assert _folded_scanner_allowlist(opts) == ["grype", "checkov"]
 
 
 class TestLocalModeHandsTheSelectionToTheOrchestrator:
@@ -319,27 +318,28 @@ class TestLocalModeHandsTheSelectionToTheOrchestrator:
         _run_local_mode(opts, logger)
 
         created = local_orchestrator["create_kwargs"][0]
-        assert sorted(created["enabled_scanners"]) == ["bandit", "checkov"]
+        assert created["enabled_scanners"] == []
+        assert sorted(_folded(created)) == ["bandit", "checkov"]
 
     def test_exclusions_are_handed_through_beside_the_selection(
         self, tmp_path, logger, local_orchestrator
     ):
         """Exclusion-wins is the engine's rule (selection_after_exclusions);
         what this layer owes it is the untouched excluded list beside the
-        resolved allowlist, so an excluded name still wins over any inclusion
-        source."""
+        layers, so an excluded name still wins over any inclusion source."""
         opts = _opts(
             tmp_path,
             tmp_path / "out",
             mode=RunMode.precommit,
             only_scanners=["bandit", "checkov"],
-            excluded_scanners=["checkov"],
+            exclude_scanners=["checkov"],
         )
 
         _run_local_mode(opts, logger)
 
         created = local_orchestrator["create_kwargs"][0]
-        assert sorted(created["enabled_scanners"]) == ["bandit", "checkov"]
+        assert created["enabled_scanners"] == []
+        assert list(created["selection_layers"].cli.only) == ["bandit", "checkov"]
         assert created["excluded_scanners"] == ["checkov"]
 
 
@@ -349,24 +349,8 @@ class TestLocalModeHandsTheSelectionToTheOrchestrator:
 
 
 class TestPrecommitConfigModel:
-    def test_both_keys_at_once_are_refused(self):
-        from pydantic import ValidationError
-
-        from automated_security_helper.config.ash_config import PrecommitModeConfig
-
-        with pytest.raises(ValidationError) as refusal:
-            PrecommitModeConfig(only_scanners=["bandit"], add_scanners=["grype"])
-
-        assert "cannot be set together" in str(refusal.value)
-
-    def test_each_key_alone_is_accepted(self):
-        from automated_security_helper.config.ash_config import PrecommitModeConfig
-
-        assert PrecommitModeConfig(only_scanners=["bandit"]).only_scanners == ["bandit"]
-        assert PrecommitModeConfig(add_scanners=["grype"]).add_scanners == ["grype"]
-
     def test_the_section_loads_from_a_config_file(self, tmp_path, logger):
-        """A file setting both keys is refused as the model refuses them: the
+        """A file still spelling the removed precommit keys is refused: the
         selection then falls back to the mode default here, and the scan itself
         refuses the config with exit 3 before any scanner runs."""
         from automated_security_helper.interactions.run_ash_scan import (
@@ -399,6 +383,9 @@ def clean_cli_env(monkeypatch, tmp_path):
         "ASH_OUTPUT_DIR",
         "ASH_WORKSPACE",
         "ASH_SCANNERS",
+        "ASH_ONLY_SCANNERS",
+        "ASH_ADD_SCANNERS",
+        "ASH_EXCLUDE_SCANNERS",
         "ASH_EXCLUDED_SCANNERS",
         "ASH_MODE",
         "ASH_IN_CONTAINER",
@@ -484,7 +471,7 @@ class TestCliConflictsAndDeprecation:
 
         result = self._invoke(clean_cli_env, "--scanners", "bandit")
 
-        assert "DeprecationWarning: --scanners" in result.output, result.output
+        assert _deprecation_lines(result.output, "--scanners"), result.output
         assert "--only-scanners" in result.output
         assert "--add-scanners" in result.output
         assert forwarded["scanners"] == ["bandit"]
@@ -506,13 +493,20 @@ class TestCliConflictsAndDeprecation:
 
         result = self._invoke(clean_cli_env, "--only-scanners", "bandit,detect-secrets")
 
-        assert "DeprecationWarning" not in result.output, result.output
-        assert forwarded["only_scanners"] == ["bandit,detect-secrets"]
+        assert not _deprecation_lines(result.output, "--scanners"), result.output
+        # The comma list reaches run_ash_scan whole or already split.
+        assert ",".join(forwarded["only_scanners"]).split(",") == [
+            "bandit",
+            "detect-secrets",
+        ]
         assert forwarded["scanners"] == []
 
-    def test_the_deprecation_line_is_skipped_inside_the_container(
+    def test_the_deprecation_line_prints_inside_the_container_too(
         self, clean_cli_env, monkeypatch
     ):
+        """The registry's line does not depend on ASH_IN_CONTAINER: a scan
+        inside the container that is given --scanners names it as a host run
+        does."""
         from automated_security_helper.cli import scan as scan_module
 
         monkeypatch.setenv("ASH_IN_CONTAINER", "YES")
@@ -522,7 +516,7 @@ class TestCliConflictsAndDeprecation:
 
         result = self._invoke(clean_cli_env, "--scanners", "bandit")
 
-        assert "DeprecationWarning" not in result.output, result.output
+        assert _deprecation_lines(result.output, "--scanners"), result.output
 
     def test_add_scanners_is_forwarded(self, clean_cli_env, monkeypatch):
         from automated_security_helper.cli import scan as scan_module
@@ -549,49 +543,71 @@ class TestCliConflictsAndDeprecation:
 # --------------------------------------------------------------------------- #
 
 
-def _fold(**layers: Any):
+#: The registered scanners the fold tests start from: the universe a run's
+#: engine builds from its scanner classes.
+_FOLD_UNIVERSE = ("bandit", "checkov", "grype", "semgrep", "trivy")
+
+
+def _edit(names: Dict[str, Any] | None):
+    from automated_security_helper.core.scanner_selection import ListEdit
+
+    names = names or {}
+    return ListEdit(
+        only=None if names.get("only") is None else tuple(names["only"]),
+        add=tuple(names.get("add", ())),
+        exclude=tuple(names.get("exclude", ())),
+    )
+
+
+def _fold(
+    *,
+    operator: Dict[str, Any] | None = None,
+    precommit: Dict[str, Any] | None = None,
+    cli: Dict[str, Any] | None = None,
+    **layers: Any,
+):
     from automated_security_helper.core.scanner_selection import SelectionLayers
 
-    operator_only = layers.pop("operator_only", ())
-    operator_add = layers.pop("operator_add", ())
-    return SelectionLayers(**layers).fold(operator_only, operator_add)
+    return SelectionLayers(precommit=_edit(precommit), cli=_edit(cli), **layers).fold(
+        universe=_FOLD_UNIVERSE, operator=_edit(operator)
+    )
 
 
 class TestTheFold:
-    def test_nothing_selected_is_unrestricted(self):
+    def test_nothing_selected_is_every_registered_scanner(self):
         folded = _fold()
 
-        assert folded.names == []
+        assert folded.names == list(_FOLD_UNIVERSE)
         assert folded.origin is None
 
-    def test_operator_only_replaces_the_unrestricted_default(self):
-        folded = _fold(operator_only=["bandit"])
+    def test_operator_only_replaces_the_registered_scanners(self):
+        folded = _fold(operator={"only": ["bandit"]})
 
         assert folded.names == ["bandit"]
         assert folded.origin == "operator"
 
-    def test_operator_add_alone_leaves_the_default_unrestricted(self):
-        folded = _fold(operator_add=["trivy"])
+    def test_operator_add_extends_the_registered_scanners(self):
+        folded = _fold(operator={"add": ["zap"]})
 
-        assert folded.names == []
-        assert folded.origin is None
+        assert folded.names == [*_FOLD_UNIVERSE, "zap"]
+        assert folded.origin == "operator"
 
     def test_operator_add_extends_a_bounded_default(self):
-        folded = _fold(mode_default=["bandit", "checkov"], operator_add=["trivy"])
+        folded = _fold(mode_default=["bandit", "checkov"], operator={"add": ["trivy"]})
 
         assert folded.names == ["bandit", "checkov", "trivy"]
         assert folded.origin == "operator"
 
     def test_operator_only_replaces_a_bounded_default(self):
-        folded = _fold(mode_default=["bandit", "checkov"], operator_only=["trivy"])
+        folded = _fold(mode_default=["bandit", "checkov"], operator={"only": ["trivy"]})
 
         assert folded.names == ["trivy"]
 
     def test_precommit_only_replaces_the_operators_list(self):
         folded = _fold(
             mode_default=["bandit", "checkov"],
-            operator_add=["trivy"],
-            precommit_only=["grype"],
+            operator={"add": ["trivy"]},
+            precommit={"only": ["grype"]},
         )
 
         assert folded.names == ["grype"]
@@ -599,7 +615,9 @@ class TestTheFold:
 
     def test_precommit_add_extends_the_operators_result(self):
         folded = _fold(
-            mode_default=["bandit"], operator_add=["trivy"], precommit_add=["grype"]
+            mode_default=["bandit"],
+            operator={"add": ["trivy"]},
+            precommit={"add": ["grype"]},
         )
 
         assert folded.names == ["bandit", "trivy", "grype"]
@@ -607,41 +625,59 @@ class TestTheFold:
     def test_cli_only_replaces_every_lower_layer(self):
         folded = _fold(
             mode_default=["bandit"],
-            operator_only=["trivy"],
-            precommit_add=["grype"],
-            cli_only=["checkov"],
+            operator={"only": ["trivy"]},
+            precommit={"add": ["grype"]},
+            cli={"only": ["checkov"]},
             workspace_required=["semgrep"],
         )
 
         assert folded.names == ["checkov"]
         assert folded.origin == "cli"
 
-    def test_cli_additions_extend_an_explicit_base_listed_first(self):
-        folded = _fold(operator_only=["bandit"], cli_additive=["checkov"])
+    def test_cli_additions_are_appended_to_an_explicit_base(self):
+        folded = _fold(operator={"only": ["bandit"]}, cli={"add": ["checkov"]})
 
-        assert folded.names == ["checkov", "bandit"]
+        assert folded.names == ["bandit", "checkov"]
         assert folded.origin == "cli+operator"
 
-    def test_cli_additions_alone_are_the_allowlist(self):
-        assert _fold(cli_additive=["checkov"]).names == ["checkov"]
+    def test_legacy_names_alone_are_the_whole_selection(self):
+        folded = _fold(legacy=["checkov"])
 
-    def test_cli_additions_do_not_turn_an_add_only_operator_list_into_a_base(self):
-        assert _fold(operator_add=["trivy"], cli_additive=["checkov"]).names == [
-            "checkov"
-        ]
+        assert folded.names == ["checkov"]
+        assert folded.origin == "cli"
+
+    def test_cli_add_alone_extends_the_registered_scanners(self):
+        folded = _fold(cli={"add": ["zap"]})
+
+        assert folded.names == [*_FOLD_UNIVERSE, "zap"]
+        assert folded.origin == "cli"
+
+    def test_legacy_names_add_to_an_add_only_operator_list(self):
+        folded = _fold(operator={"add": ["zap"]}, legacy=["checkov", "x"])
+
+        assert folded.names == [*_FOLD_UNIVERSE, "zap", "x"]
+        assert folded.origin == "cli+operator"
+
+    def test_legacy_names_beside_cli_additions_are_refused(self):
+        from automated_security_helper.core.exceptions import ScannerSelectionError
+
+        with pytest.raises(ScannerSelectionError):
+            _fold(legacy=["grype"], cli={"add": ["checkov"]})
 
     def test_workspace_required_names_follow_a_bounded_config_selection(self):
-        folded = _fold(operator_only=["bandit"], workspace_required=["trivy"])
+        folded = _fold(operator={"only": ["bandit"]}, workspace_required=["trivy"])
 
         assert folded.names == ["bandit", "trivy"]
 
-    def test_workspace_required_names_do_not_narrow_an_unrestricted_selection(self):
-        assert _fold(workspace_required=["trivy"]).names == []
+    def test_workspace_required_names_do_not_narrow_the_registered_scanners(self):
+        assert _fold(workspace_required=["trivy"]).names == list(_FOLD_UNIVERSE)
 
     def test_names_keep_first_appearance_without_repeats(self):
-        folded = _fold(operator_only=["bandit", "trivy"], cli_additive=["trivy", "x"])
+        folded = _fold(
+            operator={"only": ["bandit", "trivy"]}, cli={"add": ["trivy", "x"]}
+        )
 
-        assert folded.names == ["trivy", "x", "bandit"]
+        assert folded.names == ["bandit", "trivy", "x"]
 
     def test_the_core_helper_imports_no_config_model(self):
         import subprocess  # nosec B404 - a fresh interpreter is the property under test
@@ -689,14 +725,14 @@ def _created(
 
     output = tmp_path / "out"
     opts = _opts(
-        source, output, mode=mode, config=config, excluded_scanners=excluded, **options
+        source, output, mode=mode, config=config, exclude_scanners=excluded, **options
     )
     layers = _selection_layers(opts, _RecordingLogger())
     return ASHScanOrchestrator.create(
         source_dir=source,
         output_dir=output,
         work_dir=output / ".ash-work",
-        enabled_scanners=layers.fold().names,
+        enabled_scanners=[],
         selection_layers=layers,
         excluded_scanners=list(excluded or []),
         config_path=config,
@@ -735,7 +771,7 @@ class TestTheOperatorSelectionReachesTheEngine:
         config = _operator_config(
             tmp_path,
             "default_scanners:\n  add: [grype]\n"
-            "precommit:\n  only_scanners: [checkov]\n",
+            "precommit:\n  default_scanners:\n    only: [checkov]\n",
         )
 
         selected = _engine_allowlist(
@@ -748,7 +784,7 @@ class TestTheOperatorSelectionReachesTheEngine:
         config = _operator_config(
             tmp_path,
             "default_scanners:\n  only: [bandit]\n"
-            "precommit:\n  add_scanners: [grype]\n",
+            "precommit:\n  default_scanners:\n    add: [grype]\n",
         )
 
         selected = _engine_allowlist(
@@ -771,7 +807,7 @@ class TestTheOperatorSelectionReachesTheEngine:
             tmp_path, operator_home, config, **{flag: ["checkov"]}
         )
 
-        assert selected == ["checkov", "bandit"]
+        assert selected == ["bandit", "checkov"]
 
     def test_an_operator_override_selects_with_no_file(self, tmp_path, operator_home):
         selected = _engine_allowlist(
@@ -854,22 +890,8 @@ class TestWithoutTheNewSection:
         [
             (RunMode.local, {}, []),
             (RunMode.local, {"scanners": ["grype", "bandit"]}, ["grype", "bandit"]),
-            (
-                RunMode.local,
-                {"scanners": ["grype"], "add_scanners": ["checkov"]},
-                ["grype", "checkov"],
-            ),
             (RunMode.local, {"only_scanners": ["bandit"]}, ["bandit"]),
             (RunMode.precommit, {}, list(PRECOMMIT_MODE_SCANNERS)),
-            (
-                RunMode.precommit,
-                {"add_scanners": ["grype"], "scanners": ["checkov"]},
-                [
-                    "checkov",
-                    "grype",
-                    *(n for n in PRECOMMIT_MODE_SCANNERS if n != "checkov"),
-                ],
-            ),
         ],
     )
     def test_the_result_and_order_are_unchanged(
@@ -888,7 +910,9 @@ class TestWithoutTheNewSection:
     ):
         from automated_security_helper.core.exceptions import ScannerSelectionError
 
-        config = _operator_config(tmp_path, "precommit:\n  only_scanners: [bandit]\n")
+        config = _operator_config(
+            tmp_path, "precommit:\n  default_scanners:\n    only: [bandit]\n"
+        )
 
         with pytest.raises(ScannerSelectionError) as refusal:
             _engine_allowlist(
@@ -937,13 +961,14 @@ class TestLocalModeHandsTheLayersToTheOrchestrator:
         created = local_orchestrator["create_kwargs"][0]
         layers = created["selection_layers"]
         assert list(layers.mode_default) == list(PRECOMMIT_MODE_SCANNERS)
-        assert list(layers.cli_additive) == ["grype"]
-        assert layers.cli_only is None
-        assert created["enabled_scanners"] == layers.fold().names
+        assert list(layers.cli.add) == ["grype"]
+        assert layers.cli.only is None
+        assert list(layers.legacy) == []
+        assert created["enabled_scanners"] == []
 
 
-class TestTheExistingCliPathKeepsItsDuplicates:
-    def test_only_scanners_is_handed_over_as_given(self, tmp_path, logger):
+class TestTheCliPathFoldsRepeatedNamesOnce:
+    def test_only_scanners_repeats_are_folded_once(self, tmp_path, logger):
         opts = _opts(
             tmp_path,
             tmp_path / "out",
@@ -951,18 +976,17 @@ class TestTheExistingCliPathKeepsItsDuplicates:
             only_scanners=["bandit", "bandit"],
         )
 
-        assert _selected(opts, logger) == ["bandit", "bandit"]
+        assert _selected(opts, logger) == ["bandit"]
 
-    def test_the_local_additive_flags_are_handed_over_as_given(self, tmp_path, logger):
+    def test_the_local_additive_flag_repeats_are_folded_once(self, tmp_path, logger):
         opts = _opts(
             tmp_path,
             tmp_path / "out",
             mode=RunMode.local,
-            scanners=["grype", "grype"],
-            add_scanners=["grype"],
+            add_scanners=["grype", "grype"],
         )
 
-        assert _selected(opts, logger) == ["grype", "grype", "grype"]
+        assert _selected(opts, logger).count("grype") == 1
 
     def test_the_precommit_union_stays_deduplicated(self, tmp_path, logger):
         opts = _opts(

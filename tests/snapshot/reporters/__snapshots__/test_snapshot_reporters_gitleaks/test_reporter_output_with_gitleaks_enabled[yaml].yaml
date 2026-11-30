@@ -42,6 +42,7 @@ ash_config:
       options: {}
   default_scanners:
     add: []
+    exclude: []
     only: []
   external_reports_to_include: []
   fail_on_findings: true
@@ -203,8 +204,10 @@ ash_config:
     thread_pool_max_workers: 4
   output_formats: []
   precommit:
-    add_scanners: []
-    only_scanners: []
+    default_scanners:
+      add: []
+      exclude: []
+      only: []
   project_name: gitleaks-snapshot
   reporters:
     asff:

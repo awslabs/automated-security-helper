@@ -470,8 +470,11 @@ workspace:
   max_parallel_projects: null
   project_timeout: null
 precommit:
-  only_scanners: []
-  add_scanners: []
+  default_scanners:
+    only: []
+    add: []
+    exclude: []
 default_scanners:
   only: []
   add: []
+  exclude: []

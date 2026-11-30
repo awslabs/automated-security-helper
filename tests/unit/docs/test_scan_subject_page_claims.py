@@ -20,8 +20,9 @@ What is pinned:
   scan, which ``ash scan fs`` refuses; what ``ash scan workspace`` refuses; and the
   workspace file that the page's example names.
 - how-to/migrate-to-scan-subjects.md: the workspace scan without its subject, the three
-  variables that name what a scan scans, the ``--scanners`` row, and what that row says
-  ``--add-scanners`` adds to.
+  variables that name what a scan scans, the line ``--scanners`` prints, as the
+  introduction, the ``--scanners`` row and the search for deprecation lines give it,
+  and what that row says ``--add-scanners`` adds to.
 """
 
 from __future__ import annotations
@@ -136,30 +137,32 @@ _THE_VARIABLES_ARE_TOLD = (
     "`--workspace-config`, takes its place and prints no line."
 )
 
-#: migrate-to-scan-subjects.md: what `--add-scanners` adds to. A default set exists only
-#: in `--mode precommit` or as the operator's `default_scanners.only`; elsewhere the
-#: names the flag gives are the whole selection.
-_THE_ADD_SCANNERS_SENTENCE = (
-    "`--only-scanners` states the whole selection. `--add-scanners` adds scanners to "
-    "the default set of `--mode precommit`, or to the operator's "
-    "`default_scanners.only`; with neither, the scanners it names are the whole "
-    "selection."
-)
-#: migrate-to-scan-subjects.md: `--scanners`, whose line names no removal release.
+#: migrate-to-scan-subjects.md: `--scanners`, whose line names the release that removes
+#: it, in the introduction, the table and the search for deprecation lines.
 _THE_SCANNERS_ROW = (
     "| `ash scan fs --scanners bandit,semgrep` | "
-    "`ash scan fs --only-scanners bandit,semgrep` | "
-    + _THE_ADD_SCANNERS_SENTENCE
-    + " `ASH_SCANNERS` is deprecated with `--scanners`. `--scanners` keeps its behavior "
-    "and prints one `DeprecationWarning:` line that names no removal release. |"
+    "`ash scan fs --only-scanners bandit,semgrep` | `--only-scanners` states the whole "
+    "selection, and `--add-scanners` adds scanners to the mode's default set. "
+    "`ASH_SCANNERS` is deprecated with `--scanners`. `--scanners` keeps its behavior "
+    "and prints one `Deprecated:` line that names its removal in ASH v4.0. |"
+)
+_THE_SCANNERS_LINE_NAMES_ITS_RELEASE = (
+    "ASH 4.0 removes the old spellings, and their deprecation lines say so, the lines "
+    "for `--scanners` and `ASH_SCANNERS` included."
+)
+#: migrate-to-scan-subjects.md: what `--add-scanners` adds to, the mode's default set,
+#: which outside `--mode precommit` is every scanner the run loads.
+_THE_ADD_SCANNERS_SENTENCE = (
+    "`--only-scanners` states the whole selection, and `--add-scanners` adds scanners "
+    "to the mode's default set."
 )
 
 ORCHESTRATOR_CREATE = (
     "automated_security_helper.core.orchestrator.ASHScanOrchestrator.create"
 )
-_THE_SCANNERS_LINE_NAMES_NO_RELEASE = (
-    "ASH 4.0 removes the old spellings, and their deprecation lines say so, except the "
-    "line for `--scanners` and `ASH_SCANNERS`, which names no removal release."
+_THE_SEARCH_FINDS_THE_SCANNERS_LINE = (
+    "The same search finds the other options 3.9 deprecates, such as `--scanners`, "
+    "which prints a `Deprecated:` line naming `--only-scanners` and `--add-scanners`."
 )
 
 
@@ -189,6 +192,9 @@ def _in_an_empty_directory(tmp_path, monkeypatch):
         "ASH_SHARD_INDEX",
         "ASH_SHARD_COUNT",
         "ASH_SCANNERS",
+        "ASH_ONLY_SCANNERS",
+        "ASH_ADD_SCANNERS",
+        "ASH_EXCLUDE_SCANNERS",
         "ASH_EXCLUDED_SCANNERS",
         "ASH_MODE",
         "ASH_IN_CONTAINER",
@@ -587,19 +593,22 @@ def test_the_variables_that_name_what_to_scan_are_told_once_each(engine, monkeyp
         assert _deprecation_lines(result.stderr) == [], result.stderr
 
 
-def test_the_scanners_option_prints_one_line_that_names_no_removal_release(
+def test_the_scanners_option_prints_one_line_that_names_its_removal_release(
     tmp_path, monkeypatch
 ):
-    """migrate-to-scan-subjects.md (the introduction and the ``--scanners`` row).
+    """migrate-to-scan-subjects.md (the introduction, the ``--scanners`` row and the
+    search for deprecation lines).
 
-    ``--scanners`` still selects what it did and prints one ``DeprecationWarning:``
-    line that names ``--only-scanners`` and ``--add-scanners`` and no release.
+    ``--scanners`` still selects what it did and prints one ``Deprecated:`` line on
+    standard error that names ``--only-scanners``, ``--add-scanners`` and the release
+    that removes it, ASH v4.0.
     """
     from automated_security_helper.cli import scan as scan_module
     from automated_security_helper.models.asharp_model import AshAggregatedResults
 
     assert_on_page(MIGRATE, _THE_SCANNERS_ROW)
-    assert_on_page(MIGRATE, _THE_SCANNERS_LINE_NAMES_NO_RELEASE)
+    assert_on_page(MIGRATE, _THE_SCANNERS_LINE_NAMES_ITS_RELEASE)
+    assert_on_page(MIGRATE, _THE_SEARCH_FINDS_THE_SCANNERS_LINE)
     monkeypatch.setenv("COLUMNS", "400")
     monkeypatch.setenv("NO_COLOR", "1")
     forwarded: dict = {}
@@ -625,14 +634,10 @@ def test_the_scanners_option_prints_one_line_that_names_no_removal_release(
         ]
     )
 
-    lines = [
-        line
-        for line in result.output.splitlines()
-        if line.startswith("DeprecationWarning:")
-    ]
+    lines = _deprecation_lines(result.stderr)
     assert len(lines) == 1, result.output
     assert "--only-scanners" in lines[0] and "--add-scanners" in lines[0], lines[0]
-    assert "4.0" not in lines[0], lines[0]
+    assert "ASH v4.0" in lines[0], lines[0]
     assert forwarded["scanners"] == ["bandit"], forwarded
 
 
@@ -669,18 +674,16 @@ def _selection_handed_to_the_orchestrator(
     return create.call_args.kwargs
 
 
-def test_add_scanners_adds_to_a_default_set_and_is_the_whole_selection_without_one(
-    tmp_path, monkeypatch
-):
+def test_add_scanners_adds_to_the_modes_default_set(tmp_path, monkeypatch):
     """migrate-to-scan-subjects.md (the ``--scanners`` row, on ``--add-scanners``).
 
-    Outside ``--mode precommit``, with no ``default_scanners.only`` from the operator,
-    the scanners ``--add-scanners`` names are the whole selection. In precommit mode
-    they join the mode's default set, and beside the operator's ``only`` list they
-    join that list. The page said the flag adds to the mode's default set in every
-    mode. The command runs before the page is read, so a red at the page is the
-    page's alone.
+    The scanners ``--add-scanners`` names join the mode's default set: the five of
+    ``--mode precommit``, and every scanner the run loads in any other mode, since the
+    engine folds the layers over its registered scanners. Beside the operator's
+    ``default_scanners.only`` they join that list. The command runs before the page is
+    read, so a red at the page is the page's alone.
     """
+    from automated_security_helper.core.scanner_selection import ListEdit
     from automated_security_helper.interactions.run_ash_scan import (
         PRECOMMIT_MODE_SCANNERS,
     )
@@ -689,13 +692,14 @@ def test_add_scanners_adds_to_a_default_set_and_is_the_whole_selection_without_o
         monkeypatch, tmp_path / "local", "--add-scanners", "bandit"
     )
     layers = local["selection_layers"]
-    # The local mode has no default set, and no config gives one here.
+    # The local mode has no set of its own, so the fold starts from every scanner
+    # registered, and the flag adds to that.
     assert list(layers.mode_default) == [], layers
-    assert local["enabled_scanners"] == ["bandit"], local["enabled_scanners"]
-    # The orchestrator folds in the operator's default_scanners: empty, the flag is
-    # still the whole selection; an only list, and the flag adds to it.
-    assert layers.fold([], []).names == ["bandit"], layers
-    assert set(layers.fold(["checkov"], []).names) == {"bandit", "checkov"}, layers
+    universe = ("bandit", "checkov", "grype")
+    assert set(layers.fold(universe).names) == set(universe), layers
+    # Beside the operator's only list, the flag adds to that list.
+    only = ListEdit(only=("checkov",))
+    assert set(layers.fold(universe, operator=only).names) == {"bandit", "checkov"}
 
     precommit = _selection_handed_to_the_orchestrator(
         monkeypatch,
@@ -705,6 +709,8 @@ def test_add_scanners_adds_to_a_default_set_and_is_the_whole_selection_without_o
         "--add-scanners",
         "grype",
     )
-    assert set(precommit["enabled_scanners"]) == {"grype", *PRECOMMIT_MODE_SCANNERS}
+    universe = (*PRECOMMIT_MODE_SCANNERS, "grype", "trivy")
+    folded = precommit["selection_layers"].fold(universe)
+    assert set(folded.names) == {"grype", *PRECOMMIT_MODE_SCANNERS}, folded
 
     assert_on_page(MIGRATE, _THE_ADD_SCANNERS_SENTENCE)

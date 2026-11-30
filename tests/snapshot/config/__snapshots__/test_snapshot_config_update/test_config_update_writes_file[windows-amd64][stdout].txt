@@ -476,11 +476,14 @@ workspace:
   max_parallel_projects: null
   project_timeout: null
 precommit:
-  only_scanners: []
-  add_scanners: []
+  default_scanners:
+    only: []
+    add: []
+    exclude: []
 default_scanners:
   only: []
   add: []
+  exclude: []
 
 Successfully updated config file: <TMP>/demo-project/ash.yaml
 [exit code: 0]

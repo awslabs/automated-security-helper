@@ -2,7 +2,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Render the wrapper contract into the marked blocks of ``./ash`` and ``utils/ash_helpers.ps1``.
+"""Render the wrapper contract into the marked blocks of the host wrappers and the workflow.
 
 Usage:
     uv run python scripts/generate_wrapper_tables.py           # rewrite the blocks
@@ -12,10 +12,13 @@ The two host wrappers exist for hosts with no Python, so they carry written-out 
 the ``ash`` CLI's own surface: the subcommand names, the root options that take a value,
 which subcommands take the options a wrapper adds, the subjects of ``scan``, the runner
 discovery order, and the shell completion each wrapper offers (``./ash --show-completion``
-for bash, an argument completer for ``Invoke-ASH`` in PowerShell). This
-script computes those from the real typer app and container mode's constants
-(``automated_security_helper/interactions/wrapper_contract.py``) and writes them between
-marker comments inside each wrapper, in that wrapper's own syntax::
+for bash, an argument completer for ``Invoke-ASH`` in PowerShell). The reusable
+workflow ``.github/workflows/run-ash-security-scan.yml`` carries the options that
+take a value on the ``ash`` group or on one of its scan subjects, in one list, in the
+two steps that read its ``ash-args`` input. This script computes those from the real
+typer app and container mode's constants
+(``automated_security_helper/interactions/wrapper_contract.py``) and writes them
+between marker comments inside each file, in that file's own syntax::
 
     # BEGIN generated: <name> (scripts/generate_wrapper_tables.py)
     ...
@@ -24,7 +27,7 @@ marker comments inside each wrapper, in that wrapper's own syntax::
 Everything outside a pair of markers is hand-written and never touched. The generated
 output is committed, as the environment variable reference is; ``--check`` fails when a
 block differs from what the CLI says today, naming the file and the block, so a CLI
-change that adds a subcommand or an option fails CI until the wrappers are regenerated.
+change that adds a subcommand or an option fails CI until the files are regenerated.
 """
 
 from __future__ import annotations
@@ -41,6 +44,7 @@ GENERATOR = "scripts/generate_wrapper_tables.py"
 
 ASH = "ash"
 POWERSHELL = "utils/ash_helpers.ps1"
+WORKFLOW = ".github/workflows/run-ash-security-scan.yml"
 
 
 class MarkerError(Exception):
@@ -356,6 +360,31 @@ def ps_option_groups(contract) -> list[str]:
     ]
 
 
+# ---------------------------------------------------------------------------
+# Workflow renderers: lines of a step's ``run`` script in the reusable workflow,
+# which is bash, relative to the markers' own indentation.
+# ---------------------------------------------------------------------------
+
+
+def yml_ash_value_options(contract) -> list[str]:
+    """``ASH_VALUE_OPTIONS`` in a ``run`` step of the reusable workflow.
+
+    The options that take a value on the ``ash`` group or on one of its scan
+    subjects, in one sorted list (``./ash`` holds the same words as two lists,
+    ``ASH_ROOT_VALUE_OPTIONS`` and ``ASH_SCAN_VALUE_OPTIONS``). An ASH older than
+    3.9 runs the scan with the group's options and a later one with a subject's,
+    and a subject takes options the group does not (``ash scan fs`` takes
+    ``--archive`` and ``--cli-json-input``). Run ASH reads the ``ash-args`` input
+    word by word with this list, and the step that resolves the base for
+    changed-files-only reads it to find the mode the scan runs in. Each step
+    keeps its own copy inside its ``run`` text, because the tests run a step's
+    script alone with an explicit environment, where a job-level ``env:`` would
+    not reach it; one renderer writes both copies, so they cannot differ.
+    """
+    words = {*contract.root_value_options, *contract.scan_subject_value_options}
+    return [f'ASH_VALUE_OPTIONS="{_sh_words(sorted(words))}"']
+
+
 Renderer = Callable[..., list[str]]
 
 #: file -> [(block name, renderer)]. The names are the ones written in the markers.
@@ -385,6 +414,10 @@ BLOCKS: dict[str, list[tuple[str, Renderer]]] = {
         ("sh-exit-codes", sh_exit_codes),
         ("sh-runner-order", sh_runner_order),
         ("sh-ci-runner-markers", sh_ci_runner_markers),
+    ],
+    WORKFLOW: [
+        ("yml-resolve-base-value-options", yml_ash_value_options),
+        ("yml-run-ash-value-options", yml_ash_value_options),
     ],
 }
 

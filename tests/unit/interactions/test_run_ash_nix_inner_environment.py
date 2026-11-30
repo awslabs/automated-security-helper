@@ -98,9 +98,13 @@ def test_every_option_variable_of_the_scan_cli_is_listed():
     import inspect
     import re
 
+    from automated_security_helper.cli import list_parameters
     from automated_security_helper.cli import scan as scan_cli
 
     declared = set(re.findall(r'envvar="([A-Z_]+)"', inspect.getsource(scan_cli)))
+    # The scanner options name their variables by the registry's constants, which a
+    # search for string literals does not see; the registry lists them instead.
+    declared |= list_parameters.scan_engine_variables()
     kept_on_purpose = {
         # The host side resolves its own config reads through it (see the
         # constant's comment).

@@ -330,7 +330,7 @@ uv run ash
 - Regenerate the wrapper tables after you add or change a subcommand or an option of the
   `ash` CLI:
 
-<!-- doctest: illustrative reason="rewrites ./ash and utils/ash_helpers.ps1 in this repository's own checkout" -->
+<!-- doctest: illustrative reason="rewrites ./ash, utils/ash_helpers.ps1 and .github/workflows/run-ash-security-scan.yml in this repository's own checkout" -->
 ```bash
 uv run python scripts/generate_wrapper_tables.py
 ```
@@ -339,7 +339,11 @@ uv run python scripts/generate_wrapper_tables.py
   written-out lists of the CLI's subcommands, the root options that take a value, which
   subcommands take the options the wrapper adds, the order OCI runners are looked for,
   the CI runner variables passed into the container, the image build targets, the
-  image-name pattern and the refusal and usage-error exit codes. Those lists sit between `BEGIN generated` and `END generated` comments and are
+  image-name pattern and the refusal and usage-error exit codes. The reusable workflow
+  `.github/workflows/run-ash-security-scan.yml` carries the options that take a value
+  on the `ash` group or on one of its scan subjects, in one list, in the two steps
+  that read its `ash-args` input. Those lists sit between `BEGIN generated` and
+  `END generated` comments and are
   computed from the CLI by `automated_security_helper/interactions/wrapper_contract.py`.
   Do not edit inside the markers. The lint job and a unit test run
   `scripts/generate_wrapper_tables.py --check`, which fails and prints a diff when a block

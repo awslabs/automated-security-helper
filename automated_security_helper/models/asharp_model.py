@@ -1364,8 +1364,17 @@ class AshAggregatedResults(RecordModel):
         that holds it (``an unknown key <key> in 'scanners.bandit.options'``),
         never by its name: both are the results file's data, and the warning
         reaches the CI log.
+
+        A precommit key renamed before release (``precommit.only_scanners``,
+        ``precommit.add_scanners``) is read under its new name, or left out
+        beside it, and warned about in a sentence of its own
+        (``ash_config.renamed_precommit_key_note``), since the sentence around
+        the other notes says a value is kept as written.
         """
-        from automated_security_helper.config.ash_config import AshConfig
+        from automated_security_helper.config.ash_config import (
+            RENAMED_PRECOMMIT_KEY_NOTES,
+            AshConfig,
+        )
         from automated_security_helper.models.core import UNREADABLE_EXPIRATION_NOTE
         from automated_security_helper.utils.unknown_keys import (
             TOLERATE_STORED_CONFIG,
@@ -1403,10 +1412,14 @@ class AshAggregatedResults(RecordModel):
             )
         unreadable_dates = notes.count(UNREADABLE_EXPIRATION_NOTE)
         unknown = notes.count(UNKNOWN_KEY_NOTE)
+        # A precommit key renamed before release is read under its new name or
+        # left out, never kept as written, so its note is a whole sentence of its
+        # own (ash_config.renamed_precommit_key_note), logged as it is below.
+        renamed = [note for note in notes if note in RENAMED_PRECOMMIT_KEY_NOTES]
         described = [
             note
             for note in notes
-            if note not in (UNREADABLE_EXPIRATION_NOTE, UNKNOWN_KEY_NOTE)
+            if note not in (UNREADABLE_EXPIRATION_NOTE, UNKNOWN_KEY_NOTE, *renamed)
         ]
         if unknown:
             kept = _kept_unknown_keys(config)
@@ -1436,6 +1449,8 @@ class AshAggregatedResults(RecordModel):
                 "kept as written; an entry with it does not apply, and a "
                 "configuration file with it is refused."
             )
+        for note in renamed:
+            ASH_LOGGER.warning(note)
         for field, reference in unreadable:
             # In configure.md's words (Read values from the environment): the
             # command warns that the field reads as its default, then a command

@@ -1398,9 +1398,9 @@ async def run_ash_workspace_scan(
         whether the caller named it or ASH found it, as run_ash_scan reports
         one), or a link in the output tree, as run_ash_scan reports
         one, 5 for a
-        `scanners` selection no project can run (an unknown name, or every one
-        excluded) or an unusable session header, and 1 for anything else, the
-        server's timeout included.
+        `scanners` selection no project can run (an unknown name, a list that
+        names none, or every one excluded) or an unusable session header, and
+        1 for anything else, the server's timeout included.
     """
     try:
         session_id = resolve_caller_session_id(ctx)

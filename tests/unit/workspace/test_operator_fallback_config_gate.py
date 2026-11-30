@@ -123,6 +123,8 @@ def test_the_operators_selection_settles_for_the_preflight(layout) -> None:
 
 
 def test_an_explicit_mcp_selection_stays_a_limit(layout) -> None:
+    from automated_security_helper.core.scanner_selection import ListEdit
+
     operator = layout["operator"]
     operator.write_text(
         "project_name: operator\ndefault_scanners:\n  only: [bandit]\n",
@@ -134,7 +136,7 @@ def test_an_explicit_mcp_selection_stays_a_limit(layout) -> None:
         default_config_path=str(operator),
         trusted_config_path=str(operator),
         config_base_gate=config_base_gate(SESSION),
-        selection_layers=SelectionLayers(cli_only=["checkov"]),
+        selection_layers=SelectionLayers(cli=ListEdit(only=("checkov",))),
         selection_origin="mcp",
     )
 

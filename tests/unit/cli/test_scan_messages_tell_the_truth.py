@@ -142,9 +142,11 @@ class TestTheModeHelp:
         ):
             mod._run_local_mode(opts, MagicMock())
 
-        assert sorted(create.call_args.kwargs["enabled_scanners"]) == sorted(
-            mod.PRECOMMIT_MODE_SCANNERS
-        )
+        # The engine folds these layers over its registered scanners; the
+        # universe here holds the preset and one scanner outside it.
+        layers = create.call_args.kwargs["selection_layers"]
+        folded = layers.fold(universe=(*mod.PRECOMMIT_MODE_SCANNERS, "grype"))
+        assert sorted(folded.names) == sorted(mod.PRECOMMIT_MODE_SCANNERS)
 
 
 class TestReportPathsAreRelativeToTheWorkingDirectory:

@@ -1679,12 +1679,23 @@
           "description": "Converter configurations by name."
         },
         "default_scanners": {
-          "$ref": "#/$defs/DefaultScannersConfig",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DefaultScannersConfig"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          ],
           "default": {
             "add": [],
+            "exclude": [],
             "only": []
           },
-          "description": "The operator's default scanners, read in every run mode: only replaces the mode's default selection, add extends a mode whose default is a fixed set (today precommit's) and has no effect in a mode with an unbounded default; setting both is refused. Settable only from the defaults, a config file outside every checkout or --config-overrides. The command line and the precommit keys take precedence."
+          "description": "The operator's default scanners, read in every run mode: a plain list or only replaces the mode's default selection, add extends a mode whose default is a fixed set (today precommit's) and adds no scanner that was not running in a mode that runs every scanner, and exclude removes names from the result; setting only and add together is refused. Settable only from the defaults, a config file outside every checkout or --config-overrides. The command line and precommit.default_scanners take precedence."
         },
         "external_reports_to_include": {
           "default": [],
@@ -1950,10 +1961,13 @@
         "precommit": {
           "$ref": "#/$defs/PrecommitModeConfig",
           "default": {
-            "add_scanners": [],
-            "only_scanners": []
+            "default_scanners": {
+              "add": [],
+              "exclude": [],
+              "only": []
+            }
           },
-          "description": "Scanner selection for --mode precommit: only_scanners replaces the mode's default set, add_scanners adds to it; setting both keys at once is refused. The command line's --only-scanners replaces both; --add-scanners and the deprecated --scanners add; --exclude-scanners applies last. Other modes ignore this section."
+          "description": "Scanner selection for --mode precommit: default_scanners, a plain list or a mapping of only, add and exclude, edits the mode's default set after the operator's default_scanners; setting only and add together is refused. The command line's --only-scanners replaces it; --add-scanners and the deprecated --scanners add; --exclude-scanners applies last. Other modes ignore this section."
         },
         "project_name": {
           "default": "ash-scan",
@@ -7418,20 +7432,29 @@
     },
     "DefaultScannersConfig": {
       "additionalProperties": false,
-      "description": "The operator's default scanners (``default_scanners``).\n\n``only`` replaces the mode's default selection in every run mode; a mode\nwith no fixed default (such as local) then runs exactly these scanners.\n``add`` extends a mode whose default is a fixed set, which today is\nprecommit's five scanners, and has no effect in a mode whose default is\nunbounded: it adds to nothing and cannot narrow anything. Empty or omitted\nchanges nothing, and naming a scanner does not install or enable it.\n\nRead from the defaults, a config file outside every checkout, or\n``--config-overrides``; a file inside the scanned tree or a client's patch\ncannot set it. Precedence, lowest to highest: the mode default, this\nsection, the ``precommit`` keys (read only in precommit mode), the command\nline.",
+      "description": "The operator's default scanners (``default_scanners``).\n\nA plain list, or ``only``, replaces the mode's default selection in every\nrun mode; a mode with no fixed default (such as local) then runs exactly\nthese scanners. ``add`` extends a mode whose default is a fixed set, which\ntoday is precommit's five scanners; in a mode that runs every scanner it\nadds no scanner that was not already running. ``exclude`` removes names\nfrom the result in any mode. Empty or omitted changes nothing, and naming a\nscanner does not install or enable it.\n\nRead from the defaults, a config file outside every checkout, or\n``--config-overrides``; a file inside the scanned tree or a client's patch\ncannot set it. Precedence, lowest to highest: the mode default, this\nsection, ``precommit.default_scanners`` (read only in precommit mode), the\ncommand line.",
       "properties": {
         "add": {
           "default": [],
-          "description": "Scanner names to run in addition to a mode whose default is a fixed set, which today is precommit's. Has no effect in a mode with an unbounded default, and does not narrow one. Cannot be set together with only.",
+          "description": "Scanner names to run in addition to the selection below this section. Where that selection already holds every scanner, as a local scan's does, a name adds nothing, and a name that matches no registered scanner selects nothing. Cannot be set together with only.",
           "items": {
             "type": "string"
           },
           "title": "Add",
           "type": "array"
         },
+        "exclude": {
+          "default": [],
+          "description": "Scanner names to leave out of the selection, removed after only and add. A name the selection does not hold changes nothing, and naming a scanner here never enables it. An exclude that leaves the selection empty is refused rather than run. Something later in the order that adds the name, such as --add-scanners, brings it back.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Exclude",
+          "type": "array"
+        },
         "only": {
           "default": [],
-          "description": "Run exactly these scanners instead of the mode's default selection, in every run mode. The command line's --only-scanners replaces this list; --add-scanners and the deprecated --scanners add to it; --exclude-scanners removes names from it. Cannot be set together with add.",
+          "description": "Run exactly these scanners in place of the selection below this section. A plain list given for the whole section is read as this key, and an empty list changes nothing. The command line's --only-scanners replaces it; --add-scanners and the deprecated --scanners add to it; --exclude-scanners removes names from it. Cannot be set together with add.",
           "items": {
             "type": "string"
           },
@@ -16554,27 +16577,63 @@
       "title": "PostalAddress",
       "type": "object"
     },
-    "PrecommitModeConfig": {
+    "PrecommitDefaultScannersConfig": {
       "additionalProperties": false,
-      "description": "Scanner selection for ``ash scan --mode precommit``.\n\nPrecommit mode starts from a fixed default set\n(``run_ash_scan.PRECOMMIT_MODE_SCANNERS``: bandit, detect-secrets, checkov,\ncdk-nag, npm-audit). These two keys change that selection from the config\nfile, so a repository can state once what its hook runs instead of every\ncommitter spelling flags in ``.pre-commit-config.yaml``.\n\nPrecedence, lowest to highest (``SelectionLayers.fold`` in\n``core/scanner_selection.py`` applies it): the mode default; then the\noperator's ``default_scanners`` section (read in every mode, see\n``DefaultScannersConfig``); then this section's ``only_scanners`` (replaces\nwhat is below) and ``add_scanners`` (adds to it); then the command line, where\n``--only-scanners`` replaces everything this section and the mode give, and\n``--add-scanners`` (or the deprecated ``--scanners``) adds to it.\n``--exclude-scanners`` applies after all of them: an excluded name wins over\nany inclusion. The ``precommit`` section is read only by ``--mode precommit``;\nother modes ignore it (``default_scanners`` is not ignored there).",
+      "description": "What ``ash scan --mode precommit`` runs (``precommit.default_scanners``).\n\nThe same shape as ``default_scanners``: a plain list or ``only`` replaces\nthe selection so far, ``add`` adds to it, and ``exclude`` removes names from\nit. It applies after the operator's ``default_scanners``, so a repository\nstates once what its hook runs instead of every committer spelling flags in\n``.pre-commit-config.yaml``; a config file in the repository can set it, as\nit can the rest of the ``precommit`` section. Precedence, lowest to highest:\nprecommit's five scanners (``run_ash_scan.PRECOMMIT_MODE_SCANNERS``), the\noperator's ``default_scanners``, this section, the command line. Empty or\nomitted changes nothing, and naming a scanner does not install or enable\nit. Other modes ignore it.",
       "properties": {
-        "add_scanners": {
+        "add": {
           "default": [],
-          "description": "Scanner names precommit mode runs in addition to its default set. The command line's --only-scanners replaces this list too; --exclude-scanners removes names from the result. Cannot be set together with only_scanners.",
+          "description": "Scanner names to run in addition to the selection below this section. Where that selection already holds every scanner, as a local scan's does, a name adds nothing, and a name that matches no registered scanner selects nothing. Cannot be set together with only.",
           "items": {
             "type": "string"
           },
-          "title": "Add Scanners",
+          "title": "Add",
           "type": "array"
         },
-        "only_scanners": {
+        "exclude": {
           "default": [],
-          "description": "The whole scanner selection for precommit mode: run exactly these scanners instead of the mode's default set. The command line's --only-scanners replaces this list; --add-scanners and the deprecated --scanners add to it; --exclude-scanners removes names from it. Cannot be set together with add_scanners.",
+          "description": "Scanner names to leave out of the selection, removed after only and add. A name the selection does not hold changes nothing, and naming a scanner here never enables it. An exclude that leaves the selection empty is refused rather than run. Something later in the order that adds the name, such as --add-scanners, brings it back.",
           "items": {
             "type": "string"
           },
-          "title": "Only Scanners",
+          "title": "Exclude",
           "type": "array"
+        },
+        "only": {
+          "default": [],
+          "description": "Run exactly these scanners in place of the selection below this section. A plain list given for the whole section is read as this key, and an empty list changes nothing. The command line's --only-scanners replaces it; --add-scanners and the deprecated --scanners add to it; --exclude-scanners removes names from it. Cannot be set together with add.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Only",
+          "type": "array"
+        }
+      },
+      "title": "PrecommitDefaultScannersConfig",
+      "type": "object"
+    },
+    "PrecommitModeConfig": {
+      "additionalProperties": false,
+      "description": "Scanner selection for ``ash scan --mode precommit``.\n\nPrecommit mode starts from a fixed default set\n(``run_ash_scan.PRECOMMIT_MODE_SCANNERS``: bandit, detect-secrets, checkov,\ncdk-nag, npm-audit). ``default_scanners`` here edits that selection from the\nconfig file, so a repository can state once what its hook runs instead of\nevery committer spelling flags in ``.pre-commit-config.yaml``.\n\nPrecedence, lowest to highest (``SelectionLayers.fold`` in\n``core/scanner_selection.py`` applies it): the mode default; then the\noperator's ``default_scanners`` section (read in every mode, see\n``DefaultScannersConfig``); then this section's ``default_scanners``\n(``PrecommitDefaultScannersConfig``: a plain list or ``only`` replaces what\nis below, ``add`` adds to it, ``exclude`` removes names from it); then the\ncommand line, where ``--only-scanners`` replaces everything this section and\nthe mode give, and ``--add-scanners`` (or the deprecated ``--scanners``)\nadds to it. ``--exclude-scanners`` applies after all of them: an excluded\nname wins over any inclusion. The ``precommit`` section is read only by\n``--mode precommit``; other modes ignore it (``default_scanners`` is not\nignored there).\n\nThe keys ``only_scanners`` and ``add_scanners`` were renamed before release\nto ``default_scanners.only`` and ``default_scanners.add``. A configuration\nfile that sets either is refused with the new name; only a results file's\nstored configuration still reads them (``_renamed_keys``).",
+      "properties": {
+        "default_scanners": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PrecommitDefaultScannersConfig"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          ],
+          "default": {
+            "add": [],
+            "exclude": [],
+            "only": []
+          },
+          "description": "The scanners precommit mode runs: a plain list or only replaces the mode's default set (after the operator's default_scanners), add adds to it and exclude removes names from it; setting only and add together is refused. The command line's --only-scanners replaces it; --add-scanners and the deprecated --scanners add to it; --exclude-scanners applies last."
         }
       },
       "title": "PrecommitModeConfig",

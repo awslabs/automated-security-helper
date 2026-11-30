@@ -194,7 +194,7 @@ _NIX_ARGUMENTS = ["--mode", "nix", "--no-progress", "--output-dir", "out"]
         ),
         pytest.param(
             ["scan", "fs", "src", *_NIX_ARGUMENTS, "--scanners", "bandit"],
-            "--scanners (and ASH_SCANNERS) is deprecated",
+            "`--scanners` is deprecated and will be removed in ASH v4.0",
             id="scanners",
         ),
     ],

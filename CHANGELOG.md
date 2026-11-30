@@ -65,8 +65,9 @@
   top-level spelling. `ash build-image` becomes `ash container build`. The moved
   commands are hidden from the root `--help`. `--scanners` and `ASH_SCANNERS` are
   deprecated too: `--only-scanners` states the whole scanner selection and
-  `--add-scanners` adds to the mode's default set. `--scanners` keeps its behavior and
-  prints one `DeprecationWarning:` line to stderr, which names no removal release.
+  `--add-scanners` adds to the mode's default set. `--scanners` keeps its behavior,
+  except in two cases named under Deprecations below, and prints one `Deprecated:` line
+  to stderr, which names its removal in ASH v4.0.
   Check `ash-args`, `ASH_SCAN_EXTRA_ARGS` and similar pass-through settings, which are
   not rewritten for you. The page
   [Move to the scan subjects](docs/content/how-to/migrate-to-scan-subjects.md) lists
@@ -280,6 +281,24 @@
   refuse the old `Community plugins` / `Community scanners` column headings and name
   the new one. ASH 3.9.0 stops accepting the old spellings.
 
+- **`--scanners` and `ASH_SCANNERS` are deprecated, and will be removed in ASH v4.0.**
+  Each still selects as before: in `--mode precommit` it adds to the mode's five
+  scanners as the config edits them, and elsewhere it is the whole selection, unless
+  the config's `default_scanners` lists scanners in `only`, which it then adds to.
+  Outside `--mode precommit`, a `default_scanners` that lists scanners in `add` and
+  none in `only` makes it add to every enabled scanner and that list, where ASH 3.8
+  ran only the scanners it names.
+  Each prints one `Deprecated:` line to stderr per run, naming
+  `--only-scanners` for the whole selection and `--add-scanners` for an addition to
+  the mode's default set, or `ASH_ONLY_SCANNERS` and `ASH_ADD_SCANNERS` for the
+  variable. `--scanners` together with `--add-scanners` is refused with exit 5, as
+  `--scanners` with `--only-scanners` already is, and so is a `--scanners` given with
+  no name. An `ASH_SCANNERS` that holds only whitespace (an empty one still counts as
+  unset) and a `--cli-json-input` document's `"scanners": []` are refused with exit 5
+  too, where ASH 3.8 read both as not given.
+  A container or nix scan passes the names to the inner scan as the flag
+  they mean.
+
 ### Features
 
 - **`ash scan` takes a subject: `ash scan fs [PATH]` scans a directory and
@@ -374,14 +393,46 @@
   `Id` it had. Only secret detections have the value: for another kind of finding the
   place alone does not say which problem it is. In the `asff` and `aws-security-hub`
   reporters.
-- **`default_scanners` sets the default scanners in a trusted config.** `only`
-  replaces a mode's default selection in every mode and `add` extends a fixed one such as
-  precommit's; a repository config, an MCP client or a patch cannot set it. The command
-  line still wins (`--only-scanners` replaces, `--add-scanners` adds, `--exclude-scanners`
-  applies last), workspace projects share one selection plus the scanners the workspace
-  policy requires, and a nonempty `scanners` argument of the MCP workspace tool limits the
-  run. A container scan relying on it needs an image built from this release; an older
-  image refuses with exit 3 before any scanner starts. Without the section nothing changes.
+- **`default_scanners` sets the default scanners in a trusted config.** A plain list,
+  or `only`, replaces a mode's default selection in every mode (`[bandit, trivy]` is
+  `{only: [bandit, trivy]}`, and `[]` changes nothing), `add` extends a fixed one such
+  as precommit's, and `exclude` removes names from the result in any mode. `only` with
+  `add` is refused with exit 3, and an `exclude` that leaves the selection empty is
+  refused rather than run. A repository config, an MCP client or a patch cannot set it.
+  The command line still wins (`--only-scanners` replaces, `--add-scanners` adds,
+  `--exclude-scanners` applies last), workspace projects share one selection plus the
+  scanners the workspace policy requires, and a nonempty `scanners` argument of the MCP
+  workspace tool limits the run. A container scan relying on it needs an image built
+  from this release; an older image refuses with exit 3 before any scanner starts.
+  Without the section nothing changes.
+
+- **`precommit.default_scanners` sets what `--mode precommit` runs from the config
+  file.** It takes the same forms as `default_scanners` and applies after it, so a
+  repository states its hook's scanners once instead of in every clone's hook `args`:
+  `precommit: {default_scanners: [bandit, detect-secrets]}` runs those two. A
+  repository config can set it, and other modes ignore it.
+
+- **`--only-scanners`, `--add-scanners` and `--exclude-scanners` choose the scanners of
+  one scan, and `ASH_ONLY_SCANNERS`, `ASH_ADD_SCANNERS` and `ASH_EXCLUDE_SCANNERS` set
+  them from the environment.** `--only-scanners` is the whole selection.
+  `--add-scanners` adds to what would run: in `--mode precommit` the mode's five
+  scanners as the config edits them, and elsewhere every enabled scanner, so a name
+  that already runs adds nothing. Before this change, `--add-scanners X` with nothing
+  configured ran only X; it now runs every enabled scanner plus X, and
+  `--only-scanners X` runs X alone. The two cannot be combined, and either one given
+  with no name is refused with exit 5. `--exclude-scanners` applies last;
+  `ASH_EXCLUDED_SCANNERS` still works, and `ASH_EXCLUDE_SCANNERS` is read first. Each
+  flag is repeatable and takes comma lists. A container or nix scan passes the three
+  flags to the inner scan as given.
+
+- **A workspace scan selects a renamed plugin scanner by the name each project's
+  config gives it.** A scanner section's `name` can rename a scanner from a plugin
+  module ASH does not ship; every scanner ASH ships declares a fixed name. Each
+  project of `ash scan workspace` folds the selection over its own scanners' names,
+  as a scan of that project alone does: `--only-scanners` takes the configured name,
+  an operator `default_scanners` exclusion applies in each project by that project's
+  names, and a selection that one project cannot run is refused with exit 5 before
+  any project is scanned, by the scan and by `--dry-run`.
 
 - `ash dependencies check --offline` checks the local Grype and Trivy vulnerability
   database metadata against the configured age policy without running either tool.

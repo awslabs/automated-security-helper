@@ -78,6 +78,7 @@ from automated_security_helper.config.plugin_section_names import (
 from automated_security_helper.utils.unknown_keys import (
     TOLERATE_STORED_CONFIG,
     UNKNOWN_ENTRY_KEYS_ARE_FATAL_BY_DEFAULT,
+    tolerated_notes,
 )
 from automated_security_helper.core.exceptions import ASHConfigUnsetVariableError
 from automated_security_helper.core.enums import ExportFormat, SandboxMode
@@ -2170,108 +2171,94 @@ class WorkspaceExecutionConfig(RedactedSection):
         return max(1, min(4, cpu_count or 1))
 
 
-class PrecommitModeConfig(RedactedSection):
-    """Scanner selection for ``ash scan --mode precommit``.
+#: The two precommit keys renamed before release, each with the
+#: ``precommit.default_scanners`` key it became. A configuration file that sets
+#: either is refused with the new name; only a results file's stored
+#: configuration still reads them (``PrecommitModeConfig._renamed_keys``).
+RENAMED_PRECOMMIT_KEYS: Dict[str, str] = {
+    "only_scanners": "only",
+    "add_scanners": "add",
+}
 
-    Precommit mode starts from a fixed default set
-    (``run_ash_scan.PRECOMMIT_MODE_SCANNERS``: bandit, detect-secrets, checkov,
-    cdk-nag, npm-audit). These two keys change that selection from the config
-    file, so a repository can state once what its hook runs instead of every
-    committer spelling flags in ``.pre-commit-config.yaml``.
 
-    Precedence, lowest to highest (``SelectionLayers.fold`` in
-    ``core/scanner_selection.py`` applies it): the mode default; then the
-    operator's ``default_scanners`` section (read in every mode, see
-    ``DefaultScannersConfig``); then this section's ``only_scanners`` (replaces
-    what is below) and ``add_scanners`` (adds to it); then the command line, where
-    ``--only-scanners`` replaces everything this section and the mode give, and
-    ``--add-scanners`` (or the deprecated ``--scanners``) adds to it.
-    ``--exclude-scanners`` applies after all of them: an excluded name wins over
-    any inclusion. The ``precommit`` section is read only by ``--mode precommit``;
-    other modes ignore it (``default_scanners`` is not ignored there).
+def renamed_precommit_key_note(old_key: str, *, beside_new_key: bool) -> str:
+    """The warning a results file's reader logs for a renamed precommit key.
+
+    A whole sentence, logged as it is: the results loader
+    (``AshAggregatedResults.validate_ash_config``) keeps it out of the sentence
+    it puts around its other notes, which says a value is kept as written, while
+    this value is read under its new name or left out. It names ASH's own keys
+    and never a value, since the value is the results file's data.
     """
-
-    model_config = ConfigDict(extra="forbid")
-
-    only_scanners: Annotated[
-        List[str],
-        Field(
-            description=(
-                "The whole scanner selection for precommit mode: run exactly "
-                "these scanners instead of the mode's default set. The command "
-                "line's --only-scanners replaces this list; --add-scanners and "
-                "the deprecated --scanners add to it; --exclude-scanners "
-                "removes names from it. Cannot be set together with "
-                "add_scanners."
-            )
-        ),
-    ] = []
-
-    add_scanners: Annotated[
-        List[str],
-        Field(
-            description=(
-                "Scanner names precommit mode runs in addition to its default "
-                "set. The command line's --only-scanners replaces this list "
-                "too; --exclude-scanners removes names from the result. Cannot "
-                "be set together with only_scanners."
-            )
-        ),
-    ] = []
-
-    @model_validator(mode="after")
-    def _refuse_only_with_add(self) -> "PrecommitModeConfig":
-        """Both keys at once are refused rather than resolved to either reading.
-
-        ``only_scanners`` already states the whole selection, so an
-        ``add_scanners`` beside it either repeats names or smuggles additions
-        into a list that says "exactly these". The same pair of flags is
-        refused on the command line for the same reason.
-        """
-        if self.only_scanners and self.add_scanners:
-            raise ValueError(
-                "precommit.only_scanners and precommit.add_scanners cannot be "
-                "set together: only_scanners already states the whole "
-                "selection. Put every name in only_scanners, or drop it and "
-                "keep add_scanners."
-            )
-        return self
-
-
-class DefaultScannersConfig(RedactedSection):
-    """The operator's default scanners (``default_scanners``).
-
-    ``only`` replaces the mode's default selection in every run mode; a mode
-    with no fixed default (such as local) then runs exactly these scanners.
-    ``add`` extends a mode whose default is a fixed set, which today is
-    precommit's five scanners, and has no effect in a mode whose default is
-    unbounded: it adds to nothing and cannot narrow anything. Empty or omitted
-    changes nothing, and naming a scanner does not install or enable it.
-
-    Read from the defaults, a config file outside every checkout, or
-    ``--config-overrides``; a file inside the scanned tree or a client's patch
-    cannot set it. Precedence, lowest to highest: the mode default, this
-    section, the ``precommit`` keys (read only in precommit mode), the command
-    line.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    unknown_keys_note: ClassVar[str] = (
-        "In a config file inside a git checkout or the scanned tree, or one an "
-        "MCP client delivered, the whole section is ignored instead, an unknown "
-        "key included, and `ash config lint` warns about it."
+    if beside_new_key:
+        return (
+            f"The configuration stored in these results has precommit.{old_key} "
+            f"beside precommit.default_scanners, so precommit.{old_key} is left "
+            "out: it was renamed before release. A configuration file that sets "
+            f"precommit.{old_key} is refused."
+        )
+    new_key = f"precommit.default_scanners.{RENAMED_PRECOMMIT_KEYS[old_key]}"
+    return (
+        f"The configuration stored in these results has precommit.{old_key}, "
+        f"which is read as {new_key}: the key was renamed before release. A "
+        f"configuration file that sets precommit.{old_key} is refused."
     )
+
+
+#: Every sentence renamed_precommit_key_note writes, so the results loader can
+#: tell them from the notes it puts in a sentence of its own.
+RENAMED_PRECOMMIT_KEY_NOTES: FrozenSet[str] = frozenset(
+    renamed_precommit_key_note(old_key, beside_new_key=beside)
+    for old_key in RENAMED_PRECOMMIT_KEYS
+    for beside in (False, True)
+)
+
+
+def _selection_section_schema(schema: Dict[str, Any]) -> None:
+    """Publish both forms a scanner selection section accepts.
+
+    The section's before-validator also reads a plain list of scanner names as
+    its ``only`` list (``_ScannerSelectionSection._plain_list_is_only``), so an
+    editor checking a config against the published schema should not flag one.
+    The mapping keeps its own definition; the list is offered beside it.
+    """
+    mapping = {key: schema.pop(key) for key in ("$ref", "allOf") if key in schema}
+    if not mapping:
+        return
+    schema["anyOf"] = [mapping, {"type": "array", "items": {"type": "string"}}]
+
+
+class _ScannerSelectionSection(RedactedSection):
+    """A scanner selection edit: ``only``, ``add`` and ``exclude``.
+
+    The section is a mapping of the three lists, or a plain list of scanner
+    names read as its ``only`` list. It edits the selection below it in that
+    order: ``only`` replaces the selection, ``add`` appends the names it does
+    not hold yet, and ``exclude`` removes every name it lists (``ListEdit`` in
+    ``core/scanner_selection.py`` applies the edit, comparing names stripped and
+    lower-cased). An empty or omitted list changes nothing, and naming a scanner
+    never installs or enables it. A section whose ``exclude`` leaves the
+    selection empty loads, and the fold refuses it when the scan selects its
+    scanners. ``DefaultScannersConfig`` and ``PrecommitDefaultScannersConfig``
+    are the two sections; each names itself in its messages through
+    ``SECTION_PATH``.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: The section's dotted path in the configuration, which its messages name.
+    SECTION_PATH: ClassVar[str] = ""
 
     only: Annotated[
         List[str],
         Field(
             description=(
-                "Run exactly these scanners instead of the mode's default "
-                "selection, in every run mode. The command line's "
-                "--only-scanners replaces this list; --add-scanners and the "
-                "deprecated --scanners add to it; --exclude-scanners removes "
-                "names from it. Cannot be set together with add."
+                "Run exactly these scanners in place of the selection below this "
+                "section. A plain list given for the whole section is read as "
+                "this key, and an empty list changes nothing. The command line's "
+                "--only-scanners replaces it; --add-scanners and the deprecated "
+                "--scanners add to it; --exclude-scanners removes names from it. "
+                "Cannot be set together with add."
             )
         ),
     ] = []
@@ -2280,23 +2267,196 @@ class DefaultScannersConfig(RedactedSection):
         List[str],
         Field(
             description=(
-                "Scanner names to run in addition to a mode whose default is a "
-                "fixed set, which today is precommit's. Has no effect in a mode "
-                "with an unbounded default, and does not narrow one. Cannot be "
-                "set together with only."
+                "Scanner names to run in addition to the selection below this "
+                "section. Where that selection already holds every scanner, as a "
+                "local scan's does, a name adds nothing, and a name that matches "
+                "no registered scanner selects nothing. Cannot be set together "
+                "with only."
             )
         ),
     ] = []
 
+    exclude: Annotated[
+        List[str],
+        Field(
+            description=(
+                "Scanner names to leave out of the selection, removed after only "
+                "and add. A name the selection does not hold changes nothing, and "
+                "naming a scanner here never enables it. An exclude that leaves "
+                "the selection empty is refused rather than run. Something later "
+                "in the order that adds the name, such as --add-scanners, brings "
+                "it back."
+            )
+        ),
+    ] = []
+
+    @model_validator(mode="before")
+    @classmethod
+    def _plain_list_is_only(cls, data: Any) -> Any:
+        """A plain list for the whole section is its ``only`` list.
+
+        ``[bandit, trivy]`` reads as ``{only: [bandit, trivy]}``, and ``[]`` as
+        ``{only: []}``, which narrows nothing, as an empty ``only`` always has.
+        Any other value that is not a mapping is left to the model, which
+        refuses it.
+        """
+        if isinstance(data, list):
+            return {"only": data}
+        return data
+
     @model_validator(mode="after")
-    def _refuse_only_with_add(self) -> "DefaultScannersConfig":
+    def _refuse_only_with_add(self) -> "_ScannerSelectionSection":
+        """Both keys at once are refused rather than resolved to either reading.
+
+        ``only`` already states the whole selection, so an ``add`` beside it
+        either repeats names or smuggles additions into a list that says
+        "exactly these". The same pair of flags is refused on the command line
+        for the same reason. ``exclude`` beside ``only`` is not refused: it
+        applies after ``only``.
+        """
         if self.only and self.add:
+            path = self.SECTION_PATH
             raise ValueError(
-                "default_scanners.only and default_scanners.add cannot be set "
-                "together: only already states the whole selection. Put every "
-                "name in only, or drop it and keep add."
+                f"{path}.only and {path}.add cannot be set together: only "
+                "already states the whole selection. Put every name in only, "
+                "or drop it and keep add."
             )
         return self
+
+
+class PrecommitDefaultScannersConfig(_ScannerSelectionSection):
+    """What ``ash scan --mode precommit`` runs (``precommit.default_scanners``).
+
+    The same shape as ``default_scanners``: a plain list or ``only`` replaces
+    the selection so far, ``add`` adds to it, and ``exclude`` removes names from
+    it. It applies after the operator's ``default_scanners``, so a repository
+    states once what its hook runs instead of every committer spelling flags in
+    ``.pre-commit-config.yaml``; a config file in the repository can set it, as
+    it can the rest of the ``precommit`` section. Precedence, lowest to highest:
+    precommit's five scanners (``run_ash_scan.PRECOMMIT_MODE_SCANNERS``), the
+    operator's ``default_scanners``, this section, the command line. Empty or
+    omitted changes nothing, and naming a scanner does not install or enable
+    it. Other modes ignore it.
+    """
+
+    SECTION_PATH: ClassVar[str] = "precommit.default_scanners"
+
+
+class PrecommitModeConfig(RedactedSection):
+    """Scanner selection for ``ash scan --mode precommit``.
+
+    Precommit mode starts from a fixed default set
+    (``run_ash_scan.PRECOMMIT_MODE_SCANNERS``: bandit, detect-secrets, checkov,
+    cdk-nag, npm-audit). ``default_scanners`` here edits that selection from the
+    config file, so a repository can state once what its hook runs instead of
+    every committer spelling flags in ``.pre-commit-config.yaml``.
+
+    Precedence, lowest to highest (``SelectionLayers.fold`` in
+    ``core/scanner_selection.py`` applies it): the mode default; then the
+    operator's ``default_scanners`` section (read in every mode, see
+    ``DefaultScannersConfig``); then this section's ``default_scanners``
+    (``PrecommitDefaultScannersConfig``: a plain list or ``only`` replaces what
+    is below, ``add`` adds to it, ``exclude`` removes names from it); then the
+    command line, where ``--only-scanners`` replaces everything this section and
+    the mode give, and ``--add-scanners`` (or the deprecated ``--scanners``)
+    adds to it. ``--exclude-scanners`` applies after all of them: an excluded
+    name wins over any inclusion. The ``precommit`` section is read only by
+    ``--mode precommit``; other modes ignore it (``default_scanners`` is not
+    ignored there).
+
+    The keys ``only_scanners`` and ``add_scanners`` were renamed before release
+    to ``default_scanners.only`` and ``default_scanners.add``. A configuration
+    file that sets either is refused with the new name; only a results file's
+    stored configuration still reads them (``_renamed_keys``).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    default_scanners: Annotated[
+        PrecommitDefaultScannersConfig,
+        Field(
+            description=(
+                "The scanners precommit mode runs: a plain list or only replaces "
+                "the mode's default set (after the operator's default_scanners), "
+                "add adds to it and exclude removes names from it; setting only "
+                "and add together is refused. The command line's --only-scanners "
+                "replaces it; --add-scanners and the deprecated --scanners add to "
+                "it; --exclude-scanners applies last."
+            ),
+            json_schema_extra=_selection_section_schema,
+        ),
+    ] = PrecommitDefaultScannersConfig()
+
+    @model_validator(mode="before")
+    @classmethod
+    def _renamed_keys(cls, data: Any, info: ValidationInfo) -> Any:
+        """Refuse the two keys renamed before release, naming the new key.
+
+        A configuration file that sets ``only_scanners`` or ``add_scanners`` is
+        refused, one sentence per key it sets. A results file's stored
+        configuration is read under ``TOLERATE_STORED_CONFIG`` instead, so a
+        results file a build before the rename wrote still loads (a CI
+        baseline, ``--existing-results``, ``ash merge``, ``ash report``): each
+        key is read into ``default_scanners`` under its new name, or left out
+        when the stored section already holds ``default_scanners``, with one
+        note per key (``renamed_precommit_key_note``), which the results loader
+        logs as it is. An empty list is the default every such build wrote, so
+        it is dropped without a note.
+        """
+        if not isinstance(data, dict):
+            return data
+        present = [key for key in RENAMED_PRECOMMIT_KEYS if key in data]
+        if not present:
+            return data
+        notes = tolerated_notes(info)
+        if notes is None:
+            raise ValueError(
+                " ".join(
+                    f"precommit.{key} was renamed before release: use "
+                    f"precommit.default_scanners.{RENAMED_PRECOMMIT_KEYS[key]}."
+                    for key in present
+                )
+            )
+        beside = "default_scanners" in data
+        kept = {key: value for key, value in data.items() if key not in present}
+        moved: Dict[str, Any] = {}
+        for key in present:
+            value = data[key]
+            if value is None or (isinstance(value, list) and not value):
+                continue
+            notes.append(renamed_precommit_key_note(key, beside_new_key=beside))
+            if not beside:
+                moved[RENAMED_PRECOMMIT_KEYS[key]] = value
+        if moved:
+            kept["default_scanners"] = moved
+        return kept
+
+
+class DefaultScannersConfig(_ScannerSelectionSection):
+    """The operator's default scanners (``default_scanners``).
+
+    A plain list, or ``only``, replaces the mode's default selection in every
+    run mode; a mode with no fixed default (such as local) then runs exactly
+    these scanners. ``add`` extends a mode whose default is a fixed set, which
+    today is precommit's five scanners; in a mode that runs every scanner it
+    adds no scanner that was not already running. ``exclude`` removes names
+    from the result in any mode. Empty or omitted changes nothing, and naming a
+    scanner does not install or enable it.
+
+    Read from the defaults, a config file outside every checkout, or
+    ``--config-overrides``; a file inside the scanned tree or a client's patch
+    cannot set it. Precedence, lowest to highest: the mode default, this
+    section, ``precommit.default_scanners`` (read only in precommit mode), the
+    command line.
+    """
+
+    SECTION_PATH: ClassVar[str] = "default_scanners"
+
+    unknown_keys_note: ClassVar[str] = (
+        "In a config file inside a git checkout or the scanned tree, or one an "
+        "MCP client delivered, the whole section is ignored instead, an unknown "
+        "key included, and `ash config lint` warns about it."
+    )
 
 
 class ContentDbStalenessOverride(RedactedSection):
@@ -2967,12 +3127,13 @@ class AshConfig(RedactedSection):
         PrecommitModeConfig,
         Field(
             description=(
-                "Scanner selection for --mode precommit: only_scanners replaces "
-                "the mode's default set, add_scanners adds to it; setting both "
-                "keys at once is refused. The command "
-                "line's --only-scanners replaces both; --add-scanners and the "
-                "deprecated --scanners add; --exclude-scanners applies last. "
-                "Other modes ignore this section."
+                "Scanner selection for --mode precommit: default_scanners, a "
+                "plain list or a mapping of only, add and exclude, edits the "
+                "mode's default set after the operator's default_scanners; "
+                "setting only and add together is refused. The command line's "
+                "--only-scanners replaces it; --add-scanners and the deprecated "
+                "--scanners add; --exclude-scanners applies last. Other modes "
+                "ignore this section."
             ),
         ),
     ] = PrecommitModeConfig()
@@ -2981,14 +3142,17 @@ class AshConfig(RedactedSection):
         DefaultScannersConfig,
         Field(
             description=(
-                "The operator's default scanners, read in every run mode: only "
-                "replaces the mode's default selection, add extends a mode whose "
-                "default is a fixed set (today precommit's) and has no effect in "
-                "a mode with an unbounded default; setting both is refused. "
-                "Settable only from the defaults, a config file outside every "
-                "checkout or --config-overrides. The command line and the "
-                "precommit keys take precedence."
+                "The operator's default scanners, read in every run mode: a plain "
+                "list or only replaces the mode's default selection, add extends "
+                "a mode whose default is a fixed set (today precommit's) and adds "
+                "no scanner that was not running in a mode that runs every "
+                "scanner, and exclude removes names from the result; setting "
+                "only and add together is refused. Settable only from the "
+                "defaults, a config file outside every checkout or "
+                "--config-overrides. The command line and "
+                "precommit.default_scanners take precedence."
             ),
+            json_schema_extra=_selection_section_schema,
         ),
     ] = DefaultScannersConfig()
 
