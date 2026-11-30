@@ -1294,7 +1294,9 @@ What a cell may say:
   override of `unsupported_platform_reason`, would put a refusal where the page cannot
   see it, so a test requires that no scanner ASH ships overrides it.
 - Each family declares two views of its columns: the README view holds the summary
-  columns, and the docs view holds every column. A family with one view only is refused.
+  columns, and the docs view holds the detail columns. A column can sit in one view or
+  in both: Operating systems, for example, groups the six platform cells and sits in the
+  README view only. A family with one view only is refused.
   A README block holds at most six columns and sixteen rows. The row limit is waived only
   for a destination declared both `row_cap_exempt` and `collapsed`, and the element that
   collapses it is written by hand, so the generator cannot check it.
