@@ -713,12 +713,30 @@ class SecretlintScanner(ScannerPluginBase[SecretlintScannerConfig]):
             run.tool.driver.version = None
         return sarif_report
 
+    def _forced_binary_precluded_reason(self) -> Optional[str]:
+        """Without node, a forced secretlint must not satisfy validation.
+
+        A ``--binary-path`` record answers only where the secretlint file is.
+        Secretlint is a Node.js program, so ``validate_plugin_dependencies`` also
+        asks whether node is found, and the record is read before that method runs:
+        one that outvoted the question would read the scanner as present and let the
+        scan fail at run time. The same probe is made here. With node found, the
+        record answers as it does for any scanner.
+        """
+        if not find_executable("node"):
+            return (
+                "secretlint needs Node.js 22 or later, and node was not found in PATH"
+            )
+        return None
+
     def validate_plugin_dependencies(self) -> bool:
         if self.dependency_unavailable_reason:
             return False
         found = find_executable(self.command or "secretlint")
         # Secretlint is a Node.js program: a copy on PATH with no node to run it is
-        # as missing as no copy, so node is probed on every route.
+        # as missing as no copy, so node is probed here whether or not secretlint
+        # is found. A recorded --binary-path force answers before this method runs,
+        # so _forced_binary_precluded_reason holds it to the same probe.
         node = find_executable("node")
         if not found or not node:
             hint = (
