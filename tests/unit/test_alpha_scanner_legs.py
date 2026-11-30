@@ -301,7 +301,10 @@ class TestSandboxParityLeg:
         # value they read as a requirement: with it a tool that is not there fails
         # the test that needs it, and without it the same test skips.
         env = steps[run]["env"]
-        assert helpers.REQUIRE_REAL_SCANNERS in env, sorted(env)
+        # Names are read into a local first: an assertion on the mapping itself
+        # prints the whole mapping, values included, when it fails.
+        names = set(env)
+        assert helpers.REQUIRE_REAL_SCANNERS in names, sorted(names)
         assert env[helpers.REQUIRE_REAL_SCANNERS] == "1"
         required = str(env[helpers.REQUIRE_REAL_SCANNERS])
         with pytest.MonkeyPatch.context() as patched:
