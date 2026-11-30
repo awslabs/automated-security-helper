@@ -262,6 +262,149 @@ class TestConversion:
             convert_credsweeper_report(bad, tree)
 
 
+def _uri_of(result: Dict[str, Any]) -> str:
+    """The URI a converted result is located at."""
+    physical = result["locations"][0]["physicalLocation"]
+    return str(physical["artifactLocation"]["uri"])
+
+
+def _scanner_writing_inside(tree: Path) -> CredSweeperScanner:
+    """A scanner with its output directory inside the tree, ASH's default layout."""
+    output = tree / "out"
+    output.mkdir()
+    return CredSweeperScanner(
+        context=PluginContext(
+            source_dir=tree,
+            output_dir=output,
+            work_dir=output / "converted",
+            config=get_default_config(),
+        ),
+        config=CredSweeperScannerConfig(enabled=True),
+    )
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="a Windows file name cannot hold a backslash"
+)
+class TestResultPathsOnPosix:
+    """On POSIX a backslash is a character of a file's name, not a separator.
+
+    A file named ``out\\x.txt`` at the root of the tree is one file, and the tool
+    reports it as written. Read as a separator the name became ``out/x.txt``: a path
+    that names no file, that lies under ASH's own ``out`` directory when that is the
+    output directory, and that the fingerprint cannot tell from the real
+    ``out/x.txt``.
+    """
+
+    @pytest.mark.parametrize(
+        ("reported", "uri"),
+        [
+            pytest.param("./out\\x.txt", "out\\x.txt", id="below-dot-slash"),
+            pytest.param("out\\x.txt", "out\\x.txt", id="bare"),
+            pytest.param("./dir/a\\b.txt", "dir/a\\b.txt", id="below-a-directory"),
+            pytest.param("./a\\\\b.txt", "a\\\\b.txt", id="two-in-a-row"),
+        ],
+    )
+    def test_a_backslash_in_a_file_name_stays_in_the_uri(self, tree, reported, uri):
+        assert cs._result_uri(reported, tree) == uri
+
+    def test_a_backslash_in_the_name_of_a_file_below_the_source_is_kept(self, tree):
+        reported = (tree / "a\\b.txt").as_posix()
+        assert cs._result_uri(reported, tree) == "a\\b.txt"
+
+    def test_a_finding_in_a_file_named_like_an_output_path_is_not_dropped(
+        self, tree, monkeypatch
+    ):
+        """``out\\leak.txt`` is a file in the tree, not a file under ``out/``."""
+        scanner = _scanner_writing_inside(tree)
+        monkeypatch.setattr(cs, "committed_output_files", lambda context: set())
+        findings = [
+            _finding(path="./out/written_by_ash.txt"),
+            _finding(path="./out\\leak.txt"),
+        ]
+        doc = convert_credsweeper_report(findings, tree)
+        report = SarifReport.model_validate(doc)
+
+        scanner._drop_results_under_output_dir(report, tree)
+
+        assert [row[3] for row in _findings(report)] == ["out\\leak.txt"]
+
+    def test_two_files_that_differ_by_a_backslash_are_two_findings(self, tree):
+        findings = [_finding(path="a/b.txt"), _finding(path="a\\b.txt")]
+        doc = convert_credsweeper_report(findings, tree)
+        slashed, backslashed = doc["runs"][0]["results"]
+
+        assert _uri_of(slashed) == "a/b.txt"
+        assert _uri_of(backslashed) == "a\\b.txt"
+        assert backslashed["partialFingerprints"] != slashed["partialFingerprints"]
+
+
+class TestResultPathsOnWindows:
+    """On Windows a backslash separates, and a drive letter makes a path absolute.
+
+    The tool is given the absolute path of a target that is not the source directory,
+    so for one below it a result holds ``D:/proj/services/settings.py``, or
+    ``D:/proj\\services\\settings.py`` because the tool joins what it walks with a
+    backslash. ``posixpath`` calls neither absolute, so the path came back whole: the
+    URI named the machine's directory, and the fingerprint made from it differed from
+    the one the same finding has anywhere else. ``Path`` takes its Windows flavour
+    here, so a POSIX host runs these too.
+    """
+
+    @pytest.fixture
+    def windows_source(self, monkeypatch):
+        """``D:/proj`` as ``Path`` makes it on Windows, whatever host runs the test."""
+        from pathlib import PureWindowsPath
+
+        class WindowsDir(PureWindowsPath):
+            def absolute(self):
+                return self
+
+        monkeypatch.setattr(cs, "Path", WindowsDir)
+        return WindowsDir("D:/proj")
+
+    @pytest.mark.parametrize(
+        "reported",
+        [
+            pytest.param("D:\\proj\\services\\settings.py", id="backslashes"),
+            pytest.param("D:/proj/services/settings.py", id="slashes"),
+            pytest.param("D:/proj\\services\\settings.py", id="mixed"),
+        ],
+    )
+    def test_a_drive_letter_path_below_the_source_becomes_relative(
+        self, windows_source, reported
+    ):
+        assert cs._result_uri(reported, windows_source) == "services/settings.py"
+
+    def test_only_a_path_below_the_source_directory_maps(self, windows_source):
+        assert cs._result_uri("D:\\proj\\app.py", windows_source) == "app.py"
+        # A directory whose name starts with the source's, another directory and
+        # another drive are not below it: each is kept whole, with "/" separators.
+        sibling = cs._result_uri("D:\\proj-other\\app.py", windows_source)
+        elsewhere = cs._result_uri("D:\\elsewhere\\app.py", windows_source)
+        other_drive = cs._result_uri("E:\\proj\\app.py", windows_source)
+        assert sibling == "D:/proj-other/app.py"
+        assert elsewhere == "D:/elsewhere/app.py"
+        assert other_drive == "E:/proj/app.py"
+
+    def test_one_file_is_one_finding_however_the_tool_spells_its_path(
+        self, windows_source
+    ):
+        spellings = [
+            "D:\\proj\\services\\settings.py",
+            "D:/proj\\services\\settings.py",
+            ".\\services\\settings.py",
+            "services\\settings.py",
+        ]
+        findings = [_finding(path=spelling) for spelling in spellings]
+        doc = convert_credsweeper_report(findings, windows_source)
+        results = doc["runs"][0]["results"]
+
+        assert {_uri_of(result) for result in results} == {"services/settings.py"}
+        fingerprints = {r["partialFingerprints"]["credsweeper/v1"] for r in results}
+        assert len(fingerprints) == 1
+
+
 class TestInvocation:
     def test_every_fixed_flag_and_the_scan_path(self, tree, tmp_path, monkeypatch):
         scanner = _scanner(tree, tmp_path)
