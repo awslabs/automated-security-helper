@@ -358,6 +358,7 @@ from automated_security_helper.core.scanner_selection import (
     SelectionOrigin,
     refuse_unmet_selection_marker,
     selection_after_exclusions,
+    with_operator_default,
 )
 from automated_security_helper.core.exceptions import (
     ASHConfigValidationError,
@@ -496,7 +497,8 @@ class ProjectScanSettings:
     excluded_scanners: Tuple[str, ...] = ()
     #: Who gave the two selections above: "mcp" from the MCP workspace tool, whose
     #: SKIPPED rows and selection refusals name its scanners and excluded_scanners
-    #: parameters; "cli" for the flags.
+    #: parameters; "cli-only", "cli-add" or "cli" for the flag a CLI run was given
+    #: (scanner_selection.cli_selection_origin).
     selection_origin: SelectionOrigin = "cli"
     selection_layers: Optional[SelectionLayers] = None
     required_scanner_selection: Optional[str] = None
@@ -957,7 +959,7 @@ def settled_scanner_selection(
     if folded.origin == "operator":
         origin = "mcp-config" if origin == "mcp" else "config"
     elif folded.origin == "cli+operator":
-        origin = "cli+config"
+        origin = with_operator_default(origin)
     return replace(
         settings,
         enabled_scanners=tuple(folded.names),

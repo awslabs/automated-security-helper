@@ -11,8 +11,9 @@ that names what it scans, so the 100+ options exist once and every option added 
 engine reaches the subjects that read it with no second declaration.
 
 ``ash scan [options]`` with no subject, and bare ``ash [options]``, still run the
-scan and print the deprecation line of ``scan_deprecation``; both are removed in
-ASH v4.0. The form with no subject is the scan as it was before it had subjects, so
+scan and print the deprecation line of ``scan_deprecation`` (none when an image or
+clone option names the scan); both are removed in ASH v4.0. The form with no subject
+is the scan as it was before it had subjects, so
 it runs the group's legacy command, which takes every option of the engine
 (``--workspace`` included) and the PATH argument. That command is not a subject: the
 group keeps it out of its commands. This module imports nothing heavy: ``ash scan
@@ -39,6 +40,10 @@ from typing import Annotated, Any, Callable, Iterable, Optional
 
 import typer
 from typer.core import TyperGroup
+
+# The vendored click, as in cli/json_input.py: Typer's contexts are instances of
+# this copy. Typing ctx with it tells mypy that `ctx.fail()` never returns.
+from typer._click.core import Context
 
 from automated_security_helper.cli.json_input import (
     CLI_JSON_INPUT_FLAG,
@@ -189,6 +194,13 @@ _NO_GIT_DIFF = (
 _SCANS_NOTHING = (
     "--use-existing reports the results of an earlier run and scans nothing, so "
     "there is no archive to read."
+)
+
+#: Why an image option cannot be given with the PATH argument of ``fs``. A refusal
+#: reads "<image option> cannot be combined with the PATH argument: <reason>", the
+#: reason the scan command gives for an image beside a directory (cli/scan.py).
+_ONE_SUBJECT_BESIDE_A_PATH = (
+    "one scan has one subject. Scan the directory and the image as two runs."
 )
 
 #: The refusal for a directory named twice, as the PATH argument and with --source-dir.
@@ -441,7 +453,7 @@ class ScanTyperGroup(TyperGroup):
             args = self._routed(ctx, list(args))
         return super().parse_args(ctx, args)
 
-    def _routed(self, ctx: Any, args: list[str]) -> list[str]:
+    def _routed(self, ctx: Context, args: list[str]) -> list[str]:
         # The tokens are read with every option the engine has and every option a
         # subject declares (_routing_params), so the value of an option is never read
         # as the subject, whether the form with no subject takes it (``--workspace``,
@@ -626,7 +638,7 @@ def _variable_that_set(ctx: Any, spelling: str) -> str | None:
     return None
 
 
-def _extract_archive(ctx: Any, archive: str) -> str:
+def _extract_archive(ctx: Context, archive: str) -> str:
     """Extract ``--archive`` into a temporary directory and return it as the directory
     to scan.
 
@@ -723,6 +735,19 @@ def run_ash_scan_fs_cli_command(*args: Any, **kwargs: Any) -> Any:
                 "--source-git cannot be combined with the PATH argument: the clone "
                 "is the directory that is scanned."
             )
+        # The scan command refuses an image beside a directory as well, but it is
+        # handed the PATH as its source_dir and would name --source-dir, which was not
+        # given. So it is refused here, naming the PATH, as the --archive refusals do.
+        for image_option, given in (
+            ("--image", bool(kwargs.get("image"))),
+            ("--image-archive", kwargs.get("image_archive") is not None),
+            ("--image-layout", kwargs.get("image_layout") is not None),
+        ):
+            if given:
+                ctx.fail(
+                    f"{image_option} cannot be combined with the PATH argument: "
+                    f"{_ONE_SUBJECT_BESIDE_A_PATH}"
+                )
         # A path typed on the command line in the subject-less form is a word that
         # is not a subject (it reaches here after `--`, which the group does not
         # read). One from a --cli-json-input document arrives as a default, and its

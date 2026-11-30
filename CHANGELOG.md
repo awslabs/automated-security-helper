@@ -51,8 +51,11 @@
 - **Bare `ash`, `ash scan` with no subject, `--source-dir`, a workspace scan with no
   subject, the top-level results commands and `ash build-image` are deprecated and will
   be removed in ASH v4.0.** Each still runs the same command and prints one line to
-  stderr (stdout and the exit code are unchanged) that names its replacement. A scan
-  moves under a subject. A directory scan becomes `ash scan fs [PATH]`:
+  stderr (stdout and the exit code are unchanged) that names its replacement. Bare
+  `ash` and `ash scan` print none when an image option (`--image`, `--image-archive`,
+  `--image-layout`) or `--source-git` names the scan: an image or a clone is a subject
+  of its own, and `ash scan fs <path>` would scan a directory instead. A scan moves
+  under a subject. A directory scan becomes `ash scan fs [PATH]`:
   `ash scan --source-dir X` becomes `ash scan fs X` (in a `--cli-json-input`
   document, the `path` key in place of `source_dir`), and `ash --mode container ...`
   becomes `ash scan fs . --mode container ...`. A workspace scan becomes

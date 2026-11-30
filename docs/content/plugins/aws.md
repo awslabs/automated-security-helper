@@ -380,14 +380,14 @@ same settings in a file, `ash results report --format s3 --config /etc/ash/ash.y
 and prints:
 
 ```text
-WARNING  Ignoring reporters.s3.options.aws_region, reporters.s3.options.bucket_name, reporters.s3.enabled from /etc/ash/ash.yaml: ash report cannot tell that config from the scanned repository's own, since stored results do not record which tree was scanned, and these options choose whether findings are sent, where they are sent or written, and which credentials send them. To send findings off the host from ash report, pass each of these settings with --config-overrides instead.
-Error: reporter 's3' sends findings off the host and is not enabled. ash report takes whether it runs, and where it sends, from --config-overrides: pass --config-overrides reporters.s3.enabled=true and its destination options.
+WARNING  Ignoring reporters.s3.options.aws_region, reporters.s3.options.bucket_name, reporters.s3.enabled from /etc/ash/ash.yaml: ash results report cannot tell that config from the scanned repository's own, since stored results do not record which tree was scanned, and these options choose whether findings are sent, where they are sent or written, and which credentials send them. To send findings off the host from ash results report, pass each of these settings with --config-overrides instead.
+Error: reporter 's3' sends findings off the host and is not enabled. ash results report takes whether it runs, and where it sends, from --config-overrides: pass --config-overrides reporters.s3.enabled=true and its destination options.
 ```
 
 `ash results merge` holds its `--config` file to the same rule, since the shards do not record the
 tree either: the merged findings go off the host only with the reporter's `enabled` and
 destination options in `ash results merge`'s `--config-overrides`, and the file's values are
-ignored with the same warning, naming `ash merge`. A reporter a plugin module adds is held
+ignored with the same warning, naming `ash results merge`. A reporter a plugin module adds is held
 the same way for the options it declares as destinations. `ash results merge` has these reporters
 only when the package is named for the merge itself, in its `--config` file's
 `ash_plugin_modules` or with

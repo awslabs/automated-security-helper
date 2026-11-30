@@ -1616,19 +1616,20 @@ def test_a_config_in_an_ops_checkout_cannot_set_the_aws_reporters(
 
 _AWS_PLUGIN_MODULE = "automated_security_helper.plugin_modules.ash_aws_plugins"
 
-#: aws.md's quote of what ash report prints for a config file that turns on and aims
-#: the S3 reporter, the file being /etc/ash/ash.yaml.
+#: aws.md's quote of what ash results report prints for a config file that turns on
+#: and aims the S3 reporter, the file being /etc/ash/ash.yaml.
 _REPORT_IGNORES_THE_FILE = (
     "WARNING Ignoring reporters.s3.options.aws_region, reporters.s3.options.bucket_name, "
-    "reporters.s3.enabled from /etc/ash/ash.yaml: ash report cannot tell that config "
-    "from the scanned repository's own, since stored results do not record which tree "
-    "was scanned, and these options choose whether findings are sent, where they are "
-    "sent or written, and which credentials send them. To send findings off the host "
-    "from ash report, pass each of these settings with --config-overrides instead."
+    "reporters.s3.enabled from /etc/ash/ash.yaml: ash results report cannot tell that "
+    "config from the scanned repository's own, since stored results do not record "
+    "which tree was scanned, and these options choose whether findings are sent, "
+    "where they are sent or written, and which credentials send them. To send "
+    "findings off the host from ash results report, pass each of these settings "
+    "with --config-overrides instead."
 )
 _REPORT_REFUSES_THE_REPORTER = (
-    "Error: reporter 's3' sends findings off the host and is not enabled. ash report "
-    "takes whether it runs, and where it sends, from --config-overrides: pass "
+    "Error: reporter 's3' sends findings off the host and is not enabled. ash results "
+    "report takes whether it runs, and where it sends, from --config-overrides: pass "
     "--config-overrides reporters.s3.enabled=true and its destination options."
 )
 #: The settings of the S3 reporter that aws.md's example turns on, as overrides.
@@ -1880,7 +1881,7 @@ def test_ash_merge_takes_no_aws_reporter_setting_from_its_config_file(
     ``ash results merge`` recombines a one-shard scan, with no AWS credentials and a
     ``--config`` file outside every checkout that loads the AWS reporters and turns on
     and aims the S3 reporter. It must warn that it ignores those settings, naming
-    ``ash merge``, and the S3 reporter must not run: no attempt to reach S3. The
+    ``ash results merge``, and the S3 reporter must not run: no attempt to reach S3. The
     control adds the S3 reporter's settings with ``--config-overrides``: no warning,
     and the reporter tries to reach S3, which fails with no credentials.
     """
@@ -1890,7 +1891,7 @@ def test_ash_merge_takes_no_aws_reporter_setting_from_its_config_file(
         "shards do not record the tree either: the merged findings go off the host only "
         "with the reporter's `enabled` and destination options in `ash results merge`'s "
         "`--config-overrides`, and the file's values are ignored with the same warning, "
-        "naming `ash merge`.",
+        "naming `ash results merge`.",
     )
     assert_on_page(
         SCALE_LARGE_REPOS,
@@ -1920,9 +1921,9 @@ def test_ash_merge_takes_no_aws_reporter_setting_from_its_config_file(
     text = _squeezed(result.stdout + result.stderr)
     warning = (
         "Ignoring reporters.s3.options.aws_region, reporters.s3.options.bucket_name, "
-        "reporters.s3.enabled from {path}: ash merge cannot tell that config from the "
-        "scanned repository's own, since the shards do not record which tree was "
-        "scanned, and these options choose whether findings are sent"
+        "reporters.s3.enabled from {path}: ash results merge cannot tell that config "
+        "from the scanned repository's own, since the shards do not record which "
+        "tree was scanned, and these options choose whether findings are sent"
     )
 
     assert result.returncode == 0, _output_tail(result)
@@ -6298,10 +6299,10 @@ def test_scanner_rows_say_whether_the_tool_was_found_was_left_out_and_how_it_exi
 
     One scan selects detect-secrets and a plugin scanner whose tool does not exist,
     so that row is MISSING wherever the test runs; bandit is left out by
-    ``--scanners``. The MISSING row has ``dependencies_satisfied`` false, no exit
-    code and a ``missing_reason``; bandit's has ``excluded`` true, no exit code and
-    the reason ``--scanners`` gives. The control is detect-secrets' row, which ran:
-    its tool was found, it was not left out, and it has an exit code.
+    ``--only-scanners``. The MISSING row has ``dependencies_satisfied`` false, no
+    exit code and a ``missing_reason``; bandit's has ``excluded`` true, no exit code
+    and the reason ``--only-scanners`` gives. The control is detect-secrets' row,
+    which ran: its tool was found, it was not left out, and it has an exit code.
     """
     for sentence in (
         "| `dependencies_satisfied` | `false` on a `MISSING` row. |",
@@ -6321,7 +6322,7 @@ def test_scanner_rows_say_whether_the_tool_was_found_was_left_out_and_how_it_exi
         ),
         (
             "| `skipped_reason` | On a `SKIPPED` row, why: the option that left it out, "
-            "such as `not named by --scanners`,"
+            "such as `not named by --only-scanners`,"
         ),
     ):
         assert_on_page(_OUTPUTS_PAGE, sentence)
@@ -6348,7 +6349,7 @@ def test_scanner_rows_say_whether_the_tool_was_found_was_left_out_and_how_it_exi
     assert "page-claims-absent-tool" in (missing.get("missing_reason") or ""), missing
     assert bandit["status"] == "SKIPPED" and bandit["excluded"] is True, bandit
     assert bandit["exit_code"] is None, bandit
-    assert bandit.get("skipped_reason") == "not named by --scanners", bandit
+    assert bandit.get("skipped_reason") == "not named by --only-scanners", bandit
     assert ran["dependencies_satisfied"] is True and ran["excluded"] is False, ran
     assert isinstance(ran["exit_code"], int), ran
 
@@ -14937,9 +14938,10 @@ _AN_UNMATCHED_SCANNERS_NAME_IS_RECORDED = (
 )
 #: output-files.md's entry for the field.
 _REQUESTED_SCANNERS_NOT_RUN_FIELD = (
-    "`requested_scanners_not_run` (the names in `--scanners` or `ASH_SCANNERS` that "
-    "matched no scanner, or `null` when every name matched or no list was given; `ash "
-    "results merge` records the names of all the shards)"
+    "`requested_scanners_not_run` (the names in `--only-scanners` or `--add-scanners`, "
+    "or in the deprecated `--scanners` or `ASH_SCANNERS`, that matched no scanner, or "
+    "`null` when every name matched or no list was given; `ash results merge` records "
+    "the names of all the shards)"
 )
 
 
@@ -14974,8 +14976,8 @@ def test_a_scanners_name_that_matched_no_scanner_is_recorded_and_listed(
 
     A scan of a one-file tree asks for ``detect-secrets`` and ``nosuchscanner``, with
     ``--only-scanners`` (the option the choose-scanners page gives) or with the
-    deprecated ``--scanners`` or ``ASH_SCANNERS`` (the pair the results field's entry
-    names): it must run detect-secrets, record ``["nosuchscanner"]`` in
+    deprecated ``--scanners`` or ``ASH_SCANNERS`` (which the results field's entry
+    names too): it must run detect-secrets, record ``["nosuchscanner"]`` in
     ``metadata.requested_scanners_not_run``, and print the page's line after the
     scanner table. With ``nosuchscanner`` in ``--exclude-scanners`` instead, a warning
     names it and the field is null; so it is when every name matches, and when no

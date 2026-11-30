@@ -419,8 +419,9 @@ queues it again: the log line `Found <n> enabled scanners with no task: <names>`
 it, and the completeness check reports it with the reason "Scanner was expected to be
 queued but was not found in task queue". A scanner the scan leaves out is SKIPPED in the
 results, and the check records it as excluded with the reason it was left out: "Scanner
-excluded during filtering: not named by --scanners" when `--only-scanners` (or the
-deprecated `--scanners`) does not name it, or "Scanner excluded during filtering: excluded
+excluded during filtering: not named by --only-scanners" when `--only-scanners` does not
+name it, with `--add-scanners` or the deprecated `--scanners` in its place when the run
+was given that flag, or "Scanner excluded during filtering: excluded
 from this run (--exclude-scanners)" when `--exclude-scanners` does. The tracking is `ScannerValidationManager` in
 `automated_security_helper/models/scanner_validation.py`, called from
 `automated_security_helper/core/phases/scan_phase.py`; its tests are

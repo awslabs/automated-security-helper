@@ -374,12 +374,13 @@ class ScannerTargetStatusInfo(StrippedRecordModel):
             description=(
                 "Why the scanner is SKIPPED: excluded with --exclude-scanners (the "
                 "excluded_scanners parameter over MCP) or by the shard split, not "
-                "named by --scanners (the scanners parameter over MCP), disabled in the "
-                "configuration, left out by --python-only, not supported on this "
-                "platform, or nothing to scan in the project (no CloudFormation "
-                "template for cdk-nag and cfn-nag, no lockfile for npm-audit), "
-                "whether or not its tool is installed. Set on every SKIPPED row and "
-                "None on every other."
+                "named by the flag that selected the scanners (--only-scanners, "
+                "--add-scanners or the deprecated --scanners; the scanners "
+                "parameter over MCP), disabled in the configuration, left out by "
+                "--python-only, not supported on this platform, or nothing to scan "
+                "in the project (no CloudFormation template for cdk-nag and cfn-nag, "
+                "no lockfile for npm-audit), whether or not its tool is installed. "
+                "Set on every SKIPPED row and None on every other."
             ),
         ),
     ] = None
@@ -1015,12 +1016,13 @@ class ReportMetadata(StrippedRecordModel):
         Field(
             default=None,
             description=(
-                "The names in --scanners or ASH_SCANNERS that matched no "
+                "The names in --only-scanners or --add-scanners, or in the "
+                "deprecated --scanners or ASH_SCANNERS, that matched no "
                 "registered scanner, recorded by a scan that ran because other "
                 "names matched; sorted, each name once, in the spelling given. "
-                "Null when every name matched or no list was given. `ash merge` "
-                "records every shard's names, united. An unknown "
-                "--exclude-scanners name is never recorded."
+                "Null when every name matched or no list was given. "
+                "`ash results merge` records every shard's names, united. An "
+                "unknown --exclude-scanners name is never recorded."
             ),
         ),
     ] = None
