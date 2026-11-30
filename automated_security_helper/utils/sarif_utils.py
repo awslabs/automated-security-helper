@@ -2365,14 +2365,18 @@ def _apply_suppressions_within_budget(
     # vulnerable dependency at node_modules/<pkg>/package.json, and that finding
     # is the point of running them. The code scanners skip these directories
     # themselves (bandit --exclude, checkov --skip-path).
-    ignore_paths = active_ignore_paths(
-        plugin_context.config.global_settings.ignore_paths
-    )
+    config = plugin_context.config
+    if config is None:
+        raise ValueError(
+            "The suppression pass has no configuration: its plugin context was "
+            "built without one"
+        )
+    ignore_paths = active_ignore_paths(config.global_settings.ignore_paths)
     # Rule+path exclusions (issue #894), filtered through the same
     # expiry/unknown-keys gate as ignore paths. The field is read with getattr
     # so a stand-in config (a test double) without it reads as none.
     exclusions = active_ignore_paths(
-        getattr(plugin_context.config.global_settings, "exclusions", None),
+        getattr(config.global_settings, "exclusions", None),
         where="global_settings.exclusions",
     )
     # The written form each of these entries is quoted by in the lines below
@@ -2384,7 +2388,7 @@ def _apply_suppressions_within_budget(
     # its rule id too, which an ignore path's shown fields do not hold.
     recorded_ignore, recorded_exclusions = _written_entry_records(plugin_context.config)
 
-    suppressions = plugin_context.config.global_settings.suppressions or []
+    suppressions = config.global_settings.suppressions or []
     # The written form each used entry is recorded by (written_suppression_id),
     # built once per call and shared with the written reasons. The written ids
     # are kept as they are computed, once per matched suppression.
