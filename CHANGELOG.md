@@ -65,9 +65,9 @@
   top-level spelling. `ash build-image` becomes `ash container build`. The moved
   commands are hidden from the root `--help`. `--scanners` and `ASH_SCANNERS` are
   deprecated too: `--only-scanners` states the whole scanner selection and
-  `--add-scanners` adds to the mode's default set. `--scanners` keeps its behavior and
-  prints one `Deprecated:` line to stderr, which names its removal in ASH v4.0 (see
-  Deprecations below).
+  `--add-scanners` adds to the mode's default set. `--scanners` keeps its behavior,
+  except in two cases named under Deprecations below, and prints one `Deprecated:` line
+  to stderr, which names its removal in ASH v4.0.
   Check `ash-args`, `ASH_SCAN_EXTRA_ARGS` and similar pass-through settings, which are
   not rewritten for you. The page
   [Move to the scan subjects](docs/content/how-to/migrate-to-scan-subjects.md) lists
@@ -284,13 +284,19 @@
 - **`--scanners` and `ASH_SCANNERS` are deprecated, and will be removed in ASH v4.0.**
   Each still selects as before: in `--mode precommit` it adds to the mode's five
   scanners as the config edits them, and elsewhere it is the whole selection, unless
-  the config's `default_scanners` lists scanners in `only` or `add`, which it then
-  adds to. Each prints one `Deprecated:` line to stderr per run, naming
+  the config's `default_scanners` lists scanners in `only`, which it then adds to.
+  Outside `--mode precommit`, a `default_scanners` that lists scanners in `add` and
+  none in `only` makes it add to every enabled scanner and that list, where ASH 3.8
+  ran only the scanners it names.
+  Each prints one `Deprecated:` line to stderr per run, naming
   `--only-scanners` for the whole selection and `--add-scanners` for an addition to
   the mode's default set, or `ASH_ONLY_SCANNERS` and `ASH_ADD_SCANNERS` for the
   variable. `--scanners` together with `--add-scanners` is refused with exit 5, as
   `--scanners` with `--only-scanners` already is, and so is a `--scanners` given with
-  no name. A container or nix scan passes the names to the inner scan as the flag
+  no name. An `ASH_SCANNERS` that holds only whitespace (an empty one still counts as
+  unset) and a `--cli-json-input` document's `"scanners": []` are refused with exit 5
+  too, where ASH 3.8 read both as not given.
+  A container or nix scan passes the names to the inner scan as the flag
   they mean.
 
 ### Features
