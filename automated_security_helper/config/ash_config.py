@@ -911,8 +911,8 @@ class _PluginConfigSegment(RedactedSection):
                         "The recorded configuration's "
                         f"{cls.__name__[: -len('ConfigSegment')].lower()}s "
                         f"section holds '{target}' and '{key}' for one plugin; "
-                        f"the scan that recorded it read '{target}', so that is "
-                        f"read here, not '{key}'."
+                        f"where both set a key, '{target}' wins, and a key only "
+                        f"'{key}' sets is kept."
                     )
                 data[target] = _merge_config_values(variant_value, data[target])
             else:
@@ -1048,14 +1048,14 @@ else:
 class MCPResourceManagementConfig(RedactedSection):
     """Configuration model for MCP resource management settings.
 
-    The MCP server enforces two of these: ``max_concurrent_scans`` and
+    The MCP server enforces three of these: ``max_concurrent_scans``,
+    ``max_concurrent_scans_per_session`` and
     ``scan_timeout_seconds``. It reads them from the operator's config (the file
     ``ASH_CONFIG`` names, else these defaults), never from the config of a scan,
     which can be the scanned repository's own or a client's. The other fields are
     accepted so that existing configs keep validating, and nothing reads them.
-    Nothing ever read this section: the resource manager that had limits of the
-    same names took them from its constructor's defaults, and was later removed
-    as dead code.
+    The resource manager that once had limits of the same names took them from
+    its constructor's defaults and was later removed as dead code.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -1830,7 +1830,9 @@ class SandboxConfig(RedactedSection):
             description=(
                 "Scanners allowed a network when the scan is online. Null (the default) "
                 "uses each scanner's declared need: semgrep, opengrep, grype, trivy, "
-                "npm-audit and snyk-code fetch rules, databases or audit data. A list "
+                "trivy-repo, npm-audit and dependency-check fetch rules, databases or "
+                "audit data; snyk-code and ggshield send the files they scan to a "
+                "service. A list "
                 "replaces those defaults. Under --offline no scanner gets a network. "
                 "Honored only from --config-overrides or a config file outside every "
                 "git checkout and the scanned directory; set by any other config file, "

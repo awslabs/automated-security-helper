@@ -13461,7 +13461,7 @@
     },
     "MCPResourceManagementConfig": {
       "additionalProperties": false,
-      "description": "Configuration model for MCP resource management settings.\n\nThe MCP server enforces two of these: ``max_concurrent_scans`` and\n``scan_timeout_seconds``. It reads them from the operator's config (the file\n``ASH_CONFIG`` names, else these defaults), never from the config of a scan,\nwhich can be the scanned repository's own or a client's. The other fields are\naccepted so that existing configs keep validating, and nothing reads them.\nNothing ever read this section: the resource manager that had limits of the\nsame names took them from its constructor's defaults, and was later removed\nas dead code.",
+      "description": "Configuration model for MCP resource management settings.\n\nThe MCP server enforces three of these: ``max_concurrent_scans``,\n``max_concurrent_scans_per_session`` and\n``scan_timeout_seconds``. It reads them from the operator's config (the file\n``ASH_CONFIG`` names, else these defaults), never from the config of a scan,\nwhich can be the scanned repository's own or a client's. The other fields are\naccepted so that existing configs keep validating, and nothing reads them.\nThe resource manager that once had limits of the same names took them from\nits constructor's defaults and was later removed as dead code.",
       "properties": {
         "enable_health_checks": {
           "default": true,
@@ -20455,7 +20455,7 @@
             }
           ],
           "default": null,
-          "description": "Scanners allowed a network when the scan is online. Null (the default) uses each scanner's declared need: semgrep, opengrep, grype, trivy, npm-audit and snyk-code fetch rules, databases or audit data. A list replaces those defaults. Under --offline no scanner gets a network. Honored only from --config-overrides or a config file outside every git checkout and the scanned directory; set by any other config file, a list can only remove network.",
+          "description": "Scanners allowed a network when the scan is online. Null (the default) uses each scanner's declared need: semgrep, opengrep, grype, trivy, trivy-repo, npm-audit and dependency-check fetch rules, databases or audit data; snyk-code and ggshield send the files they scan to a service. A list replaces those defaults. Under --offline no scanner gets a network. Honored only from --config-overrides or a config file outside every git checkout and the scanned directory; set by any other config file, a list can only remove network.",
           "title": "Network Scanners"
         },
         "read_path_scanners": {
