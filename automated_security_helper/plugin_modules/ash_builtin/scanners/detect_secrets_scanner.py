@@ -1910,6 +1910,15 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         hands the worker a ``filters_used`` only when the list is not empty.
         The last entry of a path is the one that runs, as detect-secrets keeps
         it.
+
+        This models what detect-secrets does with the settings, read from its
+        ``Settings`` class, and a release of the library can change that class.
+        The report that asks for it runs inside the scanner's constructor, so a
+        model that cannot be read (an attribute that was renamed, a constructor
+        that raises) leaves only the filters listed, as for a library that is
+        absent, and never keeps the scanner from being built. A test applies
+        sample settings through ``transient_settings``, as the worker does, and
+        compares the outcome with this model.
         """
         listed = {
             item.path: DetectSecretsScanner._filter_parameters(
@@ -1920,10 +1929,12 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         }
         try:
             from detect_secrets.settings import Settings
-        except ImportError:  # pragma: no cover - the library is present here
+
+            always = Settings.DEFAULT_FILTERS if listed else Settings().filters
+            running = {path: {} for path in always}
+        except Exception:
             return listed
-        always = Settings.DEFAULT_FILTERS if listed else Settings().filters
-        return {**{path: {} for path in always}, **listed}
+        return {**running, **listed}
 
     def _baseline_redaction_needles(self, values: Collection[str]) -> Tuple[str, ...]:
         """What a line that names the baseline hides, besides the environment values.

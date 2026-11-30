@@ -21,9 +21,9 @@ standard baseline's ``limit: 4.5`` is no difference), a filter that does not
 apply, and a filter that runs with other parameters. A plugin or a filter the
 baseline lists twice counts as its last entry. A baseline whose plugins and
 filters all run as listed is reported at INFO, and one that lists no plugin and
-no filter is not reported at all. So is one that differs only in the
-verification filter, which ASH applies only from the operator's own settings:
-nothing it excludes is lost.
+no filter is not reported at all. A baseline that differs only in the
+verification filter, which ASH applies only from the operator's own settings, is
+reported at INFO as well: nothing it excludes is lost.
 
 The warning's advice for keeping a baseline's exclusions is to copy the entries
 of its ``filters_used`` into ``scan_settings.filters_used``, and it is given only
@@ -73,6 +73,7 @@ SECRET_TYPE = "AWS Access Key"  # pragma: allowlist secret
 # keyword detector reads a quoted value assigned to such a name as a secret.
 EXCLUDE_VALUE_FILTER = "detect_secrets.filters.regex.should_exclude_secret"
 EXCLUDE_LINE_FILTER = "detect_secrets.filters.regex.should_exclude_line"
+SEQUENTIAL_FILTER = "detect_secrets.filters.heuristic.is_sequential_string"
 NOT_APPLIED = "plugins and filters were not applied"
 # What the scan runs instead, and what a baseline has to be for its settings to
 # apply; the warning says both, whichever way the baseline was not taken.
@@ -1473,3 +1474,148 @@ def test_a_baseline_read_from_the_scanned_directory_names_no_other_directory(
     (warning,) = _not_applied_warnings(caplog)
     assert _listed(warning, NOT_APPLIED_FILTERS) == [SHOULD_EXCLUDE_FILE_FILTER]
     assert PATTERNS_WRITTEN_RELATIVE_TO not in warning
+
+
+# ---------------------------------------------------------------------------
+# The model of what detect-secrets applies
+# ---------------------------------------------------------------------------
+
+
+def _warm_the_library_caches() -> None:
+    """Make what detect-secrets caches on first use before a test replaces part of
+    its settings class, so that the stand-in is met by the scanner's comparison
+    and not by the library's own first call."""
+    from detect_secrets.core.plugins.util import (
+        get_mapping_from_secret_type_to_class,
+    )
+    from detect_secrets.settings import get_settings
+
+    get_settings()
+    get_mapping_from_secret_type_to_class()
+
+
+def _settings_class_that_cannot_be_built(self) -> None:
+    raise RuntimeError("the settings class cannot be built")
+
+
+@pytest.mark.parametrize(
+    ("drift", "operator_lists_a_filter"),
+    [("attribute-renamed", True), ("constructor-raises", False)],
+    ids=["a-renamed-attribute", "a-constructor-that-raises"],
+)
+def test_a_filter_model_that_cannot_be_read_does_not_stop_the_scanner_or_its_report(
+    tmp_path, monkeypatch, caplog, drift, operator_lists_a_filter
+):
+    """The comparison reads detect-secrets' ``Settings`` class for the filters it
+    applies, and a release of the library can rename what is read or change how
+    the class is built. That read sits in the report, which runs inside the
+    scanner's constructor, and only a library that is absent was guarded: any
+    other failure left the constructor, and a scanner that cannot be built is
+    left out of the run, for every tree that has a baseline. The scanner is built
+    and the warning is logged, naming what the baseline lists against the filters
+    the configuration lists, as it does for a library that is absent. Which part
+    of the class is read depends on whether the configuration lists a filter, so
+    each failure is paired with the case that reaches it."""
+    from detect_secrets.settings import Settings
+
+    (tmp_path / ".secrets.baseline").write_text(
+        json.dumps(_baseline_document()), encoding="utf-8"
+    )
+    listed = [DetectSecretsScanSettingsFiltersUsed(path=SEQUENTIAL_FILTER)]
+    own = DetectSecretsScanSettings(
+        filters_used=listed if operator_lists_a_filter else []
+    )
+    _warm_the_library_caches()
+    if drift == "attribute-renamed":
+        monkeypatch.delattr(Settings, "DEFAULT_FILTERS")
+    else:
+        monkeypatch.setattr(Settings, "__init__", _settings_class_that_cannot_be_built)
+
+    with caplog.at_level(logging.WARNING):
+        scanner = _scanner(tmp_path, monkeypatch, scan_settings=own)
+
+    assert scanner._baseline_in_use()
+    (warning,) = _not_applied_warnings(caplog)
+    assert _listed(warning, OTHER_PARAMETERS) == ["Base64HighEntropyString"]
+    assert sorted(_listed(warning, NOT_APPLIED_FILTERS)) == sorted(
+        [EXCLUDE_VALUE_FILTER, EXCLUDE_LINE_FILTER]
+    )
+
+
+LIBRARY_SETTINGS = [
+    pytest.param(
+        {
+            "plugins_used": [
+                {"name": "AWSKeyDetector"},
+                {"name": "Base64HighEntropyString", "limit": 5.0},
+            ],
+        },
+        id="no-filter-listed",
+    ),
+    pytest.param(
+        {
+            "plugins_used": [
+                {"name": "KeywordDetector", "keyword_exclude": "example"},
+            ],
+            "filters_used": [
+                {"path": SEQUENTIAL_FILTER},
+                {"path": EXCLUDE_VALUE_FILTER, "pattern": ["^abc"]},
+            ],
+        },
+        id="filters-listed",
+    ),
+    pytest.param(
+        {
+            "plugins_used": [
+                {"name": "Base64HighEntropyString", "limit": 3.0},
+                {"name": "Base64HighEntropyString", "limit": 6.0},
+            ],
+            "filters_used": [
+                {"path": EXCLUDE_VALUE_FILTER, "pattern": ["^first"]},
+                {"path": EXCLUDE_VALUE_FILTER, "pattern": ["^second"]},
+            ],
+        },
+        id="a-name-and-a-path-listed-twice",
+    ),
+]
+
+
+@pytest.mark.parametrize("settings", LIBRARY_SETTINGS)
+def test_the_model_of_the_applied_settings_is_what_detect_secrets_applies(settings):
+    """The comparison models what detect-secrets runs: the filters it keeps
+    (``_applied_filters``) and the plugins it initializes with their parameters,
+    so a baseline's entry is named only when the library would run it
+    differently. The worker hands its settings to ``transient_settings``; each
+    sample is applied through it here, and what the library holds is compared
+    with what the model says. A release of detect-secrets that changes the rules
+    of ``configure_filters`` or ``configure_plugins`` (which filters survive a
+    list, which entry of a repeated name wins, what a plugin's parameters default
+    to) turns the model's drift into this failure and not into a warning that is
+    wrong about what runs. New coverage: the model was never compared with the
+    library."""
+    from detect_secrets.settings import get_plugins, get_settings, transient_settings
+
+    scan_settings = DetectSecretsScanSettings(**settings)
+
+    with transient_settings(settings):
+        library_filters = {
+            path: {key: value for key, value in config.items() if key != "path"}
+            for path, config in get_settings().filters.items()
+        }
+        serialized = [plugin.json() for plugin in get_plugins()]
+    library_plugins = {
+        entry["name"]: {key: value for key, value in entry.items() if key != "name"}
+        for entry in serialized
+    }
+
+    modeled_filters = DetectSecretsScanner._applied_filters(scan_settings.filters_used)
+    defaults = DetectSecretsScanner._plugin_default_parameters()
+    modeled_plugins = {
+        item.name: DetectSecretsScanner._effective_plugin_parameters(
+            defaults, item.name, item.model_dump(exclude_none=True)
+        )
+        for item in scan_settings.plugins_used
+    }
+
+    assert modeled_filters == library_filters
+    assert modeled_plugins == library_plugins
