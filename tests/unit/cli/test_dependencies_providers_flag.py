@@ -450,3 +450,207 @@ def test_with_custom_listed_a_plugins_own_shell_command_runs_through_custom(
     assert "Skipped provider release-download for gitleaks:" in text, text
     assert "list custom to run it as declared" in text, text
     assert scene.result.exit_code == 0, scene.text
+
+
+def _with_nix_on_path(monkeypatch):
+    """nix resolves, and the flake it would realize is a fixed one.
+
+    The nix provider looks nix up and reads the flake reference when it builds a
+    command, so a route to nix is built the same whatever this host has installed.
+    The recorder runs nothing: nothing here starts nix.
+    """
+    from automated_security_helper.utils import subprocess_utils
+
+    monkeypatch.setattr(
+        subprocess_utils,
+        "find_executable",
+        lambda c: "/nix/bin/nix" if c == "nix" else None,
+    )
+    monkeypatch.setenv("ASH_NIX_FLAKE_REF", "github:example/flake")
+
+
+def test_opengreps_refusal_runs_as_declared_under_nix(
+    tmp_path, monkeypatch, test_plugin_context
+):
+    """opengrep's refusal of a version ASH cannot verify fails the run under nix too.
+
+    nix has a row for opengrep, so the refusal was rebuilt as the ``nix develop`` of
+    the pinned toolchain: it read as installed, the run exited 0, and the reason the
+    plugin gave was never shown. A command that only refuses runs as declared
+    whichever provider is listed first.
+    """
+    _with_nix_on_path(monkeypatch)
+    refusal = _opengrep_refusal(test_plugin_context, "linux", "amd64", {})
+    scene, argv = _refusal_scene(tmp_path, monkeypatch, refusal, tool="opengrep")
+
+    run_install(scene, monkeypatch, tmp_path, "--providers", "nix")
+
+    assert scene.argvs == [argv], scene.calls
+    assert scene.result.exit_code == 1, scene.text
+    assert "FAILED" in scene.text, scene.text
+    assert "Installation Complete" not in scene.text, scene.text
+
+
+def test_a_system_package_manager_does_not_rebuild_the_no_bin_directory_refusal(
+    tmp_path, monkeypatch
+):
+    """With no bin directory a pinned tool's command only refuses, under brew too.
+
+    grype has a Homebrew row, so the refusal was rebuilt as ``brew install grype``: it
+    ran, exited 0 and read as installed, and the reason the command gave was never
+    shown. It runs as declared, counts as failed and shows why.
+    """
+    refusal = download_utils.refusing_install_command(download_utils.NO_BIN_DIRECTORY)
+    scene, argv = _refusal_scene(tmp_path, monkeypatch, refusal, tool="grype")
+
+    run_install(scene, monkeypatch, tmp_path, "--providers", "brew")
+
+    assert scene.argvs == [argv], scene.calls
+    assert scene.result.exit_code == 1, scene.text
+    assert "FAILED" in scene.text, scene.text
+    assert "Installation Complete" not in scene.text, scene.text
+
+
+def test_nix_does_not_stand_in_for_cfn_guards_binary_and_rules_bundle_downloads(
+    tmp_path, monkeypatch
+):
+    """cfn-guard's two commands are pinned downloads, and nix carries neither.
+
+    With custom and nix listed, custom skipped both and nix rebuilt the first as its
+    ``nix develop`` and counted the second as already realized by it: the rules bundle
+    was never installed and the run reported "Installation Complete" with exit 0. Both
+    are refused, and each reason names the provider that runs them.
+    """
+    _with_nix_on_path(monkeypatch)
+    scene, _pinned, _rules = _cfn_guard_scene(tmp_path, monkeypatch)
+
+    run_install(scene, monkeypatch, tmp_path, "--providers", "custom,nix")
+
+    text = " ".join(scene.text.split())
+    assert scene.result.exit_code == 1, scene.text
+    assert "Installation Complete" not in text, scene.text
+    assert "Already realized by nix" not in text, scene.text
+    assert "list release-download" in text, scene.text
+
+
+def test_release_download_runs_the_refusal_of_a_tool_it_cannot_download_as_declared(
+    tmp_path, monkeypatch
+):
+    """The refusal runs as declared whatever tool declared it.
+
+    cfn-nag declares the same refusal when it has no bin directory. The command only
+    writes why and exits 1, so it is not an install of the tool to be refused for want
+    of a pinned asset: it runs, counts as failed and shows the reason it was declared
+    with, not "has no pinned release asset".
+    """
+    refusal = download_utils.refusing_install_command(download_utils.NO_BIN_DIRECTORY)
+    scene, argv = _refusal_scene(tmp_path, monkeypatch, refusal, tool="cfn_nag_scan")
+
+    run_install(scene, monkeypatch, tmp_path, "--providers", "release-download")
+
+    assert scene.argvs == [argv], scene.calls
+    assert scene.result.exit_code == 1, scene.text
+    assert "FAILED" in scene.text, scene.text
+    assert "REFUSED BY PROVIDER" not in scene.text, scene.text
+
+
+def test_release_download_runs_opengreps_digest_pinned_download_as_declared(
+    tmp_path, monkeypatch, test_plugin_context
+):
+    """opengrep at a configured version with a digest installs by ASH's own download.
+
+    The one opengrep declaration that downloads, where the others refuse, is a command
+    ASH built, so release-download runs it as declared and the run exits 0. Matching a
+    download by its whole script must still match this one.
+    """
+    monkeypatch.setenv("ASH_BIN_PATH", str(tmp_path / "bin"))
+    download = _opengrep_refusal(
+        test_plugin_context, "linux", "amd64", {"linux/amd64": "a" * 64}
+    )
+    scene = build_scene(
+        monkeypatch,
+        tmp_path,
+        name="opengrep",
+        command="opengrep",
+        uv_managed=False,
+        declared=[download],
+        find_on_path=lambda c: f"/x/{c}",
+    )
+
+    run_install(scene, monkeypatch, tmp_path, "--providers", "release-download")
+
+    assert scene.argvs == [list(download.args)], scene.calls
+    assert scene.result.exit_code == 0, scene.text
+    assert "custom install commands" not in " ".join(scene.text.split()), scene.text
+
+
+def test_release_download_refuses_no_command_ash_built(
+    tmp_path, monkeypatch, test_plugin_context
+):
+    """No command ASH wrote itself is refused for being a plugin's own.
+
+    Every install command a built-in scanner declares that ASH built is routed with
+    only release-download listed: opengrep's pinned download, its download at a
+    configured version with a digest and its refusals, cfn-guard's pinned binary and
+    rules bundle, grype's pinned binary, and the refusal of a tool with no bin
+    directory. None is refused as a custom command, which would stop
+    ``--providers release-download`` from installing ASH's own downloads. The scanners
+    are the ones that declare commands in this unit context.
+    """
+    from automated_security_helper.plugin_modules.ash_builtin.scanners.cfn_guard_scanner import (
+        CfnGuardScanner,
+        CfnGuardScannerConfig,
+    )
+    from automated_security_helper.plugin_modules.ash_builtin.scanners.grype_scanner import (
+        GrypeScanner,
+        GrypeScannerConfig,
+    )
+    from automated_security_helper.utils import install_providers as ip
+
+    monkeypatch.setenv("ASH_BIN_PATH", str(tmp_path / "bin"))
+    context = test_plugin_context
+    pin = {"linux/amd64": "a" * 64}
+    options = OpengrepScannerConfigOptions(version=_UNPINNED_OPENGREP, sha256=pin)
+    pinned = OpengrepScanner(context=context, config=OpengrepScannerConfig())
+    configured = OpengrepScanner(
+        context=context, config=OpengrepScannerConfig(options=options)
+    )
+    cfn_guard = CfnGuardScanner(context=context, config=CfnGuardScannerConfig())
+    grype = GrypeScanner(context=context, config=GrypeScannerConfig())
+    declared = [
+        (scanner.command, target_platform, arch, command)
+        for scanner in (pinned, configured, cfn_guard, grype)
+        for target_platform, arches in scanner.custom_install_commands.items()
+        for arch, commands in arches.items()
+        for command in commands
+    ]
+    refusal = download_utils.refusing_install_command(download_utils.NO_BIN_DIRECTORY)
+    declared.append(("grype", "linux", "amd64", refusal))
+
+    def routed(tool, target_platform, arch, command):
+        argv = list(command.args)
+        request = ip.classify_install_command(argv, command.shell, tool)
+        return ip.route_install(
+            request,
+            ip.EnvOptions(),
+            providers=["release-download"],
+            context=ip.RouteContext(platform_name=target_platform, arch=arch),
+        )
+
+    def is_refused_as_custom(route):
+        return isinstance(route, ip.Refused) and any(
+            "custom install commands" in reason for _, reason in route.tried
+        )
+
+    # The control: a plugin's own command is what the predicate must flag.
+    own = CustomCommand(args=["./install-grype.sh"], shell=False)
+    assert is_refused_as_custom(routed("grype", "linux", "amd64", own))
+    # The denominator: every scanner contributed, and the sweep is not empty.
+    assert {tool for tool, *_ in declared} == {"opengrep", "cfn-guard", "grype"}
+    assert len(declared) >= 8, declared
+    refused_as_custom = [
+        (tool, target_platform, arch)
+        for tool, target_platform, arch, command in declared
+        if is_refused_as_custom(routed(tool, target_platform, arch, command))
+    ]
+    assert refused_as_custom == []
