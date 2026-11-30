@@ -150,6 +150,10 @@ from automated_security_helper.base.scanner_plugin import (
     ScannerPluginBase,
     ScannerPluginConfigBase,
 )
+from automated_security_helper.base.uv_tool_mixin import (
+    _record_direct_route_version,
+    guarded_values_read,
+)
 from automated_security_helper.core.enums import OfflineStrategy, ScannerToolType
 from automated_security_helper.core.exceptions import ScannerError
 from automated_security_helper.models.core import IgnorePathWithReason, ToolArgs
@@ -616,15 +620,23 @@ class CredSweeperScanner(ScannerPluginBase[CredSweeperScannerConfig]):
         return int(getattr(options, "install_timeout", 300))
 
     def validate_plugin_dependencies(self) -> bool:
-        """uv tool first, then a copy on PATH, then an install."""
+        """uv tool, installed when it is missing; else a copy on PATH that qualifies.
+
+        Both times the check asks the resolver whether credsweeper can run (uv found
+        missing, and uv's install failed), it asks as the scan runs: under the
+        ``--from`` requirement the scan uses and this scanner's own offline mode. A
+        bare probe answers for another environment, and one that follows ASH's mode
+        alone resolves from PyPI for a scanner that is offline through
+        ``options.offline``. A copy on PATH runs the scan only when it satisfies the
+        scan's requirement (``_take_resolved_command``).
+        """
         if self.dependency_unavailable_reason:
             return False
         self.resolve_deferred_tool_version()
         if not self._validate_uv_tool_availability():
-            if get_uv_tool_command(_COMMAND) is not None:
-                self.use_uv_tool = False
-                self.dependencies_satisfied = True
-                return True
+            command = self._resolve_command()
+            if command is not None:
+                return self._take_resolved_command(command)
             self._record_missing_reason()
             return False
 
@@ -644,10 +656,152 @@ class CredSweeperScanner(ScannerPluginBase[CredSweeperScannerConfig]):
                 level=logging.WARNING,
             )
 
-        if get_uv_tool_command(_COMMAND) is not None:
-            return True
+        command = self._resolve_command()
+        if command is not None:
+            return self._take_resolved_command(command)
         self._record_missing_reason()
         return False
+
+    def _resolve_command(self) -> Optional[List[str]]:
+        """The resolver's answer for credsweeper, asked as the scan runs it.
+
+        The spec is the ``--from`` requirement of the scan (``_uv_probe_from_spec``,
+        which refuses one uv must not see), and the offline mode is this scanner's
+        own (``_is_offline_mode``: ASH's, or ``options.offline``).
+        """
+        return get_uv_tool_command(
+            _COMMAND,
+            from_spec=self._uv_probe_from_spec(),
+            offline=self._is_offline_mode(),
+        )
+
+    def _take_resolved_command(self, command: List[str]) -> bool:
+        """Decide the dependency, and the route of the scan, from the resolver's answer.
+
+        An answer that starts uv keeps the uv route. An answer that names a copy on
+        PATH runs the scan directly, and only a copy that satisfies the scan's
+        requirement is taken (``_direct_copy_satisfies``): ``tool_version`` decides
+        which release uv installs and which copy on PATH ASH accepts
+        (``config/tool_config_trust``).
+        """
+        if Path(command[0]).name.lower().removesuffix(".exe") == "uv":
+            # The resolver names uv bare, or by its path (uv.exe on Windows): the uv
+            # route, which stays on.
+            self.dependencies_satisfied = True
+            return True
+        if not self._direct_copy_satisfies(command[0]):
+            self.dependencies_satisfied = False
+            return False
+        self.use_uv_tool = False
+        self.dependencies_satisfied = True
+        return True
+
+    def _direct_copy_satisfies(self, executable: str) -> bool:
+        """Whether the credsweeper the resolver found on PATH may run the scan.
+
+        It is checked against the requirement the scan runs under, the version
+        constraint included (``utils/pre_installed_tool.verify_pre_installed_tool``),
+        as ``_select_tool_execution`` checks a pre-installed tool before running it
+        directly. A copy shown not to satisfy the requirement is refused, with the
+        reason recorded for the MISSING row. One that cannot be checked (no uv to
+        resolve the requirement with, a probe the sandbox refused) runs, with a
+        warning: it is the only route left, and refusing it would make every host
+        without uv MISSING. One whose records cannot be redacted (the plugin's values
+        hook raised or gave no usable answer) is refused: that is the plugin's
+        failure, not the host's, and a scan whose output cannot be hidden does not run.
+        """
+        from automated_security_helper.utils.pre_installed_tool import (
+            build_requirement,
+            verify_pre_installed_tool,
+        )
+        from automated_security_helper.utils.uv_tool_runner import (
+            find_uv_or_none,
+            shown_uv_output,
+        )
+
+        package = self._uv_package()
+        extras = self._get_tool_package_extras()
+        constraint = self._get_tool_version_constraint()
+        requirement = build_requirement(package, extras, constraint)
+        # The values hook is overridable and is read once, guarded: a raising one must
+        # not crash the dependency check, and the check's output is shown only with
+        # the values it names hidden.
+        read = guarded_values_read(self)
+        if read.values is None:
+            failure = read.failure()
+            self._plugin_log(
+                f"The {_COMMAND} on PATH was not verified: the plugin's values hook "
+                f"{failure}, so its check could not be redacted. It does not run "
+                "unverified.",
+                level=logging.WARNING,
+            )
+            self.dependency_unavailable_reason = (
+                f"{_COMMAND} cannot be used: the plugin's values hook {failure}, so "
+                "the copy on PATH could not be verified and its records could not be "
+                "redacted. Fix the plugin's values hook."
+            )
+            return False
+        values: Tuple[str, ...] = read.values
+        answer = verify_pre_installed_tool(
+            executable,
+            package,
+            extras,
+            constraint,
+            uv_executable=find_uv_or_none(),
+            values=values,
+        )
+
+        def _shown(text: str) -> str:
+            return shown_uv_output(
+                text,
+                values,
+                plugin_inputs=self._uv_run_inputs_for_records(),
+                tool_name=_COMMAND,
+                limit=None,
+            )
+
+        if answer.status == "satisfied":
+            self._plugin_log(
+                _shown(
+                    f"Using {_COMMAND} at {executable} directly; it satisfies "
+                    f"{requirement!r}"
+                ),
+                level=logging.INFO,
+            )
+            # The copy that runs is this one, so the version the reports name is its
+            # own, and the version probe owed for uv's environment is dropped.
+            _record_direct_route_version(self, getattr(answer, "version", None))
+            return True
+        if answer.status == "unsatisfied":
+            remedy = (
+                f"It is the only copy ASH can run here, so {_COMMAND} is missing. "
+                f"Install a copy that satisfies {requirement!r}, or install uv so ASH "
+                "can run one."
+            )
+            # The log keeps the copy's path and the answer's detail, which quotes the
+            # tool's own output. The reason that reaches the results is the answer's
+            # summary, which carries neither.
+            self._plugin_log(
+                _shown(
+                    f"{_COMMAND} at {executable} cannot be used: {answer.detail}. "
+                    f"{remedy}"
+                ),
+                level=logging.ERROR,
+            )
+            summary = getattr(answer, "summary", "") or answer.detail
+            self.dependency_unavailable_reason = _shown(
+                f"{_COMMAND} cannot be used: {summary}. {remedy}"
+            )
+            return False
+        self._plugin_log(
+            _shown(
+                f"Using {_COMMAND} at {executable} directly, unverified against "
+                f"{requirement!r}: {answer.detail}"
+            ),
+            level=logging.WARNING,
+        )
+        _record_direct_route_version(self, getattr(answer, "version", None))
+        return True
 
     def _record_missing_reason(self) -> None:
         requirement = f"credsweeper{self._get_tool_version_constraint() or ''}"

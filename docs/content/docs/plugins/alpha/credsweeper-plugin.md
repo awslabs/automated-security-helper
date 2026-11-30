@@ -18,7 +18,7 @@ ash_plugin_modules:
 ash scan --ash-plugin-modules automated_security_helper.plugin_modules.ash_credsweeper_plugins
 ```
 
-With the module listed, `credsweeper` runs by default, like every other scanner. `scanners.credsweeper.enabled: false` turns it off again, and `--scanners` and `--exclude-scanners` select it as they select any scanner. `--scanners credsweeper` without the module listed is refused, with a message naming the module to add. If the tool is not installed, the scanner is reported `MISSING`.
+With the module listed, `credsweeper` runs by default, like every other scanner. `scanners.credsweeper.enabled: false` turns it off again, and `--scanners` and `--exclude-scanners` select it as they select any scanner. `--scanners credsweeper` without the module listed is refused, with a message naming the module to add. If the tool is not installed, ASH installs it with uv during the scan, except in offline mode. The scanner is reported `MISSING` only when no route provides it: ASH cannot install it, and no usable `credsweeper` is on `PATH`.
 
 CredSweeper runs beside the builtin `detect-secrets` and `gitleaks` scanners, not instead of them, so a credential more than one of them finds is reported once by each. There is no license or service gate: it needs no account and no key.
 
