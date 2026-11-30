@@ -1437,6 +1437,79 @@ def _gate_checks(module):
     return found
 
 
+def _page_without_its_first_row(text):
+    """``text`` without its first scanner row, and the scanner that row names."""
+    lines = text.split("\n")
+    for index, line in enumerate(lines):
+        row = re.match(r'\| <a id="([^"]+)"></a>', line)
+        if row:
+            return "\n".join(lines[:index] + lines[index + 1 :]), row.group(1)
+    raise AssertionError("the committed support page has no scanner row to remove")
+
+
+@pytest.mark.unit
+def test_the_gate_function_returns_both_halves_and_hands_the_second_source_its_inputs(
+    monkeypatch,
+):
+    """Each half the gate calls is replaced by one planted line.
+
+    The real ``check_support_matrices`` is then the only code that can put those lines
+    in its result, so a gate that dropped a half fails here. The second source's
+    arguments are recorded: they must be the gate's own root and comparison, and no
+    narrower list of collectors or destinations.
+    """
+    module = gate()
+    generator = module._support_matrices()
+    self_test_calls = []
+    second_source_calls = []
+
+    def planted_self_test():
+        self_test_calls.append(())
+        return ["planted self-test line"]
+
+    def planted_second_source(root, compare_inventories, **options):
+        second_source_calls.append((root, compare_inventories, options))
+        return ["planted second-source line"]
+
+    monkeypatch.setattr(generator, "self_test", planted_self_test)
+    monkeypatch.setattr(generator, "second_source_failures", planted_second_source)
+
+    result = module.check_support_matrices()
+
+    assert result == ["planted self-test line", "planted second-source line"]
+    assert self_test_calls == [()]
+    assert second_source_calls == [(module.REPO_ROOT, module.compare_inventories, {})]
+
+
+@pytest.mark.unit
+def test_the_gate_function_names_a_row_the_committed_page_lost(tmp_path, monkeypatch):
+    """The real gate function, on a root whose support page lacks one real row.
+
+    The page is the committed one with its first scanner row removed, and the gate
+    reads its root from its own ``REPO_ROOT``, so the root is planted by setting that.
+    Nothing is replaced: the self-test, the generator's second source and the gate's
+    comparison all run as they do in the lint job.
+    """
+    module = gate()
+    committed = (REPO_ROOT / SUPPORT_PAGE).read_text(encoding="utf-8")
+    drifted, lost = _page_without_its_first_row(committed)
+    page = tmp_path / SUPPORT_PAGE
+    page.parent.mkdir(parents=True)
+    page.write_text(drifted, encoding="utf-8")
+    monkeypatch.setattr(module, "REPO_ROOT", tmp_path)
+
+    failures = module.check_support_matrices()
+
+    assert len(failures) == 1, failures
+    assert f"'{lost}'" in failures[0] and SUPPORT_PAGE in failures[0], failures
+
+
+@pytest.mark.unit
+def test_the_gate_function_is_green_on_the_real_tree():
+    """The control for the case above: the committed page and the code agree."""
+    assert gate().check_support_matrices() == []
+
+
 # ---------------------------------------------------------------------------
 # The self-test and the command line
 # ---------------------------------------------------------------------------
