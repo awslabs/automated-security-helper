@@ -418,6 +418,29 @@ def _builtin_plugin_package() -> Any:
     return ash_builtin
 
 
+def _opt_in_plugin_modules() -> List[str]:
+    """The plugin modules under ``plugin_modules`` that a scan loads only when told to.
+
+    The one definition of "opt-in" the docs tests share. A module is opt-in when the
+    enablement registry says it does not load unnamed
+    (``plugins.enablement.loads_unnamed``, read from the manifests'
+    ``default_enabled``), whatever the module is called and whether or not a scanner
+    manifest names it. ``ash_aws_plugins`` is opt-in although its plugins are
+    reporters, which is why ``modules_needing_naming()``, the modules that scanner
+    manifests name, is not the answer. The paths are dotted and sorted.
+    ``loads_unnamed`` is read from the registry on each call, so a test that replaces
+    it there changes the answer.
+    """
+    import automated_security_helper.plugin_modules as plugin_modules
+    from automated_security_helper.plugins.enablement import loads_unnamed
+
+    paths = (
+        f"{plugin_modules.__name__}.{module_info.name}"
+        for module_info in pkgutil.iter_modules(plugin_modules.__path__)
+    )
+    return sorted(path for path in paths if not loads_unnamed(path))
+
+
 def _shipped_plugin_configs(
     attribute: str, *, opt_in_only: bool = False
 ) -> Dict[str, Any]:
@@ -425,21 +448,18 @@ def _shipped_plugin_configs(
 
     ``attribute`` is ``ASH_SCANNERS``, ``ASH_CONVERTERS`` or ``ASH_REPORTERS``, the lists
     each module under ``automated_security_helper.plugin_modules`` exports.
-    ``opt_in_only`` leaves out the modules a scan loads without being told to, as the
-    enablement registry answers it (``plugins.enablement.loads_unnamed``, read from
-    the manifests' ``default_enabled``), so the plugins left are those of the shipped
-    modules a scan loads only when they are named. The registry decides, not the name
-    ``ash_builtin``: ``modules_needing_naming()`` lists the modules of scanner
-    manifests only, so it omits ``ash_aws_plugins``, whose plugins are reporters.
+    ``opt_in_only`` leaves out the modules a scan loads without being told to, so the
+    plugins left are those of the modules ``_opt_in_plugin_modules`` lists: the shipped
+    modules a scan loads only when they are named.
     """
     import automated_security_helper.plugin_modules as plugin_modules
-    from automated_security_helper.plugins.enablement import loads_unnamed
 
     _builtin_plugin_package()
+    opt_in = set(_opt_in_plugin_modules()) if opt_in_only else set()
     found: Dict[str, Any] = {}
     for module_info in pkgutil.iter_modules(plugin_modules.__path__):
         module_path = f"{plugin_modules.__name__}.{module_info.name}"
-        if opt_in_only and loads_unnamed(module_path):
+        if opt_in_only and module_path not in opt_in:
             continue
         module = importlib.import_module(module_path)
         for plugin in getattr(module, attribute, []):
@@ -18127,6 +18147,27 @@ def _coverage_names(cell: str) -> Set[str]:
     }
 
 
+def _alpha_cell_notes(
+    rows: List[Dict[str, str]], scanner: str
+) -> Dict[str, Optional[str]]:
+    """{row: its note} for each By stack row whose Alpha plugins cell names ``scanner``.
+
+    A note is the text in parentheses right after the name, read from the cell as the
+    page writes it, with links unwrapped. ``_coverage_names`` deletes parenthesized
+    text before it matches, so a cell that lost its note still names the scanner, and
+    only this tells the two cells apart. A row that names the scanner with no note maps
+    to None.
+    """
+    found: Dict[str, Optional[str]] = {}
+    for row in rows:
+        cell = row["Alpha plugins"]
+        if scanner not in _coverage_names(cell):
+            continue
+        note = re.search(rf"(?<![\w-]){re.escape(scanner)} \(([^()]*)\)", cell)
+        found[row["What your repository has"]] = note.group(1) if note else None
+    return found
+
+
 @pytest.mark.unit
 def test_the_coverage_tables_name_every_shipped_scanner_by_where_it_comes_from(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -18135,8 +18176,10 @@ def test_the_coverage_tables_name_every_shipped_scanner_by_where_it_comes_from(
 
     The By stack table's built-in column must name exactly the scanners in ASH's
     built-in plugin module and its alpha column exactly the scanners of the
-    alpha plugin modules, and the By scanner table must have one row for each
-    shipped scanner. The control is that both columns and the table are non-empty.
+    alpha plugin modules, the ones a scan loads only when they are named (the split
+    is ``_shipped_scanner_split``, which asks the enablement registry), and the By
+    scanner table must have one row for each shipped scanner. The control is that
+    both columns and the table are non-empty.
     """
     assert_on_page(
         COVERAGE_PAGE,
@@ -18146,19 +18189,13 @@ def test_the_coverage_tables_name_every_shipped_scanner_by_where_it_comes_from(
         COVERAGE_PAGE,
         "| Scanner | Type | What it reads | `--python-only` | `--mode precommit` |",
     )
-    shipped = {
-        plugin.config.name: module == "ash_builtin"
-        for module, plugin in _instantiated_plugins(
-            tmp_path, monkeypatch, "ASH_SCANNERS"
-        )
-    }
+    expected_built_in, expected_alpha = _shipped_scanner_split(tmp_path, monkeypatch)
+    shipped = expected_built_in | expected_alpha
     by_stack = _coverage_table(COVERAGE_PAGE, "## By stack")
     built_in = set().union(*(_coverage_names(r["Built-in scanners"]) for r in by_stack))
     alpha = set().union(*(_coverage_names(r["Alpha plugins"]) for r in by_stack))
     by_scanner = [r["Scanner"] for r in _coverage_table(COVERAGE_PAGE, "## By scanner")]
     assert built_in and alpha and by_scanner
-    expected_built_in = {name for name, builtin in shipped.items() if builtin}
-    expected_alpha = set(shipped) - expected_built_in
     assert built_in == expected_built_in, (
         f"By stack names as built-in but ASH does not ship built in: "
         f"{sorted(built_in - expected_built_in)}; ships built in but By stack does not "
@@ -18243,30 +18280,63 @@ def test_the_coverage_table_columns_match_each_scanner(
     )
 
 
+#: How the Source code paragraph of the coverage page ends the sentence that lists the
+#: scanners which read the source directory themselves.
+_DIRECTORY_READERS_TAIL = " read the source directory themselves."
+
+
+def _source_directory_readers(page_text: str) -> Set[str]:
+    """The scanners the Source code paragraph in ``page_text`` says read the source
+    directory themselves.
+
+    The list is whatever precedes " read the source directory themselves." in its
+    sentence, so a name the page adds to it, in front, between or at the end, is a name
+    this returns.
+    """
+    paragraph = " ".join(
+        text for _, heading, text in _paragraphs(page_text) if heading == "Source code"
+    )
+    assert _DIRECTORY_READERS_TAIL in paragraph, paragraph
+    listed = paragraph.split(_DIRECTORY_READERS_TAIL)[0].rsplit(". ", 1)[-1]
+    return _coverage_names(listed)
+
+
+def _directory_reader_problems(
+    named: Set[str], by_scanner: Dict[str, Dict[str, str]]
+) -> Dict[str, str]:
+    """{scanner: what is wrong} for each name in ``named`` that has no By scanner row, or
+    whose row does not open with "Whole directory"."""
+    problems: Dict[str, str] = {}
+    for name in sorted(named):
+        row = by_scanner.get(name)
+        if row is None:
+            problems[name] = "has no By scanner row"
+        elif not row["What it reads"].startswith("Whole directory"):
+            problems[name] = row["What it reads"]
+    return problems
+
+
 @pytest.mark.unit
 def test_the_coverage_prose_names_every_sast_scanner_that_reads_the_directory() -> None:
     """coverage.md (By scanner; Source code).
 
     The Source code paragraph says which scanners read the source directory
-    themselves. Each scanner it names has a By scanner row that reads the whole
-    directory, and every SAST scanner whose row does is named, so a scanner added to that
-    table without a word in the paragraph, as gosec was, fails this test. The control is
-    that the table has SAST rows that read the whole directory. snyk-code is not named,
-    because ASH runs it on a copy of the scan set; the next test pins that.
+    themselves. The list is read off the page, and each scanner it names, wherever it
+    stands in the list, has a By scanner row that reads the whole directory. Every SAST
+    scanner whose row does is named, so a scanner added to that table without a word
+    in the paragraph, as gosec was, fails this test. The controls are that the
+    paragraph names scanners and that the table has SAST rows that read the whole
+    directory. snyk-code is not named, because ASH runs it on a copy of the scan set;
+    test_the_coverage_page_says_snyk_code_tests_a_copy_of_the_scan_set pins that.
     """
-    subject = "bandit, semgrep, opengrep, checkov, and gosec"
-    assert_on_page(COVERAGE_PAGE, f"{subject} read the source directory themselves.")
+    assert_on_page(COVERAGE_PAGE, "read the source directory themselves.")
     by_scanner = {
         row["Scanner"]: row for row in _coverage_table(COVERAGE_PAGE, "## By scanner")
     }
-    named = _coverage_names(subject)
-    assert named and named <= set(by_scanner), sorted(named - set(by_scanner))
-    not_whole = {
-        name: by_scanner[name]["What it reads"]
-        for name in sorted(named)
-        if not by_scanner[name]["What it reads"].startswith("Whole directory")
-    }
-    assert not not_whole, not_whole
+    named = _source_directory_readers(_page_text(COVERAGE_PAGE))
+    assert named, "the paragraph names no scanner: the probe read nothing"
+    problems = _directory_reader_problems(named, by_scanner)
+    assert not problems, problems
     whole_sast = {
         name
         for name, row in by_scanner.items()
@@ -18274,6 +18344,49 @@ def test_the_coverage_prose_names_every_sast_scanner_that_reads_the_directory() 
     }
     assert whole_sast, "no SAST row reads the whole directory: the probe found nothing"
     assert whole_sast <= named, sorted(whole_sast - named)
+
+
+@pytest.mark.unit
+def test_the_coverage_prose_check_takes_every_name_the_page_gives() -> None:
+    """The check above reads its names off the page, so a name the page adds is checked.
+
+    Planted, through the two helpers the check uses: a Source code paragraph with one
+    more name in front of the list. A name whose row opens "Selected files" is
+    reported, and so is a name with no By scanner row. The control is the list as the
+    page words it, whose five names all have rows that open "Whole directory".
+    """
+    by_scanner = {
+        name: {"What it reads": "Whole directory: the files on disk, not git history"}
+        for name in ("bandit", "semgrep", "opengrep", "checkov", "gosec")
+    }
+    by_scanner["actionlint"] = {
+        "What it reads": "Selected files: GitHub Actions workflows"
+    }
+
+    def page(listed: str) -> str:
+        return (
+            "### Source code\n\n"
+            f"{listed} read the source directory themselves. snyk-code reads a "
+            "temporary copy of the files in the scan set instead.\n"
+        )
+
+    as_worded = "bandit, semgrep, opengrep, checkov, and gosec"
+    # Must not flag: the list as the page words it.
+    named = _source_directory_readers(page(as_worded))
+    assert named == {"bandit", "semgrep", "opengrep", "checkov", "gosec"}, sorted(named)
+    assert _directory_reader_problems(named, by_scanner) == {}
+    # Must flag: one more name in front of the list, and its row reads selected files.
+    named = _source_directory_readers(page(f"actionlint, {as_worded}"))
+    assert "actionlint" in named, sorted(named)
+    assert _directory_reader_problems(named, by_scanner) == {
+        "actionlint": "Selected files: GitHub Actions workflows"
+    }
+    # Must flag: one more name in front of the list, with no By scanner row at all.
+    named = _source_directory_readers(page(f"gitleekz, {as_worded}"))
+    assert "gitleekz" in named, sorted(named)
+    assert _directory_reader_problems(named, by_scanner) == {
+        "gitleekz": "has no By scanner row"
+    }
 
 
 @pytest.mark.unit
@@ -18319,6 +18432,143 @@ def test_the_coverage_page_says_snyk_code_tests_a_copy_of_the_scan_set() -> None
     assert sentence in source_code, source_code
     named = _coverage_names(source_code.split(sentence)[0])
     assert "snyk-code" not in named, sorted(named)
+
+
+@pytest.mark.unit
+def test_the_coverage_page_lists_kics_for_cdk_apps_beside_cloudformation(
+    tmp_path: Path,
+) -> None:
+    """coverage.md (By stack; By scanner).
+
+    kics is given a copy of every regular file of the scan target except ASH's own
+    output directories, and runs over it whole (``--path=.``). It is told to leave the
+    tree's ``.gitignore`` unread (``--exclude-gitignore``) and is passed no
+    ``--exclude-paths``, so the templates ``cdk synth`` writes to ``cdk.out`` are read
+    whether or not the root ``.gitignore`` excludes that directory, which is what the
+    By scanner row means by "including files `.gitignore` excludes". The By stack table
+    therefore names kics for CDK apps, as it does for CloudFormation templates. The
+    argv of one run is read for the three flags, and the tables for the rows.
+    """
+    from automated_security_helper.plugin_modules.ash_kics_plugins.kics_scanner import (
+        KicsScanner,
+    )
+
+    scanner, source, _report = _alpha_scanner(KicsScanner, tmp_path)
+    output = tmp_path / "output"
+    # KicsScanner._build_arguments, the argv of one run: the copy is scanned whole
+    # (--path=.), the tree's .gitignore excludes nothing (--exclude-gitignore), and no
+    # path is excluded.
+    argv = scanner._build_arguments(
+        source, output, output / "kics-no-config.json", tmp_path / "assets"
+    )
+    assert "--path=." in argv and "--exclude-gitignore" in argv, argv
+    assert not any(token.startswith("--exclude-paths") for token in argv), argv
+    rows = _coverage_table(COVERAGE_PAGE, "## By stack")
+    named_in = set(_alpha_cell_notes(rows, "kics"))
+    assert {"CloudFormation templates", "AWS CDK apps"} <= named_in, sorted(named_in)
+    reads = {
+        row["Scanner"]: row["What it reads"]
+        for row in _coverage_table(COVERAGE_PAGE, "## By scanner")
+    }
+    assert "including files `.gitignore` excludes" in reads["kics"], reads["kics"]
+
+
+#: The note after a scanner's name in the By stack table, for each scanner whose By
+#: scanner row says its files are sent to a service.
+_BY_STACK_SEND_NOTES = {
+    "ggshield": "sends the files to GitGuardian",
+    "snyk-code": "sends the files to Snyk's service",
+}
+
+
+def _scanners_that_send_files(by_scanner: Dict[str, Dict[str, str]]) -> Set[str]:
+    """The scanners whose By scanner row says the files are sent to a service."""
+    return {
+        name for name, row in by_scanner.items() if "sent to" in row["What it reads"]
+    }
+
+
+@pytest.mark.unit
+def test_the_by_stack_table_says_where_a_scanner_sends_the_files() -> None:
+    """coverage.md (By stack; By scanner).
+
+    A scanner whose By scanner row says its files are sent to a service carries a note
+    that says so wherever the By stack table names it: ggshield's entry says it sends
+    the files to GitGuardian, and each snyk-code entry says it sends the files to
+    Snyk's service, the service its By scanner row names. The controls are that the
+    scanners whose rows say "sent to" are exactly these two, so a third fails here
+    until its entries have the note, and that each of them is named in the table.
+    """
+    by_scanner = {
+        row["Scanner"]: row for row in _coverage_table(COVERAGE_PAGE, "## By scanner")
+    }
+    sending = _scanners_that_send_files(by_scanner)
+    assert sending == set(_BY_STACK_SEND_NOTES), sorted(sending)
+    rows = _coverage_table(COVERAGE_PAGE, "## By stack")
+    for scanner, note in _BY_STACK_SEND_NOTES.items():
+        notes = _alpha_cell_notes(rows, scanner)
+        assert notes, f"no By stack row names {scanner}"
+        assert set(notes.values()) == {note}, (scanner, notes)
+    assert "Snyk's service" in by_scanner["snyk-code"]["What it reads"]
+    assert set(_alpha_cell_notes(rows, "snyk-code")) == {
+        "Python code",
+        "JavaScript and TypeScript code",
+        "Java, Go, Ruby, C#, PHP, and other languages",
+    }
+
+
+@pytest.mark.unit
+def test_the_by_stack_checks_read_the_note_from_the_raw_cell() -> None:
+    """The By stack checks read a scanner's note from the cell as the page writes it.
+
+    ``_coverage_names`` deletes parenthesized text, so a cell without its note names
+    the same scanners as the cell with it, and a check on the names cannot tell them
+    apart. Planted, through ``_alpha_cell_notes`` and ``_scanners_that_send_files``,
+    the helpers the By stack checks use: the dependency-check cell of the npm row with
+    and without the note that limits it (the cell without it would claim Yarn and
+    pnpm), the snyk-code cell with and without its send note, a CDK row that does and
+    does not name kics, and a By scanner table with a third scanner that sends its
+    files.
+    """
+
+    def row(heading: str, alpha: str) -> Dict[str, str]:
+        return {
+            "What your repository has": heading,
+            "Built-in scanners": "grype, trivy, syft",
+            "Alpha plugins": alpha,
+        }
+
+    npm = "npm, Yarn, and pnpm dependencies"
+    kept = row(npm, "dependency-check (`package-lock.json`), guarddog, trivy-repo")
+    lost = row(npm, "dependency-check, guarddog, trivy-repo")
+    assert _coverage_names(kept["Alpha plugins"]) == _coverage_names(
+        lost["Alpha plugins"]
+    )
+    # Must not flag: the cell as the page writes it. Must flag: the same cell without
+    # its note, which names the same scanners.
+    assert _alpha_cell_notes([kept], "dependency-check") == {npm: "`package-lock.json`"}
+    assert _alpha_cell_notes([lost], "dependency-check") == {npm: None}
+
+    python = "Python code"
+    sent = row(python, "snyk-code (sends the files to Snyk's service)")
+    silent = row(python, "snyk-code")
+    assert _alpha_cell_notes([sent], "snyk-code") == {
+        python: "sends the files to Snyk's service"
+    }
+    assert _alpha_cell_notes([silent], "snyk-code") == {python: None}
+
+    cdk = "AWS CDK apps"
+    assert set(_alpha_cell_notes([row(cdk, "kics, trivy-repo")], "kics")) == {cdk}
+    assert _alpha_cell_notes([row(cdk, "trivy-repo")], "kics") == {}
+
+    sending = _scanners_that_send_files(
+        {
+            "ggshield": {"What it reads": "Whole directory, sent to GitGuardian"},
+            "bandit": {"What it reads": "Whole directory: Python files"},
+            "newscan": {"What it reads": "Selected files: a copy, sent to a service"},
+        }
+    )
+    assert sending == {"ggshield", "newscan"}
 
 
 # --------------------------------------------------------------------------- #
@@ -22909,30 +23159,36 @@ _HOMEPAGE_ALPHA_SENTENCE = (
 def _shipped_scanner_split(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Tuple[Set[str], Set[str]]:
-    """(built-in scanner names, alpha scanner names) the code ships."""
+    """(built-in scanner names, alpha scanner names) the code ships.
+
+    A scanner is alpha when its plugin module is one ``_opt_in_plugin_modules`` lists,
+    and built in otherwise: the enablement registry decides, not the module's name.
+    """
+    opt_in = {path.rsplit(".", 1)[-1] for path in _opt_in_plugin_modules()}
     builtin: Set[str] = set()
     alpha: Set[str] = set()
     for module, plugin in _instantiated_plugins(tmp_path, monkeypatch, "ASH_SCANNERS"):
-        (builtin if module == "ash_builtin" else alpha).add(plugin.config.name)
+        (alpha if module in opt_in else builtin).add(plugin.config.name)
     return builtin, alpha
 
 
 def alpha_scanners() -> Dict[str, str]:
     """``{scanner name: its plugin module's package}`` for every alpha scanner ASH ships.
 
-    Read from the manifest registry: the scanners of the plugin modules a scan loads
-    only when they are named. No list of them is kept beside the registry, so a scanner
-    merged later is one more entry here and the tests below ask the page for it. The
-    one registry query of the page tests: test_index_page_claims.py imports it too.
+    The scanners are the manifest registry's, and a scanner is alpha when its plugin
+    module is one ``_opt_in_plugin_modules`` lists, the modules the enablement
+    registry says a scan loads only when they are named. No list of the scanners is
+    kept beside the registry, so a scanner merged later is one more entry here and the
+    tests below ask the page for it. test_index_page_claims.py imports this function
+    too.
     """
     from automated_security_helper.plugin_manifests import scanner_manifests
-    from automated_security_helper.plugins.enablement import modules_needing_naming
 
-    needing_naming = set(modules_needing_naming())
+    opt_in = set(_opt_in_plugin_modules())
     return {
         manifest.name: manifest.plugin_module.rsplit(".", 1)[-1]
         for manifest in scanner_manifests()
-        if manifest.plugin_module in needing_naming
+        if manifest.plugin_module in opt_in
     }
 
 
@@ -23124,7 +23380,11 @@ def test_the_opt_in_plugins_are_the_ones_the_enablement_registry_says_load_only_
     opt-in side although no scanner manifest names their module (so
     ``modules_needing_naming()`` would have dropped them, and with them the four
     reporters the page lists). The helper's ``opt_in_only`` set is the complement of
-    ``loads_unnamed``, whatever the module is called.
+    ``loads_unnamed``, whatever the module is called. Two probes plant a registry
+    answer and read the set again. The registry says the AWS module loads unnamed, and
+    its four reporters, ``s3`` among them, leave the set while no other plugin does.
+    The registry says a scanner module loads unnamed, and that module's plugins leave
+    it. The unplanted set, with ``s3`` in it, is the control for both.
     """
     import automated_security_helper.plugin_modules as plugin_modules
     from automated_security_helper.plugin_manifests import scanner_manifests
@@ -23143,6 +23403,7 @@ def test_the_opt_in_plugins_are_the_ones_the_enablement_registry_says_load_only_
     assert unnamed, "no module loads unnamed: the probe read nothing"
     assert set(modules_needing_naming()) <= modules - unnamed
     assert f"{prefix}.ash_aws_plugins" in modules - unnamed
+    assert _opt_in_plugin_modules() == sorted(modules - unnamed)
 
     opt_in = {
         (attribute, name)
@@ -23175,6 +23436,25 @@ def test_the_opt_in_plugins_are_the_ones_the_enablement_registry_says_load_only_
     assert opt_in == set().union(
         *(declared_by(module) for module in sorted(modules - unnamed))
     )
+    # The probe: the registry says the AWS module loads unnamed, as no scanner manifest
+    # says of a module of reporters. The helper follows ``loads_unnamed``, so the four
+    # reporters leave the opt-in set, ``s3`` among them, and no other plugin does. A
+    # helper that kept them because of the module's name, or because no manifest
+    # names it, would leave ``s3`` here. The context ends the patch with the block.
+    aws_module = f"{prefix}.ash_aws_plugins"
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            enablement,
+            "loads_unnamed",
+            lambda module: module == aws_module or loads_unnamed(module),
+        )
+        opt_in_without_aws = {
+            (attribute, name)
+            for attribute in attributes
+            for name in _shipped_plugin_configs(attribute, opt_in_only=True)
+        }
+    assert ("ASH_REPORTERS", "s3") not in opt_in_without_aws, sorted(opt_in_without_aws)
+    assert opt_in_without_aws == opt_in - declared_by(aws_module)
     # And it follows the registry, whatever any module is called: when the registry
     # says one more module loads unnamed, that module's plugins leave the opt-in set
     # and no other plugin does.
@@ -23196,6 +23476,61 @@ def test_the_opt_in_plugins_are_the_ones_the_enablement_registry_says_load_only_
         *(declared_by(module) for module in sorted(modules - unnamed - {mover}))
     )
     assert opt_in_after < opt_in, "the module that now loads unnamed left nothing"
+
+
+@pytest.mark.unit
+def test_the_alpha_helpers_take_the_opt_in_modules_from_the_registry_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The helpers that say which plugins are alpha all build on one definition.
+
+    ``_shipped_scanner_split`` (which the coverage test takes its split from),
+    ``alpha_scanners`` and ``_shipped_plugin_configs`` with ``opt_in_only`` each take
+    "opt-in" from ``_opt_in_plugin_modules``, which asks ``loads_unnamed`` about every
+    module under ``plugin_modules``. None decides by a module's name, and none by the
+    modules that scanner manifests name. Planted: the registry says one more module
+    loads unnamed, and that module's scanner leaves the alpha side of all three while
+    no other scanner does. The control is the unplanted registry, where the three
+    agree on the same alpha scanners and the module is among them.
+    """
+    import automated_security_helper.plugin_modules as plugin_modules
+    from automated_security_helper.plugins import enablement
+    from automated_security_helper.plugins.enablement import loads_unnamed
+
+    # Must not flag: the registry as it is.
+    builtin, alpha = _shipped_scanner_split(tmp_path, monkeypatch)
+    registered = alpha_scanners()
+    configured = set(_shipped_plugin_configs("ASH_SCANNERS", opt_in_only=True))
+    assert builtin and alpha, (sorted(builtin), sorted(alpha))
+    assert set(registered) == alpha == configured, (
+        sorted(registered),
+        sorted(alpha),
+        sorted(configured),
+    )
+    package = min(registered.values())
+    moved = {name for name, owner in registered.items() if owner == package}
+    mover_module = f"{plugin_modules.__name__}.{package}"
+    assert mover_module in _opt_in_plugin_modules()
+
+    # Must flag: the registry says that module loads unnamed.
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            enablement,
+            "loads_unnamed",
+            lambda module: module == mover_module or loads_unnamed(module),
+        )
+        assert mover_module not in _opt_in_plugin_modules()
+        planted_builtin, planted_alpha = _shipped_scanner_split(tmp_path, monkeypatch)
+        planted_registered = set(alpha_scanners())
+        planted_configured = set(
+            _shipped_plugin_configs("ASH_SCANNERS", opt_in_only=True)
+        )
+    assert moved <= planted_builtin, sorted(planted_builtin)
+    assert planted_alpha == alpha - moved, sorted(planted_alpha)
+    assert planted_registered == set(registered) - moved, sorted(planted_registered)
+    assert planted_configured == configured - moved, sorted(planted_configured)
+    # The patch ended with the block, and the answers are the registry's again.
+    assert set(alpha_scanners()) == set(registered)
 
 
 # --------------------------------------------------------------------------- #
@@ -23577,6 +23912,51 @@ def test_the_dependency_check_page_lists_the_six_analyzers_that_start_a_program(
     assert "``--disableNodeAudit`` is never passed" in text
 
 
+#: The sentence of the dependency-check page that names the lock files a
+#: ``package.json`` link is refused beside, as the page words it.
+_NODE_LOCK_FILES_SENTENCE = (
+    "the npm audit analyzer reads the `package.json` beside a `package-lock.json` "
+    "or `npm-shrinkwrap.json`, and the npm package analyzer reads `node_modules` "
+    "and the packages under it, below a directory that holds a `package.json` or "
+    "an npm lock file. The yarn audit analyzer reads the `package.json` beside a "
+    "`yarn.lock`, and the pnpm audit analyzer runs `pnpm audit` in the directory "
+    "of a `pnpm-lock.yaml`. ASH turns both off, and still refuses a `package.json` "
+    "link beside either lock file, because the source read did not survey the "
+    "tool's other analyzers for what they open beside a file."
+)
+
+
+def _lock_files_the_page_names(page_text: str) -> Set[str]:
+    """The lock files the sentence of the dependency-check page in ``page_text`` names.
+
+    The sentence runs from "the npm audit analyzer reads the `package.json` beside" to
+    "for what they open beside a file." and writes each file in code font. A name in
+    code font that holds "lock" or "shrinkwrap" is a lock file, so a name the page adds
+    to the sentence is a name this returns.
+    """
+    sentence = re.search(
+        r"the npm audit analyzer reads the `package\.json` beside .*? "
+        r"for what they open beside a file\.",
+        _normalize(page_text),
+    )
+    assert sentence, "the sentence that names the lock files changed"
+    return {
+        name
+        for name in re.findall(r"`([^`\s]+)`", sentence.group(0))
+        if re.search(r"lock|shrinkwrap", name)
+    }
+
+
+def _lock_file_drift(
+    constant: Iterable[str], page_text: str
+) -> Tuple[Set[str], Set[str]]:
+    """(lock files ``constant`` lists that the page does not name, lock files the page
+    names that ``constant`` does not list)."""
+    named = _lock_files_the_page_names(page_text)
+    listed = set(constant)
+    return listed - named, named - listed
+
+
 @pytest.mark.unit
 def test_the_dependency_check_page_names_the_lock_files_a_package_json_link_is_refused_beside(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -23587,37 +23967,77 @@ def test_the_dependency_check_page_names_the_lock_files_a_package_json_link_is_r
     ``package.json`` link is refused, and the page names each of them. ASH turns off
     the yarn audit and pnpm audit analyzers, which read two of the four, so the page
     says they are off and why the two lock files stay in the list: the source read did
-    not survey the tool's other analyzers for what they open beside a file. A lock file
-    added to or dropped from the constant fails here until the page says so, and the
-    argv of one run is read for the two flags.
+    not survey the tool's other analyzers for what they open beside a file. The names
+    are read off the page's sentence and compared with the constant itself, so a lock
+    file added to or dropped from the constant, or one the page names that the
+    constant lacks, fails here until the other says so. The argv of one run is read
+    for the two flags.
     """
     monkeypatch.delenv("NVD_API_KEY", raising=False)
     from automated_security_helper.plugin_modules.ash_dependency_check_plugins import (
         dependency_check_scanner as module,
     )
 
-    # NODE_LOCK_FILES, the four lock files a package.json link is refused beside.
-    assert sorted(module.NODE_LOCK_FILES) == [
-        "npm-shrinkwrap.json",
-        "package-lock.json",
-        "pnpm-lock.yaml",
-        "yarn.lock",
-    ]
-    assert_on_page(
-        DEPENDENCY_CHECK_PLUGIN,
-        "the npm audit analyzer reads the `package.json` beside a `package-lock.json` "
-        "or `npm-shrinkwrap.json`, and the npm package analyzer reads `node_modules` "
-        "and the packages under it, below a directory that holds a `package.json` or "
-        "an npm lock file. The yarn audit analyzer reads the `package.json` beside a "
-        "`yarn.lock`, and the pnpm audit analyzer runs `pnpm audit` in the directory "
-        "of a `pnpm-lock.yaml`. ASH turns both off, and still refuses a `package.json` "
-        "link beside either lock file, because the source read did not survey the "
-        "tool's other analyzers for what they open beside a file.",
+    assert_on_page(DEPENDENCY_CHECK_PLUGIN, _NODE_LOCK_FILES_SENTENCE)
+    # NODE_LOCK_FILES, the lock files a package.json link is refused beside: the
+    # page's sentence names each of them and no other.
+    assert module.NODE_LOCK_FILES, (
+        "the constant lists no lock file: the probe read nothing"
     )
+    lacks, adds = _lock_file_drift(
+        module.NODE_LOCK_FILES, _page_text(DEPENDENCY_CHECK_PLUGIN)
+    )
+    assert not lacks, f"the page does not name {sorted(lacks)}"
+    assert not adds, f"the page names {sorted(adds)}, which the constant lacks"
     # _build_arguments, the two flags that turn those analyzers off.
     scanner, source, report = _alpha_scanner(module.DependencyCheckScanner, tmp_path)
     argv = scanner._build_arguments(source, report)
     assert "--disableYarnAudit" in argv and "--disablePnpmAudit" in argv, argv
+
+
+@pytest.mark.unit
+def test_the_lock_file_check_compares_the_page_with_the_constant() -> None:
+    """The lock file check names the lock files the page gives and compares them with
+    the constant, in both directions.
+
+    Planted, through the helpers the check uses: the sentence as the page words it
+    against a constant of the same four names (the control, which passes), the
+    sentence with one name taken out, the constant with one name added, and the
+    sentence with a name the constant lacks.
+    """
+    constant = (
+        "package-lock.json",
+        "npm-shrinkwrap.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
+    )
+    # Must not flag: the page names exactly the constant.
+    assert _lock_file_drift(constant, _NODE_LOCK_FILES_SENTENCE) == (set(), set())
+    # Must flag: the sentence lacks one name of the constant.
+    without = _NODE_LOCK_FILES_SENTENCE.replace(
+        "a `pnpm-lock.yaml`", "a pnpm lock file"
+    )
+    assert without != _NODE_LOCK_FILES_SENTENCE
+    assert _lock_file_drift(constant, without) == ({"pnpm-lock.yaml"}, set())
+    # Must flag: the constant gained a name the sentence does not give.
+    assert _lock_file_drift((*constant, "bun.lock"), _NODE_LOCK_FILES_SENTENCE) == (
+        {"bun.lock"},
+        set(),
+    )
+    # Must flag: the sentence gives a name the constant lacks.
+    with_extra = _NODE_LOCK_FILES_SENTENCE.replace(
+        "beside a `yarn.lock`,", "beside a `yarn.lock` or `bun.lock`,"
+    )
+    assert with_extra != _NODE_LOCK_FILES_SENTENCE
+    assert _lock_file_drift(constant, with_extra) == (set(), {"bun.lock"})
+
+
+#: What the Alpha plugins cell of each By stack row that names dependency-check says
+#: it reads there, as the note in parentheses after the name.
+_DEPENDENCY_CHECK_BY_STACK = {
+    "npm, Yarn, and pnpm dependencies": "`package-lock.json`",
+    "Java, Go, Ruby, C#, PHP, and other languages": "Java and .NET archives only",
+}
 
 
 @pytest.mark.unit
@@ -23634,11 +24054,16 @@ def test_the_coverage_page_lists_dependency_check_for_what_its_argv_reads(
     ``--disableBundleAudit`` too, and those analyzers are the ones that audit
     ``yarn.lock``, pnpm lock files and ``Gemfile.lock``; ``--disableAssembly`` stops
     the assembly analysis of ``.dll`` and ``.exe`` files, and ``--disableMSBuild``
-    stops the reading of ``.csproj`` and ``.vbproj`` files. The By stack table
-    therefore names dependency-check for the npm row alone (and only for its
-    ``package-lock.json``), and the By scanner row and the plugin page say what is off.
-    The argv of one run is read for the flags and the table for the rows that name the
-    scanner; the control is that exactly one row does.
+    stops the reading of ``.csproj`` and ``.vbproj`` files. What is left is the
+    libraries it identifies in Java and .NET archives and in npm files, which is what
+    the By scanner row says. The By stack table therefore names dependency-check in
+    two rows, each with the note that limits it: the npm row, for its
+    ``package-lock.json`` alone, and the languages row, for Java and .NET archives
+    alone. A cell without its note would claim more, and the npm row would claim Yarn
+    and pnpm, which the two flags above turn off. ``_coverage_names`` deletes
+    parentheses, so the notes are read from the raw cell. The argv of one run is read
+    for the flags and the table for the rows that name the scanner; the control is
+    that exactly those two rows do, each with its note.
     """
     from automated_security_helper.plugin_modules.ash_dependency_check_plugins.dependency_check_scanner import (
         DependencyCheckScanner,
@@ -23684,12 +24109,10 @@ def test_the_coverage_page_lists_dependency_check_for_what_its_argv_reads(
         "--disableMSBuild",
     ):
         assert argv.count(flag) == 1, (flag, argv)
-    rows = [
-        row["What your repository has"]
-        for row in _coverage_table(COVERAGE_PAGE, "## By stack")
-        if "dependency-check" in _coverage_names(row["Alpha plugins"])
-    ]
-    assert rows == ["npm, Yarn, and pnpm dependencies"], rows
+    notes = _alpha_cell_notes(
+        _coverage_table(COVERAGE_PAGE, "## By stack"), "dependency-check"
+    )
+    assert notes == _DEPENDENCY_CHECK_BY_STACK, notes
 
 
 @pytest.mark.unit
