@@ -19,7 +19,8 @@ tokenize that holds the word ``module`` is refused rather than skipped. The one
 thing it does not read is a module checkov downloads during its own run. What an
 earlier run downloaded is read, below the external modules folder
 (``.external_modules``, or the folder the environment or checkov's config file
-names).
+names). A link to a directory below that folder is followed when it leads inside
+the repository and refused when it leads outside it.
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ from collections import deque
 from dataclasses import dataclass
 from operator import attrgetter
 from pathlib import Path
-from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from automated_security_helper.utils.scanned_tree import (
     relative_display,
@@ -663,6 +664,29 @@ def _inside(path: str, boundary: Path) -> bool:
         return False
 
 
+def _starts_inside(path: str, boundary: Path) -> bool:
+    """Whether the name ``path`` starts inside ``boundary``.
+
+    True when ``path``, or a directory above it, resolves at or below ``boundary``.
+    The name is normalized first, so a ``..`` in it climbs as written. The test is
+    a walk up the name, not a comparison of text, because ``boundary`` is a real
+    path and the name may reach it through a link.
+
+    A name that does not start inside is written outside ``boundary``, whatever it
+    leads to: the operator's own choice. One that does, and that ``_inside`` does
+    not admit, is taken out by a link on its way, and the repository holds the
+    link.
+    """
+    current = os.path.abspath(path)
+    while True:
+        if _inside(current, boundary):
+            return True
+        parent = os.path.dirname(current)
+        if parent == current:
+            return False
+        current = parent
+
+
 class _CheckovSkipPaths:
     """checkov's ``--skip-path`` test, compiled once.
 
@@ -809,7 +833,7 @@ def _managed_module_dirs(target: str, environment: Mapping[str, str]) -> List[st
 
 def _external_modules_folders(
     target: str, environment: Mapping[str, str], configured: Sequence[str]
-) -> List[str]:
+) -> List[Tuple[str, bool]]:
     """The folders below ``target`` that checkov may use as its external modules folder.
 
     checkov keeps the modules it downloads in a folder it names by joining a name to
@@ -819,34 +843,49 @@ def _external_modules_folders(
     gives another. ASH never passes that option, but the environment
     (``EXTERNAL_MODULES_DIR``) and the checkov config file ASH passes (``configured``
     holds the names it gives) can set it, and ASH cannot always tell which of the
-    three checkov uses, so each one is returned that joins to an existing directory
-    inside ``target``, in the order given and joined as checkov joins it. A name that
-    leads outside ``target`` is the operator's own choice and is not returned.
+    three checkov uses, so each one is returned that joins to an existing directory,
+    in the order given and joined as checkov joins it, with whether it stays inside
+    ``target`` once its links are followed. A name written outside ``target`` is the
+    operator's own choice and is not returned. A name that starts inside it and that
+    a link takes out is returned as leaving: the repository holds the link, and
+    checkov follows it.
     """
     names = (
         _EXTERNAL_MODULES_FOLDER,
         environment.get(_EXTERNAL_MODULES_VARIABLE, ""),
         *configured,
     )
-    folders: List[str] = []
+    folders: List[Tuple[str, bool]] = []
     for name in names:
         if not name:
             continue
         folder = os.path.join(target, name)
         try:
-            inside = os.path.isdir(folder) and _inside(folder, Path(target))
+            if not os.path.isdir(folder):
+                continue
+            stays = _inside(folder, Path(target))
+            if not stays and not _starts_inside(folder, Path(target)):
+                continue
         except ValueError:
             continue
-        if inside and folder not in folders:
-            folders.append(folder)
+        if all(folder != known for known, _ in folders):
+            folders.append((folder, stays))
     return folders
+
+
+def _entries(directory: str) -> List[os.DirEntry]:
+    """The entries of ``directory`` sorted by name.
+
+    ``OSError`` when it cannot be listed, which ``_listing`` reads as None.
+    """
+    with os.scandir(directory) as listing:
+        return sorted(listing, key=attrgetter("name"))
 
 
 def _listing(directory: str) -> Optional[List[os.DirEntry]]:
     """The entries of ``directory`` sorted by name, or None when it cannot be listed."""
     try:
-        with os.scandir(directory) as listing:
-            return sorted(listing, key=attrgetter("name"))
+        return _entries(directory)
     except OSError:
         return None
 
@@ -855,6 +894,14 @@ def _is_directory(entry: os.DirEntry) -> bool:
     """``entry`` is a directory itself: a link to one does not count."""
     try:
         return entry.is_dir(follow_symlinks=False)
+    except OSError:
+        return False
+
+
+def _is_directory_link(entry: os.DirEntry) -> bool:
+    """``entry`` is a link to a directory; a link loop or a vanished target is not."""
+    try:
+        return entry.is_symlink() and entry.is_dir()
     except OSError:
         return False
 
@@ -929,6 +976,10 @@ class _Reader:
         self._boundary = boundary
         self._boundary_text = boundary_text
         self._queue: deque[Tuple[str, int, str]] = deque()
+        #: The real paths of the directories the external modules folder walk has
+        #: read, for every folder of this reader: a directory that several links
+        #: reach is read once.
+        self._walked: Set[str] = set()
 
     def _where(self, path: str) -> str:
         """``path`` as the refusals name a place: below the target, relative; quoted."""
@@ -945,8 +996,8 @@ class _Reader:
 
         After the files of the walk come the Terraform files below each external
         modules folder (``_external_modules_folders``, with ``external_modules_names``
-        the names the checkov config file gives), then the module directories the
-        sources reach.
+        the names the checkov config file gives; one that a link takes out of the
+        target is refused), then the module directories the sources reach.
         """
         self._queue_managed_directories(environment)
         if staged_files:
@@ -963,9 +1014,11 @@ class _Reader:
             )
         for path in files:
             self.check_file(path, os.path.dirname(path), 0)
-        for folder in _external_modules_folders(
+        for folder, stays in _external_modules_folders(
             self._target, environment, external_modules_names
         ):
+            if not stays:
+                raise self._folder_leaves(folder)
             self._read_external_modules_folder(folder)
         seen = set()
         while self._queue:
@@ -1056,23 +1109,70 @@ class _Reader:
     def _read_external_modules_folder(self, folder: str) -> None:
         """Check every Terraform file below ``folder``, as a module directory's files.
 
-        The walk takes every name, applies no ``--skip-path`` value and enters no
-        link to a directory. Each directory is read as a module directory is (its
-        links are judged and its Terraform files checked, with the directory as
-        ``current`` and at depth 1), whether or not any source names it.
+        The walk takes every name and applies no ``--skip-path`` value. A link to a
+        directory is entered when it leads inside the boundary and refused when it
+        leads outside it, and a directory that more than one link reaches is read
+        once, by its real path. A directory that cannot be listed is refused:
+        checkov reaches the modules below the folder by their paths, which takes only
+        search permission, so ASH cannot tell which files it would read. Each
+        directory is read as a module directory is (its links are judged and its
+        Terraform files checked, with the directory as ``current`` and at depth 1),
+        whether or not any source names it.
         """
         pending = [folder]
         while pending:
             directory = pending.pop()
-            entries = _listing(directory)
-            if entries is None:
+            real = os.path.realpath(directory)
+            if real in self._walked:
                 continue
+            self._walked.add(real)
+            try:
+                entries = _entries(directory)
+            except OSError as error:
+                raise self._cannot_list(directory, folder, error) from None
             self._check_entries(directory, entries, 1, folder)
-            pending.extend(
-                os.path.join(directory, entry.name)
-                for entry in reversed(entries)
-                if _is_directory(entry)
-            )
+            below: List[str] = []
+            for entry in entries:
+                path = os.path.join(directory, entry.name)
+                if _is_directory(entry):
+                    below.append(path)
+                elif _is_directory_link(entry):
+                    if not _inside(path, self._boundary):
+                        raise self._link_leaves(path, folder)
+                    below.append(path)
+            pending.extend(reversed(below))
+
+    def _folder_leaves(self, folder: str) -> _Refused:
+        """The refusal for an external modules folder a link leads out of the target."""
+        return _Refused(
+            f"{self._where(folder)}: the external modules folder resolves to "
+            f"{_shown(os.path.realpath(folder))}, outside {_shown(self._target)}, "
+            "the directory checkov joins its name to; checkov reads the Terraform "
+            "files of the modules below the folder it names, so it would read what "
+            "the link points at. Replace the link with a directory inside "
+            f"{_shown(self._target)}."
+        )
+
+    def _link_leaves(self, path: str, folder: str) -> _Refused:
+        """The refusal for a link below ``folder`` that leaves the boundary."""
+        return _Refused(
+            f"{self._where(path)}: a link to a directory outside "
+            f"{self._boundary_text}, in the external modules folder "
+            f"{self._where(folder)}; checkov reaches the modules below the folder by "
+            "their paths and reads the Terraform files of a module directory with no "
+            "--skip-path applied, so it would read the files the link points at."
+        )
+
+    def _cannot_list(self, directory: str, folder: str, error: OSError) -> _Refused:
+        """The refusal for ``directory``, in or at ``folder``, that cannot be listed."""
+        reason = error.strerror or type(error).__name__
+        what = "the external modules folder" if directory == folder else "it"
+        return _Refused(
+            f"{self._where(directory)}: {what} cannot be listed ({reason}), and "
+            "checkov reaches the modules below the external modules folder "
+            f"{self._where(folder)} by their paths and reads their Terraform files "
+            "with no --skip-path applied, so ASH cannot tell which files it would read."
+        )
 
     def scan_directory(self, directory: str, depth: int, via: str) -> None:
         """Read the Terraform files of a module directory, and check its links."""
@@ -1137,15 +1237,29 @@ def _plan_enrichment_refusal(
     """Why checkov must not be run because of ``directory``, a plan enrichment
     directory, or None.
 
-    A directory that does not exist, or lies outside ``boundary``, is not read: the
-    operator named it. Any other is read as a scanned directory of its own, as
-    checkov's Terraform parser reads it: with no ``--skip-path`` value, with the
-    ignored and hidden names that ``environment`` gives checkov still dropping what
-    they name, and with its external modules folders.
+    A directory that does not exist is not read, and neither is one whose own name
+    places it outside ``boundary``: the operator named it. One that starts inside
+    ``boundary`` and that a link takes out is refused: the repository holds the
+    link, and checkov parses where it leads. Any other is read as a scanned
+    directory of its own, as checkov's Terraform parser reads it: with no
+    ``--skip-path`` value, with the ignored and hidden names that ``environment``
+    gives checkov still dropping what they name, and with its external modules
+    folders.
     """
     try:
-        if not os.path.isdir(directory) or not _inside(directory, boundary):
+        if not os.path.isdir(directory):
             return None
+        if not _inside(directory, boundary):
+            if not _starts_inside(directory, boundary):
+                return None
+            return (
+                f"{_shown(directory)} is a plan enrichment directory (the checkov "
+                "config file's repo-root-for-plan-enrichment), and checkov reads it "
+                "with its Terraform parser: the name leads through a link, and it "
+                f"resolves to {_shown(os.path.realpath(directory))}, outside "
+                f"{boundary_text}, where checkov would read the Terraform files. "
+                f"Name a directory inside {boundary_text}."
+            )
     except ValueError:
         return None
     reader = _Reader(os.path.abspath(directory), boundary, boundary_text)
@@ -1195,7 +1309,12 @@ def module_source_refusal(
     checkov config file gives ``external-modules-download-path``) and follows the
     local sources in its files. Every Terraform file below each such folder is
     checked, whatever the download setting and whatever name filter or
-    ``--skip-path`` value would drop it.
+    ``--skip-path`` value would drop it. A folder that a link takes out of
+    ``target`` is refused, as is a link to a directory below it that leads outside
+    ``boundary``; one that leads inside ``boundary`` is followed, and a directory
+    that more than one link reaches is read once. A directory below the folder that
+    cannot be listed is refused, since checkov reaches the modules below it by
+    their paths.
 
     ``plan_enrichment_directories`` are the directories checkov's
     ``repo-root-for-plan-enrichment`` option names, as absolute paths (the option is
@@ -1204,8 +1323,9 @@ def module_source_refusal(
     checkov's Terraform parser, which follows local module sources and applies no
     ``--skip-path``, whichever frameworks run. Each one inside ``boundary`` is read
     as a scanned directory of its own, with no skip value and with its external
-    modules folders. One outside ``boundary`` is the operator's own choice and is
-    not read.
+    modules folders. One whose own name places it outside ``boundary`` is the
+    operator's own choice and is not read; one that starts inside ``boundary`` and
+    that a link takes out is refused.
 
     ``boundary_text`` names the boundary in the text. ``skip_values`` are the
     ``--skip-path`` values checkov is started with, ``staged_files`` the files it is
