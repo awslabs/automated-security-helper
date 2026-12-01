@@ -56,6 +56,38 @@ with the message that named them all and always advised ``--output-dir``:
 ``test_no_output_dir_advice_when_this_runs_output_dir_is_outside_the_tree``.
 ``test_this_runs_output_dir_inside_the_tree_still_gets_the_advice`` is the control that
 passes with either.
+
+gosec also prints a map of the files and packages it could not load or check. With the
+output directory inside the tree, ASH's own files fail to load by construction (an
+archive's Go members are extracted there with no go.mod), and the scan was refused for
+them with remedies that cannot clear it. An entry for a file ASH wrote under its output
+directories is now left out the way the drop leaves out a result there, and one for a
+file the repository committed there still counts. Five tests fail with the former
+count of every entry, which refused a scan for files ASH wrote, and with the remedies
+message it gave when the exit 1 came with no result:
+
+- ``test_exit_zero_with_load_errors_only_in_files_ash_wrote_is_clean``
+- ``test_exit_one_with_load_errors_only_in_files_ash_wrote_names_the_directory``
+- ``test_exit_one_with_load_errors_only_under_an_earlier_runs_output_is_the_earlier_message``
+- ``test_a_committed_file_under_the_output_dir_still_counts_as_not_loaded``, which
+  counts the committed entry and not the one for the file ASH wrote
+- ``test_load_errors_in_the_tree_win_over_the_named_dirs_refusal``: an entry for a file
+  of the tree is not hidden behind the advice about the output directory
+
+``test_load_errors_in_the_trees_own_files_keep_the_refusal`` is the control that passes
+with either.
+
+Whether a named directory is this run's own is the output-directory classifier's answer
+(``ScannerPluginBase._own_output_dirs_inside``). Comparing ``context.output_dir`` as
+given got it wrong where that path is not the tree's spelling of the directory: in a
+container scan (``/out`` is the host's output directory, which the tree holds under its
+own name) and in a workspace scan (the workspace's output directory holds the project's),
+the refusal called this run's output an earlier run's and told the user to remove it.
+``test_the_container_hosts_output_dir_counts_as_this_runs_own`` and
+``test_the_workspace_output_dir_counts_as_this_runs_own`` fail with that comparison.
+
+Every test in this module reads what git tracks, so all of them run with
+``--run-integration`` only.
 """
 
 from __future__ import annotations
@@ -96,6 +128,8 @@ SOURCE = "main.go"
 COMMITTED = ".ash/ash_output/hidden/app.go"
 #: A copy ASH wrote under a directory it creates there. Git does not track it.
 ASH_WROTE = ".ash/ash_output/reports/copied.go"
+#: Where a scan writes gosec's "Golang errors" map: beside gosec.sarif.
+GOLANG_ERRORS_FILE = "gosec.golang-errors.json"
 
 GO_FILE = "package main\n\nfunc main() {}\n"
 
@@ -194,10 +228,31 @@ def _scanner(source: Path, output: Path | None = None) -> GosecScanner:
     )
 
 
+def _load_errors(*files: str) -> str:
+    """gosec's JSON report for a run whose packages did not load in ``files``."""
+    return json.dumps(
+        {
+            "Golang errors": {
+                name: [{"line": 3, "column": 2, "error": "PLANTED-LOAD-ERROR"}]
+                for name in files
+            },
+            "Issues": [],
+            "Stats": {},
+        }
+    )
+
+
 def _scan(
-    scanner: GosecScanner, monkeypatch, sarif_text: str, exit_code: int
+    scanner: GosecScanner,
+    monkeypatch,
+    sarif_text: str,
+    exit_code: int,
+    stdout: str = '{"Golang errors": {}}',
 ) -> SarifReport:
-    """The scan with the subprocess replaced by one that writes ``sarif_text``."""
+    """The scan with the subprocess replaced by one that writes ``sarif_text``.
+
+    ``stdout`` is gosec's JSON report on stdout: by default one for a run that loaded
+    every package."""
 
     def run(command, results_dir=None, env=None, timeout=None, cwd=None, **_):
         written = next(a for a in command if a.startswith("-out="))
@@ -205,12 +260,7 @@ def _scan(
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(sarif_text, encoding="utf-8")
         scanner.exit_code = exit_code
-        # gosec's JSON report on stdout, for a run that loaded every package.
-        return {
-            "returncode": exit_code,
-            "stdout": '{"Golang errors": {}}',
-            "stderr": "",
-        }
+        return {"returncode": exit_code, "stdout": stdout, "stderr": ""}
 
     monkeypatch.setattr(scanner, "_run_subprocess", run)
     return scanner.scan(target=Path(scanner.context.source_dir), target_type="source")
@@ -494,3 +544,237 @@ def test_this_runs_output_dir_inside_the_tree_still_gets_the_advice(
     assert "not treated as clean" in text, text
     assert f"'{OWN_DIR}'" in text, text
     assert "--output-dir" in text, text
+
+
+# ---------------------------------------------------------------------------
+# gosec's map of what it could not load
+# ---------------------------------------------------------------------------
+
+
+def test_exit_zero_with_load_errors_only_in_files_ash_wrote_is_clean(
+    tmp_path, monkeypatch
+):
+    """The map lists a copy ASH wrote under its output directory, which fails to load
+    because ASH wrote no go.mod beside it. The entry is left out the way the drop leaves
+    out a result in that file, so the scan completes.
+
+    Fails at the base, which refused the scan for every entry of the map.
+    """
+    source = _tree(tmp_path)
+
+    report = _scan(
+        _scanner(source),
+        monkeypatch,
+        _sarif(),
+        exit_code=0,
+        stdout=_load_errors(ASH_WROTE),
+    )
+
+    assert _uris(report) == []
+
+
+def test_exit_one_with_load_errors_only_in_files_ash_wrote_names_the_directory(
+    tmp_path, monkeypatch
+):
+    """gosec exited 1 with no result in the tree and an entry only for a file ASH
+    wrote, so its exit 1 cannot be read. The remedies for packages that did not load
+    (the module cache, a vendor directory) clear nothing here, so the refusal is the one
+    for the output directory: it names it and the ``--output-dir`` that gets it out of
+    the tree.
+
+    Fails at the base, which gave the remedies message.
+    """
+    source = _tree(tmp_path)
+
+    with pytest.raises(ScannerError) as raised:
+        _scan(
+            _scanner(source),
+            monkeypatch,
+            _sarif(),
+            exit_code=1,
+            stdout=_load_errors(ASH_WROTE),
+        )
+
+    text = str(raised.value)
+    assert "not treated as clean" in text, text
+    assert f"'{DEFAULT_OUTPUT}'" in text, text
+    assert "--output-dir" in text, text
+    assert "go mod download" not in text, text
+    assert "go mod vendor" not in text, text
+
+
+def test_exit_one_with_load_errors_only_under_an_earlier_runs_output_is_the_earlier_message(
+    tmp_path, monkeypatch
+):
+    """This run's output directory is ``out``, and the only entry is for a file under
+    the ``.ash/ash_output`` an earlier run left, which git can speak for in this
+    checkout. ``--output-dir`` would change nothing, so the refusal says to remove that
+    output and gives neither that advice nor the remedies for packages that did not
+    load.
+
+    Fails at the base, which gave the remedies message.
+    """
+    source = _tree(tmp_path)
+    output = source / OWN_DIR
+    output.mkdir()
+
+    with pytest.raises(ScannerError) as raised:
+        _scan(
+            _scanner(source, output),
+            monkeypatch,
+            _sarif(),
+            exit_code=1,
+            stdout=_load_errors(ASH_WROTE),
+        )
+
+    text = str(raised.value)
+    assert "Remove the output an earlier run left" in text, text
+    assert "--output-dir" not in text, text
+    assert "go mod download" not in text, text
+
+
+def test_a_committed_file_under_the_output_dir_still_counts_as_not_loaded(
+    tmp_path, monkeypatch
+):
+    """An entry for a file the repository committed under the output directory is about
+    the tree, as a result in it is, so it counts: the count is 1, the committed file's
+    entry, and not 2. The map file keeps both entries.
+
+    Fails at the base, which counted every entry and called each a file.
+    """
+    source = _tree(tmp_path)
+    scanner = _scanner(source)
+
+    with pytest.raises(ScannerError) as raised:
+        _scan(
+            scanner,
+            monkeypatch,
+            _sarif(),
+            exit_code=0,
+            stdout=_load_errors(COMMITTED, ASH_WROTE),
+        )
+
+    text = str(raised.value)
+    assert "errors for 1 entry" in text, text
+    written = Path(scanner.results_dir).absolute() / "source" / GOLANG_ERRORS_FILE
+    assert written.as_posix() in text, text
+    assert sorted(json.loads(written.read_text(encoding="utf-8"))) == sorted(
+        [COMMITTED, ASH_WROTE]
+    )
+
+
+def test_load_errors_in_the_tree_win_over_the_named_dirs_refusal(tmp_path, monkeypatch):
+    """gosec exited 1 with no result left, and the map lists a file of the tree beside a
+    copy ASH wrote. A load error in the tree is real, and the advice about the output
+    directory must not hide it: the refusal counts the entry in the tree, names the map
+    file and gives the remedies, and does not advise ``--output-dir``.
+
+    Fails at the base, which gave the remedies message with no count and no map file.
+    """
+    source = _tree(tmp_path)
+
+    with pytest.raises(ScannerError) as raised:
+        _scan(
+            _scanner(source),
+            monkeypatch,
+            _sarif(),
+            exit_code=1,
+            stdout=_load_errors(SOURCE, ASH_WROTE),
+        )
+
+    text = str(raised.value)
+    assert "errors for 1 entry" in text, text
+    assert GOLANG_ERRORS_FILE in text, text
+    assert "not treated as complete" in text, text
+    assert "go mod download" in text, text
+    assert "--output-dir" not in text, text
+
+
+def test_load_errors_in_the_trees_own_files_keep_the_refusal(tmp_path, monkeypatch):
+    """Control: an entry for a file outside the output directory is a package that did
+    not load, and the scan is refused with the remedies for it. It passes with the
+    former count too, which this test does not pin the wording of."""
+    source = _tree(tmp_path)
+
+    with pytest.raises(ScannerError) as raised:
+        _scan(
+            _scanner(source),
+            monkeypatch,
+            _sarif(),
+            exit_code=0,
+            stdout=_load_errors(SOURCE),
+        )
+
+    text = str(raised.value)
+    assert "not treated as complete" in text, text
+    assert "go mod download" in text, text
+
+
+# ---------------------------------------------------------------------------
+# Whose output directory a named one is
+# ---------------------------------------------------------------------------
+
+
+def test_the_container_hosts_output_dir_counts_as_this_runs_own(tmp_path, monkeypatch):
+    """In ASH's container the scan reads the host's source at ``/src`` and writes to
+    ``/out``, the host's output directory. When that is inside the host's source the
+    tree holds it too, as ``out``, and it is this run's own although the context's
+    output directory, standing for ``/out`` here, is outside the tree. The refusal
+    advises ``--output-dir`` and quotes ``out``.
+
+    Fails at the base, which compared the context's output directory as given, saw it
+    outside the tree, and called ``out`` an earlier run's: it gave the advice to remove
+    it, which deletes this run's reports.
+    """
+    source = _tree(tmp_path)
+    (source / OWN_DIR).mkdir()
+    mount = tmp_path / "out-mount"
+    mount.mkdir()
+    monkeypatch.setenv("ASH_ACTUAL_SOURCE_DIR", "/host/proj")
+    monkeypatch.setenv("ASH_ACTUAL_OUTPUT_DIR", "/host/proj/out")
+
+    with pytest.raises(ScannerError) as raised:
+        _scan(_scanner(source, mount), monkeypatch, _sarif(OWN_WROTE), exit_code=1)
+
+    text = str(raised.value)
+    assert "not treated as clean" in text, text
+    assert f"'{OWN_DIR}'" in text, text
+    assert "--output-dir" in text, text
+    assert "Remove the output an earlier run left" not in text, text
+
+
+def test_the_workspace_output_dir_counts_as_this_runs_own(tmp_path, monkeypatch):
+    """A workspace project at the root of the tree writes to
+    ``.ash/ash_output/projects/app``, and the workspace's output directory,
+    ``.ash/ash_output``, holds it and the unified results. The checkout tracks a file
+    under ``.ash/ash_output``, so the drop lists ASH's own subdirectory of it
+    (``.ash/ash_output/reports``) and not the directory whole, and that subdirectory is
+    below the workspace's output directory, which is this run's own. The refusal advises
+    ``--output-dir``.
+
+    Fails at the base, which compared the project's output directory, found it was not
+    among the directories the results were dropped from, and called the workspace's an
+    earlier run's.
+    """
+    source = _tree(tmp_path)
+    workspace = source / DEFAULT_OUTPUT
+    project = workspace / "projects" / "app"
+    project.mkdir(parents=True)
+    scanner = GosecScanner(
+        context=PluginContext(
+            source_dir=source,
+            output_dir=project,
+            work_dir=project / "converted",
+            workspace_output_dir=workspace,
+            config=get_default_config(),
+        ),
+        config=GosecScannerConfig(enabled=True, options=GosecScannerConfigOptions()),
+    )
+
+    with pytest.raises(ScannerError) as raised:
+        _scan(scanner, monkeypatch, _sarif(ASH_WROTE), exit_code=1)
+
+    text = str(raised.value)
+    assert "not treated as clean" in text, text
+    assert "--output-dir" in text, text
+    assert "Remove the output an earlier run left" not in text, text

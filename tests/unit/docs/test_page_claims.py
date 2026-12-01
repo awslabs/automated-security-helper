@@ -23875,9 +23875,15 @@ def test_the_gosec_page_says_what_the_go_command_is_told_and_what_it_needs() -> 
     assert_on_page(
         GOSEC_PLUGIN,
         "ASH runs gosec with `-stdout=true` and `-verbose=json`, so beside the SARIF "
-        "it prints a JSON report that lists each file whose package did not load, and "
-        "the scan fails when that list holds a file or when ASH cannot read the "
-        "report, whether or not gosec reported findings.",
+        "it prints a JSON report whose `Golang errors` map has an entry for each file, "
+        "package directory or unnamed package that gosec recorded errors for while it "
+        "loaded or checked packages.",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "The scan fails when that map has an entry other than one for a file ASH "
+        "wrote under an output directory inside the scanned tree, or when ASH cannot "
+        "read the report, whether or not gosec reported findings.",
     )
     assert_on_page(
         GOSEC_PLUGIN,
@@ -23936,6 +23942,74 @@ def test_the_gosec_page_says_what_the_go_command_is_told_and_what_it_needs() -> 
     assert env["GOTOOLCHAIN"] == "local"
     assert "GOPRIVATE" not in env and "GONOPROXY" not in env
     assert env["GOMODCACHE"] == "/operator/go/pkg/mod"
+
+
+@pytest.mark.unit
+def test_the_gosec_page_says_what_becomes_of_gosecs_map_of_load_errors(
+    tmp_path: Path,
+) -> None:
+    """gosec-plugin.md (What is scanned).
+
+    gosec's JSON report maps each file, package directory or unnamed package it
+    recorded errors for to those errors. ASH writes the map to
+    ``gosec.golang-errors.json`` beside the SARIF, and the refusal gives that file's
+    path and the number of entries without naming any. An entry for a file ASH wrote
+    under its own output directory inside the tree is left out the way the drop leaves
+    out a result there, and one for a file the repository committed there still counts.
+    Which output directory is this run's own is the output-directory classification's
+    answer, not a comparison of the path the run was given. The scanner's own tests hold
+    the scans (test_gosec_scanner_behavior.py and
+    test_gosec_committed_output_files_are_kept.py).
+
+    Red at the base: the page says the message counts the files of a list.
+    """
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "An entry for a file ASH wrote there is left out the way a result in such a "
+        "file is dropped, and an entry for a file the repository committed there "
+        "still counts.",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "ASH writes the whole map, with the errors, to `gosec.golang-errors.json` "
+        "beside the SARIF report. The report quotes source, so ASH keeps it out of "
+        "its logs and messages, and the message gives the number of entries and the "
+        "path of that file without naming the entries.",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "If gosec exits 1 and every result in its report, and every entry in its map, "
+        "is in a file ASH wrote under an output directory inside the scanned tree, "
+        "ASH drops those results, leaves out those entries, and fails the scan with a "
+        "message that names the directories they were in.",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "ASH judges which output directory is this run's own by its classification of "
+        "its output directories, so the host's output directory in a container scan, "
+        "a workspace's output directory and a link or case spelling of this run's "
+        "directory all count as this run's, and so does a subdirectory of one of them "
+        "that ASH created.",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "An entry for any other file or directory takes precedence: the scan then "
+        "fails with the message about the map, so the advice about the output "
+        "directory never hides it.",
+    )
+    from automated_security_helper.plugin_modules.ash_gosec_plugins.gosec_scanner import (
+        GOLANG_ERRORS_FILE_NAME,
+        load_errors_refusal,
+    )
+
+    # The file name the page gives is the one the scanner writes, and the refusal
+    # carries that file's path and a count, and no key or error.
+    assert GOLANG_ERRORS_FILE_NAME == "gosec.golang-errors.json"
+    map_file = tmp_path / GOLANG_ERRORS_FILE_NAME
+    message = load_errors_refusal(2, map_file)
+    assert map_file.as_posix() in message
+    assert "errors for 2 entries" in message
+    assert "PLANTED" not in message
 
 
 @pytest.mark.unit

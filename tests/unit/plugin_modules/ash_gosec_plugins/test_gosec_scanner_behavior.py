@@ -303,6 +303,28 @@ def _stderr_log(scanner: GosecScanner) -> Path:
     return Path(scanner.results_dir).absolute() / "source" / "GosecScanner.stderr.log"
 
 
+def _error_map_file(scanner: GosecScanner) -> Path:
+    """The file a scan of the source writes gosec's "Golang errors" map to, beside
+    ``gosec.sarif``."""
+    return Path(scanner.results_dir).absolute() / "source" / "gosec.golang-errors.json"
+
+
+def _scanner_writing_inside(source: Path) -> GosecScanner:
+    """A scanner whose output directory, ``out``, is inside the tree it scans, as the
+    default ``.ash/ash_output`` is."""
+    output = source / "out"
+    output.mkdir(exist_ok=True)
+    return GosecScanner(
+        context=PluginContext(
+            source_dir=source,
+            output_dir=output,
+            work_dir=output / "converted",
+            config=get_default_config(),
+        ),
+        config=GosecScannerConfig(enabled=True, options=GosecScannerConfigOptions()),
+    )
+
+
 class TestCommunityPlugin:
     def test_scanner_is_on_by_default_once_its_module_is_listed(self):
         assert GosecScannerConfig().enabled is True
@@ -547,25 +569,34 @@ class TestWhatTheGoCommandIsTold:
 
 
 class TestPackagesThatDidNotLoad:
-    """gosec's JSON report lists the files whose package did not load.
+    """gosec's JSON report maps what it could not load or check to its errors.
 
     gosec scans the packages that did load and its SARIF does not say which it skipped,
     so the scan reads the "Golang errors" map of the JSON report gosec prints on stdout
-    and refuses a run that lists a file, or whose report cannot be read.
+    and refuses a run whose map has an entry that counts, or whose report cannot be
+    read. A key of the map is a file, a package directory or nothing at all (an
+    unnamed package), so the refusal counts entries and does not call each a file
+    gosec did not scan, and it names the file the map is written to.
     """
 
     def test_findings_beside_packages_that_did_not_load_are_refused(
         self, tree, tmp_path, on_path, monkeypatch
     ):
+        scanner = _scanner(tree, tmp_path)
+
         with pytest.raises(ScannerError) as raised:
             _run(
-                _scanner(tree, tmp_path),
+                scanner,
                 FakeGosec(stdout=_load_errors("/src/pkg/a.go", "/src/pkg/b.go")),
                 monkeypatch,
             )
 
         text = str(raised.value)
-        assert "could not load the packages of 2 file(s)" in text, text
+        assert "errors for 2 entries" in text, text
+        # A key can be a package directory or empty, and the scan does not know which
+        # entries are files: the old wording called each one a file it did not scan.
+        assert "file(s)" not in text and "did not scan them" not in text, text
+        assert _error_map_file(scanner).as_posix() in text, text
         assert "not treated as complete" in text, text
         for remedy in ("go mod download", "go mod vendor", "GOPATH"):
             assert remedy in text, text
@@ -576,7 +607,7 @@ class TestPackagesThatDidNotLoad:
     def test_exit_zero_with_a_package_that_did_not_load_is_refused(
         self, tree, tmp_path, on_path, monkeypatch
     ):
-        with pytest.raises(ScannerError, match=r"packages of 1 file\(s\)"):
+        with pytest.raises(ScannerError, match=r"errors for 1 entry"):
             _run(
                 _scanner(tree, tmp_path),
                 FakeGosec(
@@ -593,9 +624,13 @@ class TestPackagesThatDidNotLoad:
     def test_control_a_report_with_no_load_error_is_a_complete_scan(
         self, tree, tmp_path, on_path, monkeypatch, stdout
     ):
-        report = _run(_scanner(tree, tmp_path), FakeGosec(stdout=stdout), monkeypatch)
+        scanner = _scanner(tree, tmp_path)
+
+        report = _run(scanner, FakeGosec(stdout=stdout), monkeypatch)
 
         assert _findings(report) == POSITIVE_EXPECTED
+        # An empty or null map is nothing to record: no file is written for it.
+        assert not _error_map_file(scanner).exists()
 
     @pytest.mark.parametrize(
         "stdout",
@@ -629,20 +664,25 @@ class TestPackagesThatDidNotLoad:
         assert "not treated as complete" in text, text
 
     @pytest.mark.parametrize(
-        "report, refused",
+        "report, expected",
         [
-            (NO_LOAD_ERRORS, False),
-            (json.dumps({"Golang errors": None}), False),
-            (_load_errors("/x.go"), True),
-            (None, True),
-            (b"{}", True),
-            ("{", True),
-            (json.dumps({"Golang errors": 3}), True),
+            (NO_LOAD_ERRORS, {}),
+            (json.dumps({"Golang errors": None}), {}),
+            (
+                _load_errors("/x.go"),
+                {"/x.go": [{"line": 3, "column": 2, "error": "PLANTED-LOAD-ERROR"}]},
+            ),
+            (None, None),
+            (b"{}", None),
+            ("{", None),
+            (json.dumps({"Golang errors": 3}), None),
         ],
         ids=["empty map", "null", "one file", "None", "bytes", "cut JSON", "a number"],
     )
-    def test_the_reader_alone(self, report, refused):
-        assert (gs.packages_not_loaded(report) is not None) is refused
+    def test_the_reader_alone(self, report, expected):
+        """The map itself for a report that has one, ``{}`` when it is empty or
+        ``null``, and None for a report that cannot be read."""
+        assert gs.golang_errors(report) == expected
 
     def test_through_the_runner_the_report_reaches_no_log_output_or_error(
         self, tree, tmp_path, on_path, monkeypatch
@@ -685,8 +725,184 @@ class TestPackagesThatDidNotLoad:
             _scan_the_source(scanner)
 
         text = str(raised.value)
-        assert "could not load the packages of 1 file(s)" in text, text
+        assert "errors for 1 entry" in text, text
         assert "PLANTED-LOAD-ERROR" not in text
+
+
+class TestTheGolangErrorsMapIsKept:
+    """gosec's stdout is returned and never logged, so the map of what it could not
+    load is written to a file beside the SARIF, and a refusal names that file."""
+
+    def test_the_golang_errors_map_is_written_beside_the_sarif(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        printed = _load_errors("/src/pkg/a.go")
+        scanner = _scanner(tree, tmp_path)
+        _spawn_ends(monkeypatch, exit_code=1, stdout=printed, sarif_text=POSITIVE)
+
+        with pytest.raises(ScannerError):
+            _scan_the_source(scanner)
+
+        written = _error_map_file(scanner)
+        assert (written.parent / "gosec.sarif").is_file()
+        text = written.read_text(encoding="utf-8")
+        assert json.loads(text) == json.loads(printed)["Golang errors"]
+        assert "/src/pkg/a.go" in json.loads(text)
+        # The map is the one place the errors are kept, so the error text is in it.
+        assert "PLANTED-LOAD-ERROR" in text
+        # gosec's stdout still reaches no log, output or error line.
+        assert not (written.parent / "GosecScanner.stdout.log").exists()
+        kept = " ".join(map(str, [*scanner.output, *scanner.errors]))
+        assert "PLANTED-LOAD-ERROR" not in kept
+
+    def test_a_map_that_cannot_be_written_is_said_so_and_the_scan_is_still_refused(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        def refused(path, *args, **kwargs):
+            raise PermissionError(13, "Permission denied")
+
+        monkeypatch.setattr(gs, "open_for_write_bytes", refused)
+        scanner = _scanner(tree, tmp_path)
+
+        with pytest.raises(ScannerError) as raised:
+            _run(scanner, FakeGosec(stdout=_load_errors("/src/pkg/a.go")), monkeypatch)
+
+        text = str(raised.value)
+        assert "errors for 1 entry" in text, text
+        assert "could not write that map" in text, text
+        # No file is named that is not there.
+        assert "gosec.golang-errors.json" not in text, text
+        assert not _error_map_file(scanner).exists()
+
+    def test_a_map_an_earlier_run_left_does_not_outlive_a_clean_run(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        scanner = _scanner(tree, tmp_path)
+        with pytest.raises(ScannerError):
+            _run(scanner, FakeGosec(stdout=_load_errors("/src/pkg/a.go")), monkeypatch)
+        assert _error_map_file(scanner).is_file()
+
+        report = _run(scanner, FakeGosec(), monkeypatch)
+
+        assert _findings(report) == POSITIVE_EXPECTED
+        assert not _error_map_file(scanner).exists()
+
+
+class TestLoadErrorsInFilesAshWrote:
+    """With the output directory inside the tree, gosec's map can hold entries for
+    files ASH wrote there (archive members it converted, an earlier run's output),
+    which fail to load by construction. They are left out the way the drop leaves out
+    a result in such a file, and the exit 1 refusal then names the directory.
+
+    Nothing under the output directory is committed in these trees, so every file in
+    it is ASH's. The committed case, which needs git's answer, is in
+    test_gosec_committed_output_files_are_kept.py.
+    """
+
+    def test_load_errors_only_in_files_ash_wrote_do_not_refuse_a_clean_scan(
+        self, tree, on_path, monkeypatch
+    ):
+        scanner = _scanner_writing_inside(tree)
+        printed = _load_errors("out/reports/copied.go")
+
+        report = _run(
+            scanner,
+            FakeGosec(sarif_text=NEGATIVE, exit_code=0, stdout=printed),
+            monkeypatch,
+        )
+
+        assert _findings(report) == []
+        # The map is kept whole, whatever the scan made of it.
+        written = json.loads(_error_map_file(scanner).read_text(encoding="utf-8"))
+        assert list(written) == ["out/reports/copied.go"]
+
+    def test_an_entry_in_the_tree_still_refuses_beside_one_in_files_ash_wrote(
+        self, tree, on_path, monkeypatch
+    ):
+        scanner = _scanner_writing_inside(tree)
+        printed = _load_errors("out/reports/copied.go", "pkg/a.go")
+
+        with pytest.raises(ScannerError) as raised:
+            _run(
+                scanner,
+                FakeGosec(sarif_text=NEGATIVE, exit_code=0, stdout=printed),
+                monkeypatch,
+            )
+
+        text = str(raised.value)
+        assert "errors for 1 entry" in text, text
+        assert _error_map_file(scanner).as_posix() in text, text
+        # The map holds both entries, the one the count leaves out too.
+        written = json.loads(_error_map_file(scanner).read_text(encoding="utf-8"))
+        assert sorted(written) == ["out/reports/copied.go", "pkg/a.go"]
+
+    def test_an_entry_with_no_name_cannot_be_placed_so_it_counts(
+        self, tree, on_path, monkeypatch
+    ):
+        with pytest.raises(ScannerError, match=r"errors for 1 entry"):
+            _run(
+                _scanner_writing_inside(tree),
+                FakeGosec(sarif_text=NEGATIVE, exit_code=0, stdout=_load_errors("")),
+                monkeypatch,
+            )
+
+    def test_exit_one_with_load_errors_only_in_files_ash_wrote_names_the_directory(
+        self, tree, on_path, monkeypatch
+    ):
+        with pytest.raises(ScannerError) as raised:
+            _run(
+                _scanner_writing_inside(tree),
+                FakeGosec(
+                    sarif_text=NEGATIVE,
+                    exit_code=1,
+                    stdout=_load_errors("out/reports/copied.go"),
+                ),
+                monkeypatch,
+            )
+
+        text = str(raised.value)
+        assert "not treated as clean" in text, text
+        assert "'out'" in text, text
+        assert "--output-dir" in text, text
+        # Those remedies cannot clear a refusal for ASH's own files.
+        assert "go mod download" not in text and "go mod vendor" not in text, text
+
+    @pytest.mark.parametrize(
+        "own, advises",
+        [(None, True), ([], False)],
+        ids=["ownership cannot be read", "none of them is this run's"],
+    )
+    def test_the_output_dir_advice_follows_whose_directory_the_results_were_in(
+        self, tree, tmp_path, on_path, monkeypatch, own, advises
+    ):
+        """The base class says which of ASH's output directories inside the tree are
+        this run's (``_own_output_dirs_inside``). None, which is not an empty list,
+        keeps the ``--output-dir`` advice, which deletes nothing; an empty list says
+        the directory is an earlier run's, and the advice is to remove it."""
+        monkeypatch.setattr(
+            GosecScanner,
+            "_ash_output_dirs_inside",
+            lambda self, target: [Path(".ash/ash_output")],
+        )
+        monkeypatch.setattr(
+            GosecScanner, "_own_output_dirs_inside", lambda self, target: own
+        )
+        report = _sarif(
+            [_rule("G104", "LOW")],
+            [_result("G104", "warning", ".ash/ash_output/reports/old.go", 3)],
+        )
+
+        with pytest.raises(ScannerError) as raised:
+            _run(
+                _scanner(tree, tmp_path),
+                FakeGosec(sarif_text=report, exit_code=1),
+                monkeypatch,
+            )
+
+        text = str(raised.value)
+        assert "not treated as clean" in text, text
+        assert ("--output-dir" in text) is advises, text
+        assert ("Remove the output an earlier run left" in text) is not advises, text
 
 
 class TestTheGoWorkAboveTheTree:
