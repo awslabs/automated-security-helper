@@ -2456,6 +2456,38 @@ def test_the_completer_keeps_the_quote_when_powershell_calls_it(tmp_path, line, 
     assert [record["after"] for record in records] == [0] * len(values), records
 
 
+#: Calls the completer for -AshArgs with a word as the engine gives it for a quoted
+#: string: the token's text, its quotes included.
+_COMPLETE_THE_GIVEN_WORD = r"""
+$c = @(& $ashArgumentCompleter 'Invoke-ASH' 'AshArgs' $env:ASH_PROBE_VALUE $null @{})
+Write-Output (ConvertTo-Json -Compress -InputObject @($c | ForEach-Object { $_.CompletionText }))
+exit 0
+"""
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("word", "offered"),
+    [
+        pytest.param("'scan ", ["'scan fs"], id="a-string-left-open"),
+        pytest.param("'scan f", ["'scan fs"], id="a-partial-in-a-string-left-open"),
+        pytest.param('"scan ', ['"scan fs'], id="a-double-quoted-string-left-open"),
+        pytest.param("'scan f'", ["'scan fs'"], id="a-closed-string"),
+        pytest.param('"scan f"', ['"scan fs"'], id="a-closed-double-quoted-string"),
+        pytest.param("scan f", ["scan fs"], id="no-quote"),
+    ],
+)
+def test_the_completer_keeps_the_quotes_of_the_word_it_is_given(
+    tmp_path, word, offered
+):
+    """The engine replaces the whole word it hands the completer, its quotes included,
+    with the completion. So a completion keeps the quote the string was opened with,
+    and the closing quote of a string that was already closed."""
+    result, _ = _run_script(tmp_path, _COMPLETE_THE_GIVEN_WORD, ASH_PROBE_VALUE=word)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(result.stdout.strip().splitlines()[-1]) == offered
+
+
 #: The completer's other branch, for the words that follow the parameters
 #: (``RemainingAshArgs``): it reads the command's own elements, so it is given the
 #: parsed command, as the engine gives it, and the word being completed.

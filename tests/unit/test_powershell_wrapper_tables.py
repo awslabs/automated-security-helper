@@ -264,7 +264,7 @@ def test_the_completer_offers_what_the_wrapper_parses():
     assert "$word -cin $subjects -or $word -cin $refusedSubjects" in block
     # The options that take a value are left to the shell: the word after one is a
     # value, not an option or a subject.
-    assert "'--cli-json-input'" in _words(block, "valueOptions")
+    assert "--cli-json-input" in _words(block, "valueOptions")
     assert "'--cli-json-input'" in block
     assert (
         "Register-ArgumentCompleter -CommandName Invoke-ASH -ParameterName 'AshArgs'"
