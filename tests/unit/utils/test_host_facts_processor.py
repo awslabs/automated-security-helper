@@ -7,9 +7,10 @@ three ``machdep.cpu`` strings (macOS) or ``IsProcessorFeaturePresent`` (Windows)
 installed runtimes from ``importlib.metadata``, and each runtime's required flags from its
 generated ``build_feature_flags.py``, read as text through the distribution's file list.
 
-Every host input here is planted (the helpers are in ``test_host_facts.py``). The
-macOS reading is a declared one, tested through fakes: the ``machdep.cpu`` strings below
-have the shape Intel Macs print, and a real macOS lane pins the keys.
+Every host input here is planted (the helpers are in ``tests/utils/host_fact_plants.py``
+and ``test_host_facts.py``). The macOS reading is a declared one, tested through fakes:
+the ``machdep.cpu`` strings below have the shape Intel Macs print, and a real macOS
+run pins the keys.
 
 The last section is the drift test. It runs in the lane against the polars runtime the
 lock installs and fails when the installed flags file differs from the declared set,
@@ -45,8 +46,6 @@ from automated_security_helper.utils.host_facts import (
 )
 from tests.unit.utils.test_host_facts import (
     ALL_PRESENT,
-    COMPAT_FLAGS_TEXT,
-    DEFAULT_FLAGS_TEXT,
     IMAGE_FILE_MACHINE_AMD64,
     IMAGE_FILE_MACHINE_ARM64,
     MAC_HASWELL_STRINGS,
@@ -58,16 +57,20 @@ from tests.unit.utils.test_host_facts import (
     PF_SSE4_1,
     PF_SSE4_2,
     PF_SSSE3,
+    macos_host,
+    read,
+    stand_in_matches,
+    windows_host,
+)
+from tests.utils.host_fact_plants import (
+    COMPAT_FLAGS_TEXT,
+    DEFAULT_FLAGS_TEXT,
     SKYLAKE_FLAGS,
     Site,
     UnplantedRead,
     cpuinfo,
     linux_host,
-    macos_host,
     polars_site,
-    read,
-    stand_in_matches,
-    windows_host,
 )
 
 pytestmark = pytest.mark.unit
@@ -1275,7 +1278,11 @@ def test_polars_still_selects_a_runtime_the_way_the_reader_mirrors():
 #: Lines of polars' ``_plr.py`` the reader's runtime choice follows, and the lines of
 #: ``_cpu_check.py`` its flag parsing follows. A polars that rewrites any of them has
 #: changed the layout the reader assumes, and the lock bump that brings it fails here.
-#: A block of lines is one anchor where the order of its lines is the point.
+#: A block of lines is one anchor where the order of its lines is the point. No anchor
+#: holds a line that another holds, so the control below can change one and see only
+#: that one fail: the end of the runtime loop is an anchor of its own for that reason,
+#: and not a longer form of the anchor that starts the loop, which would hold the
+#: version check between them.
 PLR_ANCHORS = (
     "default_prefer = [rt_compat, rt_64, rt_32]",
     'pkgs = {"compat": rt_compat, "64": rt_64, "32": rt_32}',
@@ -1284,6 +1291,9 @@ PLR_ANCHORS = (
     # A variable set to an empty string counts as set, and a forced runtime is the one
     # that is tried, with no other before it.
     ("if _force is not None:\n        try:\n            pkgs[_force]()"),
+    # The runtimes are tried in the order of the default list, with a preferred one put
+    # in front of it.
+    "preference = default_prefer\n",
     (
         "if _prefer is not None:\n"
         "            try:\n"
@@ -1292,6 +1302,10 @@ PLR_ANCHORS = (
     # Without a forced runtime the others are tried in order, and none loading is an
     # ImportError.
     ("for pkg in preference:\n            try:\n                pkg()"),
+    # The first runtime that loads is the one in use: a runtime of another version
+    # is skipped, the loop ends at the first one that is not, and only an
+    # ImportError moves it on to the next.
+    "continue\n\n                break\n            except ImportError:",
     'msg = "could not find Polars\' Rust module"',
     'if hasattr(builtins, "__POLARS_PLR"):',
     "from _polars_runtime_compat import BUILD_FEATURE_FLAGS",
@@ -1362,6 +1376,26 @@ PLR_CHANGES = [
         'msg = "could not find Polars\' Rust module"',
         'msg = "no Polars runtime"',
         id="no-runtime-loading-ends-another-way",
+    ),
+    pytest.param(
+        "preference = default_prefer\n",
+        "preference = default_prefer[::-1]\n",
+        id="the-default-order-is-reversed-before-the-loop-reads-it",
+    ),
+    pytest.param(
+        "                    continue\n",
+        "                    pass\n",
+        id="a-runtime-of-another-version-is-no-longer-skipped",
+    ),
+    pytest.param(
+        "                break\n",
+        "                pass\n",
+        id="the-loop-no-longer-ends-once-a-runtime-loads",
+    ),
+    pytest.param(
+        "except ImportError:",
+        "except Exception:",
+        id="a-runtime-that-fails-some-other-way-moves-on-to-the-next",
     ),
 ]
 

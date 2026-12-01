@@ -682,11 +682,13 @@ class SupportNoticeSink:
         finish in whatever order the scheduler gives them, so the order raised would
         write two identical runs differently.
 
-        A row that says ``results=False`` is left out. The model refuses a record whose
-        text names a path on this machine, and one refused notice never costs the
-        others: a refused ``found`` text is dropped and the rest of the notice is kept,
-        and a notice the model refuses for any other reason is left out. Each is said
-        once in a WARNING that names the row, never the text, which can be the path.
+        A row that says ``results=False`` is left out. Each notice and each upgrade
+        path carries the address of its documentation section (``docs_url``), built
+        with the link the CLI prints. The model refuses a record whose text names a
+        path on this machine, and one refused notice never costs the others: a refused
+        ``found`` text is dropped and the rest of the notice is kept, and a notice the
+        model refuses for any other reason is left out. Each is said once in a WARNING
+        that names the row, never the text, which can be the path.
         """
         with self._lock:
             entries = [entry for entry in self._entries if entry.evaluation.row.results]
@@ -765,6 +767,7 @@ def _record_of(entry: _Entry) -> SupportNotice:
         facts=cast(dict[SupportFactNameText, str], dict(entry.evaluation.matched)),
         raised=cast(SupportRaisedText, entry.raised),
         docs=row.docs,
+        docs_url=docs_url(row.docs),
         paths=[
             UpgradePathNotice(
                 id=path.id,
@@ -772,6 +775,7 @@ def _record_of(entry: _Entry) -> SupportNotice:
                 kind=path.kind.value,
                 summary=path.summary,
                 docs=path.docs,
+                docs_url=docs_url(path.docs),
             )
             for path in entry.evaluation.paths
         ],

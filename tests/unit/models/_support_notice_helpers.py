@@ -176,12 +176,15 @@ def notice_of_row(row: Any) -> SupportNotice:
     """The notice a writer builds from a support register row, as the row declares it.
 
     The notice is raised when the row says it is, so a row that is never a notice (a
-    matrix-only one, which has no moment) is not built here.
+    matrix-only one, which has no moment) is not built here. The notice and each of its
+    paths carry the address of their documentation section, which the producer
+    (core/support_notices.py) builds from the same reference.
 
     The register is imported here, not at the top, so a test that does not read it
     does not build it.
     """
     from automated_security_helper.base.support_register import REGISTER
+    from automated_security_helper.core.support_notices import docs_url
 
     return SupportNotice(
         id=row.id,
@@ -194,6 +197,7 @@ def notice_of_row(row: Any) -> SupportNotice:
         facts={name: tokens[0] for name, tokens in row.match.constraints()},
         raised=row.notify.value,
         docs=row.docs,
+        docs_url=docs_url(row.docs),
         paths=[
             UpgradePathNotice(
                 id=path.id,
@@ -201,6 +205,7 @@ def notice_of_row(row: Any) -> SupportNotice:
                 kind=path.kind.value,
                 summary=path.summary,
                 docs=path.docs,
+                docs_url=docs_url(path.docs),
             )
             for path in (REGISTER.path(path_id) for path_id in row.paths)
         ],

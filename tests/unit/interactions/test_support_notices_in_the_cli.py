@@ -820,13 +820,13 @@ class TestTheNoticeOfAScanInAChildProcess:
         assert sr.REGISTER.row(CPU).message in _one_line(result.stderr), result.stderr
         assert_the_planted_scan_ran_to_its_end(result)
 
-    def test_today_polars_is_loaded_before_the_reason_is_printed(self, tmp_path):
+    def test_the_reason_is_on_stderr_before_polars_is_imported(self, tmp_path):
         """A processor below polars' runtime can end the process at the import, so
-        the text should come first. It does not today: the marker, which the plant
-        writes when polars is first looked up, is the first line on stderr although
-        the plant's own load is in the scan's mode, which runs after the start check.
-        This pins that order. When the program loads polars after the check, this
-        fails, and the comparison is flipped."""
+        the text has to come first. The plant writes a marker line to stderr when
+        polars is first looked up, and its own load is in the scan's mode, which
+        runs after the start check, so the run writes the marker once. The reason is
+        on stderr and the marker comes after it: nothing before the start check
+        looks polars up."""
         plant = _plant(
             tmp_path, reading(cpu_level="compat-only"), polars=POLARS_IN_THE_MODE
         )
@@ -838,15 +838,16 @@ class TestTheNoticeOfAScanInAChildProcess:
         reason = sr.REGISTER.row(CPU).message
         assert reason in err, result.stderr
         assert err.count(POLARS_IMPORT_MARKER) == 1, result.stderr
-        assert err.index(POLARS_IMPORT_MARKER) < err.index(reason), result.stderr
+        assert err.index(reason) < err.index(POLARS_IMPORT_MARKER), result.stderr
 
     def test_control_a_polars_import_before_the_check_is_read_as_before_the_text(
         self, tmp_path
     ):
         """A load the plant makes as the scan module is imported, which is before the
-        start check, puts the marker first. Today the program's own load gives the
-        same order, so this case does not tell the two apart; it is the one that
-        keeps the marker first once the case above reads the reason first."""
+        start check, puts the marker first. This is the control of the case above:
+        it shows that the comparison of the two lines fails when polars is loaded
+        before the check, so the case above passes only because the program loads
+        it later."""
         plant = _plant(
             tmp_path, reading(cpu_level="compat-only"), polars=POLARS_AT_STARTUP
         )

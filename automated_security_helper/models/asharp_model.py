@@ -1015,11 +1015,13 @@ _THIS_MACHINE_PATH_KINDS = frozenset({"same-os", "container", "wsl"})
 #: the ``C://`` of ``C://Users/alice`` is a drive and stays in.
 #:
 #: Two separators in a row start a share or a doubled root whatever they are, slash or
-#: backslash in any mix, and however many, unless a colon comes before them: that is
-#: the ``//`` of a URL (``https://host/x``, ``s3://bucket/key``) and what follows it
-#: is the URL's. A protocol-relative URL (``//cdn.example/lib.js``) has the shape of a
-#: share and is refused with the shares. A letter before a colon is a drive only when
-#: it stands alone: the ``u`` that ends ``ubuntu:22.04`` and the ``s`` that ends
+#: backslash in any mix, and however many, unless a colon comes before them and they
+#: are all slashes: that is the ``//`` of a URL (``https://host/x``,
+#: ``s3://bucket/key``) and what follows it is the URL's. A run that holds a
+#: backslash is no URL's, so a colon does not exempt it (``:/\host``, ``:\/host``,
+#: ``:\\\host``). A protocol-relative URL (``//cdn.example/lib.js``) has the shape of
+#: a share and is refused with the shares. A letter before a colon is a drive only
+#: when it stands alone: the ``u`` that ends ``ubuntu:22.04`` and the ``s`` that ends
 #: ``polars:runtime-32`` follow a word character, so no token starts there.
 #:
 #: The drive in an extended-length path follows a backslash, which is never the start
@@ -1038,7 +1040,9 @@ _LOCAL_PATH = re.compile(
     (?<![\w/.\\~-])              # the start of a token
     (?:
         /[\w.~+@%-]              # /home/alice
-      | (?<!:)[/\\]{2,}[\w.?$]   # //server/share, //home/alice, /\server; not https://
+        # Two separators or more: //server/share, //var/log, /\server. After a colon
+        # only a run that holds a backslash matches; a URL's :// is slashes alone.
+      | (?:(?<!:)|(?<=:)(?=[/\\]*\\))[/\\]{2,}[\w.?$]
       | ~(?:[/\\]|[A-Za-z_])     # ~/.cache or ~alice
       | [A-Za-z]:[\\/]           # C:\Users or c:/work
       | [A-Za-z]:[\w.~$%@+-]     # C:Users, relative to the drive's own directory
@@ -1158,10 +1162,25 @@ class UpgradePathNotice(StrippedRecordModel):
             ),
         ),
     ]
+    docs_url: Annotated[
+        str | None,
+        Field(
+            default=None,
+            description=(
+                "The address of that section, written by the run that built the "
+                "notice from docs and its documentation site, for a reader of the "
+                "results who cannot follow docs. Null in results written before "
+                "the field existed. Nothing checks it against a site, so a reader "
+                "must not follow it from results it did not write."
+            ),
+        ),
+    ] = None
 
-    @field_validator("id", "summary", "docs", mode="after")
+    @field_validator("id", "summary", "docs", "docs_url", mode="after")
     @classmethod
-    def _hold_no_local_path(cls, value: str, info: ValidationInfo) -> str:
+    def _hold_no_local_path(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is None:
+            return value
         return _refuse_a_local_path(str(info.field_name), value)
 
     @field_validator("id", mode="after")
@@ -1187,6 +1206,11 @@ class SupportNotice(StrippedRecordModel):
     the run matched. It carries tokens, ids and public sentences, never a host name, a
     user name or a path on the machine that wrote it, and never the command the CLI
     builds for an upgrade path: results are shared.
+
+    ``docs`` is the register's page and section, and the reports build their link from
+    it alone. ``docs_url`` is that section's address as the run that wrote the notice
+    built it, for a reader of the results who cannot follow a repository path. It is a
+    record and is never trusted when a notice is read back.
     """
 
     # Only these fields are kept, as for UpgradePathNotice.
@@ -1304,6 +1328,21 @@ class SupportNotice(StrippedRecordModel):
             ),
         ),
     ]
+    docs_url: Annotated[
+        str | None,
+        Field(
+            default=None,
+            description=(
+                "The address of the documentation section that explains the row, "
+                "written by the run that built the notice from docs and its "
+                "documentation site, for a reader of the results who cannot follow "
+                "docs. Null in results written before the field existed. Nothing "
+                "checks it against a site, so a reader must not follow it from "
+                "results it did not write: the reports build their own link from "
+                "docs."
+            ),
+        ),
+    ] = None
     paths: Annotated[
         List[UpgradePathNotice],
         Field(
@@ -1318,7 +1357,15 @@ class SupportNotice(StrippedRecordModel):
     ]
 
     @field_validator(
-        "id", "scope", "dimension", "message", "polyfill", "found", "docs", mode="after"
+        "id",
+        "scope",
+        "dimension",
+        "message",
+        "polyfill",
+        "found",
+        "docs",
+        "docs_url",
+        mode="after",
     )
     @classmethod
     def _hold_no_local_path(cls, value: str | None, info: ValidationInfo) -> str | None:

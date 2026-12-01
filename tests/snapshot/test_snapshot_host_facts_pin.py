@@ -24,7 +24,7 @@ import pytest
 from automated_security_helper.base.support_register import REFERENCE_FACTS
 from automated_security_helper.utils import host_facts
 from automated_security_helper.utils.host_facts import Sources
-from tests.unit.utils.test_host_facts import SKYLAKE_FLAGS, cpuinfo, linux_host
+from tests.utils.host_fact_plants import SKYLAKE_FLAGS, cpuinfo, linux_host
 
 pytestmark = pytest.mark.unit
 

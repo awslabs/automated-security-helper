@@ -9,8 +9,6 @@ import json
 import re
 from typing import Dict, Iterable, List, Any, Sequence, TYPE_CHECKING, get_args
 
-import polars as pl
-
 from automated_security_helper.base.support_register import DOCS_PAGE
 from automated_security_helper.models.flat_vulnerability import (
     FlatVulnerability,
@@ -30,6 +28,8 @@ from automated_security_helper.models.asharp_model import (
 )
 
 if TYPE_CHECKING:
+    import polars as pl
+
     from automated_security_helper.models.asharp_model import AshAggregatedResults
 from automated_security_helper.core.constants import (
     ASH_DEFAULT_SEVERITY_LEVEL,
@@ -558,7 +558,7 @@ def _severity_level(severity: Any) -> str:
     return str(severity or "UNKNOWN").lower()
 
 
-def _add_level_counts(counts: Dict[str, int], graded: pl.DataFrame) -> None:
+def _add_level_counts(counts: Dict[str, int], graded: "pl.DataFrame") -> None:
     """Add the unsuppressed findings of *graded* to *counts* by severity bucket."""
     for level, found in active_level_counts(graded):
         counts[level] = counts.get(level, 0) + found
@@ -952,6 +952,8 @@ class ReportContentEmitter:
         the title as a row does. This is presentation only: the exit policy never
         reads it.
         """
+        import polars as pl
+
         from automated_security_helper.core.unified_metrics import coverage_shortfalls
         from automated_security_helper.utils.content_db_staleness import (
             scanners_in_error_for_a_stale_database,
@@ -1230,7 +1232,7 @@ class ReportContentEmitter:
         vulns: List[FlatVulnerability],
         *,
         grade_actionable: Sequence[bool] | None = None,
-    ) -> pl.DataFrame:
+    ) -> "pl.DataFrame":
         """The findings as a frame of severity bucket and yes/no gradings.
 
         Each finding's grading is one lookup against the model's recorded

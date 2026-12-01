@@ -23786,7 +23786,7 @@
       "type": "object"
     },
     "SupportNotice": {
-      "description": "A configuration this run met that ASH supports only through a polyfill, with a\nloss, or not at all, with the upgrade paths on offer.\n\nBuilt from a row of the support register (base/support_register.py) and the facts\nthe run matched. It carries tokens, ids and public sentences, never a host name, a\nuser name or a path on the machine that wrote it, and never the command the CLI\nbuilds for an upgrade path: results are shared.",
+      "description": "A configuration this run met that ASH supports only through a polyfill, with a\nloss, or not at all, with the upgrade paths on offer.\n\nBuilt from a row of the support register (base/support_register.py) and the facts\nthe run matched. It carries tokens, ids and public sentences, never a host name, a\nuser name or a path on the machine that wrote it, and never the command the CLI\nbuilds for an upgrade path: results are shared.\n\n``docs`` is the register's page and section, and the reports build their link from\nit alone. ``docs_url`` is that section's address as the run that wrote the notice\nbuilt it, for a reader of the results who cannot follow a repository path. It is a\nrecord and is never trusted when a notice is read back.",
       "properties": {
         "behavior": {
           "description": "What ASH did where the row matched: continues, skips-scanner, scanner-missing, scanner-error or refuses.",
@@ -23811,6 +23811,19 @@
           "minLength": 1,
           "title": "Docs",
           "type": "string"
+        },
+        "docs_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The address of the documentation section that explains the row, written by the run that built the notice from docs and its documentation site, for a reader of the results who cannot follow docs. Null in results written before the field existed. Nothing checks it against a site, so a reader must not follow it from results it did not write: the reports build their own link from docs.",
+          "title": "Docs Url"
         },
         "facts": {
           "additionalProperties": {
@@ -26375,6 +26388,19 @@
           "minLength": 1,
           "title": "Docs",
           "type": "string"
+        },
+        "docs_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The address of that section, written by the run that built the notice from docs and its documentation site, for a reader of the results who cannot follow docs. Null in results written before the field existed. Nothing checks it against a site, so a reader must not follow it from results it did not write.",
+          "title": "Docs Url"
         },
         "group": {
           "description": "this-machine for a path that changes the machine the scan runs on (a reinstall, a container, WSL), elsewhere for a path that moves the scan to another machine, another operating system or a CI runner.",
