@@ -952,17 +952,32 @@ def test_load_destinations_reads_the_registry_without_importing_it(tmp_path):
 # Rendering and writing: a planted tree
 # ---------------------------------------------------------------------------
 
-README_TEXT = textwrap.dedent(
+#: A template and the page rendered from it differ outside the markers, wherever the
+#: template has a placeholder (the doubled braces are the f-string's), and share the block.
+README_TEMPLATE_TEXT = textwrap.dedent(
     f"""\
     # Project
 
-    Hand-written intro.
+    Hand-written intro for release {{{{VERSION}}}}.
 
     <!-- BEGIN generated: support/things.readme ({GENERATOR}) -->
     stale
     <!-- END generated: support/things.readme -->
 
-    Hand-written outro.
+    Hand-written outro for release {{{{VERSION}}}}.
+    """
+)
+README_PAGE_TEXT = textwrap.dedent(
+    f"""\
+    # Project
+
+    Hand-written intro for release 1.2.3.
+
+    <!-- BEGIN generated: support/things.readme ({GENERATOR}) -->
+    stale
+    <!-- END generated: support/things.readme -->
+
+    Hand-written outro for release 1.2.3.
     """
 )
 GUIDE_TEXT = textwrap.dedent(
@@ -993,8 +1008,8 @@ GUIDE_BLOCK = {
 def planted_tree(tmp_path):
     root = tmp_path / "tree"
     for rel, text in (
-        ("README.md.template", README_TEXT),
-        ("README.md", README_TEXT),
+        ("README.md.template", README_TEMPLATE_TEXT),
+        ("README.md", README_PAGE_TEXT),
         ("docs/content/guide.md", GUIDE_TEXT),
     ):
         path = root / rel
@@ -1033,6 +1048,20 @@ def tree_files(root):
         root / "docs/content/guide.md",
         root / SUPPORT_PAGE,
     ]
+
+
+def the_block(text, name=README_BLOCK["block"]):
+    """The block called ``name`` in ``text``, as the blocks library reads it."""
+    found = blocks_library().parse_blocks(text, "planted")
+    (block,) = [block for block in found if block.name == name]
+    return block
+
+
+def outside_the_markers(text, name=README_BLOCK["block"]):
+    """``text`` without the block called ``name`` and the two marker lines around it."""
+    block = the_block(text, name)
+    lines = text.split("\n")
+    return "\n".join(lines[: block.begin] + lines[block.end + 1 :])
 
 
 def delimiter(headers):
@@ -1112,14 +1141,31 @@ def test_the_first_write_names_every_file_it_wrote(tmp_path):
 
 
 @pytest.mark.unit
-def test_a_template_and_its_page_get_the_same_block_bytes(tmp_path):
+def test_a_template_and_its_page_get_the_same_block_bytes_and_keep_their_own_text(
+    tmp_path,
+):
+    """Only the block is shared: the page is not made from the template's bytes.
+
+    The two files differ outside the markers, as a page differs from its template where
+    the template has a placeholder, so a generator that wrote the template over the page
+    would change the page's own text, and a whole-file comparison could not tell.
+    """
     g = gen()
     root = planted_tree(tmp_path)
-    render_and_write(g, root)
+    assert outside_the_markers(README_TEMPLATE_TEXT) != outside_the_markers(
+        README_PAGE_TEXT
+    )
+    _matrices, _registry, rendering = render_and_write(g, root)
     template = (root / "README.md.template").read_text(encoding="utf-8")
     page = (root / "README.md").read_text(encoding="utf-8")
-    assert template == page
-    assert "stale" not in template and "[`alpha`](docs/content/reference" in template
+    # What is outside the markers is each file's own, byte for byte.
+    assert outside_the_markers(template) == outside_the_markers(README_TEMPLATE_TEXT)
+    assert outside_the_markers(page) == outside_the_markers(README_PAGE_TEXT)
+    # What is inside them is the same bytes in both, and is what the generator rendered.
+    rendered = rendering.blocks["README.md.template"][README_BLOCK["block"]]
+    assert list(the_block(template).body) == list(the_block(page).body) == rendered
+    for text in (template, page):
+        assert "stale" not in text and "[`alpha`](docs/content/reference" in text
 
 
 @pytest.mark.unit
@@ -1156,6 +1202,34 @@ def test_a_hand_edit_inside_a_block_fails_the_check_and_prints_the_diff(
     err = capsys.readouterr().err
     assert "support/things.docs" in err and "edited" in err
     assert "edited" in guide.read_text(encoding="utf-8"), "a check never writes"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "edited,other",
+    [("README.md", "README.md.template"), ("README.md.template", "README.md")],
+)
+def test_a_hand_edit_inside_either_file_of_a_template_pair_fails_the_check_naming_it(
+    tmp_path, capsys, edited, other
+):
+    """The page is held to its block as well as the template it is rendered from."""
+    g = gen()
+    root = planted_tree(tmp_path)
+    matrices, registry, rendering = render_and_write(g, root)
+    assert g.check_all(root, rendering) == []
+    path = root / edited
+    path.write_text(
+        path.read_text(encoding="utf-8").replace("| alpha |", "| edited |", 1),
+        encoding="utf-8",
+    )
+    named = f"{edited}: block `{README_BLOCK['block']}` differs"
+    failures = g.check_all(root, rendering)
+    assert [f for f in failures if f.startswith(named) and "edited" in f], failures
+    assert not [f for f in failures if f.startswith(f"{other}:")], failures
+    assert g.run(root, matrices, registry, check=True) == 1
+    err = capsys.readouterr().err
+    assert named in err and "edited" in err
+    assert "edited" in path.read_text(encoding="utf-8"), "a check never writes"
 
 
 @pytest.mark.unit
