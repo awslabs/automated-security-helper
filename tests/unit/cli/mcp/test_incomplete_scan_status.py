@@ -32,6 +32,7 @@ on a tree without it they fail on the status they assert, not on an import.
 from __future__ import annotations
 
 import asyncio
+import re
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 from unittest.mock import patch
@@ -644,3 +645,100 @@ class TestWorkspaceProjectsFollowTheSameRule:
             {"scanner": "bandit", "reason": reason}
         ]
         assert entry.coverage["unevaluated_rules"] == []
+
+
+def _coverage_keys() -> list[str]:
+    """Every coverage key a results document carries, read from the code.
+
+    ``result_filters._COVERAGE_KEYS`` is the one definition of them:
+    ``coverage_complete`` and the gap keys, the list the summary and minimal views
+    keep.
+    """
+    from automated_security_helper.core.resource_management.result_filters import (
+        _COVERAGE_KEYS,
+    )
+
+    return list(_COVERAGE_KEYS)
+
+
+async def _served_description(tool: str) -> str:
+    """The description ``tools/list`` serves for *tool*.
+
+    Read from the in-process registry and serialized as the transport does, the
+    way test_mcp_wire_golden_in_process.py reads the surface it compares.
+    """
+    from automated_security_helper.cli.mcp_server import mcp
+
+    for entry in await mcp.list_tools():
+        wire = entry.model_dump(by_alias=True, mode="json", exclude_none=True)
+        if wire.get("name") == tool:
+            return wire.get("description") or ""
+    raise AssertionError(f"the server lists no tool named {tool!r}")
+
+
+def _names(description: str, key: str) -> bool:
+    """Whether *description* names *key*: in backticks, or as the label of a
+    ``- key:`` bullet, which is how get_scan_progress lists the keys it returns.
+
+    A longer name that contains the key, or the key as a bare word in a
+    sentence, does not name it.
+    """
+    in_backticks = f"`{key}`" in description
+    as_bullet = re.search(rf"^\s*- {re.escape(key)}:", description, re.MULTILINE)
+    return in_backticks or as_bullet is not None
+
+
+def _unnamed(description: str, keys: list[str]) -> list[str]:
+    """The *keys* that *description* does not name, in the order given."""
+    return [key for key in keys if not _names(description, key)]
+
+
+class TestTheToolDescriptionsNameEveryCoverageKey:
+    """get_scan_results and get_scan_progress return the same coverage keys, so
+    each description has to name every one of them: a client that reads only the
+    descriptions then learns every gap a response can report.
+
+    The keys come from the code, never from a docstring. The control runs the
+    same check on descriptions with one key left out, so the check is known to
+    fail.
+    """
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tool", ["get_scan_results", "get_scan_progress"])
+    async def test_the_description_names_every_coverage_key(self, tool):
+        keys = _coverage_keys()
+        description = await _served_description(tool)
+        assert keys, "the code names no coverage keys"
+        assert description, f"{tool} is served without a description"
+
+        unnamed = _unnamed(description, keys)
+
+        assert not unnamed, (
+            f"{tool}'s description does not name {unnamed}, which its response "
+            "carries. Name each one in backticks."
+        )
+
+    @pytest.mark.parametrize(
+        "form",
+        ["The response carries `{key}`.", "    - {key}: what it holds."],
+        ids=["backticks", "bullet"],
+    )
+    def test_the_check_fails_for_a_description_with_one_key_removed(self, form):
+        """Control: the check can fail.
+
+        A description that names every key, in the form under test, passes. The
+        same description with one key left out fails, and names that key alone.
+        A longer name that contains a key, and the bare word, name nothing.
+        """
+        keys = _coverage_keys()
+        assert keys
+
+        def describing(names):
+            return "\n".join(form.format(key=name) for name in names)
+
+        assert _unnamed(describing(keys), keys) == []
+        for removed in keys:
+            others = [key for key in keys if key != removed]
+            assert _unnamed(describing(others), keys) == [removed]
+        first = keys[0]
+        assert _unnamed(f"`{first}_x` and {first}", [first]) == [first]
