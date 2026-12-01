@@ -428,7 +428,9 @@ over the network on their own:
   HTTPS), and has no setting that stops it, so ASH passes `trivy --misconfig-scanners` with
   trivy's own default list minus `terraform`. If that list cannot be read from
   `trivy repository --help` (`trivy fs --help` for trivy), trivy's misconfiguration
-  checks are skipped offline. checkov still checks Terraform. Any `git` a tool runs offline gets
+  checks are skipped offline, and each report says so in an error-level notification
+  (`ASH-TRIVY-MISCONFIG-NOT-RUN`), so the run exits 1 as incomplete. checkov still
+  checks Terraform when it is in the run. Any `git` a tool runs offline gets
   `GIT_ALLOW_PROTOCOL=file`, so it reaches no remote.
 - npm-audit runs no audit, because npm, pnpm and yarn audit only against the package
   registry's advisory service: offline `npm audit --offline` reported no advisories for
