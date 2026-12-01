@@ -17,8 +17,13 @@ This gate reads the source (no polars import, no ASH import) and asserts:
 * the only modules in the package with a module-scope ``import polars`` are the
   ones on :data:`MODULE_SCOPE_ALLOWLIST`, each with its reason;
 * no module in the import closure of ``models/core.py`` has one;
-* the closure of ``config/ash_config.py`` loads polars only through the modules
-  named on :data:`CONFIG_CLOSURE_EAGER` (none today).
+* no module in the import closure of ``config/ash_config.py`` has one, except the
+  modules named on :data:`CONFIG_CLOSURE_EAGER` (none today);
+* a fresh interpreter that imports ``models/core.py`` has not loaded polars, and
+  neither has one that imports ``config/ash_config.py``. The source walk follows
+  the imports a module states by name; the config layer also reaches the builtin
+  plugin packages by dotted name (``resolve_ref``), and a real import in a fresh
+  interpreter is what shows whether any of them loads polars.
 
 The walker is itself checked against planted positives: a source with a
 module-scope import must be flagged, so a walker that stopped looking would
@@ -45,34 +50,21 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[3] / PACKAGE
 
 #: Modules that import polars at module scope, and why that is accepted. A
 #: module added here needs a reason; a module whose import moves into a function
-#: comes off.
+#: comes off. A module that plugin discovery imports (every builtin reporter,
+#: scanner, converter and event handler, on every ASH invocation) is not listed:
+#: the fresh-interpreter case on ``config/ash_config.py`` below fails while one of
+#: them imports polars at module scope.
 MODULE_SCOPE_ALLOWLIST: Dict[str, str] = {
-    f"{PACKAGE}.plugin_modules.ash_builtin.reporters._junitxml_frame": (
-        "reporter helper, loaded when the JUnit reporter runs"
-    ),
-    f"{PACKAGE}.plugin_modules.ash_builtin.reporters._report_frames": (
-        "reporter helper, loaded when a report emitter runs"
-    ),
-    f"{PACKAGE}.plugin_modules.ash_builtin.reporters.gitlab_cyclonedx_reporter": (
-        "reporter plugin, loaded at plugin discovery"
-    ),
-    f"{PACKAGE}.plugin_modules.ash_builtin.reporters.ocsf_reporter": (
-        "reporter plugin, loaded at plugin discovery"
-    ),
-    f"{PACKAGE}.plugin_modules.ash_builtin.reporters.report_content_emitter": (
-        "reporter base for the report emitters, loaded with them"
-    ),
     f"{PACKAGE}.utils.finding_diff": "loaded on the diff and baseline commands' paths",
     f"{PACKAGE}.utils.finding_trend": "loaded on the trend command's path",
     f"{PACKAGE}.utils.sbom_merge": "loaded on the SBOM merge path",
 }
 
 #: Modules whose module-scope polars import is reachable from
-#: ``config/ash_config.py``. The reporters' config classes no longer pull a
-#: reporter that imports polars into the config layer, so the set is empty: a
-#: module-scope polars import that becomes reachable from the config layer
-#: again fails this gate and is either moved into a function or listed here
-#: with the reason it must load with the config.
+#: ``config/ash_config.py`` by a static import, and accepted there. None is, so
+#: the set is empty: a module-scope polars import that becomes reachable from the
+#: config layer fails this gate and is either moved into a function or listed
+#: here with the reason it must load with the config.
 CONFIG_CLOSURE_EAGER: Set[str] = set()
 
 
@@ -275,7 +267,7 @@ def test_the_models_import_closure_does_not_load_polars():
     assert eager_polars_modules(closure) == set()
 
 
-def test_the_named_reporters_are_allowlisted_modules():
+def test_the_modules_named_for_the_config_layer_are_allowlisted():
     assert CONFIG_CLOSURE_EAGER <= set(MODULE_SCOPE_ALLOWLIST)
 
 
@@ -297,27 +289,25 @@ def test_importing_the_models_loads_no_polars_in_a_fresh_interpreter():
     assert result.returncode == 0, result.stderr[-2000:]
 
 
-def test_the_config_layer_loads_polars_only_through_the_named_reporters():
+def test_the_config_layer_loads_polars_through_no_reporter():
+    """No module that ``config/ash_config.py`` imports by name, directly or not,
+    imports polars at module scope. The plugin packages it reaches by dotted name
+    are covered by the fresh-interpreter case below."""
     closure = import_closure(f"{PACKAGE}.config.ash_config")
     assert f"{PACKAGE}.models.core" in closure
     assert eager_polars_modules(closure) == CONFIG_CLOSURE_EAGER
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "the config layer loads polars today. config/ash_config.py builds its plugin "
-        "sections at import, resolve_ref imports plugin_modules/ash_builtin, whose "
-        "__init__ loads every builtin plugin, and reporters/__init__.py imports "
-        "gitlab_cyclonedx_reporter.py, which imports polars at module scope. The scan "
-        "command imports this layer first (cli/scan.py), so polars loads before the "
-        "start check prints its reason. The static walk above cannot see it, because "
-        "resolve_ref imports by name. When the reporters load polars lazily this "
-        "passes, the strict marker fails the run, and the marker comes off."
-    ),
-)
 def test_importing_the_config_layer_loads_no_polars_in_a_fresh_interpreter():
+    """A fresh interpreter that imports ``config/ash_config.py`` has not loaded polars.
+
+    ``config/ash_config.py`` builds its plugin sections at import, and
+    ``resolve_ref`` imports each plugin's config class by dotted name, which loads
+    every builtin plugin package. The source walk above follows only the imports a
+    module states by name, so a real import is what shows whether one of those
+    packages loads polars. The scan command imports this layer before its start
+    check, so polars has to stay out of it.
+    """
     code = importing_this_checkout(
         "import sys; import automated_security_helper.config.ash_config; "
         "assert 'polars' not in sys.modules, 'polars loaded with config.ash_config'"
