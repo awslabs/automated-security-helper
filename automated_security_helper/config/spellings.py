@@ -77,14 +77,12 @@ from automated_security_helper.config import command_names
 from automated_security_helper.models import spelling_table
 
 # The table, and the rules a model reads from it, are in the models package, which
-# this one imports and not the other way round. Re-exported: this module is where
-# callers have always imported them from.
+# this one imports and not the other way round. The rules are re-exported: this
+# module is where callers have always imported them from. The table is not, and
+# neither are that package's private helpers: a second binding of ``ROWS`` takes a
+# patch and answers no reader, so the table is read as ``spelling_table.ROWS``.
 from automated_security_helper.models.spelling_table import (
-    ROWS as ROWS,
     SpellingRow as SpellingRow,
-    _alias_strings as _alias_strings,
-    _import_model as _import_model,
-    _without as _without,
     check_spellings as check_spellings,
     deprecation_message as deprecation_message,
     disagreement_message as disagreement_message,
@@ -265,7 +263,7 @@ def field_spellings(model: type[BaseModel], name: str) -> Tuple[str, ...]:
     if info is not None:
         if info.alias:
             spellings.append(info.alias)
-        spellings.extend(_alias_strings(info.validation_alias))
+        spellings.extend(spelling_table._alias_strings(info.validation_alias))
     for row in rows_for(model):
         if row.canonical == name:
             spellings.extend(row.old)
