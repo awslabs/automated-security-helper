@@ -12,7 +12,8 @@ That holds through the section of a scanner ASH ships whose manifest gives no
 typed section (guarddog's). The loader's fold of a file and its as-written view
 read such a section as the scanner's own config class, which imports its module
 and registers the scanner, as lint does. The removal check reads no such
-section: an old spelling in it is left to the plugin's own model.
+section: an old spelling in it is left to the plugin's own model, which reads it
+as the canonical key at every release (the last test below pins that).
 
 Each test watches the modules and the scanners of a fresh interpreter, so it
 starts a child Python and is an integration test: it runs with
@@ -113,6 +114,40 @@ print("agreed")
 )
 
 
+#: What a config override of guarddog's excluded paths becomes when a scan builds
+#: the scanner. ``apply_config_overrides`` checks the override and leaves the section
+#: as it was written, with no fold and no import. ``get_plugin_config`` hands that
+#: dict to the scanner's constructor (``scan_phase``), which validates it as the
+#: scanner's own config class, whose ``excluded_paths`` are ``IgnorePathWithReason``
+#: entries: the entry model reads the old key as ``expires`` (``check_spellings``,
+#: ``renamed_field``). The release is set before anything reads it.
+_DOWNSTREAM = """
+import sys
+import automated_security_helper
+
+automated_security_helper.__version__ = %(version)r
+
+from automated_security_helper.config.ash_config import AshConfig
+from automated_security_helper.config.resolve_config import apply_config_overrides
+
+config = apply_config_overrides(AshConfig(), [%(override)r])
+imported = [m for m in sys.modules if "ash_guarddog_plugins" in m]
+assert not imported, imported
+
+section = config.get_plugin_config("scanner", "guarddog")
+written = section["options"]["excluded_paths"][0]
+assert written.get(%(key)r) == "2099-01-01", written
+
+from automated_security_helper.plugin_modules.ash_guarddog_plugins.guarddog_scanner import (
+    GuardDogScannerConfig,
+)
+
+(entry,) = GuardDogScannerConfig.model_validate(section).options.excluded_paths
+assert "expiration" not in entry.model_dump(), entry.model_dump()
+print(entry.path, entry.expires)
+"""
+
+
 def _run(driver: str, tmp_path: Path) -> "subprocess.CompletedProcess[str]":
     return subprocess.run(  # nosec B603 - fixed argv: this interpreter, literal probe
         [sys.executable, "-c", importing_this_checkout(driver)],
@@ -147,3 +182,24 @@ def test_the_fold_and_its_written_view_read_guarddogs_section_alike(
 
     assert result.returncode == 0, result.stderr[-2000:]
     assert result.stdout.strip().endswith("agreed")
+
+
+@pytest.mark.parametrize("version", ["3.99.0", "4.0.0"], ids=["live", "removal"])
+@pytest.mark.parametrize("key", ["expires", "expiration"])
+def test_an_override_in_guarddogs_section_is_read_by_the_scanners_own_config(
+    tmp_path: Path, version: str, key: str
+) -> None:
+    """The removal check leaves guarddog's section to the scanner's own model, so an
+    excluded path an override writes under the old key is not refused at the release
+    that removes it, and it is not lost: the scanner's config reads the key as the
+    entry's ``expires``, the same as the canonical key, at every release. Applying
+    the override imports nothing."""
+    entries = [{"path": "tests/", "reason": "reviewed", key: "2099-01-01"}]
+    override = "scanners.guarddog.options.excluded_paths=" + json.dumps(entries)
+
+    result = _run(
+        _DOWNSTREAM % {"version": version, "override": override, "key": key}, tmp_path
+    )
+
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert result.stdout.strip().endswith("tests/ 2099-01-01")

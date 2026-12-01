@@ -292,7 +292,9 @@ def test_a_guarddog_override_is_applied_as_written_at_every_release(
     declares no field for it, and the reader does not read the section as the
     scanner's own config class: that imports the scanner's module. An excluded
     path in the old spelling is applied as written even at the removal release, and
-    the section holds the excluded path as the override wrote it."""
+    the section holds the excluded path as the override wrote it. The scanner's own
+    config class reads that key as the entry's ``expires`` at every release
+    (test_a_removal_check_imports_no_plugin.py)."""
     running(version)
 
     config = apply_config_overrides(AshConfig(), [_guarddog_override(key)])
