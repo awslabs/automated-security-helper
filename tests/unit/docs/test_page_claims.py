@@ -114,6 +114,11 @@ CLIENT_MARK = "(ASH, client-supplied config)"
 _LINK = re.compile(r"\[([^\[\]]*)\]\([^)\s]*\)")
 _FENCE = re.compile(r"^\s*(```|~~~)")
 _ANCHOR = re.compile(r"\{#[^}]*\}")
+#: A heading line: one to six ``#``, a space, then the title.
+_HEADING = re.compile(r"^#{1,6} (?P<title>.*)$")
+#: An explicit id at the end of a heading, as in ``## Title {#the-id}``. The attr_list
+#: extension gives such a heading that id and no other.
+_EXPLICIT_ID = re.compile(r"\{#(?P<id>[^}\s]+)[^}]*\}\s*$")
 
 
 def _code_root() -> Path:
@@ -179,10 +184,21 @@ def _heading_ids(text: str) -> Set[str]:
     out, spaces joined with hyphens.
     """
     ids: Set[str] = set()
+    fenced = False
     for line in text.splitlines():
-        if line.startswith("#"):
-            title = _ANCHOR.sub("", line.lstrip("#")).replace("`", "").strip().lower()
-            ids.add(re.sub(r"[^\w\- ]", "", title).replace(" ", "-"))
+        if _FENCE.match(line):
+            fenced = not fenced
+            continue
+        heading = None if fenced else _HEADING.match(line)
+        if heading is None:
+            continue
+        title = heading.group("title")
+        explicit = _EXPLICIT_ID.search(title)
+        if explicit is not None:
+            ids.add(explicit.group("id"))
+            continue
+        slug = _ANCHOR.sub("", title).replace("`", "").strip().lower()
+        ids.add(re.sub(r"[^\w\- ]", "", slug).replace(" ", "-"))
     return ids
 
 

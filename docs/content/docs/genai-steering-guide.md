@@ -1550,7 +1550,7 @@ ash --source-dir . --scanners detect-secrets --offline --no-progress
 | Exit code | Meaning |
 |-----------|---------|
 | 0 | No actionable findings, or the config does not fail on findings. |
-| 1 | The scan is incomplete: a scanner was MISSING or ended in ERROR, a converter failed, a plugin module that a config in the scanned tree named was dropped, a rule could not be evaluated, a content database was too old, or ASH itself failed. |
+| 1 | The scan is incomplete: a scanner was MISSING or ended in ERROR, a converter failed, a plugin module that a config in the scanned tree named was dropped, ASH left out a plugin class that is, or derives from, a class of a package that sends data off the host, a rule could not be evaluated, a content database was too old, or ASH itself failed. |
 | 2 | Actionable findings. |
 | 3 | The config is invalid. |
 | 4 | A workspace definition or workspace policy is invalid. |

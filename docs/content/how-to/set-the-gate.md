@@ -9,7 +9,7 @@ ASH decides the exit code from these conditions, in order, and stops at the firs
 | Order | Condition | Exit | Controlled by |
 |---|---|---|---|
 | 1 | The config does not validate | 3 | The config itself; ASH stops before scanning |
-| 2 | A selected scanner did not complete (ERROR, MISSING, or some targets not scanned), no scanner ran, a converter failed, or a plugin module named in a config in the scanned tree or a git checkout was dropped | 1 | `fail_on_incomplete_scanners`, on by default |
+| 2 | A selected scanner did not complete (ERROR, MISSING, or some targets not scanned), no scanner ran, a converter failed, a plugin module named in a config in the scanned tree or a git checkout was dropped, or ASH left out a plugin class that is, or derives from, a class of a package that sends data off the host | 1 | `fail_on_incomplete_scanners`, on by default |
 | 3 | A rule could not be evaluated, such as a cdk-nag rule that raised an error on a template | 1 | Always checked |
 | 4 | A content database is past its age bound | 1 | `content_db_staleness`, `fail` by default |
 | 5 | `fail_on_findings` is off | 0 | `fail_on_findings`, on by default |

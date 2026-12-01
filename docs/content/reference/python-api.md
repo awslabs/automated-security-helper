@@ -39,7 +39,7 @@ The scan also writes its usual output directory, here `.ash/ash_output` under th
 |---|---|
 | exit code 0 | returns an `AshAggregatedResults`, the model that `ash_aggregated_results.json` holds ([Output files](output-files.md)) |
 | actionable findings (exit code 2) | raises `SystemExit(2)`, with no results attached |
-| incomplete scan: a scanner MISSING, ERROR, or with lost targets, no scanner ran, a converter that lost inputs, a plugin module dropped from a config in the scanned tree, a rule that could not be evaluated, or a stale content database | raises `ScanIncompleteExit`, a `SystemExit` with code 1 whose `incompleteness` says why and whose `results` holds the model |
+| incomplete scan: a scanner MISSING, ERROR, or with lost targets, no scanner ran, a converter that lost inputs, a plugin module dropped from a config in the scanned tree, ASH left out a plugin class that is, or derives from, a class of a package that sends data off the host, a rule that could not be evaluated, or a stale content database | raises `ScanIncompleteExit`, a `SystemExit` with code 1 whose `incompleteness` says why and whose `results` holds the model |
 | other errors (exit code 1) | raises `SystemExit(1)` |
 | a configuration that cannot be used or is invalid, as for [`ash scan`](exit-codes.md#scan): a `config` path or an `ASH_CONFIG` that names no readable file, a config file that does not parse or does not validate, or an override that does not validate (exit code 3) | raises `SystemExit(3)` |
 | a scanner selection that selects nothing: no name in `scanners` matches a scanner, or every name in `scanners` is also in `exclude_scanners` (exit code 5) | raises `SystemExit(5)` before any scanner runs |

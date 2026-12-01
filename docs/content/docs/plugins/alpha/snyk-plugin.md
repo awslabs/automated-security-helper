@@ -76,8 +76,9 @@ to Snyk with your Snyk token, so only the operator running ASH can load it. A co
 file inside the scanned tree or any git checkout, such as the repository's own
 `.ash.yaml`, cannot: an `ash_plugin_modules` entry there that names the package, or
 a module inside it, is dropped with a warning, and the scan reports itself
-incomplete, naming the entry. A config an MCP client delivers with such an entry is
-refused whole under the server's default policy
+incomplete, naming the entry (with `fail_on_incomplete_scanners` on, the default). A
+config an MCP client delivers with such an entry is refused whole under the server's
+default policy
 ([What a delivered config cannot set](../../../how-to/mcp-server.md#what-a-delivered-config-cannot-set)).
 
 Load it with `--ash-plugin-modules`:
