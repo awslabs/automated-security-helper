@@ -67,7 +67,13 @@
   plugins and filters, set
   `scanners.detect-secrets.options.baseline_file` in your own settings to a
   baseline file outside the scanned tree and any git checkout that holds the
-  scan root, and leave `scan_settings.plugins_used` empty. With the scanner
+  scan root, and leave `scan_settings.plugins_used` empty. A baseline named
+  that way while `scan_settings.plugins_used` names plugins is reported too:
+  its plugins and filters are not loaded, because that plugin list takes
+  precedence, and a setup that used to log nothing now logs a warning on every
+  scan (an INFO line when nothing the baseline lists differs). To keep its
+  verification filter with those plugins, name that filter in
+  `scan_settings.filters_used` of your own settings. With the scanner
   sandbox on, ASH reads that file only when `sandbox.read_path_scanners` names
   `detect-secrets` and the file is inside one of your `sandbox.extra_read_paths`
   entries, both set through `--config-overrides` or a config file outside every
@@ -77,12 +83,19 @@
   any filter is listed there, detect-secrets' default filters no longer apply
   unless you list them too. A baseline the scan reads from an enclosing
   checkout (a monorepo's, reached through a link) writes its
-  `should_exclude_file` patterns relative to that checkout, so rewrite a copied
-  pattern to be relative to the scanned directory. Leave the verification
-  filter out of that copy: ASH never verifies candidates from a repository's
-  own files, only your own settings (a config file outside every checkout,
-  `ASH_CONFIG` or `--config-overrides`) may name it, and offline mode turns
-  verification off from every source. A scan that no longer skips the files a
+  `should_exclude_file` patterns relative to that checkout, so rewrite a
+  pattern you copy into your own `scan_settings.filters_used` to be relative to
+  the scanned directory; a pattern in a config file the repository carries is
+  matched relative to that checkout, like the baseline's own, and stays as it
+  is. A word list's relative `file_name` is read from the directory of the file
+  that names it, so a copy in your settings needs the absolute path when your
+  config file is not beside the baseline, and the warning gives it. Leave the
+  verification filter out of that copy: copying it turns verification on,
+  which sends each candidate secret to the service that issued it. ASH never
+  verifies candidates from a repository's own files, only your own settings (a
+  config file outside every checkout, `ASH_CONFIG` or `--config-overrides`) may
+  name it, and offline mode turns verification off from every source. A scan
+  that no longer skips the files a
   baseline's exclusions covered reads more of the tree, so a large tree can
   reach `scan_timeout` or `max_worker_output_mib`.
 - **`ash merge` records the merged run in the scan history.** With
