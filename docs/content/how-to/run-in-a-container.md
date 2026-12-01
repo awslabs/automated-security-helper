@@ -311,18 +311,25 @@ To sandbox each scanner, scan with `--mode local --sandbox <mode>`. `./ash` refu
 
 A `sandbox.mode` from a config file or `--config-overrides` is not refused, so one config
 file serves local and container scans. The scan inside the container gets
-`sandbox.mode=off` as its last override, and `ash scan --mode container` prints a notice
-on stderr that names the mode, such as `The per-scanner sandbox is not applied in
-container mode, so the container is the only boundary around the scanners.` followed by
-`Found: the scanner sandbox was asked for (bwrap, from sandbox.mode in a config file,
---config-overrides or the operator's config)`.
+`sandbox.mode=off` as its last override. When a sandbox was asked for,
+`ash scan --mode container` prints one notice on stderr before the container starts.
+`--quiet` and `--log-level` do not hide it. Its first line is `ASH: degraded
+configuration: The per-scanner sandbox is not applied in container mode, so the
+container is the only boundary around the scanners.` A `Found:` line names the modes
+asked for, such as `Found: the scanner sandbox was asked for (bwrap, from sandbox.mode
+in a config file, --config-overrides or the operator's config)`. The notice ends with
+the upgrade paths and `The scan continues.` The scan inside the container does not
+print the notice again. ASH also logs the notice to `ash.log` as one line and records it
+in the scan's results (`metadata.support_notices`), which the reports list.
 The mode can come from `--config-overrides`, the config file, a workspace project's
 config, or a trusted config whose mode applies under a repository's own: an operator
 `--config` under a workspace project's config, or `ASH_CONFIG` under an in-tree
-`--config`. When the host cannot resolve the config, ASH still warns about a mode that
-`--config-overrides` or the operator's config asks for. With no sandbox asked for, or
-with `--no-run`, it logs no warning. `./ash` and `Invoke-ASH` also give the scan inside
-`sandbox.mode=off` as its last override, and log no warning about it.
+`--config`. When the host cannot resolve the config, ASH still prints the notice for a
+mode that `--config-overrides` or the operator's config asks for. ASH prints no notice
+when no sandbox was asked for, with `--no-run`, with `--use-existing`, when `--phases`
+leaves out `scan`, or when the run is refused before it starts, for example because the
+config cannot be used. `./ash` and `Invoke-ASH` also give the scan inside
+`sandbox.mode=off` as its last override, and print no notice about it.
 
 ## Build and host your own image {#own-image}
 
