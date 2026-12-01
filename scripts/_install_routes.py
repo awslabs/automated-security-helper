@@ -61,7 +61,8 @@ from automated_security_helper.base.plugin_manifest import (
 from automated_security_helper.base.plugin_provisioning import tool_versions
 from automated_security_helper.core import constants
 from automated_security_helper.core.enums import RunMode
-from automated_security_helper.plugin_manifests import scanner_manifests
+from automated_security_helper.plugin_manifests import is_deprecated, scanner_manifests
+from automated_security_helper.plugins.enablement import manifest_loads_unnamed
 from automated_security_helper.utils import tool_downloads
 
 #: The header of the column the deploy scanner cells sit under. It is not a scanner
@@ -463,7 +464,7 @@ def _route(
         scanner=name,
         module=manifest.plugin_module,
         tier=manifest.tier,
-        builtin=manifest.default_enabled,
+        builtin=manifest_loads_unnamed(manifest),
         runtime_kind=kind,
         route=route,
         programs=programs,
@@ -677,7 +678,7 @@ def _availability(
             "has no operational_facets row)"
         )
     provision = env.provision
-    builtin = manifest.default_enabled
+    builtin = manifest_loads_unnamed(manifest)
     present = Status.AVAILABLE if builtin else Status.OPT_IN
 
     def row(status: Status, reason: str = "") -> ScannerAvailability:
@@ -843,7 +844,7 @@ def _plain(text: str) -> str:
 
 def _item(row: ScannerAvailability) -> str:
     notes = []
-    if row.tier is PluginTier.DEPRECATED:
+    if is_deprecated(row.tier):
         notes.append("deprecated")
     if row.status is Status.MISSING:
         reason = _plain(row.reason)

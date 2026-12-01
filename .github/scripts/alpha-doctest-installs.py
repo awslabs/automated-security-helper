@@ -38,8 +38,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from automated_security_helper.base.plugin_manifest import PluginTier
 from automated_security_helper.base.plugin_provisioning import normalize_distribution
+from automated_security_helper.plugin_manifests import is_alpha
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ROUTES = REPO_ROOT / "scripts" / "_install_routes.py"
@@ -194,7 +194,7 @@ def _check_named(table: str, name: str, manifests: Mapping[str, object]) -> None
     manifest = manifests.get(name)
     if manifest is None:
         raise PlanError(f"{table} names {name}, which has no manifest")
-    if manifest.tier is not PluginTier.ALPHA:
+    if not is_alpha(manifest.tier):
         raise PlanError(
             f"{table} names {name}, which is not an alpha scanner (the plan covers "
             "alpha scanners only)"
@@ -206,7 +206,7 @@ def _plan(regs, exempt, held, interim) -> list[PlanRow]:
     registers = routes.Registers.read() if regs is None else regs
     manifests = {m.name: m for m in registers.manifests}
     alpha = sorted(
-        (m for m in registers.manifests if m.tier is PluginTier.ALPHA),
+        (m for m in registers.manifests if is_alpha(m.tier)),
         key=lambda m: m.name,
     )
 

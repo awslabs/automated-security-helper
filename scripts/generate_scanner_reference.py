@@ -107,6 +107,7 @@ def _manifest_cells(plugin) -> tuple[str, str]:
     """
     from _plugin_reference import yes_no
     from automated_security_helper.plugin_manifests import manifest_for
+    from automated_security_helper.plugins.enablement import manifest_loads_unnamed
 
     manifest = manifest_for(plugin.name)
     if manifest is None:
@@ -115,7 +116,7 @@ def _manifest_cells(plugin) -> tuple[str, str]:
             "automated_security_helper/plugin_manifests/, so its tier and whether "
             "its module loads by default cannot be written; add one."
         )
-    return manifest.tier.value, yes_no(manifest.default_enabled)
+    return manifest.tier.value, yes_no(manifest_loads_unnamed(manifest))
 
 
 def _tier_list(tiers) -> str:

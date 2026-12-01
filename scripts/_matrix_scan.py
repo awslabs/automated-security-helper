@@ -796,12 +796,14 @@ class ScannerInput:
     ``os/arch`` pairs the facets say ASH downloads the tool for, and ``page`` is the
     repository-relative path of the scanner's own docs page, when it has one.
     ``targets`` are the ``TargetKind`` values of the scanner's targets row.
+    ``loads_unnamed`` is whether the scanner's module loads without being listed, as
+    ``plugins.enablement`` answers it for the scanner's manifest.
     """
 
     name: str
     tier: str
     superseded_by: str | None
-    default_enabled: bool
+    loads_unnamed: bool
     plugin_module: str
     provisionable: tuple[str, ...]
     refusals: Mapping[str, str | None]
@@ -1092,7 +1094,7 @@ def _row(scanner: ScannerInput, names: frozenset[str]) -> Row:
     }
     loads, module = (
         (LOADS, BUILT_IN)
-        if scanner.default_enabled
+        if scanner.loads_unnamed
         else (LOADS_WHEN_LISTED, f"`{scanner.plugin_module}`")
     )
     cells = {
@@ -1134,7 +1136,7 @@ def _loading_note(scanners: Sequence[ScannerInput]) -> str:
     """
     wordings = set()
     for scanner in scanners:
-        if scanner.default_enabled:
+        if scanner.loads_unnamed:
             continue
         try:
             wordings.add(LOADING_WORDING[scanner.tier])
@@ -1627,6 +1629,7 @@ def _read_scanner_inputs(docs_root: Path) -> list[ScannerInput]:
     from automated_security_helper.base.scanner_operational_facets import (
         declared_operational_facets,
     )
+    from automated_security_helper.plugins.enablement import manifest_loads_unnamed
 
     from _plugin_reference import discover
     from generate_scanner_reference import scanner_page
@@ -1655,9 +1658,10 @@ def _read_scanner_inputs(docs_root: Path) -> list[ScannerInput]:
     plan = read_doctest_facts(regs)
     inputs = []
     for manifest, cls, plugin in joined:
+        loads = manifest_loads_unnamed(manifest)
         page = scanner_page(
             types.SimpleNamespace(
-                builtin=manifest.default_enabled,
+                builtin=loads,
                 name=manifest.name,
                 package=manifest.plugin_module,
             ),
@@ -1668,7 +1672,7 @@ def _read_scanner_inputs(docs_root: Path) -> list[ScannerInput]:
                 name=manifest.name,
                 tier=manifest.tier.value,
                 superseded_by=manifest.superseded_by,
-                default_enabled=manifest.default_enabled,
+                loads_unnamed=loads,
                 plugin_module=manifest.plugin_module,
                 provisionable=tuple(facets[manifest.name].platforms.provisionable),
                 refusals=_refusals(cls, manifest.name),

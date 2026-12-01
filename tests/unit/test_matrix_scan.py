@@ -151,7 +151,7 @@ def scanner(name, tier="supported", **overrides):
         "name": name,
         "tier": tier,
         "superseded_by": None,
-        "default_enabled": True,
+        "loads_unnamed": True,
         "plugin_module": "automated_security_helper.plugin_modules.ash_builtin",
         "provisionable": (),
         "refusals": {"Linux": None, "Darwin": None, "Windows": None},
@@ -804,7 +804,7 @@ def test_the_offline_rows_follow_the_scanners_and_keep_their_own_anchors():
     inputs = [
         scanner("zed"),
         scanner("old", tier="deprecated", superseded_by="zed"),
-        scanner("alpha-one", tier="alpha", default_enabled=False),
+        scanner("alpha-one", tier="alpha", loads_unnamed=False),
         scanner("abc", page="docs/content/docs/plugins/builtin/abc.md"),
     ]
     offline = s.offline_matrix(inputs)

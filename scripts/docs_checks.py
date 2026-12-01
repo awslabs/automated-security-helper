@@ -9464,17 +9464,19 @@ def loads_problem(cell: str, config_cls: type) -> str | None:
     one its ``name`` default gives, whatever spelling a row used for the scanner. A
     plugin with no manifest has nothing for the cell to state."""
     from automated_security_helper.plugin_manifests import manifest_for
+    from automated_security_helper.plugins.enablement import manifest_loads_unnamed
 
     scanner = config_cls.model_fields["name"].default
     manifest = manifest_for(scanner)
     if manifest is None:
         return f"says {cell.strip()}, but no scanner manifest is named {scanner}"
-    expected = "yes" if manifest.default_enabled else "no"
+    loads = manifest_loads_unnamed(manifest)
+    expected = "yes" if loads else "no"
     if cell.strip().strip("`*").lower() == expected:
         return None
     return (
         f"says {cell.strip()}, but its manifest's default_enabled is "
-        f"`{str(manifest.default_enabled).lower()}`"
+        f"`{str(loads).lower()}`"
     )
 
 

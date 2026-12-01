@@ -1586,7 +1586,7 @@ def scanner(name, tier="supported", **overrides):
         "name": name,
         "tier": tier,
         "superseded_by": None,
-        "default_enabled": True,
+        "loads_unnamed": True,
         "plugin_module": "automated_security_helper.plugin_modules.ash_builtin",
         "provisionable": (),
         "refusals": {"Linux": None, "Darwin": None, "Windows": None},
@@ -1698,7 +1698,7 @@ def test_an_alpha_scanner_loads_only_when_its_module_is_listed():
         [
             scanner("bandit"),
             scanner(
-                "snyk-code", tier="alpha", default_enabled=False, plugin_module=module
+                "snyk-code", tier="alpha", loads_unnamed=False, plugin_module=module
             ),
         ]
     )
@@ -1719,7 +1719,7 @@ def opt_in(name, tier, **overrides):
     """A scanner of ``tier`` that does not load on its own, with a module to list."""
     module = f"automated_security_helper.plugin_modules.ash_{name.replace('-', '_')}"
     return scanner(
-        name, tier=tier, default_enabled=False, plugin_module=module, **overrides
+        name, tier=tier, loads_unnamed=False, plugin_module=module, **overrides
     )
 
 
@@ -1960,7 +1960,7 @@ def test_every_state_a_cell_uses_is_explained_in_the_notes():
                 refusals={"Linux": None, "Darwin": None, "Windows": "no build"},
                 enabled={"Linux": True, "Darwin": True, "Windows": False},
             ),
-            scanner("c", tier="alpha", default_enabled=False),
+            scanner("c", tier="alpha", loads_unnamed=False),
         ]
     )
     notes = "\n".join(matrix.notes)
