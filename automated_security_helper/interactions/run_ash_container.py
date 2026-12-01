@@ -5305,7 +5305,10 @@ def _assemble_run_command(
     # Both or neither, and not via the ASH_SHARD_* environment variables: this
     # command forwards only a fixed set of variables into the container, so a
     # matrix that set the env vars on the host would otherwise get an unsharded
-    # container scan while every job believed it was one shard of several.
+    # container scan while every job believed it was one shard of several. A
+    # workspace scan has none to forward: run_ash_scan refuses a shard with a
+    # workspace plan before it gets here (_refuse_a_shard_with_a_workspace), since
+    # the `workspace` subject takes neither option.
     if shard_index is not None and shard_count is not None:
         ash_args.extend(
             [

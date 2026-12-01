@@ -383,8 +383,10 @@
   told the reader to type a deprecated form (a workspace option with no workspace file,
   `auto` with none or several workspace files, a workspace folder that is the workspace
   root, a shard selection beside a workspace) now names the subjects, and its exit code
-  is unchanged. The container and Nix runs that ASH starts for a workspace scan call the
-  subject.
+  is unchanged. A shard selection beside a workspace is refused in every mode before
+  anything starts: a container or Nix run no longer hands the pair to the scan inside,
+  and a refused scan makes no output directory. The container and Nix runs that ASH
+  starts for a workspace scan call the subject.
 - **`ash scan fs --archive FILE` scans a zip of source code.** ASH checks the zip against
   its size, name and link rules, extracts it to a temporary directory that is removed
   when the command ends, and scans that directory. Results go to `.ash/ash_output` in

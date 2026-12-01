@@ -5020,7 +5020,9 @@ def _nix_inner_argv(opts: ScanOptions) -> List[str]:
     # pair (see the ScanOptions comment on shard_index), and it can refuse only
     # what reaches it. Forwarding the pair only when both were set turned a
     # caller's half pair into an unsharded whole scan that came back as a
-    # normal result.
+    # normal result. A workspace plan never reaches here with one: run_ash_scan
+    # refuses the pair first (_refuse_a_shard_with_a_workspace), because the
+    # `workspace` subject takes neither option.
     if opts.shard_index is not None:
         argv.extend(["--shard-index", str(opts.shard_index)])
     if opts.shard_count is not None:
@@ -6128,6 +6130,41 @@ def resolve_workspace_execution_config(
     raise ASHConfigSourceError(unparsed)
 
 
+#: What a workspace scan that is given a shard is refused with.
+_SHARD_WITH_A_WORKSPACE = (
+    "Sharding is not supported in workspace mode, and workspace mode "
+    "cannot silently ignore it: every shard would scan every project in "
+    "full and the merged report would count each finding once per shard. "
+    "Scan the workspace whole, or scan one project per job with "
+    "source_dir and shard that."
+)
+
+
+def _refuse_a_shard_with_a_workspace(opts: ScanOptions) -> None:
+    """Refuse a shard option on a workspace scan, in every mode.
+
+    The CLI refuses this combination with an operator-facing message (see
+    ``cli.scan._validate_shard_options``), so reaching here means a programmatic
+    caller passed both. Raised rather than ignored because ProjectScanSettings has
+    no shard fields, so ignoring is not a degraded mode -- it is every shard
+    scanning every project with every scanner, and a merge multiplying each
+    finding by the shard count. Nor is it handed on: the ``workspace`` subject that
+    a container or a Nix shell runs for a workspace scan leaves out the directory
+    options (``cli.scan_group.DIRECTORY_OPTIONS``), the shard pair among them, so
+    the scan inside would end in a usage error after the image was built or the
+    shell entered. RuntimeError rather than ShardSelectionError, which would
+    report a caller bug as though the operator's shard arguments were at fault;
+    theirs are fine, the combination is not.
+
+    ``run_ash_scan`` asks this before any mode starts, so a refused scan makes no
+    output directory and starts no container, shell or project.
+    :func:`build_project_scan_settings` asks it again for the MCP workspace tool,
+    which does not come through ``run_ash_scan``.
+    """
+    if opts.shard_index is not None or opts.shard_count is not None:
+        raise RuntimeError(_SHARD_WITH_A_WORKSPACE)
+
+
 def build_project_scan_settings(opts: ScanOptions) -> "ProjectScanSettings":
     """Build the per-project settings record a workspace run scans from.
 
@@ -6171,24 +6208,7 @@ def build_project_scan_settings(opts: ScanOptions) -> "ProjectScanSettings":
     """
     from automated_security_helper.workspace.execution import ProjectScanSettings
 
-    if opts.shard_index is not None or opts.shard_count is not None:
-        # Same reasoning as the missing-plan check above: the CLI refuses this
-        # combination with an operator-facing message (see
-        # cli.scan._validate_shard_options), so reaching here means a programmatic
-        # caller passed both. Raised rather than ignored because ProjectScanSettings
-        # has no shard fields, so ignoring is not a degraded mode -- it is every
-        # shard scanning every project with every scanner, and a merge multiplying
-        # each finding by the shard count. RuntimeError rather than
-        # ShardSelectionError, which would report a caller bug as though the
-        # operator's shard arguments were at fault; theirs are fine, the
-        # combination is not.
-        raise RuntimeError(
-            "Sharding is not supported in workspace mode, and workspace mode "
-            "cannot silently ignore it: every shard would scan every project in "
-            "full and the merged report would count each finding once per shard. "
-            "Scan the workspace whole, or scan one project per job with "
-            "source_dir and shard that."
-        )
+    _refuse_a_shard_with_a_workspace(opts)
 
     workspace_config = _resolve_workspace_execution_config(opts)
 
@@ -7768,6 +7788,13 @@ def run_ash_scan(
         )
     ):
         raise ValueError("baseline is not supported with this scan scope")
+
+    if opts.workspace_plan is not None:
+        # In every mode, before one starts: the local mode's own check comes after
+        # the logger has made the output directory, container mode would read it as
+        # a selection it could not resolve, and a Nix shell would be handed options
+        # the workspace subject does not take.
+        _refuse_a_shard_with_a_workspace(opts)
 
     # Only the local orchestrator resolves with these. Container and nix mode run
     # a separate ASH that is handed the config path alone, and workspace mode
