@@ -42,10 +42,35 @@ pytestmark = pytest.mark.unit
 DECIDED = "host.test.decided"
 EXPRESS = "host.express.unavailable"
 PYTHON = "host.python.outside-requires"
+CONTAINER_SANDBOX = "host.sandbox.not-applied-in-container"
 
 
 def notices():
     return importlib.import_module("automated_security_helper.core.support_notices")
+
+
+class Silent:
+    """An emitter that drops what it is given: these cases read the results."""
+
+    def stderr(self, text: str) -> None:
+        pass
+
+    def log(self, level: int, text: str) -> None:
+        pass
+
+    def log_file(self, level: int, text: str) -> None:
+        pass
+
+
+class Counting(Silent):
+    """An emitter that counts the log records it is given. The planted decision row is
+    degraded without ``cli``, so a print of it is one log record."""
+
+    def __init__(self) -> None:
+        self.logged = 0
+
+    def log(self, level: int, text: str) -> None:
+        self.logged += 1
 
 
 def evaluation(row_id: str, **overrides: str) -> sr.Evaluation:
@@ -62,11 +87,11 @@ def cpu() -> sr.Evaluation:
     return evaluation(CPU_ID, cpu_level="compat-only")
 
 
-def a_decision_row() -> sr.Evaluation:
+def a_decision_row(row_id: str = DECIDED) -> sr.Evaluation:
     """A degraded row raised where a decision is made, which the shipped register
     declares for other scopes only."""
     row = sr.SupportRow(
-        id=DECIDED,
+        id=row_id,
         scope="ash",
         dimension="platform",
         match=sr.Match(),
@@ -88,9 +113,34 @@ def a_decision_row() -> sr.Evaluation:
     )
 
 
+def a_notice_the_results_refuse(row_id: str) -> sr.Evaluation:
+    """A decision row whose matched facts name a path on this machine, which the
+    results model refuses whatever text the row found."""
+    decided = a_decision_row(row_id)
+    return sr.Evaluation(
+        row=decided.row,
+        facts=decided.facts,
+        paths=decided.paths,
+        polyfill=None,
+        matched={"arch": "/Users/planted-user/arch"},
+    )
+
+
 def raise_decision() -> None:
     """What a scanner or the scan phase does where it decides something."""
     notices().current_sink().raise_notices([a_decision_row()], raised="decision")
+
+
+def raise_a_row_by_facts() -> None:
+    """What a decision site does with no sink in hand: raise the register's row for
+    the facts it found, through the module, as ``raise_row`` is meant to be called."""
+    notices().raise_row(
+        CONTAINER_SANDBOX,
+        sr.settle(
+            replace(sr.REFERENCE_FACTS, run_mode="container", sandbox_mode="named")
+        ),
+        raised="decision",
+    )
 
 
 class ScanPhaseThatRunsNothing:
@@ -229,6 +279,148 @@ class TestARunThatScans:
         assert recorded(model) == [CPU_ID, DECIDED]
 
 
+class TestEachEngineRecordsTheRowsItRaised:
+    """The engines of one process share the run's sink, and each records its own."""
+
+    def test_an_engine_does_not_record_a_row_another_engine_raised(
+        self, tmp_path, monkeypatch
+    ):
+        (tmp_path / "one").mkdir()
+        (tmp_path / "two").mkdir()
+
+        def meeting(row_id: str):
+            return lambda: (
+                notices()
+                .current_sink()
+                .raise_notices([a_decision_row(row_id)], raised="decision")
+            )
+
+        with notices().run_support_notices(emitter=Silent()) as sink:
+            sink.raise_notices([cpu()], raised="start")
+            first = an_engine(
+                tmp_path / "one", monkeypatch, on_scan=meeting("host.test.met-by-one")
+            ).execute_phases(phases=["scan"])
+            second = an_engine(
+                tmp_path / "two", monkeypatch, on_scan=meeting("host.test.met-by-two")
+            ).execute_phases(phases=["scan"])
+
+        assert recorded(first) == [CPU_ID, "host.test.met-by-one"]
+        assert recorded(second) == [CPU_ID, "host.test.met-by-two"]
+
+    def test_two_engines_that_raise_one_row_each_record_what_they_found(
+        self, tmp_path, monkeypatch
+    ):
+        (tmp_path / "one").mkdir()
+        (tmp_path / "two").mkdir()
+
+        def raising(text: str):
+            return lambda: (
+                notices()
+                .current_sink()
+                .raise_notices(
+                    [a_decision_row()], raised="decision", found={DECIDED: text}
+                )
+            )
+
+        with notices().run_support_notices(emitter=Silent()):
+            first = an_engine(
+                tmp_path / "one", monkeypatch, on_scan=raising("one found this.")
+            ).execute_phases(phases=["scan"])
+            second = an_engine(
+                tmp_path / "two", monkeypatch, on_scan=raising("two found that.")
+            ).execute_phases(phases=["scan"])
+
+        assert [notice.found for notice in first.metadata.support_notices] == [
+            "one found this."
+        ]
+        assert [notice.found for notice in second.metadata.support_notices] == [
+            "two found that."
+        ]
+
+    def test_a_row_still_prints_once_for_the_run_however_many_engines_raise_it(
+        self, tmp_path, monkeypatch
+    ):
+        (tmp_path / "one").mkdir()
+        (tmp_path / "two").mkdir()
+        printed = Counting()
+        with notices().run_support_notices(emitter=printed) as sink:
+            for name in ("one", "two"):
+                an_engine(
+                    tmp_path / name,
+                    monkeypatch,
+                    on_scan=lambda: (
+                        notices()
+                        .current_sink()
+                        .raise_notices([a_decision_row()], raised="decision")
+                    ),
+                ).execute_phases(phases=["scan"])
+
+        assert printed.logged == 1
+        assert DECIDED in sink.shown
+
+    def test_an_unsupported_row_an_engine_raised_counts_for_the_end_of_the_run(
+        self, tmp_path, monkeypatch
+    ):
+        with notices().run_support_notices(emitter=Silent()) as sink:
+            assert sink.unsupported_raised is False
+            an_engine(
+                tmp_path,
+                monkeypatch,
+                on_scan=lambda: (
+                    notices().current_sink().raise_notices([cpu()], raised="decision")
+                ),
+            ).execute_phases(phases=["scan"])
+
+        assert sink.unsupported_raised is True
+
+    def test_the_run_sink_is_the_one_bound_again_when_the_engine_ends(
+        self, tmp_path, monkeypatch
+    ):
+        with notices().run_support_notices(emitter=Silent()) as sink:
+            an_engine(tmp_path, monkeypatch).execute_phases(phases=["scan"])
+            assert notices().current_sink() is sink
+
+        assert notices().current_sink() is None
+
+
+class TestARunStartedWithOrWithoutTheRunsSink:
+    """What a scan records does not depend on how it was started."""
+
+    @pytest.mark.parametrize(
+        "bound", [True, False], ids=["run sink bound", "no sink bound"]
+    )
+    def test_the_results_hold_the_rows_the_scan_raised(
+        self, tmp_path, monkeypatch, bound
+    ):
+        engine = an_engine(tmp_path, monkeypatch, on_scan=raise_a_row_by_facts)
+
+        if bound:
+            with notices().run_support_notices(emitter=Silent()):
+                results = engine.execute_phases(phases=["scan"])
+        else:
+            assert notices().current_sink() is None
+            results = engine.execute_phases(phases=["scan"])
+
+        assert recorded(results) == [CONTAINER_SANDBOX]
+        assert notices().current_sink() is None
+
+    def test_with_no_sink_bound_a_row_raised_at_two_sites_prints_once(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        def raised_twice():
+            raise_a_row_by_facts()
+            raise_a_row_by_facts()
+
+        engine = an_engine(tmp_path, monkeypatch, on_scan=raised_twice)
+        assert notices().current_sink() is None
+
+        results = engine.execute_phases(phases=["scan"])
+
+        said = " ".join(capsys.readouterr().err.split())
+        assert said.count("degraded configuration:") == 1, said
+        assert recorded(results) == [CONTAINER_SANDBOX]
+
+
 class TestARunThatRaisedNothing:
     def test_it_writes_no_key(self, tmp_path, monkeypatch):
         """Control: a supported run's results stay what they were."""
@@ -297,9 +489,12 @@ class TestTheSavedFile:
 
 
 class TestANoticeTheResultsRefuse:
-    def test_it_does_not_stop_the_run(self, tmp_path, monkeypatch):
-        """A record the results model refuses (its text names a path on this machine)
-        is not written, and the scan is never failed over its own notice."""
+    def test_it_does_not_stop_the_run_and_costs_only_the_text(
+        self, tmp_path, monkeypatch
+    ):
+        """A found text the results model refuses (it names a path on this machine) is
+        left out of the record, which is written without it, and the scan is never
+        failed over its own notice."""
         results, sink = run(
             tmp_path,
             monkeypatch,
@@ -308,5 +503,30 @@ class TestANoticeTheResultsRefuse:
             found={CPU_ID: f"read {tmp_path / 'a-file'}"},
         )
 
-        assert getattr(results.metadata, "support_notices", None) is None
+        (notice,) = results.metadata.support_notices
+        assert notice.id == CPU_ID
+        assert notice.found is None
         assert CPU_ID in sink.shown
+
+    def test_one_refused_notice_leaves_the_others_of_the_run_in_the_results(
+        self, tmp_path, monkeypatch
+    ):
+        """The model refuses this notice whatever text it found, so it is left out, and
+        the rows raised before and after it are in the results."""
+
+        def raised_in_the_scan():
+            notices().current_sink().raise_notices(
+                [a_notice_the_results_refuse("host.test.unrecordable")],
+                raised="decision",
+            )
+            raise_decision()
+
+        results, _ = run(
+            tmp_path,
+            monkeypatch,
+            ["scan"],
+            start=[cpu()],
+            on_scan=raised_in_the_scan,
+        )
+
+        assert recorded(results) == [CPU_ID, DECIDED]

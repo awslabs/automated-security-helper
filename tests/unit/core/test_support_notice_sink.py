@@ -32,7 +32,6 @@ import sys
 import threading
 from dataclasses import replace
 from itertools import count
-from pathlib import Path
 
 import pytest
 
@@ -90,10 +89,24 @@ def matching_facts(row: sr.SupportRow) -> sr.HostFacts:
     return facts(**{name: tokens[0] for name, tokens in row.match.constraints()})
 
 
+@pytest.fixture(autouse=True)
+def _the_app_has_handed_over_its_declarations():
+    """The notices build the commands they print from what ``cli.main`` registers when
+    it is imported, and nothing else in this module loads it. Each case imports it
+    first, as the CLI does before any run, so this file run alone sees what a full run
+    sees."""
+    importlib.import_module("automated_security_helper.cli.main")
+
+
 @pytest.fixture
 def an_installed_polars(monkeypatch):
-    """Polars at a version that is not the installed one, so no case reads it."""
+    """Polars at a version that is not the installed one, and an install command that
+    names no interpreter, so no case reads the machine it runs on."""
     monkeypatch.setattr(notices(), "installed_version", lambda name: "9.8.7")
+    monkeypatch.setattr(
+        "automated_security_helper.utils.ash_install.install_command",
+        lambda *requirements: "planted-install " + " ".join(requirements),
+    )
 
 
 class TestTheTextTheCliPrints:
@@ -473,6 +486,51 @@ class TestTheRecordsForTheResults:
 
         assert [record.raised for record in sink.records()] == ["decision"]
 
+    def test_the_start_rows_come_first_and_the_decision_rows_follow_by_row_id(self):
+        n = notices()
+        sink = n.SupportNoticeSink(emitter=Recorder())
+        later = planted_evaluation(a_degraded_row_without_cli("host.test.b"))
+        earlier = planted_evaluation(a_degraded_row_without_cli("host.test.a"))
+
+        sink.raise_notices([later], raised="decision")
+        sink.raise_notices([cpu_evaluation()], raised="start")
+        sink.raise_notices([earlier], raised="decision")
+
+        assert [record.id for record in sink.records()] == [
+            CPU,
+            "host.test.a",
+            "host.test.b",
+        ]
+
+    def test_two_runs_that_met_the_same_decisions_write_the_same_list(self):
+        n = notices()
+        ids = ["host.test.c", "host.test.a", "host.test.b"]
+        written = []
+        for order in (ids, ids[::-1]):
+            sink = n.SupportNoticeSink(emitter=Recorder())
+            for row_id in order:
+                sink.raise_notices(
+                    [planted_evaluation(a_degraded_row_without_cli(row_id))],
+                    raised="decision",
+                )
+            written.append([record.id for record in sink.records()])
+
+        assert written[0] == written[1] == sorted(ids)
+
+    def test_the_start_rows_keep_the_order_they_were_raised_in(self):
+        n = notices()
+        sink = n.SupportNoticeSink(emitter=Recorder())
+        later = planted_evaluation(a_degraded_row_without_cli("host.test.b"))
+        earlier = planted_evaluation(a_degraded_row_without_cli("host.test.a"))
+
+        sink.raise_notices([later], raised="start")
+        sink.raise_notices([earlier], raised="start")
+
+        assert [record.id for record in sink.records()] == [
+            "host.test.b",
+            "host.test.a",
+        ]
+
     def test_a_row_that_keeps_itself_out_of_the_results_is_printed_and_not_recorded(
         self,
     ):
@@ -490,35 +548,104 @@ class TestTheRecordsForTheResults:
         assert sink.records() == []
 
     def test_no_record_holds_a_command_a_host_name_a_user_name_or_a_path(
-        self, an_installed_polars
+        self, an_installed_polars, monkeypatch
     ):
         n = notices()
+        # The command the CLI prints, planted so that it names an interpreter under a
+        # user's home, a user and a host: what must stay out of a shared results file.
+        monkeypatch.setattr(
+            "automated_security_helper.utils.ash_install.install_command",
+            lambda *requirements: (
+                "/Users/planted-user/.local/bin/planted-python -m planted-install "
+                + " ".join(requirements)
+                + " --index https://planted-host.example/simple"
+            ),
+        )
+        evaluation = cpu_evaluation()
+        # Control: the planted command is what the CLI text carries, so a record that
+        # held the command would hold this.
+        assert "planted-install" in n.render_cli(evaluation)
         sink = n.SupportNoticeSink(emitter=Recorder())
 
-        sink.raise_notices([cpu_evaluation()], raised="start")
+        sink.raise_notices([evaluation], raised="start")
 
         dumped = json.dumps(
             [record.model_dump(mode="json") for record in sink.records()]
         )
-        assert "polars[rtcompat]" not in dumped
-        assert "uv pip install" not in dumped
+        for planted in (
+            "planted-install",
+            "planted-python",
+            "planted-user",
+            "planted-host",
+            "polars[rtcompat]",
+            "uv pip install",
+        ):
+            assert planted not in dumped, planted
         assert sys.executable not in dumped
-        assert str(Path.home()) not in dumped
         for record in sink.records():
             # Only what the register declares, and what the caller found.
             assert record.message == sr.REGISTER.row(record.id).message
             for path in record.paths:
                 assert path.summary == sr.REGISTER.path(path.id).summary
 
-    def test_a_found_text_that_holds_a_local_path_is_refused(self, tmp_path):
+    def test_a_found_text_that_holds_a_local_path_is_dropped_and_the_notice_kept(
+        self, tmp_path
+    ):
         n = notices()
-        sink = n.SupportNoticeSink(emitter=Recorder())
+        recorder = Recorder()
+        sink = n.SupportNoticeSink(emitter=recorder)
         sink.raise_notices(
             [cpu_evaluation()], raised="start", found={CPU: f"read {tmp_path}"}
         )
 
-        with pytest.raises(ValueError):
+        (record,) = sink.records()
+
+        assert record.id == CPU
+        assert record.found is None
+        (warning,) = recorder.texts("log")
+        assert CPU in warning and "without its Found text" in warning
+        assert str(tmp_path) not in warning
+
+    def test_a_notice_the_model_refuses_is_left_out_and_the_others_are_kept(self):
+        n = notices()
+        recorder = Recorder()
+        sink = n.SupportNoticeSink(emitter=recorder)
+        healthy = planted_evaluation(a_degraded_row_without_cli("host.test.healthy"))
+        unrecordable = sr.Evaluation(
+            row=a_degraded_row_without_cli("host.test.unrecordable"),
+            facts=facts(),
+            paths=(),
+            polyfill=None,
+            matched={"arch": "/Users/planted-user/arch"},
+        )
+        sink.raise_notices([cpu_evaluation()], raised="start")
+        sink.raise_notices([unrecordable], raised="decision")
+        sink.raise_notices(
+            [healthy], raised="decision", found={"host.test.healthy": "a tool said no."}
+        )
+
+        records = sink.records()
+
+        assert [record.id for record in records] == [CPU, "host.test.healthy"]
+        assert records[1].found == "a tool said no."
+        (warning,) = [
+            text for text in recorder.texts("log") if "left out of the results" in text
+        ]
+        assert "host.test.unrecordable" in warning
+        assert "/Users/planted-user" not in warning
+
+    def test_a_refusal_is_said_once_however_often_the_records_are_read(self, tmp_path):
+        n = notices()
+        recorder = Recorder()
+        sink = n.SupportNoticeSink(emitter=recorder)
+        sink.raise_notices(
+            [cpu_evaluation()], raised="start", found={CPU: f"read {tmp_path}"}
+        )
+
+        for _ in range(3):
             sink.records()
+
+        assert len(recorder.texts("log")) == 1
 
     def test_it_says_when_an_unsupported_notice_was_raised(self):
         n = notices()
@@ -782,15 +909,90 @@ class TestTheSinkBelongsToTheRun:
         assert [record.id for record in first.records()] == [CPU]
         assert second.records() == []
 
+
+class TestAnEngineRecordsIntoAScopeOfTheRun:
+    def test_the_scope_is_a_sink_of_its_own_and_the_runs_comes_back(self):
+        n = notices()
+
+        with n.run_support_notices(emitter=Recorder()) as run:
+            with n.engine_run_scope() as scope:
+                assert scope is not run
+                assert n.current_sink() is scope
+            assert n.current_sink() is run
+
+        assert n.current_sink() is None
+
+    def test_it_holds_the_rows_raised_at_the_start_and_none_raised_at_a_decision(self):
+        n = notices()
+        before = planted_evaluation(a_degraded_row_without_cli("host.test.before"))
+        inside = planted_evaluation(a_degraded_row_without_cli("host.test.inside"))
+
+        with n.run_support_notices(emitter=Recorder()) as run:
+            run.raise_notices([cpu_evaluation()], raised="start")
+            run.raise_notices([before], raised="decision")
+            with n.engine_run_scope() as scope:
+                assert [record.id for record in scope.records()] == [CPU]
+                scope.raise_notices([inside], raised="decision")
+                assert [record.id for record in scope.records()] == [
+                    CPU,
+                    "host.test.inside",
+                ]
+
+            assert [record.id for record in run.records()] == [CPU, "host.test.before"]
+
+    def test_two_scopes_that_raise_one_row_print_it_once_and_each_records_it(self):
+        n = notices()
+        recorder = Recorder()
+        evaluation = planted_evaluation(a_degraded_row_without_cli())
+
+        with n.run_support_notices(emitter=recorder) as run:
+            with n.engine_run_scope() as one:
+                printed = one.raise_notices([evaluation], raised="decision")
+            with n.engine_run_scope() as two:
+                printed_again = two.raise_notices([evaluation], raised="decision")
+
+        assert (printed, printed_again) == ((evaluation,), ())
+        assert len(recorder.texts("log")) == 1
+        assert run.shown == frozenset({evaluation.row.id})
+        assert [record.id for record in one.records()] == [evaluation.row.id]
+        assert [record.id for record in two.records()] == [evaluation.row.id]
+
+    def test_an_unsupported_row_raised_in_a_scope_counts_for_the_run(self):
+        n = notices()
+
+        with n.run_support_notices(emitter=Recorder()) as run:
+            with n.engine_run_scope() as scope:
+                scope.raise_notices([cpu_evaluation()], raised="decision")
+                assert scope.unsupported_raised is True
+
+            assert run.unsupported_raised is True
+
+    def test_with_no_run_sink_bound_the_scope_prints_as_a_run_does(self, capsys):
+        n = notices()
+        assert n.current_sink() is None
+
+        with n.engine_run_scope() as scope:
+            scope.raise_notices([cpu_evaluation()], raised="decision")
+            scope.raise_notices([cpu_evaluation()], raised="decision")
+            assert [record.id for record in scope.records()] == [CPU]
+
+        said = " ".join(capsys.readouterr().err.split())
+        assert said.count("unsupported configuration:") == 1, said
+        assert n.current_sink() is None
+
     def test_a_thread_started_without_the_context_has_no_sink(self):
         n = notices()
         seen: list[object] = []
         with n.run_support_notices(emitter=Recorder()):
             thread = threading.Thread(target=lambda: seen.append(n.current_sink()))
-            thread.start()
+            # Started from an empty context, so whether the interpreter lets a new
+            # thread inherit its starter's context (Python 3.14 does on a free-threaded
+            # build, and with -X thread_inherit_context=1) does not decide the case.
+            contextvars.Context().run(thread.start)
             thread.join(30)
 
         assert seen == [None]
+        assert contextvars.Context().run(n.current_sink) is None
 
     def test_a_thread_given_a_copy_of_the_context_shares_the_sink(self):
         n = notices()
@@ -808,13 +1010,22 @@ class TestTheSinkBelongsToTheRun:
     def test_threads_raising_the_same_row_print_it_once(self):
         n = notices()
         recorder = Recorder()
-        evaluation = cpu_evaluation()
+        host = facts(run_mode="container", sandbox_mode="named")
+        arrive_together = threading.Barrier(8)
+
+        def raise_the_row() -> None:
+            arrive_together.wait(30)
+            # No sink handed over: the row finds the run's sink the way a decision
+            # site in a worker pool does, through the context it was started with.
+            n.raise_row(CONTAINER_SANDBOX, host, raised="decision")
+
         with n.run_support_notices(emitter=recorder) as sink:
+            # One copy of the context for each thread, made here: one context cannot be
+            # entered by two threads at once, and a copy made inside a thread would be
+            # that thread's own empty one.
             threads = [
                 threading.Thread(
-                    target=lambda: contextvars.copy_context().run(
-                        sink.raise_notices, [evaluation], raised="decision"
-                    )
+                    target=contextvars.copy_context().run, args=(raise_the_row,)
                 )
                 for _ in range(8)
             ]
@@ -823,8 +1034,10 @@ class TestTheSinkBelongsToTheRun:
             for thread in threads:
                 thread.join(30)
 
-        assert len(recorder.texts("stderr")) == 1
-        assert len(sink.records()) == 1
+        assert not any(thread.is_alive() for thread in threads)
+        printed = recorder.texts("stderr") + recorder.texts("log")
+        assert len(printed) == 1, printed
+        assert [record.id for record in sink.records()] == [CONTAINER_SANDBOX]
 
 
 class TestTheLogFile:
@@ -871,6 +1084,11 @@ class TestTheLogFile:
         n = notices()
         name, logger = self._logger(tmp_path)
         try:
+            # get_logger pins the logger itself to TRACE whatever level it is asked for
+            # (the level asked for is the handlers'), so the record reaches the
+            # emitter's own check of the file handler's level. A change to that pin
+            # fails here, where it would otherwise leave this case testing the logger.
+            assert logger.isEnabledFor(logging.DEBUG)
             n.LogEmitter(logger=logger).log_file(logging.DEBUG, "TOO-FINE for the file")
         finally:
             self._close(logger)

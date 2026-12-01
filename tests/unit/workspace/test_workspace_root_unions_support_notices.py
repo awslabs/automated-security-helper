@@ -14,10 +14,17 @@ The writer takes each project's ``metadata.support_notices`` in workspace-file o
 and records them united by id. A notice that two projects met is recorded once, and
 what it holds of what the projects read, and of the paths the register offered them, is
 what every one of them recorded: the facts they recorded alike, the ``found`` text when
-they recorded the same, and the paths every project was offered. Two projects that meet
-one row can read different things of it (the processor flags that are missing, the
-level the processor is at) and be offered different paths (the compatibility runtime
-goes to a uv tool and not to a Homebrew install), and the first project's record alone
+they recorded the same, and the paths every project was offered. That is the rule
+``ash merge`` needs, where the shards ran on different runners: one can have been a uv
+tool and another a Homebrew install, so the compatibility runtime was offered to one
+and not to the other, and the processor flags and level they read can differ. A
+workspace run scans all its projects in one interpreter on one machine, so those
+readings and that install are the same for every project of it, and for them the rule
+is applied defensively: the writer shares the merge's rule and keeps no second one.
+The cases below that differ in those things are the merge's cases, written through the
+workspace's writer. What one workspace run can read differently from project to
+project is what a decision found, because each project's scan reaches its own
+decision. Whatever the projects read differently, the first project's record alone
 would publish its read and its offer as the workspace's. The writer says so when it
 leaves something out: one warning for each notice the projects did not read alike,
 naming the notice, the projects that recorded it and what the record leaves out. The
@@ -134,12 +141,16 @@ class TestEveryProjectsNoticesAreRecorded:
         document, model = _written(tmp_path, [[uv_tool], [homebrew]])
 
         # The compatibility runtime was offered to the first project's host and not to
-        # the second's, so the root does not offer it.
-        record = document["metadata"]["support_notices"][0]
-        assert [entry["id"] for entry in record["paths"]] == OFFERED_EVERYWHERE
-        assert COMPAT_RUNTIME not in json.dumps(record)
-        written = model.metadata.support_notices[0]
-        assert [path.id for path in written.paths] == OFFERED_EVERYWHERE
+        # the second's, so the root does not offer it. The two notices differ in their
+        # paths and in nothing else, so the root's record is the second one whole: the
+        # found text and the facts both projects recorded are kept, and the row is
+        # recorded once.
+        assert [path.id for path in homebrew.paths] == OFFERED_EVERYWHERE
+        assert document["metadata"]["support_notices"] == [
+            homebrew.model_dump(mode="json")
+        ]
+        assert model.metadata.support_notices == [homebrew]
+        assert COMPAT_RUNTIME not in json.dumps(document["metadata"]["support_notices"])
 
     def test_a_path_only_some_projects_were_offered_is_named_in_the_log(
         self, tmp_path, capture

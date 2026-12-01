@@ -152,6 +152,14 @@ invisible to any test that constructs one configuration. The discriminator is to
 run the same code twice in one process with *different* configuration and assert
 each run saw its own.
 
+The run's support-notice sink is a fourth piece of that kind. The run binds one sink
+(``core/support_notices.py``) and every project's worker runs in a copy of that
+context, so a project's engine, which recorded what the sink held, recorded the rows
+the other projects had reached as well. Each engine now records into a scope of the
+run's sink of its own (``engine_run_scope``), and
+``tests/unit/workspace/test_each_project_records_only_the_support_notices_its_scan_met.py``
+runs two projects that meet different rows.
+
 Timeouts bound the verdict, not the worker
 ------------------------------------------
 ``project_timeout`` is measured from the moment a project *starts*, not from when
