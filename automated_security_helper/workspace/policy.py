@@ -158,6 +158,7 @@ from automated_security_helper.models.core import (
 from automated_security_helper.utils.log import ASH_LOGGER
 from automated_security_helper.utils.severity_ladder import (
     SEVERITIES,
+    result_states_no_finding,
     sarif_level_fails_threshold,
     stricter_of,
 )
@@ -363,7 +364,10 @@ def ceiling_unreachable_counts(
       IS reached, and so is not counted.
 
     Suppressed findings are skipped: they are not actionable at any threshold, so
-    the ceiling is irrelevant to them. So are the findings of a scanner in
+    the ceiling is irrelevant to them. So is a result that states no finding
+    (:func:`result_states_no_finding`): it is none of the project's findings --
+    every count of findings leaves it out -- so there is no verdict a tightening
+    could fail to change. So are the findings of a scanner in
     ``non_gating_scanners``: a policy scanner whose findings do not reach the
     project's exit code (``policy_scanners_gate`` off) is actionable at no
     threshold either, and counting its level-only findings told the operator the
@@ -398,6 +402,14 @@ def ceiling_unreachable_counts(
         if not isinstance(result, Mapping):
             continue
         if result.get("suppressions"):
+            continue
+        if result_states_no_finding(result):
+            # Not a finding: a `pass`, `notApplicable` or `informational` result
+            # with nothing in it that reports a problem is in no count of the
+            # project's findings, so there is no verdict for a tightening to
+            # change. Without this skip, an explicit null level fell through to
+            # the grading below, was read as MEDIUM, and was disclosed as a
+            # finding beyond the ceiling's reach.
             continue
 
         properties = result.get("properties")
