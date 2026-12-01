@@ -312,7 +312,8 @@ def _known_plugin_field(name: str) -> Optional[_Field]:
 
     The section is read as the scanner's own config class: the one model its
     ``config`` names whose ``options`` are the manifest's options model. Found once
-    for each name, a failure too. Reading it imports the scanner's plugin module,
+    for each name, a failure too, and whatever the import raises: a plugin that
+    cannot be read is not walked. Reading it imports the scanner's plugin module,
     which registers the scanner there. The registration enables nothing: a scan
     (``plugins.loader.scan_plugin_filter``) and ``ash dependencies install`` both
     leave the scanner out unless the configuration names its module in
@@ -339,7 +340,11 @@ def _read_known_plugin_field(name: str) -> Optional[_Field]:
     try:
         options = resolve_ref(manifest.options_model)
         scanner = resolve_ref(manifest.entry_points.scanner)
-    except (ValueError, ImportError, AttributeError):
+    except Exception:  # noqa: BLE001 - reading a plugin's classes is best-effort
+        # Importing a plugin module runs its code, which can raise anything: a
+        # SyntaxError, a TypeError (pydantic's PydanticUserError is one), a
+        # RuntimeError, an OSError from probing the platform. A plugin that cannot be
+        # read is not walked, whatever the reason, and is not read again.
         return None
     scanner_fields = getattr(scanner, "model_fields", None)
     config = scanner_fields.get("config") if isinstance(scanner_fields, dict) else None
