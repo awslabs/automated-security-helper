@@ -26460,11 +26460,24 @@ _DROPPED_MODULE_AMONG_THE_CAUSES = [
         "`MISSING` or `ERROR` (or lost targets), no scanner reached a verdict, a "
         "converter did not run or could not convert some of its inputs, ASH left "
         "plugins of a plugin module out of the scan, a rule could not be evaluated, "
-        "or a content database was past its declared age bound. "
-        "`incomplete_scanners` names each scanner and why, `dropped_plugin_modules` "
-        "(present only when ASH left plugins out of the scan) each module and why, "
-        "and `stale_content_databases` each stale database.",
+        "a scanner tool ASH could not stop, or a content database was past its "
+        "declared age bound. `incomplete_scanners` names each scanner and why, "
+        "`dropped_plugin_modules` (present only when ASH left plugins out of the "
+        "scan) each module and why, and `stale_content_databases` each stale "
+        "database.",
         id="mcp-tools-incomplete",
+    ),
+    pytest.param(
+        MCP_TOOLS,
+        "`coverage_complete` is `null` while running and for `failed` or "
+        "`cancelled`; with `fail_on_incomplete_scanners: false`, scanners that did "
+        "not run or lost targets, no scanner reaching a verdict, a converter that "
+        "did not run or could not convert some of its inputs, and plugins ASH left "
+        "out of the scan leave the scan `completed` with "
+        "`coverage_complete: false`, while a rule that could not be evaluated, a "
+        "scanner tool ASH could not stop, and a content database past its declared "
+        "age bound still end it `incomplete`.",
+        id="mcp-tools-incomplete-gate-off",
     ),
     pytest.param(
         OUTPUT_FILES,
@@ -26508,9 +26521,12 @@ def test_the_pages_that_list_what_makes_a_scan_incomplete_name_a_dropped_plugin_
     ``fail_on_incomplete_scanners`` on, the default; a rule that could not be
     evaluated and a scanner tool ASH could not stop with it on or off; a stale content
     database with ``content_db_staleness: fail``, the default. The steering guide's
-    ``completed`` row says what a scan is with the gate on and with it off. That a
-    scan whose scanners did not run is ``completed``, with ``coverage_complete`` false,
-    when the gate is off is held by ``TestTheGateOffStillReportsTheGap`` in
+    ``completed`` row says what a scan is with the gate on and with it off, and so
+    does the last sentence of the mcp-tools.md paragraph: the causes the gate turns
+    into ``completed``, and the ones that end the scan ``incomplete`` whatever it
+    says. That a scan whose scanners did not run is ``completed``, with
+    ``coverage_complete`` false, when the gate is off is held by
+    ``TestTheGateOffStillReportsTheGap`` in
     tests/unit/cli/mcp/test_incomplete_scan_status.py. The code half is the next test.
     """
     assert_on_page(page, sentence)
