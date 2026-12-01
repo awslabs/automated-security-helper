@@ -698,8 +698,8 @@ kept:
 - config: .ash/.ash_alpha_plugins.yaml
   rule_id: API_KEY_OR_SECRET
   path: tests/unit/plugin_modules/ash_hadolint_plugins/test_hadolint_scanner_behavior.py
-  line_start: 885
-  line_end: 887
+  line_start: 981
+  line_end: 983
   kept_because: class-attribute pin; the innermost named definition is the whole class, and class-wide
     coverage would widen against the entry's recorded one-line intent
 - config: .ash/.ash_alpha_plugins.yaml
