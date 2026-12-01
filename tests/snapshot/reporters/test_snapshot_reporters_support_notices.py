@@ -2,9 +2,12 @@
 
 ``support-notices`` is the single-directory fixture scan of a host ASH supports only in
 part: the ``single`` model with the support notices such a run records in its metadata
-(``support_notices_fixture``). Every reporter is snapshotted against it in
-test_snapshot_reporters.py and test_snapshot_reporters_aws.py, so what a reporter does
-with the notices is a diff of the document a user opens.
+(``support_notices_fixture``). Every reporter is rendered against it in
+test_snapshot_reporters.py and test_snapshot_reporters_aws.py and snapshotted there,
+except the YAML report: that report is the ``single`` one plus the notices, so
+test_snapshot_reporters.py holds it to the ``single`` snapshot and to the notices the
+model records. What a reporter does with the notices is a diff of the document a user
+opens.
 
 Two facts those snapshots rest on are pinned here.
 

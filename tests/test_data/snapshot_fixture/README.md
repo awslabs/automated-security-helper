@@ -80,7 +80,10 @@ change to one of the register's sentences does not move these snapshots.
 | `host.sandbox.landlock-below-6` | degraded | where the sandbox backend is chosen | one on this machine |
 | `scanner.guarddog.sandbox-replaced` | polyfilled | where GuardDog is run | none |
 
-Every reporter is snapshotted against this shape beside the other three. The three
+Every reporter is rendered against this shape beside the other three, and snapshotted
+there except the YAML report. That report is the `single` one plus
+`metadata.support_notices`, so `tests/snapshot/reporters/test_snapshot_reporters.py`
+holds it to the `single` snapshot and to the notices the model records. The three
 others record no notice, which `tests/snapshot/reporters/test_snapshot_reporters_support_notices.py`
 holds them to, so a run on a fully supported configuration writes the results it wrote
 before the field existed.
