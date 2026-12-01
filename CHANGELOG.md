@@ -826,6 +826,33 @@
   archive, as `ash scan fs --archive FILE` does.
 - `ash scan fs --archive` names `ASH_STAGED` or `ASH_CHANGED_FILES_ONLY` when the scope
   it refuses came from that variable, and says to unset it.
+- `ash scan fs --source-git` refuses `--staged` or `--changed-files-only` beside the clone
+  before the checks of those options' own modes, so the refusal names the conflict instead
+  of asking for `--mode precommit` or `--mode local`, after which the scan would still be
+  refused. When `ASH_STAGED` or `ASH_CHANGED_FILES_ONLY` set the option, or
+  `ASH_WORKSPACE` names a workspace for `ash scan` with no subject, the refusal names the
+  variable and says to unset it.
+- When removing the temporary clone of a `--source-git` scan raises an error, such as a
+  `RecursionError` for a tree nested deeper than Python's recursion limit, the scan keeps
+  its exit code and prints the line that names the directory to delete by hand, as it does
+  for a clone it cannot remove. A removed tree is no longer taken for gone when the check
+  that it is gone fails for a reason other than its absence, such as permission denied or
+  an I/O error: the scan prints the same line, and the MCP server handles the tree as one
+  it could not delete.
+- Bare `ash` and `ash scan` with no subject, given `--dry-run`, `--allow-missing-projects`
+  or `--workspace-config` (or `ASH_WORKSPACE_CONFIG`) and no workspace file, print the
+  deprecation line of a workspace scan before they refuse the option, so the line and the
+  refusal both name `ash scan workspace <file>`. A refusal that names more than one of
+  these options now says they only apply in workspace mode.
+- **The `--source-git` help says what reaches the clone.** git runs without the caller's
+  ssh keys, ssh agent, credential helpers, proxy settings and ssh or git configuration, so
+  the repository must be readable anonymously and an ssh host must be in the system-wide
+  known-hosts file; the help no longer says that a key a non-interactive ssh finds can
+  read it. The help of `--source-git`, `--image`, `--image-archive` and `--image-layout`
+  names the PATH argument among the options each cannot be combined with, and
+  `--source-git` names a workspace rather than `--workspace`, which `ash scan fs` does not
+  have. The `--workspace-config` help says that `ASH_WORKSPACE_CONFIG` is deprecated and
+  will be removed in ASH v4.0.
 - Invoke-ASH's warning about an option a command does not take now names the command as
   typed, such as `ash results diff` or `ash container build`.
 - The AI-DLC plugin says the older scan spelling needs ASH 3.0 or later, checks

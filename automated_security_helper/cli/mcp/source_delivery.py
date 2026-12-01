@@ -645,7 +645,10 @@ def _remove_tree(path: Path) -> bool:
     directories, at most ``_REMOVE_TREE_MAX_PASSES`` times and never fewer than
     twice. What still cannot be removed (files another account owns) stays on disk
     and the walk goes on with the rest, as ``ignore_errors=True`` did, and the
-    result is False, so a caller does not take scratch for gone.
+    result is False, so a caller does not take scratch for gone. The same holds when
+    the stat that reads whether the root is still there fails for any reason but its
+    absence (permission denied, an I/O error): it says nothing about the tree, so the
+    result is False.
     """
 
     root = str(path)
@@ -680,8 +683,10 @@ def _remove_tree(path: Path) -> bool:
         passes += 1
         try:
             os.lstat(root)
-        except OSError:
+        except FileNotFoundError:
             return True
+        except OSError:
+            return False
         if passes >= _REMOVE_TREE_MAX_PASSES:
             return False
         if passes >= 2 and not changed_a_permission:
@@ -1974,9 +1979,10 @@ def validated_remote_clone_request(
 ) -> Tuple[str, Optional[str], int, Tuple[str, str, int]]:
     """The rules every remote-git source request obeys, whichever surface took it.
 
-    The MCP ``set_source_git`` tool and ``ash scan --source-git`` both run this,
-    in this order, so a request one refuses for these reasons the other refuses
-    with the same ``error_type``: an option-like, command-executing or
+    ``ash scan --source-git`` runs these rules through this function; the MCP
+    ``set_source_git`` tool runs the same rules one by one, in this order, so a
+    request one refuses for these reasons the other refuses with the same
+    ``error_type``: an option-like, command-executing or
     control-character URL; an option-like ref; a depth that is not a whole number
     from 1 to ``MAX_CLONE_DEPTH``; a local path or ``file://`` URL; a URL whose
     host or scheme git cannot be said to reach unambiguously (only https and ssh,
