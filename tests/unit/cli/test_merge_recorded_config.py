@@ -1174,6 +1174,94 @@ class TestMergeWarnings:
 
 
 @pytest.mark.unit
+class TestRecordedScannerOptions:
+    """What ``ash merge`` names of the scanner options a shard recorded.
+
+    A results file holds every option of every scanner, the ones nobody wrote
+    at their options models' own defaults. A shard is named for an option only
+    when the recorded value is not that default, and then whether or not it is the
+    operator's value, as a scan of a config file inside the tree names it.
+    """
+
+    @staticmethod
+    def _scanner_keys(harness) -> set:
+        return {key for key in harness.ignored_keys() if key.startswith("scanners.")}
+
+    def test_a_shard_that_changed_no_scanner_option_has_none_named(self, harness):
+        shard_paths = harness.write_shards({"project_name": "test-merge"})
+
+        result = harness.merge(shard_paths)
+
+        _assert_merged(result, harness)
+        assert self._scanner_keys(harness) == set(), harness.warnings
+
+    def test_only_the_scanner_options_a_shard_changed_are_named(self, harness):
+        shard_paths = harness.write_shards(
+            {
+                "scanners": {
+                    "opengrep": {"options": {"config": "shard-rules"}},
+                    "semgrep": {"options": {"metrics": "on"}},
+                }
+            }
+        )
+
+        result = harness.merge(shard_paths)
+
+        _assert_merged(result, harness)
+        assert self._scanner_keys(harness) == {
+            "scanners.opengrep.options.config",
+            "scanners.semgrep.options.metrics",
+        }, harness.warnings
+
+    @pytest.mark.parametrize(
+        "operator_agrees", [True, False], ids=["operator-agrees", "operator-differs"]
+    )
+    def test_a_changed_option_is_named_whether_or_not_it_is_the_operators(
+        self, harness, operator_agrees
+    ):
+        """Control: the warning does not depend on the operator's value."""
+        shard_paths = harness.write_shards(
+            {"scanners": {"opengrep": {"options": {"config": "shard-rules"}}}}
+        )
+        chosen = "shard-rules" if operator_agrees else "operator-rules"
+        operator = _write_yaml(
+            harness.tmp_path / "operator" / "ash.yaml",
+            {"scanners": {"opengrep": {"options": {"config": chosen}}}},
+        )
+
+        result = harness.merge(shard_paths, "--config", str(operator))
+
+        _assert_merged(result, harness)
+        assert "scanners.opengrep.options.config" in self._scanner_keys(harness), (
+            harness.warnings
+        )
+
+    def test_an_option_left_at_its_default_is_not_named_whatever_the_operator_chose(
+        self, harness
+    ):
+        shard_paths = harness.write_shards({"project_name": "test-merge"})
+        operator = _write_yaml(
+            harness.tmp_path / "operator" / "ash.yaml",
+            {
+                "scanners": {
+                    "opengrep": {"options": {"config": "operator-rules"}},
+                    "semgrep": {"options": {"config": "operator-rules"}},
+                }
+            },
+        )
+
+        result = harness.merge(shard_paths, "--config", str(operator))
+
+        _assert_merged(result, harness)
+        assert self._scanner_keys(harness) == set(), harness.warnings
+        recorded = json.loads(
+            (harness.output_dir / RESULTS_FILE_NAME).read_text("utf-8")
+        )["ash_config"]["scanners"]
+        for scanner in ("opengrep", "semgrep"):
+            assert "operator-rules" in json.dumps(recorded[scanner]), scanner
+
+
+@pytest.mark.unit
 class TestRecordedThirdPartyModules:
     MODULE = "merge_probe_ash_plugins"
 
