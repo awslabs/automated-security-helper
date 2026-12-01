@@ -172,6 +172,21 @@ ROWS = [
     ('cmd = ["ash", "scan", "--workspace", "w.code-workspace"]', SUBJECTLESS_SCAN, 1),
     ("the user runs ash \\\n  scan --mode container", SUBJECTLESS_SCAN, 1),
     ("the user runs ash \\\n  scan fs .", SUBJECTLESS_SCAN, 0),
+    # The subject can follow the options of the scan (3.9 routes `ash scan --mode
+    # container fs` to `fs`), but not the value of an option that takes one, and a
+    # subject no release has yet (`image`) is no subject: a scan that names it has none.
+    ("the user runs `ash scan --mode container fs .`", NEWER_SPELLING, 1),
+    ("the user runs `ash scan --mode container fs .`", SUBJECTLESS_SCAN, 0),
+    ("the user runs `ash scan --source-dir fs`", NEWER_SPELLING, 0),
+    ("the user runs `ash scan --source-dir fs`", SUBJECTLESS_SCAN, 1),
+    ("the user runs `ash scan image app:1`", NEWER_SPELLING, 1),
+    ("the user runs `ash scan image app:1`", SUBJECTLESS_SCAN, 1),
+    # A command that names an image or a remote repository option has no subject yet,
+    # however many lines it takes: after a backslash with either kind of line end, or
+    # from one item of a list of arguments to the next.
+    ("ash scan \\\n  --source-git https://example.invalid/r.git", SUBJECTLESS_SCAN, 0),
+    ("ash scan \\\r\n  --image app:1", SUBJECTLESS_SCAN, 0),
+    ('cmd = ["ash", "scan",\n  "--image", "app:1"]', SUBJECTLESS_SCAN, 0),
     # 3.9 has the workspace subject, so a scan that names a workspace option instead
     # is one without a subject, `--workspace-config` as much as `--workspace`. The
     # image and the remote-repository forms have no subject yet: a command that names

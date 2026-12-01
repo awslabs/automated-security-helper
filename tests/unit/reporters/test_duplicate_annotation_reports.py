@@ -198,8 +198,14 @@ def _write(output_dir, model):
     )
 
 
-def _cli_csv(output_dir, *extra):
-    result = CliRunner().invoke(
+def _invoke_report_csv(output_dir, *extra, log_level):
+    """Run ``ash results report --format csv`` over *output_dir*.
+
+    This is the one argv every cell in this module runs. ``ash report`` is the
+    deprecated spelling of the same command and prints a DeprecationWarning line
+    on stderr first, so no cell here spells it.
+    """
+    return CliRunner().invoke(
         app,
         [
             "results",
@@ -209,14 +215,25 @@ def _cli_csv(output_dir, *extra):
             "--output-dir",
             str(output_dir),
             "--log-level",
-            "ERROR",
+            log_level,
             *extra,
         ],
     )
+
+
+def _cli_csv(output_dir, *extra):
+    result = _invoke_report_csv(output_dir, *extra, log_level="ERROR")
     assert result.exit_code == 0, result.output
     lines = result.stdout.splitlines()
     start = next(i for i, line in enumerate(lines) if line.startswith("id,"))
     return list(csv.reader(StringIO("\n".join(lines[start:]))))[0]
+
+
+def test_every_cell_runs_the_spelling_that_prints_no_deprecation_line(tmp_path):
+    _write(tmp_path, _model())
+    result = _invoke_report_csv(tmp_path, log_level="ERROR")
+    assert result.exit_code == 0, result.output
+    assert "DeprecationWarning" not in result.stderr, result.stderr
 
 
 def test_ash_report_flag_turns_the_columns_on(tmp_path):
@@ -365,22 +382,6 @@ def _config_naming_annotate_false(*, unknown_key):
 RELAX_THE_UNKNOWN_KEY_GATE = ("--config-overrides", "fail_on_unknown_keys=false")
 
 
-def _invoke_report_csv(output_dir, *extra, log_level):
-    return CliRunner().invoke(
-        app,
-        [
-            "report",
-            "--format",
-            "csv",
-            "--output-dir",
-            str(output_dir),
-            "--log-level",
-            log_level,
-            *extra,
-        ],
-    )
-
-
 def _validation_failures_logged(caplog):
     return [
         record
@@ -481,20 +482,11 @@ def test_a_request_the_results_cannot_record_is_said_not_swallowed(tmp_path, cap
     # said, never a silent no-op.
     _write(tmp_path, AshAggregatedResults())
     with caplog.at_level(logging.WARNING, logger="ash"):
-        result = CliRunner().invoke(
-            app,
-            [
-                "results",
-                "report",
-                "--format",
-                "csv",
-                "--output-dir",
-                str(tmp_path),
-                "--log-level",
-                "INFO",
-                "--annotate-duplicates",
-                "--fold-duplicates",
-            ],
+        result = _invoke_report_csv(
+            tmp_path,
+            "--annotate-duplicates",
+            "--fold-duplicates",
+            log_level="INFO",
         )
     assert result.exit_code == 0, result.output
     message = next(

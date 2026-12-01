@@ -15,7 +15,9 @@ lose the text of every other release from.
 Each test quotes the page with ``assert_on_page`` and then probes the template manager:
 the page's own example of a section is rendered for releases on each side of its
 markers, each refusal the page names is raised by a template written to have it, and
-``generate`` and ``convert --overwrite`` are run over a project of one page.
+``generate`` and ``convert --overwrite`` are run over a project of one page. The list of
+commands the page says a template writes names each ``ash results`` verb a render
+respells.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ from pathlib import Path
 import pytest
 
 from tests.unit.docs.test_page_claims import CONTENT, assert_on_page
+from tests.utils.release_spellings import RESULTS_VERBS_MOVED
 
 pytestmark = pytest.mark.unit
 
@@ -267,3 +270,48 @@ def test_the_page_says_convert_keeps_a_template_that_holds_a_release_marker(
     assert template.read_text(encoding="utf-8") == sectioned
     refusal = f"not replacing {template}: line 3 of it is a release marker ({SINCE})."
     assert refusal in capsys.readouterr().out
+
+
+def test_the_page_says_convert_keeps_a_template_whose_render_writes_older_spellings(
+    tmp_path, monkeypatch, capsys
+):
+    assert_on_page(
+        RELEASES,
+        "It does not replace a template either when rendering it for the release the "
+        "page pins writes older spellings of its commands: a page for a release before "
+        "3.9 holds the older spellings, so the template written from it would lose the "
+        "newer ones. It leaves such a template as it is when the template already "
+        "renders to the page, and when it does not, it names the template and the run "
+        "fails.",
+    )
+    text = (
+        f"pip install git+https://github.com/awslabs/{REPO}.git@v{{{{VERSION}}}}\n"
+        "\n"
+        "```bash\n"
+        "ash scan fs .\n"
+        "```\n"
+    )
+    root = tmp_path / "project"
+    page, template = _project_of_one_page(root, text)
+    page.write_text(MANAGER.render(text, "3.8.0"), encoding="utf-8")
+    manager = MODULE.VersionTemplateManager(root)
+
+    assert manager.convert_file(page, overwrite=True) is MODULE.FileResult.SKIPPED
+    assert template.read_text(encoding="utf-8") == text
+
+    stale = f"{text}A line the page lacks.\n"
+    template.write_text(stale, encoding="utf-8")
+
+    assert _run(monkeypatch, root, "convert", "--overwrite") == 1
+    assert template.read_text(encoding="utf-8") == stale
+    assert f"not replacing {template}" in capsys.readouterr().out
+
+
+def test_the_page_names_every_results_command_a_render_respells():
+    """A template writes each ``ash results`` command the page lists, and a render for
+    3.8 respells it to the top-level command that release has."""
+    page = " ".join((CONTENT / RELEASES).read_text(encoding="utf-8").split())
+    for verb in RESULTS_VERBS_MOVED:
+        assert f"`ash results {verb}`" in page, verb
+        respelled = MODULE.spellings_for_release(f"ash results {verb}", "3.8.0")
+        assert respelled == f"ash {verb}", verb

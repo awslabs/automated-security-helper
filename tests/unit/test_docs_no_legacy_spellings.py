@@ -79,7 +79,11 @@ from typing import NamedTuple
 
 import pytest
 
-from tests.utils.release_spellings import RESULTS_VERBS, SCAN_SUBJECTS
+from tests.utils.release_spellings import (
+    PLANNED_SCAN_SUBJECTS,
+    RESULTS_VERBS,
+    SCAN_SUBJECTS,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -88,8 +92,9 @@ CONTENT = REPO_ROOT / "docs" / "content"
 JOURNEYS = REPO_ROOT / "docs" / "journeys"
 PINNED_TEST = REPO_ROOT / "tests" / "unit" / "test_docs_pinned_pages_spelling.py"
 
-#: What `ash scan` can be told to scan after the subjects.
-SUBJECTS = SCAN_SUBJECTS
+#: What `ash scan` can be told to scan after the subjects: the subjects the CLI
+#: registers, and the ones it will take once the image and git scans have one.
+SUBJECTS = (*SCAN_SUBJECTS, *PLANNED_SCAN_SUBJECTS)
 
 #: The scan options that choose something other than a directory. Their subject is not
 #: a command yet, so a page spells those scans without one (see the docstring).

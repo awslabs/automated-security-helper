@@ -38,13 +38,13 @@ changes nothing but its placeholders and its release sections (read a second tim
 without the manager); that each committed page, which pins the current release, names no
 spelling that release lacks; and that no committed page, and no template rendered for
 3.8.0, names a scanner option or config key 3.8 lacks, in prose or in code. A render
-never rewrites prose, so a sentence about such an option is true only on the pages of
-the releases that have it: the template gives it to them with a release section, which a
-render for an earlier release leaves out (test_version_template_release_sections.py
-holds the sections). The patterns that say what 3.8 lacks, the
-release that introduced it and the results verbs are shared with every other test of the
-spellings (tests/utils/release_spellings.py); this file holds the threshold, the verbs
-and the scanner options to the manager's own.
+rewrites no prose but the entry of one of this repository's hooks (below), so a sentence
+about such an option is true only on the pages of the releases that have it: the
+template gives it to them with a release section, which a render for an earlier release
+leaves out (test_version_template_release_sections.py holds the sections). The
+patterns that say what 3.8 lacks, the release that introduced it and the results verbs
+are shared with every other test of the spellings (tests/utils/release_spellings.py);
+this file holds the threshold, the verbs and the scanner options to the manager's own.
 
 A page that says what a pre-commit hook runs quotes the hook's ``entry:``. For a
 release before 3.9 the render writes the entry that release's manifest holds, whole
@@ -75,11 +75,6 @@ from tests.utils.release_spellings import (
     SUBJECTS_RELEASE,
     release_tuple,
 )
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:  # pragma: no cover - exercised only on 3.10
-    import tomli as tomllib
 
 pytestmark = pytest.mark.unit
 
@@ -154,11 +149,6 @@ def _load_module():
 
 MODULE = _load_module()
 MANAGER = MODULE.VersionTemplateManager(REPO_ROOT)
-
-
-def _packaged_release() -> str:
-    with (REPO_ROOT / "pyproject.toml").open("rb") as handle:
-        return tomllib.load(handle)["tool"]["commitizen"]["version"]
 
 
 def _templated_targets() -> list[str]:
@@ -279,6 +269,34 @@ ROWS = [
         "uv run ash scan fs --only-scanners ferret-scan",
         "uv run ash scan --scanners ferret-scan",
     ),
+    # In precommit mode 3.8's `--scanners` adds to the five scanners of the mode, where
+    # `--only-scanners` replaces them, so that flag has no spelling there: it stays, and
+    # the checks refuse it. `--add-scanners` adds in every mode, and a command of another
+    # mode on the same line is a command of its own.
+    (
+        "ash scan fs --mode precommit --only-scanners bandit",
+        "ash scan --mode precommit --only-scanners bandit",
+    ),
+    (
+        "ash scan fs --mode=precommit --only-scanners bandit",
+        "ash scan --mode=precommit --only-scanners bandit",
+    ),
+    (
+        "ash scan fs --mode precommit \\\n  --only-scanners bandit",
+        "ash scan --mode precommit \\\n  --only-scanners bandit",
+    ),
+    (
+        '["ash", "scan", "fs", "--mode", "precommit", "--only-scanners", "bandit"]',
+        '["ash", "scan", "--mode", "precommit", "--only-scanners", "bandit"]',
+    ),
+    (
+        "ash scan fs --mode precommit --add-scanners bandit",
+        "ash scan --mode precommit --scanners bandit",
+    ),
+    (
+        "ash scan fs --only-scanners bandit && ash scan fs --mode precommit",
+        "ash scan --scanners bandit && ash scan --mode precommit",
+    ),
     ("ash results inspect findings", "ash inspect findings"),
     ("ash results report --format markdown", "ash report --format markdown"),
     ("ash results merge --fail-on-findings", "ash merge --fail-on-findings"),
@@ -338,9 +356,10 @@ ROWS = [
         "ashv3 scan workspace w.code-workspace",
         "ashv3 scan --workspace w.code-workspace",
     ),
-    # With no file, as when a sentence names the command, the option stands alone.
+    # With no file, the option stands alone only at the end of an inline code span, where
+    # a sentence names the command. A render hands the span's code over without its
+    # backticks, so the span's text ends where the command does.
     ("`ash scan workspace`", "`ash scan --workspace`"),
-    ("ash scan workspace 2>&1", "ash scan --workspace 2>&1"),
     (
         "ash \\\n  scan \\\n  workspace \\\n  services.code-workspace",
         "ash \\\n  scan \\\n  --workspace \\\n  services.code-workspace",
@@ -349,7 +368,6 @@ ROWS = [
         '["ash", "scan", "workspace", "services.code-workspace"]',
         '["ash", "scan", "--workspace", "services.code-workspace"]',
     ),
-    ('["ash", "scan", "workspace"]', '["ash", "scan", "--workspace"]'),
     (
         '[\n    "ash",\n    "scan",\n    "workspace",\n    "services.code-workspace",\n]',
         '[\n    "ash",\n    "scan",\n    "--workspace",\n    "services.code-workspace",\n]',
@@ -361,10 +379,10 @@ ROWS = [
     ("ash scan workspace.py", "ash scan workspace.py"),
     ("dash scan workspace w.code-workspace", "dash scan workspace w.code-workspace"),
     ("ash scan fs workspace", "ash scan --source-dir workspace"),
-    # An option right after the subject: 3.9 lets the file follow the options, and 3.8's
-    # `--workspace` would take the next word as its value. There is no respelling that
-    # keeps the words where they are, so the render leaves the command and the checks
-    # refuse it.
+    # An option right after the subject, or nothing after it that can be its file: 3.9
+    # lets the file follow the options, and 3.8's `--workspace` would take the next word
+    # as its value, or have none. There is no respelling that keeps the words where they
+    # are, so the render leaves the command and the checks refuse it.
     (
         "ash scan workspace --dry-run services.code-workspace",
         "ash scan workspace --dry-run services.code-workspace",
@@ -373,6 +391,14 @@ ROWS = [
     (
         '["ash", "scan", "workspace", "--dry-run", "w.code-workspace"]',
         '["ash", "scan", "workspace", "--dry-run", "w.code-workspace"]',
+    ),
+    ("ash scan workspace 2>&1", "ash scan workspace 2>&1"),
+    ("ash scan workspace | tee ash.log", "ash scan workspace | tee ash.log"),
+    ("ash scan workspace && echo done", "ash scan workspace && echo done"),
+    ('["ash", "scan", "workspace"]', '["ash", "scan", "workspace"]'),
+    (
+        '[\n    "ash",\n    "scan",\n    "workspace",\n]',
+        '[\n    "ash",\n    "scan",\n    "workspace",\n]',
     ),
     # Not a command of ASH, or already a spelling 3.8 reads: left alone.
     ("ash scan --mode local", "ash scan --mode local"),
@@ -410,10 +436,14 @@ ROWS = [
     ("ash scan fs 2>&1 | tee ash.log", "ash scan 2>&1 | tee ash.log"),
     ("ash scan fs 1>/dev/null", "ash scan 1>/dev/null"),
     ("ash scan fs 2", "ash scan --source-dir 2"),
-    ("ash scan fs [OPTIONS] [PATH]", "ash scan [OPTIONS] [PATH]"),
-    ("ash scan fs [PATH]", "ash scan [PATH]"),
+    ("ash scan fs [OPTIONS]", "ash scan [OPTIONS]"),
     ("`ash scan fs ...`", "`ash scan ...`"),
     ("ash scan fs ... --mode local", "ash scan ... --mode local"),
+    # The usage line names the path as a `[PATH]` placeholder, and 3.8's `scan` takes no
+    # path argument, so no respelling keeps those words: the render leaves the command
+    # and the checks refuse it.
+    ("ash scan fs [OPTIONS] [PATH]", "ash scan fs [OPTIONS] [PATH]"),
+    ("ash scan fs [PATH]", "ash scan fs [PATH]"),
     # A command that goes on after a backslash at the end of a line is one command; a
     # backslash with no blank beside it joins two words into one.
     ("ash \\\n  scan fs .", "ash \\\n  scan --source-dir ."),
@@ -524,8 +554,10 @@ A_SENTENCE_ABOUT_SPELLINGS = (
 
 # (text of a page, what a render of it for 3.8.0 writes). What a render reaches: the
 # lines of a fenced block and the text of an inline code span. The prose around them
-# stays as the template wrote it, and each such row is a fixed string, never the output
-# of the rewrite given its own output. A rewrite of prose turns these red.
+# stays as the template wrote it, except for the entry of one of this repository's
+# hooks, which is swapped wherever it stands (the rows for it are below), and each such
+# row is a fixed string, never the output of the rewrite given its own output. A rewrite
+# of any other prose turns these red.
 RENDER_ROWS = [
     # An inline span: its code, and nothing around it.
     ("Run `ash scan fs .` first.", "Run `ash scan --source-dir .` first."),
@@ -653,12 +685,12 @@ def test_a_rendered_page_renders_as_it_is(page, rendered):
     assert MANAGER.render(rendered, "3.8.0") == rendered
 
 
-@pytest.mark.parametrize("version", ["3.7.0", "3.8.0"])
+@pytest.mark.parametrize("version", ["3.7.0", "3.8.0", "3.9.0"])
 def test_the_github_actions_page_names_the_checkout_the_way_the_template_writes_it(
     version,
 ):
-    """A release before the subjects gets the sentence as the template writes it, in the
-    words written out above: the checkout is passed as ``--source-dir .``, said once,
+    """Every release gets the sentence as the template writes it, in the words written
+    out above: it names the directory to scan and not how the workflow spells it, once,
     with no second sentence about an older ASH on a page that pins one."""
     page = _words(
         MANAGER.render(GITHUB_ACTIONS_TEMPLATE.read_text(encoding="utf-8"), version)
@@ -668,9 +700,7 @@ def test_the_github_actions_page_names_the_checkout_the_way_the_template_writes_
 
 
 def test_the_committed_github_actions_page_says_the_same_sentence():
-    release = _packaged_release()
-    if release_tuple(release) >= SUBJECTS_RELEASE:
-        pytest.skip(f"the current release, {release}, reads every newer spelling")
+    release = MANAGER.packaged_release()
     page = _words(GITHUB_ACTIONS_PAGE.read_text(encoding="utf-8"))
     assert GITHUB_ACTIONS_RUN_SENTENCE in page, (
         f"{GITHUB_ACTIONS_PAGE.name} pins ASH {release} and should say: "
@@ -704,6 +734,9 @@ DETECTOR_ROWS = [
     ("the `--only-scanners` flag replaces the set", 0),
     ("ash \\\n  scan fs .", 1),
     ("ash scan \\\n  --only-scanners bandit", 1),
+    ("ash scan \\\r\n  --only-scanners bandit", 1),
+    ('["ash",\n  "scan",\n  "--only-scanners",\n  "bandit"]', 1),
+    ("ash scan --mode precommit --only-scanners bandit", 1),
     ("ash \\\n  results merge", 1),
     ("ash\\\nscan fs .", 0),
     ('["ash", "scan", "fs", "."]', 1),
@@ -712,6 +745,17 @@ DETECTOR_ROWS = [
     ('[\n    "ash",\n    "scan",\n    "fs",\n]', 1),
     ('["ash", "scan", "--mode", "local"]', 0),
     ('["dash", "scan", "fs"]', 0),
+    # 3.9 routes the scan to the first word that is neither an option nor an option's
+    # value, so a subject after the options is a subject, and the word after an option
+    # that takes a value is not one. The image and remote-repository subjects are not
+    # registered, and a page names them as a command that is not there.
+    ("ash scan --mode container fs .", 1),
+    ("ash scan --offline fs", 1),
+    ('["ash", "scan", "--mode", "container", "fs", "."]', 1),
+    ("ash scan --mode container", 0),
+    ("ash scan --source-dir fs", 0),
+    ("ash scan image app:1", 1),
+    ("ash scan git https://example.invalid/r.git", 1),
     # `diff` and `trend`: 3.8.0 has neither, in either spelling, and the render leaves
     # both, so the detectors are what refuses them beside a pin before 3.9.
     ("ash results diff a.json b.json", 1),
@@ -789,13 +833,23 @@ def test_the_detectors_and_the_render_read_the_same_command_words(word):
         "ash scan workspace --dry-run services.code-workspace",
         "ash scan workspace [OPTIONS] FILE",
         '["ash", "scan", "workspace", "--dry-run", "w.code-workspace"]',
+        "ash scan workspace",
+        "ash scan workspace 2>&1",
+        "ash scan workspace | tee ash.log",
+        '["ash", "scan", "workspace"]',
+        "ash scan fs [OPTIONS] [PATH]",
+        "ash scan --mode precommit --only-scanners bandit",
     ],
 )
-def test_a_workspace_scan_with_no_respelling_is_left_for_the_checks_to_refuse(command):
+def test_a_command_with_no_respelling_is_left_for_the_checks_to_refuse(command):
     """The file of ``ash scan workspace --dry-run FILE`` follows an option, and 3.8's
-    ``--workspace`` takes the next word as its value, so no respelling keeps the words
-    where they are. The render leaves the command, and the check of a render for 3.8
-    names it, instead of the render writing one that 3.8 refuses."""
+    ``--workspace`` takes the next word as its value; a workspace scan with nothing
+    after it that can be its file leaves the option no value; ``ash scan fs [OPTIONS]
+    [PATH]`` names a path argument that 3.8's ``scan`` does not take; and in precommit
+    mode 3.8's ``--scanners`` adds to the scanners of the mode where ``--only-scanners``
+    replaces them. No respelling keeps the words of any of them where they are. The
+    render leaves the command, and the check of a render for 3.8 names it, instead of
+    the render writing one that 3.8 refuses or reads another way."""
     rendered = MANAGER.render(_fenced(command), "3.8.0")
     assert rendered == _fenced(command)
     assert len(_newer_spellings(rendered)) == 1, command
@@ -919,7 +973,7 @@ def test_a_committed_page_names_only_the_spellings_of_the_release_it_pins(target
     trip in test_version_template_round_trip.py holds it to its template), and a
     reader who copies its install command and then its other commands runs them on
     that release."""
-    release = _packaged_release()
+    release = MANAGER.packaged_release()
     if release_tuple(release) >= SUBJECTS_RELEASE:
         pytest.skip(f"the current release, {release}, reads every newer spelling")
     found = _newer_spellings((REPO_ROOT / target).read_text(encoding="utf-8"))
@@ -938,7 +992,7 @@ def test_the_container_page_spells_the_wrappers_offline_scan_for_its_release():
     the container, and 3.8.0's ``scan`` takes no ``fs`` and refuses it as a usage
     error. So the page pinned to 3.8.0 says ``./ash scan --offline``, and the template
     keeps the 3.9 spelling."""
-    release = _packaged_release()
+    release = MANAGER.packaged_release()
     if release_tuple(release) >= SUBJECTS_RELEASE:
         pytest.skip(f"the current release, {release}, reads every newer spelling")
     template = CONTAINER_PAGE.with_name(CONTAINER_PAGE.name + MANAGER.template_suffix)
@@ -971,7 +1025,7 @@ def test_a_committed_page_names_no_scanner_selection_spelling_its_release_lacks(
     with a release section of its template, and the page pinned to an earlier release
     says what that release does instead. So no committed page names a spelling of
     ``SELECTION_SPELLINGS_ADDED`` while the release it pins is before 3.9."""
-    release = _packaged_release()
+    release = MANAGER.packaged_release()
     if release_tuple(release) >= SUBJECTS_RELEASE:
         pytest.skip(f"the current release, {release}, reads every scanner spelling")
     found = _newer_selection((REPO_ROOT / target).read_text(encoding="utf-8"))
@@ -1014,6 +1068,11 @@ def test_every_template_rendered_for_3_8_names_no_scanner_selection_spelling(tar
         ("[Choose them](configure.md#default-scanners)", 0),
         ("exclude_scanners: [cdk-nag]", 0),
         ("`--add-scanners-from` is no option", 0),
+        ("cfg.precommit.only_scanners = True", 1),
+        ("settings.default_scanners.only", 1),
+        ("opts.add_scanners or []", 1),
+        ("opts.exclude_scanners", 0),
+        ("my_only_scanners", 0),
     ],
     ids=[
         "a-prose-span",
@@ -1028,6 +1087,11 @@ def test_every_template_rendered_for_3_8_names_no_scanner_selection_spelling(tar
         "the-link-anchor",
         "the-exclusion-key",
         "a-longer-name",
+        "a-config-key-read-through-an-object",
+        "the-operator-key-read-through-an-object",
+        "an-added-key-read-through-an-object",
+        "the-exclusion-read-through-an-object",
+        "the-end-of-a-longer-name",
     ],
 )
 def test_the_selection_reader_reads_prose_and_code(text, count):
@@ -1089,7 +1153,7 @@ def test_the_committed_pre_commit_page_says_the_entries_its_pinned_release_ships
     """The page described the hooks as running ``ashv3 scan --mode=precommit --staged``,
     which neither manifest holds. The release it pins is the one whose manifest it
     quotes."""
-    release = _packaged_release()
+    release = MANAGER.packaged_release()
     entries = (
         V3_8_0_HOOK_ENTRIES
         if release_tuple(release) < SUBJECTS_RELEASE

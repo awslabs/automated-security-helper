@@ -30,6 +30,14 @@ alone let ``convert --overwrite`` delete every since-3.9.0 section of the pre-co
 page's template. The refusal names the template and the line of its first marker, and
 it too fails the run. A marker inside a fenced block is code: the page keeps it, and it
 refuses nothing.
+
+``--overwrite`` never replaces a template whose render for the release the page pins
+writes older spellings of its commands either. A page for a release before 3.9 holds
+that release's spellings (``ash scan --source-dir .`` for ``ash scan fs .``), so the
+template written from it renders back to the page and has lost the newer spellings its
+predecessor holds, which the render-back check cannot see. A template that already
+renders to the page is kept, with a note; one that does not is refused, and the refusal
+fails the run.
 """
 
 from __future__ import annotations
@@ -463,3 +471,78 @@ def test_overwrite_replaces_a_template_without_a_marker_from_the_same_page(tmp_p
         "\n"
         "Text for every release before 3.9.0.\n"
     )
+
+
+#: A template that writes its command the way 3.9 spells it. A render for 3.8.0 writes
+#: the spelling 3.8 reads, so the page that pins 3.8.0 holds ``ash scan --source-dir .``.
+NEWER_SPELLINGS_TEMPLATE = (
+    f"pip install git+https://github.com/awslabs/{REPO}.git@v{{{{VERSION}}}}\n"
+    "\n"
+    "```bash\n"
+    "ash scan fs .\n"
+    "```\n"
+)
+
+
+def _page_and_template_in_newer_spellings(
+    root: Path, release: str, template_text: str
+) -> tuple[Path, Path]:
+    """README.md as the render of NEWER_SPELLINGS_TEMPLATE for ``release``, with
+    ``template_text`` beside it as its template."""
+    doc = root / "README.md"
+    doc.write_text(
+        VersionTemplateManager(root).render(NEWER_SPELLINGS_TEMPLATE, release),
+        encoding="utf-8",
+    )
+    template = root / "README.md.template"
+    template.write_text(template_text, encoding="utf-8")
+    return doc, template
+
+
+def test_overwrite_keeps_a_template_that_already_renders_to_the_page_in_older_spellings(
+    tmp_path, capsys
+):
+    # Red before: the page holds `ash scan --source-dir .`, the template written from it
+    # renders back to the page, and convert replaced the template that holds
+    # `ash scan fs .` with one that holds the spelling 3.8 reads.
+    doc, template = _page_and_template_in_newer_spellings(
+        tmp_path, "3.8.0", NEWER_SPELLINGS_TEMPLATE
+    )
+
+    result = VersionTemplateManager(tmp_path).convert_file(doc, overwrite=True)
+
+    assert result is module.FileResult.SKIPPED
+    assert template.read_text(encoding="utf-8") == NEWER_SPELLINGS_TEMPLATE
+    out = capsys.readouterr().out
+    assert f"Template {template} already renders to {doc}" in out
+    assert "Created template" not in out
+
+
+def test_overwrite_refuses_a_template_that_writes_older_spellings_and_differs(
+    tmp_path, capsys
+):
+    # Red before: the same replacement, over a template that had also been edited since
+    # the page was rendered.
+    edited = f"{NEWER_SPELLINGS_TEMPLATE}A paragraph the page lacks.\n"
+    doc, template = _page_and_template_in_newer_spellings(tmp_path, "3.8.0", edited)
+
+    result = VersionTemplateManager(tmp_path).convert_file(doc, overwrite=True)
+
+    assert result is module.FileResult.FAILED
+    assert template.read_text(encoding="utf-8") == edited
+    out = capsys.readouterr().out
+    assert f"not replacing {template}" in out
+    assert "lose the newer ones" in out
+    assert "Created template" not in out
+
+
+def test_overwrite_replaces_a_template_when_the_release_reads_every_spelling(tmp_path):
+    """The control for both: a page that pins 3.9.0 holds the spellings the template
+    holds, so the template written from it loses none and overwrite goes on."""
+    edited = f"{NEWER_SPELLINGS_TEMPLATE}A paragraph the page lacks.\n"
+    doc, template = _page_and_template_in_newer_spellings(tmp_path, "3.9.0", edited)
+
+    result = VersionTemplateManager(tmp_path).convert_file(doc, overwrite=True)
+
+    assert result is module.FileResult.DONE
+    assert template.read_text(encoding="utf-8") == NEWER_SPELLINGS_TEMPLATE

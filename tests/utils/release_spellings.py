@@ -21,17 +21,33 @@ from __future__ import annotations
 
 import re
 
+from automated_security_helper.interactions.wrapper_contract import contract
+
 #: The first release whose CLI reads the spellings below: ``ash scan fs``,
 #: ``ash results <verb>``, ``ash container build``, and the scanner options
 #: ``--only-scanners`` and ``--add-scanners``.
 SUBJECTS_RELEASE = (3, 9, 0)
 
-#: What ``ash scan`` takes as a subject in 3.9 (``fs``, ``workspace``), and what it
-#: will take once those subjects land (``image``, ``git``). ``workspace``, ``image``
-#: and ``git`` are no subjects in 3.8, so a page pinned to 3.8 must not name them as
-#: subjects. A workspace is ``ash scan --workspace FILE`` there, and a render for 3.8
-#: writes it that way (scripts/version_template_manager.py).
-SCAN_SUBJECTS = ("fs", "workspace", "image", "git")
+#: The tables the wrappers carry, read from this tree's CLI. The subjects and the
+#: options that take a value below come from it, so one that a later change adds is
+#: read as soon as the CLI has it, and no list here can drift from the command it
+#: describes.
+_CLI = contract()
+
+#: What ``ash scan`` takes as a subject in this tree, in the CLI's own order: ``fs`` and
+#: ``workspace``. 3.9 routes the scan to a subject wherever the options stand (``ash
+#: scan --mode container fs``). ``workspace`` is no subject in 3.8, so a page pinned to
+#: 3.8 must not name it as one. A workspace is ``ash scan --workspace FILE`` there, and
+#: a render for 3.8 writes it that way (scripts/version_template_manager.py).
+SCAN_SUBJECTS = _CLI.scan_subjects
+
+#: What ``ash scan`` will take once the image and remote-repository scans have a
+#: subject (``image``, ``git``). No release registers either, and ``ash scan image`` is
+#: refused as no subject, so a text that names one gives its reader a command that is
+#: not there, whatever release it pins. NEWER_SPELLING reads them beside the subjects,
+#: and SUBJECTLESS_SCAN, which counts a scan with no subject the CLI registers, counts a
+#: scan that names one.
+PLANNED_SCAN_SUBJECTS = ("image", "git")
 
 #: The commands 3.9 moved under ``ash results`` that 3.8.0 has as top-level commands
 #: (``ash report``, ``ash merge``, ``ash inspect``). A page that pins 3.8 spells them that
@@ -53,7 +69,8 @@ RESULTS_VERBS = (*RESULTS_VERBS_MOVED, *RESULTS_VERBS_ADDED)
 #: put each item on a line of its own.
 WORD_GAP = r"""(?:(?:\\\r?\n)*[ \t](?:[ \t]|\\\r?\n)*|["'][ \t]*,\s*["'])"""
 
-_SUBJECTS = "|".join(SCAN_SUBJECTS)
+_SUBJECTS = "|".join(map(re.escape, (*SCAN_SUBJECTS, *PLANNED_SCAN_SUBJECTS)))
+_REGISTERED_SUBJECTS = "|".join(map(re.escape, SCAN_SUBJECTS))
 _VERBS = "|".join(RESULTS_VERBS)
 _ADDED_VERBS = "|".join(RESULTS_VERBS_ADDED)
 
@@ -68,13 +85,59 @@ _ADDED_VERBS = "|".join(RESULTS_VERBS_ADDED)
 #: whole matches (tests/unit/test_docs_site_release_spellings.py reads one that way).
 _ASH_WORD = r"(?<![\w./-])(?:\./ash|ash(?:v3)?)"
 
+#: What can stand in a word of a command: not a blank, a quote, a shell operator, a
+#: backslash or the backtick that closes a code span.
+_WORD_CHARACTER = r"""[^\s"'`;&|()<>\\]"""
+
+#: The spellings of the options that take a value, as the CLI declares them. The word
+#: after one of them is its value, whatever that word looks like (``--source-dir fs``
+#: scans a directory named ``fs``), and the word after any other option is not.
+_VALUE_OPTIONS = sorted({*_CLI.root_value_options, *_CLI.scan_subject_value_options})
+_VALUE_OPTION = "|".join(map(re.escape, _VALUE_OPTIONS))
+
+#: The value of an option that is typed with a gap after it: a quoted string, or a word.
+_OPTION_VALUE = rf"""(?:"[^"\n]*"|'[^'\n]*'|{_WORD_CHARACTER}+)"""
+
+#: One option of an ``ash scan`` command, with its value when it takes one and has it
+#: after a gap: ``--mode container``, ``--mode=container``, ``--offline``. An option
+#: that takes a value and is typed bare is read together with its value, so the word
+#: after it is never taken for a subject.
+_SCAN_OPTION = (
+    rf"(?:(?:{_VALUE_OPTION})(?![\w=-]){WORD_GAP}{_OPTION_VALUE}"
+    rf"|(?!(?:{_VALUE_OPTION})(?![\w=-]))-{_WORD_CHARACTER}+)"
+)
+
+#: The options between ``scan`` and its subject, each after a gap. 3.9 routes the scan
+#: to the first word that is neither an option nor an option's value (``ash scan --mode
+#: container fs``).
+_SCAN_OPTIONS = rf"(?:{WORD_GAP}{_SCAN_OPTION})*"
+
+
+def _command_step(ends_at: str) -> str:
+    """The pattern for one step along the rest of a command: a backslash that ends a
+    line, the quotes and comma between two items of a list of arguments (which may put
+    each item on a line of its own), or a character that is none of ``ends_at``. Each
+    position reads as exactly one of the three, so a search along the command never
+    reads the same text two ways."""
+    gap = r"""["'][ \t]*,\s*["']"""
+    return rf"(?:\\\r?\n|{gap}|(?!\\\r?\n)(?!{gap})[^{ends_at}])"
+
+
+#: A step along a command that ends at a newline, or at the backtick that closes the
+#: code span around it.
+_STEP_OF_THE_COMMAND = _command_step(r"\n`")
+
+#: The same, ending at a shell operator that starts another command as well.
+_STEP_OF_THE_SHELL_COMMAND = _command_step(r"\n;&|`)\]")
+
 #: A spelling that ASH 3.8 does not read. ``ash diff`` and ``ash trend`` are in it
 #: although no release has them: a page beside a pin before 3.9 that names one gives
 #: its reader a command that is not there, and the older spelling of ``ash results
-#: diff`` that a render could write instead does not exist.
+#: diff`` that a render could write instead does not exist. The subject of a scan is
+#: read after the options of the scan as it is right after ``scan``.
 NEWER_SPELLING = re.compile(
     rf"{_ASH_WORD}{WORD_GAP}(?:"
-    rf"scan{WORD_GAP}(?:{_SUBJECTS})(?![\w-])"
+    rf"scan{_SCAN_OPTIONS}{WORD_GAP}(?:{_SUBJECTS})(?![\w-])"
     rf"|results{WORD_GAP}(?:{_VERBS})(?![\w-])"
     rf"|(?:{_ADDED_VERBS})(?![\w-])"
     rf"|container{WORD_GAP}build(?![\w-])"
@@ -86,9 +149,12 @@ NEWER_SPELLING = re.compile(
 NEWER_OPTION = re.compile(r"(?<![\w-])--(?:only|add)-scanners(?![\w-])")
 
 #: The same two options, inside an ``ash scan`` command: where a sentence that names a
-#: flag says the flag, whatever release the page pins, only a command is a spelling.
+#: flag says the flag, whatever release the page pins, only a command is a spelling. The
+#: command goes on after a backslash at the end of a line, with either kind of line end,
+#: and from one item of a list of arguments to the next, which may be on a line of its
+#: own.
 NEWER_SCANNER_FLAG = re.compile(
-    rf"{_ASH_WORD}{WORD_GAP}scan(?![\w-])(?:\\\n|[^\n;&|`)\]])*?"
+    rf"{_ASH_WORD}{WORD_GAP}scan(?![\w-]){_STEP_OF_THE_SHELL_COMMAND}*?"
     r"(?<![\w-])--(?:only|add)-scanners(?![\w-])"
 )
 
@@ -115,27 +181,37 @@ SELECTION_SPELLINGS_ADDED = (
     "default_scanners",
 )
 
-#: Any of them, in prose and in code alike. The longer spellings are tried first, so
-#: ``precommit.only_scanners`` is one match and not two. Not the end or the start of a
-#: longer name (``exclude_scanners``, ``--add-scanners-file``), and not the link anchor
-#: ``#default-scanners``, which is written with a hyphen.
+#: Any of them, in prose and in code alike, the dotted names code reads them by
+#: included: ``cfg.precommit.only_scanners`` and ``settings.default_scanners`` name a
+#: key 3.8 does not have as much as the bare key does, and 3.8 has no attribute of
+#: these names that a dot could mark. Not after a word character or a hyphen, so not
+#: the end of a longer name (``my_only_scanners``), and not before one, so not the start
+#: of one (``--add-scanners-file``); not the link anchor ``#default-scanners``, which is
+#: written with a hyphen. A dotted key such as ``precommit.only_scanners`` is one match
+#: because a search takes the leftmost one, which starts at ``precommit``. No spelling
+#: is the start of another, so the order of the alternatives changes no match today;
+#: they are tried longest first so that one added later as the start of another
+#: (``precommit`` beside ``precommit.only_scanners``) cannot cut the longer one short.
 _ADDED_LONGEST_FIRST = sorted(SELECTION_SPELLINGS_ADDED, key=len, reverse=True)
 NEWER_SELECTION_SPELLING = re.compile(
-    r"(?<![\w.-])(?:" + "|".join(map(re.escape, _ADDED_LONGEST_FIRST)) + r")(?![\w-])"
+    r"(?<![\w-])(?:" + "|".join(map(re.escape, _ADDED_LONGEST_FIRST)) + r")(?![\w-])"
 )
 
-#: ``ash scan`` with no subject after it: the spelling 3.9 deprecates. That includes
-#: ``ash scan --workspace FILE``, and a scan that names another workspace option
-#: (``--workspace-config``): 3.9 has the workspace subject, ``ash scan workspace FILE``.
-#: The image and remote-repository forms keep their option spellings until their
-#: subjects exist, so a command that names one of their options (``--image``, the
-#: ``--image-archive`` and ``--image-layout`` that start with it, or ``--source-git``)
-#: is not this. 3.8 has no workspace subject, so a text pinned to 3.8 is read with
-#: NEWER_SPELLING instead, which takes ``ash scan --workspace FILE``.
+#: ``ash scan`` with no subject the CLI registers: the spelling 3.9 deprecates. That
+#: includes ``ash scan --workspace FILE``, and a scan that names another workspace
+#: option (``--workspace-config``): 3.9 has the workspace subject, ``ash scan workspace
+#: FILE``. A subject after the options is still the scan's subject (``ash scan --mode
+#: container fs``), and a scan that names a subject no release has yet (``ash scan
+#: image``) has none. The image and remote-repository forms keep their option spellings
+#: until their subjects exist, so a command that names one of their options
+#: (``--image``, the ``--image-archive`` and ``--image-layout`` that start with it, or
+#: ``--source-git``) is not this, however many lines the command takes. 3.8 has no
+#: workspace subject, so a text pinned to 3.8 is read with NEWER_SPELLING instead, which
+#: takes ``ash scan --workspace FILE``.
 SUBJECTLESS_SCAN = re.compile(
     rf"{_ASH_WORD}{WORD_GAP}scan(?![\w-])"
-    rf"(?!{WORD_GAP}(?:{_SUBJECTS})(?![\w-]))"
-    r"(?![^\n`]*--(?:image|source-git))"
+    rf"(?!{_SCAN_OPTIONS}{WORD_GAP}(?:{_REGISTERED_SUBJECTS})(?![\w-]))"
+    rf"(?!{_STEP_OF_THE_COMMAND}*--(?:image|source-git))"
 )
 
 

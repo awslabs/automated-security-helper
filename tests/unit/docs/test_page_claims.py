@@ -15067,8 +15067,11 @@ def test_ash_merge_records_every_shards_scanners_names_that_matched_nothing(
 
     Two shards of a one-file tree, one asking for ``detect-secrets,nosuchA`` and the
     other for ``detect-secrets,nosuchB``, are merged from an empty directory outside
-    the trees. The merged results must record ``["nosuchA", "nosuchB"]``. The control
-    is each shard's own record, which holds only its name.
+    the trees. Each shard names them with ``--add-scanners``, which, with no mode
+    default and no operator ``default_scanners``, is the whole selection, as the
+    deprecated ``--scanners`` was. The merged results must record
+    ``["nosuchA", "nosuchB"]``. The control is each shard's own record, which holds
+    only its name.
     """
     assert_on_page(OUTPUT_FILES, _REQUESTED_SCANNERS_NOT_RUN_FIELD)
     tree = _config_scan_tree(tmp_path, {"app.py": "x = 1\n"})
