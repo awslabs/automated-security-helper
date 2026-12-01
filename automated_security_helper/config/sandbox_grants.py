@@ -425,6 +425,21 @@ def _outermost_checkout(start: Path) -> Path:
     return found
 
 
+def innermost_checkout(start: Path) -> Optional[Path]:
+    """The nearest directory at or above ``start`` whose ``.git`` marks a checkout
+    (``_git_shaped``), or None.
+
+    The narrow counterpart of ``_outermost_checkout``: the trees the repository
+    controls are judged by the outermost checkout, because more of them is the
+    safe side for trust, while a boundary a scanned file may not reach past is the
+    nearest one, because less of it is the safe side there.
+    """
+    for candidate in (start, *start.parents):
+        if _git_shaped(candidate / ".git"):
+            return candidate
+    return None
+
+
 #: Config files the host marked as repository-written for the scan inside a
 #: container, by resolved path; see ``marked_repository_written`` and
 #: ``marked_files_repository_written``.
