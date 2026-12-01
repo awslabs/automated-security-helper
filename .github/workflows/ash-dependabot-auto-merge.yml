@@ -59,9 +59,9 @@ name: ASH - Dependabot Auto-Merge
 # ruleset blocks the merge on; informational or non-blocking workflows (for
 # example the offline-scanner and PR-head repo-scan runs) may fail without
 # holding the approval. One exception, the SOFT GATE in the decision step: a
-# FAILURE run on the head of either of two checks no ruleset requires yet holds
-# it. A head with no required context at all fails closed, so a change to how the
-# flag is reported can only stop approvals, never grant them.
+# failed run, or an unfinished pull request run, of either of two checks not
+# required yet holds it. A head with no required context at all fails closed, so
+# a change to how the flag is reported can only stop approvals, never grant them.
 #
 # THE SAFETY OF THE TRIGGER
 #
@@ -217,7 +217,9 @@ jobs:
 
           # Every check context on the head with its required flag. GraphQL is
           # the only API that reports isRequired, and it covers both branch
-          # protection and rulesets. --paginate follows the contexts connection.
+          # protection and rulesets. --paginate follows the contexts connection. A check
+          # run also names the event of the workflow run that owns it, which the soft
+          # gate below reads.
           # shellcheck disable=SC2016  # $-names inside the query are GraphQL variables
           pages=$(gh api graphql --paginate \
             -F owner="${REPO%%/*}" -F name="${REPO#*/}" -F number="$pr" \
@@ -230,7 +232,10 @@ jobs:
                         pageInfo { hasNextPage endCursor }
                         nodes {
                           __typename
-                          ... on CheckRun { name status conclusion isRequired(pullRequestNumber: $number) }
+                          ... on CheckRun {
+                            name status conclusion isRequired(pullRequestNumber: $number)
+                            checkSuite { workflowRun { event } }
+                          }
                           ... on StatusContext { context state isRequired(pullRequestNumber: $number) }
                         }
                       }
@@ -258,32 +263,46 @@ jobs:
           [ "$verdict" = "green" ] || deny "$verdict"
 
           # THE SOFT GATE. The verdict above reads only the checks a ruleset requires,
-          # so a check that is not required yet cannot hold an approval, and a red run
-          # of it would let a bump through. Two such checks are named here: the
-          # platform wheels check and the alpha extra drift check. A run of either on
-          # this head that concluded FAILURE holds the approval, so a bump is never
-          # approved over a red run before a maintainer makes the check required.
+          # so a check that is not required yet cannot hold an approval, and a run of
+          # it that is red, or has not finished, would let a bump through. Two such
+          # checks are named here: the platform wheels check and the alpha extra drift
+          # check. A run of either on this head holds the approval when it concluded
+          # FAILURE, and when it has not completed and is a pull_request run. So a bump
+          # is not approved over a red run, nor ahead of a pull_request run that has
+          # not concluded, before a maintainer makes the check required.
           # The names are the jobs' own names, read from ash-platform-wheels.yml and
           # ash-alpha-extra-drift.yml, and a test pins that they still match.
           #
-          # Only FAILURE holds. A run still in flight does not: the completion of a
-          # push-event run does not wake this workflow (the job's condition takes
-          # pull_request runs only), so holding on it could leave a bump with no later
-          # decision to approve it. A skipped or cancelled run is no verdict. Once a
-          # check is required, the verdict above holds it, a pending run included, and
-          # its name here changes nothing.
+          # The event decides whether a run that has not finished holds. It is read from
+          # the check run's workflow run (checkSuite.workflowRun.event in the query
+          # above). A pull_request run that has not finished holds. When it succeeds,
+          # its completion starts a decision of its own (the job's condition takes
+          # pull_request runs that succeeded), which reads the head again. When it fails,
+          # FAILURE holds the bump at every later decision. A run of any other event, a
+          # push run among them, holds only on FAILURE: its completion starts no
+          # decision, so holding on it could leave a bump with no later decision to
+          # approve it. A run whose event is not reported counts as a pull_request run,
+          # so a change in what the query returns can only hold approvals, never grant
+          # them. A skipped or cancelled run is no verdict and holds nothing, and it
+          # starts no decision, so a bump that was held while it was in flight waits for
+          # the next completion of a listened workflow. Once a check is required, the
+          # verdict above holds it, a pending run included, and its name here changes
+          # nothing.
           soft_gated=(
             "Requirements resolve from wheels on every platform"
             "alpha extra and its Dependabot group match the register"
           )
-          red=$(jq -s -r --arg soft "$(printf '%s\n' "${soft_gated[@]}")" '
+          held=$(jq -s -r --arg soft "$(printf '%s\n' "${soft_gated[@]}")" '
             ($soft | split("\n")) as $names
             | [ .[].data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[]?
-                | select(.__typename == "CheckRun" and .conclusion == "FAILURE"
-                         and (.name | IN($names[])))
-                | .name ]
+                | select(.__typename == "CheckRun" and (.name | IN($names[])))
+                | if .conclusion == "FAILURE" then .name + " (failed)"
+                  elif .status != "COMPLETED"
+                       and (.checkSuite.workflowRun.event // "pull_request") == "pull_request"
+                  then .name + " (not finished)"
+                  else empty end ]
             | unique | join(", ")' <<<"$pages")
-          [ -z "$red" ] || deny "a check no ruleset requires yet has a failed run on the head: $red"
+          [ -z "$held" ] || deny "a check no ruleset requires yet has a failed or unfinished run on the head: $held"
           echo "Every required check on $HEAD_SHA is green; approving PR $pr."
           {
             echo "approve=true"

@@ -29,8 +29,11 @@ What is pinned
   never approves.
 * The one exception to "a non-required failure does not hold it" is the soft gate:
   two checks that no ruleset requires yet, the platform wheels check and the alpha
-  extra drift check, hold the approval while their latest run on the head concluded
-  FAILURE. Their names are read back from the workflow files that declare them.
+  extra drift check, hold the approval while a run of theirs on the head concluded
+  FAILURE, and while a pull_request run of theirs has not finished. A run of another
+  event that has not finished holds nothing, because its completion starts no
+  decision, and a run whose event the query does not report counts as a pull_request
+  run. Their names are read back from the workflow files that declare them.
 
 Known limits
 ------------

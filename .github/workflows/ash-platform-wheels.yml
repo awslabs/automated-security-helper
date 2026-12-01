@@ -55,10 +55,12 @@ name: ASH - Platform Wheels
 # A red run of this check turns the check red on the pull request or the queue entry,
 # and that is all it does until a maintainer makes the check required in the
 # ruleset, which this file never does. One more gate stands before that:
-# ash-dependabot-auto-merge.yml holds a dependabot bump while the head's latest run of
-# this check, or of the alpha extra drift check, concluded FAILURE, so a bump is never
-# approved over a red run whether or not the ruleset requires it. Once the check is
-# required, the ruleset holds the merge itself, and the soft gate agrees with it.
+# ash-dependabot-auto-merge.yml holds a dependabot bump while a run of this check, or
+# of the alpha extra drift check, on the head of the bump concluded FAILURE or, as a
+# pull request run, has not finished. So a bump is not approved over a red run of
+# either check, or ahead of a pull request run of either that has not concluded,
+# whether or not the ruleset requires it. Once the check is required, the ruleset
+# holds the merge itself, and the soft gate agrees with it.
 #
 # THE CONTROLS
 #
