@@ -245,6 +245,933 @@
   `utils/content_databases.py` are `StalenessPolicy` members, and the three
   `*_CHECKPOINT` constants of `utils/inner_run_outcome.py` are `InnerRunRecordType`
   members. The wire spellings themselves do not change.
+- Added `scripts/_generated_blocks.py`, a library that finds, reads and rewrites the
+  marked generated blocks in docs pages and in the templates they are rendered from,
+  with `tests/unit/test_generated_blocks.py` to pin its rules. It refuses a block whose
+  markers are missing, repeated, out of order, nested or named for another generator,
+  any carriage return, and a body that holds a release placeholder, each with an error
+  that names the file and the block and before it writes anything, and it leaves every
+  byte outside the markers as it found it. No page uses it yet, so no generated page
+  changes.
+- The four tests that each expanded the GitHub Actions workflow matrices by hand
+  (`tests/unit/test_unified_ci_job_counts.py`, `tests/unit/test_ci_matrix_agreement.py`,
+  `tests/unit/test_oci_runner_ci_coverage.py` and `tests/unit/docs/test_page_claims.py`)
+  now read them through one shared reader, `scripts/_ci_matrix.py`. It gives the jobs a
+  workflow creates for each event, the runner each job runs on and the steps that run in
+  it, and it refuses a matrix, a `runs-on` or an `if:` condition in a shape it does not
+  read instead of counting it as a match. `tests/unit/test_ci_matrix_reader.py` covers it.
+- Added `tests/unit/test_dockerfile_daemonless_builders.py`, a unit test that fails when
+  the `Dockerfile` uses a form that daemonless image builders such as kaniko do not carry
+  out: `COPY --link` and `ADD --link`, `RUN --mount`, `RUN --chown`, here-documents, a
+  `# syntax=` line, an `ADD` of a local xz archive, `ADD --chown` of a local archive, a
+  platform argument in `FROM` or a global `ARG`, and a Windows container base. Each
+  failure names the form, the line and the documentation page that lists the form, so a
+  later edit learns of it from a failing test and not from an image that differs.
+- Added `scripts/_cast.py`, a standard-library core for the docs terminal recordings:
+  asciicast v2 files, the storyboard format, retiming of each scene's measured output
+  times into its time budget, a scan for tokens that must not appear in a recording (home
+  directories, user names and host names) that names each hit by its kind and never by
+  its value, and the record of a recording run. `tests/unit/docs/test_cast_core.py`
+  covers it. No recorder or renderer uses it yet.
+- `scripts/_generated_blocks.py` now replaces each file in one step, through a temporary
+  file beside it, so a write that fails or is cut off leaves the page as it was. A body
+  given as an iterator or a generator is refused, because its first read uses it up and a
+  template and the page rendered from it would get different lines. A block whose begin
+  marker names the generator, and for which a call gives no body, is drift in a check and
+  a refusal in a write, unless the caller says it renders only some of its blocks.
+  `tests/unit/test_generated_blocks.py` pins each rule.
+- `scripts/_ci_matrix.py` now refuses a `runs-on` that reads a matrix key which the job's
+  matrix, or one of its legs, lacks (GitHub reads that runner as empty), and an `exclude`
+  entry that names a key no axis has (GitHub rejects the workflow). It also checks the
+  runner labels a job passes in `with:` to a reusable workflow that feeds them to a
+  `runs-on` against the runner table. The tests that list the workflows read both `.yml`
+  and `.yaml` files, and the four tests that share the reader load it through
+  `tests/utils/ci_matrix_loader.py`, which leaves no half-loaded module in `sys.modules`
+  when the load fails. `tests/unit/test_ci_matrix_reader.py` covers each change.
+- The three remaining tests that expanded a workflow matrix by hand
+  (`tests/integration/docs/ci_runners/reports.py`,
+  `tests/unit/test_pre_commit_hooks_manifest.py` and `tests/unit/test_unit_test_shards.py`)
+  now read it through the shared reader, so a matrix shape the reader cannot read fails
+  there and is not counted as a match.
+- Corrected documentation that disagreed with the code. `deploy/README.md` no longer says
+  the CDK and Terraform deployments produce the same infrastructure: it names where they
+  differ (the source of the CodePipeline distributed executor, how the image architecture
+  is chosen, the default x86 build image and the default rebuild schedule).
+  `deploy/cdk-constructs/README.md` says which versions its `package.json` pins
+  (`constructs` at its floor and `aws-cdk-lib` at 2.278.0, newer than its floor). The
+  GitHub Actions guide no longer lists the inputs of one release and sends the reader to
+  the `inputs:` block of the workflow at the tag they pin, and the comment in
+  `.pre-commit-hooks.yaml` names the current pre-commit guide. The scan workflow's config
+  step reads a TOML config with `tomli`, then `toml`, when `tomllib` is missing (a
+  `python-version` of 3.10), and stops with a message when none of the three can be
+  imported. `tests/unit/test_scan_workflow_reads_toml_without_tomllib.py` covers it.
+- The scanner reference (`docs/content/reference/scanners.md`) now gives each scanner's
+  tier and whether its module loads by default, both read from the scanner's manifest,
+  and calls the column that said whether a scanner is enabled by default "On once
+  loaded". `scripts/generate_scanner_reference.py` stops and names a scanner that has no
+  manifest. The docs check compares a table column headed "Loads by default" with the
+  manifest's `default_enabled`, and one headed "On once loaded" with the scanner's
+  `enabled` default.
+- The scan workflow no longer fails a pull request that adds a repository's first TOML
+  config. When `config-ref-missing` is `defaults` and the config path has no file at the
+  `config-ref`, the config step wrote `{}` whatever the file's name, which is an empty
+  mapping in YAML and JSON but not a TOML document, so the next step and ASH itself
+  failed to parse it. The step now writes an empty config in the format ASH reads the
+  name as, with the suffix read in any letter case: an empty file for a TOML name, the
+  `[tool.ash]` table alone for a `pyproject.toml`, and `{}` for every other name. The
+  warning text is unchanged.
+  `tests/unit/test_scan_workflow_reads_toml_without_tomllib.py` covers it.
+- Added `automated_security_helper/base/image_register.py`, which declares what the
+  `Dockerfile` does: its stages, its operating-system family, the engine tools it
+  installs before any scanner, the pinned tools it provisions through
+  `ash dependencies install`, and the programs a hand-written step provides. Each of the
+  23 shipped scanners now declares how its tool reaches the container image (a pinned
+  release asset, `ash dependencies install`, the Gemfile bundle, an operating-system
+  package, the ASH wheel, another scanner's tool, or not at all, with a reason). The
+  registers also describe the PyPI distributions a scanner pins (the runtime that
+  installs one, its markers and extra, and why it is held out of an extra), package
+  names that depend on the host's exact `os-release` `ID`, the linkage of a pinned
+  release asset (static, glibc or musl) where it has been read, and the variable that
+  moves each content database's cache (`GRYPE_DB_CACHE_DIR`, `SEMGREP_RULES_CACHE_DIR`,
+  `OPENGREP_RULES_CACHE_DIR` and `TRIVY_CACHE_DIR`). The register check refuses a
+  distribution pinned twice, a pin that names an unknown extra or sits in no extra
+  without being held out of one, and a host match whose ids or versions are not a tuple
+  of strings. No scanner's behavior changes. The ferret-scan suppression ranges over
+  `utils/tool_downloads.py`, the migration record's kept rows for that file and the
+  `npm_audit_scanner.py` entry of `.ash.lock` follow the files as they are now.
+- The docs blocks that nothing runs can only shrink. `docs/illustrative-seed/` holds a
+  line for each `illustrative` marker, one file per page, and
+  `scripts/docs_unexecuted_commands_seed.tsv` holds a line for each block in a language
+  nothing runs that shows an `ash` command or another program's command line (after a
+  `$`, `%`, `PS>` or Windows `C:\>` prompt, or after `sudo`, `env` and similar
+  wrappers). `scripts/docs_checks.py` reports a marker or block that the seed does not
+  list and a seed line that nothing matches, so a change that converts a block deletes
+  its line in the same commit; `runner=none` and a bare `save-as=` count as markers
+  too. `.github/scripts/check-illustrative-ratchet.py`, which runs in the
+  snapshot-trailers job after the trailer check, compares the seeds at the head with the
+  seeds at the fork point: a change may delete a line and may not add one, and a range
+  that deletes a seed the fork point holds fails. On a page that its generator writes,
+  only the usage lines the generator prints are left out of the check, and every other
+  block counts. `scripts/docs_checks.py write-seeds` writes the seeds once, and the
+  contributor page says how to convert a block.
+  `tests/unit/docs/test_illustrative_ratchet.py`,
+  `tests/unit/docs/test_unexecuted_command_ratchet.py` and
+  `tests/unit/test_docs_corpus_census.py` cover it.
+- Added `automated_security_helper/base/support_register.py`, which declares, as frozen
+  data checked when it is built, each configuration that ASH supports, runs through a
+  named stand-in, runs with a named loss, or does not support, and the ways out of each:
+  the processor and the polars runtime, binary translation, the operating system,
+  Python, the run mode, the scanner sandbox, express mode, the wrapper shell, the
+  container image, a scanner tool's sandbox, ignore paths, and the platforms a pinned
+  scanner tool has no build for. One evaluator turns the description of a host into the
+  rows that match it. The register imports only the standard library. The new page
+  `docs/content/how-to/supported-configurations.md` explains each configuration and each
+  way out in the register's own sentences. `tests/unit/base/test_support_register.py`,
+  `tests/unit/base/test_support_configurations.py` and
+  `tests/unit/docs/test_supported_configurations_page_claims.py` cover it.
+- Added `automated_security_helper/utils/host_facts.py`, the one reader of the facts of
+  the machine ASH runs on, which the support register matches against: the operating
+  system and its release, the architecture, binary translation (Rosetta, x64 emulation
+  on arm64), how the x86-64 feature set compares with the two sets polars builds its
+  runtimes for, which polars runtime will load, the C library, WSL, whether the
+  interpreter is in ASH's range and which build it is, how ASH was installed, and
+  whether express mode is available. It starts no process and uses no network. Each fact
+  is one token of a closed set, and a read that fails or cannot tell gives `unknown`,
+  which matches no support row that marks a host as unsupported; a reading records which
+  facts failed and the exception type, never its text. The C library is read from the
+  program loader that the interpreter's executable names, so a musl host runs no child
+  process. `tests/unit/utils/test_host_facts.py`,
+  `tests/unit/utils/test_host_facts_processor.py`,
+  `tests/unit/utils/test_host_facts_single_reader.py` and
+  `tests/snapshot/test_snapshot_host_facts_pin.py` cover it.
+- `scripts/_cast.py` now finds a forbidden token that a line wrap or an escape sequence
+  splits in a recording. Rich folds a long path onto the next row of a table cell and a
+  terminal moves the cursor with erase and cursor codes, so a home directory or a user
+  name could reach a recording in two pieces. The scrub scan reads a third view of the
+  output, with every escape sequence, control character and box-drawing character
+  removed, and a hit from it names the view `flat`. Format characters of Unicode
+  category Cf (a zero-width space or joiner, a soft hyphen, a byte-order mark, a
+  direction mark) are removed from that view as well, so one inside a path no longer
+  hides it. The storyboard loader refuses an `ls` command with a flag or long option
+  that prints the owner and group of each file, because the scan cannot recognize a
+  user or group name in that column, and it checks `chars_per_second` once, against
+  `MIN_CHARS_PER_SECOND` and `MAX_CHARS_PER_SECOND`, and names both bounds, so a rate
+  too slow to compute with is a storyboard error and not an overflow.
+  `tests/unit/docs/test_cast_core.py` covers each change.
+- The docs check that compares the scanner reference's "Loads by default" column with
+  each scanner's manifest now looks the manifest up under the name of the plugin that
+  the row's key names. It passed the row's text to a lookup that matches a manifest's
+  own name only, so a row that names a scanner by its field name (`cdk_nag` for
+  `cdk-nag`) was reported as naming no manifest, and so was a key that no plugin backs.
+  The column now runs only for a key with a plugin, as the "On once loaded" column does.
+  `tests/unit/test_docs_tables_and_output_checks.py` covers it.
+- `scripts/_generated_blocks.py` now retries the swap that replaces a page on Windows.
+  `os.replace` fails there with a `PermissionError` while another process has the page
+  open without sharing delete access (an editor, an indexer, a virus scanner, or a
+  check that is only reading it), so the swap is tried up to five times with a pause
+  that doubles, and the last refusal is raised as a `PermissionError` that names the
+  page. Anywhere else, and for any other error, the first failure is raised at once. A
+  body of `bytes`, `bytearray` or `memoryview` is refused with a message that says to
+  decode it, where it was reported as a first line that is not a string. The module's
+  documentation now says that the swap puts a new file in the old one's place, so a hard
+  link to the page is split and its owner, group, extended attributes and ACLs are not
+  carried over, and says what orphan detection finds and what it does not.
+  `tests/unit/test_generated_blocks.py` pins each change.
+- `scripts/_ci_matrix.py` now reads a reusable workflow's required runner input from
+  every call of that workflow. A `runs-on` that reads a required input with no default
+  is accepted, in a workflow that runs only when it is called, when every call passes
+  the input in its `with:`. A call that leaves it out is refused, naming the workflow,
+  the input and the first such call. `call_sites` lists the
+  `./` calls each workflow of a repository receives. A reusable workflow read on its own
+  takes the required input as the caller's, and an `exclude` entry with no key, which
+  matched every leg and so dropped them all, is refused with `UnsupportedMatrix`. The
+  docs runner reports, the pre-commit hooks manifest test and the unit test shards test
+  now load the reader through `tests/utils/ci_matrix_loader.py`, which removes the
+  reader from `sys.modules` when its load raises, so a reader that failed to load is not
+  handed to the next test module half built. `tests/unit/test_ci_matrix_reader.py`
+  covers each change.
+- `tests/unit/test_dockerfile_daemonless_builders.py` now finds a Windows container
+  base by more than the platform flag and a `windows` path. An image under
+  `mcr.microsoft.com/dotnet/framework`, and an `mcr.microsoft.com` image whose name or
+  tag holds `nanoserver` or `servercore` (`windowsservercore` included), run only on
+  Windows, and the same holds for an image on any registry whose tag holds one of those
+  names: Docker Hub's official `python` and `golang` images name their Windows variants
+  that way. A digest after `@` is dropped first, a colon that a slash follows is read as
+  a registry port, and a repository name that holds `nanoserver` or `servercore` is not
+  read. The module docstring lists what the probe cannot see: a mirror that keeps the
+  repository path under a bare release tag, and a reference by digest alone.
+- Added `scripts/check_platform_wheels.py`, which checks that ASH's requirements
+  resolve from wheels on every platform. For the base install and each extra it runs
+  `uv pip compile --no-build` for eight platforms (Linux on x86_64 and aarch64 with
+  glibc and with musl, macOS on both architectures, and Windows on both) and for every
+  Python minor version that `requires-python` allows, and it keeps each cell's status
+  (`ok`, `backtracked` or `fail`) in `scripts/platform_wheels.json`. It fails when a
+  measured cell no longer matches its record, when an alpha member (or, with
+  `--require-complete`, any measured row) has no record, and when adding the alpha
+  requirements moves a version in the base install's resolution. A platform that settled
+  on an older version than another is labeled `backtracked`. A run that cannot reach the
+  index, that uv rejects, or whose plugin register cannot be loaded exits 2 and records
+  nothing. `--controls` plants a package with no musl wheels and a pin below the base
+  install's version, and fails when either goes unnoticed, and `--cooldown-report` lists
+  the pins that the plugin register holds back for a cooldown whose window has ended.
+  The record, 192 cells in six rows, was measured against PyPI with uv 0.13.0 and shows
+  where a requirement has no wheel: `nono-py` on musl, `tree-sitter` on musl aarch64, and
+  `cryptography` on Intel macOS and Windows on arm64. The new workflow
+  `.github/workflows/ash-platform-wheels.yml` runs the check with `--require-complete`
+  and `--controls` when a change touches the requirements, the lock, the plugin
+  register or the check itself, and every Wednesday, and lists expired cooldown
+  exclusions on the schedule. `tests/unit/test_check_platform_wheels.py` covers it.
+- Added `scripts/sync_alpha_extra.py`, which renders the PyPI pins in
+  `automated_security_helper/base/plugin_provisioning.py` that are members of the alpha
+  extra into two places: the `alpha` array of `[project.optional-dependencies]` in
+  `pyproject.toml`, and the `alpha-extra` group between the generated markers of
+  `.github/dependabot.yml`. `--check` (the default) prints a drift as a diff with the
+  command to run and exits 1, and `--fix` writes only what differs. The script uses only
+  the standard library and refuses with exit 2, leaving both files untouched, what it
+  cannot write safely: a missing or repeated table, an `alpha` key not written as
+  `alpha = [`, invalid TOML, markers that are missing, repeated, out of order or
+  unindented, a member in another extra, and a requirement that is not one
+  double-quoted string. While no pin is a member it writes no `alpha` key and leaves the
+  Dependabot block empty, which is the state of the repository now. The pre-commit hook
+  `sync-alpha-extra` runs `--fix`, the new workflow
+  `.github/workflows/ash-alpha-extra-drift.yml` runs `--check` on pushes, pull requests
+  and merge queue entries that touch those files, and the Dependabot auto-merge job
+  waits for it. `tests/unit/test_alpha_extra_sync_gate.py` and
+  `tests/unit/plugin_modules/test_alpha_extra_totality.py` cover it.
+- Added `scripts/render_cast.py`, which reads an asciicast, the run record and the
+  storyboard of a terminal recording and writes an animated SVG and a poster image that
+  need no player or script. Its terminal emulator handles the escape sequences that Rich
+  and a shell print (deferred wrap, scrolling, cursor moves, erases, SGR in 16, 256 and
+  true color, wide cells, OSC titles and links) and refuses any other sequence, naming
+  its bytes. Output closer than 50 ms merges into one frame, a typed command is one frame
+  with a stepped reveal, and a deterministic decimation caps the animation at 360 frames.
+  The SVG stores each distinct row once and carries only an inline stylesheet, so it fits
+  the content security policy under which GitHub serves repository images, and the
+  poster is the end screen of the storyboard's poster scene. Cell widths come from one
+  pinned Unicode table (`UNICODE_TABLE`, Rich's newest), so the same recording draws the
+  same images on a host that sets `UNICODE_VERSION` and on one that does not, and the
+  Rich release in `uv.lock` is the only source of the width tables. `--check` compares
+  the files on disk with a fresh render. No recording is rendered or checked in yet.
+  `tests/unit/docs/test_render_cast.py` covers it.
+- Added `scripts/_install_routes.py`, which reads for each scanner manifest the route
+  that ASH installs it by, its pin, the platforms for which ASH provisions a release,
+  and the programs it runs, and `.github/scripts/alpha-doctest-installs.py`, which uses
+  it to plan the install of the alpha scanners for a docs session: `plan` prints one row
+  per alpha scanner, `args` prints the `ash dependencies install` arguments for the rows
+  that install, and `verify` checks that each installed tool is on the path a docs
+  session gets, at its pin. A scanner has a route when its plugin declares install
+  commands, whatever its runtime kind. A Python tool is pinned by its PyPI pin, then the
+  distribution table, then an interim table, then a module-local constant, and every
+  source that answers is listed. `scanners_for` answers which scanners an image, the
+  pre-commit hook, a Nix shell or a host recipe runs, and one function renders that
+  answer for the docs' scanner-count cells and names view. A host asks each plugin
+  whether it runs on the host's operating system, the question the scan phase asks
+  before it skips a scanner, so a scanner whose plugin names a reason (semgrep and
+  guarddog on Windows) reads as missing with that reason. The count cell counts built-in
+  scanners only and no longer ends in ", alpha opt-in". An error exits 2 with a message
+  on stderr and nothing on stdout. `tests/unit/test_install_routes.py` and
+  `tests/unit/test_alpha_doctest_installs.py` cover it.
+- `run_ash_scan` and `run_ash_container` take a `build_engine` parameter, the program
+  that builds the container image, a `BuildEngine` from
+  `automated_security_helper.core.enums`. The default, `BuildEngine.RUNNER`, builds with
+  the container runtime that also runs the scan, so no scan changes. Container mode now
+  finds the programs it starts for each engine: one result names the program that builds
+  the image and the one that runs the scan, a step that a call does not take has none,
+  and a host with no container runtime still fails with "Unable to resolve an OCI
+  runner", as it did. The words an image build passes for ASH's own Dockerfile (the UID
+  and GID, the clone date of a moving revision, the tag, the target, the file, the
+  revision, offline mode, the offline Semgrep rulesets and the build date) come from one
+  function, in the same order as before. A build engine that names none, or one that
+  this version has no code to start, is refused with exit 3 and a message that names the
+  value. `run_ash_scan` checks it before it clears the previous run's output, so a
+  refused scan leaves that output as it was, and `run_ash_container` refuses the same
+  values with that exit code and a result, not an exception, for a caller that reaches
+  it directly. A Nix shell's inner scan is not given the option, as with the other
+  container-only options. The Python API reference lists the parameter.
+  `tests/unit/interactions/test_build_engine_seam.py` and
+  `tests/unit/interactions/test_run_ash_scan_nix_inner_arguments.py` cover it.
+- Added `docs/journeys/getting-started-local.cast.yaml`, the storyboard of the terminal
+  recording that plays the "Run your first scan" tutorial. A scene that runs an `ash`
+  command names the tutorial's block by its `id` and repeats none of its text, so the
+  storyboard cannot drift from the tutorial. A scene types its own command only from a
+  short read-only list (`cat` and `ls`), and the install scene types the README's
+  install line as a shell comment that is never run, found through the new anchor
+  `<a id="quick-start-install"></a>` above that block in `README.md` and its template.
+  No recording is rendered or checked in yet. The four blocks of the first scan journey
+  that the storyboard plays now carry an optional `id` (`version`, `project`, `scan-two`
+  and `report`). An `id` is kebab-case and belongs to one block of the journey, and it is
+  never rendered, so the tutorial page is unchanged. One reader, `scripts/_strict_yaml.py`,
+  now loads the journey files and the storyboard. It refuses what `yaml.safe_load`
+  resolves without a word: anchors, aliases, every explicit tag, merge keys and a key
+  given twice in one mapping, each with its file and line. A tag can make a merge key of
+  any word or hide a repeated key, so a tag is refused whatever it would have made of the
+  node. `tests/unit/docs/test_cast_core.py` and `tests/unit/docs/test_journey_pages.py`
+  cover it.
+- `tests/unit/docs/test_render_cast.py` now runs the recording renderer's child
+  processes against this checkout (`run_cli` and `run_cli_under` pass their environment
+  through `checkout_env`), and `tests/unit/test_child_processes_import_this_checkout.py`
+  lists the two standalone scripts that `tests/unit/docs/test_illustrative_ratchet.py`
+  and `tests/unit/test_alpha_extra_sync_gate.py` run, each with the reason the script
+  imports nothing from ASH. The test that every child process running ASH imports this
+  checkout passes with those four launches.
+- The JSON config case of `tests/unit/test_scan_workflow_reads_toml_without_tomllib.py`
+  now uses the name `.config/ash.json` in place of `.ash/ash.json`, so that test no
+  longer builds a config in the legacy `.ash` directory and
+  `tests/unit/config/test_no_new_fixture_at_the_legacy_config_path.py` passes.
+- Added the support matrices. `docs/content/reference/support-matrix.md` is a new
+  generated page with one row for every scanner manifest: its tier, whether its module
+  loads on its own and which module to list when it does not, how its tool reaches the
+  machine, and what ASH declares about running it on each of six operating system and
+  CPU pairs. A cell is a name taken from the code or one phrase of a closed list, and a
+  fact that nothing in the code states reads `not measured`.
+  `scripts/generate_support_matrices.py` writes the page, and the blocks of hand-written
+  pages that name a matrix (no page holds one yet), from typed matrices that collector
+  modules build through `scripts/_support_model.py`. `scripts/_matrix_scan.py` reads the
+  scanners from the manifests, the operational facets register and each scanner's own
+  platform refusal, and `scripts/_matrix_destinations.py` lists the pages and blocks, so
+  the script names no scanner, mode or channel itself. A refusal is read under a patched
+  `platform.system`, so the page has the same bytes on every host, and a matrix whose
+  rows are not exactly the members it must cover is refused. `--check` prints a diff for
+  each stale page or block and exits 1, and `--self-test` plants each defect the script
+  exists to refuse and requires each to be refused. The `lint` job of
+  `.github/workflows/ash-unified-ci.yml` runs `--check`, and
+  `.github/scripts/check-snapshot-trailers.py` lists the page among the generated pages
+  whose change needs a `Snapshot-Update` trailer. The docs checks in
+  `scripts/docs_checks.py` now lint the generated blocks of every page: a pair of markers
+  that does not parse is reported at its line, a block of the support-matrix generator
+  must be listed in `scripts/_matrix_destinations.py` and a listed block must be in its
+  file, a finding on a generated line names the generator, and a fenced block inside a
+  generated block is left out of the count of commands that nothing runs. A new check in
+  `scripts/verify_docs_freshness.py`, "Support matrices still refuse what they must and
+  list what ASH ships", runs the generator's self-test and holds the committed page to a
+  second inventory of the scanners, read from the config models. The contributing guide
+  to the docs checks has a new section, "Generated blocks in a hand-written page", with
+  the marker form and the rules for a block, how the checks treat one, how the support
+  matrices are built, and what a change that adds a scanner or moves its tier has to run.
+  The page is in the docs navigation and the reference index.
+  `tests/unit/test_support_matrices.py` and `tests/unit/test_generated_block_lints.py`
+  cover it.
+- The registers that declare how a scanner's tool reaches the container image check
+  more of what they hold. `Exclusion` in
+  `automated_security_helper/base/plugin_provisioning.py` reads its `reason` as an
+  `ExclusionReason`: a plain string that names a member is that member, and a spelling
+  that names none raises when the exclusion is built. The text `"cooldown"` used to build
+  without error and fail the registry's own test for a cooldown, so such a pin passed
+  with no `until` date. The registry check also refuses a cooldown exclusion whose
+  `until` is not an ISO 8601 date, an `until` on any other reason, and a pin whose
+  `runtime` is neither `uv-tool` nor `ash-environment`. `HostMatch` in
+  `automated_security_helper/base/image_register.py` and in
+  `automated_security_helper/base/install_package_facets.py` refuses an `arches` that is
+  not a tuple of strings or that holds a blank entry, as it already did for `ids` and
+  `versions`. The test that binds a content database's cache variable to its scanner and
+  to the image now reads the `ENV` line from the `core` stage of the `Dockerfile`, the
+  stage the `ci` and non-root stages are built on, and counts a scanner as reading the
+  variable only when it reads the environment (`environ.get`, `getenv`, an `environ`
+  subscript, `snapshot_environ` or `cache_dir_env_var`), not when the name is any string
+  in its module. `tests/unit/base/test_plugin_provisioning_pypi_pins.py` and
+  `tests/unit/base/test_register_bindings.py` cover them.
+- The results model can carry support notices. `SupportNotice` and `UpgradePathNotice` in
+  `automated_security_helper/models/asharp_model.py` record a configuration that a run
+  met and that ASH supports only through a stand-in, with a loss, or not at all, built
+  from a row of the support register and the facts the run matched, with the upgrade
+  paths on offer. `metadata.support_notices` of the results holds them, one record for
+  each register row, and is left out while there are none, so the results of a run on a
+  fully supported configuration are written as they were. A scan records the notices
+  it raises. A notice holds tokens, ids and public sentences: its fact names are closed
+  to the register's, and a notice or an upgrade path that holds a path on the machine
+  that wrote it (a home or absolute path, a drive path, a network share or a file URI, in
+  any spelling of the separators) is refused when it is built, because results are
+  shared. `ash merge` and the unified results file of a workspace scan record every
+  run's notices by id. A notice that more than one run met is recorded once, holding only
+  what every one of those runs recorded: the facts they read alike, the `found` text when
+  it is the same, and the upgrade paths each was offered, and a warning names the notice,
+  the runs and what the record leaves out. The results schema
+  `automated_security_helper/schemas/AshAggregatedResults.json` describes the field, and
+  the snapshot suite has a `support-notices` variant that records its shape for every
+  reporter. `tests/unit/models/test_combined_support_notices.py`,
+  `tests/unit/models/test_support_notice_binds_to_the_register.py`,
+  `tests/unit/models/test_support_notice_fact_names_are_the_registers.py`,
+  `tests/unit/models/test_support_notice_holds_no_local_path.py`,
+  `tests/unit/models/test_support_notices_are_a_declared_field.py`,
+  `tests/unit/cli/test_merge_unions_support_notices.py`,
+  `tests/unit/workspace/test_workspace_root_unions_support_notices.py`,
+  `tests/unit/workspace/test_workspace_scan_carries_each_projects_support_notices.py` and
+  `tests/snapshot/reporters/test_snapshot_reporters_support_notices.py` cover it.
+  Each notice and each upgrade path also carries `docs_url`, the address of its section
+  of the documentation site, which is null in a results file written before the field
+  existed. The reports still build their links from `docs` alone.
+- Added `tests/unit/test_docs_deploy_never_force_pushes.py`, which fails when a workflow
+  or a composite action can force-push `gh-pages`. For every file under
+  `.github/workflows/` it checks three rules: no step runs `mkdocs gh-deploy` or
+  `ghp-import`; no step pushes `gh-pages` with `--force`, `-f`, `--force-with-lease`,
+  `--mirror` or a `+` refspec (a push whose branch the text does not name, such as a push
+  of `HEAD` or a wildcard refspec, is read as one that could be `gh-pages`); and no job
+  that can write `gh-pages` is reachable from a push of a tag. It reads a step's script
+  as a shell does, quotes, comments, continuations, redirections and here-documents
+  included, and it shows each rule failing on the workflow file as it was at the v3.7.1
+  release commit and on planted workflows. A tag push runs the workflow files of the
+  commit the tag points at, not the files on `main`, so the release guide now lists the
+  37 release tags from v3.1.1 through v3.7.1 whose commits carry a docs workflow that
+  force-pushes the whole site, says that a ruleset on `gh-pages` that refuses
+  non-fast-forward updates is the repository setting that catches such a push, and gives
+  the command that publishes a version again from a checkout. The comment in
+  `.github/workflows/ash-repo-docs.yml` now calls the `v3` major tag frozen.
+- The install scene's check in `tests/unit/docs/test_journey_pages.py` now reads the
+  README's install line with the pattern `automated-security-helper\.git@v\d` in place of
+  a substring test. `tests/unit/test_agent_plugin_ash_version.py` reads every file in the
+  repository for an install reference, and it took the bare reference in that line for an
+  install command cut off in the middle of its tag, so it failed on this branch. It
+  passes now, and the journey test still fails when the README's install line names no
+  release tag.
+- A scanner's refusal of an operating system now comes from the support register.
+  `ScannerPluginBase.unsupported_platform_reason()` keeps its signature, and its default
+  asks `platform_skip_reason` in
+  `automated_security_helper/base/scanner_operational_facets.py` for the first row, worst
+  level first, whose behavior skips the scanner and whose facts match the system that
+  `read_host_facts()` reports. The hook no longer reads `platform.system`. A failure to
+  read the register or the host is logged at debug level and answers that nothing is
+  refused, so the question never stops a scan, and an override in a scanner package
+  still wins. The semgrep and GuardDog overrides are gone. Their skip text is word for
+  word what they returned, and it comes from the rows `scanner.semgrep.windows` and
+  `scanner.guarddog.windows`. `scanner_support_register` builds the register that a
+  decision reads. It holds the rows a scanner declares on the new
+  `PlatformsFacet.support` field and the rows derived from what each scanner already
+  declares: a no-build row for each system and CPU pair that a pinned binary leaves out,
+  a pinned-runtime row with its polyfill for a scanner whose pin asks for another Python,
+  and a shim row with its polyfill for each polyfill row.
+  `ScannerPluginBase.support_facts()` returns no facts by default, and GuardDog's reports
+  which sandbox ran its scan (`tool_sandbox`: `own`, `replaced` or `unavailable`). The
+  register and the host reader stay unloaded until a decision reads them, which tests
+  that import in a fresh process pin. `scripts/_support_model.py` reads a refusal through
+  `platform_refusal(scanner, os_name)` in place of patching `platform.system`, and the
+  closed vocabulary of a matrix cell accepts `polyfill:`, `degraded:` and `unsupported:`
+  phrases. `scripts/_install_routes.py` asks the register about a scanner that keeps the
+  default hook. No generated page changes with it. `tests/utils/planted_host.py` plants
+  the host for a test. `tests/unit/plugin_modules/test_scanner_support_rows.py`,
+  `tests/unit/base/test_support_register.py`,
+  `tests/unit/core/phases/test_scanner_platform_support.py`,
+  `tests/unit/test_support_matrices.py` and `tests/unit/test_install_routes.py` cover it.
+- The support matrix's scanner table reads more of what each scanner declares. In
+  `docs/content/reference/support-matrix.md` it now has a column for the install route
+  (a word from the route reader, never a command), one for which of the dependencies
+  install command, Homebrew and Nix manage the tool, one for whether the tool is in the
+  container image (`in image`, or `not in image` with the reason), one each for the
+  external programs it needs and its prerequisites, one for how the docs examples install
+  it, and two for the C library that each pinned Linux download links against, on x86-64
+  and on arm64. A scanner that the install plan does not cover reads
+  `not in the install plan`. The new columns are in the docs view only. The README view
+  keeps its four columns, and its install methods cell now holds the route word.
+  `scripts/_matrix_scan.py` also builds two new families, `target-kinds` (a row for each
+  target kind, listing the scanners that claim it or the reason none does) and
+  `offline-behavior` (a row for each scanner manifest: its outcome offline, its network
+  use, fetches, prefetch, the sandbox's network and the content databases with their age
+  bound). Each has a README view and a docs view, and `scripts/_matrix_destinations.py`
+  lists no page for either yet. A cell comes from a register or from the install plan and
+  never from a built scanner's install text, every state cell is a phrase of the closed
+  list, a held scanner's reason is not printed, and a bad cell is refused by the name of
+  its column. `tests/unit/test_matrix_scan.py` and `tests/unit/test_support_matrices.py`
+  cover it.
+- Docs examples run in the environment that provides what they need. A `run` marker
+  takes a `needs=<capability>[,<capability>]` key. `DOC_CAPABILITIES` in
+  `scripts/docs_checks.py` closes the list of seven capabilities, and `DOC_LANES` closes
+  the list of seven environments that run examples, called lanes in the guide and the
+  code. A block with no `needs` runs in `docs-examples`. Any other block goes to the
+  smallest environment that provides every capability it names, where size is the number
+  of capabilities an environment provides. The markers check reports an unknown, empty or
+  repeated name, a set that no environment provides and a set that two environments of
+  one size provide. A session runs in one environment, so a new session starts at each
+  change of environment whether or not the block says `fresh`, and the markers check
+  reports the line of a block that changes environment without `fresh`. A run picks its
+  environment with `--docs-lane` or `ASH_DOCS_LANE`, the option first. With neither it
+  runs `docs-examples`, so the job that runs today runs what it ran before, and a name
+  that is empty or not registered stops the run and lists the registered names. Each
+  environment names the commands its sessions need on the session `PATH`, and a run ends
+  with exit 4 naming any that are missing. The examples test has one case for each page
+  and session of the selected environment, with ids of the form `<page>#session-<n>`. A
+  new test, `tests/unit/docs/test_docs_lanes.py`, reads every workflow through
+  `scripts/_ci_matrix.py`. It fails on a job that names an unknown environment, sets one
+  for a whole workflow, names one in a command line or uses a matrix it cannot read. A
+  registered environment that no workflow runs is inactive. The corpus census counts its
+  blocks as not run and reports counts for each environment that add up to the total. The
+  contributing guide to the docs checks has the tables of capabilities and environments,
+  the routing and session rules, the selection options, how a workflow job names its
+  environment and the rule for an inactive one. `tests/unit/test_docs_checks_can_fail.py`,
+  `tests/unit/test_docs_corpus_census.py`,
+  `tests/integration/docs/test_docs_runner_can_fail.py` and
+  `tests/integration/docs/test_docs_examples.py` cover the rest.
+- ASH's own container image can be built with buildah. `BuildEngine.BUILDAH` in
+  `automated_security_helper/core/enums.py` names it, and `run_ash_container` takes it as
+  `build_engine`. Nothing picks it unless the caller names it, and it is in neither
+  `ContainerEngine` nor the runner candidates. A call that builds looks buildah up first,
+  and a host without it exits 1 with a message that adds, on macOS and Windows, that
+  buildah runs on Linux only. buildah builds with `--layers --pull=missing` right after
+  `build`, for ASH's image and for a custom containerfile alike: the pull policy is named
+  because the default of `buildah build --pull` differs between releases, and a custom
+  containerfile starts from the image the first build wrote. ASH adds no `--format`,
+  `--isolation`, `--storage-driver` or `--root`, and
+  `OCI_RUNNER_WRAPPER` prefixes the buildah and podman calls alike. buildah runs nothing,
+  so podman runs the scan. A call that builds and runs and names no runner tries podman
+  first, and a run engine other than podman, named or found, is refused with exit 3
+  before anything is built; `run_ash_scan` refuses a named one before it clears the
+  previous run's output, and removes the containers an earlier run left through podman,
+  the runtime that run starts its container in. After the build ASH asks podman whether it holds the image
+  that the run will take (`podman image exists`), and when it does not, ASH exits 1 with a
+  message that names another user, another `storage.conf` and a wrapper on one side only.
+  `--no-run` builds with buildah alone and looks up no run engine. `.ash.lock` holds the
+  refreshed entry for `automated_security_helper/interactions/run_ash_container.py`.
+  `tests/unit/interactions/test_buildah_engine.py`,
+  `tests/unit/characterization/test_build_engine_cells.py`,
+  `tests/unit/interactions/test_build_engine_seam.py` and
+  `tests/unit/base/test_register_bindings.py` cover it, and none of them starts a real
+  buildah, podman or Docker.
+- Added `tests/unit/plugin_manifests/test_alpha_pages.py`, which fails when an alpha
+  scanner's manifest does not own exactly one plugin page in
+  `docs/content/docs/plugins/alpha`, or when `scanner_page()` in
+  `scripts/generate_scanner_reference.py` resolves the scanner to another page. A
+  manifest owns a page when its `file_ownership` names it. A scanner's page is
+  `<scanner name>-plugin.md` or `<module>-plugin.md`, with the module name read without
+  its `ash_` and `_plugins`, and a `-setup` companion page (Snyk Code has one) does not
+  count as a second page. A page named any other way gets no link in the scanner
+  reference or the support matrix, and nothing else notices. The test reads the scanners
+  from `MANIFESTS` in `automated_security_helper/plugin_manifests/alpha.py`, so an alpha
+  scanner admitted later gets its own case with no edit here. Planted manifests in a
+  temporary docs root show it refusing a page named by neither form, a page the tree does
+  not have, a second page, no page, a lone companion and a page that a page of the other
+  form shadows, and each of those has twins that pass.
+- Added a collector for the environment matrices, `scripts/_matrix_env.py`, with
+  `tests/unit/test_matrix_env.py`. `COLLECTOR` (named `environments`) returns five typed
+  matrices, each with a README view and a docs view. `ash-platforms` has a row for each of
+  the seven platforms the install page names (Linux on x86-64, arm64 and musl, macOS on
+  Apple silicon and on Intel, Windows on x86-64 and on arm64). `python-versions` has a row
+  for every minor version that `requires-python` admits, with the interpreter each
+  install route brings and the scanners pinned to another interpreter.
+  `ash-install-channels` has the nine rows of the install page's method table. `extras`
+  has a row for each extra of `[project.optional-dependencies]`, with the platform caveat
+  read from the platform wheels record. `ash-version-upgrades` has a row for each arm of
+  the upgrade-path workflow. The declared columns are transcribed once from
+  `docs/content/how-to/install.md.template`, and a test binds each to the page text or to
+  what it describes. The evidence columns (tested in CI, runner images, CI Python) are
+  read only through `scripts/_ci_matrix.py`, and a platform or method that no workflow
+  runs reads `not tested`. A matrix is refused with a named `ModelError` when an install
+  method has no channel row, an extra has no purpose row or a purpose row names no extra,
+  a runner label is not in the runner table, a Linux image has no recorded C library, an
+  evidence job has a job-level `if`, a `container` or a reusable workflow, an evidence
+  pattern matches no job, or `requires-python` has a shape the reader does not know. No
+  support policy changes, and nothing renders these matrices into a page yet: the checks
+  of the Python rows against `requires-python`, of the extras against `pyproject.toml`
+  and of the upgrade arms against the workflow turn on when a page registers one of the
+  five.
+- The vocabulary drift test, `tests/unit/vocab/test_facets_vocab_drift.py`, lets
+  `automated_security_helper/models/asharp_model.py` spell `"polyfill"` as a field name.
+  `SupportNotice` has a field called `polyfill`, the id of the stand-in that a polyfilled
+  notice names, and the validator that holds its text fields to no local path lists them
+  by name. The test read that string as a spelling of `CompatResolution.POLYFILL` and
+  failed on this branch. The registry entry for `CompatResolution` now has an allowlist
+  entry for that file with its reason, so a spelling of the value in any other file still
+  fails.
+- The text, Markdown and HTML reports show the support notices the results record, in a
+  "Configuration support" section (`CONFIGURATION SUPPORT` in the text report) that lists
+  them worst first (unsupported, degraded, polyfilled; recorded order within a level):
+  each notice's level and message and, when it has them, what ASH found, its upgrade
+  paths on this machine and elsewhere, and a `Details` link. A polyfilled notice is one
+  line, and a recorded entry that is not a valid notice is not shown. Only a notice whose
+  `docs` reference is `how-to/supported-configurations.md`, with or without a `#` anchor
+  of letters, digits, `-` and `_`, gets a link to that page on the documentation site.
+  Text from the results is shown on one line and escaped for Markdown and HTML. Neither
+  `include_summary` nor, in the Markdown report, `compact` hides the section, and a
+  report of saved results prints what they record without reading the host.
+  `ReportContentEmitter.get_scan_summary()` adds the notices as `support_notices` only
+  when there is one, and a scan whose title would be "No actionable findings" is titled
+  "Scan completed on an unsupported configuration", in the warning tone, when a notice
+  about the whole run (scope `ash`) is at the unsupported level. Findings at or above
+  the threshold, an incomplete scan, stale content databases and a run where no scanner
+  completed keep their own titles, and no other notice changes the title. The Bedrock
+  summary reporter shows the same title and section through `outcome_markdown` and
+  `coverage_markdown`. Exit codes do not change, and results that record no notice
+  report as before. `tests/unit/reporters/test_support_notices_in_the_reports.py`,
+  `tests/unit/reporters/test_support_notices_in_the_summary.py` and the text, Markdown,
+  HTML and Bedrock goldens of the `support-notices` snapshot variant cover it.
+- Four integration-tier tests failed on this branch. Nothing ASH ships changes: the
+  edits are to a maintainer script, a CI check and a test file, none of which goes into
+  the wheel, the sdist or the container image. `test_every_value_is_named[opengrep]`
+  and `[uv]` in `tests/unit/test_pinned_tool_version_check.py` require the bump steps
+  from `scripts/check_pinned_tool_versions.py` to name every value a bump changes,
+  among them each module table keyed by the tool's asset filenames. `_LINKAGE_READS` in
+  `automated_security_helper/utils/tool_downloads.py` is keyed by the Linux assets of
+  both tools, and `get_tool_asset` drops a reading taken at another release, so a bump
+  has to update it, but no step named it. `_release_binary_steps` now adds one that
+  names the table and says to read each asset's linkage again and set the entry's
+  version to the new release. `test_every_upload_and_cache_matches_an_allowlist_entry`
+  in `tests/unit/test_publish_surfaces_match_the_workflows.py` runs
+  `.github/scripts/assert-publish-surfaces.py`, which fails on an artifact upload or
+  cache that its `ALLOWLIST` does not name, and the `platform-wheels-measured` upload
+  in `.github/workflows/ash-platform-wheels.yml` had no entry. It now has one, with its
+  reason. `test_no_walk_the_tests_run_can_enter_a_per_run_directory` in
+  `tests/unit/test_repo_walkers_skip_scratch.py` fails on a walk whose root the guard in
+  `tests/utils/walk_guard.py` cannot resolve, unless `_EXEMPT` names it, and the two
+  walks in `tests/unit/utils/test_host_facts_single_reader.py` started from a root
+  read with `inspect.getfile`. That root is now `Path(__file__).resolve().parents[3]`
+  joined with the package name, which the guard resolves and other tests in
+  `tests/unit/utils` use.
+- Added a collector for the surfaces matrices, `scripts/_matrix_surfaces.py`. `COLLECTOR`
+  (named `surfaces`) returns five matrices, each with a README view and a docs view.
+  `mcp-transports` has a row for each member of the `Transport` enum, with whether it is
+  networked, whether it is the `DEFAULT_TRANSPORT` and whether it is deprecated.
+  `mcp-tools` has a row for each tool the MCP server's registry lists, with the name a
+  client passes and the inputs its schema marks required. `agent-platforms` has a row for
+  each backend of the plugin builder's `BackendRegistry`, with its display name and note
+  from `AGENT_DISPLAY`, its kind, its directory, what it adds, whether its output carries
+  an MCP server entry (an `MCP` section, or an `MCPB_BUNDLE` with a server entry point)
+  and its validator CLIs. `output-formats` has a row for each `ExportFormat` member, with
+  whether a reporter writes it and the extension the reporter declares. `mcp-deployments`
+  has the four ways to run the server that `DEPLOYMENTS` declares, with the transport, how
+  it starts, the scanner set and whether the MCP install validation in CI runs it. The uvx
+  row's scanner set comes from `scanners_for` in `scripts/_install_routes.py` for a Linux
+  x86-64 host in local mode with the extras the agent plugins' uvx entry installs. The
+  collector refuses to build, with a `ModelError` that names the item, when a backend has
+  no `AGENT_DISPLAY` entry or an entry has no backend, a format has no reporter and is not
+  in `FORMATS_NO_REPORTER_WRITES`, a reporter writes no format, a transport that is not
+  deprecated has no deployment, or a sentence a row cites is gone from its file. No page
+  renders these matrices yet, and the second sources of the four that have one are offered
+  only once a page renders them. `tests/unit/test_matrix_surfaces.py` plants each refused
+  input and checks every second source against all five matrices on a planted page.
+- Added a collector for the AWS deploy patterns, `scripts/_matrix_deploy_aws.py`, with
+  `tests/unit/test_matrix_deploy_aws.py`. `COLLECTOR` (named `aws-deploy`) returns nine
+  typed matrices, each with a README view and a docs view. `aws-targets` has a row for
+  each of the five targets in `TARGETS`, with its CDK stack and Terraform module, the
+  compute and image architecture read from its committed template, and scanner cells
+  asked of `scripts/_install_routes.py`. `aws-cdk-templates` has a row for each template
+  under `deploy/cdk/templates`: the image stage and build environment, the container
+  Lambda sizing, the `ShardCount` output, the pipeline source, the parameters only that
+  template takes, and whether the file fits the 51,200 bytes CloudFormation accepts as a
+  template body. `aws-terraform-modules` has the Terraform and AWS provider versions,
+  the architecture variable, the shard range and the pipeline source of each module in
+  `deploy/terraform/modules`. `aws-variable-contract` has a row for each CloudFormation
+  parameter and `ShardCount`, with the Terraform variable that takes its place and
+  whether each module declares it. `where-cdk-and-terraform-differ` shows four
+  differences, each only while the two sides disagree, `aws-target-limits` holds three
+  cited limits, and `cdk-construct`, `cdk-construct-properties` and `cdk-install-modes`
+  describe the CDK Pipelines construct in `deploy/cdk-constructs`. It reads committed
+  files and starts no process. A matrix is refused with a named `ModelError` when a
+  stack id, template or module has no row in `TARGETS`, a parameter maps to a variable
+  no module declares, an `ASHInstallMode` member has no cited description, an ECS task
+  or container Lambda runs an architecture its image is not built for, a cited
+  sentence's source no longer says it, or a version constraint, launch type or source
+  provider has no wording. Nothing renders them into a page yet.
+- A scan now checks the machine against the support register before the scan mode starts,
+  and not for a run over saved results (`--use-existing`) or one without the scan phase.
+  An unsupported configuration, and a degraded one the register marks for the console,
+  gets a notice on stderr that `--quiet` and `--log-level ERROR` do not hide: the reason,
+  any `Found:` line, the upgrade paths on this machine with any command to type, those
+  elsewhere, a `Details:` link and what ASH does. The run's log file gets it as one line,
+  and the commands, built from the CLI's own command and option names, are never logged
+  or written to the results. Other degraded ones get a WARNING record and the polyfills in
+  use one INFO line, and each notice is shown once per run. An unsupported notice also
+  adds a reminder line to the summary, except under `--quiet`. `metadata.support_notices`
+  holds the scanning run's notices, each once, written before the first phase and again as
+  the scan phase ends, and is absent when nothing was raised. The container-mode sandbox
+  warning, the `--express` note on a platform without express mode and the refusal of
+  `--mode nix` on Windows are now the register's notices. A scan on a supported machine
+  prints nothing new. The check never stops a scan, and no exit code changes.
+  `tests/unit/core/test_support_notice_sink.py`,
+  `tests/unit/core/test_support_notice_commands.py`,
+  `tests/unit/core/test_support_notices_reach_the_results.py`,
+  `tests/unit/interactions/test_support_notices_in_the_cli.py`,
+  `tests/unit/interactions/test_nix_mode_refusal_on_windows.py`,
+  `tests/unit/express/test_client_names_the_unavailable_express_row.py` and
+  `tests/integration/express/test_express_support_notice.py` cover it.
+- Added a collector for the run mode, Nix, wrapper, sandbox and pre-commit tables,
+  `scripts/_matrix_modes.py`, with `tests/unit/test_matrix_modes.py`. `COLLECTOR` (named
+  `modes`) returns five typed matrices, each with a README view and a docs view.
+  `run-modes` has a row for each run mode, with the scanner set the shared scanner
+  availability reader gives for it, so the set follows the pre-commit constant and the
+  manifests. `nix-systems` has a row for each system in the flake's `systems` list,
+  which a small lexer and parser read and which refuse any shape of the binding they do
+  not know (an attribute path, an addition of lists, an interpolated string, a repeated
+  binding). `wrappers-and-shells` has the entry script and its two helpers, with the
+  PowerShell helper once for each branch that behaves differently, and the shell each
+  script names on its first line. `sandbox-backends` has a row for each sandbox mode
+  other than `off` and `auto`, with its platforms and its place in the auto order read
+  from the backend tables, and the architectures of the socket filter read from the
+  wrapper script's source without importing it. `pre-commit-hooks` has a row for each
+  hook id of the hook manifest, with the mode its entry selects. Whether a row is
+  tested is read apart from what the code declares, through the workflow reader (the
+  runner labels, the events and the workflow that runs the validator), and a row that
+  no job runs reads `declared, not tested`. Every sentence the collector states by
+  hand is a cited fact: its text, its file and a line that file must still hold. A
+  reworded threshold or a removed requirement stops the generator and names the row,
+  and a fact filed under a row that does not exist is refused. So are a run mode, a
+  sandbox mode or a hook with no declared facts, a runner label the workflow reader
+  does not list, a scan method nobody classified and a run-hooks expression of another
+  shape, each by name. The scanner cells of the local run mode name the machine they
+  hold for and what is installed on it (Linux x86-64 with every tool, the cdk extra,
+  Node.js, npm and Ruby), whenever the shared reader gives another answer on another
+  operating system or CPU, so a Windows reader no longer takes the Linux answer as
+  their own. A mode whose scanners do not depend on the machine names none, and the
+  collector holds no rule about which scanner runs where, because it asks the reader
+  about every machine the reader knows. Nothing renders these matrices into a page yet.
+  `tests/unit/test_matrix_modes.py` plants each refused input, checks the machine in
+  each scanner cell, and takes each cited fact out of a copy of the tree in turn to
+  check that the collection reads it.
+- A results file that holds a support notice written by another ASH version can be
+  read again. The notice is a declared field of the results, so one notice this
+  version cannot accept (a fact the support register does not declare, a moment or a
+  level it has no word for, or a path kind it does not know) failed the whole file:
+  `ash report` and the MCP tools lost every finding in it, `ash merge` turned the
+  shard into a coverage error, and a `--use-existing` run failed when it read the file
+  a second time. A read that passes the context of `warning_of_dropped_keys` now drops
+  what it cannot read and counts it in that warning. A fact the register does not
+  declare is dropped alone and its notice stays, a notice with anything else this
+  version cannot accept is dropped whole, and a file left with no notice records none.
+  The warning gives counts and names no id, fact or value, because those come from the
+  file. `ash report`, `ash merge`, `ash inspect`, both reads of a `--use-existing` run
+  (so it prints the warning twice), the MCP tools `get_scan_results`,
+  `explain_finding`, `diff_scan_results` and `suggest_suppression`, and the coverage
+  that the MCP scan registry and the progress view assess all pass that context. A
+  notice built in code, or validated with no such context, is refused as before, and a
+  `support_notices` value that is not a list still fails the read. The baseline,
+  `ash diff`, `ash trend` and the read-back of an inner container or nix run still
+  read without the context. A source test lists every validation of the results model
+  and how each one reads, so a read added without the context fails it.
+  A project of a workspace scan that failed after its scan returned (the reduction
+  raised, the configuration was refused, or the run was cancelled) now keeps the
+  support notices its scan recorded in the unified results file. Before, a notice that
+  only that project met was missing from it, and with no other notice the file had no
+  `support_notices` key. The CloudWatch Logs and Amazon Simple Storage Service
+  reporters send every key of a support notice (`polyfill`, `found`, `facts` and
+  `paths`, null or empty when unset) whether code built the notice or a results file
+  gave it, and a run that recorded no notice still sends no key. The id of a support
+  notice or of an upgrade path refuses
+  control characters, format characters such as a bidirectional override or a
+  zero-width space, and line and paragraph separators, because the warning for a notice
+  that runs read differently writes the id into the log. The refusal names the field
+  and quotes nothing it was given. The guard that keeps a path on the machine that
+  wrote a notice out of the notice no longer reads a URL or an escape as a path: a URL
+  is cut out before the pattern reads the text, a slash after a dash does not start a
+  path, and a backslash starts the root of a drive only when two word characters follow
+  it that do not begin an escape such as `\n` or `\t`. A `file:` URI, a drive written
+  `C://Users` and a home path that follows a URL are still refused.
+  Each support notice and each upgrade path also carries `docs_url`, the address of its
+  section of the documentation site. The CloudWatch Logs and Amazon Simple Storage
+  Service reporters send it with the other keys, null when unset.
+  `tests/unit/models/test_a_results_file_drops_the_support_notices_it_cannot_read.py`,
+  `tests/unit/cli/test_merge_reads_a_shard_that_holds_a_notice_another_version_wrote.py`,
+  `tests/unit/cli/mcp/test_the_mcp_tools_read_a_results_file_that_holds_a_notice_another_version_wrote.py`,
+  `tests/unit/core/test_a_use_existing_run_reports_over_a_file_that_holds_a_notice_another_version_wrote.py`,
+  `tests/unit/core/resource_management/test_the_coverage_of_a_scan_is_read_from_a_file_that_holds_a_notice_another_version_wrote.py`,
+  `tests/unit/test_results_file_reads_pass_the_tolerant_context.py`,
+  `tests/unit/workspace/test_a_failed_project_keeps_the_support_notices_its_scan_recorded.py`,
+  `tests/unit/models/test_a_support_notice_is_sent_off_the_host_in_the_shape_a_file_gives_it.py`,
+  `tests/unit/models/test_a_support_notice_id_holds_no_control_character.py` and
+  `tests/unit/models/test_support_notice_holds_no_local_path.py` cover it, and the AWS
+  reporter snapshots of the `support-notices` variant are regenerated for the added
+  keys.
+- The support matrix's scanner section says more exactly what its cells hold. Its intro
+  said that a scanner that loads on its own needs no setting. It now says that such a
+  scanner needs no entry in `ash_plugin_modules`, and that a platform cell can still
+  read `off by default` for it, as the opengrep cell for Windows on x86-64 does. The
+  sources of the two macOS columns said `Darwin`, the word `platform.system()` returns,
+  and now say macOS, as the column headers and the rest of the page do. The register
+  and the rows are still keyed by the system's own word, so nothing that compares it
+  with a host changes. The contributor guide no longer says that the docs view of a
+  matrix holds every column: the README view holds the summary columns, the docs view
+  holds the detail columns, and a column can sit in one view or in both, as the
+  Operating systems column of the scanners matrix sits in the README view only. The
+  module docstring of `scripts/_matrix_scan.py` names what the scanners collector
+  refuses today: a class with no operational facets, a class no plugin package
+  registers and a class the register cannot be asked about.
+  `docs/content/reference/support-matrix.md` is regenerated, and no other line of it
+  changes. `tests/unit/test_support_matrices.py` reads the real scanners matrix and
+  requires the intro to drop the unscoped claim and to mention `off by default`, every
+  column source to leave out `Darwin`, and the two macOS columns to name macOS.
+- Added tests that drive the support-matrix check of the docs gate to a failure, in
+  `tests/unit/test_support_matrices.py` and
+  `tests/unit/test_docs_freshness_gate_can_fail.py`. The check in
+  `scripts/verify_docs_freshness.py` runs the generator's self-test and a second
+  source. The wiring tests replaced it with a stub, and the test that named it called
+  the second source directly, so it could have stopped calling either half with every
+  test green. One test now compares the function the gate registers under the support
+  title with `check_support_matrices` and requires the gate to define it, where the
+  test of the registry read only the titles and a registration that pointed the title
+  at another check passed. The helper that reads the registry now reads it from the
+  file of the module it is given, where it ignored that argument. Three tests call the
+  real check: one replaces each half with a planted line, requires both lines in the
+  result and requires the second source to receive the gate root and its comparison,
+  one plants a root whose committed page lacks a real row and requires a failure that
+  names it, and one requires an empty result on the real tree. The comment above the
+  gate wiring table no longer counts the first seven checks as the ones with a gate
+  layer, a count that was already stale. Nothing ASH ships changes.
+- Added a collector for the CI deploy patterns, `scripts/_matrix_deploy_ci.py`, with
+  `tests/unit/test_matrix_deploy_ci.py`. `COLLECTOR` (named `deploy-ci`) returns three
+  typed matrices, each with a README view and a docs view. `ci-systems` has a row for
+  each member of `CI_KINDS` in the docs checks, with its local runner, the events that
+  runner can emulate, whether the docs examples run, and whether the Docs CI Runners
+  workflow tests the runner on a pull request. A kind with no local runner (Azure
+  Pipelines and the YAML Jenkins definition) reads `static checks only`.
+  `reusable-workflows` has a row for each workflow under `.github/workflows` that other
+  workflows can call, with each input and its default read through the docs checks, the
+  runner label looked up in the matrix reader's table, and container mode read as
+  `declared, not tested` until a caller in this repository passes it. The workflow that
+  publishes this repository's documentation site is declared internal and has no row.
+  `ci-recipes` has a row for each CI kind whose guide page shows a complete pipeline,
+  the first one that is not a fragment of another: the image or agent, the Python it
+  names, the extras and tools it installs and the runtimes its packages provide. Its
+  scanner set comes from `scripts/_install_routes.py`, so a tool taken out of a recipe
+  shows as a missing scanner. Which pipelines run is the docs checks' runner census to
+  say. It is read over the guide pages and every page a leg of the Docs CI Runners
+  workflow names, so a page whose pipelines are all marked as run by no runner, or that
+  holds none, no longer decides a system's row when a leg runs a pipeline of that kind
+  on another page, and a leg that names a page that does not exist is refused. A recipe
+  the census leaves to no runner reads `documented, not run in ASH's CI`, and a system
+  whose only pipelines are left that way reads `static checks only` for its docs
+  examples and as tested. Every sentence the collector states by hand is a cited fact
+  with a needle that must still occur in its file, a fact filed under a row that does
+  not exist is refused, and so is a CI kind or a reusable workflow with no row. Nothing
+  renders these matrices into a page yet, so their second sources stay dormant until a
+  page does. `tests/unit/test_matrix_deploy_ci.py` plants a CI page, a docs runner
+  workflow and reusable workflows in a temporary tree and requires each matrix to
+  follow them.
+- The platform wheels check reports on every change, and a red run holds a dependency
+  bump. `.github/workflows/ash-platform-wheels.yml` started only for pull requests that
+  touched one of the check's inputs, so it never reported on any other change, a
+  maintainer could not make it a required check, and a merge queue entry got no verdict
+  from it. The job now starts on every pull request, every merge queue entry and every
+  push to main that touches an input, and weekly and on dispatch. Its first step diffs
+  the change from the commit the branch left against the files the check reads, and the
+  steps after it follow the answer: a change that touches none of them ends the job
+  green with a line in the summary saying that nothing was measured. A diff that cannot
+  be read runs the check instead of skipping it, and so does an empty base or head
+  commit name, which git would read as `HEAD` against `HEAD` and find no changed file.
+  The report takes standard error as well as standard output, so a run that cannot
+  measure says why in the summary. `.github/workflows/ash-dependabot-auto-merge.yml`
+  now holds a bump while the head's latest run of the platform wheels check or of the
+  alpha extra drift check concluded `FAILURE`, whether or not the repository's rules
+  require either. Before, the decision counted required checks only and approved a bump
+  over a red run. Making either check required stays with the maintainers. In
+  `scripts/check_platform_wheels.py`, every resolution now passes `--default-index`
+  with the index the record names. Before, the record named an index that no resolution
+  asked uv for, so a runner whose environment pointed uv elsewhere would have measured
+  that index and recorded the default's name. `scripts/platform_wheels.json` is
+  recorded again with uv 0.13.0, the version the workflow installs, and all 192 cells
+  read as they did. The base install is compared with and without the alpha extra cell
+  by cell, on the pins each cell resolved. It was compared as sorted lists of the
+  versions in one universal resolution of each, so a package that swapped versions
+  between two platforms when an alpha requirement was added passed. A version that
+  differs in a cell where both sides resolve is reported with the first cell it was
+  found in and how many others share it, a cell where either side does not resolve is
+  left to the record, and a run in which no cell resolves both sides says so instead of
+  passing on nothing. The anyio control resolves the base install on the anchor
+  platform first and plants `anyio<V` for the version V it got. A fixed `anyio<4.16`
+  moved nothing once the base install's anyio sat at or below it, and the control then
+  failed although the check was sound. A base install that holds anyio at several
+  versions in that cell stops the control with a message of its own. A failed or
+  timed-out resolution names the platform and Python version of its cell, and a
+  requirement with a version range that holds a comma, such as
+  `tree-sitter>=0.26.0,<=0.26.3`, is no longer read as a distribution named after the
+  end of its range. `tests/unit/test_check_platform_wheels.py`,
+  `tests/unit/test_dependabot_auto_merge_waits_for_green_gates.py` and
+  `tests/unit/test_workflows_cancel_superseded_runs_outside_main.py` cover it.
+- Added `apk` as an install provider for `ash dependencies install`. It joins `apt`,
+  `dnf`, `yum` and `zypper` as a privileged system package manager. Its install prefix
+  is `apk --no-cache --no-interactive add`, with the global options ahead of the verb,
+  and a plugin-declared `apk` command is now a native package command owned by `apk`
+  instead of a custom one, so its default route is the declared argv. The provider
+  inspects nothing on the host and ASH adds no `sudo`: a run that is not root and a tool
+  with no `apk` row are refused, a uv tool routed to `apk` drops its version range with
+  the caveat `apt` gets, and `apk` is never part of the default order. An `apk add`
+  that exits non-zero is tried up to three times, with the 2 s and 5 s pauses that an
+  `apt-get install` gets, because both fetch from a package mirror that can fail on a
+  fresh runner. The `apk` verb is looked for among the four arguments after `apk`,
+  where the global options end, and the retry line names the command it retries.
+  Installs with `dnf`, `yum`, `zypper` and `pnpm`, and a command declared for the
+  shell, still run once. The `--providers` help and `docs/content/reference/cli.md`
+  list `apk` after `zypper`, the providers table and the root-only sentence on the
+  install page name it, and `yum` is described as the yum front end of the Red Hat
+  family. `tests/unit/utils/test_install_providers.py` and
+  `tests/unit/cli/test_dependencies_apt_install_is_retried.py` cover it, with the two
+  help snapshots of `ash dependencies install`.
+- `scripts/_ci_matrix.py` takes the runner label that a `runs-on` reads from an input of
+  a reusable workflow from the calls only in a workflow that runs when it is called. A
+  workflow that also runs on `workflow_dispatch`, `push`, `pull_request` or `schedule`
+  has runs with no caller. In such a run `inputs.<name>` is a dispatch input or empty, so
+  neither the label the calls pass nor the default of the `workflow_call` input is what
+  the run reads. The reader took the label the calls pass for a `runs-on` that reads a
+  required input, and the `workflow_call` default for one that has a default, in any
+  workflow that declares `workflow_call`, so a job that can start with no runner label
+  was accepted once every call passed the input. The reader now takes the input as the
+  callers' only when `workflow_call` is the workflow's one event, and refuses a
+  `runs-on` that reads an input of a workflow with another event, under a refusal of its
+  own that names the cause: a runs-on input in a workflow with an event besides
+  `workflow_call`. A workflow whose one event is `workflow_call` and that no call in the
+  repository reaches is accepted with no label instead of refused. The repository
+  publishes such a workflow for other repositories to call, GitHub refuses a call there
+  that leaves a required input out, and the label is the caller's. A call in this
+  repository that leaves the input out is still refused, naming the workflow, the input
+  and the first such call, and a literal `runs-on` is read in a workflow with other
+  events as it was. `tests/unit/test_ci_matrix_reader.py` covers each change.
+- The storyboard loader in `scripts/_cast.py` admits only four short flags for an `ls`
+  command, `-1`, `-a`, `-A` and `-F`, and refuses every other short flag, alone, in a
+  bundle such as `-aD` or with a value attached such as `-Ilog`. A listing can print the
+  owner and group of each file, and the scrub scan cannot recognize a user or group name
+  in that column. The loader refused the four flags `-l`, `-g`, `-o` and `-n` and let
+  every other flag through, and that list was wrong both ways: GNU coreutils 9.4 made
+  `-D` imply the long format, so `-D` printed owners and groups past the check, and a
+  flag that takes a value hides letters that are not flags, so `-Ilog`, which ignores
+  the names that match `log`, was refused for printing them. The refusal names the first
+  flag outside the list and the admitted flags, and says only that some other flags and
+  long options print owners and groups, so it no longer claims that the refused flag
+  does. A long option keeps its one refusal, which now names the admitted flags too, and
+  `cat` is unchanged. `tests/unit/docs/test_cast_core.py` covers it with a check over
+  every character a short flag can be written with, in both directions, and a check
+  that loads each committed storyboard through the command check.
+- The test that checks each scene of the recorded journeys has the time to type its
+  line, in `tests/unit/docs/test_journey_pages.py`, now asks the retimer's own window
+  function, `_window_ms` in `scripts/_cast.py`, instead of repeating its arithmetic. The
+  test added the lead-in, the typing, the output window and the hold and compared the
+  sum with the length of the scene. The retimer asks one thing more: a scene that has
+  output and sets no output window must be left time to show it. A scene whose line
+  filled all of its length passed the test and was then refused when the recording was
+  made. Nothing ASH ships changes.
 
 ### Deprecations
 

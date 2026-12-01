@@ -97,7 +97,6 @@ import hashlib
 import json
 import logging
 import os
-import platform
 import re
 import shutil
 import tempfile
@@ -1023,6 +1022,17 @@ class GuardDogScanner(ScannerPluginBase[GuardDogScannerConfig]):
                 provisionable=(),
                 note="a PyPI package run through uv; it is not installable offline and the remedy (pre-install) is named by the scanner",
             ),
+            image=opsf.ImageFacet(
+                route=opsf.ImageRoute.DEPENDENCIES_INSTALL,
+                version_check=("guarddog", "--version"),
+                dockerfile_note=(
+                    "# GuardDog (alpha scanner). Installed by `ash dependencies install` above through",
+                    "# uv, with the version and interpreter the scanner pins",
+                    "# (GUARDDOG_DEFAULT_VERSION_CONSTRAINT, GUARDDOG_PYTHON_REQUEST in",
+                    "# guarddog_scanner.py). Checked here so a failed install fails the build instead",
+                    "# of the first scan that enables the scanner.",
+                ),
+            ),
             severity=opsf.SeverityFacet(
                 severity_class=opsf.SeverityClass.DERIVED,
                 note="a risk ladder",
@@ -1123,6 +1133,7 @@ class GuardDogScanner(ScannerPluginBase[GuardDogScannerConfig]):
         self.targets_attempted = 0
         self.targets_failed = 0
         self._sandbox_unavailable = False
+        self._tool_sandbox: str | None = None
         self._seatbelt_noted = False
         self._rule_args_for: Dict[str, List[str]] = {}
         self._skip_ecosystems: set[str] = set()
@@ -1141,27 +1152,33 @@ class GuardDogScanner(ScannerPluginBase[GuardDogScannerConfig]):
             return self._opts.tool_version
         return GUARDDOG_DEFAULT_VERSION_CONSTRAINT
 
-    def unsupported_platform_reason(self) -> str | None:
-        """Windows, at the pinned version: GuardDog cannot be installed there.
+    def support_facts(self) -> Dict[str, str]:
+        """Which sandbox confined the scans so far, as the register's ``tool_sandbox``.
+
+        ``own``: GuardDog's own kernel sandbox. ``replaced``: ASH's sandbox-exec
+        confinement, inside which macOS does not allow a second sandbox.
+        ``unavailable``: GuardDog's could not be applied, and ``options.sandbox:
+        auto`` scanned without it. Empty before a package was scanned, and when the
+        operator turned GuardDog's sandbox off, which is a choice and not a fact
+        about this host.
+        """
+        if self._tool_sandbox is None:
+            return {}
+        return {"tool_sandbox": self._tool_sandbox}
+
+    def get_installation_commands(
+        self, platform: str, arch: str
+    ) -> List[List[str] | CustomCommand]:
+        """No install command on Windows, where the register skips GuardDog.
 
         GuardDog 3.2.0 depends on nono-py, which publishes wheels for Linux and
         macOS only, and whose source does not build on Windows (its Rust crate
         uses ``std::os::unix``). Measured on windows-latest in CI: ``uv tool
         install guarddog==3.2.0`` fails compiling nono. So on Windows an enabled
-        GuardDog is SKIPPED with this reason rather than MISSING, the same
-        treatment semgrep gets, and ``ash dependencies install`` does not try.
+        GuardDog is SKIPPED with the reason of the register's row
+        ``scanner.guarddog.windows`` rather than MISSING, the same treatment
+        semgrep gets, and ``ash dependencies install`` does not try.
         """
-        if platform.system().lower() == "windows":
-            return (
-                "GuardDog 3.2.0 cannot be installed on Windows: its dependency "
-                "nono-py publishes no Windows build and does not compile there"
-            )
-        return None
-
-    def get_installation_commands(
-        self, platform: str, arch: str
-    ) -> List[List[str] | CustomCommand]:
-        """No install command on Windows; see ``unsupported_platform_reason``."""
         if platform.lower() == "windows":
             return []
         return super().get_installation_commands(platform, arch)
@@ -1725,6 +1742,16 @@ class GuardDogScanner(ScannerPluginBase[GuardDogScannerConfig]):
             argv = base + ["--no-sandbox"] + self._rule_args(target.ecosystem)
             response, stdout, stderr = self._invoke(argv, invocation_dir, timeout)
 
+        # The sandbox that confined this run, for ``support_facts``. A run the
+        # operator asked to be unsandboxed (``disabled``) says nothing about the host.
+        if "--no-sandbox" in argv:
+            if confined:
+                self._tool_sandbox = "replaced"
+            elif mode == "auto":
+                self._tool_sandbox = "unavailable"
+        elif response.get("returncode") == 0:
+            self._tool_sandbox = "own"
+
         reason = self._failure(response, stdout, stderr, timeout)
         if reason is not None:
             if _SANDBOX_UNAVAILABLE_MARKER in stderr:
@@ -1824,6 +1851,7 @@ class GuardDogScanner(ScannerPluginBase[GuardDogScannerConfig]):
         self.targets_attempted = 0
         self.targets_failed = 0
         self._sandbox_unavailable = False
+        self._tool_sandbox = None
 
         if not target.exists() or not any(target.iterdir()):
             self._plugin_log(
