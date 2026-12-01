@@ -44,6 +44,7 @@ from typing import (
     ClassVar,
     Dict,
     Generic,
+    Iterable,
     List,
     Mapping,
     NamedTuple,
@@ -74,6 +75,7 @@ from automated_security_helper.core.exceptions import ScannerError
 from automated_security_helper.models.core import IgnorePathWithReason, ToolExtraArg
 from automated_security_helper.models.vocab import Severity, TargetType
 from automated_security_helper.schemas.sarif_schema_model import (
+    Invocation,
     Level,
     Message,
     Message1,
@@ -319,6 +321,13 @@ def trivy_timeout(seconds: Optional[float]) -> str:
 #: names. See TrivyScannerBase._without_terraform_checks.
 _TERRAFORM_MISCONFIG_SCANNER = "terraform"
 
+#: What still checks Terraform when trivy's checks are left out, worded once for every
+#: place that says it: the log lines of both scanners, the description of
+#: ``fetch_terraform_modules`` and the docs. checkov is not in every run (``ash
+#: --scanners trivy-repo`` and ``ash --offline --scanners trivy`` leave it out), so
+#: the sentence says it checks Terraform when it is, not that it does.
+CHECKOV_COVERS_TERRAFORM = "checkov still checks Terraform when it is in the run"
+
 
 class TerraformChecksOff(NamedTuple):
     """How a scan words leaving trivy's Terraform checks out.
@@ -346,8 +355,8 @@ _OFFLINE_TERRAFORM_CHECKS_OFF = TerraformChecksOff(
     skipped="skipped offline",
     kept=(
         "trivy's Terraform checks are skipped offline: trivy downloads the module "
-        "sources a .tf file names, and has no setting that stops it. checkov still "
-        "checks Terraform."
+        "sources a .tf file names, and has no setting that stops it. "
+        f"{CHECKOV_COVERS_TERRAFORM}."
     ),
     kept_level=logging.WARNING,
     alone="and those are not run offline.",
@@ -355,26 +364,105 @@ _OFFLINE_TERRAFORM_CHECKS_OFF = TerraformChecksOff(
 
 #: The descriptor id of the notification on a scan's SARIF invocation that says ASH
 #: left trivy's misconfiguration scanner out of the scan
-#: (``TrivyScannerBase._without_terraform_checks``).
+#: (``TrivyScannerBase._without_terraform_checks``). A consumer of the report keys on
+#: it; the docs of both trivy scanners name it.
 MISCONFIG_NOT_RUN_NOTIFICATION_ID = "ASH-TRIVY-MISCONFIG-NOT-RUN"
+
+
+class MisconfigLeftOut(NamedTuple):
+    """The words for a scan that took trivy's whole misconfiguration scanner out.
+
+    ``TrivyScannerBase._without_terraform_checks`` gives one back when it could not
+    keep the scanner's other checks and leave only the Terraform ones out: trivy's
+    list of them could not be read, none of the names the operator chose is one trivy
+    is known to run, or the operator chose only the Terraform checks.
+    """
+
+    #: The text logged for it. It names trivy's help command by the path the scan
+    #: found trivy at.
+    text: str
+    #: The same text with that command named by the scanner's own command and no path,
+    #: for a report whose values to hide cannot be told (``for_report``).
+    text_without_path: str
+
+    def for_report(self, redact_values: Optional[Iterable[str]]) -> str:
+        """The text a report carries.
+
+        ``text`` through the scan's redaction, as the invocation's command record is
+        (``text_without_values``): a value the plugin's values hook names, such as
+        the directory trivy is installed under, does not reach the report by this
+        route either. ``text_without_path`` when the hook gave no usable answer
+        (``redact_values`` is None), since nothing then says which part of the path to
+        hide, and the command records hold only the command's name for the same
+        reason.
+        """
+        if redact_values is None:
+            return self.text_without_path
+        return text_without_values(self.text, redact_values)
+
+
+class MisconfigArgs(NamedTuple):
+    """What ``TrivyScannerBase._without_terraform_checks`` gives back: the command to
+    run, and what it left out of the scan.
+
+    One value, so that a caller which does not unpack it fails where it is written:
+    the command is a list of arguments, and a pair is not one. What was left out is
+    not kept on the scanner for each caller to remember to read.
+    """
+
+    args: List[str]
+    #: None unless trivy's whole misconfiguration scanner was left out.
+    left_out: Optional[MisconfigLeftOut]
 
 
 def misconfig_not_run_notification(text: str) -> Notification:
     """The SARIF notification that says ``text``: trivy's misconfiguration checks
     were not run in this scan.
 
-    A warning, not an error. The scan ran what it could, and this names what it did
-    not. The completeness gate (``utils/scan_completeness.py``) reads an error-level
-    execution notification as a rule that could not run and gates the run on it;
-    that is the operator's call, not a default this scan makes for them.
+    An error, so that the completeness gate acts on it. A scan that ran none of its
+    IaC checks is not a complete one. The gate (``utils/scan_completeness.py``,
+    ``unevaluated_rules``) reads the text of an error-level execution notification as
+    a rule that could not run, and the run exits 1 as incomplete
+    (``run_ash_scan._compute_exit_code``), as it does for a gitleaks scan that could
+    not re-scan a file (``GitleaksScanner._report_rescan_skipped``). The scan's other
+    results stand either way.
     """
     return Notification(
-        level=Level.warning,
+        level=Level.error,
         message=Message(root=Message1(text=text)),
         descriptor=ReportingDescriptorReference(
             root=ReportingDescriptorReference3(id=MISCONFIG_NOT_RUN_NOTIFICATION_ID)
         ),
     )
+
+
+def attach_misconfig_not_run(
+    sarif_report: SarifReport,
+    left_out: Optional[MisconfigLeftOut],
+    redact_values: Optional[Iterable[str]],
+) -> SarifReport:
+    """Say on the report's invocation that its scan left trivy's misconfiguration
+    scanner out, when it did.
+
+    The one place both trivy scanners write the notification, for the report of each
+    target: the log line says it once per scanner, and a report is read without the
+    log. ``redact_values`` is the plugin's values, read once and guarded
+    (``guarded_values_read``), as the invocation's command record reads them
+    (``MisconfigLeftOut.for_report``). The notification goes beside the ones the
+    invocation already carries. A scan that left nothing out, and a report with no
+    run to carry the notification, come back as they were.
+    """
+    if left_out is None or not sarif_report.runs:
+        return sarif_report
+    run = sarif_report.runs[0]
+    if not run.invocations:
+        run.invocations = [Invocation(executionSuccessful=True)]
+    invocation = run.invocations[0]
+    invocation.toolExecutionNotifications = [
+        *(invocation.toolExecutionNotifications or []),
+        misconfig_not_run_notification(left_out.for_report(redact_values)),
+    ]
+    return sarif_report
 
 
 #: What trivy runs when nothing names its scanners: no ``--scanners`` flag, no
@@ -1142,12 +1230,6 @@ class TrivyScannerBase(ScannerPluginBase[C], Generic[C]):
 
     # The in-tree trivy input files already reported as ignored.
     _warned_inputs: Set[str] = PrivateAttr(default_factory=set)
-
-    # What the last ``_without_terraform_checks`` left out of its command: the text it
-    # logged when it took the misconfiguration scanner out of the scan, else None.
-    # Kept apart from ``_warned_inputs``, which says a text once per scanner: the
-    # report of each target says what its own scan left out.
-    _misconfig_left_out: Optional[str] = PrivateAttr(default=None)
 
     # The scan, binary and release of it whose help gave no ``--misconfig-scanners``
     # list the last time it was read; see ``_known_misconfig_scanners``.
@@ -2320,7 +2402,7 @@ class TrivyScannerBase(ScannerPluginBase[C], Generic[C]):
         """
         return self._scanner_offline()
 
-    def _offline_misconfig_args(self, final_args: List[str]) -> List[str]:
+    def _offline_misconfig_args(self, final_args: List[str]) -> MisconfigArgs:
         """Leave trivy's Terraform checks out of an offline scan.
 
         See ``_without_terraform_checks``; this passes the offline texts.
@@ -2329,9 +2411,9 @@ class TrivyScannerBase(ScannerPluginBase[C], Generic[C]):
 
     def _without_terraform_checks(
         self, final_args: List[str], wording: TerraformChecksOff
-    ) -> List[str]:
+    ) -> MisconfigArgs:
         """``final_args`` without trivy's Terraform checks, for a scan in which they
-        must not run.
+        must not run, and what the scan left out beyond them.
 
         trivy's Terraform scanner fetches the source of every ``module`` block it
         evaluates, with every offline flag ASH passes and with
@@ -2365,8 +2447,8 @@ class TrivyScannerBase(ScannerPluginBase[C], Generic[C]):
         ``TRIVY_SCANNERS`` or the config file and the command carries no such
         token, a ``--scanners`` of that set without it is added, since trivy
         would otherwise read the set as before. A set of ``misconfig`` alone
-        then leaves nothing to run, and the scan is refused. checkov still
-        checks Terraform.
+        then leaves nothing to run, and the scan is refused. checkov still checks
+        Terraform when it is in the run.
 
         Shared by ``trivy-repo``, which runs ``misconfig`` by default and leaves the
         Terraform checks out offline and, unless the operator turns
@@ -2375,16 +2457,18 @@ class TrivyScannerBase(ScannerPluginBase[C], Generic[C]):
         Terraform checks out offline only. ``wording`` holds the texts for the
         reason the checks are left out (``TerraformChecksOff``).
 
-        When the misconfiguration scanner is taken out of the scan, the text logged
-        for it is also left in ``_misconfig_left_out``, which the scanner writes on
-        its target's SARIF invocation (``misconfig_not_run_notification``): the log
-        line is said once per scanner, and a target's report is read without it. A
-        failed read of trivy's list is not repeated for a later target of the same
-        scan (``_known_misconfig_scanners``).
+        What the method gives back is the command and what it left out, together
+        (``MisconfigArgs``). When the misconfiguration scanner is taken out of the
+        scan whole, ``left_out`` holds the text logged for it, and the scanner writes
+        that on its target's SARIF invocation (``attach_misconfig_not_run``): the log
+        line is said once per scanner, and a target's report is read without it.
+        Nothing is kept on the scanner, so a caller that does not unpack the result
+        fails where it is written, instead of reporting nothing. A failed read of
+        trivy's list is not repeated for a later target of the same scan
+        (``_known_misconfig_scanners``).
         """
-        self._misconfig_left_out = None
         if "misconfig" not in self._effective_scanners(final_args):
-            return final_args
+            return MisconfigArgs(final_args, None)
         command = self.command or "trivy"
         binary = find_executable(command) or command
         help_command = f"`{binary} {' '.join(self.subcommands)} --help`"
@@ -2413,6 +2497,7 @@ class TrivyScannerBase(ScannerPluginBase[C], Generic[C]):
             if dropped not in self._warned_inputs:
                 self._warned_inputs.add(dropped)
                 self._plugin_log(dropped, level=logging.WARNING)
+        left_out: Optional[MisconfigLeftOut] = None
         if kept:
             message = wording.kept
             level = wording.kept_level
@@ -2421,38 +2506,52 @@ class TrivyScannerBase(ScannerPluginBase[C], Generic[C]):
             args[insert_at:insert_at] = [f"--misconfig-scanners={','.join(kept)}"]
         else:
             level = logging.WARNING
-            if operators_own and known is None:
-                message = (
-                    f"trivy's misconfiguration checks are {wording.skipped}: the "
-                    f"operator chose misconfiguration scanners ({operators_key}), "
-                    "and ASH could not read trivy's list of them from "
-                    f"{help_command} to check the names against, so it cannot tell "
-                    "which of them would leave out the Terraform checks, which "
-                    "download module sources."
+
+            def worded(shown_help_command: str) -> str:
+                """This scan's text, naming trivy's help as ``shown_help_command``."""
+                if operators_own and known is None:
+                    return (
+                        f"trivy's misconfiguration checks are {wording.skipped}: the "
+                        f"operator chose misconfiguration scanners ({operators_key}), "
+                        "and ASH could not read trivy's list of them from "
+                        f"{shown_help_command} to check the names against, so it "
+                        "cannot tell which of them would leave out the Terraform "
+                        "checks, which download module sources."
+                    )
+                if operators_own and not chosen:
+                    return (
+                        f"trivy's misconfiguration checks are {wording.skipped}: none "
+                        f"of the {len(operators_own)} misconfiguration scanner "
+                        f"name(s) in {operators_key} is in this trivy's default list "
+                        f"({shown_help_command}), and trivy given a name it does not "
+                        "know runs every misconfiguration scanner, the Terraform "
+                        "checks included; its help prints the default list only, so "
+                        "a name outside it cannot be told from one trivy does not "
+                        "know."
+                    )
+                if operators_own:
+                    return (
+                        f"trivy's misconfiguration checks are {wording.skipped}: the "
+                        "misconfiguration scanners the operator chose are only the "
+                        "Terraform checks, which download module sources, "
+                        f"{wording.alone}"
+                    )
+                return (
+                    f"trivy's misconfiguration checks are {wording.skipped}: ASH "
+                    f"could not read trivy's list of them from {shown_help_command}, "
+                    "so it cannot leave out the Terraform checks, which download "
+                    "module sources."
                 )
-            elif operators_own and not chosen:
-                message = (
-                    f"trivy's misconfiguration checks are {wording.skipped}: none of "
-                    f"the {len(operators_own)} misconfiguration scanner name(s) in "
-                    f"{operators_key} is in this trivy's default list "
-                    f"({help_command}), and trivy given a name it does not know "
-                    "runs every misconfiguration scanner, the Terraform checks "
-                    "included; its help prints the default list only, so a name "
-                    "outside it cannot be told from one trivy does not know."
-                )
-            elif operators_own:
-                message = (
-                    f"trivy's misconfiguration checks are {wording.skipped}: the "
-                    "misconfiguration scanners the operator chose are only the "
-                    f"Terraform checks, which download module sources, {wording.alone}"
-                )
-            else:
-                message = (
-                    f"trivy's misconfiguration checks are {wording.skipped}: ASH could "
-                    f"not read trivy's list of them from {help_command}, so it "
-                    "cannot leave out the Terraform checks, which download module "
-                    "sources."
-                )
+
+            message = worded(help_command)
+            # The same words for a report whose values cannot be redacted: trivy's
+            # help named by the command and no path (``MisconfigLeftOut``).
+            left_out = MisconfigLeftOut(
+                text=message,
+                text_without_path=worded(
+                    f"`{command} {' '.join(self.subcommands)} --help`"
+                ),
+            )
             # Turning the misconfiguration scanner off has to reach trivy. With a
             # --scanners token in the command (the option named a set) its value
             # loses misconfig. Without one the set is trivy's own reading of
@@ -2481,11 +2580,10 @@ class TrivyScannerBase(ScannerPluginBase[C], Generic[C]):
                 head = [command, *self.subcommands]
                 insert_at = len(head) if args[: len(head)] == head else len(args)
                 args[insert_at:insert_at] = ["--scanners", ",".join(remaining)]
-            self._misconfig_left_out = message
         if message not in self._warned_inputs:
             self._warned_inputs.add(message)
             self._plugin_log(message, level=level)
-        return args
+        return MisconfigArgs(args, left_out)
 
     def _default_misconfig_scanners(self, binary: str) -> Optional[List[str]]:
         """trivy's default misconfiguration scanners for this scanner's subcommand."""

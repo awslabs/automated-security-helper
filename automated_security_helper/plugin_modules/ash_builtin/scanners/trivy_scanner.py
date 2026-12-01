@@ -76,7 +76,11 @@ declared 24h.
   module sources a ``.tf`` file names whatever flags are passed. Offline those
   checks are left out (``TrivyScannerBase._offline_misconfig_args``); online, with
   ``misconfig`` turned on, they run and can reach registry.terraform.io, git and
-  the archive URLs the scanned repository's modules name.
+  the archive URLs the scanned repository's modules name. When trivy's list of its
+  checks cannot be read, or the operator chose only the Terraform ones, the whole
+  ``misconfig`` scanner is left out of the offline scan and each target's report
+  says so in an error-level notification (``ASH-TRIVY-MISCONFIG-NOT-RUN``), so the
+  run exits 1 as incomplete.
 
 * The operator's own ``TRIVY_*`` settings reach trivy (the sandbox passes every
   ``TRIVY_`` variable through). Those that drop results from the report with
@@ -198,13 +202,14 @@ from typing import (
     Tuple,
 )
 
-from pydantic import Field
+from pydantic import Field, PrivateAttr
 
 from automated_security_helper.base.options import ScannerOptionsBase
 from automated_security_helper.base import scanner_operational_facets as opsf
 from automated_security_helper.base.scanner_facets import ScannerFacets
 from automated_security_helper.models.vocab import TargetType
 from automated_security_helper.base.scanner_plugin import ScannerPluginConfigBase
+from automated_security_helper.base.uv_tool_mixin import guarded_values_read
 from automated_security_helper.config.confinement_remedy import SET_BY_THE_OPERATOR
 from automated_security_helper.core.enums import OfflineStrategy, ScannerToolType
 from automated_security_helper.core.exceptions import ScannerError
@@ -215,7 +220,9 @@ from automated_security_helper.plugin_modules.ash_builtin.scanners._trivy_scanne
     TRIVY_SARIF_FACETS,
     TRIVY_SEVERITIES,
     UNBOUNDED_TRIVY_TIMEOUT,
+    MisconfigLeftOut,
     TrivyScannerBase,
+    attach_misconfig_not_run,
     skip_dirs_value,
     skip_files_glob_value,
     trivy_timeout,
@@ -518,6 +525,14 @@ class TrivyScanner(TrivyScannerBase[TrivyScannerConfig]):
         )
     )
 
+    # What the command of the scan being run left out of it: the misconfiguration
+    # scanner, when it had to be taken out whole (``_without_terraform_checks``).
+    # Set by every ``_execute_scan`` and ``_execute_image_scan``, so a target never
+    # reads an earlier one's, and taken by ``_post_process_sarif``, the template's
+    # one hook that sees both the report and what built the command, to write on
+    # that target's report.
+    _misconfig_left_out_of_scan: Optional[MisconfigLeftOut] = PrivateAttr(default=None)
+
     def model_post_init(self, context: Any) -> None:
         if self.config is None:
             self.config = TrivyScannerConfig()
@@ -701,10 +716,12 @@ class TrivyScanner(TrivyScannerBase[TrivyScannerConfig]):
         target_token = Path(target).as_posix()
         target_index = len(final_args) - 1 - final_args[::-1].index(target_token)
         final_args[target_index:target_index] = extra
+        left_out: Optional[MisconfigLeftOut] = None
         if self._offline():
             # Only with misconfig, which the operator has to add: trivy's Terraform
             # checks download module sources (TrivyScannerBase._offline_misconfig_args).
-            final_args = self._offline_misconfig_args(final_args)
+            final_args, left_out = self._offline_misconfig_args(final_args)
+        self._misconfig_left_out_of_scan = left_out
 
         subprocess_env = (
             {**snapshot_environ(), **self.extra_env} if self.extra_env else None
@@ -816,12 +833,14 @@ class TrivyScanner(TrivyScannerBase[TrivyScannerConfig]):
             self.subcommands = original_subcommands
         target_index = len(final_args) - 1 - final_args[::-1].index(target_token)
         final_args[target_index:target_index] = extra
+        left_out: Optional[MisconfigLeftOut] = None
         if self._offline():
             # A payload scan (--input) runs offline; with misconfig opted in,
             # trivy's Terraform checks would still fetch module sources, so
             # the offline resolution drops them here exactly as the fs one
             # does (TrivyScannerBase._offline_misconfig_args).
-            final_args = self._offline_misconfig_args(final_args)
+            final_args, left_out = self._offline_misconfig_args(final_args)
+        self._misconfig_left_out_of_scan = left_out
         if image.oci_archive is None and image.oci_layout is None:
             # A reference is trivy's one positional, and it carries no scheme:
             # it goes LAST, after "--", so nothing it holds can be read as an
@@ -870,6 +889,9 @@ class TrivyScanner(TrivyScannerBase[TrivyScannerConfig]):
         with a default because the facets corpus harness replays captured
         reports through ``cls.__new__(cls)`` skeletons, which have no pydantic
         private state and are never mid-image-scan.
+
+        A scan whose command left trivy's misconfiguration scanner out says so on
+        this report, as the log does (``_report_misconfig_left_out``).
         """
         in_image = bool(getattr(self, "_image_scan_in_progress", False))
         if in_image:
@@ -878,7 +900,29 @@ class TrivyScanner(TrivyScannerBase[TrivyScannerConfig]):
             sarif_report, target, join_lockfiles=not in_image
         )
         sarif_report = self._attach_misconfig_resources(sarif_report, final_args)
-        return self._attach_trivy_severity(sarif_report)
+        sarif_report = self._attach_trivy_severity(sarif_report)
+        return self._report_misconfig_left_out(sarif_report)
+
+    def _report_misconfig_left_out(self, sarif_report: SarifReport) -> SarifReport:
+        """Write on the report what the scan's command left out of it, if anything.
+
+        The log line for the misconfiguration scanner left out says it once per
+        scanner, and a target's report is read without the log, so each target's
+        report carries the notification (``attach_misconfig_not_run``, the helper
+        trivy-repo writes it with too). What was left out is what this target's own
+        ``_execute_scan`` or ``_execute_image_scan`` handed over; it is taken here, so
+        it is written once. A skeleton instance that never built a command has none
+        (``cls.__new__(cls)`` has no pydantic private state).
+        """
+        left_out = getattr(self, "_misconfig_left_out_of_scan", None)
+        if left_out is None:
+            return sarif_report
+        self._misconfig_left_out_of_scan = None
+        # The one guarded read of the values hook the invocation's records use, so the
+        # text hides what they hide, and names no path when no read was usable.
+        return attach_misconfig_not_run(
+            sarif_report, left_out, guarded_values_read(self).values
+        )
 
     def _attach_image_layers(
         self, sarif_report: SarifReport, final_args: List[str]

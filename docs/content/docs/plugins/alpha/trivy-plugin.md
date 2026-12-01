@@ -121,7 +121,7 @@ trivy-repo always passes `trivy --config` and `trivy --module-dir`, so trivy doe
 
 ### Terraform checks and module sources {#terraform-checks}
 
-trivy's Terraform misconfiguration checks download the source of every `module` block a `.tf` file names, from the address the scanned repository chose: a module from registry.terraform.io, a `git::` source fetched with the host's `git`, or an `https://` archive. trivy has no setting that stops those downloads, so trivy-repo leaves its Terraform checks out unless the operator turns `fetch_terraform_modules` on. While it is off, ASH passes `trivy --misconfig-scanners` with the installed trivy's default list minus `terraform`, read from `trivy repository --help`: trivy's other misconfiguration checks still run, and checkov still checks Terraform when it is in the run. When that list cannot be read, the `misconfig` scanner is left out of the scan, with a warning. Offline the Terraform checks never run, whatever the option says.
+trivy's Terraform misconfiguration checks download the source of every `module` block a `.tf` file names, from the address the scanned repository chose: a module from registry.terraform.io, a `git::` source fetched with the host's `git`, or an `https://` archive. trivy has no setting that stops those downloads, so trivy-repo leaves its Terraform checks out unless the operator turns `fetch_terraform_modules` on. While it is off, ASH passes `trivy --misconfig-scanners` with the installed trivy's default list minus `terraform`, read from `trivy repository --help`: trivy's other misconfiguration checks still run, and checkov still checks Terraform when it is in the run. When that list cannot be read, or the operator chose only the Terraform checks, the `misconfig` scanner is left out of the scan. The log says so once, and the report of each target carries a notification with the id `ASH-TRIVY-MISCONFIG-NOT-RUN` at error level, which the completeness gate reads: the run exits 1 as incomplete ([exit codes](../../../reference/exit-codes.md)). Offline the Terraform checks never run, whatever the option says.
 
 `fetch_terraform_modules` is used only when the operator sets it, with `--config-overrides` or in a config file outside every git checkout and the scanned directory. Set by a config inside one, or by an MCP client, it is ignored with a warning. For example, with `ash_trivy_plugins` in `ash_plugin_modules`:
 
@@ -1652,8 +1652,9 @@ module from registry.terraform.io, a `git::` source with the host's `git`, an
 `trivy --misconfig-scanners` with the installed trivy's default list minus
 `terraform`, read from `trivy repository --help`, as it does online while
 `fetch_terraform_modules` is off. When that list cannot be read, the `misconfig`
-scanner is left out of the offline scan, with a warning. checkov still checks
-Terraform offline.
+scanner is left out of the offline scan: the log says so, and the report of each
+target carries an error-level notification (`ASH-TRIVY-MISCONFIG-NOT-RUN`), so the
+run exits 1 as incomplete. checkov still checks Terraform when it is in the run.
 
 The copied database has to be current. After the scan ASH reads its `UpdatedAt`
 (from `trivy version --format json`) and exits 1 once it is more than 24 hours old,

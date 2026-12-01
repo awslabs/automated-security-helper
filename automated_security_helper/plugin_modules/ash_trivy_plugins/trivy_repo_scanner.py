@@ -23,10 +23,12 @@ from automated_security_helper.models.core import ToolArgs
 # trivy_default_misconfig_scanners and its reset live with the shared base, which
 # the builtin trivy uses too; this module has always offered them, so it still does.
 from automated_security_helper.plugin_modules.ash_builtin.scanners._trivy_scanner_base import (
+    CHECKOV_COVERS_TERRAFORM,
     TRIVY_SARIF_FACETS,
+    MisconfigLeftOut,
     TrivyScannerBase,
     TerraformChecksOff,
-    misconfig_not_run_notification,
+    attach_misconfig_not_run,
     reset_trivy_default_misconfig_scanners as reset_trivy_default_misconfig_scanners,
     trivy_default_misconfig_scanners,
     trivy_timeout,
@@ -66,7 +68,7 @@ _TERRAFORM_CHECKS_LEFT_OUT = TerraformChecksOff(
         "trivy's Terraform checks are left out: they download the source of every "
         "module a .tf file names, from the address the scanned repository chose, "
         f"and run only when the operator turns {_FETCH_TERRAFORM_MODULES} on. "
-        "checkov still checks Terraform when it is in the run."
+        f"{CHECKOV_COVERS_TERRAFORM}."
     ),
     kept_level=logging.INFO,
     alone=f"and those run only when the operator turns {_FETCH_TERRAFORM_MODULES} on.",
@@ -97,9 +99,12 @@ class TrivyRepoScannerConfigOptions(ScannerOptionsBase):
                 "archive. trivy has no setting that stops those downloads, so while "
                 "this is off ASH passes trivy --misconfig-scanners "
                 "without terraform: trivy's other misconfiguration checks run and its "
-                "Terraform checks do not (checkov still checks Terraform). When that "
+                f"Terraform checks do not ({CHECKOV_COVERS_TERRAFORM}). When that "
                 "list cannot be read from trivy repository --help, the "
-                "misconfiguration scanner is left out of the scan, with a warning. "
+                "misconfiguration scanner is left out of the scan, with a warning "
+                "in the log and an error-level notification "
+                "(ASH-TRIVY-MISCONFIG-NOT-RUN) on each report, so the run exits 1 "
+                "as incomplete. "
                 "Offline the Terraform checks never run, whatever this says. "
                 f"{SET_BY_THE_OPERATOR} Set by such a config, it is ignored with a "
                 "warning."
@@ -620,10 +625,10 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
         # one guarded read of the values hook, so the handler below re-raises it
         # as it is instead of building a second message from it.
         flagged_refusal: Optional[ScannerError] = None
-        # The text ASH logged when it took trivy's misconfiguration scanner out of
-        # this target's scan, if it did; the SARIF invocation below says it too, so
-        # a reader of the report does not need the log.
-        misconfig_left_out: Optional[str] = None
+        # What ASH logged when it took trivy's misconfiguration scanner out of this
+        # target's scan, if it did; the SARIF invocation below says it too
+        # (attach_misconfig_not_run), so a reader of the report does not need the log.
+        misconfig_left_out: Optional[MisconfigLeftOut] = None
         try:
             target_results_dir = self._require_results_dir().joinpath(target_type)
             results_file = target_results_dir.joinpath("results_sarif.sarif")
@@ -685,13 +690,13 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
             # in the scanned tree is refused with its own warning offline as well.
             fetch_allowed = self._terraform_module_fetch_allowed()
             if self._offline():
-                final_args = self._offline_misconfig_args(final_args)
-                misconfig_left_out = self._misconfig_left_out
+                final_args, misconfig_left_out = self._offline_misconfig_args(
+                    final_args
+                )
             elif not fetch_allowed:
-                final_args = self._without_terraform_checks(
+                final_args, misconfig_left_out = self._without_terraform_checks(
                     final_args, _TERRAFORM_CHECKS_LEFT_OUT
                 )
-                misconfig_left_out = self._misconfig_left_out
             subprocess_env = (
                 {**snapshot_environ(), **self.extra_env} if self.extra_env else None
             )
@@ -803,11 +808,13 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
                                 uri=get_shortest_name(input=target),
                             ),
                         )
-                        if misconfig_left_out:
-                            invocation.toolExecutionNotifications = [
-                                misconfig_not_run_notification(misconfig_left_out)
-                            ]
                         sarif_report.runs[0].invocations = [invocation]
+                        # Through the scan's one guarded read of the values hook, as
+                        # the invocation's command record is: a text that quotes a
+                        # value is redacted, and with no usable read it names no path.
+                        sarif_report = attach_misconfig_not_run(
+                            sarif_report, misconfig_left_out, redact_values
+                        )
                     return sarif_report
                 except Exception as e:
                     self._plugin_log(
