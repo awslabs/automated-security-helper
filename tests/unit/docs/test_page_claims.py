@@ -23832,26 +23832,40 @@ def test_the_gosec_page_names_the_command_it_runs_and_the_test_files_it_skips(
 
 @pytest.mark.unit
 def test_the_gosec_page_says_what_the_go_command_is_told_and_what_it_needs() -> None:
-    """gosec-plugin.md (What is scanned, Offline and air-gapped use).
+    """gosec-plugin.md (What is scanned, Offline and air-gapped use) and the README
+    beside the module.
 
     gosec loads packages through the go command, which fetches modules, checksums and
     toolchains unless it is told not to. ASH runs it with the environment
-    ``gosec_environment`` builds, so a scan downloads nothing, and the module
-    dependencies have to be in the module cache or a vendor directory already. A
+    ``gosec_environment`` builds, so a scan downloads nothing: GOPROXY, GOSUMDB and
+    GOENV off, GOTOOLCHAIN local, and GOPRIVATE and GONOPROXY set to ``none``, a
+    pattern no module path matches, because the go command reads ``$GOROOT/go.env``
+    whatever GOENV says and takes a variable that is unset or empty from that file. The
+    module dependencies have to be in the module cache or a vendor directory already. A
     sandboxed run is passed none of those variables and has the home directory hidden,
     so the module cache a ``go mod download`` filled is not the one it reads, and the
     page scopes that remedy to a run without ``--sandbox``. The page says so, says how
     it reads the packages that did not load from gosec's JSON report, and says that a
     go.work or a local replace makes every link to a directory leaving the tree a
-    refusal. What the scan does when the packages do not load (it fails, naming both
+    refusal. The page and the README name the directives that make the go command read
+    outside the tree with no link at all, which ASH does not cover: a ``use`` line or a
+    ``replace`` in a go.work, and a ``replace`` in a go.mod, whose path is relative or
+    absolute. What the scan does when the packages do not load (it fails, naming both
     remedies) and the refusal of the links are held by the scanner's own tests
     (test_gosec_scanner_behavior.py), which run the scan.
     """
     assert_on_page(
         GOSEC_PLUGIN,
         "ASH runs the `go` command that gosec starts with `GOPROXY=off`, "
-        "`GOSUMDB=off`, `GOTOOLCHAIN=local` and `GOENV=off`, and without `GOPRIVATE` "
-        "or `GONOPROXY`, so a gosec scan downloads nothing, online or offline",
+        "`GOSUMDB=off`, `GOTOOLCHAIN=local` and `GOENV=off`, and with `GOPRIVATE` "
+        "and `GONOPROXY` set to `none`, a pattern no module path matches, so a gosec "
+        "scan downloads nothing, online or offline",
+    )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "The `go` command reads `$GOROOT/go.env` whatever `GOENV` says, and takes a "
+        "variable that is unset or empty in its environment from that file. ASH sets "
+        "both lists, so neither is taken from that file.",
     )
     assert_on_page(
         GOSEC_PLUGIN,
@@ -23913,16 +23927,61 @@ def test_the_gosec_page_says_what_the_go_command_is_told_and_what_it_needs() -> 
     )
     assert_on_page(
         GOSEC_PLUGIN,
-        "A local `replace` whose path leaves the tree with no link at all "
-        "(`replace m => ../elsewhere`) makes the `go` command read outside the tree, "
-        "and no link rule can see it, so ASH does not cover that case.",
+        "A local `replace`, in a `go.mod` or in a `go.work`, whose path leaves the "
+        "tree with no link at all (`replace m => ../elsewhere`) makes the `go` "
+        "command read outside the tree, and no link rule can see it, so ASH does "
+        "not cover that case.",
     )
+    assert_on_page(
+        GOSEC_PLUGIN,
+        "A path in either directive may also be absolute (`use /elsewhere`, "
+        "`replace m => /elsewhere`); the `go` command reads it the same way, and ASH "
+        "does not cover it either.",
+    )
+
+    # The README that ships with the module says the same two things, so it is read
+    # here the way tests/unit/docs/test_plugin_readme_claims.py reads the other
+    # plugins' READMEs: from this tree, with whitespace collapsed.
+    readme = _normalize(
+        (
+            REPO_ROOT
+            / "automated_security_helper"
+            / "plugin_modules"
+            / "ash_gosec_plugins"
+            / "README.md"
+        ).read_text(encoding="utf-8")
+    )
+    for sentence in (
+        (
+            "ASH runs the `go` command that gosec starts with `GOPROXY=off`, "
+            "`GOSUMDB=off`, `GOTOOLCHAIN=local` and `GOENV=off`, and with `GOPRIVATE` "
+            "and `GONOPROXY` set to `none`, a pattern no module path matches, so a "
+            "scan downloads nothing, online or offline."
+        ),
+        (
+            "The `go` command reads `$GOROOT/go.env` whatever `GOENV` says, and "
+            "takes a variable that is unset or empty in its environment from that "
+            "file. ASH sets both lists, so neither is taken from that file."
+        ),
+        (
+            "neither does it cover a path that leaves the tree with no link at all, "
+            "relative or absolute, in a `use` line or a `replace` of a `go.work` or "
+            "in a local `replace` of a `go.mod`, such as `use ../elsewhere` or "
+            "`replace m => ../elsewhere`: the `go` command reads module files "
+            "outside the tree, and no link rule can see it)"
+        ),
+    ):
+        assert _normalize(sentence) in readme, (
+            "the gosec README no longer says what this test pins:\n"
+            f"  pinned: {_normalize(sentence)}"
+        )
     from automated_security_helper.plugin_modules.ash_gosec_plugins.gosec_scanner import (
         gosec_environment,
     )
 
-    # gosec_environment, the environment the scan hands the tool: the four values, the
-    # two private-module lists gone, and the operator's other variables kept.
+    # gosec_environment, the environment the scan hands the tool: the six values, with
+    # the two private-module lists set to a pattern no module path matches, and the
+    # operator's other variables kept.
     env = gosec_environment(
         {
             "GOPROXY": "https://proxy.example.invalid",
@@ -23940,7 +23999,10 @@ def test_the_gosec_page_says_what_the_go_command_is_told_and_what_it_needs() -> 
         "GOENV": "off",
     }
     assert env["GOTOOLCHAIN"] == "local"
-    assert "GOPRIVATE" not in env and "GONOPROXY" not in env
+    assert {name: env[name] for name in ("GOPRIVATE", "GONOPROXY")} == {
+        "GOPRIVATE": "none",
+        "GONOPROXY": "none",
+    }
     assert env["GOMODCACHE"] == "/operator/go/pkg/mod"
 
 

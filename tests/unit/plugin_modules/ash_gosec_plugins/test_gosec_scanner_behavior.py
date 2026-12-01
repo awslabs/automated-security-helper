@@ -415,10 +415,14 @@ class TestWhatTheGoCommandIsTold:
     by default, and the hosts the module paths name for a module that GOPRIVATE or
     GONOPROXY matches), checks them against GOSUMDB, may download a newer toolchain than
     the one installed (GOTOOLCHAIN), and reads the settings ``go env -w`` saved (GOENV).
-    ASH hands the tool an environment of its own with each of those turned off
-    (``gosec_environment``), as it does for KICS. These tests read that environment
-    where the scan returns it and where it reaches the spawn, and the register row and
-    the error text that say so. None runs gosec or the go command.
+    It also reads ``$GOROOT/go.env`` whatever GOENV says, and takes a variable that is
+    unset or empty in its environment from that file. ASH hands the tool an environment
+    of its own (``gosec_environment``), as it does for KICS, that holds six values
+    whatever the parent held: GOPROXY, GOSUMDB and GOENV off, GOTOOLCHAIN local, and
+    GOPRIVATE and GONOPROXY set to ``none``, a pattern no module path matches. These
+    tests read that environment where the scan returns it and where it reaches the
+    spawn, and the register row and the error text that say so. None runs gosec or the
+    go command.
     """
 
     #: What the operator's environment can hold that lets the go command fetch, a
@@ -434,15 +438,19 @@ class TestWhatTheGoCommandIsTold:
         "PATH": "/operator/bin",
     }
 
-    #: The four values ASH sets, whatever the parent held.
+    #: The six values ASH sets, whatever the parent held: the four that turn the go
+    #: command's fetches off, and the two lists of private modules, set to ``none``, a
+    #: pattern no module path matches.
     SET = {
         "GOPROXY": "off",
         "GOSUMDB": "off",
         "GOTOOLCHAIN": "local",
         "GOENV": "off",
+        "GOPRIVATE": "none",
+        "GONOPROXY": "none",
     }
 
-    def test_the_environment_sets_the_four_values_whatever_the_parent_held(self):
+    def test_the_environment_sets_the_six_values_whatever_the_parent_held(self):
         parent = dict(self.PARENT)
 
         env = gs.gosec_environment(parent)
@@ -453,12 +461,18 @@ class TestWhatTheGoCommandIsTold:
     @pytest.mark.parametrize(
         "name", ["GOPRIVATE", "GONOPROXY", "goprivate", "GoNoProxy"]
     )
-    def test_the_two_private_module_lists_are_dropped_in_any_case(self, name):
+    def test_the_two_private_module_lists_read_none_whatever_the_parents_spelling(
+        self, name
+    ):
         """GONOPROXY, which GOPRIVATE sets by default, sends a module to its version
-        control repository whatever GOPROXY says."""
+        control repository whatever GOPROXY says, and the go command takes either list
+        from ``$GOROOT/go.env`` when its environment leaves it unset or empty. Each is
+        set to ``none``, a pattern no module path matches, under its upper-case name,
+        and no other spelling of the name the parent used is left."""
         env = gs.gosec_environment({name: "*", "UNRELATED_TEST_SETTING": "kept"})
 
-        assert not [n for n in env if n.upper() in {"GOPRIVATE", "GONOPROXY"}]
+        assert env[name.upper()] == "none"
+        assert [n for n in env if n.upper() == name.upper()] == [name.upper()]
         assert env["UNRELATED_TEST_SETTING"] == "kept"
 
     @pytest.mark.parametrize(
@@ -478,7 +492,7 @@ class TestWhatTheGoCommandIsTold:
         assert env["GOMODCACHE"] == "/operator/go/pkg/mod"
         assert env["PATH"] == "/operator/bin"
 
-    def test_a_parent_holding_none_of_them_gets_the_four_values_too(self):
+    def test_a_parent_holding_none_of_them_gets_the_six_values_too(self):
         assert gs.gosec_environment({}) == self.SET
 
     def test_the_environment_the_scan_returns_is_that_environment(
@@ -500,7 +514,8 @@ class TestWhatTheGoCommandIsTold:
         # By its names and the values planted here: a failure would print the whole
         # environment.
         assert {name: env[name] for name in self.SET} == self.SET
-        assert not [n for n in env if n.upper() in {"GOPRIVATE", "GONOPROXY"}]
+        assert env["GOPRIVATE"] == "none", "not the parent's list of private modules"
+        assert env["GONOPROXY"] == "none", "not the parent's list of private modules"
         assert not [n for n in env if n not in self.SET and n.upper() in self.SET]
         assert env["GOMODCACHE"] == "/operator/go/pkg/mod"
         assert env["PATH"].startswith("/operator/bin")
@@ -517,8 +532,8 @@ class TestWhatTheGoCommandIsTold:
         env = fake.calls[0]["env"]
         assert env is not None, "an environment of its own, not the parent's"
         assert {name: env[name] for name in self.SET} == self.SET
-        names = set(env)
-        assert "GOPRIVATE" not in names
+        assert env["GOPRIVATE"] == "none", "not the parent's list of private modules"
+        assert env["GONOPROXY"] == "none", "set although the parent held none"
 
     def test_exit_one_with_no_findings_names_the_remedies(
         self, tree, tmp_path, on_path, monkeypatch
@@ -562,6 +577,8 @@ class TestWhatTheGoCommandIsTold:
             "GOSUMDB=off",
             "GOTOOLCHAIN=local",
             "GOENV=off",
+            "GOPRIVATE=none",
+            "GONOPROXY=none",
             "go telemetry on",
             "no environment variable turns it off",
         ):
