@@ -40,17 +40,35 @@ NOT_CFN = {"status": "not-cloudformation", "logs": []}
 
 
 def _header_only_runner(outcome):
-    """A runner whose child wrote the protocol header and nothing more."""
+    """A runner whose child wrote the protocol header and nothing more. For another
+    command line it writes nothing."""
 
     def fake(command, **kwargs):
-        response_path = Path(command[-1])
-        response_path.write_text(
-            json.dumps({"protocol": cdk_nag_worker.PROTOCOL_VERSION}) + "\n",
-            encoding="utf-8",
-        )
+        if cdk_nag_worker._CHILD_BOOTSTRAP in command:
+            response_path = Path(command[-1])
+            response_path.write_text(
+                json.dumps({"protocol": cdk_nag_worker.PROTOCOL_VERSION}) + "\n",
+                encoding="utf-8",
+            )
         return dict(outcome)
 
     return fake
+
+
+def test_the_header_only_runner_creates_nothing_for_another_command_line(
+    tmp_path, monkeypatch
+):
+    """Only the cdk-nag child's own command line gets the protocol header written at
+    the path it ends with. Another command line, run from the working directory,
+    creates nothing."""
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    other = ["python", "-c", "pass", "request.json", "response.jsonl"]
+
+    _header_only_runner({"returncode": 0})(other)
+
+    assert sorted(path.name for path in cwd.iterdir()) == []
 
 
 # ---------------------------------------------------------------------------
@@ -576,17 +594,27 @@ def test_a_plain_exception_still_crosses_as_before():
 # ---------------------------------------------------------------------------
 
 
+def _request_recording_child(requests):
+    """A stand-in for run_command_with_output_handling whose child keeps the request
+    it is handed in ``requests`` and writes the protocol header at the path the
+    command line ends with. For another command line it reads and writes nothing."""
+
+    def fake(command, **kwargs):
+        if cdk_nag_worker._CHILD_BOOTSTRAP in command:
+            requests.append(json.loads(Path(command[-2]).read_text(encoding="utf-8")))
+            Path(command[-1]).write_text(
+                json.dumps({"protocol": cdk_nag_worker.PROTOCOL_VERSION}) + "\n",
+                encoding="utf-8",
+            )
+        return {"returncode": 1, "stderr": ""}
+
+    return fake
+
+
 def test_every_path_in_the_request_is_absolute(tmp_path, monkeypatch):
     """At the base the caller's relative spellings were written as given."""
     requests = []
-
-    def fake(command, **kwargs):
-        requests.append(json.loads(Path(command[-2]).read_text(encoding="utf-8")))
-        Path(command[-1]).write_text(
-            json.dumps({"protocol": cdk_nag_worker.PROTOCOL_VERSION}) + "\n",
-            encoding="utf-8",
-        )
-        return {"returncode": 1, "stderr": ""}
+    fake = _request_recording_child(requests)
 
     monkeypatch.setattr(f"{SUBPROCESS_UTILS}.run_command_with_output_handling", fake)
     monkeypatch.chdir(tmp_path)
@@ -611,6 +639,26 @@ def test_every_path_in_the_request_is_absolute(tmp_path, monkeypatch):
     assert Path(request["options"]["outdir"]).is_absolute()
     assert Path(request["options"]["scan_root"]).is_absolute()
     assert request["options"]["nag_packs"] is None
+
+
+def test_the_request_recording_stand_in_touches_no_path_of_another_command_line(
+    tmp_path, monkeypatch
+):
+    """Only the cdk-nag child's own command line has its request read and its
+    response written. Another command line, run from the working directory, reads
+    nothing and creates nothing."""
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps({"templates": []}), encoding="utf-8")
+    requests = []
+    other = ["python", "-c", "pass", str(request), "response.jsonl"]
+
+    _request_recording_child(requests)(other)
+
+    assert requests == []
+    assert sorted(path.name for path in cwd.iterdir()) == []
 
 
 # ---------------------------------------------------------------------------
