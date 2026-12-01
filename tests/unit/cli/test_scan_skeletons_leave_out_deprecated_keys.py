@@ -5,7 +5,8 @@ written from, so every key it lists reads as one to fill in. Two options of the 
 are deprecated: ``source_dir``, which the PATH argument of ``ash scan fs`` replaces, and
 ``scanners``, which ``--only-scanners`` and ``--add-scanners`` replace. A template that
 listed them sent whoever filled it in to a key that prints a deprecation line, so the
-two subjects leave them out. A document that names one is still read, as it was.
+two subjects leave them out. A document that names one its subject takes is still
+read, as it was: ``fs`` takes both, and ``workspace`` takes ``scanners`` alone.
 
 What is pinned here:
 
@@ -14,8 +15,10 @@ What is pinned here:
   option that is deprecated later and not added to the table fails a row;
 * a document made by filling in the skeleton of either subject hands the engine no
   deprecated option and prints no deprecation line;
-* a document that names a deprecated key still reaches the engine, and ``source_dir``
-  still prints its line;
+* a document that names a deprecated key its subject takes still reaches the engine,
+  and ``source_dir`` still prints its line;
+* a ``workspace`` document that names ``source_dir`` is refused as an unknown key, as
+  ``--source-dir`` is on the command line, and nothing is scanned;
 * the form with no subject, which is deprecated as a whole, keeps the template it had;
 * the help of ``--generate-cli-skeleton`` says what the template leaves out, on the
   commands that leave something out and on no other.
@@ -34,6 +37,7 @@ from typer.testing import CliRunner
 
 from automated_security_helper.cli import scan_group
 from automated_security_helper.cli.main import app
+from automated_security_helper.core.constants import ASH_EXIT_USAGE_ERROR
 
 pytestmark = pytest.mark.unit
 
@@ -44,6 +48,16 @@ def _invoke(args: list[str], **kwargs):
 
 def _deprecation_lines(text: str) -> list[str]:
     return [line for line in text.splitlines() if line.startswith("Deprecated:")]
+
+
+#: Box-drawing characters, removed with the whitespace by _flat.
+_PANEL_BORDER = str.maketrans("", "", "│╭╮╰╯─")
+
+
+def _flat(output: str) -> str:
+    """``output`` with all whitespace and any box-drawing characters removed, so a
+    phrase is found however its line was laid out."""
+    return "".join(output.translate(_PANEL_BORDER).split())
 
 
 @pytest.fixture(autouse=True)
@@ -231,6 +245,24 @@ def test_a_document_may_still_name_a_deprecated_key(
     assert {key: _plain(call[key]) for key in reaches} == reaches
     if prints is not None:
         assert len(_deprecation_lines(result.output)) == prints, result.output
+
+
+@pytest.mark.parametrize("key", ["source_dir", "--source-dir"])
+def test_a_workspace_document_that_names_source_dir_is_refused(engine, tmp_path, key):
+    """``workspace`` takes no ``source_dir``: its scan root is the directory that holds
+    the workspace file. A document that names the key, in either spelling, is refused
+    as an unknown key, as ``--source-dir`` is on the command line, and the scan does
+    not start."""
+    path = tmp_path / "scan.json"
+    path.write_text(
+        json.dumps({"file": "dev.code-workspace", key: "svc"}), encoding="utf-8"
+    )
+
+    result = _invoke(["scan", "workspace", "--cli-json-input", str(path)])
+
+    assert result.exit_code == ASH_EXIT_USAGE_ERROR, result.output
+    assert f"unknownkey'{key}'" in _flat(result.output), result.output
+    assert engine.calls == []
 
 
 # --------------------------------------------------------------------------- #
