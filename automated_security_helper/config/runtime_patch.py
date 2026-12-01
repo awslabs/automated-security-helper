@@ -1574,6 +1574,11 @@ def apply_runtime_patch(
     reference's text (``output_formats: ${VAR}``) follows its own place the same
     way: an op that writes at or above it makes the list the client's, and an op
     at one of its entries is refused (``LIST_READ_FROM_THE_ENVIRONMENT_REFUSAL``).
+
+    A ``test`` op's path is checked against the configuration as its files wrote
+    it as well (``INTO_TEXT_REFUSAL``). Where the dump holds a set member or a
+    number that a file wrote as a reference, that document holds the reference,
+    a string, and a path into it would compare one character of its text.
     """
     # First: every other rule names the op's path, and an override's ops name
     # the profile's own keys.
@@ -1618,11 +1623,17 @@ def apply_runtime_patch(
                 # whether it guessed the value. And as JSON, the form the op's
                 # own value has: the dump is a Python one, where a date or a
                 # path an operator's file set is an object no JSON value equals.
-                jsonpatch.apply_patch(
-                    to_jsonable_python(_as_written(base, references.rewrites, patched)),
-                    [op],
-                    in_place=False,
+                written = to_jsonable_python(
+                    _as_written(base, references.rewrites, patched)
                 )
+                if _goes_into_text(op.get("path", ""), written):
+                    # The refusal of a path into text, read from the document
+                    # this op compares as well. Where the dump holds a set
+                    # member or a number a file wrote as a reference, that
+                    # document holds the reference, a string, and jsonpointer
+                    # would compare one character of it.
+                    raise RuntimePatchDeniedError(op, INTO_TEXT_REFUSAL)
+                jsonpatch.apply_patch(written, [op], in_place=False)
             else:
                 patched = jsonpatch.apply_patch(patched, [op], in_place=False)
         except (
