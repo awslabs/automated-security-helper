@@ -112,7 +112,7 @@ A key not listed here is accepted and kept, without validation.
 | <a id="global_settings.ignore_paths.path"></a>`path` | string | required | Path or pattern to exclude |
 | <a id="global_settings.ignore_paths.reason"></a>`reason` | string | required | Reason for exclusion |
 | <a id="global_settings.ignore_paths.expires"></a>`expires` | string or null | `null` | (Optional) Expiration date (YYYY-MM-DD). The entry stops applying on this date, by the local clock of the host running the scan. 'expiration' is accepted as a deprecated alias when a config is read; the alias is removed in ASH v4. |
-| <a id="global_settings.ignore_paths.client_supplied"></a>`client_supplied` | boolean | `false` | Set by ASH: True when a config or workspace policy file an MCP client delivered supplied this entry, so results show which suppressions and ignored paths came from the client. A value written in a config file is ignored. |
+| <a id="global_settings.ignore_paths.client_supplied"></a>`client_supplied` | boolean | `false` | Set by ASH: True when a config or workspace policy file an MCP client delivered supplied this entry, so results show which suppressions, ignore paths and rule+path exclusions came from the client. A value written in a config file is ignored. |
 
 ### <a id="section-global_settings-suppressions"></a>`global_settings.suppressions[]`
 
@@ -128,7 +128,7 @@ A key not listed here is accepted and kept, without validation.
 | <a id="global_settings.suppressions.path"></a>`path` | string | required | Path or pattern to exclude |
 | <a id="global_settings.suppressions.reason"></a>`reason` | string | required | Reason for exclusion |
 | <a id="global_settings.suppressions.expires"></a>`expires` | string or null | `null` | (Optional) Expiration date (YYYY-MM-DD). The entry stops applying on this date, by the local clock of the host running the scan. 'expiration' is accepted as a deprecated alias when a config is read; the alias is removed in ASH v4. |
-| <a id="global_settings.suppressions.client_supplied"></a>`client_supplied` | boolean | `false` | Set by ASH: True when a config or workspace policy file an MCP client delivered supplied this entry, so results show which suppressions and ignored paths came from the client. A value written in a config file is ignored. |
+| <a id="global_settings.suppressions.client_supplied"></a>`client_supplied` | boolean | `false` | Set by ASH: True when a config or workspace policy file an MCP client delivered supplied this entry, so results show which suppressions, ignore paths and rule+path exclusions came from the client. A value written in a config file is ignored. |
 | <a id="global_settings.suppressions.rule_id"></a>`rule_id` | string or null | `null` | Rule ID to suppress |
 | <a id="global_settings.suppressions.line_start"></a>`line_start` | integer or null | `null` | (Optional) Starting line number |
 | <a id="global_settings.suppressions.line_end"></a>`line_end` | integer or null | `null` | (Optional) Ending line number |
@@ -167,7 +167,7 @@ A key not listed here is accepted and kept, without validation.
 | <a id="global_settings.exclusions.path"></a>`path` | string | required | Path or pattern to exclude |
 | <a id="global_settings.exclusions.reason"></a>`reason` | string | required | Reason for exclusion |
 | <a id="global_settings.exclusions.expires"></a>`expires` | string or null | `null` | (Optional) Expiration date (YYYY-MM-DD). The entry stops applying on this date, by the local clock of the host running the scan. 'expiration' is accepted as a deprecated alias when a config is read; the alias is removed in ASH v4. |
-| <a id="global_settings.exclusions.client_supplied"></a>`client_supplied` | boolean | `false` | Set by ASH: True when a config or workspace policy file an MCP client delivered supplied this entry, so results show which suppressions and ignored paths came from the client. A value written in a config file is ignored. |
+| <a id="global_settings.exclusions.client_supplied"></a>`client_supplied` | boolean | `false` | Set by ASH: True when a config or workspace policy file an MCP client delivered supplied this entry, so results show which suppressions, ignore paths and rule+path exclusions came from the client. A value written in a config file is ignored. |
 | <a id="global_settings.exclusions.rule_id"></a>`rule_id` | string | required | Rule ID whose findings the exclusion drops. Compared like a suppression's rule_id: the finding's exact id (case-insensitive), or a glob such as 'B1\*'. |
 | <a id="global_settings.exclusions.scanner"></a>`scanner` | string or null | `null` | (Optional) Only drop this scanner's findings, by its registered name (case-insensitive), e.g. 'bandit'. Omit it to drop the rule from any scanner. |
 
@@ -446,7 +446,7 @@ A key not listed here is accepted and kept, without validation.
 | <a id="workspace-policy.workspace.suppressions.path"></a>`path` | string | required | Path or pattern to exclude |
 | <a id="workspace-policy.workspace.suppressions.reason"></a>`reason` | string | required | Reason for exclusion |
 | <a id="workspace-policy.workspace.suppressions.expires"></a>`expires` | string or null | `null` | (Optional) Expiration date (YYYY-MM-DD). The entry stops applying on this date, by the local clock of the host running the scan. 'expiration' is accepted as a deprecated alias when a config is read; the alias is removed in ASH v4. |
-| <a id="workspace-policy.workspace.suppressions.client_supplied"></a>`client_supplied` | boolean | `false` | Set by ASH: True when a config or workspace policy file an MCP client delivered supplied this entry, so results show which suppressions and ignored paths came from the client. A value written in a config file is ignored. |
+| <a id="workspace-policy.workspace.suppressions.client_supplied"></a>`client_supplied` | boolean | `false` | Set by ASH: True when a config or workspace policy file an MCP client delivered supplied this entry, so results show which suppressions, ignore paths and rule+path exclusions came from the client. A value written in a config file is ignored. |
 | <a id="workspace-policy.workspace.suppressions.rule_id"></a>`rule_id` | string or null | `null` | Rule ID to suppress |
 | <a id="workspace-policy.workspace.suppressions.line_start"></a>`line_start` | integer or null | `null` | (Optional) Starting line number |
 | <a id="workspace-policy.workspace.suppressions.line_end"></a>`line_end` | integer or null | `null` | (Optional) Ending line number |
@@ -485,4 +485,4 @@ A key not listed here is accepted and kept, without validation.
 | <a id="workspace-policy.workspace.ignore_paths.path"></a>`path` | string | required | Path or pattern to exclude |
 | <a id="workspace-policy.workspace.ignore_paths.reason"></a>`reason` | string | required | Reason for exclusion |
 | <a id="workspace-policy.workspace.ignore_paths.expires"></a>`expires` | string or null | `null` | (Optional) Expiration date (YYYY-MM-DD). The entry stops applying on this date, by the local clock of the host running the scan. 'expiration' is accepted as a deprecated alias when a config is read; the alias is removed in ASH v4. |
-| <a id="workspace-policy.workspace.ignore_paths.client_supplied"></a>`client_supplied` | boolean | `false` | Set by ASH: True when a config or workspace policy file an MCP client delivered supplied this entry, so results show which suppressions and ignored paths came from the client. A value written in a config file is ignored. |
+| <a id="workspace-policy.workspace.ignore_paths.client_supplied"></a>`client_supplied` | boolean | `false` | Set by ASH: True when a config or workspace policy file an MCP client delivered supplied this entry, so results show which suppressions, ignore paths and rule+path exclusions came from the client. A value written in a config file is ignored. |
