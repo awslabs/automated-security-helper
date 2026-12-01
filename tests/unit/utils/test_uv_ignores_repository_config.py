@@ -1205,7 +1205,9 @@ def _assert_guarded(runs: List[dict], src: Path, tool: str):
         # in either spelling, and not as UV_PYTHON.
         assert "3.8" not in argv, argv
         assert "3.8" not in _python_requests(argv), argv
-        assert "UV_PYTHON" not in _effective(run["env"]), argv
+        # The names only: a failure prints them, and none of the environment's values.
+        names = set(_effective(run["env"]))
+        assert "UV_PYTHON" not in names, argv
 
 
 @pytest.mark.parametrize(
