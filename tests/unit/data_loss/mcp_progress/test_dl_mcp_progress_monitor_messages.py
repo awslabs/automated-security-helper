@@ -23,6 +23,7 @@ from automated_security_helper.core.resource_management.error_handling import (
 from tests.unit.data_loss.dl_kit.dl_mutations import (
     CANARY,
     LONE_SURROGATE,
+    cut_before,
     cut_inside,
     json_text,
     json_text_with_repeated_member,
@@ -68,6 +69,16 @@ CONTROL = [
     "semgrep completed source scan: 1 critical, 3 low",
     "grype completed source scan: 1 low",
 ]
+
+#: The scanners the three files stand for, as the monitor keys them.
+EVERY_SCANNER = frozenset(f"{name}/source" for name in MONITOR_DOCUMENTS)
+
+#: Semgrep's document as written text, and the same text with one count written
+#: twice.
+SEMGREP_TEXT = json_text(MONITOR_DOCUMENTS["semgrep"])
+SEMGREP_REPEATED = json_text_with_repeated_member(
+    MONITOR_DOCUMENTS["semgrep"], "/severity_counts/critical", 0
+)
 
 
 def case_fold_text(name):
@@ -115,6 +126,30 @@ def assert_siblings_unchanged(messages):
     assert len(messages) == len(CONTROL)
     assert messages[0] == CONTROL[0]
     assert messages[-1] == CONTROL[2]
+
+
+def assert_every_scanner_finished(completed):
+    """No scanner is left out of the finished set, the refused one included.
+
+    A refusal that more writing cannot cure is final: the scanner counts as
+    finished and its file is not read again. A scanner left out of the set is read
+    on every pass for the rest of the scan.
+    """
+    assert completed == EVERY_SCANNER, sorted(completed)
+
+
+def count_reads(monkeypatch):
+    """The scanner names of the reads the monitor makes of a results file, in
+    order, one entry per read."""
+    reads = []
+    read = progress_monitor._read_scanner_severity
+
+    def counted(result_path):
+        reads.append(result_path.parent.parent.name)
+        return read(result_path)
+
+    monkeypatch.setattr(progress_monitor, "_read_scanner_severity", counted)
+    return reads
 
 
 def semgrep_counts(counts):
@@ -178,7 +213,9 @@ def test_the_control_announces_every_scanner(tmp_path, capture):
 
 def test_counts_that_are_not_an_object_never_read_as_clean(tmp_path, capture):
     mutated = with_value_at(MONITOR_DOCUMENTS["semgrep"], "/severity_counts", [CANARY])
-    ctx, _files = run_monitor(tmp_path, semgrep_only(mutated))
+    completed = set()
+    ctx, _files = run_monitor(tmp_path, semgrep_only(mutated), completed=completed)
+    assert_every_scanner_finished(completed)
     messages = progress_messages(ctx)
     assert messages == [CONTROL[0], CONTROL[2]]
     assert not any("No issues found" in message for message in messages)
@@ -323,6 +360,139 @@ def test_a_failed_status_with_no_finding_is_never_announced_as_clean(
     assert_nothing_else_said(capture, ctx, 1)
 
 
+@pytest.mark.parametrize(
+    ("written", "named"),
+    [
+        pytest.param("ERROR", "ERROR", id="error"),
+        pytest.param("MISSING", "MISSING", id="missing"),
+        pytest.param("SKIPPED", "SKIPPED", id="skipped"),
+        pytest.param("FAILED", "FAILED", id="failed"),
+        pytest.param("error", "ERROR", id="error-in-lower-case"),
+        pytest.param("Skipped", "SKIPPED", id="skipped-in-title-case"),
+    ],
+)
+@pytest.mark.parametrize(
+    "counts",
+    [
+        pytest.param({"finding_count": 0}, id="a-finding-count-of-zero"),
+        pytest.param({"severity_counts": {"critical": 0}}, id="a-bucket-of-zero"),
+    ],
+)
+def test_a_status_that_is_not_passed_and_no_finding_never_reads_as_clean(
+    tmp_path, capture, written, named, counts
+):
+    # The counts record zero findings and the file says the scanner did not pass:
+    # it has not said it found nothing, so the line says the counts could not be
+    # read and names the status, in the spelling ASH writes.
+    document = {"scanner_name": "semgrep", "status": written, **counts}
+    ctx, files = run_monitor(tmp_path, semgrep_only(document))
+    messages = progress_messages(ctx)
+    assert messages[1] == (
+        "semgrep completed source scan: its finding counts could not be read "
+        f"(status {named})"
+    )
+    assert_siblings_unchanged(messages)
+    assert_said_once(
+        capture,
+        ctx,
+        str(files["semgrep"]),
+        f"records status {named} and counts no finding",
+    )
+    assert_nothing_else_said(capture, ctx, 1)
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        pytest.param(CANARY, id="text"),
+        pytest.param(f"PASSED {CANARY}", id="text-that-starts-with-passed"),
+        pytest.param("", id="empty-text"),
+        pytest.param(" PASSED", id="passed-with-a-space"),
+        pytest.param(3, id="a-number"),
+        pytest.param(False, id="a-boolean"),
+        pytest.param([CANARY], id="a-list"),
+        pytest.param({"status": CANARY}, id="an-object"),
+    ],
+)
+def test_a_status_outside_the_known_five_is_one_fixed_phrase_and_never_echoed(
+    tmp_path, capture, status
+):
+    # Only PASSED, or no status at all, lets a count of zero read as a clean scan.
+    # Any other value is worded the same way whatever it holds, so a status that a
+    # scanner wrote is never repeated to the client.
+    document = {"scanner_name": "semgrep", "finding_count": 0, "status": status}
+    ctx, files = run_monitor(tmp_path, semgrep_only(document))
+    messages = progress_messages(ctx)
+    assert messages[1] == (
+        "semgrep completed source scan: its finding counts could not be read "
+        "(status not recognized)"
+    )
+    assert_siblings_unchanged(messages)
+    assert_said_once(
+        capture,
+        ctx,
+        str(files["semgrep"]),
+        "records a status that is not recognized and counts no finding",
+    )
+    assert_nothing_else_said(capture, ctx, 1)
+    assert_nothing_echoed(capture, ctx)
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        pytest.param("PASSED", id="passed"),
+        pytest.param("passed", id="passed-in-lower-case"),
+        pytest.param(None, id="a-null-status"),
+    ],
+)
+def test_passed_or_no_status_and_no_finding_is_a_clean_scan(tmp_path, capture, status):
+    document = {"scanner_name": "semgrep", "finding_count": 0, "status": status}
+    ctx, _files = run_monitor(tmp_path, semgrep_only(document))
+    assert progress_messages(ctx) == [
+        CONTROL[0],
+        "semgrep completed source scan: No issues found",
+        CONTROL[2],
+    ]
+    assert client_texts(ctx, "warning") == []
+    assert_no_ash_warning(capture)
+
+
+@pytest.mark.parametrize("status", ["ERROR", "MISSING", "SKIPPED", CANARY])
+def test_a_status_beside_a_counted_finding_is_not_worded(tmp_path, capture, status):
+    # The findings are counted and listed, so the line says nothing of the status.
+    document = {
+        "scanner_name": "semgrep",
+        "severity_counts": {"high": 2},
+        "status": status,
+    }
+    ctx, _files = run_monitor(tmp_path, semgrep_only(document))
+    messages = progress_messages(ctx)
+    assert messages[1] == "semgrep completed source scan: 2 high"
+    assert_siblings_unchanged(messages)
+    assert client_texts(ctx, "warning") == []
+    assert_no_ash_warning(capture)
+    assert_nothing_echoed(capture, ctx)
+
+
+def test_a_status_beside_an_unreadable_count_is_not_worded_again(tmp_path, capture):
+    # The line already says that a count could not be read; the status adds nothing.
+    document = {
+        "scanner_name": "semgrep",
+        "severity_counts": {"low": CANARY},
+        "status": "ERROR",
+    }
+    ctx, files = run_monitor(tmp_path, semgrep_only(document))
+    messages = progress_messages(ctx)
+    assert messages[1] == (
+        "semgrep completed source scan: severity count(s) 'low' could not be read"
+    )
+    assert_siblings_unchanged(messages)
+    assert_said_once(capture, ctx, str(files["semgrep"]), "'low'", "could not be read")
+    assert_nothing_else_said(capture, ctx, 1)
+    assert_nothing_echoed(capture, ctx)
+
+
 def test_a_finding_count_above_the_buckets_adds_only_what_they_leave_out(
     tmp_path, capture
 ):
@@ -429,7 +599,9 @@ def test_a_large_file_is_refused_and_named(tmp_path, capture):
         json_text(MONITOR_DOCUMENTS["semgrep"]),
         progress_monitor._MAX_SCANNER_RESULTS_BYTES + 1,
     )
-    ctx, _files = run_monitor(tmp_path, {"semgrep": text})
+    completed = set()
+    ctx, _files = run_monitor(tmp_path, {"semgrep": text}, completed=completed)
+    assert_every_scanner_finished(completed)
     assert progress_messages(ctx) == [CONTROL[0], CONTROL[2]]
     warnings = client_texts(ctx, "warning")
     assert len(warnings) == 1
@@ -469,7 +641,9 @@ def test_a_count_name_with_a_lone_surrogate_is_shown_as_an_escape(tmp_path, capt
 
 def test_an_undecodable_file_is_left_out_and_said(tmp_path, capture):
     raw = with_undecodable_inside(json_text(MONITOR_DOCUMENTS["semgrep"]), "semgrep")
-    ctx, _files = run_monitor(tmp_path, raw={"semgrep": raw})
+    completed = set()
+    ctx, _files = run_monitor(tmp_path, raw={"semgrep": raw}, completed=completed)
+    assert_every_scanner_finished(completed)
     assert progress_messages(ctx) == [CONTROL[0], CONTROL[2]]
     warnings = client_texts(ctx, "warning")
     assert len(warnings) == 1
@@ -481,7 +655,9 @@ def test_a_repeated_key_leaves_out_the_one_file_and_names_it(tmp_path, capture):
     text = json_text_with_repeated_member(
         MONITOR_DOCUMENTS["semgrep"], "/severity_counts/critical", 0
     )
-    ctx, _files = run_monitor(tmp_path, {"semgrep": text})
+    completed = set()
+    ctx, _files = run_monitor(tmp_path, {"semgrep": text}, completed=completed)
+    assert_every_scanner_finished(completed)
     assert progress_messages(ctx) == [CONTROL[0], CONTROL[2]]
     needle = "key 'critical' appears more than once in the object at /severity_counts"
     assert_ash_warning_naming(capture, "semgrep/source", needle)
@@ -531,17 +707,228 @@ def test_a_file_cut_mid_write_is_announced_once_when_it_is_whole(tmp_path, captu
     assert len(log_texts(capture)) == 1
 
 
-def test_a_file_that_stays_cut_keeps_its_one_warning_and_no_line(tmp_path, capture):
-    cut = cut_inside(json_text(MONITOR_DOCUMENTS["semgrep"]), '"critical"')
+def process_pass(tmp_path, completed):
+    """One more pass over semgrep's file, with what the pass returned: whether the
+    connection is alive, and whether the pass advanced the finished set."""
+    out = tmp_path / "proj" / ".ash" / "ash_output"
+    ctx = fake_context()
+    outcome = asyncio.run(
+        progress_monitor._process_scanner_result(
+            ctx, target_file(out, "semgrep"), completed, 3, True
+        )
+    )
+    return ctx, outcome
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        pytest.param(
+            cut_inside(SEMGREP_TEXT, '"critical"').encode(), id="cut-inside-a-string"
+        ),
+        pytest.param(b"", id="an-empty-file"),
+        pytest.param(
+            b'{"severity_counts": {"critical": nan}}',
+            id="a-syntax-error-inside-the-document",
+        ),
+        # The first byte of a two-byte character is the last byte of the file.
+        pytest.param(
+            b'{"scanner_name": "semgrep", "note": "\xc3',
+            id="utf-8-cut-at-the-end",
+        ),
+    ],
+)
+def test_a_file_that_stays_cut_keeps_its_one_warning_and_is_final_on_the_next_pass(
+    tmp_path, capture, monkeypatch, raw
+):
+    # The same bytes on two passes: nothing wrote to the file in between, so it is
+    # not being written. It is named once, when it is first met, and read again;
+    # the second pass finds the same version and makes the scanner final.
+    reads = count_reads(monkeypatch)
+    completed = set()
+    first, _files = run_monitor(tmp_path, raw={"semgrep": raw}, completed=completed)
+    assert progress_messages(first) == [CONTROL[0], CONTROL[2]]
+    assert "semgrep/source" not in completed
+    second, outcome = process_pass(tmp_path, completed)
+    assert outcome == (True, True)
+    assert "semgrep/source" in completed
+    assert progress_messages(second) == []
+    assert len(client_texts(first, "warning")) == 1
+    # The second pass reads the same bytes and does not name the file again.
+    assert client_texts(second, "warning") == []
+    assert len(log_texts(capture)) == 1
+    # A final scanner is not read again.
+    _third, outcome = process_pass(tmp_path, completed)
+    assert outcome == (True, False)
+    assert reads.count("semgrep") == 2
+
+
+def test_a_cut_file_that_changes_between_passes_is_read_again(tmp_path, capture):
+    # Each version of a cut file is named once, and a file that is still being
+    # written is read again until it is whole.
+    cut = cut_inside(SEMGREP_TEXT, '"critical"')
     completed = set()
     first, _files = run_monitor(tmp_path, {"semgrep": cut}, completed=completed)
+    out = tmp_path / "proj" / ".ash" / "ash_output"
+    # The writer got further and stopped inside the next count: a new version of
+    # the file, and still cut.
+    write_target_text(out, "semgrep", cut_inside(SEMGREP_TEXT, '"low"'))
     second = process_again(tmp_path, completed)
     assert progress_messages(first) == [CONTROL[0], CONTROL[2]]
     assert progress_messages(second) == []
     assert "semgrep/source" not in completed
-    # The second pass reads the same bytes and does not name the file again.
-    assert client_texts(second, "warning") == []
-    assert len(log_texts(capture)) == 1
+    assert len(client_texts(first, "warning")) == 1
+    assert len(client_texts(second, "warning")) == 1
+    assert len(log_texts(capture)) == 2
+    write_target_text(out, "semgrep", SEMGREP_TEXT)
+    third = process_again(tmp_path, completed)
+    assert progress_messages(third) == [CONTROL[1]]
+    assert "semgrep/source" in completed
+    assert client_texts(third, "warning") == []
+    assert len(log_texts(capture)) == 2
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        pytest.param((SEMGREP_TEXT + "x").encode(), id="text-after-the-document"),
+        pytest.param((SEMGREP_TEXT * 2).encode(), id="two-documents"),
+        pytest.param(b"\xef\xbb\xbf" + SEMGREP_TEXT.encode(), id="a-byte-order-mark"),
+        pytest.param(
+            (SEMGREP_REPEATED + "x").encode(),
+            id="a-repeated-key-and-text-after-the-document",
+        ),
+    ],
+)
+def test_a_refusal_that_more_writing_cannot_cure_is_final_on_first_sight(
+    tmp_path, capture, monkeypatch, raw
+):
+    # Text after a whole document, and a byte order mark at the start, stay as they
+    # are however much of the file is written next. The scanner counts as finished
+    # at once, the file is named once, and it is not read again.
+    reads = count_reads(monkeypatch)
+    completed = set()
+    ctx, _files = run_monitor(tmp_path, raw={"semgrep": raw}, completed=completed)
+    assert_every_scanner_finished(completed)
+    assert progress_messages(ctx) == [CONTROL[0], CONTROL[2]]
+    assert_said_once(
+        capture, ctx, "Error processing scanner results for semgrep/source"
+    )
+    assert_nothing_else_said(capture, ctx, 1)
+    again, outcome = process_pass(tmp_path, completed)
+    assert outcome == (True, False)
+    assert progress_messages(again) == []
+    assert client_texts(again, "warning") == []
+    assert reads.count("semgrep") == 1
+
+
+#: What the monitor's own read raises for a results file's text, and whether that
+#: says the file may still be growing into a whole document.
+REFUSALS = [
+    pytest.param(b"", "JSONDecodeError", True, id="an-empty-file"),
+    pytest.param(
+        cut_inside(SEMGREP_TEXT, '"critical"').encode(),
+        "JSONDecodeError",
+        True,
+        id="cut-inside-a-string",
+    ),
+    pytest.param(
+        cut_before(SEMGREP_TEXT, '"low"').encode(),
+        "JSONDecodeError",
+        True,
+        id="cut-after-a-comma",
+    ),
+    # The repeated key is read in a document that is cut after it: the file is
+    # read again until it is whole, and refused for its repeat then.
+    pytest.param(
+        SEMGREP_REPEATED[: SEMGREP_REPEATED.rindex("}")].encode(),
+        "JSONDecodeError",
+        True,
+        id="a-repeated-key-and-a-cut-after-it",
+    ),
+    pytest.param(
+        b'{"note": "\xc3',
+        "UnicodeDecodeError",
+        True,
+        id="utf-8-cut-at-the-end",
+    ),
+    pytest.param(
+        (SEMGREP_TEXT + "x").encode(),
+        "JSONDecodeError",
+        False,
+        id="text-after-the-document",
+    ),
+    pytest.param(
+        (SEMGREP_TEXT * 2).encode(), "JSONDecodeError", False, id="two-documents"
+    ),
+    pytest.param(
+        b"\xef\xbb\xbf" + SEMGREP_TEXT.encode(),
+        "JSONDecodeError",
+        False,
+        id="a-byte-order-mark",
+    ),
+    # A repeated key is a ValueError of its own kind, never a JSON syntax error;
+    # when text follows the document, the parse that names the repeat meets that
+    # text first and raises the syntax error.
+    pytest.param(
+        SEMGREP_REPEATED.encode(), "RepeatedKeyError", False, id="a-repeated-key"
+    ),
+    pytest.param(
+        (SEMGREP_REPEATED + "x").encode(),
+        "JSONDecodeError",
+        False,
+        id="a-repeated-key-and-text-after-the-document",
+    ),
+    pytest.param(
+        with_undecodable_inside(SEMGREP_TEXT, "semgrep"),
+        "UnicodeDecodeError",
+        False,
+        id="an-invalid-start-byte",
+    ),
+    pytest.param(
+        b'{"note": "\xc3("}',
+        "UnicodeDecodeError",
+        False,
+        id="an-invalid-continuation-byte",
+    ),
+    pytest.param(b"[]", "ValueError", False, id="a-document-that-is-not-an-object"),
+    pytest.param(
+        json_text(
+            with_value_at(MONITOR_DOCUMENTS["semgrep"], "/severity_counts", [CANARY])
+        ).encode(),
+        "ValueError",
+        False,
+        id="counts-that-are-not-an-object",
+    ),
+]
+
+
+@pytest.mark.parametrize(("raw", "raised", "cut"), REFUSALS)
+def test_only_a_refusal_that_more_writing_could_cure_is_a_cut(
+    tmp_path, raw, raised, cut
+):
+    path = write_target_bytes(tmp_path, "semgrep", raw)
+    with pytest.raises(ValueError) as caught:
+        progress_monitor._read_scanner_severity(path)
+    error = caught.value
+    # Which error each text raises is pinned too, so a change in what the parser
+    # says, or in how a repeated key is refused, shows here first.
+    assert type(error).__name__ == raised, repr(error)
+    assert progress_monitor._is_cut_document(error) is cut, repr(error)
+
+
+def test_the_finished_check_flags_a_refusal_that_is_read_as_a_cut(
+    tmp_path, capture, monkeypatch
+):
+    # Made to read every refusal as a cut, the monitor leaves the scanner out of
+    # the finished set, and the check that every scanner finished fails: a change
+    # that reads a final refusal as a cut cannot pass the cells that make it.
+    monkeypatch.setattr(progress_monitor, "_is_cut_document", lambda exc: True)
+    completed = set()
+    run_monitor(tmp_path, {"semgrep": SEMGREP_REPEATED}, completed=completed)
+    assert completed == EVERY_SCANNER - {"semgrep/source"}
+    with pytest.raises(AssertionError):
+        assert_every_scanner_finished(completed)
 
 
 def test_an_unknown_field_is_kept_and_silent(tmp_path, capture):
@@ -1260,7 +1647,9 @@ def test_a_link_at_a_result_name_is_refused_and_named(tmp_path, capture):
         symlink_where_allowed(path, elsewhere)
         return path
 
-    ctx, _files = run_monitor(tmp_path, prepare=link)
+    completed = set()
+    ctx, _files = run_monitor(tmp_path, prepare=link, completed=completed)
+    assert_every_scanner_finished(completed)
     messages = progress_messages(ctx)
     assert messages == [CONTROL[0], CONTROL[2]]
     assert not any("9 critical" in message for message in messages)
@@ -1277,7 +1666,11 @@ def test_a_named_pipe_at_a_result_name_is_refused_without_blocking(tmp_path, cap
         os.mkfifo(path)
         return path
 
-    ctx, _files = returns_within(5, lambda: run_monitor(tmp_path, prepare=pipe))
+    completed = set()
+    ctx, _files = returns_within(
+        5, lambda: run_monitor(tmp_path, prepare=pipe, completed=completed)
+    )
+    assert_every_scanner_finished(completed)
     assert progress_messages(ctx) == [CONTROL[0], CONTROL[2]]
     warnings = client_texts(ctx, "warning")
     assert len(warnings) == 1 and "not a regular file" in warnings[0]
