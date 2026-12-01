@@ -427,6 +427,63 @@ def test_the_run_environment_carries_the_outer_run_id(monkeypatch):
     assert _run_environment(None) is None
 
 
+HANDOFF = '{"v":1,"shown":["host.cpu.below-polars-runtime"],"rows":[]}'
+
+
+@pytest.mark.unit
+def test_assemble_run_command_names_the_support_notice_handoff_without_its_value():
+    """The in-container run is told which notices the host showed and raised.
+
+    By name only, as the outer run's ID is: the runner reads the value from its own
+    environment (``_run_environment``), so it is not in the command line other
+    processes on the host can read, nor in the command ``--debug`` prints.
+    """
+    kwargs = _base_assemble_kwargs(support_notice_handoff=HANDOFF)
+    cmd = _assemble_run_command(**kwargs)
+    index = cmd.index("ASH_SUPPORT_NOTICE_HANDOFF")
+    assert cmd[index - 1] == "-e"
+    assert index < cmd.index("automated-security-helper:non-root")
+    assert not any(HANDOFF in arg for arg in cmd), cmd
+
+
+@pytest.mark.unit
+def test_assemble_run_command_passes_the_support_notice_handoff_through_a_wrapper():
+    """OCI_RUNNER_WRAPPER (sudo, for one) need not pass the environment on."""
+    kwargs = _base_assemble_kwargs(
+        support_notice_handoff=HANDOFF, oci_command_prefix=["sudo"]
+    )
+    cmd = _assemble_run_command(**kwargs)
+    index = cmd.index(f"ASH_SUPPORT_NOTICE_HANDOFF={HANDOFF}")
+    assert cmd[index - 1] == "-e"
+
+
+@pytest.mark.unit
+def test_assemble_run_command_without_a_handoff_names_no_such_variable():
+    cmd = _assemble_run_command(**_base_assemble_kwargs())
+    assert not any("ASH_SUPPORT_NOTICE_HANDOFF" in arg for arg in cmd), cmd
+
+
+@pytest.mark.unit
+def test_the_run_environment_carries_the_support_notice_handoff(monkeypatch):
+    from automated_security_helper.interactions.run_ash_container import (
+        _run_environment,
+    )
+
+    monkeypatch.setenv("ASH_TEST_INHERITED", "kept")
+    run_id = "0123456789abcdef0123456789abcdef"
+
+    alone = _run_environment(None, HANDOFF)
+    both = _run_environment(run_id, HANDOFF)
+
+    assert alone["ASH_SUPPORT_NOTICE_HANDOFF"] == HANDOFF
+    assert "ASH_OUTER_RUN_ID" not in alone
+    assert alone["ASH_TEST_INHERITED"] == "kept"
+    assert both["ASH_SUPPORT_NOTICE_HANDOFF"] == HANDOFF
+    assert both["ASH_OUTER_RUN_ID"] == run_id
+    assert "ASH_SUPPORT_NOTICE_HANDOFF" not in _run_environment(run_id)
+    assert _run_environment(None, None) is None
+
+
 @pytest.mark.unit
 def test_assemble_run_command_offline_uses_network_none():
     """--network=none is added when offline=True."""

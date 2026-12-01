@@ -4939,40 +4939,55 @@ def test_min_severity_decides_which_findings_fail_the_scan_and_refuses_another_v
 
 
 @pytest.mark.parametrize(
-    "sandbox_args, warned",
+    "sandbox_args, noticed",
     [
         pytest.param(
             ("--config-overrides", "sandbox.mode=bwrap"),
             True,
             id="a-requested-sandbox-is-named",
         ),
-        pytest.param((), False, id="control-no-sandbox-no-warning"),
+        pytest.param((), False, id="control-no-sandbox-no-notice"),
     ],
 )
 @pytest.mark.integration
 def test_container_mode_runs_the_scan_inside_unsandboxed_and_says_so(
-    tmp_path: Path, sandbox_args: Tuple[str, ...], warned: bool
+    tmp_path: Path, sandbox_args: Tuple[str, ...], noticed: bool
 ) -> None:
     """run-in-a-container.md (The scanner sandbox) and sandbox.md (What it does not do).
 
     The command the fake runtime is given ends its overrides with ``sandbox.mode=off``
     whatever was asked for. With ``sandbox.mode=bwrap`` from ``--config-overrides`` the
-    host logs the warning the page quotes; with no sandbox asked for it logs none, which
-    is the control. That an explicit ``--sandbox`` is refused before the container runs
-    is the page's own runnable block.
+    host prints the notice the page quotes; with no sandbox asked for it prints no
+    notice, which is the control. The other cases the page lists for no notice are held
+    by the page pin alone. The reason sentence of the notice's first line is read from
+    the support register, so the page cannot quote a message the code no longer prints.
+    The notice is also logged as a one-line warning record, so the sandbox page's "logs
+    a warning" and this page's "prints a notice" describe two places the same notice
+    goes; this test reads what the host prints, not the log file. That an explicit
+    ``--sandbox`` is refused before the container runs is the page's own runnable
+    block.
     """
+    from automated_security_helper.base import support_register
+
+    reason = support_register.REGISTER.row(
+        "host.sandbox.not-applied-in-container"
+    ).message
+    first_line = _normalize(f"ASH: degraded configuration: {reason}")
     assert_on_page(
         RUN_IN_A_CONTAINER,
-        "The scan inside the container gets `sandbox.mode=off` as its last override, and "
-        "`ash scan --mode container` prints a notice on stderr that names the mode, such "
-        "as `The per-scanner sandbox is not applied in container mode, so the container "
-        "is the only boundary around the scanners.` followed by `Found: the scanner "
-        "sandbox was asked for (bwrap, from sandbox.mode in a config file, "
-        "--config-overrides or the operator's config)`.",
+        "The scan inside the container gets `sandbox.mode=off` as its last override. "
+        "When a sandbox was asked for, `ash scan --mode container` prints one notice "
+        "on stderr before the container starts. `--quiet` and `--log-level` do not "
+        f"hide it. Its first line is `{first_line}` A `Found:` line names the "
+        "modes asked for, such as `Found: the scanner sandbox was asked for (bwrap, "
+        "from sandbox.mode in a config file, --config-overrides or the operator's "
+        "config)`.",
     )
     assert_on_page(
         RUN_IN_A_CONTAINER,
-        "With no sandbox asked for, or with `--no-run`, it logs no warning.",
+        "ASH prints no notice when no sandbox was asked for, with `--no-run`, with "
+        "`--use-existing`, when `--phases` leaves out `scan`, or when the run is "
+        "refused before it starts, for example because the config cannot be used.",
     )
     assert_on_page(
         SANDBOX,
@@ -4988,19 +5003,15 @@ def test_container_mode_runs_the_scan_inside_unsandboxed_and_says_so(
         inner[i + 1] for i, arg in enumerate(inner) if arg == "--config-overrides"
     ]
     assert overrides and overrides[-1] == "sandbox.mode=off", inner
-    warning = (
-        "The per-scanner sandbox is not applied in container mode, so the container is "
-        "the only boundary around the scanners."
-    )
     asked_for = (
         "Found: the scanner sandbox was asked for (bwrap, from sandbox.mode in a config "
         "file, --config-overrides or the operator's config)"
     )
-    # The log wraps long lines; whitespace is collapsed before matching.
+    # Long lines may wrap; whitespace is collapsed before matching.
     output = _normalize(result.stdout + result.stderr)
-    assert (warning in output) is warned, _output_tail(result)
-    assert (asked_for in output) is warned, _output_tail(result)
-    assert ("is not applied in container mode" in output) is warned, _output_tail(
+    assert (first_line in output) is noticed, _output_tail(result)
+    assert (asked_for in output) is noticed, _output_tail(result)
+    assert ("is not applied in container mode" in output) is noticed, _output_tail(
         result
     )
 
@@ -18053,11 +18064,16 @@ def _install_matrix(workflow: Dict[str, Any]) -> List[Dict[str, Any]]:
 def test_ci_installs_ash_on_the_pythons_and_runners_the_page_names() -> None:
     """install.md (Requirements).
 
-    The install-methods workflow's matrix, with its excludes applied, must run pip and
-    pipx on every Python requires-python allows and uvx on the one version the sentence
-    names, each on Ubuntu x86-64 and arm64, Windows and a macOS runner, and on no Intel
-    macOS runner. macos-15 and macos-latest are GitHub's Apple silicon labels. The
-    control is that the matrix holds all three methods.
+    The install-methods workflow's full matrix, as its manual run expands it, must run
+    pip and pipx on every Python requires-python allows and uvx on the one version the
+    sentence names, each on Ubuntu x86-64 and arm64, Windows and a macOS runner, and on
+    no Intel macOS runner. The full matrix is the right set for this sentence: it
+    describes the coverage CI has, which the whole matrix defines, and it does not say
+    which cells one pull request keeps. A pull-request run drops cells through the
+    workflow's ``exclude`` overlay, which is void for a manual run, so reading a pull
+    request's cells would hold the sentence to fewer Pythons and runners than it
+    names. macos-15 and macos-latest are GitHub's Apple silicon labels. The control is
+    that the matrix holds all three methods.
     """
     sentence = (
         "CI installs ASH with pip and pipx on Python 3.11 to 3.14 and with uvx on 3.12, "

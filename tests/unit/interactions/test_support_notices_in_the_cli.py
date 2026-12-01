@@ -31,14 +31,22 @@ and not from one that died early.
 from __future__ import annotations
 
 import importlib
+import json
+import logging
+import os
 import re
+import shlex
+import stat
+import sys
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
 from automated_security_helper.base import support_register as sr
 from automated_security_helper.core.enums import ExecutionPhase, RunMode
 from automated_security_helper.interactions import run_ash_scan
+from tests.utils.helpers import checkout_env
 from tests.utils.planted_child_host import (
     DEGRADED_REASON,
     POLARS_AT_STARTUP,
@@ -47,6 +55,7 @@ from tests.utils.planted_child_host import (
     WINDOWS_READING,
     Recorder,
     assert_the_planted_scan_ran_to_its_end,
+    child_environment,
     degraded_row_without_cli,
     degraded_support_row,
     host_reading,
@@ -55,6 +64,8 @@ from tests.utils.planted_child_host import (
     planted_evaluation,
     reading,
     run_a_planted_scan,
+    run_planted,
+    scan_arguments,
     windows_reading,
     write_plant,
 )
@@ -62,6 +73,7 @@ from tests.utils.planted_child_host import (
 CPU = "host.cpu.below-polars-runtime"
 CONTAINER_SANDBOX = "host.sandbox.not-applied-in-container"
 EXPRESS = "host.express.unavailable"
+HANDOFF_ENV = "ASH_SUPPORT_NOTICE_HANDOFF"
 
 END_OF_RUN = (
     "This scan ran on an unsupported configuration; the notice above and the "
@@ -156,6 +168,24 @@ class TestTheStartCheck:
         )
 
         assert recorder.calls == []
+
+    def test_a_container_run_that_only_builds_an_image_evaluates_nothing(
+        self, tmp_path, monkeypatch
+    ):
+        """``--no-run`` builds the image and exits at once; no scanner runs, so the
+        host is no business of a notice that ends "The scan continues." The same host
+        raises its row for a container run that scans (the control)."""
+        host = {"cpu_level": "compat-only", "cpu_missing_flags": ["avx2"]}
+
+        builds = raised_at_start(
+            tmp_path, monkeypatch, host, mode=RunMode.container, run=False
+        )
+        scans = raised_at_start(
+            tmp_path, monkeypatch, host, mode=RunMode.container, run=True
+        )
+
+        assert builds.calls == []
+        assert len(scans.texts("stderr")) == 1
 
     def test_a_refusal_is_left_to_the_code_that_refuses(self, tmp_path, monkeypatch):
         """Nix mode on Windows is refused where `nix` is looked for, with the row's
@@ -294,6 +324,46 @@ class TestWhereTheStartCheckRuns:
         assert seen[0] is not None and seen[0] is seen[1]
         assert notices().current_sink() is None, "the run's sink outlived the run"
 
+    @pytest.mark.parametrize("fails", ["on-the-call", "on-entering"])
+    def test_a_sink_that_cannot_be_bound_does_not_stop_the_scan(
+        self, tmp_path, monkeypatch, fails
+    ):
+        """Every site that raises a notice refuses to stop a scan. Entering the sink was
+        the one place that did not, and a failure there stopped every scan in every
+        mode before any guard of a site could run."""
+
+        class CannotEnter:
+            def __enter__(self):
+                raise RuntimeError("a planted failure of the sink")
+
+            def __exit__(self, *exception):
+                return False
+
+        def planted(*args, **kwargs):
+            if fails == "on-the-call":
+                raise RuntimeError("a planted failure of the sink")
+            return CannotEnter()
+
+        monkeypatch.setattr(notices(), "run_support_notices", planted)
+        monkeypatch.setattr(
+            run_ash_scan, "_run_scan_from_the_logger_on", lambda *a, **k: "ran"
+        )
+
+        assert run_ash_scan._run_with_options(an_options(tmp_path), 0.0) == "ran"
+
+    def test_what_the_scan_raises_passes_through_and_the_sink_is_unbound(
+        self, tmp_path, monkeypatch
+    ):
+        def the_scan(*args, **kwargs):
+            raise _Stop
+
+        monkeypatch.setattr(run_ash_scan, "_run_scan_from_the_logger_on", the_scan)
+
+        with pytest.raises(_Stop):
+            run_ash_scan._run_with_options(an_options(tmp_path), 0.0)
+
+        assert notices().current_sink() is None
+
 
 @pytest.mark.unit
 class TestTheDroppedSandboxOfContainerMode:
@@ -371,6 +441,226 @@ class TestTheDroppedSandboxOfContainerMode:
 
         err = _one_line(capsys.readouterr().err)
         assert sr.REGISTER.row(CONTAINER_SANDBOX).message in err
+
+    def test_a_notice_that_raises_is_said_in_one_line_and_never_stops_the_scan(
+        self, monkeypatch, capsys
+    ):
+        """The echo this notice replaced could not fail, and the three other notice
+        sites of the scan catch what they raise: a failure here must not leave the
+        operator, who asked for a sandbox, with a traceback or with no word."""
+
+        def failing(*args, **kwargs):
+            raise RuntimeError("a planted failure of the notice")
+
+        monkeypatch.setattr(notices(), "raise_row", failing)
+
+        run_ash_scan._report_a_dropped_sandbox(["bwrap", "firejail"])
+
+        err = _one_line(capsys.readouterr().err)
+        assert err.count("WARNING: The scanner sandbox (bwrap, firejail, from") == 1
+        assert "is not applied in container mode" in err
+        assert "Run with --mode local to sandbox each scanner." in err
+        assert "Traceback" not in err
+
+    def test_a_notice_that_cannot_be_raised_is_said_in_one_line_too(
+        self, monkeypatch, capsys
+    ):
+        """``raise_row`` swallows what fails inside it and answers False, as it does for
+        a row shown before; with no sign of the row in the run's sink, the word is
+        said another way."""
+        monkeypatch.setattr(notices(), "raise_row", lambda *args, **kwargs: False)
+        recorder = Recorder()
+
+        with notices().run_support_notices(emitter=recorder):
+            run_ash_scan._report_a_dropped_sandbox(["auto"])
+
+        assert recorder.calls == []
+        err = _one_line(capsys.readouterr().err)
+        assert "WARNING: The scanner sandbox (auto, from" in err
+
+    def test_a_row_this_run_showed_is_not_said_again_in_one_line(
+        self, monkeypatch, capsys
+    ):
+        plant_in_process(monkeypatch)
+        recorder = Recorder()
+
+        with notices().run_support_notices(emitter=recorder):
+            run_ash_scan._report_a_dropped_sandbox(["auto"])
+            run_ash_scan._report_a_dropped_sandbox(["auto"])
+
+        assert len(recorder.texts("stderr")) == 1
+        assert "WARNING:" not in capsys.readouterr().err
+
+
+#: The options of a run over saved results.
+SAVED = {"existing_results": "ash_aggregated_results.json"}
+
+
+class _Reached(Exception):
+    """Raised by the stand-in of the container run, which ends the function where the
+    container would start."""
+
+
+def _container_run(tmp_path, monkeypatch, *, refusal=None, **fields):
+    """``_run_container_mode`` with its checks stubbed, and what it did, in order.
+
+    *refusal* names the check that refuses (``engine``, ``build`` or ``wrapper``). The
+    run ends in :class:`_Reached` where the container would start, or in the refusal's
+    ``SystemExit``.
+    """
+    steps: list[str] = []
+
+    def said(step, answer=None):
+        def stand_in(*args, **kwargs):
+            steps.append(step)
+            return answer
+
+        return stand_in
+
+    def refuses(step, kind):
+        answer = (3, f"a planted refusal of the {kind}") if kind == refusal else None
+        return said(step, answer)
+
+    monkeypatch.setattr(
+        run_ash_scan, "_refuse_a_container_config_that_does_not_parse", said("parse")
+    )
+    monkeypatch.setattr(
+        run_ash_scan, "_workspace_policy_for_the_container", said("policy")
+    )
+    monkeypatch.setattr(run_ash_scan, "_refuse_container_inputs", said("inputs"))
+    monkeypatch.setattr(
+        run_ash_scan, "_sandbox_modes_requested", lambda opts: ["bwrap"]
+    )
+    monkeypatch.setattr(run_ash_scan, "_report_a_dropped_sandbox", said("notice"))
+    monkeypatch.setattr(
+        run_ash_scan,
+        "_container_selection",
+        lambda *args, **kwargs: SimpleNamespace(
+            scanners=[], only_scanners=[], add_scanners=[], marker=None
+        ),
+    )
+    monkeypatch.setattr(
+        run_ash_scan, "build_engine_refusal", refuses("engine-refusal", "engine")
+    )
+    monkeypatch.setattr(
+        run_ash_scan, "container_build_refusal", refuses("build-refusal", "build")
+    )
+    monkeypatch.setattr(
+        run_ash_scan, "oci_wrapper_refusal", refuses("wrapper-refusal", "wrapper")
+    )
+    monkeypatch.setattr(run_ash_scan, "sweep_leftovers_before_run", said("sweep"))
+    monkeypatch.setattr(run_ash_scan, "sweep_env_dirs", said("sweep-dirs"))
+    monkeypatch.setattr(run_ash_scan, "_discard_prior_run_artifacts", said("clear"))
+
+    def the_container(**kwargs):
+        steps.append("container")
+        raise _Reached
+
+    monkeypatch.setattr(run_ash_scan, "run_ash_container", the_container)
+
+    opts = an_options(tmp_path, mode=RunMode.container, **fields)
+    try:
+        run_ash_scan._run_container_mode(opts, logging.getLogger("test"))
+    except (_Reached, SystemExit) as stopped:
+        return steps, stopped
+    raise AssertionError(f"the run ended another way; steps: {steps}")
+
+
+@pytest.mark.unit
+class TestWhereTheDroppedSandboxIsSaid:
+    def test_it_is_said_after_every_refusal_and_before_anything_is_cleared(
+        self, tmp_path, monkeypatch
+    ):
+        steps, stopped = _container_run(tmp_path, monkeypatch)
+
+        assert isinstance(stopped, _Reached)
+        assert steps.index("notice") > steps.index("wrapper-refusal")
+        assert steps.index("notice") < steps.index("sweep")
+        assert steps.index("sweep") < steps.index("clear")
+        assert steps.count("notice") == 1
+
+    @pytest.mark.parametrize("refusal", ["engine", "build", "wrapper"])
+    def test_a_refused_run_never_says_the_scan_continues(
+        self, tmp_path, monkeypatch, refusal
+    ):
+        steps, stopped = _container_run(tmp_path, monkeypatch, refusal=refusal)
+
+        assert isinstance(stopped, SystemExit)
+        assert stopped.code == 3
+        assert "notice" not in steps
+        assert "sweep" not in steps
+
+    @pytest.mark.parametrize(
+        "fields",
+        [{"run": False}, SAVED, {"phases": [ExecutionPhase.REPORT]}],
+        ids=["no-run", "use-existing", "no-scan-phase"],
+    )
+    def test_a_run_that_scans_nothing_says_nothing_of_the_sandbox(
+        self, tmp_path, monkeypatch, fields
+    ):
+        """No scanner runs in any of these, so no scanner goes unsandboxed. The same
+        configuration says it for a run that scans (the test above)."""
+        steps, _ = _container_run(tmp_path, monkeypatch, **fields)
+
+        assert "notice" not in steps
+
+
+@pytest.mark.unit
+class TestTheCatchesSayWhy:
+    """A notice never stops a scan, so each site that catches a failure of one says why
+    at debug level, with the traceback, where a person who looks for it finds it."""
+
+    def test_the_start_check_and_the_end_of_run_line_log_what_they_caught(
+        self, tmp_path, monkeypatch
+    ):
+        calls: list[dict] = []
+        monkeypatch.setattr(
+            run_ash_scan,
+            "ASH_LOGGER",
+            SimpleNamespace(debug=lambda *args, **kwargs: calls.append(kwargs)),
+        )
+
+        def broken(*args, **kwargs):
+            raise RuntimeError("a planted failure")
+
+        monkeypatch.setattr(notices(), "check_start", broken)
+        monkeypatch.setattr(notices(), "current_sink", broken)
+
+        assert run_ash_scan._check_support_at_start(an_options(tmp_path)) is None
+        assert run_ash_scan._an_unsupported_notice_was_raised() is False
+
+        assert [call.get("exc_info") for call in calls] == [True, True]
+
+
+@pytest.mark.unit
+class TestTheSharedQuestionOfWhichRunsScan:
+    @pytest.mark.parametrize(
+        ("mode", "fields", "scans"),
+        [
+            (RunMode.local, {}, True),
+            (RunMode.local, {"run": False}, True),
+            (RunMode.nix, {}, True),
+            (RunMode.container, {}, True),
+            (RunMode.container, {"run": False}, False),
+            (RunMode.container, SAVED, False),
+            (RunMode.local, SAVED, False),
+            (RunMode.local, {"phases": [ExecutionPhase.REPORT]}, False),
+            (RunMode.container, {"phases": [ExecutionPhase.CONVERT]}, False),
+            (RunMode.local, {"phases": [ExecutionPhase.SCAN]}, True),
+        ],
+    )
+    def test_the_start_check_and_the_sandbox_notice_read_one_answer(
+        self, tmp_path, monkeypatch, mode, fields, scans
+    ):
+        opts = an_options(tmp_path, mode=mode, **fields)
+        plant_in_process(monkeypatch, cpu_level="compat-only")
+        recorder = Recorder()
+
+        with notices().run_support_notices(emitter=recorder):
+            run_ash_scan._check_support_at_start(opts)
+
+        assert run_ash_scan._this_run_scans(opts) is scans
+        assert bool(recorder.calls) is scans
 
 
 @pytest.fixture
@@ -457,6 +747,35 @@ class TestTheEndOfRunLine:
 
 def _plant(tmp_path, host=None, rows=(), express_supported=None, **more):
     return write_plant(tmp_path / "plant", host, rows, express_supported, **more)
+
+
+def _a_stand_in_nix(tmp_path, pythonpath, *, hand_over):
+    """A ``nix`` for PATH that starts the inner scan itself, and the file it records in.
+
+    The stand-in writes the hand-over it was started with to the file, drops
+    everything up to ``--command`` and runs the rest, which is the inner ASH. It
+    puts the plant back on PYTHONPATH, so the inner interpreter reads the same
+    host as the outer run, whatever the outer run passed on. With ``hand_over``
+    false it unsets the value before the inner run starts: the control, and what a
+    Nix scan was given before the outer run handed anything over.
+    """
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    record = tmp_path / "nix-record.txt"
+    lines = [
+        "#!/bin/sh",
+        f'printf "%s" "${{{HANDOFF_ENV}-}}" > {shlex.quote(str(record))}',
+        f"export PYTHONPATH={shlex.quote(pythonpath)}",
+        *([] if hand_over else [f"unset {HANDOFF_ENV}"]),
+        'while [ "$#" -gt 0 ] && [ "$1" != "--command" ]; do shift; done',
+        "shift",
+        'exec "$@"',
+        "",
+    ]
+    stand_in = bin_dir / "nix"
+    stand_in.write_text("\n".join(lines), encoding="utf-8")
+    stand_in.chmod(stand_in.stat().st_mode | stat.S_IXUSR)
+    return bin_dir, record
 
 
 @pytest.mark.integration
@@ -656,6 +975,56 @@ class TestRowThirteenInAChildProcess:
         assert_the_planted_scan_ran_to_its_end(result)
         reason = sr.REGISTER.row(EXPRESS).message
         assert reason not in _one_line(result.stdout + result.stderr)
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="the stand-in nix is a shell script"
+)
+class TestANixScanInAChildProcess:
+    """``--mode nix`` runs the scan twice: the outer run on the host, and the inner
+    run in the shell. Both read the same host. The outer run prints a host row; the
+    inner run used to print it again, and now is handed what the outer run showed."""
+
+    def _scan(self, tmp_path, *, hand_over):
+        plant = _plant(tmp_path, reading(cpu_level="compat-only"))
+        pythonpath = checkout_env(child_environment(tmp_path, plant))["PYTHONPATH"]
+        bin_dir, record = _a_stand_in_nix(tmp_path, pythonpath, hand_over=hand_over)
+        result = run_planted(
+            tmp_path,
+            plant,
+            *scan_arguments(tmp_path, "--mode", "nix"),
+            extra_env={
+                "PATH": os.pathsep.join([str(bin_dir), os.environ.get("PATH", "")]),
+                "ASH_NIX_FLAKE_REF": "path:/nonexistent",
+            },
+        )
+        return result, record
+
+    def test_the_outer_run_prints_the_row_once_and_the_inner_run_adds_nothing(
+        self, tmp_path
+    ):
+        result, record = self._scan(tmp_path, hand_over=True)
+
+        output = _one_line(result.stdout + result.stderr)
+        # The inner run ran: the stand-in scan says it produced nothing.
+        assert "produced no results" in output, output
+        # The shell got the hand-over, and it names the row the outer run showed.
+        handed_over = json.loads(record.read_text(encoding="utf-8"))
+        assert CPU in handed_over["shown"]
+        reason = sr.REGISTER.row(CPU).message
+        assert _one_line(result.stderr).count(reason) == 1, result.stderr
+        assert "Traceback" not in result.stdout + result.stderr
+
+    def test_without_the_hand_over_the_inner_run_says_the_row_again(self, tmp_path):
+        """The control: the planted host reaches the inner run, so one that is handed
+        nothing prints the row too, which is how the scan above could print it twice."""
+        result, record = self._scan(tmp_path, hand_over=False)
+
+        assert json.loads(record.read_text(encoding="utf-8"))["shown"]
+        reason = sr.REGISTER.row(CPU).message
+        assert _one_line(result.stderr).count(reason) == 2, result.stderr
+        assert "Traceback" not in result.stdout + result.stderr
 
 
 @pytest.mark.unit

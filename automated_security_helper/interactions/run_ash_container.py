@@ -76,6 +76,9 @@ from automated_security_helper.interactions.container_leftovers import (
     record_env_dir,
     remove_leftovers,
 )
+from automated_security_helper.interactions.support_notice_handoff import (
+    SUPPORT_NOTICE_HANDOFF_ENV,
+)
 from automated_security_helper.utils import subprocess_utils
 from automated_security_helper.utils.console import (
     COMMAND_READING_RUNNERS,
@@ -5140,6 +5143,7 @@ def _assemble_run_command(
     require_scanner_selection: str | None = None,
     log_level: AshLogLevel | str | None = None,
     outer_run_id: str | None = None,
+    support_notice_handoff: str | None = None,
     environment_names: List[str] | None = None,
     env_file: Path | None = None,
     reads: OperatorConfigReads | None = None,
@@ -5178,6 +5182,10 @@ def _assemble_run_command(
             ``--workspace-config``.
         outer_run_id: Handed to the in-container run, which writes it into its
             results file when it completes (utils/inner_run_outcome.py).
+        support_notice_handoff: What this run raised and showed of the support
+            register, handed to the in-container run the way the run ID is, so it
+            records those rows for its results and does not print them a second
+            time (interactions/support_notice_handoff.py).
         environment_names: The variables the operator's config files read
             (:func:`operator_environment_names`), passed by name: the runner reads
             each value from its own environment.
@@ -5242,6 +5250,14 @@ def _assemble_run_command(
             cmd.extend(["-e", f"{OUTER_RUN_ID_ENV}={outer_run_id}"])
         else:
             cmd.extend(["-e", OUTER_RUN_ID_ENV])
+    if support_notice_handoff is not None:
+        # The same way, for the same reason: the runner reads the value from its
+        # own environment (_run_environment) unless a wrapper stands in between.
+        if oci_command_prefix:
+            handoff_flag = f"{SUPPORT_NOTICE_HANDOFF_ENV}={support_notice_handoff}"
+            cmd.extend(["-e", handoff_flag])
+        else:
+            cmd.extend(["-e", SUPPORT_NOTICE_HANDOFF_ENV])
 
     # The mounted directory within its repository, worked out here because inside
     # the container it is always /src and git there sees only the mount (see
@@ -5603,17 +5619,25 @@ def _assemble_run_command(
     return cmd
 
 
-def _run_environment(outer_run_id: str | None) -> Dict[str, str] | None:
-    """The container runner's environment: this process's, with the outer run's ID.
+def _run_environment(
+    outer_run_id: str | None, support_notice_handoff: str | None = None
+) -> Dict[str, str] | None:
+    """The container runner's environment: this process's, with the outer run's ID and
+    the support notices it hands over.
 
-    ``_assemble_run_command`` names the ID with ``-e`` and no value, and the runner
-    reads it from here. None, meaning this process's own environment, without one.
+    ``_assemble_run_command`` names each with ``-e`` and no value, and the runner
+    reads it from here. None, meaning this process's own environment, with neither.
     """
-    if outer_run_id is None:
+    if outer_run_id is None and support_notice_handoff is None:
         return None
     from automated_security_helper.utils.process_env import snapshot_environ
 
-    return {**snapshot_environ(), OUTER_RUN_ID_ENV: outer_run_id}
+    environment: Dict[str, str] = {**snapshot_environ()}
+    if outer_run_id is not None:
+        environment[OUTER_RUN_ID_ENV] = outer_run_id
+    if support_notice_handoff is not None:
+        environment[SUPPORT_NOTICE_HANDOFF_ENV] = support_notice_handoff
+    return environment
 
 
 def _execute_container(cmd: List[str], debug: bool, env: Dict[str, str] | None = None):
@@ -5760,6 +5784,7 @@ def run_ash_container(
     require_scanner_selection: str | None = None,
     outer_run_id: str | None = None,
     reads: OperatorConfigReads | None = None,
+    support_notice_handoff: str | None = None,
 ):
     """Build and run the ASH container image.
 
@@ -5811,6 +5836,8 @@ def run_ash_container(
             mounted and forwarded as ``--workspace-config``.
         outer_run_id: Handed to the in-container run, which writes it into its
             results file when it completes (utils/inner_run_outcome.py).
+        support_notice_handoff: What this run raised and showed of the support
+            register, handed to the in-container run beside the run ID.
         ignore_suppressions: Forwarded to the in-container invocation, so its
             scanners read the files under ignore paths.
 
@@ -6373,6 +6400,7 @@ def run_ash_container(
                     require_scanner_selection=require_scanner_selection,
                     log_level=log_level,
                     outer_run_id=outer_run_id,
+                    support_notice_handoff=support_notice_handoff,
                     environment_names=environment_names,
                     env_file=env_file,
                     reads=reads,
@@ -6407,7 +6435,9 @@ def run_ash_container(
                         container_name, [*oci_command_prefix, run_program]
                     )
                     result = _execute_container(
-                        run_cmd, debug=debug, env=_run_environment(outer_run_id)
+                        run_cmd,
+                        debug=debug,
+                        env=_run_environment(outer_run_id, support_notice_handoff),
                     )
                     code = getattr(result, "returncode", None)
                     ended_by_signal = isinstance(code, int) and code < 0
