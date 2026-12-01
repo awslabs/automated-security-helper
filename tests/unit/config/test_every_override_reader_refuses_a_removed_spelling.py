@@ -22,6 +22,7 @@ import yaml
 
 import automated_security_helper
 from automated_security_helper.cli.mcp_tools import mcp_select_profile
+from automated_security_helper.config import spellings
 from automated_security_helper.config.ash_config import AshConfig
 from automated_security_helper.config.client_config_policy import policy_of
 from automated_security_helper.config.resolve_config import apply_config_overrides
@@ -228,6 +229,40 @@ def test_an_override_yaml_is_bound_unless_it_writes_a_removed_spelling(
     assert state.bound_config is not None
     suppressions = state.bound_config.global_settings.suppressions
     assert [entry.expires for entry in suppressions] == ["2099-01-01"]
+
+
+@pytest.mark.usefixtures("operator_profile")
+def test_an_override_yaml_is_checked_without_reading_a_known_scanners_section(
+    running, monkeypatch
+) -> None:
+    """guarddog's manifest gives no typed section, and reading it as the
+    scanner's own config class imports its plugin module. The client's document
+    is checked for a removed spelling before the profile's policy judges it, so
+    a document that names the section would import the module even when the
+    policy refuses it. The check leaves the section unread."""
+    running(LIVE_RELEASE)
+    reads = []
+    monkeypatch.setattr(
+        spellings, "_known_plugin_field", lambda name: reads.append(name)
+    )
+    document = _profile_document()
+    document["scanners"] = {
+        "guarddog": {
+            "options": {
+                "excluded_paths": [
+                    {"path": "tests/", "reason": "reviewed", "expiration": "2099-01-01"}
+                ]
+            }
+        }
+    }
+
+    mcp_select_profile(
+        "op",
+        override_yaml=yaml.safe_dump(document, sort_keys=False),
+        session_id="override",
+    )
+
+    assert reads == []
 
 
 # ---------------------------------------------------------------------------
