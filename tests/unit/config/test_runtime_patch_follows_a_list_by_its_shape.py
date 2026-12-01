@@ -16,6 +16,12 @@ standing, and a writer that reads such a reference by the list's value wrote the
 reference where the client's list was the variable's names and the client's own
 list for any other. The copy told a right guess from a wrong one.
 
+An op at one of the list's entries is the same case a step down. The strict tracker
+refuses it where it holds the list as the reference's value. The lenient one, which
+also holds the reference of a list a later file wrote, refused nothing and kept the
+reference after it, so a client who wrote the list entry by entry got the same copy
+as one who replaced it.
+
 The copy of a profile a client patched does not read that reference today: its
 writer leaves out a reference a later file wrote over (``written_over``). That is
 one guard, and the tracker's own drop is another, and each holds alone.
@@ -40,6 +46,7 @@ import yaml
 from automated_security_helper.config.ash_config import AshConfig
 from automated_security_helper.config.config_validator import EnvironmentRewrite
 from automated_security_helper.config.runtime_patch import (
+    LIST_READ_FROM_THE_ENVIRONMENT_REFUSAL,
     RuntimePatchDeniedError,
     _ReferencesThroughPatch,
     apply_runtime_patch,
@@ -112,6 +119,54 @@ def test_an_op_beside_the_list_leaves_its_rewrite(held: List[str]) -> None:
     tracker.follow(op, {"output_formats": list(held), "project_name": "kept"})
 
     assert [rewrite.path for rewrite in tracker.rewrites or []] == [("output_formats",)]
+
+
+#: The ops that write one entry of ``output_formats``, an append and an insert
+#: included.
+ENTRY_OPS = [
+    pytest.param(
+        {"op": "replace", "path": "/output_formats/0", "value": "csv"},
+        id="replace-an-entry",
+    ),
+    pytest.param(
+        {"op": "add", "path": "/output_formats/-", "value": "csv"}, id="append"
+    ),
+    pytest.param(
+        {"op": "add", "path": "/output_formats/0", "value": "csv"}, id="insert"
+    ),
+    pytest.param({"op": "remove", "path": "/output_formats/0"}, id="remove"),
+]
+
+
+@pytest.mark.parametrize("op", ENTRY_OPS)
+def test_the_strict_tracker_refuses_an_op_at_an_entry_of_a_list_made_of_the_text(
+    op: Dict[str, Any],
+) -> None:
+    """The control: where the strict tracker holds the list as the reference's
+    value, an op at one of its entries is refused, whatever the op writes."""
+    tracker = _tracker(["html", "csv"], strict=True)
+
+    with pytest.raises(RuntimePatchDeniedError) as refused:
+        tracker.refuse_a_write_over(op)
+
+    assert refused.value.rule == LIST_READ_FROM_THE_ENVIRONMENT_REFUSAL
+
+
+@pytest.mark.parametrize("op", ENTRY_OPS)
+def test_the_lenient_tracker_drops_the_reference_of_a_list_a_later_file_wrote_at_an_entry_op(
+    op: Dict[str, Any],
+) -> None:
+    """The lenient tracker follows the references a configuration keeps for its
+    views and its session copies, among them the base's reference for a list a
+    later file wrote over it. No rule of the strict tracker names that list, so
+    an op at one of its entries passes. The list is the client's text from the
+    first entry the client writes, as it is from an op at the list, so the
+    reference goes."""
+    tracker = _tracker(["sarif"], strict=False)
+
+    tracker.follow(op, {"output_formats": ["sarif"]})
+
+    assert tracker.rewrites == []
 
 
 #: A base that reads ``output_formats`` from a variable, and a profile that
@@ -225,3 +280,34 @@ def test_a_client_list_over_a_list_a_later_file_wrote_is_written_to_a_session_as
     assert not referenced, "the client's copy holds the profile's reference"
     held = yaml.safe_load(text)["output_formats"] == names
     assert held, "the client's copy does not hold the list as the client wrote it"
+
+
+@pytest.mark.parametrize(
+    "ops",
+    [
+        pytest.param(
+            [
+                {"op": "replace", "path": "/output_formats/0", "value": "html"},
+                {"op": "add", "path": "/output_formats/-", "value": "csv"},
+            ],
+            id="the-variables-names-entry-by-entry",
+        ),
+        pytest.param(
+            [{"op": "replace", "path": "/output_formats/0", "value": "csv"}],
+            id="other-names-control",
+        ),
+    ],
+)
+def test_a_client_list_written_entry_by_entry_over_a_list_a_later_file_wrote_holds_no_reference(
+    config: AshConfig, ops: List[Dict[str, Any]]
+) -> None:
+    """The ops write the list one entry at a time, so the strict tracker, which
+    holds no list there, does not refuse them. The first set of ops leaves the
+    names the variable gave. The copy holds no reference for either set, or the
+    patch is refused: written as the reference for the first only, the copy told
+    the client which entries were the right guess."""
+    text = _session_copy(config, ops)
+
+    # A boolean, so a failure does not print the copy.
+    referenced = text is not None and VARIABLE in text
+    assert not referenced, "the client's copy holds the profile's reference"
