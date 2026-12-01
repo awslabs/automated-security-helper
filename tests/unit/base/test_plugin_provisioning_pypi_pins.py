@@ -32,7 +32,7 @@ from automated_security_helper.utils.sandbox.policy import (
     SandboxPolicy,
     SandboxRequirements,
 )
-from tests.unit.base.test_image_register import dockerfile_stages
+from tests.utils.dockerfile_stages import dockerfile_stages
 
 pytestmark = pytest.mark.unit
 
@@ -680,8 +680,9 @@ def test_the_module_reader_takes_in_the_shared_base_and_not_the_generic_one() ->
 
 def _core_stage(dockerfile: str) -> str:
     """The lines of the Dockerfile's ``core`` stage. The ``ci`` and ``non-root`` stages
-    are built on it, so a variable set there reaches both, while one set in ``uv-reqs``
-    or in one of the other two does not reach the rest."""
+    are built on it (the image register's tests pin that), so a variable set there
+    reaches both, while one set in ``uv-reqs`` or in one of the other two does not
+    reach the rest."""
     stages = dockerfile_stages(dockerfile)
     assert "core" in stages, "the Dockerfile has no core stage"
     return stages["core"]
@@ -767,38 +768,6 @@ def test_the_image_readers_take_the_core_stage_and_no_other() -> None:
 def test_the_image_readers_refuse_a_dockerfile_with_no_core_stage() -> None:
     with pytest.raises(AssertionError, match="no core stage"):
         _image_sets("FROM base AS builder\nENV A_VARIABLE=1\n", "A_VARIABLE")
-
-
-def _stage_bases(dockerfile: str) -> dict[str, str]:
-    """``{stage name: what its FROM line builds it on}`` for each named stage."""
-    return {
-        name: base
-        for base, name in re.findall(
-            r"^FROM (\S+) AS (\S+)\s*$", dockerfile, flags=re.MULTILINE
-        )
-    }
-
-
-def test_the_stage_base_reader_names_what_each_stage_is_built_on() -> None:
-    planted = (
-        "FROM image AS first\n"
-        "FROM first AS second\n"
-        "# FROM first AS commented\n"
-        "FROM second\n"
-    )
-
-    assert _stage_bases(planted) == {"first": "image", "second": "first"}
-    assert _stage_bases("RUN true\n") == {}
-
-
-def test_the_ci_and_non_root_stages_are_built_on_the_core_stage() -> None:
-    """Why the readers take ``core``: the two other images start from it, and ``core``
-    does not start from ``uv-reqs``."""
-    built_on = _stage_bases((_ROOT / "Dockerfile").read_text(encoding="utf-8"))
-
-    assert built_on["ci"] == "core"
-    assert built_on["non-root"] == "core"
-    assert built_on["core"] != "uv-reqs"
 
 
 #: Each way a module reads a variable the scanners use, as the source that does it.

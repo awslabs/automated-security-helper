@@ -50,6 +50,12 @@ Registry rules, enforced when the tables are first read (:func:`check_registry`)
 * a pin's runtime is ``uv-tool`` or ``ash-environment``;
 * a cooldown exclusion carries the date the pin leaves the window, an ISO 8601 date, and
   an exclusion for any other reason carries none.
+
+Two facts about ``until`` need no scanner or pin to be stated, so they are enforced a
+second time, when an :class:`Exclusion` is built: ``until`` is text, and the text of a
+cooldown exclusion is an ISO 8601 date unless it is blank. A refusal there stops the
+import at the line that wrote the value. What has to name the scanner and the pin stays
+in :func:`check_registry`: a cooldown with no date, and a date on any other reason.
 """
 
 from __future__ import annotations
@@ -171,6 +177,23 @@ class ExclusionReason(str, Enum):
     OWNER_HOLD = "owner_hold"
 
 
+class ProvisioningRegistryError(ValueError):
+    """A provisioning declaration is refused, alone or against another one.
+
+    It is defined ahead of the declarations because building an :class:`Exclusion`
+    can raise it, and the declarations are built while this module is imported.
+    """
+
+
+def _is_iso_date(text: str) -> bool:
+    """Whether ``date.fromisoformat`` reads *text* as a date."""
+    try:
+        date.fromisoformat(text)
+    except ValueError:
+        return False
+    return True
+
+
 @dataclass(frozen=True)
 class Exclusion:
     """The recorded reason a pin is not a member of the ``alpha`` extra.
@@ -180,6 +203,14 @@ class Exclusion:
     built. A dataclass does not enforce its annotations and :class:`ExclusionReason` is
     a ``str`` enum, so without that reading the text ``"cooldown"`` is built without
     error and is not the member the registry tests for.
+
+    ``until`` is held to its annotation for the same reason. A ``datetime.date`` is not
+    text: left alone it is built without error and then fails in the registry check
+    with an ``AttributeError`` that names no scanner and no pin, which stops the import
+    of this module. So a value that is not a ``str`` raises when the exclusion is built,
+    and so does the text of a cooldown that is not an ISO 8601 date. A blank cooldown
+    date, and a date on any other reason, stay with the registry check, whose messages
+    name the scanner and the pin.
     """
 
     reason: ExclusionReason
@@ -187,13 +218,32 @@ class Exclusion:
     detail: str
     #: When and how the cause was measured, or that it was not a measurement.
     measured: str
-    #: ``COOLDOWN`` only: the UTC date the pin leaves the window, an ISO 8601 date such
-    #: as ``2026-12-01``. Empty for every other reason.
+    #: ``COOLDOWN`` only: the UTC date the pin leaves the window, written as text in ISO
+    #: 8601 form such as ``2026-12-01``. Empty for every other reason.
     until: str = ""
 
     def __post_init__(self) -> None:
         # A plain string that names a member is that member; any other spelling raises.
         object.__setattr__(self, "reason", ExclusionReason(self.reason))
+        # ``until`` is held to text for the same reason. The registry check reads it as
+        # text, so a ``date`` object would reach it as an ``AttributeError``.
+        if not isinstance(self.until, str):
+            raise ProvisioningRegistryError(
+                "an exclusion's 'until' must be a str holding an ISO 8601 date such "
+                f"as '2026-12-01', not a {type(self.until).__name__} ({self.until!r})"
+            )
+        # A blank date and a date on another reason are left to the registry check:
+        # its messages name the scanner and the pin, which an exclusion built on its
+        # own does not know.
+        if (
+            self.reason is ExclusionReason.COOLDOWN
+            and self.until.strip()
+            and not _is_iso_date(self.until)
+        ):
+            raise ProvisioningRegistryError(
+                f"the cooldown exclusion carries the 'until' value {self.until!r}, "
+                "which is not an ISO 8601 date"
+            )
 
 
 #: The extras a pin can be a member of. The register holds the PyPI pins of the alpha
@@ -689,10 +739,6 @@ def provisioning_for(scanner: str) -> Provisioning:
     return PROVISIONING.get(scanner, NO_PROVISIONING)
 
 
-class ProvisioningRegistryError(ValueError):
-    """The declared provisioning blocks contradict each other."""
-
-
 def check_registry(
     blocks: Mapping[str, Provisioning] = PROVISIONING,
     engine_pins: tuple[ToolPin, ...] = ENGINE_TOOL_PINS,
@@ -770,20 +816,26 @@ def check_registry(
                     "';' (a marker has its own field)"
                 )
             excluded = pypi_pin.excluded
+            # An exclusion refuses a value that is not text, and a cooldown date that is
+            # no ISO 8601 date, when it is built. Only one changed after it was built
+            # reaches those two refusals here, which name the scanner and the pin.
+            if excluded is not None and not isinstance(excluded.until, str):
+                raise ProvisioningRegistryError(
+                    f"{scanner!r}: the exclusion of {pypi_pin.distribution!r} carries "
+                    f"the 'until' value {excluded.until!r}, which is not text"
+                )
             if excluded is not None and excluded.reason is ExclusionReason.COOLDOWN:
                 if not excluded.until.strip():
                     raise ProvisioningRegistryError(
                         f"{scanner!r}: the cooldown exclusion of "
                         f"{pypi_pin.distribution!r} carries no 'until' date"
                     )
-                try:
-                    date.fromisoformat(excluded.until)
-                except ValueError:
+                if not _is_iso_date(excluded.until):
                     raise ProvisioningRegistryError(
                         f"{scanner!r}: the cooldown exclusion of "
                         f"{pypi_pin.distribution!r} carries the 'until' value "
                         f"{excluded.until!r}, which is not an ISO 8601 date"
-                    ) from None
+                    )
             elif excluded is not None and excluded.until:
                 raise ProvisioningRegistryError(
                     f"{scanner!r}: the {excluded.reason.value!r} exclusion of "

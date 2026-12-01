@@ -162,8 +162,13 @@ def with_cell(matrix, row_key, column_key, text):
     return dataclasses.replace(matrix, rows=rows)
 
 
-def text_matrix(text):
-    """A matrix whose one free-text VALUE column holds ``text``."""
+#: A value pattern that admits every string, a newline and the empty string included.
+#: A column that has it leaves the plain-text rule as the one rule that can refuse a cell.
+ANYTHING = "(?s).*"
+
+
+def text_matrix(text, pattern=".+"):
+    """A matrix whose one free-text VALUE column holds ``text``, judged by ``pattern``."""
     m = model()
     both = frozenset({m.README, m.DOCS})
     columns = (
@@ -174,7 +179,7 @@ def text_matrix(text):
             views=both,
             kind=m.VALUE,
             source="x",
-            pattern=".+",
+            pattern=pattern,
         ),
     )
     return m.Matrix(
@@ -368,9 +373,13 @@ def test_the_rows_of_a_matrix_are_exactly_its_members():
 def test_two_rows_or_two_columns_may_not_share_a_key():
     m = model()
     base = small_matrix()
-    with pytest.raises(m.ModelError, match="alpha"):
-        dataclasses.replace(base, rows=(base.rows[0], base.rows[0]))
-    with pytest.raises(m.ModelError, match="tier"):
+    # The repeated row leaves the keys equal to the members, so the rule that the rows
+    # are exactly the members cannot be what refuses it.
+    repeated = (base.rows[0], base.rows[0], base.rows[1])
+    assert {row.key for row in repeated} == set(base.members)
+    with pytest.raises(m.ModelError, match="two rows with the key 'alpha'"):
+        dataclasses.replace(base, rows=repeated)
+    with pytest.raises(m.ModelError, match="two columns with the key 'tier'"):
         dataclasses.replace(
             base,
             columns=(
@@ -380,15 +389,37 @@ def test_two_rows_or_two_columns_may_not_share_a_key():
         )
 
 
+#: What the plain-text rule says of an empty cell, and of one with a line break, a tab, a
+#: space at either end or two spaces in a row.
+EMPTY_CELL = "the cell is empty"
+SPACING = "has a line break, a tab, a space at either end or two spaces in a row"
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize(
-    "text",
-    ["a|b", "a\nb", "<b>x</b>", "a  b", " lead", "trail ", ""],
+    "text,wording",
+    [
+        ("a|b", "holds a pipe, which ends a table cell"),
+        ("a\nb", SPACING),
+        ("<b>x</b>", "holds an angle bracket"),
+        ("a  b", SPACING),
+        (" lead", SPACING),
+        ("trail ", SPACING),
+        ("", EMPTY_CELL),
+    ],
 )
-def test_a_cell_is_plain_text_on_one_line(text):
+def test_a_cell_is_plain_text_on_one_line(text, wording):
+    """The column's pattern admits every string, so only the plain-text rule can refuse.
+
+    With the usual ``.+`` pattern the empty cell and the cell with a line break are
+    refused by the pattern whether or not the plain-text rule exists, so the refusal
+    is asked for in the plain-text rule's own words.
+    """
     m = model()
-    with pytest.raises(m.ModelError):
-        text_matrix(text)
+    assert re.fullmatch(ANYTHING, text), "the column's pattern must admit the cell"
+    assert text_matrix("one line", pattern=ANYTHING)
+    with pytest.raises(m.ModelError, match=re.escape(wording)):
+        text_matrix(text, pattern=ANYTHING)
 
 
 @pytest.mark.unit
@@ -571,9 +602,16 @@ def test_the_refusal_does_not_move_with_the_platform_the_process_reports(monkeyp
 
     The accessor reads declared rows, so a process that believes it runs on Windows
     or on macOS, by the platform module or by the host reader, answers as one on Linux.
+
+    The plant is checked, not assumed. In each pass the register's own read of the live
+    host (``platform_skip_reason`` with no platform named) follows the planted reading:
+    it gives the Windows refusal under the Windows reading and None under the others.
+    A plant that missed the entry point the register consults would leave the equality
+    below true for want of anything to move it.
     """
     import platform
 
+    from automated_security_helper.base import scanner_operational_facets as facets
     from automated_security_helper.utils import host_facts
 
     m = model()
@@ -604,6 +642,15 @@ def test_the_refusal_does_not_move_with_the_platform_the_process_reports(monkeyp
         monkeypatch.setattr(
             host_facts, "read_host_facts", lambda *a, reading=reading, **k: reading
         )
+        # The control: a read of the live host moves with the plant.
+        assert platform.system() == host
+        assert host_facts.read_host_facts().os == host.lower()
+        assert {
+            name: facets.platform_skip_reason(name) for name in WINDOWS_REFUSAL
+        } == {
+            name: WINDOWS_REFUSAL[name] if host == "Windows" else None
+            for name in WINDOWS_REFUSAL
+        }
         assert {
             (name, os_name): m.platform_refusal(name, os_name)
             for name in WINDOWS_REFUSAL
@@ -791,6 +838,22 @@ def test_the_override_check_follows_an_alias_and_a_name_imported_from_a_module()
     assert m.override_platform_reads(_ReadsPlatformSystem) == []
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "script", ["_matrix_scan.py", "_support_model.py", "generate_support_matrices.py"]
+)
+def test_the_matrices_scripts_read_the_host_only_through_the_register(script):
+    """A script that read ``sys.platform`` or ``os.name`` would write a page that moves
+    with the host that renders it, whatever the accessor does."""
+    source = (SCRIPTS / script).read_text(encoding="utf-8")
+    assert model().platform_reads(source) == []
+    # The control: the same reader finds one read of the host added to this source.
+    planted = (
+        source + "\nimport sys as _planted_sys\n\n_PLANTED = _planted_sys.platform\n"
+    )
+    assert model().platform_reads(planted) == ["sys.platform"]
+
+
 def overrides_the_refusal(cls):
     """True when ``cls`` answers the platform question itself, not through the register."""
     from automated_security_helper.base.scanner_plugin import ScannerPluginBase
@@ -951,17 +1014,32 @@ def test_load_destinations_reads_the_registry_without_importing_it(tmp_path):
 # Rendering and writing: a planted tree
 # ---------------------------------------------------------------------------
 
-README_TEXT = textwrap.dedent(
+#: A template and the page rendered from it differ outside the markers, wherever the
+#: template has a placeholder (the doubled braces are the f-string's), and share the block.
+README_TEMPLATE_TEXT = textwrap.dedent(
     f"""\
     # Project
 
-    Hand-written intro.
+    Hand-written intro for release {{{{VERSION}}}}.
 
     <!-- BEGIN generated: support/things.readme ({GENERATOR}) -->
     stale
     <!-- END generated: support/things.readme -->
 
-    Hand-written outro.
+    Hand-written outro for release {{{{VERSION}}}}.
+    """
+)
+README_PAGE_TEXT = textwrap.dedent(
+    f"""\
+    # Project
+
+    Hand-written intro for release 1.2.3.
+
+    <!-- BEGIN generated: support/things.readme ({GENERATOR}) -->
+    stale
+    <!-- END generated: support/things.readme -->
+
+    Hand-written outro for release 1.2.3.
     """
 )
 GUIDE_TEXT = textwrap.dedent(
@@ -992,8 +1070,8 @@ GUIDE_BLOCK = {
 def planted_tree(tmp_path):
     root = tmp_path / "tree"
     for rel, text in (
-        ("README.md.template", README_TEXT),
-        ("README.md", README_TEXT),
+        ("README.md.template", README_TEMPLATE_TEXT),
+        ("README.md", README_PAGE_TEXT),
         ("docs/content/guide.md", GUIDE_TEXT),
     ):
         path = root / rel
@@ -1032,6 +1110,20 @@ def tree_files(root):
         root / "docs/content/guide.md",
         root / SUPPORT_PAGE,
     ]
+
+
+def the_block(text, name=README_BLOCK["block"]):
+    """The block called ``name`` in ``text``, as the blocks library reads it."""
+    found = blocks_library().parse_blocks(text, "planted")
+    (block,) = [block for block in found if block.name == name]
+    return block
+
+
+def outside_the_markers(text, name=README_BLOCK["block"]):
+    """``text`` without the block called ``name`` and the two marker lines around it."""
+    block = the_block(text, name)
+    lines = text.split("\n")
+    return "\n".join(lines[: block.begin] + lines[block.end + 1 :])
 
 
 def delimiter(headers):
@@ -1111,14 +1203,31 @@ def test_the_first_write_names_every_file_it_wrote(tmp_path):
 
 
 @pytest.mark.unit
-def test_a_template_and_its_page_get_the_same_block_bytes(tmp_path):
+def test_a_template_and_its_page_get_the_same_block_bytes_and_keep_their_own_text(
+    tmp_path,
+):
+    """Only the block is shared: the page is not made from the template's bytes.
+
+    The two files differ outside the markers, as a page differs from its template where
+    the template has a placeholder, so a generator that wrote the template over the page
+    would change the page's own text, and a whole-file comparison could not tell.
+    """
     g = gen()
     root = planted_tree(tmp_path)
-    render_and_write(g, root)
+    assert outside_the_markers(README_TEMPLATE_TEXT) != outside_the_markers(
+        README_PAGE_TEXT
+    )
+    _matrices, _registry, rendering = render_and_write(g, root)
     template = (root / "README.md.template").read_text(encoding="utf-8")
     page = (root / "README.md").read_text(encoding="utf-8")
-    assert template == page
-    assert "stale" not in template and "[`alpha`](docs/content/reference" in template
+    # What is outside the markers is each file's own, byte for byte.
+    assert outside_the_markers(template) == outside_the_markers(README_TEMPLATE_TEXT)
+    assert outside_the_markers(page) == outside_the_markers(README_PAGE_TEXT)
+    # What is inside them is the same bytes in both, and is what the generator rendered.
+    rendered = rendering.blocks["README.md.template"][README_BLOCK["block"]]
+    assert list(the_block(template).body) == list(the_block(page).body) == rendered
+    for text in (template, page):
+        assert "stale" not in text and "[`alpha`](docs/content/reference" in text
 
 
 @pytest.mark.unit
@@ -1155,6 +1264,34 @@ def test_a_hand_edit_inside_a_block_fails_the_check_and_prints_the_diff(
     err = capsys.readouterr().err
     assert "support/things.docs" in err and "edited" in err
     assert "edited" in guide.read_text(encoding="utf-8"), "a check never writes"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "edited,other",
+    [("README.md", "README.md.template"), ("README.md.template", "README.md")],
+)
+def test_a_hand_edit_inside_either_file_of_a_template_pair_fails_the_check_naming_it(
+    tmp_path, capsys, edited, other
+):
+    """The page is held to its block as well as the template it is rendered from."""
+    g = gen()
+    root = planted_tree(tmp_path)
+    matrices, registry, rendering = render_and_write(g, root)
+    assert g.check_all(root, rendering) == []
+    path = root / edited
+    path.write_text(
+        path.read_text(encoding="utf-8").replace("| alpha |", "| edited |", 1),
+        encoding="utf-8",
+    )
+    named = f"{edited}: block `{README_BLOCK['block']}` differs"
+    failures = g.check_all(root, rendering)
+    assert [f for f in failures if f.startswith(named) and "edited" in f], failures
+    assert not [f for f in failures if f.startswith(f"{other}:")], failures
+    assert g.run(root, matrices, registry, check=True) == 1
+    err = capsys.readouterr().err
+    assert named in err and "edited" in err
+    assert "edited" in path.read_text(encoding="utf-8"), "a check never writes"
 
 
 @pytest.mark.unit
@@ -1314,9 +1451,16 @@ def test_a_block_can_show_only_the_rows_a_filter_names(tmp_path):
 
 @pytest.mark.unit
 def test_a_block_that_names_a_matrix_nothing_collected_is_refused():
+    """The page has no section, so the check on the page cannot be what refuses it."""
     g, m = gen(), model()
-    with pytest.raises(m.ModelError, match="things"):
-        g.render_all({}, destinations(g, blocks=(GUIDE_BLOCK,)))
+    registry = destinations(g, blocks=(GUIDE_BLOCK,), sections=())
+    assert registry.pages[0]["sections"] == ()
+    with pytest.raises(
+        m.ModelError,
+        match=r"support/things\.docs.*no collector returned a matrix named 'things'",
+    ):
+        g.render_all({}, registry)
+    g.render_all({"things": small_matrix()}, destinations(g, blocks=(GUIDE_BLOCK,)))
 
 
 @pytest.mark.unit
@@ -1549,6 +1693,51 @@ def test_the_gate_function_names_a_row_the_committed_page_lost(tmp_path, monkeyp
 def test_the_gate_function_is_green_on_the_real_tree():
     """The control for the case above: the committed page and the code agree."""
     assert gate().check_support_matrices() == []
+
+
+#: The gate's loaders that register a module in ``sys.modules`` before they run it: the
+#: loader, the name the module is registered under, the constant that names its file and
+#: the attribute that caches it once it has loaded.
+REGISTERING_LOADERS = (
+    ("_docs_checks", "_ash_docs_checks", "DOCS_CHECKS", "_docs_checks_module"),
+    ("_journey_pages", "_ash_journey_pages", "JOURNEY_PAGES", "_journey_pages_module"),
+    (
+        "_support_matrices",
+        "_ash_support_matrices",
+        "SUPPORT_MATRICES",
+        "_support_matrices_module",
+    ),
+)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("loader,name,path_constant,cache", REGISTERING_LOADERS)
+def test_a_gate_loader_whose_module_fails_to_run_leaves_nothing_registered(
+    tmp_path, monkeypatch, loader, name, path_constant, cache
+):
+    """A first load that fails must not hand the next caller a half-loaded module.
+
+    The loader registers the module before it runs, so its dataclasses resolve their
+    annotations. When running it fails (a sibling import is missing, say) the entry has
+    to go: left in place, the next call finds it, caches it and returns a module that
+    holds half its names, and the real error is never raised again.
+    """
+    module = gate()
+    planted = tmp_path / f"{name}.py"
+    planted.write_text("import _a_sibling_that_does_not_exist\n", encoding="utf-8")
+    monkeypatch.setattr(module, path_constant, planted)
+    monkeypatch.setattr(module, cache, None)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.delitem(sys.modules, name, raising=False)
+    try:
+        for attempt in (1, 2):
+            with pytest.raises(ModuleNotFoundError, match="_a_sibling_that_does_not"):
+                getattr(module, loader)()
+            assert name not in sys.modules, (
+                f"attempt {attempt} left a half-loaded module"
+            )
+    finally:
+        sys.modules.pop(name, None)
 
 
 # ---------------------------------------------------------------------------
@@ -2165,12 +2354,16 @@ def test_the_second_source_of_the_scanners_collector_lists_every_scanner():
 
 #: A process that believes it runs on ``system``, by the platform module and by the
 #: host reader the scanners' platform question reads. It imports ASH from the checkout
-#: first (``importing_this_checkout``), since the script's own directory is not it.
+#: first (``importing_this_checkout``), since the script's own directory is not it. It
+#: reads the plant back before it runs the script: the register's own read of the live
+#: host must give what the planted reading says, or the page below would be the same
+#: for want of anything that moved it.
 PLATFORM_DRIVER = """
 import platform
 import runpy
 import sys
 
+from automated_security_helper.base import scanner_operational_facets as facets
 from automated_security_helper.utils import host_facts
 
 system, script, output = sys.argv[1:4]
@@ -2192,6 +2385,10 @@ reading = host_facts.HostReading(
     express_available="yes",
 )
 host_facts.read_host_facts = lambda *args, **kwargs: reading
+live = facets.platform_skip_reason("semgrep")
+named = facets.platform_skip_reason("semgrep", token)
+if live != named or (live is not None) != (token == "windows"):
+    sys.exit(f"the planted reading did not move the register: {system} read {live!r}")
 sys.argv = [script, "--output", output]
 runpy.run_path(script, run_name="__main__")
 """
