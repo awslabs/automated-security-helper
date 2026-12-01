@@ -521,7 +521,7 @@ class TestTheBuildTargetIsTheOneRequested:
         rac.run_ash_container(
             source_dir="src",
             output_dir=str(Path("..") / "out"),
-            ash_revision_to_install="v3.7.0",
+            ash_revision_to_install="v3.9.0",
             build=True,
             run=True,
             **kwargs,
