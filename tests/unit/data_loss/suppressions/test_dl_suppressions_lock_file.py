@@ -397,6 +397,140 @@ def test_the_lock_a_scan_loads_at_its_start_is_reported_once_for_that_scan(
     assert len(_ruleless_notices(capture)) == 2
 
 
+RULELESS = "ruleless-scope"
+
+
+def _ruleless_lock(root):
+    """Write ``root``'s lock with the scope of src/b.py recorded with no rule_id."""
+    document = without_member(_document(root), "/files/src~1b.py/scopes/0/rule_id")
+    _write_lock(root, json_text(document))
+
+
+def _another_root(tree):
+    """A second scan root, with its own sources and the same lock problem."""
+    other = tree / "other"
+    (other / "src").mkdir(parents=True)
+    for path, text in SOURCES.items():
+        write_text(other / path, text)
+    _ruleless_lock(other)
+    return other
+
+
+def _ruleless_key(root):
+    """The key a scan's receipts hold for the scope of src/b.py in ``root``'s lock."""
+    return (str(root.resolve()), "src/b.py", "Handler.check")
+
+
+def _legacy_lock(root):
+    """Write ``root``'s lock at the legacy place only, as a version before 3.9 did."""
+    (root / ".ash").mkdir(exist_ok=True)
+    write_text(root / ash_lock.LEGACY_LOCK_RELATIVE_PATH, json_text(_document(root)))
+
+
+def _notices_saying(capture, words):
+    return [r for r in ash_warnings(capture) if words in r.getMessage()]
+
+
+def test_a_warning_made_for_one_root_is_not_taken_over_by_a_scan_of_another(
+    tree, capture
+):
+    """B1. A warning made outside any scan, for root A, waits for the scan of root A.
+    The next scan to begin a pass took over every one of them, so a scan of root B
+    held A's receipt, and the scan of A, finding nothing waiting, was told a second
+    time. A is told once in all, and B's receipts hold nothing of A's."""
+    other = _another_root(tree)
+    _ruleless_lock(tree)
+    AshLock.load(tree)
+    assert len(_ruleless_notices(capture)) == 1
+    elsewhere = _scan_context(other)
+    _pass(elsewhere)
+    assert len(_ruleless_notices(capture)) == 2
+    with ash_lock.scan_scope(elsewhere.scan_id):
+        was_held = not ash_lock.scan_receipts().first_time(
+            RULELESS, _ruleless_key(tree)
+        )
+    assert not was_held, "the other root's scan took over the first root's receipt"
+    _pass(_scan_context(tree))
+    assert len(_ruleless_notices(capture)) == 2
+
+
+def test_a_warning_made_for_a_root_is_adopted_by_its_scan_and_said_once(tree, capture):
+    """B1 control. The warning made for root A before its scan began is that
+    scan's own: its passes find it said, and say nothing more."""
+    _ruleless_lock(tree)
+    AshLock.load(tree)
+    context = _scan_context(tree)
+    _pass(context)
+    _pass(context)
+    assert len(_ruleless_notices(capture)) == 1
+
+
+def test_a_scan_that_comes_back_after_eviction_takes_no_other_roots_warning(
+    tree, capture
+):
+    """B1. A scan the receipts had forgotten (the oldest of more than
+    MAX_SCANS_REMEMBERED) is new again when it returns. It took over everything
+    waiting, another root's warning included, and the scan that owned that warning
+    was told again. It is told again itself, and takes over nothing that is not
+    its own."""
+    other = _another_root(tree)
+    _ruleless_lock(tree)
+    returning = _scan_context(tree)
+    with ash_lock.scan_scope(returning.scan_id):
+        pass
+    for number in range(ash_lock.MAX_SCANS_REMEMBERED):
+        with ash_lock.scan_scope(f"later-scan-{number}"):
+            pass
+    AshLock.load(other)
+    assert len(_ruleless_notices(capture)) == 1
+    _pass(returning)
+    assert len(_ruleless_notices(capture)) == 2
+    with ash_lock.scan_scope(returning.scan_id):
+        took = not ash_lock.scan_receipts().first_time(RULELESS, _ruleless_key(other))
+    assert not took, "the returning scan took over the other root's receipt"
+    _pass(_scan_context(other))
+    assert len(_ruleless_notices(capture)) == 2
+
+
+def test_a_broken_lock_is_reported_again_to_the_next_scan(tree, capture):
+    """B2. An MCP server runs scan after scan in one process. The broken-lock
+    notice was kept for the life of the process, so the second scan of a tree with
+    a broken lock got its symbol-suppressed findings back with no word of why."""
+    _write_lock(tree, "{ not json")
+    _pass(_scan_context(tree))
+    _pass(_scan_context(tree))
+    assert len(_notices_saying(capture, "Symbol suppressions do not apply")) == 2
+
+
+def test_the_passes_of_one_scan_report_a_broken_lock_once(tree, capture):
+    """B2 control. Each scanner's pass and the merged pass of one scan share its
+    receipts: the broken lock is reported once for that scan."""
+    _write_lock(tree, "{ not json")
+    context = _scan_context(tree)
+    for _ in range(3):
+        _pass(context)
+    assert len(_notices_saying(capture, "Symbol suppressions do not apply")) == 1
+
+
+def test_a_legacy_lock_is_reported_again_to_the_next_scan(tree, capture):
+    """B2. The legacy-path notice was kept for the life of the process, so only
+    the first scan in a server was told to move the lock."""
+    _legacy_lock(tree)
+    _pass(_scan_context(tree))
+    _pass(_scan_context(tree))
+    assert len(_notices_saying(capture, "is deprecated since v3.9")) == 2
+
+
+def test_the_passes_of_one_scan_report_a_legacy_lock_once(tree, capture):
+    """B2 control. The passes of one scan load the lock again and again; the
+    legacy-path notice is still said once for the scan."""
+    _legacy_lock(tree)
+    context = _scan_context(tree)
+    for _ in range(3):
+        _pass(context)
+    assert len(_notices_saying(capture, "is deprecated since v3.9")) == 1
+
+
 def test_a_lock_with_no_scopes_is_valid_and_quiet(tree, capture):
     document = with_value_at(_document(tree), "/files/src~1b.py/scopes", [])
     _write_lock(tree, json_text(document))

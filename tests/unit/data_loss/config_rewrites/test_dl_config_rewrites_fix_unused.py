@@ -356,3 +356,78 @@ def test_a_report_of_a_scan_that_evaluated_no_suppression_comments_nothing_out(
     content, fixed, _ = _fix(cfg)
     assert fixed == []
     assert content.encode("utf-8") == before
+
+
+# One suppression in force and a twin of it that sets a scope: the same path and
+# rule, told apart only by the scope the id of each ends with.
+TWINS_CONFIG = (
+    "project_name: twins\n"
+    "global_settings:\n"
+    "  suppressions:\n"
+    "    - path: t/*.py\n"
+    "      rule_id: SECRET-AWS-ACCESS-KEY\n"
+    "      reason: used unscoped entry\n"
+    "    - path: t/*.py\n"
+    "      rule_id: SECRET-AWS-ACCESS-KEY\n"
+    "      reason: unused resource scope\n"
+    "      scope:\n"
+    "        resource_id: Stack/Thing/Resource\n"
+)
+# The report's entry for the scoped twin, as a scan of this version writes it.
+UNUSED_SCOPED_TWIN = {
+    "path": "t/*.py",
+    "rule_id": "SECRET-AWS-ACCESS-KEY",
+    "reason": "unused resource scope",
+    "scope": {"resource_id": "Stack/Thing/Resource"},
+}
+
+
+def _twins_report(entries):
+    return {
+        "summary": {
+            "total_suppressions": 2,
+            "used_suppressions": 2 - len(entries),
+            "unused_suppressions": len(entries),
+        },
+        "unused_suppressions": entries,
+    }
+
+
+def test_a_report_with_no_scope_never_comments_out_the_used_entry(
+    tmp_path, report_path
+):
+    """B3. The id the fixer rebuilds from a report entry ends with the entry's
+    scope. A report that lists the scoped twin without it names the used, unscoped
+    entry, so the fixer comments that one out and leaves the entry the report
+    meant in force. A report an earlier ASH version wrote, a cached CI artifact
+    or one cut down by hand has no scope: the fixer refuses it, naming scope, and
+    the entry in force stays as written."""
+    config = tmp_path / ".ash.yaml"
+    write_text(config, TWINS_CONFIG)
+    before = config.read_bytes()
+    listed = dict(UNUSED_SCOPED_TWIN)
+    del listed["scope"]
+    _write_report(report_path, _twins_report([listed]))
+    with pytest.raises(UnusedSuppressionsNotEditable, match="scope"):
+        ConfigLinter.fix_unused_suppressions(config, report_path=report_path)
+    assert config.read_bytes() == before
+    settings = yaml.safe_load(config.read_bytes())["global_settings"]
+    assert settings["suppressions"][0]["reason"] == "used unscoped entry"
+
+
+def test_a_report_that_carries_the_scope_comments_out_only_the_scoped_twin(
+    tmp_path, report_path
+):
+    """B3 control. The same config and a report written with the scope: the fixer
+    comments out the scoped twin the report lists and keeps the used entry."""
+    config = tmp_path / ".ash.yaml"
+    write_text(config, TWINS_CONFIG)
+    _write_report(report_path, _twins_report([UNUSED_SCOPED_TWIN]))
+    content, fixed, _ = ConfigLinter.fix_unused_suppressions(
+        config, report_path=report_path
+    )
+    assert content is not None, fixed
+    assert [issue.path for issue in fixed] == ["global_settings.suppressions[1]"]
+    lines = content.splitlines()
+    assert "      reason: used unscoped entry" in lines
+    assert not any(line.strip() == "reason: unused resource scope" for line in lines)
