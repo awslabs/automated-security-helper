@@ -19,12 +19,16 @@ A claim that results were left out is never read as no claim because of what sit
 beside it. The count is read before the rest of the record is validated: a record
 that does not validate keeps the count (and the count read, when it is one), without
 its changes and elements, and a count that is not a count grades the row the same
-way with the code's default sentence and keeps no record. A record may leave out
-more results than it read (cdk-nag counts the results it read by violation and
-those it left out by construct): it is kept like any other, and where its changes
+way with the code's default sentence and keeps no record. A plugin whose record
+cannot be read at all (its property raises) is graded that way too. A record may
+leave out more results than it read (cdk-nag counts the results it read by violation
+and those it left out by construct): it is kept like any other, and where its changes
 say what was left out, its sentence counts the larger of the two as what the tool
-reported. The record keeps only the actions, codes, pointers and rule ids ASH
-writes, so no string the plugin chose reaches the row or its dump.
+reported. When the changes the row keeps do not add up to the count of results left
+out, the sentence is the code's default one, which claims no number: it never says
+fewer were lost than the record holds. The record keeps only the actions, codes,
+pointers and rule ids ASH writes, so no string the plugin chose reaches the row or
+its dump.
 
 The text, Markdown and HTML reports list one line per scanner, whatever its
 status, under "Scanner output ASH could not read". Repairs are not listed.
@@ -40,6 +44,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -585,6 +590,114 @@ class TestAClaimThatResultsWereLeftOutIsNeverReadAsNoClaim:
         assert row.status == ScannerStatus.PASSED, (row.status, row.errors)
         assert row.output_left_out is None
         assert row.error_reason_code is None
+
+
+class TestAPluginWhoseRecordCannotBeRead:
+    """The executor reads the plugin's record after ``scan()`` returns, outside the guard
+    that grades the result. A plugin whose ``output_ingest_record`` raised made every row
+    of its scanner give way to one failure container, and an ``AttributeError`` raised
+    inside the property was read as a plugin with no record, so a claim that results were
+    lost went unsaid. Either way the row is graded as one with a claim no record can
+    hold: ERROR with the code's default sentence, no record, and nothing the plugin
+    raised with."""
+
+    @pytest.mark.parametrize(
+        "error",
+        [RuntimeError("the record is broken"), AttributeError("no summary")],
+        ids=["a-runtime-error", "an-attribute-error"],
+    )
+    def test_a_record_that_raises_grades_the_row_as_a_claim_no_record_can_hold(
+        self, tmp_path, monkeypatch, error
+    ):
+        def raises(plugin):
+            raise error
+
+        monkeypatch.setattr(CfnNagScanner, "output_ingest_record", property(raises))
+
+        row = _row(tmp_path, monkeypatch, CLEAN)
+
+        assert row.status == ScannerStatus.ERROR, (row.status, row.errors)
+        assert row.error_reason_code == ReasonCode.OUTPUT_LEFT_OUT
+        assert row.error_reason == DEFAULT_SENTENCE
+        assert row.output_left_out is None
+        assert str(error) not in _what_the_record_added(row)
+
+    @pytest.mark.parametrize(
+        "plugin", [SimpleNamespace(), object()], ids=["a-namespace", "a-bare-object"]
+    )
+    def test_control_a_plugin_that_keeps_no_record_makes_no_claim(self, plugin):
+        claim = scanner_executor._output_ingest_record(plugin)
+
+        assert claim == scanner_executor._OutputClaim()
+
+
+class TestTheSentenceNeverSaysLessThanTheRecordHolds:
+    """The sentence of a row is built from the changes the executor keeps of a plugin's
+    record, and the count of results left out is read apart from them, first. A change
+    the executor does not keep (a count that is not a whole number, more kinds than are
+    kept) left the sentence telling a smaller number than the record holds, which is the
+    loss this reason exists to say. When the kept changes do not add up to the count,
+    the row shows the code's default sentence, which claims no number."""
+
+    def test_a_change_that_cannot_be_kept_leaves_the_default_sentence(
+        self, tmp_path, monkeypatch
+    ):
+        plain = {
+            "results_read": 10,
+            "left_out": 5,
+            "changes": [
+                {"action": "left_out", "code": "result_unreadable:missing", "count": 3},
+                {"action": "left_out", "code": "result_unreadable:enum", "count": 2.0},
+            ],
+        }
+
+        row = _row(tmp_path, monkeypatch, CLEAN, plain_record=plain)
+
+        assert row.status == ScannerStatus.ERROR, (row.status, row.errors)
+        record = row.output_left_out
+        assert record is not None
+        assert (record.left_out, record.results_read) == (5, 10)
+        assert record.sentence == DEFAULT_SENTENCE
+        assert row.error_reason == DEFAULT_SENTENCE
+
+    def test_more_kinds_of_change_than_are_kept_leave_the_default_sentence(
+        self, tmp_path, monkeypatch
+    ):
+        plain = {
+            "results_read": 100,
+            "left_out": 60,
+            "changes": [
+                {"action": "left_out", "code": f"kind_{n}", "count": 1}
+                for n in range(60)
+            ],
+        }
+
+        row = _row(tmp_path, monkeypatch, CLEAN, plain_record=plain)
+
+        record = row.output_left_out
+        assert record is not None
+        assert (record.left_out, len(record.changes)) == (60, 50)
+        assert record.sentence == DEFAULT_SENTENCE
+        assert row.error_reason == DEFAULT_SENTENCE
+
+    def test_control_changes_that_add_up_to_the_count_are_told(
+        self, tmp_path, monkeypatch
+    ):
+        plain = {
+            "results_read": 10,
+            "left_out": 5,
+            "changes": [
+                {"action": "left_out", "code": "result_unreadable:missing", "count": 3},
+                {"action": "left_out", "code": "result_unreadable:enum", "count": 2},
+            ],
+        }
+
+        row = _row(tmp_path, monkeypatch, CLEAN, plain_record=plain)
+
+        assert row.error_reason == (
+            "ASH left out 5 of the 10 results its tool reported, which it could not "
+            "read (a required field missing, a value the schema does not allow)."
+        )
 
 
 class TestARecordKeepsOnlyWhatAnIngestRecordWrites:
