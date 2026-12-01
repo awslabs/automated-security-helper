@@ -646,7 +646,10 @@ allows, scans:
   see [Deploy ASH on AWS](deploy-on-aws.md#before).
 - `ash_plugin_modules` may add only ASH's own plugin modules and modules installed outside
   every git checkout and the scanned directory, and never the AWS, Dependency-Check,
-  ggshield, KICS, Kingfisher or Snyk plugin modules, or a module inside one.
+  ggshield, KICS, Kingfisher or Snyk plugin modules, or a module inside one, unless the
+  server's own list names the module or its package. A module whose file an MCP client
+  delivered is refused too, even when that file sits outside every git checkout and the
+  scanned directory.
 
 Any other sandbox grant a delivered file asks for, such as a `read_path_scanners`,
 `env_scanners` or `environment` entry the server's settings lack, is refused the same

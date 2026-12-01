@@ -706,7 +706,9 @@ Out of scope:
   `ash_ggshield_plugins`, `ash_kics_plugins`, `ash_kingfisher_plugins` and
   `ash_snyk_plugins`, are not imported from such a file at all, because their
   plugins send findings, source or other data off the host, in some cases with the
-  operator's credentials, or hold sends that ASH turns off.
+  operator's credentials, or hold sends that ASH turns off. The exception is a module
+  that the operator's own list names, or whose package it names: ASH keeps the file's
+  entry for it.
   A virtualenv kept inside any git checkout counts as inside it, so a repository's
   config can't import plugins installed there; the warning names the checkout.
   Name such plugins with `--ash-plugin-modules` instead.

@@ -31,11 +31,12 @@ the defaults, resolves. A ``patch`` op is refused whatever it writes.
 ``/sandbox`` and ``/ash_plugin_modules`` are not checked here. For a
 client-delivered file both are already restrict-only: ``sandbox_grants`` keeps
 its grants out and lets its mode only turn the sandbox on, and
-``plugin_module_trust`` keeps only installed modules outside the scanned tree and
-outside every git checkout (a virtualenv inside a checkout counts as inside), and
-none of the packages that send data off the host or hold sends that ASH turns off
-(``plugin_module_trust.OFF_HOST_PLUGIN_SENDS``). Refusing them as well would refuse
-a file that tightens the sandbox.
+``plugin_module_trust`` lets its module list add a module the trusted list does
+not name only when ``refusal_reason`` accepts it, and never a module of a package
+that sends data off the host or holds sends that ASH turns off
+(``plugin_module_trust.OFF_HOST_PLUGIN_SENDS``) unless the trusted list names the
+module or its package (``_widenings`` has the whole rule). Refusing them as well
+would refuse a file that tightens the sandbox.
 
 The rules are a ``ClientConfigRules``: the policy and the trusted config it came
 from. The MCP tools pass the session's, taken from the registered profile the
@@ -1214,13 +1215,10 @@ def _widenings(
     of its own for a delivered file. ``sandbox_grants`` keeps the sandbox equal to
     or tighter than the trusted base's. ``plugin_module_trust`` lets a delivered
     module list add a module the trusted list does not name only when
-    ``refusal_reason`` accepts it (it is importable, and is inside ASH's own
-    package or outside the scanned tree, every git checkout and any file a client
-    delivered), and never a module of an off-host package
+    ``refusal_reason`` accepts it, and never a module of an off-host package
     (``OFF_HOST_PLUGIN_SENDS``) that the trusted list names neither as the module
-    nor as its package. A value beyond a limit used to be dropped by those limits
-    with only a log line; it is now a denial, so the file is refused like any
-    other that sets a denied field.
+    nor as its package. A value beyond a limit is a denial, so the file is refused
+    like any other that sets a denied field.
 
     Each reason is returned to the client that delivered ``document``. It names each
     refused entry of ``network_scanners``, ``extra_read_paths``,
