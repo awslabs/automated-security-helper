@@ -438,6 +438,11 @@
   written. They still warn about an absolute path under the scan root, one that names
   something in it, one with a `.` or `..` component, and `/`, and the warning now says
   the path matches nothing in the scan root.
+- When the semgrep on PATH does not satisfy the scanner's version constraint, the reason
+  ASH records no longer suggests installing uv where that does not help. In offline mode
+  it says ASH installs nothing and gives the `uv tool install` command to run before
+  going offline; with a uv present, whose own probe or install of semgrep failed, it
+  gives that command. With no uv it still suggests installing one.
 
 ## v3.8.0 (2026-11-12)
 
