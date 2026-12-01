@@ -40,7 +40,11 @@ plugin's segment, under another spelling of a section's name. A message names th
 key as the file wrote it. A plugin's section that the configuration does not
 declare is walked only for a scanner ASH ships whose manifest gives it no typed
 section, read as that scanner's own config class (:func:`field_at`,
-:func:`entry_places`). Any other (no shipped manifest, an off-host package, classes
+:func:`entry_places`), and only by the loader's fold of a file, its as-written
+view and lint. The removal check walks none, since reading one imports the
+scanner's plugin module, which a document an MCP client writes must not cause: an
+old spelling in such a section is left to the plugin's model, as in a section that
+is not walked at all. Any other (no shipped manifest, an off-host package, classes
 that do not import or disagree, a key with a type word or other punctuation) is not
 walked: an old spelling in it is not respelled, said or refused here, the plugin's
 model renames it (silently from the removal release), and lint does not report it.
@@ -314,10 +318,12 @@ def _known_plugin_field(name: str) -> Optional[_Field]:
     ``config`` names whose ``options`` are the manifest's options model. Found once
     for each name, a failure too, and whatever the import raises: a plugin that
     cannot be read is not walked. Reading it imports the scanner's plugin module,
-    which registers the scanner there. The registration enables nothing: a scan
-    (``plugins.loader.scan_plugin_filter``) and ``ash dependencies install`` both
-    leave the scanner out unless the configuration names its module in
-    ``ash_plugin_modules``.
+    which registers the scanner there. The loader's fold of a file, its as-written
+    view and lint ask for it (``field_at``'s ``known_plugins``); the check of a
+    document a client writes (``refuse_removed_spellings``) and a denial do not.
+    The registration enables nothing: a scan (``plugins.loader.scan_plugin_filter``)
+    and ``ash dependencies install`` both leave the scanner out unless the
+    configuration names its module in ``ash_plugin_modules``.
     """
     index = _index()
     if name not in index.known_plugin_fields:
@@ -410,7 +416,7 @@ def field_at(
     names a field, the one shipped scanner whose manifest gives it no typed section
     and whose name folds to the same name (``_known_plugin_field``). Reading that
     section imports the scanner's plugin module, so a reader that must import no
-    plugin, a denial, leaves the flag off.
+    plugin, a denial or the check of a document a client wrote, leaves the flag off.
     """
     fields = _field_map(model)
     field = fields.get(segment)
@@ -637,6 +643,12 @@ class _Fold:
     check it. Unchecked, it renames and nothing else, keeping the canonical key
     where both are written: the view of a file as it was written (its
     environment references) pairs with the folded data key for key.
+
+    ``known_plugins`` is whether a section of a scanner ASH ships whose manifest
+    gives it no typed one is read as the scanner's own config class
+    (``field_at``), which imports its module: the loader's fold of a file and its
+    as-written view read it, and they agree, and the check of a document a client
+    wrote does not.
     """
 
     def __init__(
@@ -646,12 +658,15 @@ class _Fold:
         version: Optional[str] = None,
         removal_only: bool = False,
         by_hand: bool = False,
+        *,
+        known_plugins: bool,
     ) -> None:
         self.root = root
         self.source = source
         self.version = version
         self.removal_only = removal_only
         self.by_hand = by_hand
+        self.known_plugins = known_plugins
         self.lines: Dict[Tuple[str, str, str], str] = {}
         #: Each lone old key renamed, with the mapping that holds it.
         self.renamed: List[KeySpelling] = []
@@ -682,9 +697,10 @@ class _Fold:
         recorded. A key is read as the field it names the way the loader reads it
         (``field_at``): under the field's name or another spelling of it, under the
         ``-``/``_`` twin of one, which the merge reads as the same key, and, in a
-        plugin's segment, as the section it names under another spelling or as the
-        section of a shipped scanner that has no typed one. ``place`` and ``path``
-        keep the key as the file wrote it. The same object when nothing changes."""
+        plugin's segment, as the section it names under another spelling or, when
+        the fold reads plugins, as the section of a shipped scanner that has no
+        typed one. ``place`` and ``path`` keep the key as the file wrote it. The
+        same object when nothing changes."""
         folded = mapping
         for row in rows_for(model):
             for old in row.old:
@@ -693,7 +709,7 @@ class _Fold:
         updated: Optional[Dict[Any, Any]] = None
         for key, value in folded.items():
             found = (
-                field_at(model, key, known_plugins=True)
+                field_at(model, key, known_plugins=self.known_plugins)
                 if isinstance(key, str)
                 else None
             )
@@ -841,7 +857,7 @@ class _Fold:
         self, shape: Shape, segment: str, place: str
     ) -> Tuple[str, Optional[Shape]]:
         if shape.kind == "model":
-            found = field_at(shape.model, segment, known_plugins=True)
+            found = field_at(shape.model, segment, known_plugins=self.known_plugins)
             if found is None:
                 return segment, None
             field, matched = found
@@ -896,6 +912,7 @@ def fold_spellings(
         source,
         version,
         by_hand=by_hand,
+        known_plugins=True,
     )
     folded = fold.document(document)
     return FoldedDocument(folded, tuple(fold.lines.values()), tuple(fold.renamed))
@@ -909,9 +926,14 @@ def fold_written_spellings(
 
     For a view of a file that must pair with the folded data key for key (the
     file as written, with its environment references). Where both spellings are
-    written the canonical key stays, as in the folded data.
+    written the canonical key stays, as in the folded data. It reads a plugin's
+    section as :func:`fold_spellings` does, so the two documents keep the same
+    keys.
     """
-    return _Fold(model if model is not None else _root_model()).document(document)
+    return _Fold(
+        model if model is not None else _root_model(),
+        known_plugins=True,
+    ).document(document)
 
 
 def refuse_removed_spellings(
@@ -932,12 +954,19 @@ def refuse_removed_spellings(
     only checks. ``document`` is not changed and the reader goes on with it as it
     is, so nothing is said for a spelling that is still live, and a document that
     writes both spellings is left to the models, which refuse it.
+
+    It imports no plugin module. A client writes some of these documents, and
+    importing a plugin registers it in the process-wide plugin manager, so the
+    section of a scanner ASH ships whose manifest gives it no typed one is not
+    read as the scanner's own config class here, as the loader's fold and lint read
+    it: an old spelling in such a section is left to the plugin's model.
     """
     _Fold(
         model if model is not None else _root_model(),
         source,
         version,
         removal_only=True,
+        known_plugins=False,
     ).document(document)
 
 
