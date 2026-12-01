@@ -578,7 +578,7 @@ than the server's own:
   `scanners` and `ignore_unfixed`
 - options that limit how much a scanner reads or reports, or that turn on its own network
   calls, such as ferret-scan's `finding_limit` and `recursive`, gitleaks'
-  `max_target_megabytes`, and zizmor's `online_audits`
+  `max_target_megabytes`, guarddog's `verify`, and zizmor's `online_audits`
 - any scanner's `offline` option
 - options that name a scanner's own config file or another file or program its tool reads:
   every scanner's `config_file`, and others such as trivy's `ignore_file`, gitleaks'
@@ -587,6 +587,8 @@ than the server's own:
   opengrep's `version` and `sha256`
 - any setting of the reporters that send findings off the host, `aws-security-hub`,
   `bedrock-summary-reporter`, `cloudwatch-logs`, and `s3`, their `enabled` included
+- any setting of the scanners that send data off the host, such as `dependency-check`,
+  `ggshield`, `kics`, and `kingfisher`, their `enabled` included
 - the `gitlab-sast` reporter's `exclude_suppressed`, which leaves suppressed findings out of
   its report
 
@@ -596,6 +598,10 @@ shows it. `validate_config` reports each such field as an error of type
 `denied_by_runtime_policy`; for `config_content`, only when a remote client calls it. A
 delivered workspace whose project config sets one fails to resolve. To scan, the client removes
 those fields and delivers the config again.
+
+ASH always denies the whole sections of the reporters and scanners that send data off the
+host: a `denied_paths` list of the server's own cannot lift them, with
+`replace_default_denied_paths` set or not.
 
 A delivered config cannot turn a reporter that sends findings off the host on or off. Its
 `enabled: false` for one of the four is not refused, but it has no effect: each runs as the

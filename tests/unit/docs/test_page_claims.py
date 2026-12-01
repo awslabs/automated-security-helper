@@ -789,6 +789,44 @@ _DENIED_INTRO = (
     "value other than the server's own:"
 )
 
+#: mcp-server.md, the paragraph after the list: what each scanner whose whole section
+#: ASH always denies can send, in the terms of the comment above
+#: ``ALWAYS_DENIED_PATHS`` (config/ash_config.py), and the values of
+#: ``tool_config_trust.TIGHTENING_VALUES``, which a delivered config may still write.
+_WHAT_THE_SCANNERS_SEND = (
+    "The scanners can send the scanned source (`snyk-code`, and `ggshield`, which "
+    "sends each file's content to the GitGuardian API), dependency lists "
+    "(`npm-audit`), package lookups (`dependency-check`), candidate secrets "
+    "(`detect-secrets`, and `kingfisher` in an online scan with validation on), usage "
+    "metrics (`semgrep` and `opengrep`), and usage data (`trivy` and `trivy-repo`). "
+    "`zizmor`'s online audits call the GitHub API with the token in ASH's "
+    "environment. `kics` makes three requests of its own, which ASH turns off, so for "
+    "`kics` the denial is a second layer."
+)
+_THE_TIGHTENING_VALUES = (
+    "A delivered config can still set `metrics: off` for `opengrep` and `semgrep`, and "
+    "`disable_telemetry: true` for `trivy` and `trivy-repo`, because each of those "
+    "values only stops a send."
+)
+
+#: The scanners mcp-server.md names as sending data off the host: every scanner whose
+#: whole section is in ``ALWAYS_DENIED_PATHS``. The test below compares the two, so a
+#: scanner added to one and not the other fails there.
+_OFF_HOST_SCANNERS = (
+    "dependency-check",
+    "detect-secrets",
+    "ggshield",
+    "kics",
+    "kingfisher",
+    "npm-audit",
+    "opengrep",
+    "semgrep",
+    "snyk-code",
+    "trivy",
+    "trivy-repo",
+    "zizmor",
+)
+
 #: Each item of mcp-server.md's list, as written, with the fields it names as JSON
 #: pointers. Items that name an option for every scanner ("any scanner's ``offline``
 #: option") get the shipped scanners that have it, in the test.
@@ -863,17 +901,16 @@ _DENIED_ITEMS: Dict[str, Tuple[str, ...]] = {
         "/reporters/s3/options/key_prefix",
         "/reporters/s3/options/max_retries",
     ),
-    "any setting of the scanners that send data off the host, such as "
-    "`dependency-check`, `ggshield`, `kics`, and `kingfisher`, their `enabled` "
-    "included": (
-        "/scanners/dependency-check/enabled",
-        "/scanners/dependency-check/options/scan_timeout",
-        "/scanners/ggshield/enabled",
-        "/scanners/ggshield/options/scan_timeout",
-        "/scanners/kics/enabled",
-        "/scanners/kics/options/scan_timeout",
-        "/scanners/kingfisher/enabled",
-        "/scanners/kingfisher/options/scan_timeout",
+    "any setting of the scanners that send data off the host, `dependency-check`, "
+    "`detect-secrets`, `ggshield`, `kics`, `kingfisher`, `npm-audit`, `opengrep`, "
+    "`semgrep`, `snyk-code`, `trivy`, `trivy-repo`, and `zizmor`, their `enabled` "
+    "included": tuple(
+        pointer
+        for name in _OFF_HOST_SCANNERS
+        for pointer in (
+            f"/scanners/{name}/enabled",
+            f"/scanners/{name}/options/scan_timeout",
+        )
     ),
     "the `gitlab-sast` reporter's `exclude_suppressed`, which leaves suppressed findings "
     "out of its report": ("/reporters/gitlab-sast/options/exclude_suppressed",),
@@ -890,11 +927,6 @@ _OFF_HOST_REPORTERS = (
     "s3",
 )
 
-#: The scanners mcp-server.md names as examples of those that send data off the host.
-#: The default policy denies the whole section of each, and of every other scanner that
-#: sends data off the host.
-_OFF_HOST_SCANNERS = ("dependency-check", "ggshield", "kics", "kingfisher")
-
 
 def _client_value(field: str) -> Any:
     """A value for ``field`` that no trusted config has.
@@ -908,6 +940,25 @@ def _client_value(field: str) -> Any:
         if field.rsplit("/", 1)[-1] in ("enabled", "exclude_suppressed")
         else "client-value"
     )
+
+
+def _a_value_the_server_lacks(trusted: Any, field: str) -> Any:
+    """``_client_value(field)``, except for the ``enabled`` of a scanner.
+
+    A delivered value equal to the server's is accepted, so ``true`` is refused only
+    where the trusted config does not hold it. A built-in scanner's ``enabled`` is on
+    in the trusted config everywhere but Windows, where opengrep and semgrep are off
+    by default. The value that is refused on every platform is the opposite of the
+    server's, and ``true`` for a plugin the trusted config has no section for, since
+    that differs from nothing.
+    """
+    segments = field.strip("/").split("/")
+    if len(segments) == 3 and segments[0] == "scanners" and segments[2] == "enabled":
+        section = trusted.get_plugin_config("scanner", segments[1])
+        held = section.get("enabled") if isinstance(section, dict) else None
+        if isinstance(held, bool):
+            return not held
+    return _client_value(field)
 
 
 @pytest.mark.unit
@@ -927,14 +978,19 @@ def test_a_delivered_config_may_not_set_any_option_the_mcp_page_lists(
     server's own value for a gate setting is accepted, since only a different value is
     refused.
 
-    The list names every setting of the reporters that send findings off the host, and,
-    as examples, of the scanners that send data off the host (dependency-check, ggshield,
-    kics and kingfisher), their ``enabled`` included, and guarddog's ``verify``, which
-    downloads the packages a manifest names, among the options that turn on a scanner's
-    own network calls. The sentence after the list says ASH always denies the whole
-    sections of those reporters and scanners, whatever ``denied_paths`` list the
-    server's config holds: each section is in ``ALWAYS_DENIED_PATHS``, and a list that
-    replaces the defaults has it too.
+    The list names every setting of the reporters that send findings off the host, and
+    of every scanner whose whole section is in ``ALWAYS_DENIED_PATHS`` (the test
+    compares the names on the page with that tuple), their ``enabled`` included, and
+    guarddog's ``verify``, which downloads the packages a manifest names, among the
+    options that turn on a scanner's own network calls. A scanner's ``enabled`` is
+    written with the opposite of the server's value (``_a_value_the_server_lacks``),
+    since a value equal to the server's is accepted. The paragraph after the list says
+    ASH always denies the whole sections of those reporters and scanners, whatever
+    ``denied_paths`` list the server's config holds: each section is in
+    ``ALWAYS_DENIED_PATHS``, and a list that replaces the defaults has it too. It says
+    what each scanner can send in the terms of the comment above
+    ``ALWAYS_DENIED_PATHS``, and the values of ``TIGHTENING_VALUES`` a delivered config
+    may still write (the next test).
     """
     assert_on_page(MCP_SERVER, _DENIED_INTRO)
     for item in _DENIED_ITEMS:
@@ -950,8 +1006,14 @@ def test_a_delivered_config_may_not_set_any_option_the_mcp_page_lists(
         "every setting of the reporters that send findings off the host "
         "(`aws-security-hub`, `bedrock-summary-reporter`, `cloudwatch-logs`, and `s3`), "
         "their `enabled` included, every setting of the scanners that send data off the "
-        "host, such as `dependency-check`, `ggshield`, `kics`, and `kingfisher`, their "
-        "`enabled` included, and the `gitlab-sast` reporter's `exclude_suppressed`;",
+        "host (`dependency-check`, `detect-secrets`, `ggshield`, `kics`, `kingfisher`, "
+        "`npm-audit`, `opengrep`, `semgrep`, `snyk-code`, `trivy`, `trivy-repo`, and "
+        "`zizmor`), their `enabled` included, and the `gitlab-sast` reporter's "
+        "`exclude_suppressed`;",
+    )
+    assert_on_page(
+        TRUST_MODEL,
+        "What a delivered config cannot set lists them and says what each scanner sends.",
     )
     assert_on_page(
         TRUST_MODEL,
@@ -963,6 +1025,16 @@ def test_a_delivered_config_may_not_set_any_option_the_mcp_page_lists(
         "ASH always denies the whole sections of the reporters and scanners that send "
         "data off the host: a `denied_paths` list of the server's own cannot lift them, "
         "with `replace_default_denied_paths` set or not.",
+    )
+    assert_on_page(MCP_SERVER, _WHAT_THE_SCANNERS_SEND)
+    unnamed = [
+        name
+        for name in _OFF_HOST_SCANNERS
+        if f"`{name}`" not in _WHAT_THE_SCANNERS_SEND
+    ]
+    assert not unnamed, (
+        f"the paragraph on what the scanners send leaves out {unnamed}, which "
+        "_OFF_HOST_SCANNERS lists"
     )
 
     from automated_security_helper.config.client_config_policy import (
@@ -990,7 +1062,11 @@ def test_a_delivered_config_may_not_set_any_option_the_mcp_page_lists(
         for option in _EVERY_SCANNERS_OPTION
         if option in options
     ]
-    allowed = [f for f in fields if not refused(_document_setting(f, _client_value(f)))]
+    allowed = [
+        f
+        for f in fields
+        if not refused(_document_setting(f, _a_value_the_server_lacks(trusted, f)))
+    ]
     assert not allowed, (
         f"{MCP_SERVER} says a delivered config may not set these, and the default "
         f"policy lets it: {allowed}"
@@ -1034,6 +1110,246 @@ def test_a_delivered_config_may_not_set_any_option_the_mcp_page_lists(
     ):
         assert section in ALWAYS_DENIED_PATHS, section
         assert section in own_list.denied_paths, section
+
+    # And the other way round: every scanner whose whole section is always denied is
+    # one the page names, so a scanner added to ALWAYS_DENIED_PATHS fails here.
+    always_scanners = sorted(
+        match.group(1)
+        for entry in ALWAYS_DENIED_PATHS
+        if (match := re.fullmatch(r"/scanners/([^/*]+)/\*\*", entry))
+    )
+    assert always_scanners == sorted(_OFF_HOST_SCANNERS), (
+        f"ALWAYS_DENIED_PATHS holds the whole sections of {always_scanners}, and "
+        f"{MCP_SERVER} names {sorted(_OFF_HOST_SCANNERS)}"
+    )
+
+
+@pytest.mark.unit
+def test_a_delivered_config_may_still_set_the_values_that_only_stop_a_scanner_sending(
+    tmp_path: Path,
+) -> None:
+    """mcp-server.md (What a delivered config cannot set), the paragraph on the
+    scanners whose whole section ASH always denies.
+
+    ``tool_config_trust.TIGHTENING_VALUES`` lists four values that only stop a tool
+    sending usage data: ``metrics: off`` for opengrep and semgrep, and
+    ``disable_telemetry: true`` for trivy and trivy-repo. A delivered file that writes
+    one is not refused, though the whole section of each scanner is denied; any other
+    ``metrics`` value of opengrep or semgrep is. The paragraph names those four and no
+    other pair, and ``sorted(TIGHTENING_VALUES)`` has to equal them.
+
+    The first pair is also held by test_a_delivered_metrics_off_is_accepted_and_on_is_refused
+    in tests/unit/config/test_denied_paths_edits.py, and the comparison of the value as
+    JSON by tests/unit/config/test_client_config_policy_tightening_membership_is_compared_as_json.py.
+    """
+    from automated_security_helper.config import client_config_policy as ccp
+    from automated_security_helper.config.ash_config import AshConfig
+    from automated_security_helper.config.tool_config_trust import TIGHTENING_VALUES
+
+    assert_on_page(MCP_SERVER, _THE_TIGHTENING_VALUES)
+    assert sorted(TIGHTENING_VALUES) == [
+        ("opengrep", "metrics"),
+        ("semgrep", "metrics"),
+        ("trivy", "disable_telemetry"),
+        ("trivy-repo", "disable_telemetry"),
+    ]
+
+    rules = ccp.rules_from(AshConfig())
+
+    def refused_for(scanner: str, option: str, value: Any) -> List[str]:
+        """The fields a delivered file that sets one option is refused for."""
+        document = {"scanners": {scanner: {"options": {option: value}}}}
+        found = ccp.client_file_denials(
+            {tmp_path / "delivered.yaml": document},
+            rules,
+            scanned_root=tmp_path,
+            all_delivered=True,
+        )
+        return [denial.key for _, denials in found for denial in denials]
+
+    for (scanner, option), values in sorted(TIGHTENING_VALUES.items()):
+        for value in values:
+            assert refused_for(scanner, option, value) == [], (scanner, option, value)
+    for scanner in ("opengrep", "semgrep"):
+        assert refused_for(scanner, "metrics", "on") == [
+            f"scanners.{scanner}.options.metrics"
+        ]
+    # The control: any other option of each of the four sections is still denied.
+    for scanner in ("opengrep", "semgrep", "trivy", "trivy-repo"):
+        assert f"scanners.{scanner}.options.scan_timeout" in refused_for(
+            scanner, "scan_timeout", "client-value"
+        )
+
+
+_A_LIST_OF_THE_SERVERS_OWN = (
+    "A list of your own is added to the default list, so a default entry it leaves "
+    "out still applies. When the list holds some default entries and leaves others "
+    "out, ASH logs a warning that names the ones it leaves out. To use your list "
+    "exactly as written, set `replace_default_denied_paths: true` beside it. Each "
+    "default entry the list then leaves out stops applying, and ASH logs a warning "
+    "that names them, so keep every default entry you want, and compare your list "
+    "with the default again after you upgrade ASH. Start each entry with `/`: ASH "
+    "refuses a config whose list holds an entry that does not. A list equal to a "
+    "default that ASH has shipped, such as the one an earlier `ash config init` "
+    "wrote, still counts as the default, and gets every entry of the current default "
+    "list. Any other list is your own, even the default list with one entry added or "
+    "removed."
+)
+_WHAT_NO_LIST_LIFTS = (
+    "No list lifts the entries ASH always denies. ASH adds them to every list, with "
+    "`replace_default_denied_paths` set or not: the whole sections of the reporters "
+    "and scanners that send data off the host, the `sandbox`, `ash_plugin_modules` "
+    "and `default_scanners` sections, and the archive converter's extraction limits."
+)
+_WHAT_THE_LIST_DECIDES = (
+    "How a delivered config's suppressions, ignore paths, `sandbox` section and "
+    "`ash_plugin_modules` list are treated depends on the list you wrote, not on the "
+    "entries ASH adds. A list names one of them when it has an entry at it, above it, "
+    "such as `/global_settings/**`, or inside it, such as `/sandbox/mode`. The default "
+    "entries count when you write them into your own list. A delivered config is "
+    "refused when it sets a field your list names to any value other than the "
+    "server's; for `sandbox` and `ash_plugin_modules` that includes a tighter one. A "
+    "field your list does not name keeps the rule it has under the default list: "
+    "delivered suppressions and ignore paths are applied and marked as "
+    "client-supplied, and a delivered `sandbox` section or module list may restrict "
+    "the server's settings but not widen them. Whatever your list says, a delivered "
+    "config that asks for more `sandbox` access or more plugin modules than the "
+    "server's is refused. The two entries in the example above are enough on their "
+    "own, because a list of your own is added to the default list and they name the "
+    "two fields."
+)
+
+
+@pytest.mark.unit
+def test_a_list_of_the_servers_own_is_added_to_the_default_and_names_what_it_decides(
+    tmp_path: Path,
+) -> None:
+    """mcp-server.md (Refuse delivered suppressions too).
+
+    A ``denied_paths`` list of the server's own is added to the default list, or used
+    as written with ``replace_default_denied_paths``; the entries in
+    ``ALWAYS_DENIED_PATHS`` are in either; an entry without a leading slash is refused.
+    The two warnings the page names, for a list that leaves default entries out and for
+    ``replace_default_denied_paths`` dropping them, are held by
+    tests/unit/config/test_denied_paths_edits.py.
+
+    A delivered config's suppressions, ignore paths, ``sandbox`` and
+    ``ash_plugin_modules`` follow the list as written (``exempt_paths``). The default
+    entries ASH adds name nothing, and an entry written at a field, above it or inside
+    it names it, the default entries among them when the operator writes them into the
+    list. A field no entry names keeps its rule under the default list: its
+    suppressions are applied, and a ``sandbox`` or module request beyond the server's is
+    refused. A field an entry names is refused for any value but the server's, a
+    tighter ``sandbox`` value included. The refusal of more sandbox access or more
+    plugin modules does not depend on the list (``_widenings``, which
+    ``client_file_denials`` always runs).
+    """
+    from pydantic import ValidationError
+
+    from automated_security_helper.config import client_config_policy as ccp
+    from automated_security_helper.config.ash_config import (
+        ALWAYS_DENIED_PATHS,
+        AshConfig,
+        RuntimeOverridesConfig,
+    )
+
+    assert_on_page(MCP_SERVER, _A_LIST_OF_THE_SERVERS_OWN)
+    assert_on_page(MCP_SERVER, _WHAT_NO_LIST_LIFTS)
+    assert_on_page(MCP_SERVER, _WHAT_THE_LIST_DECIDES)
+
+    def server(**overrides: Any) -> Any:
+        """A trusted config whose ``runtime_overrides`` hold ``overrides``."""
+        return AshConfig.model_validate(
+            {
+                "sandbox": {"mode": "auto", "network_scanners": ["bandit"]},
+                "global_settings": {"mcp": {"runtime_overrides": overrides}},
+            }
+        )
+
+    def refused_for(document: Dict[str, Any], **overrides: Any) -> List[str]:
+        """The fields a delivered ``document`` is refused for under ``overrides``."""
+        found = ccp.client_file_denials(
+            {tmp_path / "delivered.yaml": document},
+            ccp.rules_from(server(**overrides)),
+            scanned_root=tmp_path,
+            all_delivered=True,
+        )
+        return [denial.key for _, denials in found for denial in denials]
+
+    default_list = list(RuntimeOverridesConfig().denied_paths)
+    added = {"denied_paths": ["/project_name"]}
+    replaced = {"denied_paths": ["/project_name"], "replace_default_denied_paths": True}
+    recipe = {
+        "denied_paths": [
+            "/global_settings/suppressions/**",
+            "/global_settings/ignore_paths/**",
+        ]
+    }
+
+    # Added to the default list, or used as written; the always-denied entries in both.
+    adding = ccp.policy_of(server(**added))
+    assert "/project_name" in adding.denied_paths
+    assert all(entry in adding.denied_paths for entry in default_list)
+    replacing = ccp.policy_of(server(**replaced))
+    assert replacing.denied_paths == ["/project_name", *ALWAYS_DENIED_PATHS]
+    assert refused_for({"fail_on_findings": False}, **added) == ["fail_on_findings"]
+    assert refused_for({"fail_on_findings": False}, **replaced) == []
+    with pytest.raises(ValidationError, match="start with '/'"):
+        RuntimeOverridesConfig(denied_paths=["project_name"])
+
+    # No list lifts an always-denied section.
+    semgrep = {"scanners": {"semgrep": {"options": {"scan_timeout": "client-value"}}}}
+    for overrides in ({}, added, replaced):
+        assert "scanners.semgrep.options.scan_timeout" in refused_for(
+            semgrep, **overrides
+        )
+
+    # What a delivered config's four fields follow is the list as written.
+    every = set(ccp.RESTRICT_ONLY_PATHS + ccp.SUPPRESSION_PATHS)
+    assert set(ccp.exempt_paths(adding)) == every
+    assert set(ccp.exempt_paths(replacing)) == every
+    shipped = ccp.policy_of(server(denied_paths=default_list))
+    assert set(ccp.exempt_paths(shipped)) == every
+    copied = ccp.policy_of(server(denied_paths=[*default_list, "/project_name"]))
+    assert ccp.exempt_paths(copied) == ()
+    above = ccp.exempt_paths(
+        ccp.policy_of(server(denied_paths=["/global_settings/**"]))
+    )
+    assert not [path for path in above if path.startswith("/global_settings/")]
+    inside = ccp.exempt_paths(ccp.policy_of(server(denied_paths=["/sandbox/mode"])))
+    assert "/sandbox" not in inside and "/sandbox/**" not in inside
+    assert "/ash_plugin_modules" in inside
+    exempt = ccp.exempt_paths(ccp.policy_of(server(**recipe)))
+    assert not [
+        path
+        for path in exempt
+        if path.startswith(("/global_settings/suppressions", "/global_settings/ignore"))
+    ]
+    assert set(ccp.RESTRICT_ONLY_PATHS) <= set(exempt)
+
+    # Delivered suppressions: applied unless the list names them.
+    suppression = {
+        "global_settings": {"suppressions": [{"path": "app.py", "reason": "delivered"}]}
+    }
+    assert refused_for(suppression) == []
+    assert refused_for(suppression, **added) == []
+    assert any(
+        key.startswith("global_settings.suppressions")
+        for key in refused_for(suppression, **recipe)
+    )
+
+    # A request beyond the server's sandbox or modules is refused whatever the list
+    # says, and a tighter sandbox is refused only where the list names the field.
+    widening = {"sandbox": {"extra_read_paths": ["/etc"]}}
+    module = {"ash_plugin_modules": ["no_such_mod_9q"]}
+    tighter = {"sandbox": {"network_scanners": []}}
+    for overrides in ({}, added, replaced, {"denied_paths": ["/sandbox"]}):
+        assert "sandbox.extra_read_paths" in refused_for(widening, **overrides)
+    for overrides in ({}, added, replaced):
+        assert "ash_plugin_modules" in refused_for(module, **overrides)
+    assert refused_for(tighter) == []
+    assert refused_for(tighter, **added) == []
+    assert "sandbox.network_scanners" in refused_for(tighter, denied_paths=["/sandbox"])
 
 
 @pytest.mark.unit
@@ -25876,6 +26192,89 @@ def test_what_those_pages_say_of_a_dropped_plugin_module_is_what_the_code_does(
     dropped = _scan_of_a_tree_whose_config_names(tmp_path, [OFF_HOST_MODULE])
     assert _compute_exit_code(dropped, _options_of(tmp_path, gate=True)) == 1
     assert _compute_exit_code(dropped, _options_of(tmp_path, gate=False)) == 0
+
+
+#: genai-steering-guide.md (Rules): the first rule, which holds for every cause the
+#: status and exit-code rows below it give, as the rows are pinned above.
+_THE_STEERING_GUIDES_FIRST_RULE = (
+    "Never report a project as clean unless its coverage is complete and there are "
+    "zero actionable findings. When a scan ended `incomplete`, has "
+    "`coverage_complete: false`, or exited with code 1, name each gap the results "
+    "give, and why: a scanner that did not run, a converter that failed, a plugin "
+    "module ASH dropped, a rule that could not be evaluated, a scanner tool ASH could "
+    "not stop, or a content database that was too old. If ASH itself failed, report "
+    "its error."
+)
+
+
+@pytest.mark.unit
+def test_the_steering_guides_first_rule_holds_for_every_cause_of_a_gap() -> None:
+    """genai-steering-guide.md (Rules).
+
+    The rule says a project is clean only when the coverage is complete and no finding
+    is actionable, and names each gap the results give for a scan that ended
+    ``incomplete``, has ``coverage_complete: false`` or exited 1. The status and exit-code
+    rows below it name the causes (the cells above), including those where every
+    scanner ran: a stale content database, a rule that could not be evaluated, a scanner
+    tool ASH could not stop. With ``fail_on_incomplete_scanners: false`` a scan whose
+    scanners did not run is ``completed`` with ``coverage_complete: false``, which
+    ``TestTheGateOffStillReportsTheGap`` in tests/unit/cli/mcp/test_incomplete_scan_status.py
+    holds.
+
+    The code half is the set of gaps ``coverage_has_gap`` reads, which the page names
+    by key in the ``incomplete`` row: each key alone is a gap, and none is a gap when
+    empty.
+    """
+    from automated_security_helper.core.resource_management.scan_tracking import (
+        coverage_has_gap,
+    )
+
+    assert_on_page(STEERING_GUIDE, _THE_STEERING_GUIDES_FIRST_RULE)
+
+    page = _normalize(_page_text(STEERING_GUIDE))
+    gaps: Dict[str, Any] = {
+        "incomplete_scanners": ["a scanner"],
+        "no_scanner_ran": True,
+        "incomplete_converters": ["a converter"],
+        "dropped_plugin_modules": ["a module"],
+        "unevaluated_rules": ["a rule"],
+        "could_not_stop": ["a scanner"],
+        "stale_content_databases": ["a database"],
+    }
+    for key, value in gaps.items():
+        assert f"`{key}`" in page, f"the steering guide no longer names {key}"
+        assert coverage_has_gap({key: value}), key
+        empty = [] if isinstance(value, list) else False
+        assert not coverage_has_gap({key: empty}), key
+    assert not coverage_has_gap({})
+    assert not coverage_has_gap(None)
+
+
+@pytest.mark.unit
+def test_the_order_table_names_a_scanner_tool_ash_could_not_stop() -> None:
+    """set-the-gate.md (What decides the exit code), and exit-codes.md (Precedence).
+
+    Row 3 of the order table is where the order puts the causes that are always checked,
+    whatever ``fail_on_incomplete_scanners`` says: a rule that could not be evaluated,
+    and a scanner tool ASH could not stop. exit-codes.md names the two together in its
+    fourth precedence step, which this test pins as the source of the row.
+
+    The page half of the claim only. A run whose scanner's tool ASH could not stop exits
+    1 with the gate on and with it off, the reason naming the process, in
+    tests/unit/interactions/test_a_child_ash_could_not_stop_fails_the_run.py;
+    ``ScanIncompleteness.could_not_stop`` is not behind the completeness gate
+    (utils/scan_completeness.py).
+    """
+    assert_on_page(
+        EXIT_CODES,
+        "4. A rule could not be evaluated, or a scanner tool ASH could not stop: 1.",
+    )
+    assert_on_page(
+        SET_THE_GATE,
+        "| 3 | A rule could not be evaluated, such as a cdk-nag rule that raised an "
+        "error on a template, or a scanner tool ASH could not stop | 1 | Always "
+        "checked |",
+    )
 
 
 @pytest.mark.unit
