@@ -12,7 +12,8 @@ Most scan() tests replace ``_run_subprocess`` with a fake that records the argv,
 writes the report and answers with the exit code. The test of what becomes of gosec's
 stderr replaces only the call that would start gosec, so ``_run_subprocess`` and
 ``_process_command_response`` run as they do in a scan. No test needs gosec or the Go
-toolchain, so all of them run on every platform.
+toolchain, so all of them run on every platform, except that a class whose tests make
+symlinks is skipped on a host that cannot make one.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -1126,6 +1127,13 @@ class TestLinkRule:
     def test_a_link_with_a_build_source_extension_is_read(self, tmp_path, extension):
         assert gosec_reads_link(LinkLeavingTree(f"pkg/x{extension}", False), tmp_path)
 
+    @pytest.mark.parametrize("path", ["pkg/-gen.go", "pkg/+x.go", "pkg/~x.go"])
+    def test_a_source_link_whose_name_begins_with_a_hyphen_a_plus_or_a_tilde_is_read(
+        self, tmp_path, path
+    ):
+        """Only a name that begins with ``_`` or ``.`` is left unopened."""
+        assert gosec_reads_link(LinkLeavingTree(path, False), tmp_path)
+
     @pytest.mark.parametrize(
         "path",
         [
@@ -1212,6 +1220,12 @@ class TestLinkRule:
             # an element with one is an import path element like any other.
             "pkg/my-lib",
             "pkg/MyLib",
+            # An element is tested for the characters it holds and for ending in a dot,
+            # not for how it begins, so one that begins with a hyphen, a plus sign or a
+            # tilde counts like one that begins with a dot or an underscore.
+            "pkg/-gen",
+            "pkg/+x",
+            "pkg/~x",
             # go/build does not open a link to a directory as a source file, but an
             # import can still cross it.
             "x.go",
@@ -1276,7 +1290,11 @@ class TestLinkRule:
 
         assert gosec_reads_link(LinkLeavingTree(path, True), tmp_path) is read
 
-    def test_a_go_mod_at_the_target_is_the_root_the_old_rule_used(self, tmp_path):
+    def test_a_go_mod_at_the_target_makes_every_path_element_below_it_count(
+        self, tmp_path
+    ):
+        """The target is the module root, so ``pkg`` and ``shared`` are import path
+        elements and ``my docs`` is not."""
         (tmp_path / "go.mod").write_text("module example.com/m\n")
 
         assert gosec_reads_link(LinkLeavingTree("pkg/shared", True), tmp_path)
@@ -1319,9 +1337,29 @@ _REPLACES_WITH_NO_FILE_PATH = {
 }
 
 
-@pytest.mark.skipif(
-    sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
+def _can_make_a_symlink() -> bool:
+    """Whether a test can make a symlink on this host.
+
+    Windows lets only a user with the privilege to make symbolic links, or one in
+    developer mode, make one, and a file system can have none.
+    """
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
+        target = Path(scratch, "target")
+        target.mkdir()
+        try:
+            os.symlink(target, Path(scratch, "link"), target_is_directory=True)
+        except (OSError, NotImplementedError):
+            return False
+    return True
+
+
+#: Skips a class whose tests make symlinks on a host that cannot make one.
+_needs_a_symlink = pytest.mark.skipif(
+    not _can_make_a_symlink(), reason="this host cannot create a symlink"
 )
+
+
+@_needs_a_symlink
 class TestLinks:
     """A link leaving the tree stops the scan only when gosec's toolchain reads it."""
 
@@ -1513,8 +1551,8 @@ class TestLinks:
     def test_a_link_reached_through_a_link_in_a_nested_module_is_refused(
         self, tree, tmp_path, outside, on_path, monkeypatch
     ):
-        """The review's shape, in a module below the target: ``pkg/alias`` leads to
-        ``my files``, whose ``x`` leaves the tree, and the root is ``my svc``."""
+        """A module below the target: ``pkg/alias`` leads to ``my files``, whose ``x``
+        leaves the tree, and the module root is ``my svc``."""
         module = tree / "my svc"
         (module / "pkg").mkdir(parents=True)
         (module / "go.mod").write_text("module example.com/svc\n\ngo 1.22\n")
@@ -1825,9 +1863,7 @@ class TestLinks:
         self._run_on(tree, tmp_path, monkeypatch, "x@v1")
 
 
-@pytest.mark.skipif(
-    sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
-)
+@_needs_a_symlink
 class TestLinksReachedThroughLinksInTheTree:
     """The go command reads a link leaving the tree by every path an import takes to it.
 
@@ -1852,6 +1888,40 @@ class TestLinksReachedThroughLinksInTheTree:
                 tree / "my files", target_is_directory=True
             )
 
+    @staticmethod
+    def _lead(tree: Path, routes: Dict[str, str]) -> None:
+        """Make each link in ``routes`` lead to the directory it maps to.
+
+        Both are paths in the tree; the directories the links sit in are made first.
+        """
+        for link in routes:
+            (tree / link).parent.mkdir(parents=True, exist_ok=True)
+        for link, leads_to in routes.items():
+            (tree / link).symlink_to(tree / leads_to, target_is_directory=True)
+
+    @staticmethod
+    def _refusal(tree: Path, tmp_path: Path, monkeypatch) -> str:
+        """The refusal the scan gives before gosec starts."""
+        fake = FakeGosec()
+
+        with pytest.raises(ScannerError) as refused:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        text = str(refused.value)
+        assert "Not running gosec on " in text, text
+        assert "--exclude-scanners gosec" in text, text
+        assert fake.calls == []
+        return text
+
+    @staticmethod
+    def _names(link: str, reached_as: str) -> str:
+        """The start of the refusal that names ``link``, read as ``reached_as``."""
+        return (
+            f"'{link}': link leaves the scanned tree (reached as '{reached_as}' "
+            "through links inside the tree), and gosec loads packages through the go "
+            "command"
+        )
+
     def test_a_link_in_a_directory_an_import_crosses_a_link_to_is_refused(
         self, tree, tmp_path, outside, on_path, monkeypatch
     ):
@@ -1872,6 +1942,95 @@ class TestLinksReachedThroughLinksInTheTree:
         self, tree, tmp_path, outside, on_path, monkeypatch
     ):
         self._links(tree, outside, alias=False)
+        fake = FakeGosec()
+
+        report = _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert [link.path for link in links_leaving_target(tree)] == ["my files/x"]
+        assert _findings(report) == POSITIVE_EXPECTED
+        assert len(fake.calls) == 1
+
+    def test_a_chain_of_two_links_gives_the_path_through_both(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        """``libs`` leads to ``my pkg``, whose ``alias`` leads to ``my files``, so
+        ``x`` is read as ``libs/alias/x``. ``my pkg/alias/x``, by one link, is no
+        import path."""
+        self._links(tree, outside, alias=False)
+        self._lead(tree, {"my pkg/alias": "my files", "libs": "my pkg"})
+
+        text = self._refusal(tree, tmp_path, monkeypatch)
+
+        assert self._names("my files/x", "libs/alias/x") in text, text
+
+    def test_a_route_that_is_no_import_path_does_not_hide_a_later_one(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        """``my libs/alias`` and ``pkg/alias`` both lead to ``my files``. ``x`` is
+        read as ``my libs/alias/x``, which is no import path, and as
+        ``pkg/alias/x``, which is: the second names it."""
+        self._links(tree, outside, alias=False)
+        self._lead(tree, {"my libs/alias": "my files", "pkg/alias": "my files"})
+
+        text = self._refusal(tree, tmp_path, monkeypatch)
+
+        assert self._names("my files/x", "pkg/alias/x") in text, text
+
+    def test_of_two_routes_that_are_import_paths_the_first_by_link_path_is_named(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        """``lib/alias`` and ``pkg/alias`` both lead to ``my files``, and both
+        ``lib/alias/x`` and ``pkg/alias/x`` are import paths. The link whose path
+        sorts first gives the one named."""
+        self._links(tree, outside, alias=False)
+        self._lead(tree, {"lib/alias": "my files", "pkg/alias": "my files"})
+
+        text = self._refusal(tree, tmp_path, monkeypatch)
+
+        assert self._names("my files/x", "lib/alias/x") in text, text
+        assert "pkg/alias/x" not in text, text
+
+    def test_a_route_of_fewer_links_is_named_before_a_longer_one(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        """``my pkg/alias`` and ``pkg/alias`` lead to ``my files``, and ``ahead``
+        leads to ``my pkg``. ``ahead/alias/x`` is an import path too, by two links,
+        and comes through ``my pkg/alias``, which sorts before ``pkg/alias``: the
+        route of one link, ``pkg/alias/x``, is named all the same."""
+        self._links(tree, outside, alias=False)
+        self._lead(
+            tree,
+            {"ahead": "my pkg", "my pkg/alias": "my files", "pkg/alias": "my files"},
+        )
+
+        text = self._refusal(tree, tmp_path, monkeypatch)
+
+        assert self._names("my files/x", "pkg/alias/x") in text, text
+        assert "ahead/alias/x" not in text, text
+
+    def test_a_loop_of_two_links_does_not_change_the_path_a_link_is_read_by(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        """``pkg/alias`` leads to ``my files`` and ``my files/back`` leads to ``pkg``:
+        the links lead into each other's directories, and ``x`` is read as
+        ``pkg/alias/x`` all the same."""
+        self._links(tree, outside, alias=True)
+        self._lead(tree, {"my files/back": "pkg"})
+
+        text = self._refusal(tree, tmp_path, monkeypatch)
+
+        assert self._names("my files/x", "pkg/alias/x") in text, text
+
+    def test_a_loop_of_two_links_with_no_import_path_in_it_is_run_on(
+        self, tree, tmp_path, outside, on_path, monkeypatch
+    ):
+        """``my p/in`` leads to ``my files`` and ``my files/out`` leads to ``my p``,
+        so ``x`` is read as ``my p/in/x`` and as ``my files/out/in/x``. Neither is an
+        import path. The search ends there, where the next path would enter
+        ``my p/in`` again, and the tree is not refused for a chain of links that has
+        no end."""
+        self._links(tree, outside, alias=False)
+        self._lead(tree, {"my p/in": "my files", "my files/out": "my p"})
         fake = FakeGosec()
 
         report = _run(_scanner(tree, tmp_path), fake, monkeypatch)

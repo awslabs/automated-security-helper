@@ -710,6 +710,26 @@ def test_a_path_a_link_inside_a_skipped_directory_gives_a_link_is_not_asked_abou
     assert asked == []
 
 
+def test_a_link_under_a_skipped_directory_is_asked_about_below_a_link_to_the_directory(
+    tmp_path,
+):
+    """``top`` leads to ``skipped``, so the tool, which enters ``top``, reads
+    ``skipped/dir/leak`` as ``top/dir/leak`` and, through ``skipped/inner``, as
+    ``top/inner/leak``. The path of fewer links comes first."""
+    outside = _outside(tmp_path)
+    source = tmp_path / "source"
+    (source / "skipped" / "dir").mkdir(parents=True)
+    (source / "skipped" / "dir" / "leak").symlink_to(outside / "file.txt")
+    (source / "skipped" / "inner").symlink_to(
+        source / "skipped" / "dir", target_is_directory=True
+    )
+    (source / "top").symlink_to(source / "skipped", target_is_directory=True)
+
+    asked = _asked(source, through_directory_links=True, skip_directories=["skipped"])
+
+    assert asked == ["top/dir/leak", "top/inner/leak"]
+
+
 def _source_with_a_chain_through_a_skipped_directory(tmp_path: Path) -> Path:
     """``real/leak`` leaves the tree, and links lead to it through a skipped directory.
 
