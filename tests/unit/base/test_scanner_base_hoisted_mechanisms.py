@@ -280,34 +280,6 @@ def test_the_drop_the_other_scanners_call_still_returns_nothing(tmp_path):
     assert _kept(report) == ["app.py"]
 
 
-def test_own_output_dirs_inside_reads_the_classifiers_owned_flag(tmp_path, monkeypatch):
-    """``_own_output_dirs_inside`` answers which of ASH's output directories inside the
-    target are this run's: the ``owned`` candidates of the output-directory classifier,
-    reduced to the target. This run's ``out`` is; the ``.ash/ash_output`` an earlier run
-    left is nobody's own. None, which is not an empty list, says ownership could not be
-    read, and the caller fails toward the advice that deletes nothing."""
-    # A host that is itself inside ASH's container would add the host's output
-    # directory as a candidate of its own.
-    monkeypatch.delenv("ASH_ACTUAL_SOURCE_DIR", raising=False)
-    monkeypatch.delenv("ASH_ACTUAL_OUTPUT_DIR", raising=False)
-    scanner = _scanner(tmp_path)
-    source = Path(scanner.context.source_dir)
-    (source / ".ash" / "ash_output").mkdir(parents=True)
-
-    assert scanner._own_output_dirs_inside(source) == [Path("out")]
-
-    def unreadable(*args, **kwargs):
-        raise OSError("the directory cannot be listed")
-
-    monkeypatch.setattr(
-        scan_output_dirs, "_output_dir_candidates_with_owner", unreadable
-    )
-    assert scanner._own_output_dirs_inside(source) is None
-
-    scanner.context = None
-    assert scanner._own_output_dirs_inside(source) is None
-
-
 # --------------------------------------------------------------------------- #
 # The operator gate
 # --------------------------------------------------------------------------- #

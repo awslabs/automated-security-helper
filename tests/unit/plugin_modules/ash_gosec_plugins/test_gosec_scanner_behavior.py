@@ -42,7 +42,7 @@ from automated_security_helper.plugin_modules.ash_gosec_plugins.gosec_scanner im
     gosec_reads_link,
 )
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
-from automated_security_helper.utils import subprocess_utils
+from automated_security_helper.utils import scan_output_dirs, subprocess_utils
 from automated_security_helper.utils.link_exclusions import (
     LinkLeavingTree,
     links_leaving_target,
@@ -875,7 +875,7 @@ class TestLoadErrorsInFilesAshWrote:
     def test_the_output_dir_advice_follows_whose_directory_the_results_were_in(
         self, tree, tmp_path, on_path, monkeypatch, own, advises
     ):
-        """The base class says which of ASH's output directories inside the tree are
+        """The scanner says which of ASH's output directories inside the tree are
         this run's (``_own_output_dirs_inside``). None, which is not an empty list,
         keeps the ``--output-dir`` advice, which deletes nothing; an empty list says
         the directory is an earlier run's, and the advice is to remove it."""
@@ -903,6 +903,36 @@ class TestLoadErrorsInFilesAshWrote:
         assert "not treated as clean" in text, text
         assert ("--output-dir" in text) is advises, text
         assert ("Remove the output an earlier run left" in text) is not advises, text
+
+    def test_own_output_dirs_inside_reads_the_classifiers_owned_flag(
+        self, tree, monkeypatch
+    ):
+        """``_own_output_dirs_inside`` answers which of ASH's output directories inside
+        the target are this run's: the ``owned`` candidates of the output-directory
+        classifier, reduced to the target. This run's ``out`` is; the
+        ``.ash/ash_output`` an earlier run left is nobody's own. None, which is not an
+        empty list, says ownership could not be read, and the caller fails toward the
+        advice that deletes nothing."""
+        # A host that is itself inside ASH's container would add the host's output
+        # directory as a candidate of its own.
+        monkeypatch.delenv("ASH_ACTUAL_SOURCE_DIR", raising=False)
+        monkeypatch.delenv("ASH_ACTUAL_OUTPUT_DIR", raising=False)
+        scanner = _scanner_writing_inside(tree)
+        source = Path(scanner.context.source_dir)
+        (source / ".ash" / "ash_output").mkdir(parents=True)
+
+        assert scanner._own_output_dirs_inside(source) == [Path("out")]
+
+        def unreadable(*args, **kwargs):
+            raise OSError("the directory cannot be listed")
+
+        monkeypatch.setattr(
+            scan_output_dirs, "_output_dir_candidates_with_owner", unreadable
+        )
+        assert scanner._own_output_dirs_inside(source) is None
+
+        scanner.context = None
+        assert scanner._own_output_dirs_inside(source) is None
 
 
 class TestTheGoWorkAboveTheTree:

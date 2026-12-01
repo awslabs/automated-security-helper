@@ -78,7 +78,7 @@ message it gave when the exit 1 came with no result:
 with either.
 
 Whether a named directory is this run's own is the output-directory classifier's answer
-(``ScannerPluginBase._own_output_dirs_inside``). Comparing ``context.output_dir`` as
+(``GosecScanner._own_output_dirs_inside``). Comparing ``context.output_dir`` as
 given got it wrong where that path is not the tree's spelling of the directory: in a
 container scan (``/out`` is the host's output directory, which the tree holds under its
 own name) and in a workspace scan (the workspace's output directory holds the project's),

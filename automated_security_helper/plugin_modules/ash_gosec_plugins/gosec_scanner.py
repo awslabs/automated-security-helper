@@ -34,7 +34,7 @@ Flags, read from gosec v2.30.0 ``cmd/gosec/main.go`` (the pinned version)
     results. An entry of that map for a file of the tree is not hidden behind it, and
     the scan is refused for it as for any package that did not load. Whether a
     directory is this run's own is the output-directory classifier's answer
-    (``ScannerPluginBase._own_output_dirs_inside``): the host's output directory in a
+    (``GosecScanner._own_output_dirs_inside``): the host's output directory in a
     container scan, a workspace's output directory, and a link or case spelling of
     this run's directory count as this run's, which a comparison of
     ``context.output_dir`` as given missed.
@@ -1229,6 +1229,56 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
             )
         ]
         return ", ".join(f"'{directory.as_posix()}'" for directory in outermost)
+
+    def _own_output_dirs_inside(self, target: "Path") -> Optional[List["Path"]]:
+        """This run's own output directories inside ``target``, relative to it.
+
+        Which of ASH's output directories are this run's is the output-directory
+        classifier's ``owned`` flag (``_output_dir_candidates_with_owner`` in
+        ``utils/scan_output_dirs.py``), read for the run this context belongs to: this
+        run's output directory, in a workspace scan the workspace's output directory,
+        and inside ASH's container the host's output directory as the tree holds it,
+        each under any link or case spelling of the same directory. An earlier run's
+        ``.ash/ash_output`` is on the list only when it is the same directory as one
+        of those; otherwise it is nobody's own.
+
+        ``_output_dir_inside`` compares ``context.output_dir`` as given, so it misses
+        this run's directory wherever that path is not the tree's own spelling of it:
+        the container's ``/out``, whose directory the tree holds under the host's
+        relative path, and a workspace project's output directory inside the
+        workspace's. This scanner's refusal, which tells the operator what to do about
+        a directory ASH wrote (``--output-dir`` for this run's output, removing it for
+        an earlier run's), reads this and not that.
+
+        None when ownership cannot be read: the scanner has no context, or the
+        classifier raised an error of the kinds ``_ash_output_dirs_inside`` also
+        answers for, logged by type. That is not an empty list, which says none of this
+        run's output directories is inside ``target``; a caller treats None as not
+        knowing and keeps the advice that deletes nothing.
+        """
+        from automated_security_helper.utils import scan_output_dirs
+
+        context = getattr(self, "context", None)
+        if context is None:
+            return None
+        try:
+            candidates = scan_output_dirs._output_dir_candidates_with_owner(
+                context.source_dir,
+                getattr(context, "output_dir", None),
+                getattr(context, "workspace_output_dir", None),
+            )
+        except (OSError, TypeError, ValueError) as unreadable:
+            # Logged by type only: the error's text can quote a path.
+            self._plugin_log(
+                "ASH's output directories could not be worked out for this scan "
+                f"({type(unreadable).__name__}); which of them is this run's is not "
+                "known.",
+                level=logging.WARNING,
+            )
+            return None
+        return scan_output_dirs.output_dirs_inside(
+            [candidate for candidate, owned in candidates if owned], target
+        )
 
     def _names_this_runs_own_output(
         self, target: Path, dropped_from: Sequence[Path]
