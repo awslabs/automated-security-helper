@@ -509,10 +509,63 @@ def test_nix_does_not_stand_in_for_cfn_guards_binary_and_rules_bundle_downloads(
     run_install(scene, monkeypatch, tmp_path, "--providers", "custom,nix")
 
     text = " ".join(scene.text.split())
+    assert scene.calls == [], scene.calls
     assert scene.result.exit_code == 1, scene.text
     assert "Installation Complete" not in text, scene.text
     assert "Already realized by nix" not in text, scene.text
     assert "list release-download" in text, scene.text
+
+
+def _opengrep_pinned_scene(tmp_path, monkeypatch, test_plugin_context):
+    """A scene whose one plugin is opengrep at its pinned version.
+
+    The scanner declares the pinned download there, built by ``OpengrepScanner``
+    itself for linux/amd64 into this run's bin directory. The recorder runs nothing,
+    and nothing is downloaded.
+    """
+    monkeypatch.setenv("ASH_BIN_PATH", str(tmp_path / "bin"))
+    scanner = OpengrepScanner(
+        context=test_plugin_context, config=OpengrepScannerConfig()
+    )
+    [pinned] = scanner.custom_install_commands["linux"]["amd64"]
+    scene = build_scene(
+        monkeypatch,
+        tmp_path,
+        name="opengrep",
+        command="opengrep",
+        uv_managed=False,
+        declared=[pinned],
+        find_on_path=lambda c: f"/x/{c}",
+    )
+    return scene, list(pinned.args)
+
+
+def test_nix_realizes_the_flake_for_opengreps_pinned_download(
+    tmp_path, monkeypatch, test_plugin_context
+):
+    """The flake pins the release assets of opengrep's download, so nix serves it.
+
+    nix/opengrep.nix pins opengrep's four release assets at the digests and the
+    version ASH pins, so the ``nix develop`` of the pinned toolchain installs the same
+    build as the pinned download. With only nix listed, the download is served by it:
+    the one command run is that realization, no provider is told to list
+    release-download, and the run exits 0. Before the opengrep row of the
+    install-package facet said so, nix refused the download and the run exited 1.
+    """
+    from automated_security_helper.utils import install_providers as ip
+
+    _with_nix_on_path(monkeypatch)
+    scene, argv = _opengrep_pinned_scene(tmp_path, monkeypatch, test_plugin_context)
+
+    run_install(scene, monkeypatch, tmp_path, "--providers", "nix")
+
+    text = " ".join(scene.text.split())
+    declared = ip.classify_install_command(argv, False, "opengrep")
+    assert declared.kind == ip.CommandKind.RELEASE_DOWNLOAD, declared
+    assert scene.result.exit_code == 0, scene.text
+    assert len(scene.argvs) == 1, scene.calls
+    assert "develop" in scene.argvs[0], scene.calls
+    assert "list release-download" not in text, scene.text
 
 
 def test_release_download_runs_the_refusal_of_a_tool_it_cannot_download_as_declared(

@@ -46,6 +46,7 @@ from unittest.mock import patch
 
 import pytest
 
+from automated_security_helper.base.install_package_facets import install_package_facet
 from automated_security_helper.core.exceptions import (
     ToolDownloadIntegrityError,
     ToolNotProvisionableError,
@@ -628,6 +629,19 @@ class TestNixPinsTheSameBytes:
         )
         assert match, "nix/opengrep.nix has no version line"
         assert f"v{match.group(1)}" == TOOL_VERSIONS["opengrep"]
+
+    def test_the_nix_facet_row_that_serves_the_download_is_opengreps(self):
+        """The mark that lets nix serve opengrep's pinned download is on this row.
+
+        ``--providers nix`` installs opengrep's pinned download by realizing the flake
+        only because the opengrep row of the install-package facet says the flake pins
+        the same release assets. The two tests above keep that true, and this one ties
+        the mark to them.
+        """
+        row = install_package_facet("opengrep").row_for("nix")
+
+        assert row is not None, "opengrep has no nix row"
+        assert row.serves_pinned_download is True
 
 
 # integration although urlopen is patched: both tests finish an install, which ends, on

@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from automated_security_helper.base.install_package_facets import INSTALL_PACKAGE_FACETS
 from automated_security_helper.utils import install_providers as ip
 from automated_security_helper.utils.download_utils import (
     _PINNED_TOOL_INSTALL_SCRIPT,
@@ -449,7 +450,8 @@ _CUSTOM_REFUSED_BY_RELEASE_DOWNLOAD = (
 
 #: The two providers that run a command as declared: ``custom`` a plugin's own
 #: command and ``release-download`` the pinned downloads ASH builds. Every other
-#: provider only rebuilds a command from the name of its tool.
+#: provider only rebuilds a command from the name of its tool, except that ``uv`` also
+#: runs a ``uv`` command ASH does not parse as declared (``_UNPARSED_UV_ARGV``).
 _OWNERS = ("custom", "release-download")
 _REBUILDERS = [name for name in ip.KNOWN_PROVIDERS if name not in _OWNERS]
 _NOT_CUSTOM = [name for name in ip.KNOWN_PROVIDERS if name != "custom"]
@@ -586,6 +588,184 @@ def test_nix_does_not_rebuild_the_rules_bundle(monkeypatch):
     assert [name for name, _ in refused.tried] == ["custom", "nix"]
     reasons = dict(refused.tried)
     assert "list release-download" in reasons["nix"], reasons
+
+
+def _pinned_download(tool):
+    """ASH's pinned download of ``tool``'s binary for linux/amd64, as an argv."""
+    return list(create_pinned_tool_install_command(tool, "linux", "amd64", "/b").args)
+
+
+#: opengrep's pinned download: the one release download a facet row says nix serves.
+_OPENGREP_PINNED_ARGV = _pinned_download("opengrep")
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [_OPENGREP_PINNED_ARGV, pinned_command_without_system_tools(_OPENGREP_PINNED_ARGV)],
+    ids=["pinned", "pinned-without-system-tools"],
+)
+def test_nix_serves_opengreps_pinned_download_the_flake_pins_byte_for_byte(
+    monkeypatch, argv
+):
+    """opengrep's pinned download is the one release download nix serves.
+
+    nix/opengrep.nix pins opengrep's four release assets at the digests and the
+    version ASH pins for its download, so the ``nix develop`` of the pinned toolchain
+    installs the same build, and the opengrep row of the install-package facet says
+    so. The route is nix's own, with no skip before it. The download retold for
+    ``--no-inherit-system-tools`` is the same download.
+    """
+    _with_nix_on_path(monkeypatch)
+    request = ip.classify_install_command(argv, False, "opengrep")
+    row = ip.install_package_facet("opengrep").row_for("nix")
+
+    route = ip.route_install(
+        request, ip.EnvOptions(), providers=["nix"], context=EXPLICIT
+    )
+
+    assert request.kind == ip.CommandKind.RELEASE_DOWNLOAD, request
+    assert request.tool == "opengrep", request
+    assert isinstance(route, ip.Route), route
+    assert route.provider == "nix", route
+    assert route.skipped == (), route
+    built = ip.INSTALL_PROVIDERS["nix"].build(request, ip.EnvOptions(), row, EXPLICIT)
+    assert _argvs(route) == built, _argvs(route)
+    assert "develop" in route.commands[0], route.commands
+    assert route.run_once_key == "nix:github:example/flake", route
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [_pinned_download("cfn-guard"), _RULES_BUNDLE_ARGV],
+    ids=["the-pinned-binary", "the-rules-bundle"],
+)
+def test_control_nix_still_refuses_cfn_guards_binary_and_rules_bundle(
+    monkeypatch, argv
+):
+    """cfn-guard's two downloads stay release-download's: the control for opengrep's.
+
+    cfn-guard has a nix row, and the flake carries the tool, but its row does not say
+    the flake pins the release assets of ASH's download, and the rules bundle is no
+    tool's binary at all. Rebuilt by nix, either was the ``nix develop`` of the whole
+    toolchain, counted as the download the command stood for.
+    """
+    _with_nix_on_path(monkeypatch)
+    request = ip.classify_install_command(argv, False, "cfn-guard")
+
+    refused = ip.route_install(
+        request, ip.EnvOptions(), providers=["nix"], context=EXPLICIT
+    )
+
+    assert request.kind == ip.CommandKind.RELEASE_DOWNLOAD, request
+    assert isinstance(refused, ip.Refused), refused
+    ((name, reason),) = refused.tried
+    assert name == "nix"
+    assert "list release-download" in reason, reason
+
+
+@pytest.mark.parametrize("tool", ["grype", "gitleaks"])
+def test_control_nix_refuses_a_pinned_download_its_row_does_not_mark(monkeypatch, tool):
+    """A nix row that does not say the flake pins the same assets serves no download.
+
+    grype and gitleaks have nix rows, so the flake carries the tools, but their pinned
+    downloads are release-download's, as before: only the row of a tool whose flake
+    pins the same release assets at the same digests and version may say otherwise.
+    """
+    _with_nix_on_path(monkeypatch)
+    request = ip.classify_install_command(_pinned_download(tool), False, tool)
+
+    refused = ip.route_install(
+        request, ip.EnvOptions(), providers=["nix"], context=EXPLICIT
+    )
+
+    assert request.kind == ip.CommandKind.RELEASE_DOWNLOAD, request
+    assert isinstance(refused, ip.Refused), refused
+    ((name, reason),) = refused.tried
+    assert name == "nix"
+    assert "list release-download" in reason, reason
+
+
+def test_control_nix_refuses_opengreps_url_download(monkeypatch):
+    """The mark is for the pinned download, not for every download of opengrep.
+
+    opengrep at a configured version with a digest installs by a download of its own,
+    from a URL: some other release than the one the flake pins. Rebuilt by nix it
+    would be the ``nix develop`` of the pinned toolchain, and the configured version
+    would never be installed.
+    """
+    _with_nix_on_path(monkeypatch)
+    download = create_url_download_command(
+        url="https://example.invalid/opengrep",
+        destination="/b",
+        rename_to="opengrep",
+        expected_sha256="a" * 64,
+    )
+    request = ip.classify_install_command(list(download.args), False, "opengrep")
+
+    refused = ip.route_install(
+        request, ip.EnvOptions(), providers=["nix"], context=EXPLICIT
+    )
+
+    assert request.kind == ip.CommandKind.RELEASE_DOWNLOAD, request
+    assert isinstance(refused, ip.Refused), refused
+    ((name, reason),) = refused.tried
+    assert name == "nix"
+    assert "list release-download" in reason, reason
+
+
+def test_only_opengreps_nix_row_serves_a_pinned_download():
+    """The tools whose nix row says the flake pins their download are a closed set.
+
+    The mark lets nix stand in for a tool's pinned download, which installs the same
+    build only while the flake pins the same release assets at the same digests and
+    version. A test per tool keeps its mark true, as ``TestNixPinsTheSameBytes`` does
+    for opengrep, so a tool added to the set needs its own.
+    """
+    marked = {
+        tool
+        for tool, facet in INSTALL_PACKAGE_FACETS.items()
+        for row in facet.rows
+        if row.ecosystem == "nix" and row.serves_pinned_download
+    }
+
+    assert marked == {"opengrep"}, (
+        f"these tools' nix rows serve a pinned download: {sorted(marked)}. A tool "
+        "added here needs a test that its flake pins the release assets at "
+        "tool_downloads' digests and version, as TestNixPinsTheSameBytes does for "
+        "opengrep."
+    )
+
+
+#: A ``uv tool install`` the parser does not recognize, one with an option beyond
+#: ``--python`` and ``--with``: the plugin's own uv command, kept as it declared it.
+_UNPARSED_UV_ARGV = ["uv", "tool", "install", "--editable", "./checkov"]
+
+
+def test_an_unparsed_uv_command_is_run_only_by_uv():
+    """A ``uv`` command ASH does not parse runs as declared, by uv alone.
+
+    ASH cannot say which package such a command installs, so a package manager's
+    package of the tool is no stand-in for it: rebuilt from the name of its tool by
+    brew it was an install of something else, counted as the install the command
+    stood for. uv runs it as declared, and every other provider says to list uv.
+    """
+    request = ip.classify_install_command(_UNPARSED_UV_ARGV, False, "checkov")
+    assert request.kind == ip.CommandKind.OPAQUE, request
+
+    refused = ip.route_install(
+        request, ip.EnvOptions(), providers=["brew"], context=EXPLICIT
+    )
+    served = ip.route_install(
+        request, ip.EnvOptions(), providers=["uv"], context=EXPLICIT
+    )
+
+    assert isinstance(refused, ip.Refused), refused
+    ((name, reason),) = refused.tried
+    assert name == "brew"
+    assert "list uv" in reason, reason
+    assert isinstance(served, ip.Route), served
+    assert served.provider == "uv", served
+    assert served.commands == (tuple(_UNPARSED_UV_ARGV),), served
 
 
 @pytest.mark.parametrize(
