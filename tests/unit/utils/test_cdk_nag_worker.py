@@ -92,6 +92,8 @@ def _fake_child(
     that died part way (``answer_first=0`` is a child that wrote its header and died on
     its first template). ``answers_by_template=None`` is a child that died before
     writing anything, its header included. ``stderr`` replaces the default noise.
+    A command line that does not start the child gets a clean exit: nothing is read
+    or written for it.
     """
     stderr = (
         "noise\n\x1b[31mTraceback\x1b[0m\nOSError: boom" if stderr is None else stderr
@@ -99,6 +101,8 @@ def _fake_child(
 
     def fake(command, **kwargs):
         calls.append(list(command))
+        if cdk_nag_worker._CHILD_BOOTSTRAP not in command:
+            return {"returncode": 0}
         request_path, response_path = Path(command[-2]), Path(command[-1])
         request = json.loads(request_path.read_text(encoding="utf-8"))
         if answers_by_template is None:
@@ -491,11 +495,13 @@ def test_the_scanner_passes_its_scan_timeout():
 
 def _child_writing(content: str, calls: List[List[str]]):
     """A stand-in for run_command_with_output_handling whose child writes ``content``
-    as its response, whatever the request holds."""
+    as its response, whatever the request holds. For another command line it writes
+    nothing."""
 
     def fake(command, **kwargs):
         calls.append(command)
-        Path(command[-1]).write_text(content, encoding="utf-8")
+        if cdk_nag_worker._CHILD_BOOTSTRAP in command:
+            Path(command[-1]).write_text(content, encoding="utf-8")
         return {"returncode": 0}
 
     return fake
@@ -542,10 +548,11 @@ def test_the_malformed_response_stand_in_creates_nothing_for_another_command_lin
 
 def _child_linking_its_response_to(target: Path):
     """A stand-in for run_command_with_output_handling whose child makes its response
-    file a link to ``target``."""
+    file a link to ``target``. For another command line it makes no link."""
 
     def fake(command, **kwargs):
-        Path(command[-1]).symlink_to(target)
+        if cdk_nag_worker._CHILD_BOOTSTRAP in command:
+            Path(command[-1]).symlink_to(target)
         return {"returncode": 0}
 
     return fake
@@ -1599,13 +1606,15 @@ def test_a_read_that_raises_on_a_clean_exit_names_the_read_in_the_reason(
 
 
 def _header_only_outcome(outcome):
-    """A runner whose child wrote the protocol header and nothing more."""
+    """A runner whose child wrote the protocol header and nothing more. For another
+    command line it writes nothing."""
 
     def fake(command, **kwargs):
-        Path(command[-1]).write_text(
-            json.dumps({"protocol": cdk_nag_worker.PROTOCOL_VERSION}) + "\n",
-            encoding="utf-8",
-        )
+        if cdk_nag_worker._CHILD_BOOTSTRAP in command:
+            Path(command[-1]).write_text(
+                json.dumps({"protocol": cdk_nag_worker.PROTOCOL_VERSION}) + "\n",
+                encoding="utf-8",
+            )
         return dict(outcome)
 
     return fake

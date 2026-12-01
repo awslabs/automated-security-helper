@@ -40,14 +40,16 @@ NOT_CFN = {"status": "not-cloudformation", "logs": []}
 
 
 def _header_only_runner(outcome):
-    """A runner whose child wrote the protocol header and nothing more."""
+    """A runner whose child wrote the protocol header and nothing more. For another
+    command line it writes nothing."""
 
     def fake(command, **kwargs):
-        response_path = Path(command[-1])
-        response_path.write_text(
-            json.dumps({"protocol": cdk_nag_worker.PROTOCOL_VERSION}) + "\n",
-            encoding="utf-8",
-        )
+        if cdk_nag_worker._CHILD_BOOTSTRAP in command:
+            response_path = Path(command[-1])
+            response_path.write_text(
+                json.dumps({"protocol": cdk_nag_worker.PROTOCOL_VERSION}) + "\n",
+                encoding="utf-8",
+            )
         return dict(outcome)
 
     return fake
@@ -595,14 +597,15 @@ def test_a_plain_exception_still_crosses_as_before():
 def _request_recording_child(requests):
     """A stand-in for run_command_with_output_handling whose child keeps the request
     it is handed in ``requests`` and writes the protocol header at the path the
-    command line ends with."""
+    command line ends with. For another command line it reads and writes nothing."""
 
     def fake(command, **kwargs):
-        requests.append(json.loads(Path(command[-2]).read_text(encoding="utf-8")))
-        Path(command[-1]).write_text(
-            json.dumps({"protocol": cdk_nag_worker.PROTOCOL_VERSION}) + "\n",
-            encoding="utf-8",
-        )
+        if cdk_nag_worker._CHILD_BOOTSTRAP in command:
+            requests.append(json.loads(Path(command[-2]).read_text(encoding="utf-8")))
+            Path(command[-1]).write_text(
+                json.dumps({"protocol": cdk_nag_worker.PROTOCOL_VERSION}) + "\n",
+                encoding="utf-8",
+            )
         return {"returncode": 1, "stderr": ""}
 
     return fake

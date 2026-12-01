@@ -32,6 +32,8 @@ MODULE_SPELLING = (
 )
 FILE_SPELLING = "file:///opt/filters/mine.py::is_ignored_due_to_verification_policies"
 HEURISTIC = "detect_secrets.filters.heuristic.is_potential_uuid"
+# The module the scanner starts its worker with.
+WORKER_MODULE = "automated_security_helper.utils.detect_secrets_worker"
 
 
 @pytest.mark.parametrize("spelling", [MODULE_SPELLING, FILE_SPELLING])
@@ -89,14 +91,16 @@ def _checkouts_below(monkeypatch, root: Path) -> None:
 
 
 def _worker_stand_in(requests: list[dict], environments: list[dict]):
-    """A process runner that plays the worker's part: it keeps the request the
-    scanner wrote and the environment it was started with, and writes an empty
-    result."""
+    """A process runner that plays the worker's part. For the worker's own command
+    line it keeps the request the scanner wrote and the environment it was started
+    with, and writes an empty result; for any other command line it reads and
+    writes nothing."""
 
     def record(*, command, **kwargs):
-        requests.append(json.loads(Path(command[-2]).read_text(encoding="utf-8")))
-        environments.append(dict(kwargs["env"]))
-        Path(command[-1]).write_text("[]", encoding="utf-8")
+        if WORKER_MODULE in command:
+            requests.append(json.loads(Path(command[-2]).read_text(encoding="utf-8")))
+            environments.append(dict(kwargs["env"]))
+            Path(command[-1]).write_text("[]", encoding="utf-8")
         return {"returncode": 0, "timed_out": False, "stdout": "", "stderr": ""}
 
     return record
