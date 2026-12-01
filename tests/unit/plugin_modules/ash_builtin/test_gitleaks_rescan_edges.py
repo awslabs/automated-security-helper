@@ -24,7 +24,10 @@ Each test pins one behavior the scanner lacked:
 * the size pre-filter was stricter than gitleaks' whole-megabyte test;
 * a backslash in a URI was read as a separator on POSIX, and only this run's
   output directory was dropped, not an earlier run's ``.ash/ash_output``;
-* an empty re-scan report, or one without a run, was read as no findings.
+* an empty re-scan report, or one without a run, was read as no findings;
+* a re-scan report whose ``runs`` was not a list, a run that was not an object, and
+  a run whose ``results`` was not a list were skipped by the merge, so the findings
+  the ignore file hides went unreported and the scan read as complete.
 """
 
 from __future__ import annotations
@@ -37,6 +40,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from automated_security_helper.base.plugin_context import PluginContext
 from automated_security_helper.config.ash_config import AshConfig
@@ -52,6 +56,10 @@ from automated_security_helper.plugin_modules.ash_builtin.scanners.gitleaks_scan
     gitleaksignore_files,
 )
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
+from automated_security_helper.schemas.scanner_output_ingest import (
+    IngestRecord,
+    ingest_sarif,
+)
 from automated_security_helper.utils.config_trust import record_provenance
 from tests.unit.plugin_modules.ash_builtin.test_gitleaks_scanner import (
     _add_back,
@@ -794,3 +802,285 @@ def test_a_re_scan_report_without_a_run_fails_the_scan(tmp_path, monkeypatch):
     scanner, source = _rescan_writing(tmp_path, monkeypatch, '{"version": "2.1.0"}')
     with pytest.raises(ScannerError, match="no SARIF run"):
         _add_back(scanner, source, _report(), tmp_path)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"runs": {"0": {}}}',
+        '{"runs": "x"}',
+        '{"runs": 1}',
+        '{"runs": true}',
+    ],
+    ids=["runs_an_object", "runs_a_string", "runs_a_number", "runs_true"],
+)
+def test_a_re_scan_report_whose_runs_is_not_a_list_fails_the_scan(
+    tmp_path, monkeypatch, text
+):
+    """The merge read it as a report with no run to take a finding from, so the
+    findings the ignore file hides went unreported and the scan read as complete."""
+    scanner, source = _rescan_writing(tmp_path, monkeypatch, text)
+    with pytest.raises(ScannerError, match="no SARIF run"):
+        _add_back(scanner, source, _report(), tmp_path)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"runs": [5]}',
+        '{"runs": [null]}',
+        '{"runs": [[]]}',
+        '{"runs": [{"results": []}, "x"]}',
+    ],
+    ids=["a_number", "null", "a_list", "text_after_a_run"],
+)
+def test_a_re_scan_report_holding_a_run_that_is_not_an_object_fails_the_scan(
+    tmp_path, monkeypatch, text
+):
+    """The merge skipped such a run with nothing said, so the findings the ignore
+    file hides went unreported and the scan read as complete."""
+    scanner, source = _rescan_writing(tmp_path, monkeypatch, text)
+    with pytest.raises(ScannerError, match="run that is not an object"):
+        _add_back(scanner, source, _report(), tmp_path)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"runs": [{"results": {"a": 1}}]}',
+        '{"runs": [{"results": {}}]}',
+        '{"runs": [{"results": 5}]}',
+        '{"runs": [{"results": "x"}]}',
+        '{"runs": [{"results": false}]}',
+        '{"runs": [{"results": []}, {"results": {"a": 1}}]}',
+    ],
+    ids=[
+        "an_object",
+        "an_empty_object",
+        "a_number",
+        "text",
+        "false",
+        "an_object_after_a_run_with_a_list",
+    ],
+)
+def test_a_re_scan_report_with_results_that_are_not_a_list_fails_the_scan(
+    tmp_path, monkeypatch, text
+):
+    """Present and not a list is not "found nothing": the merge skipped the run with
+    nothing said, so the findings the ignore file hides went unreported."""
+    scanner, source = _rescan_writing(tmp_path, monkeypatch, text)
+    with pytest.raises(ScannerError, match="results are not a list"):
+        _add_back(scanner, source, _report(), tmp_path)
+
+
+def test_a_well_formed_re_scan_report_is_still_merged(tmp_path, monkeypatch):
+    text = json.dumps(_report(_result("app/x.py", "github-pat", 4)))
+    scanner, source = _rescan_writing(tmp_path, monkeypatch, text)
+    assert _add_back(scanner, source, _report(), tmp_path) == [
+        ("app/x.py", "github-pat", 4, None)
+    ]
+
+
+def test_every_run_of_a_well_formed_re_scan_report_is_merged(tmp_path, monkeypatch):
+    first = _result("app/x.py", "github-pat", 4)
+    second = _result("app/x.py", "slack-token", 6)
+    text = json.dumps({"runs": [{"results": [first]}, {"results": [second]}]})
+    scanner, source = _rescan_writing(tmp_path, monkeypatch, text)
+    assert _add_back(scanner, source, _report(), tmp_path) == [
+        ("app/x.py", "github-pat", 4, None),
+        ("app/x.py", "slack-token", 6, None),
+    ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"runs": [{"tool": {}}]}',
+        '{"runs": [{"results": null}]}',
+        '{"runs": [{"results": []}]}',
+    ],
+    ids=["no_results", "results_null", "results_an_empty_list"],
+)
+def test_a_re_scan_report_with_a_run_that_found_nothing_adds_nothing(
+    tmp_path, monkeypatch, text
+):
+    scanner, source = _rescan_writing(tmp_path, monkeypatch, text)
+    assert _add_back(scanner, source, _report(), tmp_path) == []
+
+
+def _scan_with_a_re_scan_report(tmp_path, monkeypatch, re_scan_text: str):
+    """``scan()`` over a tree whose ``.gitleaksignore`` names a file it scans.
+
+    Only the process launch is replaced: the first gitleaks run reports nothing,
+    and the re-scan of the named file writes ``re_scan_text``, so the report goes
+    through the read, the merge and the grading a scan does.
+    """
+    from automated_security_helper.utils import subprocess_utils
+
+    scanner = _scanner(tmp_path)
+    monkeypatch.setattr(scanner, "validate_plugin_dependencies", lambda: True)
+    source = Path(scanner.context.source_dir)
+    _write(source, "app/x.py")
+    (source / ".gitleaksignore").write_text("app/x.py:github-pat:1\n")
+
+    def launch(command, **kwargs):
+        report = next(
+            a.split("=", 1)[1] for a in command if a.startswith("--report-path=")
+        )
+        # The re-scan writes into a directory of its own beside the first run's.
+        is_re_scan = module.RESCAN_DIR_NAME in report
+        Path(report).write_text(re_scan_text if is_re_scan else json.dumps(_report()))
+        return {"returncode": 0}
+
+    monkeypatch.setattr(subprocess_utils, "run_command_with_output_handling", launch)
+    return scanner.scan(target=source, target_type="source")
+
+
+@pytest.mark.parametrize(
+    ("text", "refusal"),
+    [
+        ('{"runs": {"0": {}}}', "holds no SARIF run"),
+        ('{"runs": [5]}', "holds a run that is not an object"),
+        ('{"runs": [{"results": {"a": 1}}]}', "holds a run whose results are not"),
+    ],
+    ids=["runs_an_object", "a_run_that_is_a_number", "results_an_object"],
+)
+def test_a_scan_whose_re_scan_report_the_merge_would_skip_fails(
+    tmp_path, monkeypatch, text, refusal
+):
+    """Through ``scan()``: the report of the re-scan is refused, and the scan fails
+    with that sentence, where it returned a report with no finding added."""
+    with pytest.raises(ScannerError) as raised:
+        _scan_with_a_re_scan_report(tmp_path, monkeypatch, text)
+    assert refusal in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ['{"runs": [{"tool": {}}]}', '{"runs": [{"results": null}]}'],
+    ids=["no_results", "results_null"],
+)
+def test_a_scan_whose_re_scan_found_nothing_is_complete(tmp_path, monkeypatch, text):
+    report = _scan_with_a_re_scan_report(tmp_path, monkeypatch, text)
+    assert not report.runs[0].results
+
+
+# --------------------------------------------------------------------------- #
+# A result the re-scan cannot compare is left to the reading step
+# --------------------------------------------------------------------------- #
+
+
+def _a_result_with_a_uri_that_is_a_list() -> dict:
+    result = _result("app/x.py", "github-pat", 9)
+    result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] = ["app/x.py"]
+    return result
+
+
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        pytest.param("not an object", id="a_string"),
+        pytest.param(["not", "an", "object"], id="a_list"),
+        pytest.param(_a_result_with_a_uri_that_is_a_list(), id="a_uri_that_is_a_list"),
+        pytest.param(
+            {"ruleId": ["github-pat"], "locations": "app/x.py"}, id="locations_a_string"
+        ),
+    ],
+)
+def test_one_malformed_result_does_not_stop_the_re_scan(
+    tmp_path, monkeypatch, malformed
+):
+    """The re-scan keys every result of the first run's raw document, before the
+    reading step reads it. A result with no readable key raised there (an
+    AttributeError for one that is not an object, a TypeError for an unhashable
+    value), so the scan failed on a Python error. The result is passed on as it
+    is: the re-scan still adds what the ignore file hid, and the reading step
+    refuses the report as it does without a ``.gitleaksignore``."""
+    hidden = _result("app/x.py", "github-pat", 4)
+    kept = _result("app/x.py", "aws-access-token", 5)
+    scanner, calls = _rescan_harness(tmp_path, monkeypatch, {"app/x.py": [hidden]})
+    source = Path(scanner.context.source_dir)
+    _write(source, "app/x.py")
+    (source / ".gitleaksignore").write_text("app/x.py:github-pat:4\n")
+    raw = _report(kept, malformed)
+
+    results_file = tmp_path / "res" / "gitleaks.sarif"
+    results_file.parent.mkdir()
+    scanner._add_back_gitleaksignore_drops(
+        raw, source, scanner._build_arguments(source, results_file), results_file
+    )
+
+    assert len(calls) == 1
+    rules = [r.get("ruleId") for r in raw["runs"][0]["results"] if isinstance(r, dict)]
+    assert "github-pat" in rules and "aws-access-token" in rules
+    with pytest.raises(ValidationError):
+        ingest_sarif(raw, IngestRecord())
+
+
+def _a_result_with_a_region(region) -> dict:
+    result = _result("app/y.py", "slack-token", 9)
+    result["locations"][0]["physicalLocation"]["region"] = region
+    return result
+
+
+@pytest.mark.parametrize(
+    "repairable",
+    [
+        pytest.param(
+            _a_result_with_a_region([{"startLine": 3}]), id="a_region_that_is_a_list"
+        ),
+        pytest.param(
+            _a_result_with_a_region({"startLine": [1]}),
+            id="a_start_line_that_is_a_list",
+        ),
+    ],
+)
+def test_one_result_the_reading_step_repairs_does_not_stop_the_re_scan(
+    tmp_path, monkeypatch, repairable
+):
+    """A region that is not an object, or a startLine that cannot be hashed, leaves
+    a result with no key to compare either, and raised the same way. The result is
+    passed on as it is, the re-scan adds what the ignore file hid, and the reading
+    step drops the region it cannot read and keeps every result."""
+    hidden = _result("app/x.py", "github-pat", 4)
+    kept = _result("app/x.py", "aws-access-token", 5)
+    scanner, calls = _rescan_harness(tmp_path, monkeypatch, {"app/x.py": [hidden]})
+    source = Path(scanner.context.source_dir)
+    _write(source, "app/x.py")
+    (source / ".gitleaksignore").write_text("app/x.py:github-pat:4\n")
+    raw = _report(kept, repairable)
+
+    results_file = tmp_path / "res" / "gitleaks.sarif"
+    results_file.parent.mkdir()
+    scanner._add_back_gitleaksignore_drops(
+        raw, source, scanner._build_arguments(source, results_file), results_file
+    )
+
+    assert len(calls) == 1
+    record = IngestRecord()
+    report = ingest_sarif(raw, record)
+    assert sorted(r.ruleId for r in report.runs[0].results) == [
+        "aws-access-token",
+        "github-pat",
+        "slack-token",
+    ]
+    assert (record.repaired, record.left_out, record.results_read) == (1, 0, 3)
+
+
+def test_a_report_that_is_not_an_object_with_runs_is_left_to_the_reading_step(
+    tmp_path, monkeypatch
+):
+    """A document of another shape has nothing to add the re-scan's results to:
+    the add-back returns, and the reading step that follows refuses it."""
+    scanner, calls = _rescan_harness(tmp_path, monkeypatch, {})
+    source = Path(scanner.context.source_dir)
+    _write(source, "app/x.py")
+    (source / ".gitleaksignore").write_text("app/x.py:github-pat:4\n")
+    results_file = tmp_path / "res" / "gitleaks.sarif"
+    results_file.parent.mkdir()
+    args = scanner._build_arguments(source, results_file)
+
+    for raw in (["a list"], {"runs": "x"}, {"runs": ["x"]}, {"runs": [{"results": 5}]}):
+        scanner._add_back_gitleaksignore_drops(raw, source, args, results_file)
+
+    assert calls == []

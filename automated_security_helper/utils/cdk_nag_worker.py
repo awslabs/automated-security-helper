@@ -107,8 +107,10 @@ from typing import (
 if TYPE_CHECKING:
     from automated_security_helper.utils.cdk_nag_wrapper import CdkNagWrapperResponse
 
-#: Bumped when the request or response shape changes, so a stale child is refused.
-#: 2 added ``scan_root`` to the options.
+#: Bumped when the request or response changes in a way the other side must act on, so
+#: a stale child is refused: 2 added ``scan_root`` to the options. A key the other side
+#: reads with ``.get`` and may ignore, such as the answer's ``ingest``, does not bump
+#: it: a reader that does not know the key does without it.
 PROTOCOL_VERSION = 2
 
 _WORK_DIR_NAME = ".cdk-nag-worker"
@@ -212,9 +214,20 @@ def _answer_for_response(
     """The wire form of one wrapper return value. Inverse of :func:`_response_from`."""
     if response is None:
         return {"status": "not-cloudformation"}
+    ingest = response.ingest
     return {
         "status": "response",
         "failure": response.failure,
+        # What reading the report counted and repaired, as the record's own JSON: no
+        # value from the report, no path (see schemas.scanner_output_ingest). A
+        # record that noted no change has no summary, but it still says how many
+        # results it read, and the scanner adds that count to its own; so it crosses
+        # as a summary with no changes. ``None`` is an answer with no record at all.
+        "ingest": (
+            None
+            if ingest is None
+            else ingest.summary() or {"results_read": ingest.results_read}
+        ),
         "outdir": response.outdir.as_posix() if response.outdir else None,
         "results": None
         if response.results is None
@@ -438,6 +451,7 @@ def _replay_logs(answer: Dict[str, Any]) -> None:
 
 def _response_from(answer: Dict[str, Any]) -> "CdkNagWrapperResponse":
     from automated_security_helper.schemas.sarif_schema_model import Result
+    from automated_security_helper.schemas.scanner_output_ingest import IngestRecord
     from automated_security_helper.utils.cdk_nag_wrapper import CdkNagWrapperResponse
 
     raw_results = answer.get("results")
@@ -450,10 +464,16 @@ def _response_from(answer: Dict[str, Any]) -> "CdkNagWrapperResponse":
         }
     )
     outdir = answer.get("outdir")
+    ingest = answer.get("ingest")
     return CdkNagWrapperResponse(
         results=results,
         outdir=Path(outdir) if outdir else None,
         failure=answer.get("failure"),
+        # Any mapping is a record, read as far as its parts are of the record's own
+        # shape (IngestRecord.from_summary), the counts of a run that repaired
+        # nothing included. Anything else, ``null`` too, names no record: the answer
+        # of a worker that did not send one.
+        ingest=IngestRecord.from_summary(ingest) if isinstance(ingest, dict) else None,
     )
 
 

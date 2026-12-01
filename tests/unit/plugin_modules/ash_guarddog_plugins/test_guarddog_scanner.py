@@ -1694,6 +1694,199 @@ def test_a_dependency_guarddog_could_not_check_is_a_failed_target(tmp_path, fake
         scanner.scan(target=repo, target_type="source")
 
 
+# --------------------------------------------------------------------------- #
+# A document whose risks is not a list
+# --------------------------------------------------------------------------- #
+
+#: GuardDog's risks correlate its source-code matches into the findings it grades HIGH
+#: or MEDIUM. A document whose ``risks`` is neither null nor a list cannot be graded:
+#: with the risks emptied, every such match is reported as an uncorrelated one, at LOW,
+#: which is lower than the level GuardDog gave it. The target fails instead.
+RISKS_NOT_A_LIST = [
+    pytest.param(5, id="int"),
+    pytest.param("text", id="text"),
+    pytest.param({"a": 1}, id="object"),
+    pytest.param(True, id="true"),
+    pytest.param(0, id="zero"),
+    pytest.param(False, id="false"),
+    pytest.param("", id="empty-text"),
+    pytest.param({}, id="empty-object"),
+]
+NOT_GRADED = "printed JSON whose risks is not a list, so its matches cannot be graded"
+THREAT = "threat-runtime-obfuscation-base64exec"
+
+
+def _rows_on_disk(scanner) -> List[tuple]:
+    """(rule, severity, uri, line) of every result in the SARIF file a scan writes
+    even when a target failed, after checking that the file says the scan failed."""
+    saved = json.loads((scanner.results_dir / "source" / "guarddog.sarif").read_text())
+    assert saved["runs"][0]["invocations"][0]["executionSuccessful"] is False
+    rows = []
+    for result in saved["runs"][0]["results"]:
+        physical = result["locations"][0]["physicalLocation"]
+        rows.append(
+            (
+                result["ruleId"],
+                result["properties"]["issue_severity"],
+                physical["artifactLocation"]["uri"],
+                (physical.get("region") or {}).get("startLine"),
+            )
+        )
+    return sorted(rows)
+
+
+def _verify_entries() -> List[Dict[str, Any]]:
+    """The verify capture's dependency ``six`` with the go capture's threat match and
+    the risk that correlates it grafted on, and a second dependency, ``idna``, that is
+    read the same way."""
+    entries = _capture("verify_pypi_requirements.json")
+    scan = _capture("scan_go_go_suspicious.json")
+    result = entries[0]["result"]
+    result["results"][THREAT] = scan["results"][THREAT]
+    result["risks"] = scan["risks"]
+    second = copy.deepcopy(entries[0])
+    second.update(dependency="idna", version="3.4")
+    entries.append(second)
+    return entries
+
+
+@pytest.mark.parametrize("risks", RISKS_NOT_A_LIST)
+@pytest.mark.unit
+def test_a_scan_whose_risks_is_not_a_list_is_a_failed_target(tmp_path, fake, risks):
+    repo = _repo(tmp_path)
+    document = _capture("scan_go_go_suspicious.json")
+    document["risks"] = risks
+    fake.overrides[("go", "go_suspicious")] = {
+        "returncode": 0,
+        "stdout": json.dumps(document),
+    }
+    scanner = _scanner(repo, tmp_path)
+
+    with pytest.raises(ScannerError) as raised:
+        scanner.scan(target=repo, target_type="source")
+
+    assert f"go scan of go_suspicious: {NOT_GRADED}" in str(raised.value)
+    assert scanner.targets_failed == 1 and scanner.targets_attempted == 8
+    rows = _rows_on_disk(scanner)
+    # Nothing of the package is reported, at HIGH or at LOW; the others' findings are.
+    assert not [row for row in rows if row[2].startswith("go_suspicious/")]
+    assert len(rows) >= 8
+
+
+@pytest.mark.parametrize("risks", RISKS_NOT_A_LIST)
+@pytest.mark.unit
+def test_a_scan_with_errors_and_risks_that_is_not_a_list_fails_on_the_risks(
+    tmp_path, fake, risks
+):
+    """The reading step tests ``risks`` before ``errors``, so a document that has
+    errors and a ``risks`` that is not a list fails its target with the risks reason
+    and never reaches the converter."""
+    repo = _repo(tmp_path)
+    document = _capture("scan_go_go_suspicious.json")
+    document["risks"] = risks
+    document["errors"] = {"rule-x": "yara failed"}
+    fake.overrides[("go", "go_suspicious")] = {
+        "returncode": 0,
+        "stdout": json.dumps(document),
+    }
+    scanner = _scanner(repo, tmp_path)
+
+    with pytest.raises(ScannerError) as raised:
+        scanner.scan(target=repo, target_type="source")
+
+    assert f"go scan of go_suspicious: {NOT_GRADED}" in str(raised.value)
+    assert scanner.targets_failed == 1
+    rows = _rows_on_disk(scanner)
+    # Nothing of the package is reported, at HIGH or at LOW; the others' findings are.
+    assert not [row for row in rows if row[2].startswith("go_suspicious/")]
+    assert len(rows) >= 8
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(lambda d: d.update(risks=None), id="null"),
+        pytest.param(lambda d: d.update(risks=[]), id="empty-list"),
+        pytest.param(lambda d: d.pop("risks"), id="missing"),
+    ],
+)
+@pytest.mark.unit
+def test_a_scan_whose_risks_is_null_empty_or_missing_is_read_with_no_risks(
+    tmp_path, fake, change
+):
+    repo = _repo(tmp_path)
+    document = _capture("scan_go_go_suspicious.json")
+    change(document)
+    fake.overrides[("go", "go_suspicious")] = {
+        "returncode": 0,
+        "stdout": json.dumps(document),
+    }
+    scanner = _scanner(repo, tmp_path)
+
+    report = scanner.scan(target=repo, target_type="source")
+
+    assert scanner.targets_failed == 0
+    # No risk correlates the match, so it is the uncorrelated one GuardDog's rule found.
+    assert (THREAT, "LOW", "go_suspicious/main.go", 11) in _rows(report)
+
+
+@pytest.mark.parametrize("risks", RISKS_NOT_A_LIST)
+@pytest.mark.unit
+def test_a_verify_entry_whose_risks_is_not_a_list_is_a_failed_target(
+    tmp_path, fake, risks
+):
+    repo = _repo(tmp_path)
+    (repo / "requirements.txt").write_text("six==1.16.0\nidna==3.4\n")
+    entries = _verify_entries()
+    entries[0]["result"]["risks"] = risks
+    fake.overrides[("pypi", "verify")] = {
+        "returncode": 0,
+        "stdout": json.dumps(entries),
+    }
+    scanner = _scanner(repo, tmp_path, verify=True, ecosystems=["pypi"])
+
+    with pytest.raises(ScannerError) as raised:
+        scanner.scan(target=repo, target_type="source")
+
+    assert f"pypi verify of requirements.txt: six: {NOT_GRADED}" in str(raised.value)
+    assert scanner.targets_failed == 1
+    rows = _rows_on_disk(scanner)
+    # ``six`` is not reported, at HIGH or at LOW; ``idna``, read the same way, is.
+    assert not [row for row in rows if row[2:] == ("requirements.txt", 1)]
+    assert (THREAT, "HIGH", "requirements.txt", 2) in rows
+
+
+@pytest.mark.parametrize(
+    ("change", "severity"),
+    [
+        pytest.param(lambda r: r.update(risks=None), "LOW", id="null"),
+        pytest.param(lambda r: r.update(risks=[]), "LOW", id="empty-list"),
+        pytest.param(lambda r: r.pop("risks"), "LOW", id="missing"),
+        pytest.param(lambda r: None, "HIGH", id="the-risks-correlate-it"),
+    ],
+)
+@pytest.mark.unit
+def test_a_verify_entry_is_graded_by_the_risks_it_has_and_by_none_when_it_has_none(
+    tmp_path, fake, change, severity
+):
+    repo = _repo(tmp_path)
+    (repo / "requirements.txt").write_text("six==1.16.0\nidna==3.4\n")
+    entries = _verify_entries()
+    change(entries[0]["result"])
+    fake.overrides[("pypi", "verify")] = {
+        "returncode": 0,
+        "stdout": json.dumps(entries),
+    }
+    scanner = _scanner(repo, tmp_path, verify=True, ecosystems=["pypi"])
+
+    report = scanner.scan(target=repo, target_type="source")
+
+    assert scanner.targets_failed == 0
+    rows = _rows(report)
+    assert (THREAT, severity, "requirements.txt", 1) in rows
+    assert (THREAT, "HIGH", "requirements.txt", 2) in rows
+
+
 @pytest.mark.parametrize(
     "rel,expected",
     [

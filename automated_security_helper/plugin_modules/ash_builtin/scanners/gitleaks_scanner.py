@@ -192,6 +192,7 @@ from automated_security_helper.schemas.sarif_schema_model import (
     PropertyBag,
     SarifReport,
 )
+from automated_security_helper.schemas.scanner_output_ingest import IngestRecord
 from automated_security_helper.utils.download_utils import (
     pinned_tool_install_commands,
 )
@@ -341,6 +342,116 @@ def _name_length(name: str) -> int:
     surrogate, which is one unit.
     """
     return len(name.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def _rescan_key(result: Any) -> Optional[Tuple[Any, ...]]:
+    """What identifies a finding when the re-scan's results are added to the first
+    run's: its file, rule and the whole region, or ``None`` for a result that has
+    no such key to compare.
+
+    The whole region, not the fingerprint's line: one fingerprint hides every
+    match of its rule on the line, and each match is a finding.
+
+    This reads the tool's raw document, before the shared reading step. The
+    locations, the region and the artifact location are read as absent when they
+    are empty, of whatever type (null, ``""``, ``[]``, ``{}``, ``0``, ``false``),
+    so a finding both runs report with such a part has the same key in both. A
+    result that is not an object, or whose locations, region or uri has a type
+    that cannot be read (or hashed), has no key; it is neither compared nor
+    dropped here, and the reading step reads it as it reads any result without a
+    ``.gitleaksignore``.
+    """
+    if not isinstance(result, dict):
+        return None
+    locations = result.get("locations") or []
+    if not isinstance(locations, list):
+        return None
+    first = locations[0] if locations else {}
+    if not isinstance(first, dict):
+        return None
+    physical = first.get("physicalLocation")
+    physical = {} if physical is None else physical
+    if not isinstance(physical, dict):
+        return None
+    region = physical.get("region") or {}
+    artifact = physical.get("artifactLocation") or {}
+    if not isinstance(region, dict) or not isinstance(artifact, dict):
+        return None
+    key = (
+        artifact.get("uri"),
+        result.get("ruleId"),
+        region.get("startLine"),
+        region.get("startColumn"),
+        region.get("endLine"),
+        region.get("endColumn"),
+    )
+    try:
+        hash(key)
+    except TypeError:
+        return None
+    return key
+
+
+def drop_regions_without_a_line(
+    raw: Any, record: Optional[IngestRecord] = None
+) -> None:
+    """Remove each region whose ``startLine`` is below 1, in place.
+
+    gitleaks has rules that match a file by its path alone (``pkcs12-file`` for
+    every ``.p12`` and ``.pfx``). Their findings have no line, and gitleaks writes
+    the region as ``startLine: 0`` with the columns and end line 0 too. SARIF
+    requires a ``startLine`` of 1 or more, so the report failed validation as a
+    whole and every other finding of the run was lost with it. Without the region
+    the finding names its file, which is what gitleaks found.
+
+    Only an integer ``startLine`` below 1 is read as "no line". Anything else,
+    including a document of another shape, is left for the SARIF validation to
+    accept or refuse.
+
+    Each region dropped is noted on *record*, when one is given, with its place in
+    gitleaks' document and its rule, as the shared repair step notes the same
+    repair elsewhere, so the drop is counted in the scan's report and not silent.
+    """
+
+    def items(value: Any) -> List[Any]:
+        return value if isinstance(value, list) else []
+
+    if not isinstance(raw, dict):
+        return
+    for run_index, run in enumerate(items(raw.get("runs"))):
+        if not isinstance(run, dict):
+            continue
+        for result_index, result in enumerate(items(run.get("results"))):
+            if not isinstance(result, dict):
+                continue
+            for location_index, location in enumerate(items(result.get("locations"))):
+                if not isinstance(location, dict):
+                    continue
+                physical = location.get("physicalLocation")
+                if not isinstance(physical, dict):
+                    continue
+                region = physical.get("region")
+                if not isinstance(region, dict):
+                    continue
+                line = region.get("startLine")
+                if isinstance(line, int) and not isinstance(line, bool) and line < 1:
+                    del physical["region"]
+                    if record is not None:
+                        record.note(
+                            "dropped",
+                            "region_line_unreadable",
+                            (
+                                "runs",
+                                run_index,
+                                "results",
+                                result_index,
+                                "locations",
+                                location_index,
+                                "physicalLocation",
+                                "region",
+                            ),
+                            rule_id=result.get("ruleId"),
+                        )
 
 
 def gitleaksignore_files(data: bytes) -> List[str]:
@@ -1120,6 +1231,9 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
             # The re-scan is part of this run: the base's _post_scan recorded
             # the end before it, and the invocation record is written after.
             self.end_time = datetime.now(timezone.utc)
+        if raw is not None:
+            # After the re-scan, whose results are added to these.
+            drop_regions_without_a_line(raw, self._ingest_record)
         return raw
 
     def _read_tree_ignore_file(self, target: Path) -> bytes:
@@ -1322,29 +1436,22 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
             )
         if not relatives:
             return
-        runs = raw.get("runs") or []
-        if not runs:
+        # This reads the tool's raw document, before the reading step. A document
+        # of another shape is left to that step, which refuses it, and a result
+        # that cannot be keyed is not compared: the step reads it as it reads any
+        # other result.
+        if not isinstance(raw, dict):
+            return
+        runs = raw.get("runs")
+        if not isinstance(runs, list) or not runs or not isinstance(runs[0], dict):
             return
         results = runs[0].setdefault("results", None) or []
+        if not isinstance(results, list):
+            return
         runs[0]["results"] = results
 
-        def key(result: Dict[str, Any]) -> Tuple[Any, ...]:
-            # The whole region, not the fingerprint's line: one fingerprint hides
-            # every match of its rule on the line, and each match is a finding.
-            location = ((result.get("locations") or [{}])[0]).get(
-                "physicalLocation", {}
-            )
-            region = location.get("region") or {}
-            return (
-                (location.get("artifactLocation") or {}).get("uri"),
-                result.get("ruleId"),
-                region.get("startLine"),
-                region.get("startColumn"),
-                region.get("endLine"),
-                region.get("endColumn"),
-            )
-
-        seen = {key(result) for result in results}
+        key = _rescan_key
+        seen = {k for k in map(key, results) if k is not None}
         scan_path = self._scan_path(target)
         rescan_dir = results_file.parent / RESCAN_DIR_NAME
         if rescan_dir.is_symlink() or rescan_dir.is_file():
@@ -1381,11 +1488,18 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
                 data = self._run_rescan(
                     final_args, cwd, scan_arg, report, rescan_dir, remaining
                 )
-                for run in data.get("runs") or []:
+                # _run_rescan refused a report whose runs are not objects or whose
+                # results are not a list, so no run is skipped here without a word.
+                for run in data["runs"]:
                     for result in run.get("results") or []:
                         self._respell_rescan_result(result, scan_path)
-                        if key(result) not in seen:
-                            seen.add(key(result))
+                        result_key = key(result)
+                        if result_key is None:
+                            # No key to compare: the result is appended, and the
+                            # reading step reads it as it reads any other result.
+                            results.append(result)
+                        elif result_key not in seen:
+                            seen.add(result_key)
                             results.append(result)
                             added += 1
         finally:
@@ -1408,6 +1522,20 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
             "gitleaks timed out re-scanning the files the scanned "
             f"tree's {IGNORE_FILE_NAME} names: scan_timeout "
             f"({timeout}s) covers every re-scan run"
+        )
+
+    @staticmethod
+    def _rescan_report_unreadable_error(problem: str) -> ScannerError:
+        """The error for a re-scan report ASH cannot read as the SARIF gitleaks writes.
+
+        ``problem`` says what is wrong with the report, in words of ASH's own. The
+        message quotes nothing the report holds and leaves out the decoder's text,
+        which names a position in it and, for bytes that are not UTF-8, one byte.
+        """
+        return ScannerError(
+            "gitleaks' report of the re-scan of the files the scanned tree's "
+            f"{IGNORE_FILE_NAME} names {problem}, so it cannot be graded; without "
+            "that run the findings the file hides would go unreported"
         )
 
     @staticmethod
@@ -1726,11 +1854,28 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
         got), a start that failed, an exit code gitleaks does not use for a
         finished run, or no report. Its log is named for ``_describe_scan_failure``.
 
-        An empty report, or one with no run, fails too, as the first run's does
-        (``_read_results_file``, ``scan``): gitleaks' writer always emits a
-        document with a run, so either is a write that did not finish, and
+        A report that cannot be graded fails too, as the first run's does
+        (``_read_results_file``, ``scan``). The re-scan's report is decoded
+        strictly, though, unlike the first run's read, which repairs a byte-order
+        mark, bytes that are not UTF-8 and a control character inside a string
+        (``read_json_tolerant``): each of the three fails the re-scan. Gitleaks'
+        writer always emits a document with a run, so each of these is a write
+        that did not finish, or a file that is not what gitleaks wrote, and
         reading it as no dropped findings would silently keep what the ignore
-        file hid out of the report.
+        file hid out of the report:
+
+        * bytes that are not UTF-8, text that is not JSON, or JSON nested deeper
+          than the decoder reads (the sentence names the re-scan's report and
+          quotes nothing of it, not the decoder's text);
+        * no bytes, or white space alone;
+        * a document that is not an object, or has no ``runs``, an empty ``runs``,
+          or a ``runs`` that is not a list;
+        * a run that is not an object;
+        * a run whose ``results`` is present and is not a list.
+
+        A run with no ``results``, or ``null`` for them, found nothing, and the
+        report is returned as it is. What is returned holds only runs that are
+        objects, so the merge reads each one's results without checking them.
 
         Raises:
             ScannerError: the run did not finish, or its report cannot be graded.
@@ -1778,21 +1923,53 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
                 "findings the file hides would go unreported. gitleaks' log is "
                 f"not quoted here; see {self._rescan_failure_log.as_posix()}"
             )
-        text = report.read_text(encoding="utf-8")
+        try:
+            text = report.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            # Bytes that are not UTF-8 are a report this read cannot decode. The
+            # decoder's own text names an offset in the report and one byte of it,
+            # so it is not quoted.
+            raise self._rescan_report_unreadable_error("is not UTF-8 text") from None
         if not text.strip():
             raise ScannerError(
                 "gitleaks wrote an empty report re-scanning the files the scanned "
                 f"tree's {IGNORE_FILE_NAME} names, so there is nothing to grade; "
                 "without that run the findings the file hides would go unreported"
             )
-        data = json.loads(text)
-        if not isinstance(data, dict) or not data.get("runs"):
+        try:
+            data = json.loads(text)
+        except RecursionError:
+            # Valid JSON nested deeper than the decoder reads, so it is not called
+            # invalid.
+            raise self._rescan_report_unreadable_error(
+                "is nested deeper than ASH reads"
+            ) from None
+        except ValueError:
+            # json's own error, and the one it raises for a number with more digits
+            # than the interpreter converts. Its text names a position in the report.
+            raise self._rescan_report_unreadable_error("is not valid JSON") from None
+        runs = data.get("runs") if isinstance(data, dict) else None
+        if not isinstance(runs, list) or not runs:
             raise ScannerError(
                 "gitleaks' report of the re-scan of the files the scanned tree's "
                 f"{IGNORE_FILE_NAME} names holds no SARIF run, so there is nothing "
                 "to grade; without that run the findings the file hides would go "
                 "unreported"
             )
+        # The merge reads every run's results. One that is not an object, or whose
+        # results are not a list, would be skipped there with nothing said, and the
+        # findings the ignore file hides would go unreported. A run with no results,
+        # or null for them, found nothing.
+        for run in runs:
+            if not isinstance(run, dict):
+                raise self._rescan_report_unreadable_error(
+                    "holds a run that is not an object"
+                )
+            results = run.get("results")
+            if results is not None and not isinstance(results, list):
+                raise self._rescan_report_unreadable_error(
+                    "holds a run whose results are not a list"
+                )
         return data
 
     def _rescan_env(self, final_args: List[str]) -> Optional[Dict[str, str]]:
@@ -1827,14 +2004,21 @@ class GitleaksScanner(ScannerPluginBase[GitleaksScannerConfig]):
         its path relative to the target: the source scan's spelling already. The
         converted target is scanned by its absolute path, so its URIs are too.
         """
-        if scan_path == ".":
+        if scan_path == "." or not isinstance(result, dict):
             return
-        for location in result.get("locations") or []:
-            artifact = (location.get("physicalLocation") or {}).get(
-                "artifactLocation"
-            ) or {}
+        locations = result.get("locations")
+        for location in locations if isinstance(locations, list) else []:
+            physical = (
+                location.get("physicalLocation") if isinstance(location, dict) else None
+            )
+            artifact = (
+                physical.get("artifactLocation") if isinstance(physical, dict) else None
+            )
+            if not isinstance(artifact, dict):
+                continue
             uri = artifact.get("uri")
-            if uri:
+            # A uri that is not text is left as written, for the reading step.
+            if uri and isinstance(uri, str):
                 # Cleaned, as gitleaks' filepath.Join cleans each path it walks.
                 artifact["uri"] = posixpath.normpath(f"{scan_path}/{uri}")
 
