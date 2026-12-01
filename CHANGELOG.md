@@ -402,6 +402,16 @@
   directory. The second run that fills `layer_digest` needs a saved archive or layout,
   or a reference that carries its digest, even when an engine is detected, and a time
   budget it cannot work out no longer fails the scan.
+- **The sdist-lock harvest manifest names the sdist's digest as `sha256:<hex>`.** The
+  provenance manifest (`harvest-manifest.json`) the harvester writes beside each
+  extracted lockfile held the digest as a bare run of hex digits, which detect-secrets
+  reports as a high-entropy string when it scans the converted directory, so every
+  harvested package version needed a suppression of its own. The manifest now holds
+  `sha256:<hex>`, the spelling `uv.lock` uses, and the detector does not report it.
+  ASH's own readers of the manifest, the SBOM property among them, still get the bare
+  hex, and a manifest an earlier run wrote with the bare form is read as before. A
+  suppression written for the manifest's digest line matches nothing now and can be
+  removed.
 
 ### Features
 

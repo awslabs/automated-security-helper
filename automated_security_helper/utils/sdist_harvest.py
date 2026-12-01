@@ -85,6 +85,15 @@ HARVEST_DIR_NAME = "sdist-locks"
 #: The provenance record written beside each package's harvested lockfiles.
 HARVEST_MANIFEST_NAME = "harvest-manifest.json"
 
+#: How the manifest file writes the sdist's digest: the algorithm, a colon, then the
+#: hex digits, the spelling ``uv.lock`` uses for the same pin. The manifest lands in
+#: the output directory, which ASH's scan of its own repository reads, and a quoted
+#: string of nothing but hex digits is what detect-secrets' hex detector reports as a
+#: high-entropy string. With the prefix the digest is not that shape, so no
+#: suppression has to name a manifest. The SBOM property
+#: (``PROPERTY_SDIST_SHA256``), the lock's pin and the cache key hold the bare digest.
+SDIST_DIGEST_PREFIX = "sha256:"
+
 #: The rule id a skipped harvest is reported under. A package the harvest could
 #: not cover (offline with a cold cache, a refused fetch, a hash mismatch, an
 #: oversize sdist, an sdist that ships no recognized lockfile) is a visible,
@@ -185,9 +194,32 @@ class FlaggedPackage:
         return f"pkg:pypi/{self.name}@{self.version}"
 
 
+def _recorded_digest(digest: str) -> str:
+    """``digest`` as the manifest file names it, ``sha256:<hex>``.
+
+    An empty digest stays empty.
+    """
+    return f"{SDIST_DIGEST_PREFIX}{digest}" if digest else ""
+
+
+def _bare_digest(recorded: str) -> str:
+    """The hex digest in a manifest's digest field, whichever spelling it holds.
+
+    A manifest written before the digest named its algorithm holds the bare digest.
+    """
+    if recorded.startswith(SDIST_DIGEST_PREFIX):
+        return recorded[len(SDIST_DIGEST_PREFIX) :]
+    return recorded
+
+
 @dataclass
 class HarvestManifest:
-    """What ``harvest-manifest.json`` records beside each package's lockfiles."""
+    """What ``harvest-manifest.json`` records beside each package's lockfiles.
+
+    ``sdist_sha256`` holds the bare hex digest, as the lock pins it. The file names it
+    with its algorithm (``SDIST_DIGEST_PREFIX``): ``to_json`` adds the prefix and
+    ``harvest_manifests_under`` takes it off again.
+    """
 
     package: str
     version: str
@@ -203,7 +235,7 @@ class HarvestManifest:
                 "version": self.version,
                 "parent_purl": self.parent_purl,
                 "sdist_url": self.sdist_url,
-                "sdist_sha256": self.sdist_sha256,
+                "sdist_sha256": _recorded_digest(self.sdist_sha256),
                 "lockfiles": self.lockfiles,
             },
             indent=2,
@@ -415,7 +447,8 @@ def harvest_manifests_under(target: Path) -> Dict[Tuple[str, str], HarvestManife
     layout the harvester writes, so an unrelated file of the same name elsewhere
     in the converted target is not read. A manifest that cannot be read or is
     not the recorded shape is skipped with a debug line: provenance stamping is
-    an enrichment and never fails a scan.
+    an enrichment and never fails a scan. The digest is read bare, whether the file
+    names it ``sha256:<hex>`` or holds the bare hex an earlier version wrote.
     """
     manifests: Dict[Tuple[str, str], HarvestManifest] = {}
     root = Path(target)
@@ -431,7 +464,7 @@ def harvest_manifests_under(target: Path) -> Dict[Tuple[str, str], HarvestManife
                 version=record["version"],
                 parent_purl=record["parent_purl"],
                 sdist_url=record["sdist_url"],
-                sdist_sha256=record["sdist_sha256"],
+                sdist_sha256=_bare_digest(record["sdist_sha256"]),
                 lockfiles=list(record.get("lockfiles", [])),
             )
         except Exception as error:
