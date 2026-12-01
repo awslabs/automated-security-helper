@@ -1433,27 +1433,6 @@ def test_a_baseline_read_from_an_enclosing_checkout_names_that_directory(
     assert REWRITE_RELATIVE_TO_THE_SCANNED_DIRECTORY in warning
 
 
-def test_a_pattern_copied_as_it_is_from_such_a_baseline_is_still_called_out(
-    tmp_path, monkeypatch, caplog
-):
-    """After an exact copy the filter runs as the baseline lists it, so nothing
-    differs, yet ``^service/tests/`` is tested against ``tests/fixture.py`` from
-    the scanned directory and matches nothing. The INFO line says where the
-    pattern was written from."""
-    checkout, service = _monorepo_service(tmp_path)
-    copied = DetectSecretsScanSettings(filters_used=[_monorepo_exclusion()])
-
-    with caplog.at_level(logging.INFO, logger=ASH_LOGGER.name):
-        _scanner(tmp_path, monkeypatch, scan_settings=copied, source_dir=service)
-
-    where = Path(os.path.realpath(checkout)).as_posix()
-    assert _not_applied_warnings(caplog) == []
-    (info,) = _not_applied_messages(caplog, logging.INFO)
-    assert SAME_AS_THE_RUN in info
-    assert f"{PATTERNS_WRITTEN_RELATIVE_TO}{where}" in info
-    assert REWRITE_RELATIVE_TO_THE_SCANNED_DIRECTORY in info
-
-
 @pytest.mark.parametrize(
     "home", [".", ".ash"], ids=["in-the-scanned-directory", "in-its-ash-directory"]
 )

@@ -1676,6 +1676,7 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
             plugins_differ=plugins_differ,
             exclusions_differ=exclusions_differ,
             verification_differs=verification_differs,
+            file_patterns_differ=SHOULD_EXCLUDE_FILE_FILTER in differing_filters,
         ):
             message += f" {sentence}"
         log = (
@@ -1702,6 +1703,7 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         plugins_differ: bool,
         exclusions_differ: bool,
         verification_differs: bool,
+        file_patterns_differ: bool = False,
     ) -> List[str]:
         """What to do about what the baseline lists that the scan does not run as
         listed: one sentence for each kind of difference that has an answer.
@@ -1716,8 +1718,11 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         The patterns of the file-exclusion filter are written relative to the
         directory the baseline was written from; when the scan reads the
         baseline from another directory than the scanned one
-        (``_baseline_patterns_directory``) the sentence says where, because a
-        pattern copied as it is would match nothing.
+        (``_baseline_patterns_directory``) and that filter is one that differs,
+        the sentence says where, and where a copy is matched: from the scanned
+        directory for the operator's own settings, so a pattern copied as it is
+        would match nothing there, and from the baseline's directory for a
+        configuration read from the repository's files, where it stays as it is.
         """
         advice: List[str] = []
         if plugins_differ or exclusions_differ:
@@ -1755,19 +1760,29 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                 "the verification filter, and offline mode turns verification "
                 "off from every source."
             )
-        lists_file_patterns = any(
-            entry["path"] == SHOULD_EXCLUDE_FILE_FILTER for entry in filter_entries
+        directory = (
+            self._baseline_patterns_directory() if file_patterns_differ else None
         )
-        directory = self._baseline_patterns_directory() if lists_file_patterns else None
         if directory is not None:
             where = directory.as_posix()
+            from_repository = self._repository_config_record() is not None
+            if from_repository:
+                whose = "your own scan_settings.filters_used"
+            else:
+                whose = "scan_settings.filters_used"
             advice.append(
                 f"The baseline sits in {where}, above the scanned directory, "
                 f"and its patterns are written relative to {where}, but the "
-                "patterns in scan_settings.filters_used are matched relative "
+                f"patterns in {whose} are matched relative "
                 "to the scanned directory: rewrite a pattern you copy so that "
                 "it is relative to the scanned directory."
             )
+            if from_repository:
+                advice.append(
+                    "A pattern that a configuration file in the repository "
+                    f"lists is matched relative to {where}, as the baseline's "
+                    "own are, so it stays as the baseline writes it there."
+                )
         return advice
 
     def _baseline_patterns_directory(self) -> Optional[Path]:
@@ -1779,10 +1794,14 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         that directory. A baseline the scan found in the tree that is a link into
         an enclosing checkout (a monorepo's) is read from that checkout's
         directory (``_baseline_anchor``), so its patterns are written like
-        ``^service/tests/``; the patterns of ``scan_settings.filters_used`` are
-        always matched from the scanned directory (``_exclude_patterns_by_author``).
-        Any other baseline (one in the scanned directory, below it, or the
-        operator's own) is read from the scanned directory, and this is None.
+        ``^service/tests/``. The patterns of the operator's own
+        ``scan_settings.filters_used`` are matched from the scanned directory;
+        a pattern of a configuration read from the repository's files that the
+        operator's own configuration does not name is read as the baseline's and
+        matched at the baseline's directory, with the baseline's own
+        (``_exclude_patterns_by_author``). Any other baseline (one in the
+        scanned directory, below it, or the operator's own) is read from the
+        scanned directory, and this is None.
         """
         source_dir = Path(self.context.source_dir)
         anchor = self._baseline_anchor(source_dir, TargetType.SOURCE)
@@ -1859,14 +1878,105 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         for entry in filter_entries:
             run_path, parameters = self._filter_as_run(entry, baseline_anchor)
             listed[run_path] = (entry["path"], parameters)
+        # The baseline's file patterns are written relative to the directory it
+        # was written from, which is not the scanned one when the scan reads the
+        # baseline from an enclosing checkout (``_baseline_patterns_directory``).
+        directory = (
+            self._baseline_patterns_directory()
+            if SHOULD_EXCLUDE_FILE_FILTER in listed
+            else None
+        )
         for run_path, (path, parameters) in listed.items():
             if run_path == IS_BASELINE_FILE_FILTER:
                 continue
             if run_path not in applied:
                 not_applied.append(path)
+            elif run_path == SHOULD_EXCLUDE_FILE_FILTER and directory is not None:
+                if self._exclude_patterns_differ(
+                    parameters, applied[run_path], directory
+                ):
+                    other_filter_parameters.append(path)
             elif parameters != applied[run_path]:
                 other_filter_parameters.append(path)
         return not_run, other_parameters, not_applied, other_filter_parameters
+
+    def _exclude_patterns_differ(
+        self, baseline: Dict[str, Any], operator: Dict[str, Any], directory: Path
+    ) -> bool:
+        """Whether the operator's file-exclusion entry runs other patterns than the
+        baseline's, each pattern read where it is matched.
+
+        The baseline's patterns are written relative to *directory*. The
+        operator's own patterns are matched from the scanned directory, so a
+        baseline pattern is the same one there once it is rebased onto that
+        directory (``_rebased_pattern``). A pattern of a configuration read from
+        the repository's files that the operator's own configuration does not
+        name is matched at the baseline's directory, like the baseline's own
+        (``_exclude_filters_by_author``), and is the same pattern as written.
+        Compared in order, as the other parameters are; anything that is not a
+        list of strings is compared as written.
+        """
+        wanted = self._pattern_texts(baseline.get("pattern"))
+        held = self._pattern_texts(operator.get("pattern"))
+        others_of_baseline = {k: v for k, v in baseline.items() if k != "pattern"}
+        others_of_operator = {k: v for k, v in operator.items() if k != "pattern"}
+        if wanted is None or held is None or others_of_baseline != others_of_operator:
+            return baseline != operator
+        if len(wanted) != len(held):
+            return True
+        own, others = self._exclude_filters_by_author()
+        at_baseline = self._pattern_texts_of(others) - self._pattern_texts_of(own)
+        return any(
+            pattern
+            != (
+                written
+                if pattern in at_baseline
+                else self._rebased_pattern(written, directory)
+            )
+            for written, pattern in zip(wanted, held)
+        )
+
+    @staticmethod
+    def _pattern_texts(value: Any) -> Optional[List[str]]:
+        """The patterns of a ``pattern`` parameter as a list of strings, or None
+        when it is neither a string nor a list of strings."""
+        if isinstance(value, str):
+            return [value]
+        if isinstance(value, list) and all(isinstance(item, str) for item in value):
+            return list(value)
+        return None
+
+    @staticmethod
+    def _pattern_texts_of(entries: Iterable[Dict[str, Any]]) -> Set[str]:
+        """Every pattern the file-exclusion entries among *entries* list."""
+        return {
+            text
+            for entry in entries
+            if entry.get("path") == SHOULD_EXCLUDE_FILE_FILTER
+            for text in DetectSecretsScanner._pattern_texts(entry.get("pattern")) or []
+        }
+
+    def _rebased_pattern(self, pattern: str, directory: Path) -> str:
+        """*pattern*, written relative to *directory*, as it reads from the scanned
+        directory: a leading ``^`` and the scanned directory's place under
+        *directory* (``^service/tests/`` for the scanned directory ``service``) is
+        taken off. A pattern that does not start that way (an unanchored one,
+        or one for another part of the checkout) is returned as it is.
+        """
+        try:
+            prefix = (
+                Path(os.path.realpath(self.context.source_dir))
+                .relative_to(directory)
+                .as_posix()
+            )
+        except ValueError:
+            return pattern
+        if prefix == ".":
+            return pattern
+        for lead in (f"^{prefix}/", f"^{re.escape(prefix)}/"):
+            if pattern.startswith(lead):
+                return "^" + pattern[len(lead) :]
+        return pattern
 
     @staticmethod
     def _listed_entries(entries: Any, key: str) -> List[Dict[str, Any]]:
@@ -2828,6 +2938,23 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         Returns:
             ``(operator_patterns, baseline_patterns)``.
         """
+        own, others = self._exclude_filters_by_author()
+        return (
+            self._get_baseline_exclude_patterns({"filters_used": own}, values),
+            self._get_baseline_exclude_patterns({"filters_used": others}, values),
+        )
+
+    def _exclude_filters_by_author(
+        self,
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """The ``filters_used`` entries as dumps, split by who wrote them.
+
+        The first list holds the operator's (matched against the scan root), the
+        second the baseline's, with an entry that holds patterns of both writers
+        split into one entry for each (``_exclude_patterns_by_author`` says how
+        they are told apart). The report of what a baseline lists reads the same
+        split to know where a copied pattern is matched.
+        """
         config = getattr(self.context, "config", None)
         from_repository = self._repository_config_record() is not None
         own: List[Dict[str, Any]] = []
@@ -2862,10 +2989,7 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                 if rest:
                     others.append({**dump, "pattern": rest})
 
-        return (
-            self._get_baseline_exclude_patterns({"filters_used": own}, values),
-            self._get_baseline_exclude_patterns({"filters_used": others}, values),
-        )
+        return own, others
 
     @staticmethod
     def _root_relative(path: str, root: Optional[Path]) -> str:
