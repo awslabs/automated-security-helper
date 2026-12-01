@@ -126,11 +126,12 @@ def _trivys_help_gives(monkeypatch, names) -> None:
     """The list trivy's help gives both scanners: ``names``, or None when it cannot
     be read. The reading of the help is what other tests pin."""
     answer = None if names is None else list(names)
-    monkeypatch.setattr(
-        trivy_base.TrivyScannerBase,
-        "_default_misconfig_scanners",
-        lambda self, binary: answer,
-    )
+    # trivy-repo looks the reading up through its own module, so it carries a method of
+    # its own; the builtin scanner uses the base's.
+    for scanner_class in (trivy_base.TrivyScannerBase, TrivyRepoScanner):
+        monkeypatch.setattr(
+            scanner_class, "_default_misconfig_scanners", lambda self, binary: answer
+        )
 
 
 def _trivy_repo(context: PluginContext) -> TrivyRepoScanner:
@@ -386,7 +387,9 @@ def test_control_a_report_with_nothing_left_out_exits_zero(
     ],
 )
 def test_the_docs_name_the_notification_a_consumer_can_key_on(page):
-    assert NOT_RUN_ID in (REPOSITORY / page).read_text(encoding="utf-8")
+    named = NOT_RUN_ID in (REPOSITORY / page).read_text(encoding="utf-8")
+
+    assert named, f"{page} does not name {NOT_RUN_ID}"
 
 
 # ---------------------------------------------------------------------------
@@ -504,6 +507,9 @@ PLACES = {
 @pytest.mark.parametrize("place", sorted(PLACES))
 def test_every_place_says_checkov_checks_terraform_when_it_is_in_the_run(place):
     text = PLACES[place]()
+    says_it = CHECKOV_COVERS_TERRAFORM in text
+    unconditional = UNCONDITIONAL.search(text)
 
-    assert CHECKOV_COVERS_TERRAFORM in text, text
-    assert not UNCONDITIONAL.search(text), UNCONDITIONAL.search(text)
+    # The names, not the page: a failure here must not print a whole document.
+    assert says_it, f"{place} does not say {CHECKOV_COVERS_TERRAFORM!r}"
+    assert not unconditional, f"{place} says it without the condition"
