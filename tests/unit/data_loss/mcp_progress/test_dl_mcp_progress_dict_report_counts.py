@@ -322,3 +322,46 @@ def test_a_scanner_whose_only_count_is_a_boolean_still_fails_the_exit_count(
         min_severity="low" if baseline_with_report else "none",
     )
     assert _gating_actionable_count(model, opts, baseline_with_report) == 1
+
+
+def _a_report_whose_counts_are(counts):
+    """The model of ADDITIONAL_REPORTS whose converted semgrep report records
+    *counts* as its severity counts."""
+    mutated = with_value_at(
+        ADDITIONAL_REPORTS, "/semgrep/converted/severity_counts", counts
+    )
+    return reports_model(mutated)
+
+
+@pytest.mark.parametrize(
+    "counts, expected",
+    [
+        # A summary key (`total`, `actionable`) is no bucket and adds nothing to
+        # the counts, but a count it declares that cannot be read is not one the
+        # report recorded: an object whose only count is such a key says nothing
+        # the gate can be judged on, so a recorded failure must stand over it.
+        pytest.param({"total": "n/a"}, True, id="a-total-alone"),
+        pytest.param({"actionable": "n/a"}, True, id="an-actionable-count-alone"),
+        pytest.param(
+            {"critical": 1, "high": 1, "total": "n/a"},
+            True,
+            id="a-total-beside-buckets",
+        ),
+        # Controls: a summary key that reads as a count, as a bucket's value does
+        # ("2" reads as 2), and buckets with no summary key, stay recorded.
+        pytest.param(
+            {"critical": 1, "high": 1, "total": 2, "actionable": "2"},
+            False,
+            id="readable-summary-keys-beside-buckets",
+        ),
+        pytest.param({"critical": 1, "high": 1}, False, id="buckets-alone"),
+    ],
+)
+def test_a_summary_key_that_cannot_be_read_leaves_the_counts_unrecorded(
+    capture, counts, expected
+):
+    model = _a_report_whose_counts_are(counts)
+
+    unrecorded = ScannerStatisticsCalculator.dict_counts_unrecorded(model, "semgrep")
+
+    assert unrecorded is expected

@@ -731,3 +731,143 @@ def test_a_link_at_the_report_name_is_not_read(tmp_path, monkeypatch):
     assert excinfo.value.code not in (0, None)
     assert "is a symlink" in excinfo.value.reason
     assert sarif_file.as_posix() in excinfo.value.reason
+
+
+def _a_lookup_that_raises(error):
+    """Stands in for ``_scanner_threshold_lookup``: the lookup it returns fails
+    for every scanner with *error*, which the per-result handler of the count
+    does not name among the errors a malformed mapping raises."""
+
+    def lookup(results):
+        def threshold_for(scanner_name):
+            raise error("the threshold cannot be read")
+
+        return threshold_for
+
+    return lookup
+
+
+def _two_critical_results_the_first_with_an_unreadable_suppression() -> dict:
+    """A report holding TWO results that state CRITICAL. The first writes a
+    `suppressions` that is the number 7, where a list is written; the second is
+    well formed."""
+    document = _report_document()
+    document["runs"][0]["results"] = [
+        _finding(0, "CRITICAL"),
+        _finding(1, "CRITICAL"),
+    ]
+    return with_member(document, "/runs/0/results/0", "suppressions", 7)
+
+
+@pytest.mark.parametrize(
+    "error", [RuntimeError, OSError], ids=["runtime-error", "os-error"]
+)
+def test_a_well_formed_result_whose_threshold_lookup_raises_never_lowers_the_count(
+    tmp_path, monkeypatch, capture, error
+):
+    """Adding a valid finding never lowers the count.
+
+    The model counts nothing and the minimum is high. A report holding only the
+    result whose suppression cannot be read counts 1. Add a well-formed CRITICAL
+    result, and let the lookup of its scanner's threshold fail with an error
+    outside the four the per-result handler names: the error must not leave the
+    walk of the results. Leaving it lands in the handler of the whole report,
+    which gives the count back to the model's 0, below what the report held
+    before the result was added. Each result is named, and each counts as one
+    finding whose threshold cannot be read: 2."""
+    alone, _ = _setup(
+        tmp_path / "alone",
+        monkeypatch,
+        _one_result_with_an_unreadable_suppression("CRITICAL"),
+        model_has_a_finding=False,
+        model_actionable=0,
+    )
+    both, _ = _setup(
+        tmp_path,
+        monkeypatch,
+        _two_critical_results_the_first_with_an_unreadable_suppression(),
+        model_has_a_finding=False,
+        model_actionable=0,
+    )
+    lookup = _a_lookup_that_raises(error)
+    monkeypatch.setattr(ras, "_scanner_threshold_lookup", lookup)
+
+    before = _count(tmp_path / "alone", alone, "high")
+    after = _count(tmp_path, both, "high")
+
+    assert before == 1
+    assert after >= before, f"count fell from {before} to {after}"
+    assert after == 2
+    assert_ash_warning_naming(
+        capture, "ash.sarif", "runs[0].results[0]", "runs[0].results[1]"
+    )
+
+
+def test_an_unreadable_suppression_does_not_count_a_result_its_threshold_excludes(
+    tmp_path, monkeypatch, capture
+):
+    """The result states HIGH, its scanner's threshold is CRITICAL (which a HIGH
+    result does not fail) and only its suppression cannot be read. Whether that
+    suppression was meant to hide the result or not, it is not actionable: the
+    result whose suppression is read is set aside at the threshold, and so is
+    this one. It is named, and it adds no finding. With no minimum severity
+    nothing else answers for the count, so a count of 1 shows the result was
+    counted before its own scanner's threshold was read."""
+    from automated_security_helper.config.ash_config import AshConfig
+
+    results, _ = _setup(
+        tmp_path,
+        monkeypatch,
+        _one_result_with_an_unreadable_suppression("HIGH"),
+        model_has_a_finding=False,
+        model_actionable=0,
+    )
+    results.ash_config = AshConfig.model_validate(
+        {
+            "project_name": "gating",
+            "global_settings": {"severity_threshold": "CRITICAL"},
+        }
+    )
+
+    assert _count(tmp_path, results, "none") == 0
+    assert_ash_warning_naming(capture, "ash.sarif", "runs[0].results[0]")
+
+
+@pytest.mark.parametrize(
+    "scanner_threshold, lookup_fails",
+    [
+        # The lookup of the scanner's threshold fails, where a readable CRITICAL
+        # threshold would set the HIGH result aside (the cell above): a threshold
+        # that cannot be read counts as failing it, so the result is counted.
+        pytest.param("CRITICAL", True, id="threshold-cannot-be-read"),
+        # The threshold is read and the result fails it (LOW): counted.
+        pytest.param("LOW", False, id="threshold-fails-it"),
+    ],
+)
+def test_an_unreadable_suppression_still_counts_a_result_its_threshold_keeps(
+    tmp_path, monkeypatch, scanner_threshold, lookup_fails
+):
+    """Control for the cell above: only a threshold that is read and does not
+    fail the result sets it aside. One that cannot be read, and one that the
+    result fails, leave it counted: 1, with no minimum severity."""
+    from automated_security_helper.config.ash_config import AshConfig
+
+    results, _ = _setup(
+        tmp_path,
+        monkeypatch,
+        _one_result_with_an_unreadable_suppression("HIGH"),
+        model_has_a_finding=False,
+        model_actionable=0,
+    )
+    results.ash_config = AshConfig.model_validate(
+        {
+            "project_name": "gating",
+            "global_settings": {"severity_threshold": scanner_threshold},
+        }
+    )
+    if lookup_fails:
+        monkeypatch.setattr(
+            ras, "_scanner_threshold_lookup", _a_lookup_that_raises(RuntimeError)
+        )
+
+    assert _count(tmp_path, results, "none") == 1

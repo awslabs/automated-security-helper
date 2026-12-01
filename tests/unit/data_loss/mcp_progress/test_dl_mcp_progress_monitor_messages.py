@@ -1282,3 +1282,57 @@ def test_a_named_pipe_at_a_result_name_is_refused_without_blocking(tmp_path, cap
     warnings = client_texts(ctx, "warning")
     assert len(warnings) == 1 and "not a regular file" in warnings[0]
     assert_ash_warning_naming(capture, "semgrep/source", "not a regular file")
+
+
+THREE_BUCKETS = {"critical": 1, "high": 2, "low": 3}
+
+
+def announced_findings(ctx):
+    """The count a completion message announces, and the per-severity counts it
+    returns beside it: ``Scan completed with N findings: 1 critical, 2 high``."""
+    (text,) = client_texts(ctx, "info")
+    match = re.fullmatch(r"Scan completed with (\d+) findings: (.+)", text)
+    assert match is not None, text
+    returned = {}
+    for part in match.group(2).split(", "):
+        number, name = part.split(" ", 1)
+        returned[name] = int(number)
+    return int(match.group(1)), returned
+
+
+@pytest.mark.parametrize(
+    ("buckets", "total", "held"),
+    [
+        pytest.param({"critical": 2}, 0, 2, id="one-bucket-and-a-total-of-zero"),
+        pytest.param(THREE_BUCKETS, 5, 6, id="a-total-one-below"),
+        pytest.param(THREE_BUCKETS, 1, 6, id="a-total-far-below"),
+        # The suppressed tally is no finding: the findings are the other buckets.
+        pytest.param(
+            {"high": 4, "medium": 4, "suppressed": 9}, 3, 8, id="beside-suppressed"
+        ),
+        # Control: a total that agrees with the buckets.
+        pytest.param(THREE_BUCKETS, 6, 6, id="a-total-that-agrees"),
+        # An actionable count in the buckets as well as a total beside them.
+        pytest.param(
+            {"critical": 3, "actionable": 0}, 1, 3, id="an-actionable-count-too"
+        ),
+    ],
+)
+def test_a_completion_never_announces_fewer_findings_than_its_buckets_hold(
+    monkeypatch, tmp_path, capture, buckets, total, held
+):
+    """A reply whose severity buckets hold ``held`` findings (the suppressed
+    tally left out), beside a declared total that is lower, announces at least
+    ``held``: the count is never below the per-severity counts it returns."""
+    reply = {
+        "success": True,
+        "summary_stats": {"severity_counts": buckets, "total": total},
+    }
+    ctx = complete(monkeypatch, tmp_path, reply)
+
+    announced, returned = announced_findings(ctx)
+
+    returned_findings = sum(n for name, n in returned.items() if name != "suppressed")
+    assert returned_findings == held
+    assert announced >= returned_findings
+    assert announced == held
