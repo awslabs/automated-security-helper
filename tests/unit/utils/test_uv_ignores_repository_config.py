@@ -75,6 +75,38 @@ def needs_uv(test):
     )
 
 
+def _refuse_a_temporary_directory_with_a_space(base: Path) -> None:
+    """Fail, naming the cause, when ``base`` holds a space.
+
+    ``base`` is the directory every ``tmp_path`` of the run lies under. uv ends an
+    entry of ``UV_ENV_FILE``, of the requirement files and of the index variables at a
+    space, so a value these tests build under it, from one path or from two, would be
+    read as other paths than the ones it stands for. The failure would look like a
+    defect of the filter, so the run stops here, with the cause.
+    """
+    if " " in str(base):
+        pytest.fail(
+            f"the temporary directory {base} has a space in its path. uv ends an "
+            "entry of the uv variables that hold a list at a space, so the values "
+            "these tests build under it do not name the paths they stand for. Run "
+            "with --basetemp set to a directory whose path has no space.",
+            pytrace=False,
+        )
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _a_temporary_directory_without_a_space(tmp_path_factory):
+    _refuse_a_temporary_directory_with_a_space(tmp_path_factory.getbasetemp())
+
+
+@pytest.mark.unit
+def test_a_temporary_directory_with_a_space_fails_the_run_with_its_cause(tmp_path):
+    with pytest.raises(pytest.fail.Exception, match="has a space in its path"):
+        _refuse_a_temporary_directory_with_a_space(tmp_path / "a b")
+    # Control: a path with none passes.
+    _refuse_a_temporary_directory_with_a_space(tmp_path / "ab")
+
+
 PLANTED = "planted-tool"
 REPOSITORY_KINDS = ["pyproject", "uv.toml"]
 ALL_KINDS = [*REPOSITORY_KINDS, "user"]
@@ -1695,6 +1727,30 @@ def _judged(environment: dict, roots) -> dict:
     return dict(uv_tool_runner.without_tree_uv_files(dict(environment), roots))
 
 
+#: The variables that take one path, which uv reads whole (uv 0.13.5): a space in the
+#: value is part of the path. In ``UV_ENV_FILE``, the requirement files and the index
+#: variables a space ends an entry, so the same value there names two paths.
+_PATHS_READ_WHOLE = [
+    "UV_CONFIG_FILE",
+    "UV_PROJECT",
+    "UV_WORKING_DIR",
+    "UV_PYTHON_CACHE_DIR",
+    "UV_CREDENTIALS_DIR",
+]
+
+
+def _a_path_with_a_space_read_whole(name: str):
+    """A shape for ``name``: the tree's path and the operator's, each with a space in
+    its last component. Read whole, the first is the tree's and goes, and the second
+    stays. A reading that split the value at the space would take the operator's for
+    two paths, one of them relative, and drop it, so the control is the same variable
+    in the same shape: it fails for the variable that is read wrongly."""
+    return pytest.param(
+        lambda src, out: ({name: str(src / "a b")}, {name: str(out / "a b")}),
+        id=f"one-path-read-whole-{name.lower().replace('_', '-')}",
+    )
+
+
 _SHAPES = [
     # Each case: (a value the tree supplies, the operator's value of the same
     # shape), as uv 0.13.5 reads them (``uv tool run --show-settings``).
@@ -1733,13 +1789,7 @@ _SHAPES = [
         ),
         id="urls-and-paths",
     ),
-    pytest.param(
-        lambda src, out: (
-            {"UV_PROJECT": str(src / "a b")},
-            {"UV_CONFIG_FILE": str(out / "a b" / "uv.toml")},
-        ),
-        id="one-path-read-whole",
-    ),
+    *[_a_path_with_a_space_read_whole(name) for name in _PATHS_READ_WHOLE],
     pytest.param(
         lambda src, out: (
             {"UV_CONFIG_FILE": "~/uv.toml"},
