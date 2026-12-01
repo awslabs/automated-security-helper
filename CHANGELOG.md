@@ -122,6 +122,66 @@
   that holds the entry, exclusions included. A runtime-override denial written under
   either spelling of a renamed key covers both. An old spelling is read until the release
   that removes it (ASH 4.0 for `expiration`).
+- **A result that states no finding counts in no figure.** A SARIF result states no
+  finding when its kind is `pass`, `notApplicable` or `informational` and nothing in it
+  reports a problem: its level is `none` or not stated, and no `issue_severity` it
+  declares is above INFO. The note ASH records for an image it did not scan and a cdk-nag
+  rule that was not evaluated are such results. They carry level `none`, which ASH reads
+  as INFO, so under a `severity_threshold` of `ALL`, which fails INFO, the image note
+  made the scan exit 2; it no longer does. A cdk-nag rule that was not evaluated still
+  makes the scan exit 1, as before, through the check for rules that were not evaluated.
+  Such a result is left out of the exit-code gate, of the `--min-severity` check and of a
+  workspace project's verdict. It is left out of every count: the per-scanner and summary
+  counts, the suppressed count included (so a suppressed result that states no finding is
+  in no suppressed figure; `ash inspect findings` names how many are suppressed beside
+  its information figure, as in `2 information (1 suppressed)`, and the scan summary
+  prints a line for each scanner that holds such results), the counts the MCP server
+  reports (the actionable view of a
+  scan's results and its recounts under the `scanners` and `severities` filters, the
+  progress of a scan and the summary of a completed one), and the counts of a workspace
+  run (a project's `finding_count` and `policy_origin_finding_count`, the per-scanner
+  `finding_count` of the unified results, and the `ceiling_unreachable_findings` of
+  a project the workspace ceiling tightened). The listings show it as information.
+  The HTML
+  report lists it under Information, and the Markdown and text reports list it in an
+  Information table when `include_findings_table` is on (it is off by default), each with
+  its scanner, rule, message, file and `result_kind` and no severity. `ash inspect findings`
+  counts it as information. It lists such a result only when its Show filter is set to
+  Only information, and no Severity value lists one; every other view, the one shown at
+  start included, leaves it out, and the status bar's `Showing N of M` line names how
+  many it hides. The CSV and flat JSON rows keep it, with its severity, and gain a
+  `result_kind` field. The MCP findings
+  list holds actionable findings only, so it never lists it, and `explain_finding` returns
+  its `result_kind` with a `severity_rationale` saying it counts at no threshold. A diff, a
+  baseline and a trend never see it as new, gone, moved or changed, history rows record
+  whether each result states a finding, and an older record falls back to its kind and
+  severity. A trend boundary between a record written before ASH stored the kind, when it
+  holds rows, and a newer one carries a warning and is not like for like, because the
+  older record counts such results. A newer record holds `result_kind_recorded`, which
+  says that its rows name the kind, so this holds when it has no rows.
+  Duplicate clusters leave it out. The ASFF, OCSF, GitLab SAST and GitHub code scanning
+  exports leave it out too, and so does the Bedrock summary's `actionable_only`. ASFF
+  still sends a suppressed one, archived, and GitHub code scanning still leaves out `open`
+  and `review` results. The GitHub code scanning export now holds a result of kind
+  `pass`, `notApplicable` or `informational` whose level or `issue_severity` reports a
+  problem, at its level and without its kind; it used to leave out every result whose
+  kind is not `fail`. With `archive_resolved_findings` on, an earlier Security Hub
+  finding for such a result is archived at the next import when its scanner completed; the
+  image note names no scanner, so its earlier finding stays active. A result of such a
+  kind that does report a problem is a finding, graded as a failing result is: by its
+  `issue_severity` when that names an ASH severity, otherwise by its rule's
+  `security-severity` score, which ASH now reads for these kinds too, otherwise by its
+  level. At the default threshold, `MEDIUM`, the exit code therefore changes for a
+  result of these kinds that is not suppressed and declares no `issue_severity` that
+  names an ASH severity: at level `note` with a rule score from 4.0 to 10 it now fails
+  that threshold, and at level `warning` or `error` with a score above 0 and below 4.0
+  it no longer does. It also changes for one that sets its level to `null`. It states
+  no finding, yet its severity reads `MEDIUM`, so it failed that threshold, and it no
+  longer does. JUnit writes an error only for a result whose kind is `fail`, `open` or
+  `review` or whose level is `error` or `warning`, and it writes a `notApplicable`
+  result as a skipped case at any level, so a result of these kinds that the exit code
+  counts is not written as an error when its level is `note`, `none` or `null`, or when
+  its kind is `notApplicable`.
 
 ### Maintenance
 
@@ -254,6 +314,34 @@
   deprecated `ASH_OCI_RUNNER`), such as `./bin/docker`, is refused with exit 3 instead of
   being run from the working directory, which is usually the repository being scanned.
   The same path given as `-OCIRunner` is used as written, as before.
+- **`./ash` keeps the container's stdin open for the commands that read it, not for
+  whole command groups.** `./ash results inspect findings` now gets its keyboard
+  input, as `./ash inspect findings` does. `config wizard`, `inspect findings`,
+  `results inspect findings` and `mcp` keep stdin open, and so does `config lint` when
+  it is given `--fix` or `--fix-unused` and none of `-y`, `--yes` and
+  `--non-interactive`, the runs of it that ask a question. The other commands of
+  `config` and `inspect`, such as `config get` and `inspect sarif-fields`, and a
+  `config lint` that asks nothing, read nothing and no longer take the caller's stdin,
+  so a `while read` loop that runs one of them keeps its remaining lines.
+- **`ash --express` no longer hands `ash container build` and a bare `ash results` to
+  the express daemon, and no longer takes an option's value for a command name.** The
+  client did not know the `container` and `results` groups, so it took both for scans
+  and sent them to a running daemon; they now run directly, as every other command
+  that is not a scan does. And a scan whose option value spells a command, as `report`
+  does in `--output-dir report` and `config` in `--source-dir config`, was kept off the
+  daemon for that reason; the word is now read as the option's value and the scan can
+  use the daemon.
+- **`set_source_image` reads a reference's registry as the image tools do.** A first
+  segment with an uppercase letter (`Intranet/app:1`) names a registry host, so that host
+  must be on `ASH_MCP_IMAGE_ALLOWED_REGISTRIES` where it was read as Docker Hub;
+  `index.docker.io` counts as `docker.io` in the list and in a reference; and grype's
+  `purl:` and `cpe:` input prefixes are refused like the other source schemes.
+- **trivy's image findings keep their package, and its layer pass needs a digest.** An
+  image scan now writes `package_name`, `package_version` and `fix_available` on each
+  trivy vulnerability, as grype's does, without reading a lockfile of the scanned
+  directory. The second run that fills `layer_digest` needs a saved archive or layout,
+  or a reference that carries its digest, even when an engine is detected, and a time
+  budget it cannot work out no longer fails the scan.
 
 ### Features
 
@@ -404,9 +492,28 @@
   scanner's results directory instead of below checkov's working directory, the
   filesystem root. A directory set in `CKV_GITLAB_CONF_DIR_NAME`,
   `CKV_GITHUB_CONF_DIR_NAME` or `CKV_BITBUCKET_CONF_DIR_NAME` is used as set.
+- A saved image archive whose `manifest.json` or `index.json` is a link, and a saved
+  image or OCI layout whose record is JSON nested too deeply to parse, now name no digest
+  instead of raising; their ids key on the payload path.
+- The `resource_id` of a checkov finding no longer changes when a check at the
+  resource's other line range starts to fail. An id that a file gives at two line
+  ranges is dropped from its findings, and the checks that passed now count as
+  places, as the ones that failed already did.
 - Listed `GIT_CONFIG_*` environment entries are refused for scanners that need
   git `safe.directory` (opengrep); remove the entry from the environment list to
   run such a scanner.
+- `ash config validate` and `ash config lint` no longer warn that an absolute `path` in
+  `ignore_paths` or `suppressions` matches nothing when it can name a file outside the
+  scan root, such as a converted file under a container scan's `/out` or a path inside
+  an image; such a file keeps its absolute path, and the pattern is compared with it as
+  written. They still warn about an absolute path under the scan root, one that names
+  something in it, one with a `.` or `..` component, and `/`, and the warning now says
+  the path matches nothing in the scan root.
+- When the semgrep on PATH does not satisfy the scanner's version constraint, the reason
+  ASH records no longer suggests installing uv where that does not help. In offline mode
+  it says ASH installs nothing and gives the `uv tool install` command to run before
+  going offline; with a uv present, whose own probe or install of semgrep failed, it
+  gives that command. With no uv it still suggests installing one.
 
 ## v3.8.0 (2026-11-12)
 

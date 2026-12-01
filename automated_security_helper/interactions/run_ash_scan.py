@@ -211,6 +211,7 @@ from automated_security_helper.utils.inner_run_outcome import (
 from automated_security_helper.utils.sarif_utils import (
     _resolve_result_severity,
     is_result_suppressed,
+    result_states_no_finding,
 )
 from automated_security_helper.utils.scan_output_dirs import WORKING_DIR_NAMES
 from automated_security_helper.utils.severity_ladder import severity_fails_threshold
@@ -451,7 +452,11 @@ class ScanOptions(BaseModel):
 # Keyed by exactly the MinSeverity values, which are what the CLI offers and what
 # ScanOptions accepts, so the lookup in _compute_exit_code never meets a value it does
 # not rank. tests/unit/cli/test_min_severity_is_validated.py holds the two together.
-_SEVERITY_RANK = {
+# Typed by the text the other lookups pass (a result's severity word, a count
+# bucket): the member keys are str, so text finds its rank, and a ladder word the
+# scale does not rank (info) takes the lookup's default.
+# tests/unit/vocab/test_status_family_vocab.py pins both.
+_SEVERITY_RANK: Dict[str, int] = {
     MinSeverity.CRITICAL: 3,
     MinSeverity.HIGH: 3,
     MinSeverity.MEDIUM: 2,
@@ -1430,7 +1435,19 @@ def _result_fails_its_scanner_threshold(result, threshold_for, run=None) -> bool
 
     *run* is the SARIF run that holds the result: it names the scanner of a
     result that carries no ``scanner_name`` of its own.
+
+    A result that states no finding (``utils.severity_ladder.result_states_no_finding``:
+    kind ``pass``, ``notApplicable`` or ``informational``, and nothing in it reports a
+    problem) fails no gate. SARIF asks for level ``none`` beside those kinds, the
+    ladder grades that INFO, and a threshold of ``ALL`` fails INFO, so graded by its
+    level the note a scan records for an image it did not scan failed a scan whose
+    threshold was ``ALL`` and the scan exited 2. A cdk-nag rule that was not evaluated
+    exits 1 through the check for rules that were not evaluated, whatever this test
+    says. A result of such a kind whose level or ``issue_severity`` does report a
+    problem is graded as any other result is.
     """
+    if result_states_no_finding(result):
+        return False
     return severity_fails_threshold(
         _resolve_result_severity(result),
         threshold_for(_result_scanner_name(result, run)),
@@ -7523,8 +7540,7 @@ def run_ash_scan(
         )
     if asset is not None and asset.kind == AssetKind.CONTAINER_IMAGE:
         # An image asset runs no convert phase: converters read source files,
-        # which an image asset does not present (the design's C7). The caller's
-        # other phases stand.
+        # which an image asset does not present. The caller's other phases stand.
         phases = [
             phase
             for phase in (phases or list(DEFAULT_EXECUTION_PHASES))

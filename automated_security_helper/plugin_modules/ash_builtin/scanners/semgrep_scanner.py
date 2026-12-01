@@ -500,12 +500,15 @@ class SemgrepScanner(GrepScannerBase[SemgrepScannerConfig]):
             )
             return False
         values: Tuple[str, ...] = read.values
+        # One uv lookup for the verify and the remedy below, so the remedy speaks
+        # of the uv the verify used.
+        uv_executable = find_uv_or_none()
         answer = verify_pre_installed_tool(
             executable,
             package,
             extras,
             constraint,
-            uv_executable=find_uv_or_none(),
+            uv_executable=uv_executable,
             values=values,
         )
 
@@ -539,10 +542,8 @@ class SemgrepScanner(GrepScannerBase[SemgrepScannerConfig]):
             # summary, the path-free, excerpt-free line the verifier provides for
             # exactly that use; the detail stands in only for an answer without
             # one. This is the mixin's rule for the same two lines.
-            remedy = (
-                "It is the only copy ASH can run here, so semgrep is missing. "
-                f"Install a copy that satisfies {requirement!r}, or install uv so "
-                "ASH can run one."
+            remedy = self._unsatisfied_copy_remedy(
+                requirement, uv_found=uv_executable is not None
             )
             self._plugin_log(
                 _shown(
@@ -566,6 +567,36 @@ class SemgrepScanner(GrepScannerBase[SemgrepScannerConfig]):
         # The copy that runs is this one, whether or not it was verified.
         _record_direct_route_version(self, getattr(answer, "version", None))
         return True
+
+    def _unsatisfied_copy_remedy(self, requirement: str, *, uv_found: bool) -> str:
+        """What helps when the semgrep on PATH does not satisfy ``requirement``.
+
+        The copy is the only one ASH can run here, so semgrep is missing, and what
+        fixes that depends on whether ASH can install one. Offline it installs
+        nothing, with a uv or without one: a copy has to be installed before going
+        offline, or the scanner left disabled. Online with a uv, the uv route was
+        tried first (its probe or its install of semgrep failed), so "install uv"
+        is no advice, and the command that installs a copy is. Online with no uv,
+        a copy or uv is what ASH needs.
+        """
+        lead = "It is the only copy ASH can run here, so semgrep is missing."
+        python_request = self._get_tool_python_request()
+        python_option = f"--python '{python_request}' " if python_request else ""
+        install = f"uv tool install {python_option}'{requirement}'"
+        if self._is_offline_mode():
+            return (
+                f"{lead} ASH installs nothing in offline mode. Install a copy that "
+                f"satisfies {requirement!r} before going offline (`{install}`), or "
+                "leave the semgrep scanner disabled."
+            )
+        if uv_found:
+            return (
+                f"{lead} Install a copy that satisfies {requirement!r} (`{install}`)."
+            )
+        return (
+            f"{lead} Install a copy that satisfies {requirement!r}, or install uv so "
+            "ASH can run one."
+        )
 
     def _get_uv_tool_version(
         self, tool_name: str, package_name: Optional[str] = None
