@@ -8097,7 +8097,7 @@ def _run_with_options(
             config_fail_on_findings = _local_config_fof
 
     if opts.workspace_plan is not None:
-        # Container mode ran `ash --workspace` inside the container, so the
+        # Container mode ran `ash scan workspace` inside the container, so the
         # verdict was already computed there by the same code. Re-deriving it on
         # the host from a merged model would answer a different question.
         workspace_payload = getattr(results, "workspace", None)

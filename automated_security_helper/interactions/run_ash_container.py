@@ -4037,9 +4037,9 @@ CONTAINER_ENV_NOT_PASSED = frozenset(
         # (utils/subprocess_utils.py), the host's rules bundle root
         # (utils/rules_bundles.py), the `ash dependencies` unknown-tools setting
         # (cli/dependencies.py), the detect-secrets worker's own switch
-        # (utils/detect_secrets_worker.py), the MCP server's git host allowlist
-        # (cli/mcp/source_delivery.py), and a value the image's own build sets
-        # (utils/content_databases.py).
+        # (utils/detect_secrets_worker.py), the MCP server's git host and image
+        # registry allowlists (cli/mcp/source_delivery.py), and a value the image's
+        # own build sets (utils/content_databases.py).
         "ASH_ALLOW_IN_TREE_TOOLS",
         "ASH_CFN_GUARD_RULES_DIR",
         "ASH_DEPENDENCIES_UNKNOWN_TOOLS",
@@ -4893,11 +4893,12 @@ def _assemble_run_command(
             error with no obvious cause.
         workspace_relative_file: In workspace mode, the workspace definition's
             path relative to *source_dir* -- which is the workspace root, and is
-            what gets mounted at ``/src``. The in-container invocation then uses
-            ``--workspace /src/<that>`` instead of ``--source-dir /src``, because
-            the two flags are mutually exclusive and the container has to resolve
-            the workspace itself: there is exactly one bind mount, so every
-            project has to be reachable below ``/src``.
+            what gets mounted at ``/src``. The in-container invocation then is
+            ``scan workspace /src/<that>`` instead of ``scan fs /src``, because
+            the two subjects take different arguments (the workspace file, or the
+            directory) and the container has to resolve the workspace itself:
+            there is exactly one bind mount, so every project has to be
+            reachable below ``/src``.
         allow_missing_projects: Passed through so a workspace with an
             uncloned project behaves the same inside the container as outside.
 
@@ -5110,10 +5111,11 @@ def _assemble_run_command(
     # workspace root is already the mount point, and the workspace file is the
     # argument of the `workspace` subject, `scan workspace /src/<file>`. A directory
     # scan is `scan fs /src`. Neither is given --changed-files-only or --base-ref: this
-    # function forwards no such scope, so the host refuses it with --mode container
-    # before anything is built (cli/scan.py,
+    # function forwards no such scope. The scan command refuses it with --mode
+    # container before anything is built (cli/scan.py,
     # _refuse_changed_files_only_in_container_mode) instead of reporting every finding
-    # for a scan that asked for the changed files.
+    # for a scan that asked for the changed files; a library caller that reaches
+    # run_ash_scan with it gets the full scan, which _run_container_mode logs as such.
     if workspace_relative_file is not None:
         cmd.extend(
             [
