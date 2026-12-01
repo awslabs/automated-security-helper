@@ -27,8 +27,13 @@ starts.
 from __future__ import annotations
 
 import importlib
+import json
 import logging
+import os
 import re
+import shlex
+import stat
+import sys
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -37,13 +42,17 @@ import pytest
 from automated_security_helper.base import support_register as sr
 from automated_security_helper.core.enums import ExecutionPhase, RunMode
 from automated_security_helper.interactions import run_ash_scan
+from tests.utils.helpers import checkout_env
 from tests.utils.planted_child_host import (
     WINDOWS_READING,
+    child_environment,
     degraded_row_without_cli,
     host_reading,
     plant_in_process,
     reading,
     run_a_planted_scan,
+    run_planted,
+    scan_arguments,
     windows_reading,
     write_plant,
 )
@@ -51,6 +60,7 @@ from tests.utils.planted_child_host import (
 CPU = "host.cpu.below-polars-runtime"
 CONTAINER_SANDBOX = "host.sandbox.not-applied-in-container"
 EXPRESS = "host.express.unavailable"
+HANDOFF_ENV = "ASH_SUPPORT_NOTICE_HANDOFF"
 
 END_OF_RUN = (
     "This scan ran on an unsupported configuration; the notice above and the "
@@ -743,6 +753,35 @@ def _plant(tmp_path, host=None, rows=(), express_supported=None):
     return write_plant(tmp_path / "plant", host, rows, express_supported)
 
 
+def _a_stand_in_nix(tmp_path, pythonpath, *, hand_over):
+    """A ``nix`` for PATH that starts the inner scan itself, and the file it records in.
+
+    The stand-in writes the hand-over it was started with to the file, drops
+    everything up to ``--command`` and runs the rest, which is the inner ASH. It
+    puts the plant back on PYTHONPATH, so the inner interpreter reads the same
+    host as the outer run, whatever the outer run passed on. With ``hand_over``
+    false it unsets the value before the inner run starts: the control, and what a
+    Nix scan was given before the outer run handed anything over.
+    """
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    record = tmp_path / "nix-record.txt"
+    lines = [
+        "#!/bin/sh",
+        f'printf "%s" "${{{HANDOFF_ENV}-}}" > {shlex.quote(str(record))}',
+        f"export PYTHONPATH={shlex.quote(pythonpath)}",
+        *([] if hand_over else [f"unset {HANDOFF_ENV}"]),
+        'while [ "$#" -gt 0 ] && [ "$1" != "--command" ]; do shift; done',
+        "shift",
+        'exec "$@"',
+        "",
+    ]
+    stand_in = bin_dir / "nix"
+    stand_in.write_text("\n".join(lines), encoding="utf-8")
+    stand_in.chmod(stand_in.stat().st_mode | stat.S_IXUSR)
+    return bin_dir, record
+
+
 @pytest.mark.integration
 class TestTheNoticeOfAScanInAChildProcess:
     @pytest.mark.parametrize(
@@ -889,6 +928,56 @@ class TestRowThirteenInAChildProcess:
 
         reason = sr.REGISTER.row(EXPRESS).message
         assert reason not in _one_line(result.stdout + result.stderr)
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="the stand-in nix is a shell script"
+)
+class TestANixScanInAChildProcess:
+    """``--mode nix`` runs the scan twice: the outer run on the host, and the inner
+    run in the shell. Both read the same host. The outer run prints a host row; the
+    inner run used to print it again, and now is handed what the outer run showed."""
+
+    def _scan(self, tmp_path, *, hand_over):
+        plant = _plant(tmp_path, reading(cpu_level="compat-only"))
+        pythonpath = checkout_env(child_environment(tmp_path, plant))["PYTHONPATH"]
+        bin_dir, record = _a_stand_in_nix(tmp_path, pythonpath, hand_over=hand_over)
+        result = run_planted(
+            tmp_path,
+            plant,
+            *scan_arguments(tmp_path, "--mode", "nix"),
+            extra_env={
+                "PATH": os.pathsep.join([str(bin_dir), os.environ.get("PATH", "")]),
+                "ASH_NIX_FLAKE_REF": "path:/nonexistent",
+            },
+        )
+        return result, record
+
+    def test_the_outer_run_prints_the_row_once_and_the_inner_run_adds_nothing(
+        self, tmp_path
+    ):
+        result, record = self._scan(tmp_path, hand_over=True)
+
+        output = _one_line(result.stdout + result.stderr)
+        # The inner run ran: the stand-in scan says it produced nothing.
+        assert "produced no results" in output, output
+        # The shell got the hand-over, and it names the row the outer run showed.
+        handed_over = json.loads(record.read_text(encoding="utf-8"))
+        assert CPU in handed_over["shown"]
+        reason = sr.REGISTER.row(CPU).message
+        assert _one_line(result.stderr).count(reason) == 1, result.stderr
+        assert "Traceback" not in result.stdout + result.stderr
+
+    def test_without_the_hand_over_the_inner_run_says_the_row_again(self, tmp_path):
+        """The control: the planted host reaches the inner run, so one that is handed
+        nothing prints the row too, which is how the scan above could print it twice."""
+        result, record = self._scan(tmp_path, hand_over=False)
+
+        assert json.loads(record.read_text(encoding="utf-8"))["shown"]
+        reason = sr.REGISTER.row(CPU).message
+        assert _one_line(result.stderr).count(reason) == 2, result.stderr
+        assert "Traceback" not in result.stdout + result.stderr
 
 
 @pytest.mark.unit
