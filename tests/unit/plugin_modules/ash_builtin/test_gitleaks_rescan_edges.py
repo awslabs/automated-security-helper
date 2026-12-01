@@ -45,7 +45,12 @@ import pytest
 
 from automated_security_helper.base.plugin_context import PluginContext
 from automated_security_helper.config.ash_config import AshConfig
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    ReasonCode,
+    ScannerError,
+    reason_of,
+)
+from automated_security_helper.core.phases.scanner_executor import _failure_reason
 from automated_security_helper.plugin_modules.ash_builtin.scanners import (
     gitleaks_scanner as module,
 )
@@ -501,13 +506,26 @@ def test_a_tool_ash_could_not_stop_is_described_without_an_exit_code(tmp_path):
     assert "accepted exit code" not in message
 
 
-def _failing_rescan(tmp_path, monkeypatch, response: dict):
+def _failing_rescan(
+    tmp_path, monkeypatch, response: dict, *, could_not_stop: bool = False
+):
     scanner, calls = _rescan_harness(tmp_path, monkeypatch, {}, scan_timeout=100)
     source = Path(scanner.context.source_dir)
     _write(source, "app/x.py")
     (source / ".gitleaksignore").write_text("app/x.py:github-pat:1\n")
 
     def failing(command, results_dir=None, timeout=None, cwd=None, **kwargs):
+        if could_not_stop:
+            # What _run_subprocess records for a stop that failed: the response
+            # says so, and the plugin keeps the record.
+            scanner._could_not_stop_state(
+                {
+                    **response,
+                    "could_not_stop": True,
+                    "error": "ASH could not stop the tool (pid 4242), "
+                    "which may still be running",
+                }
+            )
         return dict(response)
 
     monkeypatch.setattr(scanner, "_run_subprocess", failing)
@@ -534,6 +552,52 @@ def test_a_re_scan_that_could_not_start_says_so(tmp_path, monkeypatch):
         tmp_path, monkeypatch, {"returncode": 127, "spawn_failed": True}
     )
     assert "could not be started" in str(error)
+
+
+def test_a_timed_out_re_scan_names_its_limit_as_every_timeout_message_does(
+    tmp_path, monkeypatch
+):
+    """The shared token (``'100' s``), the form a limit an environment value typed is
+    kept out of the text in, not the raw ``100s``."""
+    _, _, error = _failing_rescan(
+        tmp_path, monkeypatch, {"returncode": None, "timed_out": True}
+    )
+    assert "'100' s" in str(error)
+    assert "(100s)" not in str(error)
+
+
+def test_a_timed_out_re_scan_files_the_reason_the_row_has(tmp_path, monkeypatch):
+    """The scan phase reads the recorded timeout first and files ``timed_out`` on the
+    row (``_failure_reason``). The error the re-scan raises said ``rescan_failed``,
+    so the two readings of one run disagreed."""
+    scanner, _, error = _failing_rescan(
+        tmp_path, monkeypatch, {"returncode": None, "timed_out": True}
+    )
+    assert _failure_reason(error, scanner, ()).code == ReasonCode.TIMED_OUT
+    assert reason_of(error).code == ReasonCode.TIMED_OUT
+
+
+def test_a_re_scan_whose_stop_failed_files_could_not_stop(tmp_path, monkeypatch):
+    """A tool ASH could not stop may still be running: the template files that case
+    as ``could_not_stop`` (``_refuse_flagged_response``); this reader had no arm."""
+    scanner, _, error = _failing_rescan(
+        tmp_path,
+        monkeypatch,
+        {"returncode": None, "timed_out": True},
+        could_not_stop=True,
+    )
+    assert _failure_reason(error, scanner, ()).code == ReasonCode.COULD_NOT_STOP
+    assert reason_of(error).code == ReasonCode.COULD_NOT_STOP
+    assert "was killed" not in str(error)
+
+
+def test_a_re_scan_that_could_not_start_files_a_tool_that_never_started(
+    tmp_path, monkeypatch
+):
+    scanner, _, error = _failing_rescan(
+        tmp_path, monkeypatch, {"returncode": 127, "spawn_failed": True}
+    )
+    assert reason_of(error).code == ReasonCode.COULD_NOT_START
 
 
 def test_a_failed_re_scan_is_described_by_its_own_log(tmp_path, monkeypatch):
@@ -656,9 +720,13 @@ def test_no_copy_is_made_once_the_deadline_has_passed(tmp_path, monkeypatch):
     source = Path(scanner.context.source_dir)
     _write(source, "app/x.py")
     (source / ".gitleaksignore").write_text("app/x.py:github-pat:1\n")
-    with pytest.raises(ScannerError, match="timed out re-scanning"):
+    with pytest.raises(ScannerError, match="timed out re-scanning") as raised:
         _add_back(scanner, source, _report(), tmp_path)
     assert writes == [] and calls == []
+    # The limit as every timeout message names it, and nothing was killed.
+    assert "'1' s" in str(raised.value)
+    assert "killed" not in str(raised.value)
+    assert reason_of(raised.value).code == ReasonCode.TIMED_OUT
 
 
 def test_a_file_just_over_the_megabyte_limit_is_still_re_scanned(tmp_path, monkeypatch):

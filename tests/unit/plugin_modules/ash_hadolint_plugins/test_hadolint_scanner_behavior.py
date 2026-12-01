@@ -24,7 +24,11 @@ import pytest
 from automated_security_helper.base.plugin_context import PluginContext
 from automated_security_helper.config.ash_config import AshConfig
 from automated_security_helper.config.default_config import get_default_config
-from automated_security_helper.core.exceptions import ScannerError
+from automated_security_helper.core.exceptions import (
+    ReasonCode,
+    ScannerError,
+    reason_of,
+)
 from automated_security_helper.models.core import IgnorePathWithReason
 from automated_security_helper.plugin_modules.ash_hadolint_plugins import (
     hadolint_scanner as hs,
@@ -37,6 +41,7 @@ from automated_security_helper.plugin_modules.ash_hadolint_plugins.hadolint_scan
 )
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
 from automated_security_helper.utils.config_trust import record_provenance
+from automated_security_helper.utils.subprocess_utils import COULD_NOT_STOP_ENDING
 
 pytestmark = pytest.mark.unit
 
@@ -333,6 +338,8 @@ class FakeHadolint:
         timed_out: bool = False,
         sarif_call_overrides: Optional[Dict[int, dict]] = None,
         stdout_even_on_failure: bool = False,
+        could_not_stop: bool = False,
+        flags: Optional[Dict[str, object]] = None,
     ):
         self.sarif, self.json_name = sarif, json_name
         self.exit_code, self.stderr = exit_code, stderr
@@ -340,6 +347,12 @@ class FakeHadolint:
         # Index of a SARIF invocation (0 = first chunk) -> what it does instead.
         self.sarif_call_overrides = sarif_call_overrides or {}
         self.stdout_even_on_failure = stdout_even_on_failure
+        # A timeout whose stop failed: the response says so and the plugin keeps
+        # the record, as ``_run_subprocess`` leaves them.
+        self.could_not_stop = could_not_stop
+        # Keys a run's response carries beside its output, as the subprocess layer
+        # flags a run (``spawn_failed``, ``signaled``, ``post_run_error``).
+        self.flags = flags or {}
         self.calls: List[dict] = []
 
     def __call__(self, scanner):
@@ -353,6 +366,16 @@ class FakeHadolint:
                 override = self.sarif_call_overrides.get(index, {})
             if self.timed_out or override.get("timed_out"):
                 scanner.exit_code = -9
+                if self.could_not_stop:
+                    answer = {
+                        "timed_out": True,
+                        "returncode": None,
+                        "could_not_stop": True,
+                        "error": "ASH could not stop the tool (pid 4242), "
+                        "which may still be running",
+                    }
+                    scanner._could_not_stop_state(answer)
+                    return answer
                 return {"timed_out": True}
             name, code = (
                 (self.sarif, override.get("exit_code", self.exit_code))
@@ -363,7 +386,12 @@ class FakeHadolint:
             serve = name and (code == 0 or self.stdout_even_on_failure)
             stdout = (CAPTURED / name).read_text() if serve else ""
             stderr = override.get("stderr", self.stderr)
-            return {"returncode": code, "stdout": stdout, "stderr": stderr}
+            return {
+                "returncode": code,
+                "stdout": stdout,
+                "stderr": stderr,
+                **self.flags,
+            }
 
         return run
 
@@ -606,11 +634,79 @@ class TestScan:
     def test_a_timeout_fails_the_scan_and_says_so(
         self, tree, tmp_path, on_path, monkeypatch
     ):
+        """The limit is the shared token every timeout message prints, ``'5' s``:
+        it is the form that keeps a limit an environment value typed out of the
+        text, which the raw ``5s`` was not."""
         scanner = _scanner(tree, tmp_path, scan_timeout=5)
         fake = FakeHadolint(timed_out=True)
-        with pytest.raises(ScannerError, match="timed out after 5"):
+        with pytest.raises(ScannerError, match="timed out after '5' s") as raised:
             _run(scanner, fake, monkeypatch)
+        assert "after 5s" not in str(raised.value)
+        assert reason_of(raised.value).code == ReasonCode.TIMED_OUT
         assert 0 < fake.calls[0]["timeout"] <= 5
+
+    def test_a_timeout_whose_stop_failed_is_not_said_to_be_killed(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        """The message said "was killed" for every timeout, beside a note that ASH
+        could not stop the tool: it told the operator the tool was gone when it
+        may still be running."""
+        scanner = _scanner(tree, tmp_path, scan_timeout=5)
+        fake = FakeHadolint(timed_out=True, could_not_stop=True)
+        with pytest.raises(ScannerError) as raised:
+            _run(scanner, fake, monkeypatch)
+        message = str(raised.value)
+        assert COULD_NOT_STOP_ENDING in message
+        assert "was killed" not in message
+        assert reason_of(raised.value).code == ReasonCode.COULD_NOT_STOP
+
+    def test_a_budget_spent_before_a_run_started_is_not_said_to_be_a_kill(
+        self, tree, tmp_path, on_path, monkeypatch
+    ):
+        """No tool ran for it, so none was killed: the scan's one budget was used
+        up by the runs before."""
+        clock = iter([100.0, 106.0])
+        monkeypatch.setattr(hs, "_now", lambda: next(clock))
+        scanner = _scanner(tree, tmp_path, scan_timeout=5)
+        fake = FakeHadolint()
+        with pytest.raises(ScannerError) as raised:
+            _run(scanner, fake, monkeypatch)
+        message = str(raised.value)
+        assert fake.calls == []
+        assert "timed out after '5' s" in message
+        assert "killed" not in message
+        assert reason_of(raised.value).code == ReasonCode.TIMED_OUT
+        assert "killed" not in reason_of(raised.value).sentence
+
+    @pytest.mark.parametrize(
+        ("exit_code", "flags", "code"),
+        [
+            (127, {"spawn_failed": True}, ReasonCode.COULD_NOT_START),
+            (
+                137,
+                {"signaled": True, "error": "the tool ended on SIGKILL"},
+                ReasonCode.DID_NOT_FINISH,
+            ),
+            (
+                0,
+                {"post_run_error": True, "error": "its output could not be written"},
+                ReasonCode.OUTPUT_NOT_RECORDED,
+            ),
+        ],
+        ids=["spawn-failed", "signaled", "post-run-error"],
+    )
+    def test_a_flagged_run_is_refused_for_what_the_flag_says(
+        self, tree, tmp_path, on_path, monkeypatch, exit_code, flags, code
+    ):
+        """The reading every template scanner makes of a flagged run, before its
+        exit code: a run flagged ``spawn_failed`` was a tool that never started, not
+        "exited 127", and a run whose output ASH could not record was not graded,
+        whatever its code."""
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeHadolint(exit_code=exit_code, flags=flags)
+        with pytest.raises(ScannerError) as raised:
+            _run(scanner, fake, monkeypatch)
+        assert reason_of(raised.value).code == code
 
     def test_missing_binary_is_reported_as_unsatisfied_dependencies(
         self, tree, tmp_path, monkeypatch
