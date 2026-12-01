@@ -34,15 +34,19 @@ What this asserts
 5. The extraction finds the program. This is a control: an extraction that found nothing,
    or some other text, would leave every other test here checking nothing.
 6. With ``config-ref-missing: defaults`` and a ``config`` that its ref lacks, the file
-   the first step writes for a TOML name is read by the program's TOML branch (for
-   ``pyproject.toml`` too), and the step that runs the program accepts it.
+   the first step writes for a TOML name, in any letter case, is read by the program's
+   TOML branch (for ``pyproject.toml`` too), and the step that runs the program accepts
+   it.
 7. ASH's own loader reads that file as the empty config a YAML ``{}`` is. This holds for
    a TOML name in any letter case (ASH takes the format from the suffix in either, and
-   the program's own checks match lower case only), and for a ``pyproject.toml`` wherever
-   it sits (ASH reads it only through its ``[tool.ash]`` table, and refuses a file
-   without one). A name that only resembles it, such as ``not-pyproject.toml``, is a
-   config at its top level and gets no such table.
+   so does the program), and for a ``pyproject.toml`` wherever it sits (ASH reads it
+   only through its ``[tool.ash]`` table, and refuses a file without one). A name that
+   only resembles it, such as ``not-pyproject.toml``, is a config at its top level and
+   gets no such table.
 8. A YAML or JSON name keeps ``{}``.
+9. ASH resolves that file as the scan resolves a config it is given, without
+   discovering the checkout's own config. An empty file is the shape a TOML name gets,
+   so this is what would show an empty ``--config`` read as no config at all.
 
 How it runs
 -----------
@@ -52,10 +56,11 @@ which makes ``import`` raise ``ModuleNotFoundError`` as it does on a Python that
 the module. A stand-in records that it was called and parses with this interpreter's
 ``tomllib``. None of the configs here names a file to fetch, so nothing reaches git.
 
-The placeholder cases do reach git. They run the first step's own shell, as
-test_required_scan_reads_the_base_branchs_config.py does, against a scratch repository
-whose base commit lacks the config, and read the file it wrote. Those are integration
-tests; the rest of this file is unit.
+The placeholder cases do reach git. They run the first step's own shell with the scratch
+repository and step runner in tests/utils/config_ref_steps.py, which
+test_required_scan_reads_the_base_branchs_config.py uses too. The repository's base
+commit lacks the config, and the cases read the file the step wrote. Those are
+integration tests; the rest of this file is unit.
 
 What it does not cover
 ----------------------
@@ -67,9 +72,7 @@ its ``tomllib``.
 from __future__ import annotations
 
 import ast
-import os
 import re
-import shutil
 import sys
 import tomllib
 import types
@@ -79,15 +82,21 @@ from typing import Any
 
 import pytest
 
-from automated_security_helper.config.resolve_config import load_config_file
-from tests.unit.test_required_scan_reads_the_base_branchs_config import (
-    Repository,
-    _pull_request,
-    _run_config_ref_step,
+from automated_security_helper.config.config_sources import discover_config_source
+from automated_security_helper.config.resolve_config import (
+    load_config_file,
+    resolve_config,
 )
 from tests.utils import github_actions as ga
+from tests.utils.config_ref_steps import (
+    CONFIG_PATH,
+    NEEDS_BASH_AND_GIT,
+    SCAN_WORKFLOW,
+    Repository,
+    pull_request,
+    run_config_ref_step,
+)
 
-SCAN_WORKFLOW = ga.WORKFLOWS_DIR / "run-ash-security-scan.yml"
 STEP_ID = "config-ref-files"
 
 #: The program the step hands to ``python -I -``: the text between the heredoc's opener
@@ -105,14 +114,8 @@ PLAIN = 'project_name = "probe"\n'
 #: before anything is fetched, so git never starts.
 OUTSIDE = '[scanners.bandit.options]\nconfig_file = "../outside.yaml"\n'
 
-#: What the placeholder cases need: the step's own shell, which runs git.
-NEEDS_BASH_AND_GIT = pytest.mark.skipif(
-    os.name == "nt" or shutil.which("bash") is None or shutil.which("git") is None,
-    reason="the config-ref steps are bash steps that run git on ubuntu-latest",
-)
-
-#: Config names the program reads as TOML, since it matches the suffix in lower case.
-#: `not-pyproject.toml` is a control: only a file named exactly pyproject.toml is read
+#: Config names in lower case that the program reads as TOML.
+#: `not-pyproject.toml` is a control: only a file named pyproject.toml is read
 #: through a [tool.ash] table.
 TOML_NAMES = (".ashrc.toml", "config/ash.toml", "not-pyproject.toml")
 
@@ -120,8 +123,10 @@ TOML_NAMES = (".ashrc.toml", "config/ash.toml", "not-pyproject.toml")
 #: file when it has none.
 PYPROJECT_NAMES = ("pyproject.toml", "packages/api/pyproject.toml")
 
-#: TOML names in capitals. ASH takes a file's format from its suffix in any letter case.
-#: The program's own checks match lower case only, so it reads these as YAML.
+#: TOML names with capitals. ASH takes a file's format from its name in any letter case
+#: (config_sources.is_toml_file and is_pyproject lower the name first), and the program
+#: lowers it the same way, so it reads these as TOML too: `ASH.TOML` at its top level,
+#: `sub/PyProject.TOML` through its [tool.ash] table.
 CAPITAL_NAMES = ("ASH.TOML", "sub/PyProject.TOML")
 
 #: Names that are not TOML. `toml/ash.yaml` is a control for a match on the word.
@@ -181,6 +186,7 @@ def run_program(tmp_path, monkeypatch, capsys):
             stand_in = _reader(reader, used) if reader in importable else None
             monkeypatch.setitem(sys.modules, reader, stand_in)
         config = tmp_path / name
+        config.parent.mkdir(parents=True, exist_ok=True)
         config.write_text(text, encoding="utf-8")
         output = tmp_path / "github-output"
         environment = {
@@ -190,8 +196,8 @@ def run_program(tmp_path, monkeypatch, capsys):
             "DEST_ROOT": str(tmp_path / "copies"),
             "GITHUB_OUTPUT": str(output),
         }
-        for name, value in environment.items():
-            monkeypatch.setenv(name, value)
+        for key, value in environment.items():
+            monkeypatch.setenv(key, value)
         # The program installs an excepthook of its own; the interpreter's comes back.
         monkeypatch.setattr(sys, "excepthook", sys.excepthook)
         namespace = {"__name__": "config_ref_files"}
@@ -271,6 +277,7 @@ class MissingConfig:
     placeholder: Path  # what the first step wrote where the config would have been
     run: ga.StepRun  # the last step that ran: the one that reads the placeholder
     steps: dict[str, Any]  # each step's outcome, outputs and stdout, by step id
+    repo: Repository  # whose workspace holds the checkout's own, hostile config
 
 
 def _missing_at_its_ref(root: Path, name: str) -> MissingConfig:
@@ -288,14 +295,15 @@ def _missing_at_its_ref(root: Path, name: str) -> MissingConfig:
         ga.load_workflow(SCAN_WORKFLOW),
         ga.base_context(),
     )
-    context = _pull_request(repo.base_sha, fork=False)
-    run, steps = _run_config_ref_step(repo, context, inputs)
+    context = pull_request(repo.base_sha, fork=False)
+    run, steps = run_config_ref_step(repo, context, inputs)
     assert run is not None, "no step reads the config from config-ref"
     fetch = steps["config-ref"]
     assert fetch["outcome"] == "success", run.describe()
+    assert steps["config-ref-files"]["outcome"] == "success", run.describe()
     placeholder = Path(fetch["outputs"]["path"])
     assert placeholder.name == Path(name).name, (name, placeholder)
-    return MissingConfig(placeholder, run, steps)
+    return MissingConfig(placeholder, run, steps, repo)
 
 
 @pytest.mark.integration
@@ -303,11 +311,11 @@ def _missing_at_its_ref(root: Path, name: str) -> MissingConfig:
 class TestAConfigItsRefLacksIsReplacedByAnEmptyConfigOfItsOwnFormat:
     """The file written for the missing config is empty in the format its name says."""
 
-    @pytest.mark.parametrize("name", TOML_NAMES + PYPROJECT_NAMES)
+    @pytest.mark.parametrize("name", TOML_NAMES + PYPROJECT_NAMES + CAPITAL_NAMES)
     def test_the_programs_toml_branch_reads_it(self, tmp_path, run_program, name):
         missing = _missing_at_its_ref(tmp_path / "steps", name)
         text = missing.placeholder.read_text(encoding="utf-8")
-        run = run_program(READERS, text, Path(name).name)
+        run = run_program(READERS, text, name)
         assert run.exit_code is None, run
         assert run.used == ["tomllib"], run
         assert run.output == f"path={run.config}\n", run
@@ -330,8 +338,40 @@ class TestAConfigItsRefLacksIsReplacedByAnEmptyConfigOfItsOwnFormat:
         loaded, _ = load_config_file(missing.placeholder)
         expected, _ = load_config_file(empty)
         assert loaded.data == expected.data, missing.placeholder.read_text()
+        if name in OTHER_NAMES:
+            assert missing.placeholder.read_text(encoding="utf-8").strip() == "{}"
 
-    @pytest.mark.parametrize("name", OTHER_NAMES)
-    def test_a_name_that_is_not_toml_keeps_the_empty_mapping(self, tmp_path, name):
+    @pytest.mark.parametrize("name", ALL_NAMES)
+    def test_resolving_it_does_not_fall_back_to_the_checkouts_config(
+        self, tmp_path, name
+    ):
+        """An empty file named as the config is that config; ASH discovers nothing.
+
+        The scan resolves its config in resolve_scan_config, which calls
+        resolve_config(config_path=..., source_dir=...). A named config_path skips
+        discovery (resolve_config discovers only when config_path is None) and loads
+        through load_config_file_for_run into load_config_file, the call the test
+        above makes. So the placeholder is resolved here as the scan resolves it, in
+        the workspace whose own `.ash.yaml` names the project "checkout" and ignores
+        every path. Were an empty file read as no config, ASH would discover that
+        file, and the required check would scan with the pull request's own config.
+        """
         missing = _missing_at_its_ref(tmp_path / "steps", name)
-        assert missing.placeholder.read_text(encoding="utf-8").strip() == "{}"
+        workspace = missing.repo.sandbox.workspace
+        # Control: with no config named, discovery in this workspace finds the
+        # checkout's own, so a fall back to discovery would show below.
+        discovered = discover_config_source(workspace).selected
+        assert discovered is not None and discovered.path.name == CONFIG_PATH
+        empty = tmp_path / "empty.yaml"
+        empty.write_text("{}\n", encoding="utf-8")
+        resolved = resolve_config(config_path=missing.placeholder, source_dir=workspace)
+        expected = resolve_config(config_path=empty, source_dir=workspace)
+        assert resolved.project_name != "checkout", (
+            "the placeholder was read as no config and ASH discovered the checkout's"
+        )
+        assert resolved.project_name == expected.project_name
+        # A TOML name other than a pyproject.toml gets a zero-byte file: the shape
+        # under test, since an empty file is the one a loader might take for no config.
+        lowered = Path(name).name.lower()
+        if lowered.endswith(".toml") and lowered != "pyproject.toml":
+            assert missing.placeholder.stat().st_size == 0, name
