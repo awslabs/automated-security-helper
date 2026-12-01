@@ -210,7 +210,7 @@ def test_the_variable_the_jobs_export_on_purpose_is_one_a_scan_reads():
 def test_a_mapping_cut_of_the_scan_variables_keeps_the_runtime_and_every_other_name():
     from tests.utils.scan_variables import without_scan_variables
 
-    given = {name: "x" for name in scan_command_variables()}
+    given = dict.fromkeys(scan_command_variables(), "x")
     given.update(PATH="/usr/bin", ASH_OFFLINE="YES", ASH_BIN_PATH="/ash-bin")
     before = dict(given)
 
