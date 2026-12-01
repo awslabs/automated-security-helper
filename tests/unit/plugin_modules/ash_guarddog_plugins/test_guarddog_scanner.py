@@ -650,7 +650,7 @@ class FakeGuardDog:
         response = {"returncode": spec.get("returncode", 0)}
         if spec.get("timed_out"):
             response["timed_out"] = True
-        scanner.exit_code = max(scanner.exit_code, response["returncode"])
+        scanner.exit_code = max(scanner.exit_code or 0, response["returncode"])
         return response
 
 

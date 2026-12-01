@@ -38,6 +38,8 @@ from automated_security_helper.base.uv_tool_mixin import (
 from automated_security_helper.core.enums import PackageManager
 from automated_security_helper.models.vocab import TargetType
 from automated_security_helper.core.exceptions import (
+    FailureReason,
+    ReasonCode,
     ScannerError,
     ToolNotProvisionableError,
 )
@@ -1134,7 +1136,10 @@ class PluginBase(UVToolMixin, BaseModel):
         """
         context = self.context
         if context is None:
-            raise ScannerError(f"No context provided for {self.__class__.__name__}!")
+            raise ScannerError(
+                f"No context provided for {self.__class__.__name__}!",
+                reason=FailureReason(ReasonCode.NO_PLUGIN_CONTEXT),
+            )
         return context
 
     def _require_work_dir(self) -> Path:
@@ -1147,7 +1152,12 @@ class PluginBase(UVToolMixin, BaseModel):
         """
         work_dir = self._require_context().work_dir
         if work_dir is None:
-            raise ScannerError(f"{self.__class__.__name__} has no work directory")
+            raise ScannerError(
+                f"{self.__class__.__name__} has no work directory",
+                reason=FailureReason(
+                    ReasonCode.CONSTRUCTION_FAILED, "it has no work directory"
+                ),
+            )
         return work_dir
 
     def _require_results_dir(self) -> Path:
@@ -1161,7 +1171,10 @@ class PluginBase(UVToolMixin, BaseModel):
         """
         results_dir = self.results_dir
         if results_dir is None:
-            raise ScannerError(f"{self.__class__.__name__} has no results directory")
+            raise ScannerError(
+                f"{self.__class__.__name__} has no results directory",
+                reason=FailureReason(ReasonCode.NO_RESULTS_DIRECTORY),
+            )
         return Path(results_dir)
 
     def __init__(self, **data: Any) -> None:
@@ -1473,7 +1486,10 @@ class PluginBase(UVToolMixin, BaseModel):
         """Set up default paths and initialize plugin configuration."""
         # Use context if provided, otherwise fall back to instance attributes
         if self.context is None:
-            raise ScannerError(f"No context provided for {self.__class__.__name__}!")
+            raise ScannerError(
+                f"No context provided for {self.__class__.__name__}!",
+                reason=FailureReason(ReasonCode.NO_PLUGIN_CONTEXT),
+            )
         ASH_LOGGER.trace(f"Using provided context for {self.__class__.__name__}")
         return self
 
@@ -1757,6 +1773,24 @@ class PluginBase(UVToolMixin, BaseModel):
         """Forget a recorded timeout, so one target's timeout is not charged to the
         next. ``ScannerExecutor`` calls this before each ``scan()``."""
         self._scan_timed_out_after = None
+
+    def clear_scan_exit_code(self) -> None:
+        """Set ``exit_code`` to None, "no tool has run for this target yet", so the
+        code of the previous target's tool is not read as this target's.
+
+        The ``scan()`` the base classes provide sets ``exit_code`` at the start of
+        every run, but a scanner that overrides ``scan()`` may not, and its code
+        then outlives the target it belongs to: a later target that fails before
+        its tool starts would be read as having exited with it, and a run's code folds
+        into it by the plugin's own ranking (``_folded_exit_code``). It is None and not
+        the 0 a plugin is created with, because a 0 is a code a tool returned: the
+        scanner's row takes the code of its ERROR targets before any other
+        (``tool_exit_code``), so a target whose tool never ran would show a 0 that
+        outranks the real code another target's tool returned.
+        ``ScannerExecutor`` calls this before each ``scan()``, beside the other
+        ``clear_*`` methods.
+        """
+        self.exit_code = None
 
     @property
     def unevaluated_targets(self) -> List[str]:
