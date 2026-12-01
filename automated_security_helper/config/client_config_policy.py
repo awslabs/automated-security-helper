@@ -1209,11 +1209,17 @@ def _widenings(
     """What a delivered ``document`` asks for under ``sandbox`` and ``ash_plugin_modules``
     beyond the trusted ``base``.
 
-    Those two are exempt from the default ``denied_paths`` because their own
-    limits (``sandbox_grants``, ``plugin_module_trust``) keep a delivered file
-    restrict-only, accepting a value that is equal or tighter. A value that asks
-    for more used to be dropped by those limits with only a log line; it is now
-    a denial, so the file is refused like any other that sets a denied field.
+    Those two are exempt from the default ``denied_paths`` because each has a limit
+    of its own for a delivered file. ``sandbox_grants`` keeps the sandbox equal to
+    or tighter than the trusted base's. ``plugin_module_trust`` lets a delivered
+    module list add a module the trusted list does not name only when
+    ``refusal_reason`` accepts it (it is importable, and is inside ASH's own
+    package or outside the scanned tree, every git checkout and any file a client
+    delivered), and never a module of an off-host package
+    (``OFF_HOST_PLUGIN_SENDS``) that the trusted list names neither as the module
+    nor as its package. A value beyond a limit used to be dropped by those limits
+    with only a log line; it is now a denial, so the file is refused like any
+    other that sets a denied field.
 
     Each reason is returned to the client that delivered ``document``. It names each
     refused entry of ``network_scanners``, ``extra_read_paths``,

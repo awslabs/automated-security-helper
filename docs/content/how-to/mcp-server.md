@@ -627,10 +627,12 @@ load, or has two sections that ASH reads as the same plugin, a config with an MC
 refused with `config_policy_unreadable`. A file that does not load stops the server when it
 starts, so a call meets that case only when the file changed after the server started. A scan that reads no such file is unaffected.
 
-Under the default `denied_paths`, a delivered config's sandbox settings and plugin modules may
-restrict the server's own but not widen them. A file whose own `sandbox` section or
-`ash_plugin_modules` list asks for more in one of these ways is refused with
-`config_field_denied`, naming the setting; an equal or tighter value scans:
+Under the default `denied_paths`, a delivered config's sandbox settings may restrict the
+server's own but not widen them, and its plugin module list may add only the modules the
+last item below allows. A file whose own `sandbox` section or `ash_plugin_modules` list
+asks for more in one of these ways is refused with `config_field_denied`, naming the
+setting; an equal or tighter sandbox value, and a module list that adds only what that item
+allows, scans:
 
 - `sandbox.network_scanners` may list only scanners the server's settings give a network. A
   shorter list takes the network away from the scanners it leaves out.
@@ -725,11 +727,13 @@ you write them into your own list. A delivered config is refused when it sets a 
 list names to any value other than the server's; for `sandbox` and `ash_plugin_modules` that
 includes a tighter one. A field your list does not name keeps the rule it has under the
 default list: delivered suppressions, ignore paths and exclusions are applied and marked
-as client-supplied, and a delivered `sandbox` section or module list may restrict the server's
-settings but not widen them. Whatever your list says, a delivered config that asks for more
-`sandbox` access or more plugin modules than the server's is refused. The three entries in the
-example above are enough on their own, because a list of your own is added to the default list
-and they name the three fields.
+as client-supplied, a delivered `sandbox` section may restrict the server's settings but not
+widen them, and a delivered module list may add only the modules the `ash_plugin_modules`
+item above allows. Whatever your list says, a delivered config that asks for more `sandbox`
+access than the server's, or for a plugin module that item keeps out, is refused. To refuse
+every module list other than the server's, name `/ash_plugin_modules` in your list. The three
+entries in the example above are enough on their own, because a list of your own is added to
+the default list and they name the three fields.
 
 An entry matches a key spelled with `-` or `_`. Under `/scanners`, `/reporters`, and
 `/converters`, an entry for a plugin's section also matches every spelling ASH reads as that
