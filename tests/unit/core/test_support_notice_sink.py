@@ -32,7 +32,6 @@ import sys
 import threading
 from dataclasses import replace
 from itertools import count
-from pathlib import Path
 
 import pytest
 
@@ -172,10 +171,24 @@ def matching_facts(row: sr.SupportRow) -> sr.HostFacts:
     return facts(**{name: tokens[0] for name, tokens in row.match.constraints()})
 
 
+@pytest.fixture(autouse=True)
+def _the_app_has_handed_over_its_declarations():
+    """The notices build the commands they print from what ``cli.main`` registers when
+    it is imported, and nothing else in this module loads it. Each case imports it
+    first, as the CLI does before any run, so this file run alone sees what a full run
+    sees."""
+    importlib.import_module("automated_security_helper.cli.main")
+
+
 @pytest.fixture
 def an_installed_polars(monkeypatch):
-    """Polars at a version that is not the installed one, so no case reads it."""
+    """Polars at a version that is not the installed one, and an install command that
+    names no interpreter, so no case reads the machine it runs on."""
     monkeypatch.setattr(notices(), "installed_version", lambda name: "9.8.7")
+    monkeypatch.setattr(
+        "automated_security_helper.utils.ash_install.install_command",
+        lambda *requirements: "planted-install " + " ".join(requirements),
+    )
 
 
 class TestTheTextTheCliPrints:
@@ -617,20 +630,40 @@ class TestTheRecordsForTheResults:
         assert sink.records() == []
 
     def test_no_record_holds_a_command_a_host_name_a_user_name_or_a_path(
-        self, an_installed_polars
+        self, an_installed_polars, monkeypatch
     ):
         n = notices()
+        # The command the CLI prints, planted so that it names an interpreter under a
+        # user's home, a user and a host: what must stay out of a shared results file.
+        monkeypatch.setattr(
+            "automated_security_helper.utils.ash_install.install_command",
+            lambda *requirements: (
+                "/home/planted-user/.local/bin/planted-python -m planted-install "
+                + " ".join(requirements)
+                + " --index https://planted-host.example/simple"
+            ),
+        )
+        evaluation = cpu_evaluation()
+        # Control: the planted command is what the CLI text carries, so a record that
+        # held the command would hold this.
+        assert "planted-install" in n.render_cli(evaluation)
         sink = n.SupportNoticeSink(emitter=Recorder())
 
-        sink.raise_notices([cpu_evaluation()], raised="start")
+        sink.raise_notices([evaluation], raised="start")
 
         dumped = json.dumps(
             [record.model_dump(mode="json") for record in sink.records()]
         )
-        assert "polars[rtcompat]" not in dumped
-        assert "uv pip install" not in dumped
+        for planted in (
+            "planted-install",
+            "planted-python",
+            "planted-user",
+            "planted-host",
+            "polars[rtcompat]",
+            "uv pip install",
+        ):
+            assert planted not in dumped, planted
         assert sys.executable not in dumped
-        assert str(Path.home()) not in dumped
         for record in sink.records():
             # Only what the register declares, and what the caller found.
             assert record.message == sr.REGISTER.row(record.id).message
@@ -1034,10 +1067,14 @@ class TestAnEngineRecordsIntoAScopeOfTheRun:
         seen: list[object] = []
         with n.run_support_notices(emitter=Recorder()):
             thread = threading.Thread(target=lambda: seen.append(n.current_sink()))
-            thread.start()
+            # Started from an empty context, so whether the interpreter lets a new
+            # thread inherit its starter's context (Python 3.14 does on a free-threaded
+            # build, and with -X thread_inherit_context=1) does not decide the case.
+            contextvars.Context().run(thread.start)
             thread.join(30)
 
         assert seen == [None]
+        assert contextvars.Context().run(n.current_sink) is None
 
     def test_a_thread_given_a_copy_of_the_context_shares_the_sink(self):
         n = notices()
@@ -1055,13 +1092,22 @@ class TestAnEngineRecordsIntoAScopeOfTheRun:
     def test_threads_raising_the_same_row_print_it_once(self):
         n = notices()
         recorder = Recorder()
-        evaluation = cpu_evaluation()
+        host = facts(run_mode="container", sandbox_mode="named")
+        arrive_together = threading.Barrier(8)
+
+        def raise_the_row() -> None:
+            arrive_together.wait(30)
+            # No sink handed over: the row finds the run's sink the way a decision
+            # site in a worker pool does, through the context it was started with.
+            n.raise_row(CONTAINER_SANDBOX, host, raised="decision")
+
         with n.run_support_notices(emitter=recorder) as sink:
+            # One copy of the context for each thread, made here: one context cannot be
+            # entered by two threads at once, and a copy made inside a thread would be
+            # that thread's own empty one.
             threads = [
                 threading.Thread(
-                    target=lambda: contextvars.copy_context().run(
-                        sink.raise_notices, [evaluation], raised="decision"
-                    )
+                    target=contextvars.copy_context().run, args=(raise_the_row,)
                 )
                 for _ in range(8)
             ]
@@ -1070,8 +1116,10 @@ class TestAnEngineRecordsIntoAScopeOfTheRun:
             for thread in threads:
                 thread.join(30)
 
-        assert len(recorder.texts("stderr")) == 1
-        assert len(sink.records()) == 1
+        assert not any(thread.is_alive() for thread in threads)
+        printed = recorder.texts("stderr") + recorder.texts("log")
+        assert len(printed) == 1, printed
+        assert [record.id for record in sink.records()] == [CONTAINER_SANDBOX]
 
 
 class TestTheLogFile:
@@ -1118,6 +1166,11 @@ class TestTheLogFile:
         n = notices()
         name, logger = self._logger(tmp_path)
         try:
+            # get_logger pins the logger itself to TRACE whatever level it is asked for
+            # (the level asked for is the handlers'), so the record reaches the
+            # emitter's own check of the file handler's level. A change to that pin
+            # fails here, where it would otherwise leave this case testing the logger.
+            assert logger.isEnabledFor(logging.DEBUG)
             n.LogEmitter(logger=logger).log_file(logging.DEBUG, "TOO-FINE for the file")
         finally:
             self._close(logger)
