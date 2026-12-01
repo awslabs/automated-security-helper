@@ -137,10 +137,14 @@ jobs:
     steps:
       # The whole history, so the next step can read what a change touches against the
       # point it branched from. A one-commit checkout holds neither the base of a pull
-      # request nor the commit the branch left from.
+      # request nor the commit the branch left from. Without the blobs: that step lists
+      # names with `git diff --name-only --no-renames`, which reads commits and trees
+      # and never a file's content, and every step after it reads the working tree,
+      # whose files the checkout still fetches.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
       # Whether this change touches a file the check reads. Every step after this one
