@@ -48,6 +48,19 @@
 
 ### Behavior changes
 
+- **`ash dependencies install --providers` no longer lets another provider stand in
+  for a command it does not carry.** A plugin's own shell or download command runs
+  only under `custom`, a pinned download ASH built only under `release-download`, and a
+  `uv` command ASH does not parse only under `uv`: every other listed provider is
+  skipped for them with its reason, and none rebuilds one from the name of its tool.
+  Before, Homebrew, nix, apt and the other package managers installed their own
+  package of the tool in their place and the run exited 0. A run that lists only
+  providers that skip a command now exits 1; list `release-download` for a pinned
+  download, `custom` for a plugin's own command, or `uv` for a `uv` command. nix
+  still serves opengrep's pinned download, because the flake pins the same release
+  assets. The command a plugin declares when it cannot install its tool runs as
+  declared under whichever provider is listed first and fails the run with the
+  reason it gives.
 - **`ash merge` records the merged run in the scan history.** With
   `global_settings.history.enabled` in the merged configuration (the shards'
   recorded config, with `--config-overrides` applied), the merge appends one run
@@ -455,12 +468,7 @@
 - `ash dependencies install --providers release-download` installs cfn-guard's rules
   bundle, which it had replaced with the cfn-guard binary's download (then skipped
   as already present), and an opengrep version that ASH cannot verify fails the
-  install instead of being replaced by the pinned one. A plugin's own shell or
-  download command runs only under `custom`, and ASH's own pinned downloads only
-  under `release-download`: every other listed provider is skipped for them with its
-  reason, and none rebuilds one from the name of its tool. The command a plugin
-  declares when it cannot install its tool runs as declared under whichever provider
-  is listed first and fails the run with the reason it gives.
+  install instead of being replaced by the pinned one.
 
 ## v3.8.0 (2026-11-12)
 
