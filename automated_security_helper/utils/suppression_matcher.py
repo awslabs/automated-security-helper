@@ -813,7 +813,7 @@ SHOWN_IGNORE_PATH_FIELDS = ("path", "reason", "expires")
 
 def recorded_ignore_paths(
     config: Any,
-    entries: Sequence[Any],
+    entries: Optional[Sequence[Any]],
     at: Sequence[str],
     fields: Sequence[str] = SHOWN_IGNORE_PATH_FIELDS,
 ) -> Dict[int, Dict[str, Any]]:
@@ -822,6 +822,9 @@ def recorded_ignore_paths(
     its ``id()``, as a dict of its shown fields (``SHOWN_IGNORE_PATH_FIELDS``) in
     which each field the config file read from the environment is the reference
     as the file wrote it, as ``recorded_suppressions`` gives a suppression's.
+
+    ``entries`` is ``None`` for a list the config does not hold (a settings object
+    with no ``exclusions``), and reads as no entries: the record is ``{}``.
 
     ``fields`` names the fields shown when a list's entries carry one the
     default does not: an exclusion (``global_settings.exclusions``) is quoted

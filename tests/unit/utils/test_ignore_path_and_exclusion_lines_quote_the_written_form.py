@@ -441,3 +441,14 @@ def test_an_exclusions_rule_id_is_in_the_record_only_when_asked_for():
     # The other fields are as the entry holds them: nothing was read there.
     assert asked[id(exclusion)]["path"] == "a/**"
     assert asked[id(exclusion)]["reason"] == "r"
+
+
+def test_a_list_the_config_does_not_hold_has_an_empty_record():
+    """``sarif_utils._written_entry_records`` reads ``global_settings.exclusions``
+    with ``getattr(..., None)``, so a settings object with no such list gives the
+    record ``None``, which reads as no entries, as an empty list does."""
+    config = AshConfig(project_name="no-list")
+    at = ("global_settings", "exclusions")
+
+    assert recorded_ignore_paths(config, None, at) == {}
+    assert recorded_ignore_paths(config, [], at) == {}
