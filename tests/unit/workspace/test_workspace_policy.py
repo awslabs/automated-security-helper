@@ -846,6 +846,57 @@ def test_a_note_level_finding_the_ceiling_does_reach_is_not_reported():
     assert counts == {}
 
 
+def test_a_pass_result_with_a_null_level_is_not_counted_as_unreachable():
+    """A result that states no finding is not one the ceiling could fail to reach.
+
+    A `pass` result with an explicit null level and no issue_severity states no
+    finding, and every count of the project's findings leaves it out. Grading its
+    absent level reads it as MEDIUM, which fails both MEDIUM and LOW, so without
+    the skip it was disclosed as beyond the reach of a MEDIUM-to-LOW tightening.
+    """
+    result = _finding(level=None, scanner="checkov")
+    result["kind"] = "pass"
+    counts = ceiling_unreachable_counts(
+        [result],
+        declared_threshold="MEDIUM",
+        effective_threshold="LOW",
+    )
+    assert counts == {}
+
+
+def test_a_level_only_warning_finding_is_still_counted_as_unreachable():
+    """The control: a finding judged from its level keeps its disclosure.
+
+    A `warning` with no issue_severity defaults to kind `fail` and grades MEDIUM,
+    so a MEDIUM-to-LOW tightening changes nothing for it: actionable at both
+    thresholds, it is disclosed as beyond the tightening's reach.
+    """
+    counts = ceiling_unreachable_counts(
+        [_finding(level="warning", scanner="checkov")],
+        declared_threshold="MEDIUM",
+        effective_threshold="LOW",
+    )
+    assert counts == {"checkov": 1}
+
+
+@pytest.mark.parametrize("kind", ["pass", "notApplicable", "informational"])
+def test_a_no_finding_kind_at_level_none_is_not_counted_as_unreachable(kind):
+    """A level `none` result of these kinds stays uncounted, before and after.
+
+    `none` is read as INFO, which fails neither MEDIUM nor LOW, so such a result
+    was already skipped as below both thresholds; the no-finding skip keeps that
+    answer on a cheaper path.
+    """
+    result = _finding(level="none", scanner="checkov")
+    result["kind"] = kind
+    counts = ceiling_unreachable_counts(
+        [result],
+        declared_threshold="MEDIUM",
+        effective_threshold="LOW",
+    )
+    assert counts == {}
+
+
 def test_a_json_policy_file_is_read(tmp_path):
     _write(
         tmp_path / ".ash" / "ash-workspace.json",

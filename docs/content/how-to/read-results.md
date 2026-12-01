@@ -347,6 +347,13 @@ ash inspect findings --output-dir build/ash-results
 The Severity column uses the same severity as the summary table (see
 [How ASH counts findings](#counting)).
 
+A result of kind `pass`, `notApplicable` or `informational` states no finding when its
+level is `none` or not stated and no `issue_severity` it declares is above INFO, and the
+summary line above the table counts it as information. The Show filter lists such
+results only when it is set to Only information, where each reads `INFORMATION` and no
+Severity value lists one. Every other view, the one shown at start included, leaves them
+out, and the status bar's `Showing N of M` line names how many it hides.
+
 `x` asks for a reason and an optional expiration date, then adds a suppression for that
 rule, file, and line to a config file: the one `--config` or `ASH_CONFIG` names, else the
 config file a scan of the current directory would use, else `.ash.yaml` in the current
