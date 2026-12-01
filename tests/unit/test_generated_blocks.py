@@ -786,7 +786,9 @@ def test_every_markdown_page_of_the_repository_parses():
     ``<!-- doctest ... -->`` lines start like a marker and must not be taken for one.
     The floor is the denominator: a glob that found nothing would pass the loop. Each
     block's generator is a file of the repository, spelled as a plain path: nothing in
-    the library finds a block whose generator was renamed, deleted or respelled.
+    the library finds a block whose generator was renamed, deleted or respelled. A tree
+    with no block yet checks none here, so the cases below hand the same check a
+    respelled generator, a vanished one and a real one.
     """
     docs = REPO_ROOT / "docs" / "content"
     pages = [
@@ -796,16 +798,11 @@ def test_every_markdown_page_of_the_repository_parses():
         *sorted(docs.rglob("*.md.template")),
     ]
     assert len(pages) >= 50, len(pages)
-    blocks = 0
     for path in pages:
         rel = path.relative_to(REPO_ROOT).as_posix()
         for block in gb.parse_blocks(text_of(path), rel):
-            blocks += 1
             problem = generator_problem(REPO_ROOT, block)
             assert problem is None, f"{rel}: block `{block.name}` {problem}"
-    # The blocks are the denominator of the generator check: a loop over pages that
-    # held none would pass it.
-    assert blocks >= 1, blocks
 
 
 @pytest.mark.parametrize(
