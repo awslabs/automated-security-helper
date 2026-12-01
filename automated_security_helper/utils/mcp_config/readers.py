@@ -175,6 +175,7 @@ def _entry(
 
     command = raw.get("command")
     args = raw.get("args")
+    cwd = raw.get("cwd")
     approve = {field: raw[field] for field in fmt.auto_approve_fields if field in raw}
     prefix = pointer + "/"
     return McpServerEntry(
@@ -188,6 +189,7 @@ def _entry(
         if isinstance(args, list)
         else [],
         env=_string_map(raw.get("env")),
+        cwd=cwd if isinstance(cwd, str) and cwd else None,
         url=url,
         url_pointer=url_pointer,
         transport=transport,
