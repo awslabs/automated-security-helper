@@ -1293,14 +1293,37 @@ def _output_ingest_record(obj: Any) -> _OutputClaim:
     sentence totals the larger. A record that leaves nothing out and does not
     validate is no claim.
 
+    A plugin whose record cannot be read at all (its property raises) is a claim no
+    record can hold, like a count that is not a count: ``unusable``, with no record.
+    Whether it left results out is not known, so the row is not read as clean.
+
     A record keeps only what ``IngestRecord.from_summary`` would read from it, and
     only the pointers it writes (``_kept_changes``, ``_kept_elements``), so no
     string the plugin chose reaches the row. The sentence the reports show is
     written here, for a record that left a result out, from its counts: the kinds
     of what was left out and how many, never a value, a path or a name from the
-    report.
+    report. When the changes it keeps do not add up to the count of results left
+    out, the sentence is the code's default one, which claims no number, and never
+    says fewer were lost than the record holds.
     """
-    value = getattr(obj, "output_ingest_record", None)
+    try:
+        value = getattr(obj, "output_ingest_record")
+    except Exception as error:
+        if isinstance(error, AttributeError) and not hasattr(
+            type(obj), "output_ingest_record"
+        ):
+            # The plugin keeps no record: no claim.
+            return _OutputClaim()
+        # The plugin's own property raised (getattr's default would read an
+        # AttributeError raised inside it as no record, and any other error would
+        # leave this function and replace every row of its scanner). Only the kind
+        # of error is logged: the text of a plugin's error can hold anything.
+        ASH_LOGGER.warning(
+            f"Scanner plugin {type(obj).__name__} raised {type(error).__name__} when "
+            "ASH read its output record, so its row is graded as one that left "
+            "results out."
+        )
+        return _OutputClaim(unusable=True)
     if not isinstance(value, dict):
         return _OutputClaim()
     left_out = value.get("left_out", 0)
@@ -1342,9 +1365,14 @@ def _output_ingest_record(obj: Any) -> _OutputClaim:
                 ],
             }
         )
-        reason = FailureReason(
-            ReasonCode.OUTPUT_LEFT_OUT, left_out_only.sentence() or ""
-        )
+        told = left_out_only.sentence() or ""
+        if left_out_only.left_out != record.left_out:
+            # The changes kept (a count that is not a whole number is not kept, nor
+            # is any kind past the cap) do not add up to the count the record
+            # holds, so their sentence would say fewer results were lost than were.
+            # The default sentence claims no number.
+            told = ""
+        reason = FailureReason(ReasonCode.OUTPUT_LEFT_OUT, told)
         record.sentence = reason.sentence
     return _OutputClaim(record)
 
