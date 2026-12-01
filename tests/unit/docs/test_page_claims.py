@@ -23841,7 +23841,8 @@ def test_the_gosec_page_says_what_the_go_command_is_told_and_what_it_needs() -> 
     GOTOOLCHAIN local, and GOPRIVATE and GONOPROXY set to ``none``, a pattern no module
     path matches, because the go command reads ``$GOROOT/go.env`` whatever GOENV says
     and takes a variable that is unset or empty from that file. A sandboxed run is by
-    default passed no network and no Go environment variable except ``GOWORK=off``, so
+    default passed no network and no Go environment variable except ``GOWORK=off``,
+    and in an ``--offline`` run ``GOPROXY=off`` and ``GOTOOLCHAIN=local`` as well, so
     either way a scan downloads nothing. The module dependencies have to be in the
     module cache or a vendor directory already. A sandboxed run also has the home
     directory hidden and is passed neither ``GOMODCACHE`` nor ``GOPATH``, so the module
@@ -23859,7 +23860,8 @@ def test_the_gosec_page_says_what_the_go_command_is_told_and_what_it_needs() -> 
     not load (it fails, naming both remedies) and the refusal of the links are held by
     the scanner's own tests (test_gosec_scanner_behavior.py), which run the scan, and
     what a sandboxed run is given (no network, no Go environment variable but
-    ``GOWORK=off``) by test_gosec_sandbox_requirements.py.
+    ``GOWORK=off``, and ``GOPROXY=off`` and ``GOTOOLCHAIN=local`` as well in an
+    ``--offline`` run) by test_gosec_sandbox_requirements.py.
     """
     assert_on_page(
         GOSEC_PLUGIN,
@@ -23870,7 +23872,8 @@ def test_the_gosec_page_says_what_the_go_command_is_told_and_what_it_needs() -> 
         "takes a variable that is unset or empty in its environment from that file. "
         "ASH sets both lists, so neither is taken from that file. By default, a "
         "`--sandbox` run gets no network and no Go environment variable except the "
-        "`GOWORK=off` that keeps a `go.work` above the scanned tree out of use. "
+        "`GOWORK=off` that keeps a `go.work` above the scanned tree out of use, and "
+        "in an `--offline` run `GOPROXY=off` and `GOTOOLCHAIN=local` as well. "
         "Either way a gosec scan downloads nothing, online or offline.",
     )
     assert_on_page(
@@ -23930,7 +23933,8 @@ def test_the_gosec_page_says_what_the_go_command_is_told_and_what_it_needs() -> 
         "gosec itself needs no network. In a run without `--sandbox`, ASH runs the "
         "`go` command with `GOPROXY=off` and `GOTOOLCHAIN=local`. By default, a "
         "`--sandbox` run gets no network and no Go environment variable except the "
-        "`GOWORK=off` that keeps a `go.work` above the scanned tree out of use. "
+        "`GOWORK=off` that keeps a `go.work` above the scanned tree out of use, and "
+        "in an `--offline` run `GOPROXY=off` and `GOTOOLCHAIN=local` as well. "
         "Either way nothing is fetched, online or offline.",
     )
     assert_on_page(
@@ -23980,7 +23984,8 @@ def test_the_gosec_page_says_what_the_go_command_is_told_and_what_it_needs() -> 
             "its environment from that file. ASH sets both lists, so neither is "
             "taken from that file. By default, a `--sandbox` run gets no network "
             "and no Go environment variable except the `GOWORK=off` that keeps a "
-            "`go.work` above the scanned tree out of use. Either way a scan "
+            "`go.work` above the scanned tree out of use, and in an `--offline` "
+            "run `GOPROXY=off` and `GOTOOLCHAIN=local` as well. Either way a scan "
             "downloads nothing, online or offline."
         ),
         (

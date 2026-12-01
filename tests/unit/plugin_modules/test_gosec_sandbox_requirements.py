@@ -14,9 +14,15 @@ unused, as a run without ``--sandbox`` is. Grants for ``GOPATH``, ``GOMODCACHE``
 the Go toolchain wait for the sandbox's grant gates, so the sandbox passes no other Go
 environment variable.
 
+In an offline run the spawn adds ``GOPROXY=off`` and ``GOTOOLCHAIN=local`` to that
+environment. It sets the variables that turn off each tool's network checks over the
+environment a sandbox plans, the same ones for every tool: grype and syft declare the
+two Go ones, and gosec declares none. Online it adds nothing.
+
 The policy is built with ``build_scanner_policy``, the function every sandboxed
 spawn goes through, so a declaration the policy ignores fails here. The tests read the
-environment the policy passes on and start no go command.
+environment the policy passes on, and the one ``subprocess_utils._spawn_env`` builds
+from it, and start no go command and no sandbox backend.
 """
 
 from __future__ import annotations
@@ -31,6 +37,7 @@ from automated_security_helper.plugin_modules.ash_gosec_plugins.gosec_scanner im
     gosec_environment,
     gosec_go_work,
 )
+from automated_security_helper.utils import subprocess_utils
 from automated_security_helper.utils.sandbox.policy import (
     SandboxRequirements,
     build_scanner_policy,
@@ -95,6 +102,11 @@ def _sandboxed_child(layout, parent):
     return _policy(layout, GosecScanner.sandbox_requirements).filter_env(environment)
 
 
+def _go_variables(env):
+    """The Go variables ``env`` holds, by name, with their values."""
+    return {k: v for k, v in env.items() if k.upper().startswith("GO")}
+
+
 def test_gosec_declares_the_strict_default_and_the_gowork_name(layout):
     declared = GosecScanner.sandbox_requirements
     # The name is spelled out, so this test does not follow the module's constant.
@@ -142,3 +154,41 @@ def test_a_go_work_in_the_tree_itself_leaves_the_sandboxed_child_no_gowork(layou
     child = _sandboxed_child(layout, parent)
 
     assert not [name for name in child if name.upper() == "GOWORK"]
+
+
+def test_an_offline_run_adds_goproxy_and_gotoolchain_to_the_sandboxed_child(
+    layout, monkeypatch
+):
+    """An offline run adds ``GOPROXY=off`` and ``GOTOOLCHAIN=local`` to the child.
+
+    The sandbox passes ``GOWORK`` and no other Go variable. The spawn then sets the
+    variables that turn off each tool's network checks over that environment
+    (``subprocess_utils._spawn_env``, which the runner applies to the sandbox plan's
+    environment); every backend starts the child from the environment of the process
+    it starts. Those variables are the same for every tool: grype and syft declare
+    the two Go ones, gosec declares none, and gosec's child is given them too. No
+    other Go variable is added.
+    """
+    monkeypatch.setenv("ASH_OFFLINE", "YES")
+    planned = _sandboxed_child(layout, _layout_with_go_works(layout, own=False))
+    assert _go_variables(planned) == {"GOWORK": "off"}, "the sandbox's own answer"
+
+    spawned = subprocess_utils._spawn_env(planned)
+
+    assert _go_variables(spawned) == {
+        "GOPROXY": "off",
+        "GOTOOLCHAIN": "local",
+        "GOWORK": "off",
+    }
+
+
+def test_control_an_online_run_adds_no_go_variable_to_the_sandboxed_child(
+    layout, monkeypatch
+):
+    """The same plan with ASH online: the spawn adds none of them."""
+    monkeypatch.delenv("ASH_OFFLINE", raising=False)
+    planned = _sandboxed_child(layout, _layout_with_go_works(layout, own=False))
+
+    spawned = subprocess_utils._spawn_env(planned)
+
+    assert _go_variables(spawned) == {"GOWORK": "off"}

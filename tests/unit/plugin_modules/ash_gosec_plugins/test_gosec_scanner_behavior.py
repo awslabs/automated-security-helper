@@ -547,8 +547,9 @@ class TestWhatTheGoCommandIsTold:
         to do about it, since the go command has nothing to fetch with. The error says
         which kind of run each statement holds for: ASH sets the go command's
         environment in a run without ``--sandbox``, a sandboxed run is by default
-        passed no network and no Go environment variable except ``GOWORK=off``, and a
-        go.work above the scanned tree is not used in either."""
+        passed no network and no Go environment variable except ``GOWORK=off``, and
+        in an ``--offline`` run ``GOPROXY=off`` and ``GOTOOLCHAIN=local`` as well, and
+        a go.work above the scanned tree is not used in either."""
         with pytest.raises(ScannerError) as raised:
             _run(
                 _scanner(tree, tmp_path),
@@ -560,7 +561,8 @@ class TestWhatTheGoCommandIsTold:
         for remedy in ("go mod download", "go mod vendor", "GOPROXY=off"):
             assert remedy in text, text
         # The environment a run without --sandbox gets, and what a --sandbox run gets
-        # by default (tests/unit/plugin_modules/test_gosec_sandbox_requirements.py).
+        # by default and in an --offline run
+        # (tests/unit/plugin_modules/test_gosec_sandbox_requirements.py).
         without_sandbox = (
             "In a run without --sandbox, ASH runs the go command with GOPROXY=off and "
             "GOTOOLCHAIN=local and reads no `go env -w` settings (GOENV=off)"
@@ -569,7 +571,8 @@ class TestWhatTheGoCommandIsTold:
         with_sandbox = (
             "by default, a --sandbox run gets no network and no Go environment "
             "variable except the GOWORK=off that keeps a go.work above the scanned "
-            "tree out of use"
+            "tree out of use, and in an --offline run GOPROXY=off and "
+            "GOTOOLCHAIN=local as well"
         )
         assert with_sandbox in text, text
         # A module cache set only with `go env -w` GOPATH is not read in a run without
