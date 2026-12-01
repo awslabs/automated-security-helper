@@ -433,6 +433,10 @@
 - The check of the markdown the package ships flags `--scanners` on `ash scan`, as it
   flags the other deprecated spellings, and a top-level `ash diff` or `ash trend`, which
   no release has: the two commands are `ash results diff` and `ash results trend`.
+- On Windows, the docs check that validates a page's ASH config block naming modules from
+  outside ASH gives the child process it starts for that block its private home as
+  `USERPROFILE` as well as `HOME`. Python reads the home directory from `USERPROFILE`
+  there, and without it `Path.home()` raised in that child.
 
 ### Deprecations
 
@@ -516,7 +520,9 @@
   function (it runs on bash 3.2) and `Invoke-ASH` completes `-AshArgs`, both generated
   from the tables the wrappers parse with (`scripts/generate_wrapper_tables.py`). They
   offer subcommands, subjects and the options of the wrapper and of `scan`, which is all
-  the tables hold, and no other subcommand's options. See
+  the tables hold, and no other subcommand's options; `Invoke-ASH` does not offer the
+  `workspace` subject or `--archive`, `--workspace` and `--workspace-config`, which it
+  refuses. See
   [Enable tab completion](docs/content/how-to/install.md#enable-tab-completion).
 - **Symbol suppressions are bound to their file's content hash in `.ash.lock`.**
   A symbol-scoped suppression the lock does not record is refused when the config is
@@ -705,6 +711,18 @@
   deprecated `ASH_OCI_RUNNER`), such as `./bin/docker`, is refused with exit 3 instead of
   being run from the working directory, which is usually the repository being scanned.
   The same path given as `-OCIRunner` is used as written, as before.
+- **`Invoke-ASH` looks up the first word of `OCI_RUNNER_WRAPPER` before it builds
+  anything.** A word it cannot find, or whose lookup fails (Windows PowerShell 5.1 throws
+  for a network path it cannot reach), is refused with exit code 3 and the reason, where
+  it used to fail later with PowerShell's own error. When the lookup of the OCI runner
+  itself fails that way, the refusal gives the lookup's error and says to check that the
+  runner can be reached, instead of telling the caller to install one.
+- On Windows, `Invoke-ASH` refuses with exit code 3 an `OCI_RUNNER` (or `ASH_OCI_RUNNER`)
+  value or a first word of `OCI_RUNNER_WRAPPER` that names a file relative to a drive's
+  current directory, such as `C:docker.exe`, and a scan's `ASH_CONFIG` of that kind, such
+  as `C:cfg.yaml`. The refusal of `C:sub\docker.exe` now says that it is read against the
+  current directory of drive C, and that of `\tools\docker.exe` against the root of the
+  current drive, where both said the working directory.
 - **The reusable scan workflow reads the installed ASH's help from the runner's temp
   directory, and names the scan's config to it by its absolute path.** When the step
   has a config (the `config` input, or the file read from `config-ref`), each help
@@ -868,6 +886,9 @@
   will be removed in ASH v4.0.
 - Invoke-ASH's warning about an option a command does not take now names the command as
   typed, such as `ash results diff` or `ash container build`.
+- `Get-Help Invoke-ASH` says to give `-AshArgs` a command without the leading `ash`, and
+  that the directory to scan is `-SourceDir`, so `scan fs` takes no path there, with an
+  example that runs `scan fs`.
 - The AI-DLC plugin says the older scan spelling needs ASH 3.0 or later, checks
   `ash scan fs --help` on a 3.8.0, and holds Build and Test until the scan exits 0.
 - Docs: a page pinned to a release before 3.9 now writes `./ash` container-wrapper

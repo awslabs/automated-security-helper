@@ -14,10 +14,12 @@ function Invoke-ASH {
     workspace scan (the `workspace` subject of `scan`, or --workspace or
     --workspace-config among ASH's arguments: Invoke-ASH scans one directory), a
     --archive among the arguments of `scan` (Invoke-ASH has no Python to extract an
-    archive), no OCI runner, an OCI_RUNNER environment variable that is a relative path
-    (the same path given as -OCIRunner is used as written), a GITHUB_ACTIONS, TF_BUILD or
-    TEAMCITY_VERSION that holds a newline while OCI_RUNNER_WRAPPER is set, and a malformed
-    ASH_BASE_OCI_LAYOUT. The exceptions are
+    archive), no OCI runner, an OCI runner or an OCI_RUNNER_WRAPPER command that cannot be
+    found or looked up, an OCI_RUNNER environment variable, or the first word of
+    OCI_RUNNER_WRAPPER, that is a relative path (the same path given as -OCIRunner is used
+    as written), on Windows an ASH_CONFIG that is relative to a drive (`C:cfg.yaml`), a
+    GITHUB_ACTIONS, TF_BUILD or TEAMCITY_VERSION that holds a newline while
+    OCI_RUNNER_WRAPPER is set, and a malformed ASH_BASE_OCI_LAYOUT. The exceptions are
     the usage errors `ash` itself refuses with 5, refused the same way with 5 and its
     text: a --sandbox among ASH's arguments with a mode other than off, because the
     scanners run unsandboxed inside the container; a parameter given an empty or blank
@@ -117,6 +119,11 @@ function Invoke-ASH {
     U+201A, and U+201B as single quotes, so put a value holding one, such as O'Neil
     spelled with U+2019, in double quotes.
 
+    Give a command the way `ash` takes it, without the leading `ash`: `ash scan fs
+    --only-scanners bandit` is `-AshArgs 'scan fs --only-scanners bandit'`, and `ash
+    results report` is `-AshArgs 'results report'`. The directory to scan is -SourceDir,
+    so `scan fs` takes no path of its own here.
+
     Three arguments are handled here, as `./ash` handles them: `--force` rebuilds the
     image without the build cache, `-q` or `--quiet` quiets the build and passes
     `--quiet`, and `-c` or `--no-color` passes `--no-color`. Every other argument is
@@ -165,16 +172,19 @@ function Invoke-ASH {
     with a deprecation warning.
 
     The whole value is run as one command, so it takes no runner arguments. A value
-    from `OCI_RUNNER` or `ASH_OCI_RUNNER` that has a directory part (a `\` or a `/`)
-    must be an absolute path, or it is refused with 3 before anything is built or
-    run. On Windows an absolute path starts with a drive letter, a colon and a
-    separator (`C:\tools\docker.exe`) or with two separators
-    (`\\server\share\docker.exe`), so `C:sub\docker.exe`, which is relative to drive
-    C's current directory, and `\tools\docker.exe`, which is relative to the current
-    drive's root, are refused. Elsewhere it starts with `/`. A value that starts with
-    `~`, which Invoke-ASH does not expand, and one that holds a character a path
-    cannot hold are refused too, each with a text of its own. A value given as
-    -OCIRunner is used as written.
+    from `OCI_RUNNER` or `ASH_OCI_RUNNER` that has a directory part (a `\` or a `/`,
+    or on Windows a drive letter and a colon) must be an absolute path, or it is
+    refused with 3 before anything is built or run. On Windows an absolute path
+    starts with a drive letter, a colon and a separator (`C:\tools\docker.exe`) or
+    with two separators (`\\server\share\docker.exe`), so `C:docker.exe` and
+    `C:sub\docker.exe`, which are relative to drive C's current directory, and
+    `\tools\docker.exe`, which is relative to the current drive's root, are refused.
+    Elsewhere it starts with `/`. A value that starts with `~`, which Invoke-ASH
+    does not expand, and one that holds a character a path cannot hold are refused
+    too, each with a text of its own. A value given as -OCIRunner is used as written.
+    The first word of `OCI_RUNNER_WRAPPER` is judged the same way. A runner or wrapper
+    that cannot be found, or whose lookup fails (Windows PowerShell 5.1 throws for a
+    network path it cannot reach), is refused with 3 as well, before anything is built.
 
     .PARAMETER AshImageName
     The image to build and run. Defaults to `$env:ASH_IMAGE_NAME` if it is set and not
@@ -269,6 +279,9 @@ function Invoke-ASH {
 
     .EXAMPLE
     Invoke-ASH -SourceDir ./dummy_files -OCIRunner finch -AshArgs '--quiet --force' -Verbose
+
+    .EXAMPLE
+    Invoke-ASH -SourceDir ./src -AshArgs 'scan fs --only-scanners bandit'
 
     .EXAMPLE
     Get-Help Invoke-ASH
@@ -400,6 +413,53 @@ function Invoke-ASH {
         }
         else {
             'an absolute path'
+        }
+        # Why a command path from the environment is refused, or $null when it is not:
+        # the whole of OCI_RUNNER (or ASH_OCI_RUNNER), which is run as one command, or,
+        # with -FirstWord, the first word of OCI_RUNNER_WRAPPER. A value with no
+        # directory part is a command name, looked up on PATH, and is not judged here.
+        # On Windows a drive letter and a colon count as a directory part: PowerShell
+        # reads C:docker.exe as a path in the current directory of drive C. A value with
+        # a directory part is refused, in this order, when it holds a character a path
+        # cannot hold, when it starts with ~, which Invoke-ASH does not expand, and
+        # when it is not rooted as Test-AshRootedPath reads it, each with a text of its
+        # own. The last says what the value is read against: the working directory, the
+        # root of the current drive (\tools\docker.exe) or the current directory of one
+        # drive (C:sub\docker.exe). $Consequence is what does not happen in the value's
+        # place, and $Fix opens the sentence that asks for another value. Nothing here
+        # throws, on any PowerShell: the caller sets $LASTEXITCODE and throws the text.
+        # The drive test is -cmatch, never -match: -match ignores case, and .NET reads
+        # the Kelvin sign (U+212A) as K under it.
+        function Get-AshCommandPathRefusal([string]$Value, [string]$Variable, [switch]$FirstWord, [string]$Consequence, [string]$Fix) {
+            $hasDirectoryPart = ($Value -match '[\\/]') -or ($onWindows -and $Value -cmatch '\A[A-Za-z]:')
+            if (-not $hasDirectoryPart) {
+                return $null
+            }
+            $shown = Format-AshShownValue $Value
+            $invalidAt = $Value.IndexOfAny($invalidPathChars)
+            if ($invalidAt -ge 0) {
+                $inFirstWord = if ($FirstWord) { ' in its first word' } else { '' }
+                return "$Variable holds the character '$(Format-AshShownValue ($Value.Substring($invalidAt, 1)))'$inFirstWord, which a path cannot hold, so $shown names no file and is not run, and $Consequence. $Fix a command name or $absolutePathText, without that character."
+            }
+            if ($Value.StartsWith('~', [System.StringComparison]::Ordinal)) {
+                return "$Variable starts with ~, which Invoke-ASH does not expand, so $shown is not run, and $Consequence. $Fix the absolute path, with the home directory written out."
+            }
+            if (Test-AshRootedPath $Value) {
+                return $null
+            }
+            $resolvedAgainst = if ($onWindows -and $Value -cmatch '\A[A-Za-z]:') {
+                $drive = $Value.Substring(0, 1).ToUpperInvariant()
+                "the current directory of drive $drive (the working directory, when that is on drive $drive)"
+            }
+            elseif ($onWindows -and $Value -match '\A[\\/]') {
+                'the root of the current drive'
+            }
+            else {
+                'the working directory (usually the repository being scanned)'
+            }
+            $opening = if ($FirstWord) { "$Variable starts with the relative path $shown" } else { "$Variable is the relative path $shown" }
+            $wholeValue = if ($FirstWord) { '' } else { ' The whole value is run as one command and takes no runner arguments.' }
+            return "$opening, which is resolved against $resolvedAgainst, so it is not run, and $Consequence.$wholeValue $Fix a command name or $absolutePathText."
         }
         # The exit code every refusal leaves in $LASTEXITCODE before it throws: 3, the
         # code ASH uses for input it refuses, as ./ash and utils/ash_helpers.sh do.
@@ -588,7 +648,17 @@ function Invoke-ASH {
             $batchFile = ''
             if ($onWindows) {
                 foreach ($program in @($Programs | Where-Object { $_ })) {
-                    $found = Get-Command $program -ErrorAction SilentlyContinue | Select-Object -First 1
+                    # A lookup that throws (Windows PowerShell 5.1 on a UNC path it cannot
+                    # reach) is read as not found, as the runner and wrapper lookups read
+                    # it. $found is reset first, so a throw does not keep the last
+                    # program's answer.
+                    $found = $null
+                    try {
+                        $found = Get-Command $program -ErrorAction SilentlyContinue | Select-Object -First 1
+                    }
+                    catch {
+                        $found = $null
+                    }
                     $path = if ($found -and $found.CommandType -eq 'Application') { $found.Source } else { $program }
                     if ([System.IO.Path]::GetExtension($path) -in @('.bat', '.cmd')) {
                         $batchFile = $path
@@ -1102,9 +1172,10 @@ function Invoke-ASH {
         # read, or more than the 40 the kernel allows): callers refuse on $null.
         function Resolve-AshRealPath([string]$Path) {
             $separators = [char[]]@([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar)
-            # A drive-relative or root-relative name (C:x, \x) is not rooted, but Combine
-            # keeps it as it is, since IsPathRooted holds for it, so it stays on its
-            # drive.
+            # Every caller passes an absolute path: Invoke-ASH refuses a drive-relative
+            # ASH_CONFIG (C:x) and puts a root-relative one (\x) on the current drive. A
+            # relative name that reaches here is read from the working directory
+            # PowerShell is in.
             if (-not (Test-AshRootedPath $Path)) {
                 $Path = [System.IO.Path]::Combine((Get-Location).ProviderPath, $Path)
             }
@@ -1679,15 +1750,26 @@ function Invoke-ASH {
         }
         elseif ($envConfigPending -and -not $NoRun) {
             $envConfigGiven = $env:ASH_CONFIG
+            # A drive-relative name (C:cfg.yaml, C:..\cfg.yaml, C:) names a file in the
+            # current directory of its drive. PowerShell keeps one such directory per
+            # drive for its location and this process keeps another, so the checks below,
+            # the file the runner mounts and the test for a link would not all read the
+            # name against the same one, and which file is meant cannot be told. It is
+            # refused with 3, as a drive-relative OCI_RUNNER is. The test is a pattern,
+            # which no value makes throw on Windows PowerShell 5.1.
+            if ($onWindows -and $envConfigGiven -cmatch '\A[A-Za-z]:(?![\\/])') {
+                $envConfigDrive = $envConfigGiven.Substring(0, 1).ToUpperInvariant()
+                $envConfigRefusal = "ASH_CONFIG is the drive-relative path $(Format-AshShownValue $envConfigGiven), which names a file in the current directory of drive $envConfigDrive. PowerShell and this process each keep their own current directory for a drive, so which file it names cannot be told, and it is not mounted. Set ASH_CONFIG to $absolutePathText, or to a path relative to the working directory."
+                $global:LASTEXITCODE = $refusalExitCode
+                throw $envConfigRefusal
+            }
             # The operator's own string, made absolute, is what is resolved: a relative
             # name from the physical working directory, as the kernel takes it. Item
             # names such as FullName are not used, because PowerShell collapses a '..'
             # after a link by text and so finds another file than the one the kernel,
             # ./ash and a local scan read.
             # A name rooted without a drive (\repo\cfg.yaml) is on the current drive, so
-            # it is compared with the scanned trees, which start with one. A
-            # drive-relative name (C:cfg.yaml) is not rooted as Test-AshRootedPath reads
-            # it, but Combine keeps it as it is, so it is read on its own drive. Windows
+            # it is compared with the scanned trees, which start with one. Windows
             # PowerShell 5.1 throws from the path functions on a quote or a control
             # character, as in the quotes cmd keeps in set ASH_CONFIG="C:\x.yaml": no
             # file has such a name, so the throw is refused as a missing file with the
@@ -2181,35 +2263,26 @@ function Invoke-ASH {
             # and is used as written. The whole value is judged, not its first word:
             # $runners above holds it whole and Get-Command below looks it up whole, so
             # it is one command and takes no runner arguments, and docker ./bin/docker
-            # names a file in a directory "docker ." under the working directory.
-            # Rooted is as Test-AshRootedPath reads it, so on Windows C:sub\docker.exe
-            # and \tools\docker.exe are relative. A leading ~ is not expanded from the
-            # environment, as ./ash does not expand it, and a value holding a character
-            # a path cannot hold names no file: each of the two is refused with a text
-            # of its own, which names the ~ or the character. None of the three checks
-            # throws, on any PowerShell. Thrown from a variable, with $LASTEXITCODE set
-            # first.
-            if (-not $PSBoundParameters.ContainsKey('OCIRunner') -and -not [string]::IsNullOrEmpty($OCIRunner) -and
-                $OCIRunner -match '[\\/]') {
-                $invalidAt = $OCIRunner.IndexOfAny($invalidPathChars)
-                $envRunnerRefusal = if ($invalidAt -ge 0) {
-                    "$ociRunnerSource holds the character '$(Format-AshShownValue ($OCIRunner.Substring($invalidAt, 1)))', which a path cannot hold, so $(Format-AshShownValue $OCIRunner) names no file and is not run, and no other runtime is looked for in its place. Set OCI_RUNNER to a command name or $absolutePathText, without that character."
-                }
-                elseif ($OCIRunner.StartsWith('~', [System.StringComparison]::Ordinal)) {
-                    "$ociRunnerSource starts with ~, which Invoke-ASH does not expand, so $(Format-AshShownValue $OCIRunner) is not run, and no other runtime is looked for in its place. Set OCI_RUNNER to the absolute path, with the home directory written out."
-                }
-                elseif (-not (Test-AshRootedPath $OCIRunner)) {
-                    "$ociRunnerSource is the relative path $(Format-AshShownValue $OCIRunner), which is resolved against the working directory (usually the repository being scanned), so it is not run, and no other runtime is looked for in its place. The whole value is run as one command and takes no runner arguments: set OCI_RUNNER to a command name or $absolutePathText."
-                }
+            # names a file in a directory "docker ." under the working directory. The
+            # checks and their texts are Get-AshCommandPathRefusal's: a value with a
+            # directory part (on Windows a drive letter and a colon count as one) that
+            # is not rooted as Test-AshRootedPath reads it, one that starts with a ~,
+            # which is not expanded from the environment, as ./ash does not expand it,
+            # and one holding a character a path cannot hold. Thrown from a variable,
+            # with $LASTEXITCODE set first.
+            if (-not $PSBoundParameters.ContainsKey('OCIRunner') -and -not [string]::IsNullOrEmpty($OCIRunner)) {
+                $envRunnerRefusal = Get-AshCommandPathRefusal -Value $OCIRunner -Variable $ociRunnerSource -Consequence 'no other runtime is looked for in its place' -Fix 'Set OCI_RUNNER to'
                 if ($envRunnerRefusal) {
                     $global:LASTEXITCODE = $refusalExitCode
                     throw $envRunnerRefusal
                 }
             }
             $RESOLVED_OCI_RUNNER = $null
+            $runnerLookupFailure = ''
             foreach ($runner in $runners) {
                 # A lookup that throws finds no runner, as one that returns nothing
-                # does, so the value is refused below with 3 like any runner not found.
+                # does, so the value is refused below with 3 like any runner not found,
+                # and the refusal gives the reason the lookup failed.
                 # Windows PowerShell 5.1 throws "The network path was not found" for a
                 # UNC path whose server it cannot reach, which -ErrorAction
                 # SilentlyContinue does not stop; PowerShell 7 returns nothing for it.
@@ -2219,6 +2292,7 @@ function Invoke-ASH {
                 }
                 catch {
                     $FOUND = $null
+                    $runnerLookupFailure = "$($_.Exception.Message)".Trim()
                 }
                 if ($FOUND) {
                     # A program by its full path: its Name alone ("docker") would run
@@ -2239,7 +2313,16 @@ function Invoke-ASH {
                 $tried = if ($candidates.Count -eq 1) { "'$($candidates[0])' was not found" } else { "none of $($candidates -join ', ') was found on PATH" }
                 # Thrown from a variable: PowerShell's error view quotes the throw's
                 # source line, which with the text inline printed the message twice.
-                $runnerRefusal = "Unable to resolve an OCI_RUNNER: $tried. Install one, or name it with -OCIRunner or OCI_RUNNER."
+                # A lookup that failed is named with its reason: "Install one" would
+                # send the caller looking for a runner that may be there, behind a path
+                # that could not be reached. With no failed lookup the text is the one
+                # given for a runner that is not found.
+                $runnerRefusal = if ($runnerLookupFailure) {
+                    "Unable to resolve an OCI_RUNNER: $($tried): the lookup failed ($(Format-AshShownValue $runnerLookupFailure)). Check that the runner can be reached from here, or name another with -OCIRunner or OCI_RUNNER."
+                }
+                else {
+                    "Unable to resolve an OCI_RUNNER: $tried. Install one, or name it with -OCIRunner or OCI_RUNNER."
+                }
                 $global:LASTEXITCODE = $refusalExitCode
                 throw $runnerRefusal
             }
@@ -2255,27 +2338,39 @@ function Invoke-ASH {
                 # is refused, as ./ash and the ash CLI refuse it: not run, and the runtime
                 # does not start without the wrapper the operator asked for. A command
                 # name and a rooted path are used as given. The first word is judged as
-                # OCI_RUNNER is above: rooted as Test-AshRootedPath reads it, and a
-                # leading ~ and a character a path cannot hold refused with texts of
-                # their own. Thrown from a variable, with $LASTEXITCODE set first, as the
-                # runner refusal above.
+                # OCI_RUNNER is above, by Get-AshCommandPathRefusal, a drive letter and a
+                # colon counting as a directory part on Windows. Thrown from a variable,
+                # with $LASTEXITCODE set first, as the runner refusal above.
                 if ($OCI_WRAPPER.Count -gt 0) {
                     $wrapperWord = [string]$OCI_WRAPPER[0]
-                    if ($wrapperWord -match '[\\/]') {
-                        $invalidAt = $wrapperWord.IndexOfAny($invalidPathChars)
-                        $wrapperRefusal = if ($invalidAt -ge 0) {
-                            "OCI_RUNNER_WRAPPER holds the character '$(Format-AshShownValue ($wrapperWord.Substring($invalidAt, 1)))' in its first word, which a path cannot hold, so $(Format-AshShownValue $wrapperWord) names no file and is not run, and the OCI runner does not start without the wrapper. Start OCI_RUNNER_WRAPPER with a command name or $absolutePathText, without that character."
+                    $wrapperRefusal = Get-AshCommandPathRefusal -Value $wrapperWord -Variable 'OCI_RUNNER_WRAPPER' -FirstWord -Consequence 'the OCI runner does not start without the wrapper' -Fix 'Start OCI_RUNNER_WRAPPER with'
+                    if (-not $wrapperRefusal) {
+                        # The wrapper is the program the build and the run start, so it is
+                        # looked up here, before anything is built, as the runner is: a word
+                        # that is not found, or whose lookup throws (Windows PowerShell 5.1
+                        # on a UNC path it cannot reach), is refused with 3, not left to fail
+                        # with PowerShell's own error once "Building image" has been printed.
+                        $wrapperFound = $null
+                        $wrapperLookupFailure = ''
+                        try {
+                            $wrapperFound = Get-Command $wrapperWord -ErrorAction SilentlyContinue | Select-Object -First 1
                         }
-                        elseif ($wrapperWord.StartsWith('~', [System.StringComparison]::Ordinal)) {
-                            "OCI_RUNNER_WRAPPER starts with ~, which Invoke-ASH does not expand, so $(Format-AshShownValue $wrapperWord) is not run, and the OCI runner does not start without the wrapper. Start OCI_RUNNER_WRAPPER with the absolute path, with the home directory written out."
+                        catch {
+                            $wrapperFound = $null
+                            $wrapperLookupFailure = "$($_.Exception.Message)".Trim()
                         }
-                        elseif (-not (Test-AshRootedPath $wrapperWord)) {
-                            "OCI_RUNNER_WRAPPER starts with the relative path $(Format-AshShownValue $wrapperWord), which is resolved against the working directory (usually the repository being scanned), so it is not run, and the OCI runner does not start without the wrapper. Start OCI_RUNNER_WRAPPER with a command name or $absolutePathText."
+                        if (-not $wrapperFound) {
+                            $wrapperRefusal = if ($wrapperLookupFailure) {
+                                "OCI_RUNNER_WRAPPER starts with $(Format-AshShownValue $wrapperWord), which was not found: the lookup failed ($(Format-AshShownValue $wrapperLookupFailure)), so the OCI runner does not start without the wrapper. Check that it can be reached from here, or start OCI_RUNNER_WRAPPER with another command."
+                            }
+                            else {
+                                "OCI_RUNNER_WRAPPER starts with $(Format-AshShownValue $wrapperWord), which was not found, so the OCI runner does not start without the wrapper. Install it, or start OCI_RUNNER_WRAPPER with a command on PATH or its absolute path."
+                            }
                         }
-                        if ($wrapperRefusal) {
-                            $global:LASTEXITCODE = $refusalExitCode
-                            throw $wrapperRefusal
-                        }
+                    }
+                    if ($wrapperRefusal) {
+                        $global:LASTEXITCODE = $refusalExitCode
+                        throw $wrapperRefusal
                     }
                 }
 

@@ -115,19 +115,46 @@ def ps_scan_subjects(contract) -> list[str]:
     ]
 
 
+#: What Invoke-ASH refuses with exit 3 instead of passing on to ``ash``: the
+#: ``workspace`` subject of ``scan`` and the options that name a workspace scan or a
+#: source archive (``utils/ash_helpers.ps1`` throws its workspace and archive refusals
+#: for each). Its completer reads these words, so the word after an option is still
+#: taken as that option's value and ``scan workspace `` offers no subject, and does not
+#: offer them, since a word it offers should be one the wrapper accepts.
+#: ``tests/unit/test_powershell_wrapper_tables.py`` holds both lists to the refusals.
+PS_REFUSED_SCAN_SUBJECTS = ("workspace",)
+PS_REFUSED_OPTIONS = ("--archive", "--workspace", "--workspace-config")
+
+
 def ps_completion(contract) -> list[str]:
     """The argument completer for Invoke-ASH's -AshArgs and its remaining arguments.
 
     Built from the same tables as the wrapper's parser: the subcommands, the subjects
-    of ``scan``, the options and the options that take a value. Written for the
-    PowerShell 5.1 the wrapper supports.
+    of ``scan``, the options and the options that take a value. The subject and the
+    options Invoke-ASH refuses (``PS_REFUSED_SCAN_SUBJECTS``, ``PS_REFUSED_OPTIONS``)
+    are read, as the value options and ``$refusedSubjects``, and not offered. Written
+    for the PowerShell 5.1 the wrapper supports.
     """
+    offered_subjects = tuple(
+        subject
+        for subject in contract.scan_subjects
+        if subject not in PS_REFUSED_SCAN_SUBJECTS
+    )
+    refused_subjects = tuple(
+        subject
+        for subject in contract.scan_subjects
+        if subject in PS_REFUSED_SCAN_SUBJECTS
+    )
+    offered_options = tuple(
+        option for option in contract.root_options if option not in PS_REFUSED_OPTIONS
+    )
     return [
         "$ashArgumentCompleter = {",
         "    param($commandName, $parameterName, $wordToComplete, $commandAst, $fakeBoundParameter)",
         f"    $subcommands = {_ps_list(contract.subcommands)}",
-        f"    $subjects = {_ps_list(contract.scan_subjects)}",
-        f"    $options = {_ps_list(contract.root_options)}",
+        f"    $subjects = {_ps_list(offered_subjects)}",
+        f"    $refusedSubjects = {_ps_list(refused_subjects)}",
+        f"    $options = {_ps_list(offered_options)}",
         "    $valueOptions = "
         + _ps_list(
             (*contract.root_value_options, *contract.scan_subject_value_options)
@@ -176,7 +203,7 @@ def ps_completion(contract) -> list[str]:
         "            $subcommand = $word",
         "            continue",
         "        }",
-        "        if ($subcommand -eq 'scan' -and $subject -eq '' -and $word -cin $subjects) {",
+        "        if ($subcommand -eq 'scan' -and $subject -eq '' -and ($word -cin $subjects -or $word -cin $refusedSubjects)) {",
         "            $subject = $word",
         "        }",
         "    }",
