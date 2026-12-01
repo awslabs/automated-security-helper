@@ -1880,6 +1880,14 @@ VERIFICATION_NOT_LOADED_EITHER = (
 HOW_TO_KEEP_VERIFICATION = (
     "name the verification filter in scan_settings.filters_used of your own settings"
 )
+# What the text says of the default filters when it tells the operator to name the
+# verification filter: naming it lists a filter, and listing any filter drops
+# detect-secrets' default filters unless they are listed too.
+DEFAULT_FILTERS_DROPPED_WHEN_ONE_IS_LISTED = (
+    "once any filter is listed there, detect-secrets' default filters no longer "
+    "apply unless you list them too"
+)
+WHOLE_FILTERS_USED_KEEPS_THEM = "copying the baseline's whole filters_used keeps them"
 # What the text says of a word list the baseline names with a relative name.
 NAME_THE_WORD_LIST_BY_ITS_ABSOLUTE_PATH = (
     "name the word list there by its absolute path, "
@@ -1915,6 +1923,66 @@ def test_the_pinned_operators_baseline_says_how_to_keep_its_verification_filter(
     assert NEVER_VERIFIES_FROM_REPOSITORY_FILES not in warning
 
 
+def test_the_pinned_verification_advice_carries_the_default_filters_caveat(
+    tmp_path, tmp_path_factory, monkeypatch, caplog
+):
+    """Naming the verification filter in ``scan_settings.filters_used`` lists a
+    filter, and listing any filter there drops detect-secrets' default filters
+    unless they are listed too. The caveat sat only on the advice to copy an
+    exclusion, which is not given when the verification filter is the one
+    difference, so an operator with no filters of their own who followed this
+    advice lost the heuristic defaults unwarned. The advice says so, and that
+    copying the baseline's whole ``filters_used`` keeps them.
+
+    Red at 5349d369: the sentence carries no such caveat."""
+    named = tmp_path_factory.mktemp("operator") / "shared.baseline"
+    named.write_text(json.dumps(_standard_baseline()), encoding="utf-8")
+    pinned = DetectSecretsScanSettings(
+        plugins_used=[DetectSecretsScanSettingsPluginsUsed(name="JwtTokenDetector")]
+    )
+
+    with caplog.at_level(logging.WARNING):
+        _scanner(tmp_path, monkeypatch, baseline_file=str(named), scan_settings=pinned)
+
+    (warning,) = _not_applied_warnings(caplog)
+    # The premise: the verification filter is the only filter that differs, so the
+    # advice to copy an exclusion, which carries the caveat otherwise, is absent.
+    assert _listed(warning, NOT_APPLIED_FILTERS) == [VERIFICATION_FILTER]
+    assert HOW_TO_KEEP_EXCLUSIONS not in warning
+    assert HOW_TO_KEEP_VERIFICATION in warning
+    advice = warning[warning.index(HOW_TO_KEEP_VERIFICATION) :]
+    assert DEFAULT_FILTERS_DROPPED_WHEN_ONE_IS_LISTED in advice
+    assert WHOLE_FILTERS_USED_KEEPS_THEM in advice
+
+
+def test_a_repositorys_verification_filter_gets_the_policy_and_no_copy_advice(
+    tmp_path, monkeypatch, caplog
+):
+    """Control for the caveat above: it belongs to the advice for the operator's own
+    baseline, whose plugin list took precedence. The tree's own baseline lists the
+    same verification filter, and the text gives ASH's policy for it: no advice to
+    name the filter, and no caveat about the default filters, since nothing there
+    asks the operator to list a filter.
+
+    Control: green at 5349d369. The policy sentence is also asserted at
+    ``test_a_default_baseline_is_named_only_for_its_verification_filter``, which
+    does not assert that the naming advice is absent."""
+    (tmp_path / ".secrets.baseline").write_text(
+        json.dumps(_standard_baseline()), encoding="utf-8"
+    )
+
+    with caplog.at_level(logging.INFO, logger=ASH_LOGGER.name):
+        _scanner(tmp_path, monkeypatch)
+
+    assert _not_applied_warnings(caplog) == []
+    (info,) = _not_applied_messages(caplog, logging.INFO)
+    assert _listed(info, NOT_APPLIED_FILTERS) == [VERIFICATION_FILTER]
+    assert NEVER_VERIFIES_FROM_REPOSITORY_FILES in info
+    assert HOW_TO_KEEP_VERIFICATION not in info
+    assert DEFAULT_FILTERS_DROPPED_WHEN_ONE_IS_LISTED not in info
+    assert WHOLE_FILTERS_USED_KEEPS_THEM not in info
+
+
 def test_a_word_list_copy_is_told_to_name_the_file_by_its_absolute_path(
     tmp_path, tmp_path_factory, monkeypatch, caplog
 ):
@@ -1947,3 +2015,49 @@ def test_a_word_list_copy_is_told_to_name_the_file_by_its_absolute_path(
     assert _listed(warning, OTHER_FILTER_PARAMETERS) == [WORDLIST_FILTER]
     absolute = (Path(os.path.realpath(tmp_path)) / "words.txt").as_posix()
     assert f"{NAME_THE_WORD_LIST_BY_ITS_ABSOLUTE_PATH}{absolute}" in warning
+
+
+def test_no_word_list_name_is_printed_for_a_list_the_operator_did_not_copy(
+    tmp_path, tmp_path_factory, monkeypatch, caplog
+):
+    """The sentence that tells the operator to name a word list by its absolute
+    path is for a copy that keeps the baseline's relative name, which then reads
+    another file from the config file's directory. A copy that names a list of its
+    own (here an absolute path in the operator's config directory) reads no such
+    file, and the baseline's name is not printed for a file the scan never opens.
+    The sentence was given whenever any parameter of the word list filter differed.
+
+    Red at 5349d369: the sentence is printed, with the baseline's name and the
+    path that name has in the baseline's directory. The documented case, where
+    the copy keeps the name, is
+    ``test_a_word_list_copy_is_told_to_name_the_file_by_its_absolute_path``."""
+    _word_list_package_is_installed(monkeypatch)
+    (tmp_path / "words.txt").write_text("EXAMPLEWORD\n", encoding="utf-8")
+    elsewhere = tmp_path_factory.mktemp("operator-config")
+    own = elsewhere / "own.txt"
+    own.write_text("OTHERWORD\n", encoding="utf-8")
+    _tree_baseline_listing(
+        tmp_path, [{"path": WORDLIST_FILTER, "file_name": "words.txt"}]
+    )
+    copied = DetectSecretsScanSettings(
+        filters_used=[{"path": WORDLIST_FILTER, "file_name": own.as_posix()}]
+    )
+
+    def read_from_elsewhere(config) -> None:
+        config._loaded_from = elsewhere / "ash.yaml"
+
+    with caplog.at_level(logging.WARNING):
+        scanner = _scanner_with_config_set_up(
+            tmp_path, monkeypatch, read_from_elsewhere, scan_settings=copied
+        )
+
+    # The premises: the copy is kept, naming its own list, and it runs with other
+    # parameters than the baseline's entry does.
+    (kept,) = scanner.config.options.scan_settings.filters_used
+    assert kept.file_name == Path(os.path.realpath(own)).as_posix()
+    (warning,) = _not_applied_warnings(caplog)
+    assert _listed(warning, OTHER_FILTER_PARAMETERS) == [WORDLIST_FILTER]
+    baseline_anchored = (Path(os.path.realpath(tmp_path)) / "words.txt").as_posix()
+    assert NAME_THE_WORD_LIST_BY_ITS_ABSOLUTE_PATH not in warning
+    assert baseline_anchored not in warning
+    assert "words.txt" not in warning
