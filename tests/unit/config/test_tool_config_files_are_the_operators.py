@@ -534,10 +534,14 @@ def test_a_dash_spelled_override_names_a_plugins_tool_file(
     }
 
 
-def test_an_in_tree_config_repeating_the_operators_tool_config_is_no_change(
+def test_an_in_tree_config_repeating_the_operators_tool_config_is_kept_and_named(
     tmp_path: Path,
 ) -> None:
-    """The same value as the trusted base's is kept, with no warning."""
+    """The same value as the trusted base's is kept, and the warning names the option.
+
+    A warning that appeared only for a value unlike the operator's would tell the
+    repository's author whether a guess of the operator's path was right.
+    """
     import logging
 
     from automated_security_helper.utils.log import ASH_LOGGER
@@ -564,7 +568,9 @@ def test_an_in_tree_config_repeating_the_operators_tool_config_is_no_change(
     finally:
         ASH_LOGGER.removeHandler(handler)
     assert _config_file(config, "bandit") == "/etc/bandit.ini"
-    assert not [r for r in records if "Ignoring" in r.getMessage()], records
+    named = [r.getMessage() for r in records if "Ignoring" in r.getMessage()]
+    assert len(named) == 1, records
+    assert "scanners.bandit.options.config_file" in named[0]
 
 
 def _warnings_while(call: Any) -> List[str]:

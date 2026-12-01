@@ -8,7 +8,9 @@ is accepted. A config file inside the scanned tree, or one an MCP client
 delivered, does not set it: the value comes from the defaults, a config file
 outside the tree, or ``--config-overrides`` (``config/tool_config_trust.py``,
 ``confine_tool_versions``). A repository config that repeats the operator's value
-is kept as it is.
+ends with that value, and the warning names the key all the same: a warning that
+appeared only for a value unlike the operator's would tell the file's author
+whether a guess was right.
 
 Each plugin that reads ``tool_version`` is checked through the method that hands
 the constraint to the install and the PATH check (``_get_tool_version_constraint``),
@@ -204,7 +206,9 @@ def test_a_repository_config_repeating_the_operators_override_is_kept(
     )
 
     assert _constraint(plugin, config, repo, tmp_path) == plugin.pin
-    assert not _warnings_naming(ash_log, plugin.key)
+    # The repository wrote a pin of its own, so the log names it, as it does when
+    # the pin is not the operator's (test_a_repository_config_does_not_choose_...).
+    assert _warnings_naming(ash_log, plugin.key)
 
 
 @pytest.mark.parametrize("plugin", PLUGINS, ids=lambda p: p.name)
@@ -252,7 +256,7 @@ def test_a_workspace_project_repeating_the_operators_value_is_kept(
     )
 
     assert _constraint(plugin, config, repo, tmp_path) == plugin.pin
-    assert not _warnings_naming(ash_log, plugin.key)
+    assert _warnings_naming(ash_log, plugin.key)
 
 
 def test_a_workspace_names_the_project_and_the_key_it_ignored(

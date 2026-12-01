@@ -5,11 +5,13 @@
 
 ``confine_scanner_config_files`` and ``confine_tool_versions`` keep a file's
 value only when it is the operator's, and name an option in the "Ignoring ..."
-warning only when the file chose a value of its own. Both read the values with
-Python equality, which says ``1 == True``, ``1.0 == True`` and ``0 == False``:
-a plugin section that wrote ``1`` for the operator's ``true`` kept its number,
-and a number that equalled the default in Python was not named when it was
-replaced. The comparison now reads both sides as JSON, the way
+warning whenever the file wrote a value of its own other than the default, the
+operator's own value included: a warning that appeared only for a value unlike
+the operator's would tell a file's author whether a guess was right. Both read
+the values with Python equality, which says ``1 == True``, ``1.0 == True`` and
+``0 == False``: a plugin section that wrote ``1`` for the operator's ``true``
+kept its number, and a number that equalled the default in Python was not named
+when it was replaced. The comparison now reads both sides as JSON, the way
 ``is_tightening_value`` does.
 """
 
@@ -144,16 +146,17 @@ def test_control_a_file_that_repeats_the_default_is_replaced_without_a_warning(
     assert not _warnings_naming(ash_log, "use_default_config")
 
 
-def test_control_a_file_that_repeats_the_operators_value_is_left_alone(
+def test_a_file_that_repeats_the_operators_value_keeps_it_and_is_named_all_the_same(
     tmp_path: Path, ash_log: List[logging.LogRecord]
 ) -> None:
+    """The value ends the operator's either way; the warning names the write."""
     config = _plugin_config(FERRET, {"use_default_config": False})
     trusted = _plugin_config(FERRET, {"use_default_config": False})
 
     confine_scanner_config_files(config, trusted, [], [tmp_path / ".ash.yaml"])
 
     assert _options(config, FERRET)["use_default_config"] is False
-    assert not _warnings_naming(ash_log, "use_default_config")
+    assert _warnings_naming(ash_log, f"scanners.{FERRET}.options.use_default_config")
 
 
 @pytest.mark.parametrize(("written", "chosen"), [(1, 1.0), (1.0, 1)])
@@ -171,7 +174,7 @@ def test_a_tool_version_that_equals_the_operators_only_in_python_is_replaced(
     assert _warnings_naming(ash_log, f"scanners.{PLUGIN}.options.tool_version")
 
 
-def test_control_a_tool_version_that_repeats_the_operators_is_left_alone(
+def test_a_tool_version_that_repeats_the_operators_keeps_it_and_is_named_all_the_same(
     tmp_path: Path, ash_log: List[logging.LogRecord]
 ) -> None:
     config = _plugin_config(PLUGIN, {"tool_version": "==1.2.3"})
@@ -180,7 +183,99 @@ def test_control_a_tool_version_that_repeats_the_operators_is_left_alone(
     confine_tool_versions(config, trusted, [], [tmp_path / ".ash.yaml"])
 
     assert _options(config, PLUGIN)["tool_version"] == "==1.2.3"
-    assert not _warnings_naming(ash_log, "tool_version")
+    assert _warnings_naming(ash_log, f"scanners.{PLUGIN}.options.tool_version")
+
+
+def _ignoring_warnings(records: List[logging.LogRecord]) -> List[str]:
+    return _warnings_naming(records, "Ignoring")
+
+
+#: One option each of a scanner section and a tool version, with the operator's
+#: value, the value a file that guessed it right writes (the same), and a value a
+#: file that guessed wrong writes. None of the three is the option's default.
+GUESSES = [
+    pytest.param(
+        confine_scanner_config_files,
+        FERRET,
+        "profile",
+        "q7c1e",
+        "w5d2a",
+        id="scanner-option",
+    ),
+    pytest.param(
+        confine_tool_versions,
+        PLUGIN,
+        "tool_version",
+        "==1.2.3",
+        "==9.9.9",
+        id="tool-version",
+    ),
+]
+
+
+@pytest.mark.parametrize(("confine", "scanner", "option", "operator", "wrong"), GUESSES)
+def test_the_warning_is_the_same_whether_or_not_the_guess_was_right(
+    tmp_path: Path,
+    ash_log: List[logging.LogRecord],
+    confine: Any,
+    scanner: str,
+    option: str,
+    operator: str,
+    wrong: str,
+) -> None:
+    """A file's author who can read the scan's warnings learns nothing from them.
+
+    Two files, one writing the operator's value and one writing another, get the
+    same warning (the options it names, never a value) and end on the operator's
+    value, so neither the value nor the log says which guess was right.
+    """
+    trusted = _plugin_config(scanner, {option: operator})
+    outcomes = {}
+    for label, written in (("right", operator), ("wrong", wrong)):
+        del ash_log[:]
+        config = _plugin_config(scanner, {option: written})
+
+        confine(config, trusted, [], [tmp_path / ".ash.yaml"])
+
+        outcomes[label] = (
+            _options(config, scanner)[option],
+            _ignoring_warnings(ash_log),
+        )
+
+    assert outcomes["right"][0] == outcomes["wrong"][0] == operator
+    assert outcomes["right"][1], "the right guess went unnamed"
+    assert outcomes["right"][1] == outcomes["wrong"][1]
+    assert operator not in " ".join(outcomes["right"][1])
+    assert wrong not in " ".join(outcomes["wrong"][1])
+
+
+def test_the_warning_names_every_option_the_file_wrote_whatever_its_value(
+    tmp_path: Path, ash_log: List[logging.LogRecord]
+) -> None:
+    """``profile`` repeats the operator's value and ``use_default_config`` does not."""
+    config = _plugin_config(FERRET, {"profile": "quick", "use_default_config": 0})
+    trusted = _plugin_config(FERRET, {"profile": "quick", "use_default_config": False})
+
+    confine_scanner_config_files(config, trusted, [], [tmp_path / ".ash.yaml"])
+
+    named = _ignoring_warnings(ash_log)
+    assert len(named) == 1
+    assert f"scanners.{FERRET}.options.profile" in named[0]
+    assert f"scanners.{FERRET}.options.use_default_config" in named[0]
+    assert _options(config, FERRET)["use_default_config"] is False
+
+
+def test_control_a_file_that_repeats_a_default_the_operator_chose_too_is_not_named(
+    tmp_path: Path, ash_log: List[logging.LogRecord]
+) -> None:
+    """The default is not the file's choice, whoever else chose it."""
+    config = _plugin_config(FERRET, {"use_default_config": True})
+    trusted = _plugin_config(FERRET, {"use_default_config": True})
+
+    confine_scanner_config_files(config, trusted, [], [tmp_path / ".ash.yaml"])
+
+    assert _options(config, FERRET)["use_default_config"] is True
+    assert not _ignoring_warnings(ash_log)
 
 
 @pytest.mark.parametrize(
