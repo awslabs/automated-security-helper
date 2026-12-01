@@ -181,15 +181,17 @@ Offline
     those errors (``golang_errors``). ASH writes the whole map to
     ``gosec.golang-errors.json`` beside the SARIF report
     (``GOLANG_ERRORS_FILE_NAME``). The scan fails when the map has an entry other
-    than one for a file ASH wrote under its own output directory inside the tree, or
-    when ASH cannot read the report, whether or not gosec reported findings
-    (``load_errors_refusal``, ``UNREADABLE_GOLANG_REPORT``). A file ASH wrote there
-    fails to load by construction: the archive converter writes the Go files of an
-    archive under the output directory and never a go.mod, and an earlier run's
-    ``.ash/ash_output`` holds copies of them. An entry for such a file is left out the
-    way the drop leaves out a result in it (``_split_golang_errors``): its key is
-    joined to the target and normalized like a result's URI, a file the repository
-    committed there counts, and the empty key, which cannot be placed, counts. The
+    than one ASH leaves out as its own (below), or when ASH cannot read the report,
+    whether or not gosec reported findings (``load_errors_refusal``,
+    ``UNREADABLE_GOLANG_REPORT``). A file ASH wrote under an output directory inside
+    the tree fails to load by construction: the archive converter writes the Go
+    files of an archive under the output directory and never a go.mod, and an
+    earlier run's ``.ash/ash_output`` holds copies of them. An entry for such a file,
+    or for a package directory there, is left out the way the drop leaves out a
+    result in it (``_split_golang_errors``): its key is joined to the target and
+    normalized like a result's URI, a file the repository committed there counts,
+    and so does a package directory that holds one directly, and the empty key,
+    which cannot be placed, counts. The
     directories that held an entry left out join those of the dropped results in the
     refusal for an exit 1 (see the paragraph on exit 1 above). The report quotes
     source, so it is kept out of the logs, the output and the errors: the message
@@ -272,7 +274,7 @@ from automated_security_helper.utils.sandbox.fs_guard import (
     read_bytes_at_most,
 )
 from automated_security_helper.utils.sandbox.policy import SandboxRequirements
-from automated_security_helper.utils.scan_output_dirs import output_name_key
+from automated_security_helper.utils.scan_output_dirs import at_or_below
 from automated_security_helper.utils.subprocess_utils import (
     OutputPreference,
     find_executable,
@@ -710,9 +712,9 @@ def load_errors_refusal(count: int, map_file: Optional[Path]) -> str:
     )
     return (
         f"gosec recorded errors for {count} {noun} while it loaded or checked "
-        "packages, not counting files ASH wrote under its own output directory. Each "
-        "is a file, a package directory or an unnamed package, and the scan is not "
-        f"treated as complete. {where} {LOAD_REMEDIES}"
+        "packages, not counting files ASH wrote under one of its output directories "
+        "inside the scanned tree. Each is a file, a package directory or an unnamed "
+        f"package, and the scan is not treated as complete. {where} {LOAD_REMEDIES}"
     )
 
 
@@ -722,8 +724,10 @@ class GolangErrorsRead(NamedTuple):
     #: gosec's stdout could not be read as its report (``golang_errors`` gave None).
     unreadable: bool
     #: The entries that count: every one but those for a file ASH wrote under one of
-    #: its output directories inside the tree. An entry for a file the repository
-    #: committed there, and one with no name, are kept.
+    #: its output directories inside the tree, and for a package directory there that
+    #: holds no file the repository committed. An entry for a file the repository
+    #: committed there, one for a package directory that holds such a file directly,
+    #: and one with no name, are kept.
     kept: Dict[str, Any]
     #: The entries of ``_output_dirs_inside_target`` that held a key left out, each
     #: once, in that list's order: the directories the exit 1 refusal names, as it
@@ -731,14 +735,6 @@ class GolangErrorsRead(NamedTuple):
     ash_own_dirs: List[Path]
     #: Where the whole map was written. None when it was empty or could not be written.
     map_file: Optional[Path]
-
-
-def _at_or_below(path: Path, directory: Path) -> bool:
-    """Whether ``path`` is ``directory`` or below it, each name compared as the
-    filesystem compares it (``output_name_key``), never as raw ``Path`` equality."""
-    keys = tuple(output_name_key(part) for part in path.parts)
-    prefix = tuple(output_name_key(part) for part in directory.parts)
-    return keys[: len(prefix)] == prefix
 
 
 class GosecScannerConfigOptions(ScannerOptionsBase):
@@ -1234,13 +1230,15 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
         """This run's own output directories inside ``target``, relative to it.
 
         Which of ASH's output directories are this run's is the output-directory
-        classifier's ``owned`` flag (``_output_dir_candidates_with_owner`` in
-        ``utils/scan_output_dirs.py``), read for the run this context belongs to: this
-        run's output directory, in a workspace scan the workspace's output directory,
-        and inside ASH's container the host's output directory as the tree holds it,
-        each under any link or case spelling of the same directory. An earlier run's
+        classifier's ``owned`` flag, read through ``own_output_dirs_inside`` in
+        ``utils/scan_output_dirs.py`` for the run this context belongs to: this run's
+        output directory, in a workspace scan the workspace's output directory, and
+        inside ASH's container the host's output directory as the tree holds it, each
+        under any link or case spelling of the same directory. An earlier run's
         ``.ash/ash_output`` is on the list only when it is the same directory as one
-        of those; otherwise it is nobody's own.
+        of those; otherwise it is nobody's own. A directory is placed inside
+        ``target`` under any link or case spelling of ``target`` too, the way the
+        directories the drop names are.
 
         ``_output_dir_inside`` compares ``context.output_dir`` as given, so it misses
         this run's directory wherever that path is not the tree's own spelling of it:
@@ -1262,10 +1260,11 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
         if context is None:
             return None
         try:
-            candidates = scan_output_dirs._output_dir_candidates_with_owner(
+            return scan_output_dirs.own_output_dirs_inside(
                 context.source_dir,
                 getattr(context, "output_dir", None),
                 getattr(context, "workspace_output_dir", None),
+                target,
             )
         except (OSError, TypeError, ValueError) as unreadable:
             # Logged by type only: the error's text can quote a path.
@@ -1276,9 +1275,6 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
                 level=logging.WARNING,
             )
             return None
-        return scan_output_dirs.output_dirs_inside(
-            [candidate for candidate, owned in candidates if owned], target
-        )
 
     def _names_this_runs_own_output(
         self, target: Path, dropped_from: Sequence[Path]
@@ -1294,6 +1290,10 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
         this run's, each name compared as the filesystem compares it: when the output
         directory holds a file the repository committed, the drop lists ASH's own
         subdirectories of it (``reports`` and the like) and not the directory whole.
+        A dropped directory that holds one of this run's own names this run's output
+        too: with this run's output directory at ``.ash/ash_output/mine``, a result
+        in an earlier run's ``.ash/ash_output/other`` is dropped from
+        ``.ash/ash_output``, which holds this run's reports.
 
         True when ownership cannot be read, and when ``_output_dir_inside`` is itself
         one of the directories. Both fail toward the advice to run with
@@ -1304,7 +1304,9 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
         if own is None or self._output_dir_inside(target) in dropped_from:
             return True
         return any(
-            _at_or_below(directory, mine) for directory in dropped_from for mine in own
+            at_or_below(directory, mine) or at_or_below(mine, directory)
+            for directory in dropped_from
+            for mine in own
         )
 
     def _refuse_exit_one_with_no_findings(
@@ -1322,6 +1324,9 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
         entry of gosec's "Golang errors" map left out for being a file ASH wrote
         (``_post_process_sarif``). The refusals, in this order:
 
+        * The report could not be read (``GolangErrorsRead.unreadable``): the refusal
+          for an unreadable report (``UNREADABLE_GOLANG_REPORT``). Nothing it says
+          about load errors is known, so no message below may claim them.
         * The map holds an entry that counts (``GolangErrorsRead.kept``): the count
           refusal (``load_errors_refusal``). A load error in the tree is real, and the
           advice about an output directory must not hide it.
@@ -1333,7 +1338,10 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
           ownership from the output-directory classifier and keeps the advice when it
           cannot). Only when every one is shown not to be this run's is the advice to
           remove that output or move it out of the tree, since ``--output-dir`` would
-          change nothing there.
+          change nothing there. The message claims every load error as well as every
+          result only when the map was read; a call that came through no
+          ``_graded_results`` has no record of it, and the message claims the results
+          alone.
         * Otherwise gosec reported nothing, and the message gives the remedies for
           packages that did not load.
         """
@@ -1342,15 +1350,22 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
         if any(run.results for run in sarif_report.runs or []):
             return
         read = getattr(self, "_golang_errors_read", None)
+        if read is not None and read.unreadable:
+            raise ScannerError(UNREADABLE_GOLANG_REPORT)
         if read is not None and read.kept:
             raise ScannerError(load_errors_refusal(len(read.kept), read.map_file))
         if dropped_from:
             named = self._named_output_dirs(dropped_from)
+            reported = (
+                "every result and every load error it reported"
+                if read is not None
+                else "every result it reported"
+            )
             if self._names_this_runs_own_output(target, dropped_from):
                 raise ScannerError(
-                    "gosec exited 1, and every result and every load error it "
-                    "reported is in a file ASH wrote under its own output directory "
-                    f"inside the scanned tree ({named}). ASH leaves those out, and "
+                    f"gosec exited 1, and {reported} is in a file ASH wrote under its "
+                    "own output directory inside the scanned tree "
+                    f"({named}). ASH leaves those out, and "
                     "gosec exits 1 for a processing error as well as for a finding, "
                     "so with nothing left in the tree its exit 1 cannot be read and "
                     "the scan is not treated as clean. Run ASH with --output-dir set "
@@ -1358,8 +1373,8 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
                     "an earlier run left in the tree."
                 )
             raise ScannerError(
-                "gosec exited 1, and every result and every load error it reported "
-                f"is in a file an earlier ASH run wrote under {named}, inside the "
+                f"gosec exited 1, and {reported} is in a file an earlier ASH run "
+                f"wrote under {named}, inside the "
                 "scanned tree. ASH leaves those out, and gosec exits 1 for a "
                 "processing error as well as for a finding, so with nothing left in "
                 "the tree its exit 1 cannot be read and the scan is not treated as "
@@ -1434,14 +1449,16 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
         """The entries of ``errors`` that count, and the directories of those left out.
 
         An entry is left out when its key is a file ASH wrote under one of its output
-        directories inside ``target`` (``_output_dirs_inside_target``). Such a file
-        fails to load by construction: the archive converter writes the Go files of an
-        archive there and never a go.mod, and an earlier run's ``.ash/ash_output``
-        holds copies of them. The key is placed as the drop places a result's URI,
-        joined to ``target`` and normalized without resolving links, and compared with
-        the same roots; a file the repository committed there stays
-        (``_committed_file_test``), as a result in it does. The empty key names nothing
-        and cannot be placed, so it stays too.
+        directories inside ``target`` (``_output_dirs_inside_target``), or a package
+        directory there, which is how gosec keys the error of a package that failed to
+        load as a whole. Such a file fails to load by construction: the archive
+        converter writes the Go files of an archive there and never a go.mod, and an
+        earlier run's ``.ash/ash_output`` holds copies of them. The key is placed as
+        the drop places a result's URI, joined to ``target`` and normalized without
+        resolving links, and compared with the same roots; a file the repository
+        committed there stays (``_committed_file_test``), as a result in it does, and
+        so does a package directory that holds one directly. The empty key names
+        nothing and cannot be placed, so it stays too.
 
         The second answer is the entries of ``_output_dirs_inside_target`` that held a
         key left out, each once, in that list's order, as ``_drop_results_naming_dirs``
@@ -1454,7 +1471,7 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
         roots = [
             Path(os.path.normpath(target_abs / inside)) for inside in outputs_inside
         ]
-        committed = self._committed_file_test()
+        committed = self._committed_file_test(directories=True)
         kept: Dict[str, Any] = {}
         held: Set[int] = set()
         for key, entries in errors.items():

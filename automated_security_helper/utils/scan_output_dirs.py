@@ -993,7 +993,7 @@ def _through_a_link_in_the_tree(
         except OSError:
             return False
         if _is_link_stat(info):
-            if _at_or_below(_resolved(parent), root_resolved):
+            if at_or_below(_resolved(parent), root_resolved):
                 return True
     return False
 
@@ -1128,6 +1128,45 @@ def _output_dir_candidates_with_owner(
     return found
 
 
+def own_output_dirs_inside(
+    source_dir: str | Path,
+    output_dir: Optional[str | Path],
+    workspace_output_dir: Optional[str | Path],
+    target: str | Path,
+) -> List[Path]:
+    """This run's own output directories strictly inside *target*, relative to it.
+
+    The candidates :func:`_output_dir_candidates_with_owner` marks as this run's,
+    in its order and each once: *output_dir*, *workspace_output_dir*, and inside
+    ASH's container the host's output directory as the tree holds it. An earlier
+    run's ``.ash/ash_output`` is listed only when it is the same directory as one of
+    those. Each is placed under *target* with :func:`_spelled_under`, so one given
+    through a link above *target*, or in another case than *target*, is found inside
+    it where :func:`output_dirs_inside`, which compares names as they are given,
+    finds it outside. A candidate that is *target*, contains it or lies outside it is
+    left out, as :func:`output_dirs_inside` leaves it out. An error of the classifier
+    is the caller's to handle.
+    """
+    target_abs = _absolute(target)
+    target_resolved = _resolved(target_abs)
+    inside: List[Path] = []
+    placed_keys: Set[Tuple[str, ...]] = set()
+    for candidate, owned in _output_dir_candidates_with_owner(
+        source_dir, output_dir, workspace_output_dir
+    ):
+        if not owned:
+            continue
+        placed = _spelled_under(candidate, target_abs, target_resolved)
+        if placed is None:
+            continue
+        relative = placed.relative_to(target_abs)
+        keys = _name_keys(relative)
+        if keys not in placed_keys:
+            placed_keys.add(keys)
+            inside.append(relative)
+    return inside
+
+
 def output_dir_candidates(
     source_dir: str | Path,
     output_dir: Optional[str | Path] = None,
@@ -1186,12 +1225,10 @@ def classified_output_dirs(
     outermost = sorted(
         path
         for path in named
-        if not any(other != path and _at_or_below(path, other) for other in named)
+        if not any(other != path and at_or_below(path, other) for other in named)
     )
     return outermost, sorted(
-        path
-        for path in scanned
-        if not any(_at_or_below(path, other) for other in named)
+        path for path in scanned if not any(at_or_below(path, other) for other in named)
     )
 
 
@@ -1680,7 +1717,7 @@ def output_dirs_to_exclude(
     )
     excluded: List[Path] = []
     for directory in dirs:
-        if any(_at_or_below(directory, done) for done in excluded):
+        if any(at_or_below(directory, done) for done in excluded):
             continue
         committed = held[directory]
         if not committed:
@@ -1694,7 +1731,7 @@ def output_dirs_to_exclude(
             # Compared as the filesystem compares names (output_name_key): on
             # macOS a committed Reports/x.md is inside the reports/ a scan
             # clears, and an exact comparison excluded the directory over it.
-            if not any(_at_or_below(path, own) for path in committed):
+            if not any(at_or_below(path, own) for path in committed):
                 excluded.append(own)
     return excluded
 
@@ -1721,7 +1758,7 @@ def _name_keys(path: Path) -> Tuple[str, ...]:
     return tuple(output_name_key(part) for part in path.parts)
 
 
-def _at_or_below(path: Path, directory: Path) -> bool:
+def at_or_below(path: Path, directory: Path) -> bool:
     """Whether *path* is *directory* or below it, each name compared as the
     filesystem compares it (:func:`output_name_key`)."""
     keys, prefix = _name_keys(path), _name_keys(directory)
@@ -2482,9 +2519,9 @@ def drop_results_in_ash_output_dirs(
         # later (related) location points at, and was dropped when that later
         # location sat in an output directory.
         for candidate in _result_paths(result, source):
-            if _at_or_below(candidate, work):
+            if at_or_below(candidate, work):
                 return False
-            if any(_at_or_below(candidate, d) for d in resolved_dirs):
+            if any(at_or_below(candidate, d) for d in resolved_dirs):
                 return _name_keys(candidate) not in committed
             return False
         return False

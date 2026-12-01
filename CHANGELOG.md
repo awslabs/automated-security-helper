@@ -60,13 +60,15 @@
   ASH had extracted there from an archive (no `go.mod` comes with them), and the scan
   was refused with remedies (`go mod download`, `go mod vendor`) that clear nothing
   there. Entries of gosec's `Golang errors` map for files under ASH's own output
-  directories are now left out the way results in those files are dropped, and a file
-  the repository committed there still counts. The whole map is written to
-  `gosec.golang-errors.json` beside `gosec.sarif`, and the refusal names that file and
-  counts entries, each a file, a package directory or an unnamed package, where it said
-  gosec did not scan that many files. The advice to run with `--output-dir` outside
-  the tree now follows ASH's classification of whose output directory it is, so a
-  container or workspace scan is no longer told to remove the reports it is writing.
+  directories, and for package directories there that hold no committed file, are now
+  left out the way results in those files are dropped, and a file the repository
+  committed there, or the package directory holding one, still counts. The whole map
+  is written to `gosec.golang-errors.json` beside `gosec.sarif`, and the refusal names
+  that file and counts entries, each a file, a package directory or an unnamed
+  package, where it said gosec did not scan that many files. The advice to run with
+  `--output-dir` outside the tree now follows ASH's classification of whose output
+  directory it is, so a container or workspace scan is no longer told to remove the
+  reports it is writing.
 - **`ash merge` records the merged run in the scan history.** With
   `global_settings.history.enabled` in the merged configuration (the shards'
   recorded config, with `--config-overrides` applied), the merge appends one run

@@ -2298,7 +2298,9 @@ class ScannerPluginBase(PluginBase, Generic[T]):
             return []
         return output_dirs_inside(dirs, target)
 
-    def _committed_file_test(self) -> Callable[["Path"], bool]:
+    def _committed_file_test(
+        self, *, directories: bool = False
+    ) -> Callable[["Path"], bool]:
         """A test, of a path, for a file the repository committed under ASH's output.
 
         The output directory is a path inside the scanned tree, and a repository
@@ -2314,6 +2316,10 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         the set is. Outside a checkout, and where git cannot say what is tracked,
         the set is empty: every file under the output directory is then ASH's.
 
+        With ``directories``, a directory counts when it directly holds a committed
+        file, as a tool that names a package by its directory means the files
+        directly in it. A directory that holds one only deeper does not.
+
         A path that cannot be resolved, such as a symlink loop or a name holding a
         null byte, which an entry in a tree's ignore file can spell, is not
         committed. The file stays treated as ASH's own.
@@ -2323,13 +2329,17 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         )
 
         committed: Optional[Set[Path]] = None
+        holders: Set[Path] = set()
 
         def is_committed(path: Path) -> bool:
-            nonlocal committed
+            nonlocal committed, holders
             if committed is None:
                 committed = committed_output_files(self.context)
+                if directories:
+                    holders = {file.parent for file in committed}
             try:
-                return path.resolve() in committed
+                resolved = path.resolve()
+                return resolved in committed or resolved in holders
             except (OSError, RuntimeError, ValueError):
                 return False
 
