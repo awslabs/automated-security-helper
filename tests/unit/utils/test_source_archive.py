@@ -32,8 +32,10 @@ a program before the archive, bytes after its end record, a member the central
 directory leaves out, and local headers (a name or a flag included) and data
 descriptors that disagree with the central directory, and a zip64 end record that its
 locator does not place where it lies, that gives a size other than 44, or whose central
-directory does not end where it starts. Some are written byte by byte (``_Raw``), since
-no zip writer makes them. The controls hand both entry points every layout a writer does
+directory does not end where it starts, and a zip64 archive whose end record states the
+directory's size and offset as values while an entry begins where ``zipimport`` before
+3.13 starts the directory. Some are written byte by byte (``_Raw``), since no zip writer
+makes them. The controls hand both entry points every layout a writer does
 make: data descriptors with and without their signature, in four-byte and eight-byte
 sizes, zip64 end records, an archive comment and an empty archive. They also hand them
 archives that real writers made, ``git archive`` and Info-ZIP's ``zip`` (to a file and
@@ -85,6 +87,7 @@ import tarfile
 import threading
 import warnings
 import zipfile
+import zipimport
 import zlib
 from dataclasses import dataclass
 from functools import partial
@@ -605,6 +608,8 @@ class _Raw:
     ``descriptor`` is written after the data. Both headers give ``size`` for the member
     once uncompressed and the CRC-32 of ``crc_of``, where those are not the length and
     the CRC-32 of ``data``: a member that declares less than it holds, or more.
+    ``comment`` is written after the name in the member's central directory entry, which
+    gives its length; zipfile keeps it and no rule reads it.
     """
 
     name: bytes
@@ -617,6 +622,7 @@ class _Raw:
     method: int = zipfile.ZIP_STORED
     size: Optional[int] = None
     crc_of: Optional[bytes] = None
+    comment: bytes = b""
 
     @property
     def declared_size(self) -> int:
@@ -667,13 +673,13 @@ class _Raw:
             self.declared_size,
             len(self.name),
             0,
-            0,
+            len(self.comment),
             0,
             0,
             0o100644 << 16,
             offset,
         )
-        return entry + self.name
+        return entry + self.name + self.comment
 
 
 def _deflated(content: bytes) -> bytes:
@@ -1069,6 +1075,95 @@ _ZIP64_RECORD_DISAGREES = [
         _words_for_a_length(45),
     ),
 ]
+#: What a zip64 archive writes between its central directory and its end record: the
+#: zip64 end record, 56 bytes, and its locator, 20. A reader that goes by the end record
+#: alone, and is given the directory's real size and offset, starts the directory this
+#: many bytes into the real one.
+_ZIP64_RECORDS_LENGTH = 56 + 20
+#: What a scan reads as the text it is, and what that reader is handed as the
+#: ``__main__`` module of a program in the archives below.
+_NOTES = b"notes a scan reads as text\n"
+#: The first member's data. Its local record is longer than 76 bytes, so ``notes.txt``,
+#: written after it, has a local header that an entry 76 bytes earlier can point at.
+_FIRST_MEMBER = b"FIRST = 1\n" * 8
+#: Where ``notes.txt``'s local header starts.
+_NOTES_AT = len(_Raw(b"a.py", _FIRST_MEMBER).local_record())
+#: The central directory entry of a ``__main__.py`` that holds the data of ``notes.txt``,
+#: with the local header offset that a reader that adds 76 bytes to every offset needs
+#: to find it.
+_HIDDEN_ENTRY = _Raw(b"__main__.py", _NOTES).central_entry(
+    _NOTES_AT - _ZIP64_RECORDS_LENGTH
+)
+#: The comment of the first entry, ``a.py``, whose 46 bytes and 4-byte name come before
+#: it: 26 bytes bring what follows to byte 76 of the directory, where the hidden entry
+#: starts. The other comment is as long and holds no entry.
+_COMMENT_HIDING_AN_ENTRY = b"." * 26 + _HIDDEN_ENTRY
+_COMMENT_HIDING_NOTHING = b"." * len(_COMMENT_HIDING_AN_ENTRY)
+#: What the archives below hold, as zipfile lists them.
+_TREE_WITH_NOTES = {"a.py": _FIRST_MEMBER, "notes.txt": _NOTES}
+#: How the end record of a zip64 archive states its four values, from the four its zip64
+#: end record gives (the entries on this disk and in all, the directory's size and its
+#: offset): the markers; the values; the values with the counts as markers, as zipfile's
+#: writer states them for more members than a count holds; and the values with one of
+#: the size and the offset as its marker.
+_STATED = {
+    "markers": lambda gives: (0xFFFF, 0xFFFF, 0xFFFFFFFF, 0xFFFFFFFF),
+    "values": lambda gives: tuple(gives),
+    "values-with-marker-counts": lambda gives: (0xFFFF, 0xFFFF, gives[2], gives[3]),
+    "marker-size": lambda gives: (gives[0], gives[1], 0xFFFFFFFF, gives[3]),
+    "marker-offset": lambda gives: (gives[0], gives[1], gives[2], 0xFFFFFFFF),
+}
+
+
+def _zip64_archive_with_a_comment(comment: bytes, stated: str) -> bytes:
+    """A zip64 archive of ``a.py`` and ``notes.txt`` whose central directory entry for
+    ``a.py`` carries ``comment``, and whose end record states its values as ``stated``
+    names (a key of ``_STATED``)."""
+    members = [
+        _Raw(b"a.py", _FIRST_MEMBER, comment=comment),
+        _Raw(b"notes.txt", _NOTES),
+    ]
+    written = _raw_zip(members, zip64_end=True)
+    gives = struct.unpack_from("<4Q", written, _zip64_locator_at(written) - 56 + 24)
+    return _raw_zip(members, zip64_end=True, end_values=_STATED[stated](gives))
+
+
+def _words_for_a_hidden_entry(payload: bytes) -> str:
+    """What the rule says of ``payload``, a zip64 archive whose end record states the
+    directory's size and offset as values, and whose directory has an entry where a
+    reader that goes by the end record alone starts it."""
+    record = _zip64_locator_at(payload) - 56
+    (offset,) = struct.unpack_from(
+        "<Q", payload, record + _ZIP64_FIELD_DIRECTORY_OFFSET
+    )
+    return (
+        "the archive's end record states its central directory's size and offset as "
+        "values, which start a reader of the end record alone at byte "
+        f"{offset + _ZIP64_RECORDS_LENGTH}, {_ZIP64_RECORDS_LENGTH} bytes into the "
+        "directory its zip64 end record gives, and a central directory entry begins "
+        "there"
+    )
+
+
+#: The archives that hide an entry where that reader starts the directory: the end record
+#: states the size and the offset as values, and the counts as values or as markers.
+_HIDDEN_ENTRY_STATING_VALUES = _zip64_archive_with_a_comment(
+    _COMMENT_HIDING_AN_ENTRY, "values"
+)
+_HIDDEN_ENTRY_STATING_MARKER_COUNTS = _zip64_archive_with_a_comment(
+    _COMMENT_HIDING_AN_ENTRY, "values-with-marker-counts"
+)
+#: Each with the id of its row of ``REFUSED``.
+_HIDDEN_ENTRY_ROWS = [
+    (
+        "a-central-directory-entry-where-a-reader-of-the-end-record-alone-starts",
+        _HIDDEN_ENTRY_STATING_VALUES,
+    ),
+    (
+        "the-same-with-the-counts-stated-as-markers",
+        _HIDDEN_ENTRY_STATING_MARKER_COUNTS,
+    ),
+]
 #: 128 KiB that deflate cannot make smaller, the same on every run: a deflated member of
 #: it holds more compressed data than one read of admission takes.
 _NOISE = b"".join(hashlib.sha256(at.to_bytes(2, "big")).digest() for at in range(4096))
@@ -1379,6 +1474,20 @@ REFUSED = [
     *[
         pytest.param(payload, Kind.NOT_A_ZIP, words, id=name)
         for name, payload, words in _ZIP64_RECORD_DISAGREES
+    ],
+    # The end record states the directory's size and offset as values. zipimport before
+    # 3.13 goes by the end record alone: it starts the directory at the end record less
+    # the size, which is 76 bytes into the real one, takes the 76 for bytes before the
+    # archive and adds them to every offset, and lists the entries that begin there.
+    # Each row hides one there, in the comment of the first entry, which zipfile does not
+    # list: a ``__main__.py`` whose data is that of the text file ``notes.txt``. Red at
+    # the base: both were admitted, so the scan reads ``notes.txt`` as text and that
+    # reader runs its data as ``__main__``.
+    *[
+        pytest.param(
+            payload, Kind.NOT_A_ZIP, _words_for_a_hidden_entry(payload), id=name
+        )
+        for name, payload in _HIDDEN_ENTRY_ROWS
     ],
     pytest.param(
         _raw_zip([], before=b"junk"),
@@ -2010,6 +2119,31 @@ ADMITTED = [
         ),
         {"app.py": b"x"},
         id="zip64-end-records-whose-end-record-states-the-values",
+    ),
+    # The rows below are the forms of that archive the rule leaves alone, so the rule is
+    # no stricter than the reader it is about. Where the size and the offset are values
+    # and the bytes 76 into the directory are no entry, zipimport before 3.13 lists
+    # nothing; with a marker for either, it refuses the archive, whatever the comment
+    # holds. Writers state values when only the count overflows, as zipfile's does.
+    pytest.param(
+        _zip64_archive_with_a_comment(_COMMENT_HIDING_NOTHING, "values"),
+        _TREE_WITH_NOTES,
+        id="zip64-end-records-stating-values-over-a-comment-with-no-entry-in-it",
+    ),
+    pytest.param(
+        _zip64_archive_with_a_comment(_COMMENT_HIDING_AN_ENTRY, "markers"),
+        _TREE_WITH_NOTES,
+        id="zip64-end-records-whose-markers-turn-that-reader-away-from-a-hidden-entry",
+    ),
+    pytest.param(
+        _zip64_archive_with_a_comment(_COMMENT_HIDING_AN_ENTRY, "marker-size"),
+        _TREE_WITH_NOTES,
+        id="zip64-end-records-with-a-marker-size-and-an-offset-over-a-hidden-entry",
+    ),
+    pytest.param(
+        _zip64_archive_with_a_comment(_COMMENT_HIDING_AN_ENTRY, "marker-offset"),
+        _TREE_WITH_NOTES,
+        id="zip64-end-records-with-a-size-and-a-marker-offset-over-a-hidden-entry",
     ),
     pytest.param(
         _zip_with_comment({"app.py": b"x"}, b"an archive comment"),
@@ -3843,6 +3977,148 @@ class TestTheZip64RecordIsJudgedBeforeZipfileOpensTheArchive:
         with sa.open_zip(io.BytesIO(payload)) as archive:
             admitted = sa.admit_zip_members(archive, sa.ZipRules(max_members=70_000))
         assert len(admitted) == 65_536
+
+
+def _what_a_reader_of_the_end_record_alone_lists(
+    payload: bytes,
+) -> Dict[str, Optional[bytes]]:
+    """What ``zipimport`` before 3.13 makes of ``payload``: each name it lists, with the
+    data it finds for it, or ``None`` where the local header it is sent to is not one.
+
+    That reader never reads the zip64 records or the member counts. It starts the
+    central directory at the end record less the size the end record states, takes the
+    difference between that and the offset the end record states for bytes before the
+    archive and adds it to every local header offset, and lists entries for as long as
+    one begins with the central directory signature, so bytes there that are no entry
+    list nothing. A size or an offset that cannot be true of the file, as the zip64
+    markers cannot, is refused (a ``ZipImportError`` there, a ``ValueError`` here).
+
+    Written after ``_read_directory`` and ``_get_data`` in the zipimport.py of Python
+    3.11 and 3.12, and held to the real one on those Pythons by the class below. The
+    archives it is given have no comment after their end record.
+    """
+    end = len(payload) - 22
+    assert payload[end : end + 4] == b"PK\x05\x06"
+    size, offset = struct.unpack_from("<2L", payload, end + 12)
+    if end < size or end < offset or end - size < offset:
+        raise ValueError("bad central directory size or offset")
+    start = end - size
+    shift = start - offset
+    listed: Dict[str, Optional[bytes]] = {}
+    at = start
+    while payload[at : at + 4] == b"PK\x01\x02":
+        (data_size,) = struct.unpack_from("<L", payload, at + 20)
+        name_size, extra_size, comment_size = struct.unpack_from(
+            "<3H", payload, at + 28
+        )
+        (local_header,) = struct.unpack_from("<L", payload, at + 42)
+        if local_header > offset:
+            raise ValueError("bad local header offset")
+        name = payload[at + 46 : at + 46 + name_size].decode("ascii")
+        local_header += shift
+        listed[name] = None
+        if payload[local_header : local_header + 4] == b"PK\x03\x04":
+            name_there, extra_there = struct.unpack_from(
+                "<2H", payload, local_header + 26
+            )
+            data_at = local_header + 30 + name_there + extra_there
+            listed[name] = payload[data_at : data_at + data_size]
+        at += 46 + name_size + extra_size + comment_size
+    return listed
+
+
+_BEFORE_3_13 = pytest.mark.skipif(
+    sys.version_info >= (3, 13),
+    reason="zipimport reads the zip64 end record from Python 3.13",
+)
+
+
+class TestAReaderOfTheEndRecordAloneStartsWhereTheValuesPutIt:
+    """A zip64 archive whose end record states the central directory's size and offset
+    as values is read by ``zipimport`` before 3.13 from 76 bytes into the directory,
+    where zipfile reads the entry before, or its comment. These are the facts the rule
+    for it rests on, for the archives of its rows: what zipfile lists, what that reader
+    lists, and where it refuses or lists nothing instead. The model of the reader runs
+    on every Python; on Pythons before 3.13 the real ``zipimport`` is held to it, and
+    from 3.13 it is shown to read the zip64 end record instead."""
+
+    def test_zipfile_lists_the_two_members_a_scan_reads(self):
+        with zipfile.ZipFile(io.BytesIO(_HIDDEN_ENTRY_STATING_VALUES)) as archive:
+            assert archive.namelist() == ["a.py", "notes.txt"]
+            assert archive.read("notes.txt") == _NOTES
+
+    def test_that_reader_lists_the_hidden_entry_with_the_data_of_the_notes(self):
+        listed = _what_a_reader_of_the_end_record_alone_lists(
+            _HIDDEN_ENTRY_STATING_VALUES
+        )
+
+        assert listed["__main__.py"] == _NOTES
+        assert "a.py" not in listed
+
+    def test_it_lists_the_hidden_entry_when_the_counts_are_markers(self):
+        listed = _what_a_reader_of_the_end_record_alone_lists(
+            _HIDDEN_ENTRY_STATING_MARKER_COUNTS
+        )
+
+        assert listed["__main__.py"] == _NOTES
+
+    @pytest.mark.parametrize("stated", ["markers", "marker-size", "marker-offset"])
+    def test_a_marker_makes_that_reader_refuse_the_archive(self, stated):
+        payload = _zip64_archive_with_a_comment(_COMMENT_HIDING_AN_ENTRY, stated)
+
+        with pytest.raises(ValueError):
+            _what_a_reader_of_the_end_record_alone_lists(payload)
+
+    def test_bytes_that_are_no_entry_where_it_starts_list_nothing(self):
+        payload = _zip64_archive_with_a_comment(_COMMENT_HIDING_NOTHING, "values")
+
+        assert _what_a_reader_of_the_end_record_alone_lists(payload) == {}
+
+    @_BEFORE_3_13
+    def test_zipimport_lists_the_hidden_entry_and_gives_the_notes_as_its_source(
+        self, tmp_path
+    ):
+        path = _archive_file(tmp_path, _HIDDEN_ENTRY_STATING_VALUES)
+
+        importer = zipimport.zipimporter(str(path))
+
+        assert importer.get_source("__main__") == _NOTES.decode()
+
+    @_BEFORE_3_13
+    @pytest.mark.parametrize("stated", ["markers", "marker-size", "marker-offset"])
+    def test_zipimport_refuses_an_archive_that_states_a_marker(self, tmp_path, stated):
+        path = _archive_file(
+            tmp_path, _zip64_archive_with_a_comment(_COMMENT_HIDING_AN_ENTRY, stated)
+        )
+
+        with pytest.raises(zipimport.ZipImportError):
+            zipimport.zipimporter(str(path))
+
+    @_BEFORE_3_13
+    @pytest.mark.parametrize("module", ["a", "__main__"])
+    def test_zipimport_lists_nothing_where_no_entry_starts(self, tmp_path, module):
+        path = _archive_file(
+            tmp_path, _zip64_archive_with_a_comment(_COMMENT_HIDING_NOTHING, "values")
+        )
+        importer = zipimport.zipimporter(str(path))
+
+        with pytest.raises(zipimport.ZipImportError):
+            importer.get_source(module)
+
+    @pytest.mark.skipif(
+        sys.version_info < (3, 13),
+        reason="zipimport reads the zip64 end record from Python 3.13",
+    )
+    def test_zipimport_from_3_13_reads_the_zip64_end_record_and_finds_no_hidden_entry(
+        self, tmp_path
+    ):
+        path = _archive_file(tmp_path, _HIDDEN_ENTRY_STATING_VALUES)
+
+        importer = zipimport.zipimporter(str(path))
+
+        assert importer.get_source("a") == _FIRST_MEMBER.decode()
+        with pytest.raises(zipimport.ZipImportError):
+            importer.get_source("__main__")
 
 
 class TestTheRefusal:
