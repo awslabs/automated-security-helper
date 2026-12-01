@@ -2851,8 +2851,12 @@ def set_source_zip_finalize(
             before, between or after its members (two zips end to end, a tar whose
             last member is a zip), a local header (its name, UTF-8 flag, method, data
             descriptor flag, CRC-32 or sizes) or data descriptor that disagrees with
-            the central directory, a zip64 end record that its locator does not place
-            where it lies, or a member whose data is not the size it declares (stored
+            the central directory, a zip64 end record that is misplaced (its locator
+            does not place it where it lies, its size field is not 44, or its central
+            directory does not end where it starts), a zip64 archive whose end record
+            states the central directory's size and offset as values when a central
+            directory entry begins at the byte a reader of the end record alone starts
+            the directory at, or a member whose data is not the size it declares (stored
             data of another length, or a deflated stream that does not end at its
             size or has compressed bytes after it), each refused as not a zip; or an
             archive zipfile cannot read (a zip version it does not implement, a
