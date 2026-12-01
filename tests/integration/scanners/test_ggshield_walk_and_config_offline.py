@@ -799,8 +799,10 @@ def test_the_ggshield_fixture_installs_nothing_where_the_run_names_other_tools(
 def test_the_link_leaving_the_tree_is_listed_without_the_exclude_and_not_with_it(
     unshare, ggshield, tree, tmp_path
 ):
+    """The target ggshield walks itself is the converted one: a source target is given a
+    copy of the scan set's files, which holds no link, so it has no ``--exclude``."""
     scanner = _scanner(tmp_path, tree)
-    argv, results_file, env = scanner._execute_scan(tree, "source", [])
+    argv, results_file, env = scanner._execute_scan(tree, "converted", [])
     cwd = scanner._subprocess_cwd(results_file.parent)
     options = ["--verbose", "--instance", LOOPBACK_INSTANCE]
     root = tree.resolve().as_posix()

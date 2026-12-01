@@ -103,9 +103,13 @@ class TestCapturedReport:
         deps_ok,
         monkeypatch,
     ):
+        # ggshield names each file below the directory it was given, which for a source
+        # target is a copy of the scan set's files, so the capture's root is that one.
         report = _run(
             _scanner(tree, tmp_path),
-            FakeGgshield(report_text=_captured("positive.sarif", tree)),
+            FakeGgshield(
+                report_from=lambda root: _captured("positive.sarif", Path(root))
+            ),
             monkeypatch,
         )
         assert isinstance(report, SarifReport)
@@ -128,7 +132,9 @@ class TestCapturedReport:
         absolute path of the host may survive in the report."""
         report = _run(
             _scanner(tree, tmp_path),
-            FakeGgshield(report_text=_captured("positive.sarif", tree)),
+            FakeGgshield(
+                report_from=lambda root: _captured("positive.sarif", Path(root))
+            ),
             monkeypatch,
         )
         (result,) = report.get_all_results()

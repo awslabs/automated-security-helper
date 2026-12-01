@@ -17,12 +17,17 @@ subprocess, so they run on every platform without ggshield, uv or network.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -32,11 +37,12 @@ from automated_security_helper.base.scanner_facets import (
     FacetState,
 )
 from automated_security_helper.config.default_config import get_default_config
-from automated_security_helper.core.enums import OfflineStrategy
+from automated_security_helper.core.enums import OfflineStrategy, ScannerStatus
 from automated_security_helper.core.exceptions import (
     ScannerError,
     ScanSetUnreadableError,
 )
+from automated_security_helper.core.phases.scanner_executor import ScannerExecutor
 from automated_security_helper.models.core import IgnorePathWithReason
 from automated_security_helper.plugin_modules import ash_ggshield_plugins
 from automated_security_helper.plugin_modules.ash_ggshield_plugins import (
@@ -53,6 +59,7 @@ from automated_security_helper.plugin_modules.ash_ggshield_plugins.ggshield_scan
 )
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
 from automated_security_helper.utils import (
+    get_scan_set,
     link_exclusions,
     scan_output_dirs,
     subprocess_utils,
@@ -66,6 +73,7 @@ from automated_security_helper.utils.link_exclusions import (
     links_leaving_target,
 )
 from automated_security_helper.utils.sandbox.policy import SandboxRequirements
+from automated_security_helper.utils.scan_output_dirs import GitIndexAnswer
 from automated_security_helper.utils.scanned_tree import (
     TreeInputRefused,
     open_in_scanned_tree,
@@ -77,6 +85,10 @@ pytestmark = pytest.mark.unit
 #: A stand-in for a key. Not a real credential; it only has to be found or not
 #: found in output.
 FAKE_KEY_VALUE = "not-a-real-key-for-tests"
+
+#: The run ID a test gives its context when it records a scan-set list under it, in the
+#: form ``test_scan_set_callers_read_their_runs_list.py`` uses.
+RUN = "e" * 32
 
 
 def _location(uri: str, line: int, c0: int, c1: int) -> Dict[str, Any]:
@@ -208,10 +220,18 @@ class FakeGgshield:
             # Read while the subprocess "ran", as the directory is: the file ``-c``
             # names, or None when there is none to read.
             config = Path(command[command.index("-c") + 1]) if "-c" in command else None
+            sent = Path(command[-1])
             self.calls.append(
                 {
                     "argv": list(command),
                     "given": _given(command, Path(scanner.context.source_dir)),
+                    # What sits directly in the directory ggshield was given, as ggshield
+                    # would see it: files, links and directories alike.
+                    "entries": (
+                        sorted(entry.name for entry in sent.iterdir())
+                        if sent.is_dir()
+                        else None
+                    ),
                     "env": env,
                     "timeout": timeout,
                     "cwd": cwd,
@@ -585,7 +605,10 @@ class TestInvocation:
             assert flag in argv
         output = _flag(argv, "--output=")
         assert output and output.endswith("source/ggshield.sarif")
-        assert argv[-2:] == ["--", tree.absolute().as_posix()]
+        # The scan path is the one word after "--". A source target is given a copy of
+        # its files, so which directory it is is read in TestWhatGgshieldIsGiven.
+        assert argv[-2] == "--"
+        assert Path(argv[-1]).is_absolute()
 
     @pytest.mark.parametrize(
         "forbidden",
@@ -757,16 +780,50 @@ class TestWhatGgshieldIsGiven:
         assert "alias.txt" not in given
         assert "app.py" in given
 
-    def test_a_checkout_holding_only_git_is_given_as_it_is(
+    def test_a_checkout_holding_only_git_is_given_a_copy_that_holds_no_git_entry(
         self, tree, tmp_path, monkeypatch
     ):
-        """``.git`` is not a file ASH left out: ggshield skips it by its own defaults."""
+        """``.git`` is not a file ASH may send: the scan set leaves it out, so the copy
+        holds none, and what leaves the host does not rest on ggshield skipping it."""
         (tree / ".git").mkdir()
         (tree / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
 
-        argv = self._call(_scanner(tree, tmp_path), monkeypatch)["argv"]
+        call = self._call(_scanner(tree, tmp_path), monkeypatch)
 
-        assert argv[-2:] == ["--", tree.absolute().as_posix()]
+        sent = Path(call["argv"][-1])
+        assert sent.resolve() != tree.resolve()
+        assert tree.resolve() not in sent.resolve().parents
+        assert ".git" not in call["entries"]
+        assert ".git/HEAD" not in call["given"]
+        assert call["given"] == ["app.py", "services/settings.py"]
+
+    def test_a_tree_with_nothing_left_out_is_given_a_copy_all_the_same(
+        self, tree, tmp_path, monkeypatch
+    ):
+        """No ignore file leaves anything out, and the tree holds a ``.git/config``
+        beside its committed files: the copy holds the files and no ``.git`` entry."""
+        (tree / ".git").mkdir()
+        (tree / ".git" / "config").write_text("[core]\n", encoding="utf-8")
+
+        call = self._call(_scanner(tree, tmp_path), monkeypatch)
+
+        assert Path(call["argv"][-1]).resolve() != tree.resolve()
+        assert call["given"] == ["app.py", "services/settings.py"]
+        assert ".git" not in call["entries"]
+
+    def test_control_a_non_source_target_is_given_the_directory_itself(
+        self, tree, tmp_path, monkeypatch
+    ):
+        """The converted target is ASH's own, and no ignore file applies to it."""
+        (tree / ".gitignore").write_text("secrets.env\n", encoding="utf-8")
+        (tree / "secrets.env").write_text("KEY=not-a-real-value\n", encoding="utf-8")
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        _run(_scanner(tree, tmp_path), fake, monkeypatch, target_type="converted")
+
+        assert len(fake.calls) == 1
+        assert fake.argv[-2:] == ["--", tree.absolute().as_posix()]
+        assert "secrets.env" in fake.calls[0]["given"]
 
     def test_the_report_of_a_copy_is_mapped_back_to_the_trees_paths(
         self, tree, tmp_path, monkeypatch
@@ -892,6 +949,814 @@ class TestWhatGgshieldIsGiven:
             _run(_scanner(tree, tmp_path), fake, monkeypatch)
 
         assert fake.calls == []
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
+)
+@pytest.mark.usefixtures("deps_ok")
+class TestASourceTargetHoldingLinks:
+    """A source target is given a copy of the scan set's files, which holds no link.
+
+    The rules of ``TestLinks`` and ``TestLinksOnWindows`` are for a target ggshield
+    walks itself, the converted one. The scan set leaves out every link that leaves
+    the tree and every link to a directory, and the copy holds the regular files of
+    the scan set below it, so there is no link for ``--exclude`` to name: no pattern
+    that cannot name a path, no sibling a pattern would also hide, and no Windows
+    junction to be entered. A link that stays inside the tree is not copied either:
+    the file it leads to is, under its own name.
+    """
+
+    @pytest.fixture
+    def outside(self, tmp_path) -> Path:
+        """A directory beside the tree, holding a file and a directory with a file."""
+        outside = tmp_path / "outside"
+        (outside / "dir").mkdir(parents=True)
+        (outside / "secret.txt").write_text("outside\n", encoding="utf-8")
+        (outside / "dir" / "inner.txt").write_text("inner\n", encoding="utf-8")
+        return outside
+
+    @staticmethod
+    def _call(source: Path, tmp_path: Path, monkeypatch) -> Dict[str, Any]:
+        """The one call ggshield is started with for ``source``."""
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+        _run(_scanner(source, tmp_path), fake, monkeypatch)
+        assert len(fake.calls) == 1
+        return fake.calls[0]
+
+    def test_a_link_to_a_file_leaving_the_tree_is_neither_copied_nor_named(
+        self, tree, outside, tmp_path, monkeypatch
+    ):
+        (tree / "link_out.txt").symlink_to(outside / "secret.txt")
+
+        call = self._call(tree, tmp_path, monkeypatch)
+
+        assert _exclusions(call["argv"]) == []
+        assert "link_out.txt" not in call["entries"]
+        assert call["given"] == ["app.py", "services/settings.py"]
+
+    def test_a_link_to_a_directory_leaving_the_tree_is_not_in_the_copy(
+        self, tree, outside, tmp_path, monkeypatch
+    ):
+        (tree / "linked_dir").symlink_to(outside / "dir", target_is_directory=True)
+
+        call = self._call(tree, tmp_path, monkeypatch)
+
+        assert "linked_dir" not in call["entries"]
+        assert call["given"] == ["app.py", "services/settings.py"]
+
+    @pytest.mark.parametrize("path", ["star*.txt", "services/star*.txt"])
+    def test_a_link_whose_path_holds_a_star_does_not_refuse_the_target(
+        self, tree, outside, tmp_path, monkeypatch, path
+    ):
+        """No pattern is written for it, so there is none that cannot name it."""
+        (tree / path).symlink_to(outside / "secret.txt")
+
+        call = self._call(tree, tmp_path, monkeypatch)
+
+        assert call["given"] == ["app.py", "services/settings.py"]
+
+    @pytest.mark.parametrize("link", ["twin.txt", "services/twin.txt"])
+    def test_a_sibling_named_like_the_link_plus_a_newline_does_not_refuse_the_target(
+        self, tree, outside, tmp_path, monkeypatch, link
+    ):
+        """No pattern that ends in ``$`` is written, so none hides the sibling."""
+        (tree / link).symlink_to(outside / "secret.txt")
+        (tree / f"{link}\n").write_text("beside it\n", encoding="utf-8")
+
+        call = self._call(tree, tmp_path, monkeypatch)
+
+        assert _exclusions(call["argv"]) == []
+        assert link not in call["given"]
+
+    def test_a_host_that_reads_as_windows_does_not_refuse_the_target(
+        self, tree, outside, tmp_path, monkeypatch
+    ):
+        """The copy holds no link, so there is no junction for ggshield to enter."""
+        monkeypatch.setattr(
+            link_exclusions, "windows_host", lambda: True, raising=False
+        )
+        (tree / "link_out.txt").symlink_to(outside / "secret.txt")
+        (tree / "linked_dir").symlink_to(outside / "dir", target_is_directory=True)
+
+        call = self._call(tree, tmp_path, monkeypatch)
+
+        assert _exclusions(call["argv"]) == []
+        assert call["given"] == ["app.py", "services/settings.py"]
+
+    def test_a_link_that_stays_inside_the_tree_is_not_copied_and_its_file_is(
+        self, tree, tmp_path, monkeypatch
+    ):
+        (tree / "inside.txt").symlink_to(tree / "app.py")
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        _run(scanner, fake, monkeypatch)
+
+        given = fake.calls[0]["given"]
+        assert "inside.txt" not in given
+        assert "app.py" in given
+        # A link the copy leaves out is not a file ggshield failed to evaluate.
+        assert scanner.unevaluated_targets == []
+
+
+@pytest.mark.usefixtures("deps_ok")
+class TestAnEarlierRunsOutputDirectory:
+    """An earlier run's ``.ash/ash_output`` that ASH scans, not names, is not sent.
+
+    ASH leaves such a directory out of the scan set only when git lists the index of
+    a repository above it (``scan_output_dirs.classified_output_dirs``). Elsewhere it
+    scans it, with a warning, so its files are among the files to send, and ggshield
+    uploads what it is given. What git says is replaced here: ``_outside_a_checkout``
+    answers as for a directory in no repository, ``_inside_a_checkout`` as for one
+    below a repository that lists the tree and holds nothing under the directory.
+    """
+
+    @pytest.fixture
+    def earlier(self, tree) -> Path:
+        """An earlier run's output directory, left in the tree, holding one file."""
+        directory = tree / ".ash" / "ash_output"
+        directory.mkdir(parents=True)
+        (directory / "report.txt").write_text(
+            "an earlier run's report\n", encoding="utf-8"
+        )
+        return directory
+
+    @staticmethod
+    def _outside_a_checkout(monkeypatch) -> None:
+        monkeypatch.setattr(
+            scan_output_dirs,
+            "git_index_below",
+            lambda directory, *, values=(): GitIndexAnswer(Path(directory)),
+        )
+
+    @staticmethod
+    def _inside_a_checkout(monkeypatch, repository: Path) -> None:
+        monkeypatch.setattr(
+            scan_output_dirs,
+            "git_index_below",
+            lambda directory, *, values=(): GitIndexAnswer(
+                Path(directory), names=[], repository=repository.resolve()
+            ),
+        )
+
+    @staticmethod
+    def _call(source: Path, tmp_path: Path, monkeypatch) -> Dict[str, Any]:
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+        _run(_scanner(source, tmp_path), fake, monkeypatch)
+        assert len(fake.calls) == 1
+        return fake.calls[0]
+
+    def test_outside_a_checkout_the_run_is_refused_and_ggshield_is_not_started(
+        self, tree, earlier, tmp_path, monkeypatch
+    ):
+        self._outside_a_checkout(monkeypatch)
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        with pytest.raises(ScannerError) as raised:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        message = str(raised.value)
+        assert earlier.as_posix() in message
+        assert "GitGuardian" in message
+        assert "Remove" in message
+        assert "ggshield was not started" in message
+        assert fake.calls == []
+
+    def test_control_inside_a_checkout_that_lists_the_tree_the_directory_is_left_out(
+        self, tree, earlier, tmp_path, monkeypatch
+    ):
+        """Git can say which of its files are committed, so the rest is ASH's own."""
+        self._inside_a_checkout(monkeypatch, tree)
+
+        call = self._call(tree, tmp_path, monkeypatch)
+
+        assert not [name for name in call["given"] if name.startswith(".ash/")]
+        assert call["given"] == ["app.py", "services/settings.py"]
+
+    def test_control_an_ignore_file_that_leaves_the_directory_out_does_not_refuse(
+        self, tree, earlier, tmp_path, monkeypatch
+    ):
+        """The names to send hold no file under it, so there is nothing to refuse."""
+        self._outside_a_checkout(monkeypatch)
+        (tree / ".gitignore").write_text(".ash/\n", encoding="utf-8")
+
+        call = self._call(tree, tmp_path, monkeypatch)
+
+        assert call["given"] == [".gitignore", "app.py", "services/settings.py"]
+
+    def test_control_a_directory_with_another_name_is_not_taken_for_one(
+        self, tree, tmp_path, monkeypatch
+    ):
+        """Only ``.ash/ash_output`` under the root and the working directory is
+        recognized as an earlier run's output."""
+        self._outside_a_checkout(monkeypatch)
+        other = tree / "reports" / "earlier"
+        other.mkdir(parents=True)
+        (other / "report.txt").write_text("a report\n", encoding="utf-8")
+
+        call = self._call(tree, tmp_path, monkeypatch)
+
+        assert "reports/earlier/report.txt" in call["given"]
+
+
+@pytest.mark.usefixtures("deps_ok")
+class TestIgnorePathsUnderIgnoreSuppressions:
+    """``--ignore-suppressions`` lifts the ignore paths from the findings, not from the upload.
+
+    The executor then hands ``scan()`` no ignore path at all
+    (``models.core.ignore_paths_that_skip_scanning``), as these tests' ``_run`` does by
+    passing none. ggshield uploads what it is given whatever the flag says, so the
+    operator's own entries of the config are read back
+    (``ScannerPluginBase._upload_ignore_paths``), as snyk-code reads them.
+    """
+
+    @staticmethod
+    def _scanner_ignoring(source: Path, tmp_path: Path, *paths: str) -> GgshieldScanner:
+        """A scanner whose context carries ``--ignore-suppressions`` and these paths."""
+        config = get_default_config()
+        config.global_settings.ignore_paths = [
+            IgnorePathWithReason(path=path, reason="vendored") for path in paths
+        ]
+        output = tmp_path / "out"
+        return GgshieldScanner(
+            context=PluginContext(
+                source_dir=source,
+                output_dir=output,
+                work_dir=output / "converted",
+                config=config,
+                ignore_suppressions=True,
+            ),
+            config=GgshieldScannerConfig(
+                enabled=True, options=GgshieldScannerConfigOptions()
+            ),
+        )
+
+    def test_a_file_under_an_ignore_path_refuses_the_run_and_ggshield_is_not_started(
+        self, tree, tmp_path, monkeypatch
+    ):
+        (tree / "vendor").mkdir()
+        (tree / "vendor" / "lib.py").write_text("X = 1\n", encoding="utf-8")
+        scanner = self._scanner_ignoring(tree, tmp_path, "vendor/")
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        with pytest.raises(ScannerError, match="ignore_paths"):
+            _run(scanner, fake, monkeypatch)
+
+        assert fake.calls == []
+
+    def test_control_without_an_ignore_path_the_run_starts(
+        self, tree, tmp_path, monkeypatch
+    ):
+        """So the refusal above is the ignore path's doing, not the flag's."""
+        scanner = self._scanner_ignoring(tree, tmp_path)
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        _run(scanner, fake, monkeypatch)
+
+        assert len(fake.calls) == 1
+
+    def test_the_helper_is_the_one_method_of_the_scanner_base(self):
+        from automated_security_helper.base.scanner_plugin import ScannerPluginBase
+        from automated_security_helper.plugin_modules.ash_snyk_plugins.snyk_code_scanner import (
+            SnykCodeScanner,
+        )
+
+        assert (
+            GgshieldScanner._upload_ignore_paths
+            is ScannerPluginBase._upload_ignore_paths
+        )
+        assert (
+            SnykCodeScanner._upload_ignore_paths
+            is ScannerPluginBase._upload_ignore_paths
+        )
+
+
+@pytest.mark.usefixtures("deps_ok")
+class TestTheNamesOfTheScanSet:
+    """The files of the run's scan set are read as names below the source, and only those.
+
+    The list the run recorded is read back as it was written, so an entry in it that
+    is outside the source, or that ``os.path.relpath`` cannot make relative, is read
+    as it is. Neither names a file of the tree: neither is copied, and neither is
+    recorded as a file ggshield failed to evaluate.
+    """
+
+    @staticmethod
+    def _scanner_of_a_run(tree: Path, output: Path) -> GgshieldScanner:
+        """A scanner whose context has a run ID, which the list below is recorded under."""
+        return GgshieldScanner(
+            context=PluginContext(
+                source_dir=tree,
+                output_dir=output,
+                work_dir=output / "converted",
+                config=get_default_config(),
+                run_id=RUN,
+            ),
+            config=GgshieldScannerConfig(
+                enabled=True, options=GgshieldScannerConfigOptions()
+            ),
+        )
+
+    def test_a_recorded_entry_outside_the_source_is_not_copied(
+        self, tree, tmp_path, monkeypatch
+    ):
+        _leave_one_file_out(tree)
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "evil.txt").write_text("not the tree's\n", encoding="utf-8")
+        output = tmp_path / "out"
+        # The list the orchestrator records for the run, with one entry added that
+        # names a file beside the source.
+        written = get_scan_set.scan_set(
+            source=str(tree), output=str(output), run_id=RUN
+        )
+        record = json.loads(
+            (output / scan_output_dirs.SCAN_SET_RUN_FILE_NAME).read_text(
+                encoding="utf-8"
+            )
+        )
+        get_scan_set._write_lists(
+            output,
+            [],
+            [*written, (outside / "evil.txt").as_posix()],
+            RUN,
+            record["inputs"],
+            record["settings"],
+        )
+        scanner = self._scanner_of_a_run(tree, output)
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        _run(scanner, fake, monkeypatch)
+
+        given = fake.calls[0]["given"]
+        assert given == [".gitignore", "app.py", "services/settings.py"]
+        assert scanner.unevaluated_targets == []
+
+    def test_an_entry_that_cannot_be_made_relative_is_dropped_and_the_run_goes_on(
+        self, tree, tmp_path, monkeypatch
+    ):
+        """``os.path.relpath`` raises ValueError for it: for a path on another drive on
+        Windows, and for an empty one on every host."""
+        _leave_one_file_out(tree)
+        real = scan_output_dirs.scan_set_of
+        monkeypatch.setattr(
+            scan_output_dirs, "scan_set_of", lambda context: ["", *real(context)]
+        )
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        given = fake.calls[0]["given"]
+        assert given == [".gitignore", "app.py", "services/settings.py"]
+
+
+class TestTheCopyStream:
+    """``_copy_stream`` says whether reading the source failed, as the others' do."""
+
+    def test_a_finished_copy_returns_false(self):
+        destination = io.BytesIO()
+
+        failed = gs._copy_stream(io.BytesIO(b"DEBUG = False\n"), destination)
+
+        assert failed is False
+        assert destination.getvalue() == b"DEBUG = False\n"
+
+    def test_a_failed_read_returns_true(self):
+        class Failing(io.RawIOBase):
+            def read(self, size=-1):
+                raise OSError(5, "Input/output error")
+
+        assert gs._copy_stream(Failing(), io.BytesIO()) is True
+
+    @pytest.mark.usefixtures("deps_ok")
+    def test_a_file_that_fails_while_it_is_read_is_recorded_as_not_evaluated(
+        self, tree, tmp_path, monkeypatch
+    ):
+        (tree / ".gitignore").write_text("secrets.env\n", encoding="utf-8")
+        (tree / "secrets.env").write_text("KEY=not-a-real-value\n", encoding="utf-8")
+
+        class FailsAfterOneChunk(io.RawIOBase):
+            def __init__(self):
+                self.calls = 0
+
+            def read(self, size=-1):
+                self.calls += 1
+                if self.calls == 1:
+                    return b"DEBUG = False\n"
+                raise OSError(5, "Input/output error")
+
+        def opening(path, root, **kwargs):
+            if Path(path).name == "settings.py":
+                return FailsAfterOneChunk()
+            return open_in_scanned_tree(path, root, **kwargs)
+
+        monkeypatch.setattr(gs, "open_in_scanned_tree", opening, raising=False)
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        _run(scanner, fake, monkeypatch)
+
+        assert "services/settings.py" not in fake.calls[0]["given"]
+        assert "app.py" in fake.calls[0]["given"]
+        assert scanner.unevaluated_targets == ["services/settings.py"]
+
+
+def _leave_one_file_out(tree: Path) -> None:
+    """An ignored file, so that a run is given a copy under the code before this one too.
+
+    A tree that leaves nothing out was handed to ggshield as it was, so a test of the
+    copy that did not leave one out would pass there for the wrong reason.
+    """
+    (tree / ".gitignore").write_text("secrets.env\n", encoding="utf-8")
+    (tree / "secrets.env").write_text("KEY=not-a-real-value\n", encoding="utf-8")
+
+
+@pytest.mark.usefixtures("deps_ok")
+class TestWhereTheCopyIsMade:
+    """The copy is made outside the scanned tree and outside the output directory.
+
+    ``empty_tool_directory`` makes the copy's root in the temporary directory, else
+    in the output directory, and with a warning inside the scanned tree when neither
+    can be used. A copy in the tree is read and sent with the tree, and one in the
+    output directory is uploaded with ASH's output, which is where a run killed
+    before it removes its copy would leave it.
+    """
+
+    def test_a_temporary_directory_inside_the_scanned_tree_refuses_the_run(
+        self, tree, tmp_path, monkeypatch
+    ):
+        inside = tree / "tmp"
+        inside.mkdir()
+        monkeypatch.setattr(tempfile, "tempdir", str(inside))
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        with pytest.raises(ScannerError) as raised:
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        message = str(raised.value)
+        assert "TMPDIR" in message
+        assert "ggshield was not started" in message
+        assert fake.calls == []
+
+    def test_a_copy_that_would_be_made_in_the_output_directory_is_refused(
+        self, tree, tmp_path, monkeypatch
+    ):
+        """With the temporary directory inside the tree, the run's directory falls back
+        to the output directory, which is outside the tree and is uploaded as it is."""
+        _leave_one_file_out(tree)
+        output = tmp_path / "out"
+        output.mkdir()
+        inside = tree / "tmp"
+        inside.mkdir()
+        monkeypatch.setattr(tempfile, "tempdir", str(inside))
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        with pytest.raises(ScannerError) as raised:
+            _run(_scanner(tree, tmp_path, output_dir=output), fake, monkeypatch)
+
+        message = str(raised.value)
+        assert output.as_posix() in message
+        assert "TMPDIR" in message
+        assert "ggshield was not started" in message
+        assert fake.calls == []
+        assert not list(output.rglob(gs.COPY_DIR_NAME))
+
+    @pytest.mark.parametrize("place", ["tree", "output"])
+    def test_a_copy_root_inside_the_tree_or_the_output_directory_is_refused_and_removed(
+        self, tree, tmp_path, monkeypatch, place
+    ):
+        _leave_one_file_out(tree)
+        output = tmp_path / "out"
+        output.mkdir()
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        root = (tree if place == "tree" else output) / "made-here"
+        root.mkdir()
+
+        def empty_directory(name, *, context):
+            return root if name == gs.COPY_DIR_NAME else elsewhere
+
+        monkeypatch.setattr(gs, "empty_tool_directory", empty_directory)
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        with pytest.raises(ScannerError) as raised:
+            _run(_scanner(tree, tmp_path, output_dir=output), fake, monkeypatch)
+
+        message = str(raised.value)
+        assert root.as_posix() in message
+        assert "TMPDIR" in message
+        assert "ggshield was not started" in message
+        assert fake.calls == []
+        assert not root.exists()
+
+
+def _stale_copy(
+    temp_root: Path, run: str, age_seconds: float, *, nested: bool = False
+) -> Path:
+    """The copy a killed run left: ``<run directory>/ash-ggshield-scan`` in ``temp_root``.
+
+    ``nested`` puts it one directory lower, where the tool-config helper puts a second
+    directory of one name made in the same run (``<run>/tmpXXXX/ash-ggshield-scan``).
+    The copy's own modification time is set ``age_seconds`` back, after its files are
+    made.
+    """
+    base = temp_root / run
+    if nested:
+        base = base / "tmpa1b2c3d4"
+    copy = base / gs.COPY_DIR_NAME
+    (copy / "services").mkdir(parents=True)
+    (copy / "services" / "settings.py").write_text("DEBUG = False\n", encoding="utf-8")
+    then = time.time() - age_seconds
+    os.utime(copy, (then, then))
+    return copy
+
+
+class LockProbingGgshield(FakeGgshield):
+    """A fake that, while ggshield "runs", tries to take the lock on its scan path.
+
+    ``lockable`` is False when another holder has the directory ggshield was given
+    locked, which is how a later run's sweep tells a copy in use from one abandoned.
+    """
+
+    lockable: Optional[bool] = None
+
+    def __call__(self, scanner):
+        run = super().__call__(scanner)
+
+        def probing(command, **kwargs):
+            import fcntl
+
+            fd = os.open(command[-1], os.O_RDONLY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.lockable = True
+            except BlockingIOError:
+                self.lockable = False
+            finally:
+                os.close(fd)
+            return run(command, **kwargs)
+
+        return probing
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="the liveness check uses flock, which is POSIX"
+)
+@pytest.mark.usefixtures("deps_ok")
+class TestAbandonedCopies:
+    """A killed run skips the removal of its copy; the next run removes what is left.
+
+    The copy is made in a directory of ``utils/tool_config_dir`` (``ash-tool-config-*``),
+    directly below it or one directory lower. Age alone would not tell a copy in use
+    from one abandoned, since a run copying a large tree and then waiting for ggshield
+    keeps a copy longer than the scan timeout, so the run holds a lock on its copy
+    while it runs and the sweep removes only a copy no process holds.
+    """
+
+    def test_a_copy_left_by_a_killed_run_is_removed_by_the_next_run(
+        self, tree, tmp_path, monkeypatch
+    ):
+        import fcntl
+
+        temp_root = tmp_path / "tmp"
+        temp_root.mkdir()
+        monkeypatch.setattr(tempfile, "tempdir", str(temp_root))
+        scanner = _scanner(tree, tmp_path)
+        timeout = scanner._effective_scan_timeout()
+        stale = _stale_copy(temp_root, "ash-tool-config-stale", timeout + 60)
+        nested = _stale_copy(
+            temp_root, "ash-tool-config-nested", timeout + 60, nested=True
+        )
+        fresh = _stale_copy(temp_root, "ash-tool-config-fresh", 5)
+        held = _stale_copy(temp_root, "ash-tool-config-held", timeout + 60)
+        other = _stale_copy(temp_root, "not-a-tool-config", timeout + 60)
+        held_fd = os.open(held, os.O_RDONLY)
+        fcntl.flock(held_fd, fcntl.LOCK_EX)
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        try:
+            _run(scanner, fake, monkeypatch)
+        finally:
+            os.close(held_fd)
+
+        assert not stale.exists(), "a copy no process holds, past the scan timeout"
+        assert not nested.exists(), "the same, one directory lower"
+        assert fresh.exists(), "a copy younger than the scan timeout"
+        assert held.exists(), "a copy a live run holds"
+        assert other.exists(), "not a directory ASH made"
+        assert len(fake.calls) == 1
+
+    def test_the_copy_is_held_while_ggshield_runs(self, tree, tmp_path, monkeypatch):
+        """The lock another run's sweep looks for is taken before ggshield starts."""
+        fake = LockProbingGgshield(report_text=NEGATIVE, exit_code=0)
+
+        _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert len(fake.calls) == 1
+        assert fake.lockable is False
+
+    def test_the_copy_is_removed_when_the_run_ends(self, tree, tmp_path, monkeypatch):
+        _leave_one_file_out(tree)
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        sent = Path(fake.argv[-1])
+        assert sent.resolve() != tree.resolve()
+        assert not sent.exists()
+
+    def test_a_copy_is_removed_when_the_run_fails(self, tree, tmp_path, monkeypatch):
+        """A refusal after the copy's root was made leaves no copy behind."""
+        _leave_one_file_out(tree)
+        real = gs.empty_tool_directory
+        made: List[Path] = []
+
+        def recording(name, *, context):
+            path = Path(real(name, context=context))
+            if name == gs.COPY_DIR_NAME:
+                made.append(path)
+            return path
+
+        def failing(path, *args, **kwargs):
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(gs, "empty_tool_directory", recording)
+        monkeypatch.setattr(gs, "open_for_write_bytes", failing, raising=False)
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        with pytest.raises(ScannerError):
+            _run(_scanner(tree, tmp_path), fake, monkeypatch)
+
+        assert made, "no copy was begun"
+        assert not made[0].exists()
+
+    def test_the_sweep_keeps_only_the_directories_it_is_told_to_keep(self, tmp_path):
+        """``keep`` is what protects the scan's own directories, not their age or name.
+
+        A directory the scan owns can hold one named like a copy: the scanned source,
+        say, under a temporary directory it shares with the runs' directories. With
+        it in ``keep`` only the abandoned copy is removed; the control without
+        ``keep`` removes the other one too, which shows ``keep`` did the keeping.
+        """
+        temp_root = tmp_path / "tmp"
+        temp_root.mkdir()
+        source = temp_root / "ash-tool-config-project"
+        _stale_copy(temp_root, "ash-tool-config-project", 7200)
+        abandoned = _stale_copy(temp_root, "ash-tool-config-abandoned", 7200)
+
+        gs._sweep_abandoned_copies(temp_root, older_than=60, keep=(source,))
+
+        assert (source / gs.COPY_DIR_NAME).exists(), "a kept directory was swept"
+        assert not abandoned.exists(), "the abandoned copy was left"
+
+        gs._sweep_abandoned_copies(temp_root, older_than=60)
+
+        assert not (source / gs.COPY_DIR_NAME).exists(), "keep was not what kept it"
+
+
+@pytest.mark.usefixtures("deps_ok")
+class TestTheRecordedInvocation:
+    """The invocation the result records names the scanned directory, not the copy.
+
+    The copy is removed when the run ends, so a path to it in the SARIF would point
+    nowhere, and the report would name a directory the scan never read as the tree.
+    """
+
+    def test_it_names_the_scanned_directory(self, tree, tmp_path, monkeypatch):
+        _leave_one_file_out(tree)
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        report = _run(scanner, fake, monkeypatch)
+
+        sent = fake.argv[-1]
+        scanned = tree.absolute().as_posix()
+        assert sent != scanned
+        (invocation,) = report.runs[0].invocations
+        assert scanned in invocation.arguments
+        assert sent not in invocation.arguments
+        assert sent not in invocation.commandLine
+
+
+@pytest.mark.usefixtures("deps_ok")
+class TestNothingToSend:
+    """A run with no file left to send is graded SKIPPED and starts nothing.
+
+    snyk-code grades the same case so: it records that no target was attempted
+    (``targets_attempted = 0``), which the executor reads as SKIPPED, not as a clean
+    scan. A run in which a file was refused or could not be copied is another thing,
+    and still fails: a partial scan must not read as a complete one.
+    """
+
+    def test_a_tree_whose_files_are_all_left_out_is_skipped(
+        self, tree, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(scan_output_dirs, "scan_set_of", lambda context: [])
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        result = _run(scanner, fake, monkeypatch)
+
+        assert result is True
+        assert fake.calls == []
+        assert getattr(scanner, "targets_attempted", None) == 0
+        assert scanner.unevaluated_targets == []
+
+    def test_the_row_of_such_a_run_is_graded_skipped(self, tree, tmp_path, monkeypatch):
+        monkeypatch.setattr(scan_output_dirs, "scan_set_of", lambda context: [])
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+        monkeypatch.setattr(scanner, "_run_subprocess", fake(scanner))
+        executor = ScannerExecutor(
+            plugin_context=scanner.context,
+            progress_display=MagicMock(),
+            scanner_tasks=[],
+        )
+
+        (container,) = executor._execute_scanner(
+            "ggshield", scanner, [{"path": tree, "type": "source"}]
+        )
+
+        assert container.status == ScannerStatus.SKIPPED, container.raw_results
+        assert fake.calls == []
+
+    def test_a_staged_run_whose_staged_files_the_scan_set_leaves_all_out_is_skipped(
+        self, tree, tmp_path, monkeypatch
+    ):
+        (tree / ".gitignore").write_text("forced.env\n", encoding="utf-8")
+        (tree / "forced.env").write_text("KEY=not-a-real-value\n", encoding="utf-8")
+        scanner = _scanner(tree, tmp_path)
+        scanner.context.staged_files = ["forced.env"]
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        result = _run(scanner, fake, monkeypatch)
+
+        assert result is True
+        assert fake.calls == []
+        assert getattr(scanner, "targets_attempted", None) == 0
+
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
+    )
+    def test_a_staged_run_whose_only_staged_file_is_a_link_is_skipped(
+        self, tree, tmp_path, monkeypatch
+    ):
+        (tree / "inside.txt").symlink_to(tree / "app.py")
+        scanner = _scanner(tree, tmp_path)
+        scanner.context.staged_files = ["inside.txt"]
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        result = _run(scanner, fake, monkeypatch)
+
+        assert result is True
+        assert fake.calls == []
+        assert getattr(scanner, "targets_attempted", None) == 0
+
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="creating symlinks needs privileges on Windows"
+    )
+    def test_a_staged_file_reached_through_a_link_to_a_directory_is_skipped(
+        self, tree, tmp_path, monkeypatch
+    ):
+        """The path the staged list names goes through a link inside the tree, so the
+        scan set, which lists the file under the directory the link leads to, does not
+        hold that name, and nothing is left to send."""
+        (tree / "real").mkdir()
+        (tree / "real" / "a.py").write_text("A = 1\n", encoding="utf-8")
+        (tree / "linkdir").symlink_to(tree / "real", target_is_directory=True)
+        scanner = _scanner(tree, tmp_path)
+        scanner.context.staged_files = ["linkdir/a.py"]
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        result = _run(scanner, fake, monkeypatch)
+
+        assert result is True
+        assert fake.calls == []
+        assert getattr(scanner, "targets_attempted", None) == 0
+        assert scanner.unevaluated_targets == []
+
+    def test_control_files_that_cannot_be_read_still_fail_the_run(
+        self, tree, tmp_path, monkeypatch
+    ):
+        _leave_one_file_out(tree)
+
+        def refusing(path, root, **kwargs):
+            raise TreeInputRefused(Path(path).name, "it is not regular")
+
+        monkeypatch.setattr(gs, "open_in_scanned_tree", refusing, raising=False)
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        with pytest.raises(ScannerError, match="could not be copied"):
+            _run(scanner, fake, monkeypatch)
+
+        assert fake.calls == []
+        assert set(scanner.unevaluated_targets) == {
+            ".gitignore",
+            "app.py",
+            "services/settings.py",
+        }
 
 
 #: What a hostile repository would plant: a ggshield config that moves the instance
@@ -1156,6 +2021,11 @@ class TestLinks:
 
     Each expected token is ``--exclude=/`` followed by the resolved root, which starts
     with ``/`` itself, so two slashes lead the path (``TestLinkExclusionPattern``).
+
+    These rules are for a target ggshield walks itself, which is a non-source target:
+    the converted one. A source target is given a copy of the scan set's files, which
+    holds no link, so none of them applies to it
+    (``TestASourceTargetHoldingLinks``). Each run here is of the converted target.
     """
 
     @pytest.fixture
@@ -1170,7 +2040,7 @@ class TestLinks:
     def _argv(source: Path, tmp_path: Path, monkeypatch) -> List[str]:
         """The argv ggshield is started with for ``source``; one run is made."""
         fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
-        _run(_scanner(source, tmp_path), fake, monkeypatch)
+        _run(_scanner(source, tmp_path), fake, monkeypatch, target_type="converted")
         assert len(fake.calls) == 1
         return fake.argv
 
@@ -1179,7 +2049,12 @@ class TestLinks:
         """What the scanner says when it refuses ``source``; ggshield is not started."""
         fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
         with pytest.raises(ScannerError) as raised:
-            _run(_scanner(source, tmp_path), fake, monkeypatch)
+            _run(
+                _scanner(source, tmp_path),
+                fake,
+                monkeypatch,
+                target_type="converted",
+            )
         assert fake.calls == []
         return str(raised.value)
 
@@ -1287,7 +2162,7 @@ class TestLinks:
         through = tmp_path / "through"
         through.symlink_to(tree, target_is_directory=True)
 
-        argv, _, _ = _scanner(tree, tmp_path)._execute_scan(through, "source", [])
+        argv, _, _ = _scanner(tree, tmp_path)._execute_scan(through, "converted", [])
 
         assert _exclusions(argv) == [
             f"--exclude=/{tree.resolve().as_posix()}/link_out.txt"
@@ -1295,7 +2170,9 @@ class TestLinks:
         assert argv[-1] == through.absolute().as_posix()
         assert through.absolute().as_posix() != tree.resolve().as_posix()
 
-    def test_a_converted_target_is_handled_the_same_way(self, tree, outside, tmp_path):
+    def test_a_converted_targets_report_is_written_under_converted(
+        self, tree, outside, tmp_path
+    ):
         (tree / "link_out.txt").symlink_to(outside / "secret.txt")
 
         argv, results_file, _ = _scanner(tree, tmp_path)._execute_scan(
@@ -1332,12 +2209,12 @@ class TestLinks:
         (source / "app.py").write_text("print(1)\n", encoding="utf-8")
         scanner = _scanner(source, tmp_path)
 
-        argv, _, _ = scanner._execute_scan(source, "source", [])
+        argv, _, _ = scanner._execute_scan(source, "converted", [])
         assert _exclusions(argv) == []
 
         (source / "link_out.txt").symlink_to(outside / "secret.txt")
         with pytest.raises(ScannerError, match="'link_out.txt'"):
-            scanner._execute_scan(source, "source", [])
+            scanner._execute_scan(source, "converted", [])
 
     @pytest.mark.parametrize("link", ["twin.txt", "services/twin.txt"])
     def test_a_sibling_named_like_the_link_plus_a_newline_refuses_the_target(
@@ -1376,7 +2253,7 @@ class TestLinks:
         fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
 
         with pytest.raises(ScannerError, match="output directory") as raised:
-            _run(scanner, fake, monkeypatch)
+            _run(scanner, fake, monkeypatch, target_type="converted")
 
         assert "star*.txt" not in str(raised.value)
         assert fake.calls == []
@@ -1393,6 +2270,7 @@ class TestLinks:
                 scanner,
                 fake,
                 monkeypatch,
+                target_type="converted",
                 global_ignore_paths=[
                     IgnorePathWithReason(path="vendor/", reason="third party")
                 ],
@@ -1444,7 +2322,12 @@ class TestLinksOnWindows:
         """What the scanner says when it refuses ``source``; ggshield is not started."""
         fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
         with pytest.raises(ScannerError) as raised:
-            _run(_scanner(source, tmp_path), fake, monkeypatch)
+            _run(
+                _scanner(source, tmp_path),
+                fake,
+                monkeypatch,
+                target_type="converted",
+            )
         assert fake.calls == []
         return str(raised.value)
 
@@ -1498,7 +2381,7 @@ class TestLinksOnWindows:
         (tree / "inside.txt").symlink_to(tree / "app.py")
         fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
 
-        _run(_scanner(tree, tmp_path), fake, monkeypatch)
+        _run(_scanner(tree, tmp_path), fake, monkeypatch, target_type="converted")
 
         assert links_leaving_target(tree) == []
         assert len(fake.calls) == 1
@@ -1516,7 +2399,7 @@ class TestLinksOnWindows:
         )
         fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
 
-        _run(_scanner(tree, tmp_path), fake, monkeypatch)
+        _run(_scanner(tree, tmp_path), fake, monkeypatch, target_type="converted")
 
         assert len(fake.calls) == 1
         assert _exclusions(fake.argv) == [
@@ -1528,9 +2411,11 @@ class TestReport:
     def test_findings_are_rated_critical_error_and_located_in_the_source(
         self, tree, tmp_path, deps_ok, monkeypatch
     ):
+        # ggshield names each file below the directory it was given: the copy of the
+        # files to send.
         report = _run(
             _scanner(tree, tmp_path),
-            FakeGgshield(report_text=_positive(tree)),
+            FakeGgshield(report_from=lambda root: _positive(Path(root))),
             monkeypatch,
         )
         assert isinstance(report, SarifReport)
@@ -1590,7 +2475,7 @@ class TestReport:
     ):
         report = _run(
             _scanner(tree, tmp_path),
-            FakeGgshield(report_text=_positive(tree)),
+            FakeGgshield(report_from=lambda root: _positive(Path(root))),
             monkeypatch,
         )
         again = SarifReport.model_validate(json.loads(report.model_dump_json()))
@@ -1630,6 +2515,62 @@ class TestSnippetTexts:
             "with REDACTED and the report-wide secret masking masks any other "
             "snippet (a contextRegion snippet included) whole"
         )
+
+
+class TestModuleText:
+    """The module text says what ggshield is given, as the code and the page do."""
+
+    @staticmethod
+    def _text() -> str:
+        return " ".join((gs.__doc__ or "").split())
+
+    def test_it_says_a_source_target_is_always_given_a_copy_without_link_or_git(self):
+        text = self._text()
+
+        assert (
+            "For a source target ggshield is always given a copy of the files ASH "
+            "may send" in text
+        )
+        assert "so it holds no link and no ``.git`` entry" in text
+
+    def test_it_says_what_the_staged_copy_holds(self):
+        text = self._text()
+
+        assert (
+            "The copy holds the working-tree copy of each staged file the scan set "
+            "keeps" in text
+        )
+        assert (
+            "Under the pre-commit framework, which stashes unstaged changes around "
+            "the hooks, that is the staged content" in text
+        )
+        assert "An untracked file is not copied" in text
+        assert "never an unstaged edit" not in text
+
+    def test_it_says_when_an_earlier_runs_output_directory_refuses_the_run(self):
+        text = self._text()
+
+        assert (
+            "a run whose files to send hold a file under it is refused, naming the "
+            "directory" in text
+        )
+        assert (
+            "Only ``.ash/ash_output`` under the scanned root and under the working "
+            "directory is recognized as an earlier run's output" in text
+        )
+        assert "a directory with another name is sent like any other" in text
+
+    def test_it_says_the_link_rules_are_for_a_non_source_target_only(self):
+        assert "so what follows applies to a non-source target only" in self._text()
+
+    def test_it_says_a_run_with_nothing_to_send_is_graded_skipped(self):
+        assert "the row is graded SKIPPED" in self._text()
+
+    def test_the_nothing_to_scan_reason_says_it_holds_for_a_non_source_target(self):
+        doc = " ".join((GgshieldScanner.nothing_to_scan_reason.__doc__ or "").split())
+
+        assert "non-source target" in doc
+        assert "walks the target itself" not in doc
 
 
 class TestRelativeUri:

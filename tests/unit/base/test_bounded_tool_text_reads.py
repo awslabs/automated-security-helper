@@ -354,6 +354,10 @@ _ALLOWED_SIZED_READS = {
     "key that leaves the tree is named in the refusal; operator input, not tool "
     "output",
     (
+        "plugin_modules/ash_ggshield_plugins/ggshield_scanner.py",
+        "_copy_stream",
+    ): "chunked copy of the scan set's files into the copy ggshield is given",
+    (
         "plugin_modules/ash_snyk_plugins/snyk_code_scanner.py",
         "_copy_stream",
     ): "chunked copy of source files into the staging tree",
