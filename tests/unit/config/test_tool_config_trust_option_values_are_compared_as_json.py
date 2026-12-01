@@ -26,6 +26,7 @@ from typing import Any, List
 import pytest
 
 from automated_security_helper.config.ash_config import AshConfig
+from automated_security_helper.config.resolve_config import apply_config_overrides
 from automated_security_helper.config.tool_config_trust import (
     _same_option_value,
     confine_scanner_config_files,
@@ -275,6 +276,42 @@ def test_control_a_file_that_repeats_a_default_the_operator_chose_too_is_not_nam
     confine_scanner_config_files(config, trusted, [], [tmp_path / ".ash.yaml"])
 
     assert _options(config, FERRET)["use_default_config"] is True
+    assert not _ignoring_warnings(ash_log)
+
+
+@pytest.mark.parametrize("written", ["q7c1e", "w5d2a"])
+def test_a_value_an_override_set_is_not_named_whatever_the_file_wrote(
+    tmp_path: Path, ash_log: List[logging.LogRecord], written: str
+) -> None:
+    """The operator's override replaced the file's value, so nothing of the file's is
+    left to name: the warning would blame the file for the operator's own value
+    when the file wrote another one, and say nothing a guesser could use when it
+    repeated the operator's."""
+    override = f"scanners.{FERRET}.options.profile=q7c1e"
+    config = apply_config_overrides(
+        _plugin_config(FERRET, {"profile": written}), [override]
+    )
+
+    confine_scanner_config_files(
+        config, AshConfig(), [override], [tmp_path / ".ash.yaml"]
+    )
+
+    assert _options(config, FERRET)["profile"] == "q7c1e"
+    assert not _ignoring_warnings(ash_log)
+
+
+@pytest.mark.parametrize("written", ["==1.2.3", "==9.9.9"])
+def test_a_tool_version_an_override_set_is_not_named_whatever_the_file_wrote(
+    tmp_path: Path, ash_log: List[logging.LogRecord], written: str
+) -> None:
+    override = f"scanners.{PLUGIN}.options.tool_version===1.2.3"
+    config = apply_config_overrides(
+        _plugin_config(PLUGIN, {"tool_version": written}), [override]
+    )
+
+    confine_tool_versions(config, AshConfig(), [override], [tmp_path / ".ash.yaml"])
+
+    assert _options(config, PLUGIN)["tool_version"] == "==1.2.3"
     assert not _ignoring_warnings(ash_log)
 
 

@@ -206,9 +206,24 @@ def test_a_repository_config_repeating_the_operators_override_is_kept(
     )
 
     assert _constraint(plugin, config, repo, tmp_path) == plugin.pin
-    # The repository wrote a pin of its own, so the log names it, as it does when
-    # the pin is not the operator's (test_a_repository_config_does_not_choose_...).
-    assert _warnings_naming(ash_log, plugin.key)
+    # The operator's override replaced whatever the repository wrote there, so
+    # nothing of the file's is left to name, and the log says the same when the
+    # repository wrote another pin (the cell below).
+    assert not _warnings_naming(ash_log, plugin.key)
+
+
+@pytest.mark.parametrize("plugin", PLUGINS, ids=lambda p: p.name)
+def test_an_operators_override_replaces_a_pin_the_repository_wrote_unnamed(
+    plugin: Plugin, tmp_path: Path, ash_log
+) -> None:
+    repo = _repo(tmp_path, plugin, "==0.0.1")
+
+    config = resolve_config(
+        source_dir=repo, config_overrides=[f"{plugin.key}={plugin.pin}"]
+    )
+
+    assert _constraint(plugin, config, repo, tmp_path) == plugin.pin
+    assert not _warnings_naming(ash_log, plugin.key)
 
 
 @pytest.mark.parametrize("plugin", PLUGINS, ids=lambda p: p.name)
