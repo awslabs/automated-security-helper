@@ -59,6 +59,7 @@ from automated_security_helper.plugin_modules.ash_ggshield_plugins.ggshield_scan
 )
 from automated_security_helper.schemas.sarif_schema_model import SarifReport
 from automated_security_helper.utils import (
+    display_text,
     get_scan_set,
     link_exclusions,
     scan_output_dirs,
@@ -1232,6 +1233,51 @@ class TestIgnorePathsUnderIgnoreSuppressions:
         )
 
 
+def _the_scan_set_is(monkeypatch, *entries: Path) -> None:
+    """The run's scan set holds exactly ``entries``, as the orchestrator records a list.
+
+    ``scan_set_of`` is what ``_scan_set_names`` reads the list through. It is replaced
+    here, so that no walk of the tree runs, and nothing but ``_scan_set_names`` asks the
+    filesystem about an entry.
+    """
+    listed = [Path(entry).as_posix() for entry in entries]
+    monkeypatch.setattr(scan_output_dirs, "scan_set_of", lambda context: list(listed))
+
+
+def _permission_refused() -> OSError:
+    """What ``lstat`` or ``realpath`` raises for a path below a directory not searchable."""
+    return PermissionError(13, "Permission denied")
+
+
+def _a_link_loop() -> RuntimeError:
+    """What ``Path.resolve`` raises, on the Pythons that raise it, for a link loop."""
+    return RuntimeError("Symlink loop")
+
+
+def _fail_to_inspect(
+    monkeypatch,
+    method: str,
+    make_error: Callable[[], BaseException],
+    *entries: Path,
+) -> None:
+    """Make ``Path.<method>`` raise for each of ``entries``, and for no other path.
+
+    ``method`` is ``is_symlink`` or ``resolve``, the two calls ``_scan_set_names`` makes
+    on an entry it reads. Every other path, the tree and the copy's root among them, is
+    answered as it was, so the run goes on as it would. A path is told by what it
+    really is (``os.path.realpath``), not by how it is spelled.
+    """
+    broken = {os.path.realpath(entry) for entry in entries}
+    real = getattr(Path, method)
+
+    def inspecting(self, *args, **kwargs):
+        if os.path.realpath(self) in broken:
+            raise make_error()
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, method, inspecting)
+
+
 @pytest.mark.usefixtures("deps_ok")
 class TestTheNamesOfTheScanSet:
     """The files of the run's scan set are read as names below the source, and only those.
@@ -1240,6 +1286,11 @@ class TestTheNamesOfTheScanSet:
     is outside the source, or that ``os.path.relpath`` cannot make relative, is read
     as it is. Neither names a file of the tree: neither is copied, and neither is
     recorded as a file ggshield failed to evaluate.
+
+    An entry whose link check or resolve raised is another thing. ASH cannot tell
+    whether it names a file of the tree, and the scan set says ASH scans it, so it is
+    not left out unseen: it is recorded as not evaluated, which makes the row ERROR
+    naming it.
     """
 
     @staticmethod
@@ -1309,6 +1360,62 @@ class TestTheNamesOfTheScanSet:
 
         given = fake.calls[0]["given"]
         assert given == [".gitignore", "app.py", "services/settings.py"]
+
+    @pytest.mark.parametrize(
+        ("method", "make_error"),
+        [
+            pytest.param("resolve", _permission_refused, id="resolve-os-error"),
+            pytest.param("is_symlink", _permission_refused, id="link-check-os-error"),
+            pytest.param("resolve", _a_link_loop, id="resolve-runtime-error"),
+        ],
+    )
+    def test_a_scan_set_entry_that_cannot_be_inspected_is_recorded_as_not_evaluated(
+        self, tree, tmp_path, monkeypatch, method, make_error
+    ):
+        """The scan set says ASH scans the file, and ASH could not read what it is.
+
+        Counted with the entries outside the tree and left out at DEBUG, the file was
+        neither copied nor recorded, and a run could grade PASSED without it. The other
+        file is copied and sent, and the one that failed is named as not evaluated.
+        """
+        app = tree / "app.py"
+        broken = tree / "services" / "settings.py"
+        _the_scan_set_is(monkeypatch, app, broken)
+        _fail_to_inspect(monkeypatch, method, make_error, broken)
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        _run(scanner, fake, monkeypatch)
+
+        assert len(fake.calls) == 1
+        assert fake.calls[0]["given"] == ["app.py"]
+        assert scanner.unevaluated_targets == ["services/settings.py"]
+
+    def test_a_scan_set_entry_outside_the_tree_is_still_left_out_without_a_record(
+        self, tree, tmp_path, monkeypatch
+    ):
+        """Control: an entry that resolves outside the root is not a file of the tree.
+
+        It is left out as before and nothing is recorded for it, and the files that
+        are in the tree run. Only an entry ASH could not inspect is recorded.
+        """
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "evil.txt").write_text("not the tree's\n", encoding="utf-8")
+        _the_scan_set_is(
+            monkeypatch,
+            tree / "app.py",
+            tree / "services" / "settings.py",
+            outside / "evil.txt",
+        )
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        _run(scanner, fake, monkeypatch)
+
+        assert len(fake.calls) == 1
+        assert fake.calls[0]["given"] == ["app.py", "services/settings.py"]
+        assert scanner.unevaluated_targets == []
 
 
 class TestTheCopyStream:
@@ -1646,8 +1753,24 @@ class TestNothingToSend:
     snyk-code grades the same case so: it records that no target was attempted
     (``targets_attempted = 0``), which the executor reads as SKIPPED, not as a clean
     scan. A run in which a file was refused or could not be copied is another thing,
-    and still fails: a partial scan must not read as a complete one.
+    and still fails: a partial scan must not read as a complete one. So is a run whose
+    scan set held an entry ASH could not inspect: when none is left to send because of
+    it, the run is refused, and the row is not SKIPPED.
     """
+
+    @staticmethod
+    def _graded(scanner, fake, monkeypatch, tree):
+        """The row ``ScannerExecutor`` grades for ``scanner``'s scan of ``tree``."""
+        monkeypatch.setattr(scanner, "_run_subprocess", fake(scanner))
+        executor = ScannerExecutor(
+            plugin_context=scanner.context,
+            progress_display=MagicMock(),
+            scanner_tasks=[],
+        )
+        (container,) = executor._execute_scanner(
+            "ggshield", scanner, [{"path": tree, "type": "source"}]
+        )
+        return container
 
     def test_a_tree_whose_files_are_all_left_out_is_skipped(
         self, tree, tmp_path, monkeypatch
@@ -1757,6 +1880,112 @@ class TestNothingToSend:
             "app.py",
             "services/settings.py",
         }
+
+    @pytest.mark.parametrize(
+        ("count", "shown"),
+        [(1, "1 scan set entry"), (2, "2 scan set entries")],
+    )
+    def test_a_run_whose_every_entry_cannot_be_inspected_is_refused_not_skipped(
+        self, tree, tmp_path, monkeypatch, count, shown
+    ):
+        """Nothing is left to send because every file failed to be read, not because the
+        scan set held no file, so the run is refused and does not read as a skipped one.
+
+        The message says how many entries could not be inspected, in the singular for
+        one and the plural for more, and that ggshield was not started. Each entry is
+        recorded as not evaluated, as it is when only some failed.
+        """
+        names = ["app.py", "services/settings.py"][:count]
+        entries = [tree / name for name in names]
+        _the_scan_set_is(monkeypatch, *entries)
+        _fail_to_inspect(monkeypatch, "resolve", _permission_refused, *entries)
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        with pytest.raises(ScannerError) as refused:
+            _run(scanner, fake, monkeypatch)
+
+        message = str(refused.value)
+        assert (
+            f"Not running ggshield on {tree.as_posix()}: {shown} could not be "
+            "inspected and no file is left to send"
+        ) in message
+        assert "ggshield was not started" in message
+        assert fake.calls == []
+        assert getattr(scanner, "targets_attempted", None) != 0
+        assert scanner.unevaluated_targets == names
+
+    def test_the_row_of_a_run_whose_every_entry_cannot_be_inspected_is_error_not_skipped(
+        self, tree, tmp_path, monkeypatch
+    ):
+        entries = [tree / "app.py", tree / "services" / "settings.py"]
+        _the_scan_set_is(monkeypatch, *entries)
+        _fail_to_inspect(monkeypatch, "resolve", _permission_refused, *entries)
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        container = self._graded(scanner, fake, monkeypatch, tree)
+
+        assert container.status == ScannerStatus.ERROR, container.raw_results
+        errors = [str(error) for error in container.errors or []]
+        assert any("could not be inspected" in error for error in errors), errors
+        assert fake.calls == []
+
+    @pytest.mark.skipif(
+        sys.platform == "win32",
+        reason="a control character cannot be in a Windows file name",
+    )
+    def test_the_refusal_escapes_control_characters_in_the_target(
+        self, tmp_path, monkeypatch
+    ):
+        """The directory's name is the scanned tree's author's, and an escape sequence in
+        it would act on the terminal that showed the message."""
+        source = tmp_path / "src\x1b"
+        source.mkdir()
+        (source / "app.py").write_text("print(1)\n", encoding="utf-8")
+        _the_scan_set_is(monkeypatch, source / "app.py")
+        _fail_to_inspect(monkeypatch, "resolve", _permission_refused, source / "app.py")
+        scanner = _scanner(source, tmp_path)
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        with pytest.raises(ScannerError) as refused:
+            _run(scanner, fake, monkeypatch)
+
+        message = str(refused.value)
+        assert "\x1b" not in message
+        assert display_text.escape_controls(source.as_posix()) in message
+        assert fake.calls == []
+
+    def test_an_empty_scan_set_is_still_skipped(self, tree, tmp_path, monkeypatch):
+        """Control: no entry at all, so nothing failed to be inspected."""
+        _the_scan_set_is(monkeypatch)
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        container = self._graded(scanner, fake, monkeypatch, tree)
+
+        assert container.status == ScannerStatus.SKIPPED, container.raw_results
+        assert fake.calls == []
+        assert scanner.unevaluated_targets == []
+
+    def test_a_scan_set_of_entries_all_outside_the_tree_is_still_skipped(
+        self, tree, tmp_path, monkeypatch
+    ):
+        """Control: entries that are not files of the tree are left out unrecorded, and
+        a run left with nothing because of them is skipped as before. Only an entry
+        ASH could not inspect turns that into a refusal."""
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "evil.txt").write_text("not the tree's\n", encoding="utf-8")
+        _the_scan_set_is(monkeypatch, outside / "evil.txt")
+        scanner = _scanner(tree, tmp_path)
+        fake = FakeGgshield(report_text=NEGATIVE, exit_code=0)
+
+        container = self._graded(scanner, fake, monkeypatch, tree)
+
+        assert container.status == ScannerStatus.SKIPPED, container.raw_results
+        assert fake.calls == []
+        assert scanner.unevaluated_targets == []
 
 
 #: What a hostile repository would plant: a ggshield config that moves the instance
