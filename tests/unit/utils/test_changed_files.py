@@ -38,7 +38,7 @@ from automated_security_helper.schemas.sarif_schema_model import (
     Tool,
     ToolComponent,
 )
-from tests.utils.env_assertions import differing_names
+from tests.utils.env_assertions import differing_names, git_safety_block_names
 from tests.utils.git_fixture import run_git
 
 
@@ -96,7 +96,10 @@ def _assert_ran_the_diff(mock_run: MagicMock, base_ref: str) -> None:
     env = kwargs.get("env")
     copied = env is not None and env is not os.environ
     assert copied, "the diff was not given an explicit copy of the environment"
-    assert differing_names(env, os.environ) == []
+    # The copy ends with git's safety block, as every child's environment does.
+    # The names are narrowed first so that a failure prints names only.
+    changed = differing_names(env, os.environ)
+    assert changed == git_safety_block_names()
 
 
 @pytest.mark.unit

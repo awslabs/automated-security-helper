@@ -13,14 +13,17 @@ checkout inside the new clone. Two settings make git start a program:
 Every command of a delivery is built by ``utils/git_command.git_argv``, which puts
 ``-c core.fsmonitor=false`` and ``-c core.hooksPath=/dev/null`` ahead of the
 subcommand. There they outrank the repository's config, and nothing is written into
-the clone's ``.git/config``.
+the clone's ``.git/config``. The environment of every command carries the same two
+settings as a ``GIT_CONFIG_COUNT`` block (``utils/subprocess_utils.child_environ``),
+which git reads at the precedence of ``-c``, so each setting reaches git twice.
 
 The tests clone a local fixture repository, so ``_GIT_ARGV`` is extended with
 ``protocol.file.allow=always``. It also names an ``init.templateDir`` whose
 ``post-checkout`` hook leaves a marker, so the clone itself has a hook to run.
 After the clone, the fixture sets a repo-local ``core.fsmonitor`` and
 ``core.hooksPath`` in the new clone, for the fetch and the checkout. The controls
-run the same delivery with one of the two options left out and find its marker.
+run the same delivery with one of the two settings left out of both places, the
+``-c`` option and the environment block, and find its marker.
 """
 
 from __future__ import annotations
@@ -164,7 +167,14 @@ def test_a_delivery_runs_no_hook_and_no_fsmonitor(fixture) -> None:
 
 
 def _leave_out(monkeypatch, option) -> None:
-    """Build the delivery's git commands without one of git_argv's two options."""
+    """Build the delivery's git commands without one of the two settings.
+
+    A setting reaches git twice: as the ``-c`` option ``git_argv`` puts ahead of the
+    subcommand, and as an entry of the ``GIT_CONFIG_COUNT`` block that
+    ``subprocess_utils._spawn_env`` writes into the environment of every child. Either
+    one alone keeps git from starting the program, so a control takes the setting out
+    of both.
+    """
     options = list(git_command.GIT_SAFETY_OPTIONS)
     index = next(
         i for i in range(len(options) - 1) if options[i : i + 2] == list(option)
@@ -174,6 +184,10 @@ def _leave_out(monkeypatch, option) -> None:
         "GIT_SAFETY_OPTIONS",
         tuple(options[:index] + options[index + 2 :]),
     )
+    # "core.hooksPath=/dev/null" as the block's entry ("core.hooksPath", "/dev/null").
+    entries = list(git_command.GIT_SAFETY_CONFIG)
+    entries.remove(tuple(option[1].split("=", 1)))
+    monkeypatch.setattr(git_command, "GIT_SAFETY_CONFIG", tuple(entries))
 
 
 def test_without_the_hooks_option_the_hooks_run(fixture, monkeypatch) -> None:

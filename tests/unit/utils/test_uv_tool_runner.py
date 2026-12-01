@@ -26,7 +26,7 @@ from automated_security_helper.utils.uv_tool_runner import (
     get_uv_tool_runner,
     invalidate_tool_version_cache,
 )
-from tests.utils.env_assertions import differing_names
+from tests.utils.env_assertions import differing_names, git_safety_block_names
 from tests.utils.fake_tool_paths import fake_tool_path
 
 pytestmark = pytest.mark.unit
@@ -2876,8 +2876,10 @@ class TestGetUvToolCommand:
             ]
             # An explicit copy of the environment, never None: see
             # utils/process_env.py. Compared by names, so a failure prints no value.
+            # It ends with git's safety block, as every child's environment does.
             assert probe.kwargs["env"] is not None
-            assert differing_names(probe.kwargs["env"], os.environ) == []
+            changed = differing_names(probe.kwargs["env"], os.environ)
+            assert changed == git_safety_block_names()
 
     def test_falls_back_to_direct_binary_when_uv_probe_fails(self, reset_module_caches):
         with (

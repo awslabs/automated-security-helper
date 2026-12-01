@@ -589,6 +589,28 @@ def differing_names(left: Mapping[str, str], right: Mapping[str, str]) -> list[s
     )
 
 
+def git_safety_block_names() -> list[str]:
+    """The names of the ``GIT_CONFIG_COUNT`` block that ends every child's environment.
+
+    ``child_environ`` (``subprocess_utils._spawn_env``) writes git's safety settings
+    into the environment of every child (``utils/git_command.GIT_SAFETY_CONFIG``), so a
+    cell that checks a child got the caller's environment as it was compares what
+    differs and expects exactly these names:
+    ``assert differing_names(env, given) == git_safety_block_names()``. A failure
+    prints names only.
+    """
+    from automated_security_helper.utils.git_command import GIT_SAFETY_CONFIG
+
+    indexes = range(len(GIT_SAFETY_CONFIG))
+    return sorted(
+        [
+            "GIT_CONFIG_COUNT",
+            *(f"GIT_CONFIG_KEY_{index}" for index in indexes),
+            *(f"GIT_CONFIG_VALUE_{index}" for index in indexes),
+        ]
+    )
+
+
 #: The environment's values when this module was first imported, which the
 #: root conftest does as the session starts: a test that removes a variable
 #: (monkeypatch.delenv) and fails while it is removed has that value redacted

@@ -28,7 +28,12 @@ from automated_security_helper.utils.process_env import (
     restore_environ,
     snapshot_environ,
 )
-from tests.utils.env_assertions import differing_names, environ_names, environ_value
+from tests.utils.env_assertions import (
+    differing_names,
+    environ_names,
+    environ_value,
+    git_safety_block_names,
+)
 from tests.utils.helpers import CHILD_TIMEOUT_SECONDS
 
 # The same three variables cdk_nag_wrapper sets around every evaluation.
@@ -152,13 +157,15 @@ def test_spawn_survives_concurrent_environ_mutation(spawn):
 
 def _assert_a_copy_of_the_environment(env) -> None:
     """``env`` is a copy of os.environ: not None, not os.environ itself, and with
-    the same names and values. Each check prints names only when it fails, not the
-    environment (tests/utils/env_assertions.py)."""
+    the same names and values, besides the git safety block every child's environment
+    ends with. Each check prints names only when it fails, not the environment
+    (tests/utils/env_assertions.py)."""
     passed_none = env is None
     assert not passed_none, "the helper passed no environment"
     passed_live = env is os.environ
     assert not passed_live, "the helper passed the live environ, not a copy"
-    assert differing_names(env, os.environ) == []
+    changed = differing_names(env, os.environ)
+    assert changed == git_safety_block_names()
 
 
 @pytest.mark.unit
@@ -203,8 +210,11 @@ class TestSpawnHelpersPassExplicitEnv:
         with patch.object(subprocess_utils, "_run_plain") as mock_run:
             mock_run.return_value = subprocess.CompletedProcess(["x"], 0, "", "")
             subprocess_utils.run_command(["x"], env=explicit)
-        passed_through = mock_run.call_args.kwargs["env"] is explicit
-        assert passed_through, "the explicit env was not passed through unchanged"
+        # Not replaced by a copy of the process environment: the caller's own
+        # entries are as they were, and the git safety block every child's
+        # environment ends with is all that was added.
+        changed = differing_names(mock_run.call_args.kwargs["env"], explicit)
+        assert changed == git_safety_block_names()
 
 
 @pytest.mark.unit
