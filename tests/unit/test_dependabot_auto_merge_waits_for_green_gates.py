@@ -357,13 +357,26 @@ def _run_ok(name: str, required: bool = True) -> dict:
     }
 
 
-def _check(name: str, status: str, conclusion: str | None, required: bool = True):
+def _check(
+    name: str,
+    status: str,
+    conclusion: str | None,
+    required: bool = True,
+    event: str | None = None,
+):
+    """A check run as the decision step's query reads it.
+
+    ``event`` is the event of the workflow run the check run belongs to, which the
+    query reads as ``checkSuite.workflowRun.event``. Without one, ``workflowRun`` is
+    null, which is how GitHub reports a check run that no workflow run owns.
+    """
     return {
         "__typename": "CheckRun",
         "name": name,
         "status": status,
         "conclusion": conclusion,
         "isRequired": required,
+        "checkSuite": {"workflowRun": None if event is None else {"event": event}},
     }
 
 
@@ -629,6 +642,70 @@ def test_a_completion_of_each_soft_gated_workflow_re_arms_the_decision(path):
 
 @needs_jq
 @pytest.mark.parametrize("name", SOFT_GATED_CHECKS)
+@pytest.mark.parametrize("status", ["QUEUED", "IN_PROGRESS"])
+def test_a_pull_request_run_of_those_checks_that_has_not_finished_holds_the_approval(
+    tmp_path, name, status
+):
+    # The completion of that run starts a decision of its own, which reads the head
+    # again, so the hold ends by itself. Without it, the last required workflow to
+    # finish approves the bump and enables auto-merge before this run concludes red.
+    running = _check(name, status, None, required=False, event="pull_request")
+    out = _run(tmp_path, pages=[[_run_ok("build"), running]])
+    assert out["approve"] == "false"
+    assert name in out["_stdout"]
+    # The control: the same run, finished green, holds nothing.
+    done = _check(name, "COMPLETED", "SUCCESS", required=False, event="pull_request")
+    assert _run(tmp_path, pages=[[_run_ok("build"), done]])["approve"] == "true"
+
+
+@needs_jq
+@pytest.mark.parametrize("name", SOFT_GATED_CHECKS)
+@pytest.mark.parametrize("event", ["push", "workflow_dispatch"])
+@pytest.mark.parametrize("status", ["QUEUED", "IN_PROGRESS"])
+def test_a_run_of_those_checks_for_another_event_that_has_not_finished_holds_nothing(
+    tmp_path, name, event, status
+):
+    # The job takes pull_request runs only, so the completion of this run starts no
+    # decision. A hold on it could leave the bump with nothing to approve it.
+    running = _check(name, status, None, required=False, event=event)
+    assert _run(tmp_path, pages=[[_run_ok("build"), running]])["approve"] == "true"
+
+
+@needs_jq
+@pytest.mark.parametrize("name", SOFT_GATED_CHECKS)
+def test_a_failed_run_of_those_checks_for_another_event_still_holds_the_approval(
+    tmp_path, name
+):
+    failed = _check(name, "COMPLETED", "FAILURE", required=False, event="push")
+    out = _run(tmp_path, pages=[[_run_ok("build"), failed]])
+    assert out["approve"] == "false"
+    assert name in out["_stdout"]
+
+
+@needs_jq
+@pytest.mark.parametrize("name", SOFT_GATED_CHECKS)
+def test_a_run_that_has_not_finished_and_names_no_event_holds_the_approval(
+    tmp_path, name
+):
+    # What the query cannot read is held, not let through, so a change in what GitHub
+    # reports can only stop approvals, never grant them.
+    running = _check(name, "IN_PROGRESS", None, required=False)  # workflowRun is null
+    assert _run(tmp_path, pages=[[_run_ok("build"), running]])["approve"] == "false"
+    del running["checkSuite"]  # and the same when the field is missing altogether
+    assert _run(tmp_path, pages=[[_run_ok("build"), running]])["approve"] == "false"
+
+
+@needs_jq
+def test_an_unfinished_run_of_any_other_check_holds_nothing(tmp_path):
+    # The control for the holds above: the soft gate names two checks and no others.
+    other = _check(
+        "informational", "IN_PROGRESS", None, required=False, event="pull_request"
+    )
+    assert _run(tmp_path, pages=[[_run_ok("build"), other]])["approve"] == "true"
+
+
+@needs_jq
+@pytest.mark.parametrize("name", SOFT_GATED_CHECKS)
 def test_a_failed_run_of_a_check_no_ruleset_requires_yet_holds_the_approval(
     tmp_path, name
 ):
@@ -654,7 +731,9 @@ def test_a_failed_run_on_a_later_page_of_contexts_holds_the_approval(tmp_path, n
 def test_a_run_of_those_checks_that_did_not_fail_does_not_hold_the_approval(
     tmp_path, name, conclusion
 ):
-    check = _check(name, "COMPLETED", conclusion, required=False)
+    # The event that holds a run in flight, on a run that has finished: only FAILURE
+    # holds then.
+    check = _check(name, "COMPLETED", conclusion, required=False, event="pull_request")
     assert _run(tmp_path, pages=[[_run_ok("build"), check]])["approve"] == "true"
 
 

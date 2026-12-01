@@ -923,21 +923,24 @@ class TestMeasuring:
         assert "core+x / linux-x86_64-glibc / 3.12" in message, message
         assert "timed out after 300 s" in message, message
 
-    def test_a_timeout_names_the_platform_and_python_it_was_resolving(
+    def test_the_runner_reports_a_timeout_without_naming_a_cell(
         self, script, monkeypatch
     ):
+        # The cell is named once, by the caller: the test named
+        # test_a_runner_that_gives_up_names_the_cell_it_gave_up_on puts it in front of
+        # this text. The runner says what happened to uv and nothing else.
         def hang(argv, **kwargs):
             raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
 
         monkeypatch.setattr(script.subprocess, "run", hang)
         platform = _platforms(script, "linux-aarch64-musl")[0]
-        argv = script.cell_command("uv", platform, "3.12", CUTOFF)
-        with pytest.raises(script.ResolverError) as raised:
-            script.run_uv(argv, "a\n", {})
-        message = str(raised.value)
-        assert "timed out after 300 s" in message, message
-        assert "aarch64-unknown-linux-musl" in message, message
-        assert "3.12" in message, message
+        for argv in (
+            script.cell_command("uv", platform, "3.12", CUTOFF),
+            ["uv", "--version"],
+        ):
+            with pytest.raises(script.ResolverError) as raised:
+                script.run_uv(argv, "a\n", {})
+            assert str(raised.value) == "uv timed out after 300 s", argv
 
     def _requests_cells(self, script, versions, *, broken=None):
         """The ``core`` row's cells for Python 3.12 when the platforms named in
@@ -2323,6 +2326,21 @@ class TestTheWorkflow:
         ]
         assert checkout["with"].get("fetch-depth") == 0, (
             "the checkout is shallow, so the base of a change is not in the clone"
+        )
+
+    def test_the_history_checkout_leaves_the_blobs_out(self):
+        # The changed-files step lists names with `git diff --name-only --no-renames`,
+        # which reads commits and trees and never a file's content, and the steps after
+        # it read the working tree, whose files the checkout still fetches. So the
+        # history is fetched without its blobs.
+        (checkout,) = [
+            step
+            for step in _steps(_workflow()["jobs"]["platform-wheels"])
+            if str(step.get("uses", "")).startswith("actions/checkout@")
+        ]
+        assert checkout["with"].get("filter") == "blob:none", (
+            "the whole history is fetched with every blob in it, for a step that "
+            "reads names only"
         )
 
     def test_pull_requests_check_and_plant_but_never_report_cooldowns(self):
