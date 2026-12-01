@@ -6,12 +6,12 @@
 It declares the strict default (no network, the baseline read-only paths, the results
 directory as the only writable place, the baseline environment allowlist) and one name
 beside it, ``GOWORK``, which needs no grant. ``gosec_go_work`` leaves ``GOWORK`` unset
-or ``off`` in the environment ASH builds for gosec, so the name lets ``GOWORK=off``
-through when the scanned tree has no ``go.work`` of its own and a directory above it
-holds one, and nothing otherwise. Some backends show the go command the directories
-above the tree, so a sandboxed run is told to leave such a ``go.work`` unused, as a
-run without ``--sandbox`` is. Grants for ``GOPATH``, ``GOMODCACHE`` and the Go
-toolchain wait for the sandbox's grant gates, so the sandbox passes no other Go
+or ``off`` in the environment ASH builds for gosec, so the only value the name lets
+through is ``off``: set when the scanned tree has no ``go.work`` of its own and a
+directory above it holds one, or by the operator. Some backends show the go command
+the directories above the tree, so a sandboxed run is told to leave such a ``go.work``
+unused, as a run without ``--sandbox`` is. Grants for ``GOPATH``, ``GOMODCACHE`` and
+the Go toolchain wait for the sandbox's grant gates, so the sandbox passes no other Go
 environment variable.
 
 The policy is built with ``build_scanner_policy``, the function every sandboxed

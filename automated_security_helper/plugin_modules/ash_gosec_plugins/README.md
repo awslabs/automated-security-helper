@@ -30,12 +30,13 @@ This installs the pinned gosec release. It does not install Go. In a run without
 `GONOPROXY` set to `none`, a pattern no module path matches. The `go` command reads
 `$GOROOT/go.env` whatever `GOENV` says, and takes a variable that is unset or empty in
 its environment from that file. ASH sets both lists, so neither is taken from that
-file. By default, a `--sandbox` run gets no Go environment variable and no network.
+file. By default, a `--sandbox` run gets no network and no Go environment variable
+except the `GOWORK=off` that keeps a `go.work` above the scanned tree out of use.
 Either way a scan downloads nothing, online or offline. gosec needs the project's
 module dependencies in the local module
 cache already (run `go mod download` in the module before the scan; a `--sandbox`
-run does not use that cache, because by default it is passed no Go environment
-variable and does not see your home directory) or in a `vendor/`
+run does not use that cache, because by default it is passed neither `GOMODCACHE`
+nor `GOPATH` and does not see your home directory) or in a `vendor/`
 directory (`go mod vendor`); ASH runs neither. A scan in which any package fails to
 load fails, with a message that names both, instead of passing as clean, even when
 gosec reports findings in the packages that did load. A package that fails to load in
@@ -44,9 +45,9 @@ fail the scan, and gosec's map of the errors it recorded is written to
 `gosec.golang-errors.json` beside the report, which the message names. A `go` line
 newer than the installed Go needs that Go installed. In a run without `--sandbox`,
 `go env -w` settings are not read, so a `GOMODCACHE` or `GOPATH` set only that way has
-to be set in the environment instead. In a run without `--sandbox`, a `go.work` in a
-directory above the scanned tree is not used: when the tree has no `go.work` of its
-own, ASH runs the `go` command with `GOWORK=off`.
+to be set in the environment instead. A `go.work` in a directory above the scanned
+tree is not used, with `--sandbox` or without: when the tree has no `go.work` of its
+own and a directory above it holds one, ASH runs the `go` command with `GOWORK=off`.
 
 ## Configuration
 

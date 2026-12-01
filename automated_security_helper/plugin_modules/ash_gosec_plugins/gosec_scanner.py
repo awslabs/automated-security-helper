@@ -130,9 +130,9 @@ Links leaving the tree
       path (``_names_module_directories``). So it does when the target has no
       ``go.mod`` at its root and the nearest ``go.mod`` above it, whose module the
       target's packages then belong to, holds such a ``replace``
-      (``_enclosing_go_mod``); the refusal then names that file. In a run without
-      ``--sandbox``, a ``go.work`` above the target is not used at all (see
-      "Offline"). A ``go.mod`` is read as text, only
+      (``_enclosing_go_mod``); the refusal then names that file. A ``go.work`` above
+      the target is not used at all, with ``--sandbox`` or without (see "Offline"). A
+      ``go.mod`` is read as text, only
       where it is a regular file and not a link, and up to ``_GO_MOD_READ_LIMIT``
       bytes; one that cannot be read, is longer, is not UTF-8 or is a link counts as
       holding such a ``replace``, since ASH refuses rather than guesses (a ``go.mod``
@@ -167,18 +167,18 @@ Offline
     ``GOTOOLCHAIN=local`` and ``GOENV=off``, with ``GOPRIVATE`` and ``GONOPROXY`` set
     to ``none``, a pattern no module path matches, so that neither list is taken from
     ``$GOROOT/go.env``, every other variable kept, and names compared in upper case.
-    A sandboxed run is covered under "Sandbox" below: by default it is passed no Go
-    environment variable and has no network. So either way a scan downloads nothing,
-    online or offline. In a run without ``--sandbox``, ``gosec_go_work`` then keeps
-    the go command from using a ``go.work`` above the target, whose ``use`` lines
-    name directories outside it: when the target has no ``go.work`` of its own and a
-    directory above it holds one, ``GOWORK=off`` is set, and an operator's ``GOWORK``
-    is removed unless it is ``off``.
+    A sandboxed run is covered under "Sandbox" below: by default it is passed no
+    network and no Go environment variable except ``GOWORK=off``. So either way a scan
+    downloads nothing, online or offline. ``gosec_go_work`` then keeps the go command
+    from using a ``go.work`` above the target, whose ``use`` lines name directories
+    outside it, with ``--sandbox`` or without: when the target has no ``go.work`` of
+    its own and a directory above it holds one, ``GOWORK=off`` is set, and an
+    operator's ``GOWORK`` is removed unless it is ``off``.
 
     The module dependencies have to be in the local module cache already (run
     ``go mod download`` in the module before the scan; a ``--sandbox`` run does not use
-    that cache, because by default it is passed no Go environment variable and does
-    not see your home directory) or vendored
+    that cache, because by default it is passed neither ``GOMODCACHE`` nor ``GOPATH``
+    and does not see your home directory) or vendored
     (``go mod vendor``); ASH runs neither. Where they are not, the packages fail to
     load and the scan fails with a message that names both remedies; it is never a
     clean scan. gosec scans the packages that did load and its SARIF does not say which
@@ -214,12 +214,18 @@ Offline
     setting to the operator.
 
 Sandbox
-    The strict default (no network, baseline environment). The sandbox gives gosec no
-    network and, by default, none of the Go environment variables, so the environment
-    ``gosec_environment`` builds and the ``GOWORK`` that ``gosec_go_work`` sets reach
-    the go command in a run that is not sandboxed only, and the declaration stays as
-    it is. Grants for ``GOPATH``, ``GOMODCACHE`` and the Go toolchain wait for the
-    sandbox grant gates.
+    The strict default (no network, the baseline read-only paths and environment) and
+    one name beside it, ``GOWORK``, which needs no grant. ``gosec_go_work`` leaves
+    ``GOWORK`` unset or ``off`` in the environment ASH builds, so the only value a
+    sandboxed run is passed is ``GOWORK=off``: set when the target has no ``go.work``
+    of its own and a directory above it holds one, or by the operator. Some backends
+    show the go command the directories above the target, so a sandboxed run is told
+    to leave such a ``go.work`` unused, as a run without ``--sandbox`` is. The
+    sandbox's environment allowlist passes no other Go variable, so an operator's
+    ``GOPATH`` and ``GOMODCACHE`` are not passed on, and the sandboxed run does not
+    see the home directory: the module cache a ``go mod download`` filled is not the
+    one it reads. Grants for ``GOPATH``, ``GOMODCACHE`` and the Go toolchain wait for
+    the sandbox grant gates.
 """
 
 from __future__ import annotations
@@ -661,16 +667,17 @@ GOLANG_ERRORS_FILE_NAME = "gosec.golang-errors.json"
 LOAD_REMEDIES = (
     "In a run without --sandbox, ASH runs the go command with GOPROXY=off and "
     "GOTOOLCHAIN=local and reads no `go env -w` settings (GOENV=off); by default, a "
-    "--sandbox run gets no Go environment variable and no network. Either way the "
-    "module dependencies must already be in the module cache (run `go mod download` "
-    "in the module before the scan; a --sandbox run does not use that cache, because "
-    "by default it is passed no Go environment variable and does not see your home "
-    "directory) or vendored (`go mod vendor`). A `go` line in go.mod that is newer "
-    "than the installed Go needs that Go installed. In a run without --sandbox, a "
-    "GOMODCACHE or GOPATH set only with `go env -w` must be set in the environment "
-    "instead, and a go.work above the scanned tree is not used (GOWORK=off), so a "
-    "module only that go.work names loads only when ASH scans the directory that "
-    "holds it"
+    "--sandbox run gets no network and no Go environment variable except the "
+    "GOWORK=off that keeps a go.work above the scanned tree out of use. Either way "
+    "the module dependencies must already be in the module cache (run `go mod "
+    "download` in the module before the scan; a --sandbox run does not use that "
+    "cache, because by default it is passed neither GOMODCACHE nor GOPATH and does "
+    "not see your home directory) or vendored (`go mod vendor`). A `go` line in "
+    "go.mod that is newer than the installed Go needs that Go installed. In a run "
+    "without --sandbox, a GOMODCACHE or GOPATH set only with `go env -w` must be "
+    "set in the environment instead. With --sandbox or without, a go.work above "
+    "the scanned tree is not used (GOWORK=off), so a module only that go.work names "
+    "loads only when ASH scans the directory that holds it"
 )
 
 
@@ -1029,8 +1036,14 @@ class GosecScanner(ScannerPluginBase[GosecScannerConfig]):
     )
 
     success_exit_codes: ClassVar[Set[int]] = SUCCESS_EXIT_CODES
-    # The strict default; see "Sandbox" in the module docstring.
-    sandbox_requirements: ClassVar[SandboxRequirements] = SandboxRequirements()
+    sandbox_requirements: ClassVar[SandboxRequirements] = SandboxRequirements(
+        # How a sandboxed go command is told to leave a go.work above the scanned
+        # tree unused, as in a run without --sandbox: gosec_go_work leaves GOWORK
+        # unset or off in the environment ASH builds, and some backends show the go
+        # command the directories above the tree. The declaration names no other Go
+        # variable (see "Sandbox" in the module docstring).
+        env_names=(GOWORK,),
+    )
 
     # gosec's stderr can quote the scanned source, and the scanner executor copies
     # errors into the scan's results: the base class keeps the stream out of both and
