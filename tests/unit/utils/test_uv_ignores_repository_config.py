@@ -1208,6 +1208,21 @@ def _assert_guarded(runs: List[dict], src: Path, tool: str):
         assert "UV_PYTHON" not in _effective(run["env"]), argv
 
 
+@pytest.mark.parametrize(
+    "argv, requested",
+    [
+        pytest.param(["uv", "tool", "run", "--python", "3.8", "x"], ["3.8"], id="long"),
+        pytest.param(["uv", "tool", "run", "--python=3.8", "x"], ["3.8"], id="equals"),
+        pytest.param(["uv", "tool", "run", "-p", "3.8", "x"], ["3.8"], id="short"),
+        # Control: a command that asks for no interpreter carries no request.
+        pytest.param(["uv", "tool", "run", "x"], [], id="none"),
+    ],
+)
+@pytest.mark.unit
+def test_every_spelling_of_an_interpreter_request_is_read(argv, requested):
+    assert _python_requests(argv) == requested
+
+
 def _plugin_context(src: Path, tmp_path: Path):
     from automated_security_helper.base.plugin_context import PluginContext
     from automated_security_helper.config.ash_config import AshConfig
