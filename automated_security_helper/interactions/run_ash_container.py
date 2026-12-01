@@ -1145,10 +1145,6 @@ def _resolve_runner_engine(
     )
 
 
-#: The build engine that is buildah, held here as the table below holds the others:
-#: the member the module was loaded with, whatever a test puts in its place.
-_BUILDAH_ENGINE = BuildEngine.BUILDAH
-
 #: The container runner that runs the scan in an image buildah built. buildah and
 #: podman read one containers/storage, so podman has the image with no copy. A run
 #: engine that is not podman needs the image handed over to it, which this module does
@@ -1190,7 +1186,7 @@ def _buildah_run_engine_refusal(run_engine: str) -> Tuple[int, str] | None:
     )
 
 
-def _named_run_engine_refusal(
+def named_run_engine_refusal(
     build_engine: BuildEngine | str | None, oci_runner: str | None, run: bool
 ) -> Tuple[int, str] | None:
     """:func:`_buildah_run_engine_refusal` for a run engine the caller named.
@@ -1199,6 +1195,10 @@ def _named_run_engine_refusal(
     that it can judge; one the usual order finds is judged after the lookup
     (``run_ash_container``). A value that names no build engine is not refused here
     (:func:`build_engine_refusal` refuses it).
+
+    It reads no host input, so ``run_ash_scan`` asks it beside
+    :func:`build_engine_refusal`, ahead of everything that clears the previous run's
+    output, whether or not the host's user and group IDs can be read.
     """
     if not (run and oci_runner):
         return None
@@ -1206,9 +1206,35 @@ def _named_run_engine_refusal(
         kind = BuildEngine(build_engine)
     except ValueError:
         return None
-    if kind != _BUILDAH_ENGINE:
+    if kind != BuildEngine.BUILDAH:
         return None
     return _buildah_run_engine_refusal(oci_runner)
+
+
+def run_engine_to_look_for(
+    build_engine: BuildEngine | str | None, oci_runner: str | None, *, build: bool
+) -> str | None:
+    """The runner a call looks for first: a name, or None for the usual order.
+
+    The runner the caller named, when it named one. With none named, a call that
+    builds with buildah looks for podman first, because buildah and podman read one
+    containers/storage (:func:`_resolve_buildah_engine`); every other call takes the
+    usual order (``_OCI_RUNNER_CANDIDATES``). A value that names no build engine is the
+    usual order too, and :func:`build_engine_refusal` refuses it.
+
+    The leftover sweep asks this, so that it looks for a stranded container through the
+    runtime the run starts it in: a leftover is removed only through the runtime that
+    recorded it, and a sweep through another runtime leaves it standing.
+    """
+    if oci_runner:
+        return oci_runner
+    try:
+        kind = BuildEngine(build_engine)
+    except ValueError:
+        return None
+    if build and kind == BuildEngine.BUILDAH:
+        return _BUILDAH_RUN_ENGINE
+    return None
 
 
 def _resolve_buildah_engine(
@@ -1230,7 +1256,8 @@ def _resolve_buildah_engine(
       and podman read one containers/storage, so podman has the image with no copy.
       The usual order (``_OCI_RUNNER_CANDIDATES``) follows when podman is not
       installed. Which runner may run the scan is not judged here
-      (:func:`_buildah_run_engine_refusal`).
+      (:func:`_buildah_run_engine_refusal`). The runner looked for first is
+      :func:`run_engine_to_look_for`'s answer.
     - A call that does not build has no build engine, and finds its runner as it does
       without one.
     """
@@ -1241,13 +1268,15 @@ def _resolve_buildah_engine(
             raise RuntimeError(_buildah_missing_message())
     run_path: str | None = None
     if run:
-        if build and not oci_runner:
+        first = run_engine_to_look_for(kind, oci_runner, build=build)
+        if first is None or first == oci_runner:
+            run_path = _resolve_oci_runner(oci_runner)
+        else:
+            # No runner was named: podman first, the usual order when it is not there.
             try:
-                run_path = _resolve_oci_runner(_BUILDAH_RUN_ENGINE)
+                run_path = _resolve_oci_runner(first)
             except RuntimeError:
                 run_path = _resolve_oci_runner(oci_runner)
-        else:
-            run_path = _resolve_oci_runner(oci_runner)
     return ResolvedEngines(build_path=build_path, build_kind=kind, run_path=run_path)
 
 
@@ -1257,7 +1286,7 @@ def _resolve_buildah_engine(
 #: (:func:`build_engine_refusal`), never started as another engine.
 _ENGINE_RESOLVERS: Dict[BuildEngine, Callable[..., ResolvedEngines]] = {
     BuildEngine.RUNNER: _resolve_runner_engine,
-    _BUILDAH_ENGINE: _resolve_buildah_engine,
+    BuildEngine.BUILDAH: _resolve_buildah_engine,
 }
 
 
@@ -1268,8 +1297,8 @@ def build_engine_refusal(build_engine: BuildEngine | str) -> Tuple[int, str] | N
     to start, are refused with exit 3, as the other inputs that cannot be used are.
     The message names the value. ``run_ash_scan`` checks this before it clears the
     previous run's output, so a refused scan leaves that output as it was.
-    ``run_ash_container`` refuses the same values for a caller that reaches it
-    directly (:func:`_resolve_engines`).
+    ``run_ash_container`` asks it first of all, for a caller that reaches it
+    directly, and before it reads the host's user and group IDs.
     """
     try:
         kind = BuildEngine(build_engine)
@@ -1303,7 +1332,10 @@ def _resolve_engines(
     Raises:
         ValueError: When ``build_engine`` names no build engine, or one with no entry
             in ``_ENGINE_RESOLVERS`` (:func:`build_engine_refusal`). It is raised
-            before any program is looked up.
+            before any program is looked up. ``run_ash_container`` has refused such a
+            value before it gets here, so this guard is for a caller of this function
+            alone, and a ``ValueError`` from anywhere else is not read as that
+            refusal.
         RuntimeError: When no container runner is found.
     """
     refusal = build_engine_refusal(build_engine)
@@ -1427,12 +1459,20 @@ def oci_wrapper_refusal() -> tuple[int, str] | None:
 
 
 def sweep_leftovers_before_run(oci_runner: str | None) -> List[str]:
-    """Remove the containers an earlier run left behind, resolving the runtime as a run does.
+    """Remove the containers an earlier run left behind, through the runtime this run uses.
 
     The scan entry point calls this before it clears the previous run's declared
     outputs: a container that survived a die-now can write a declared output
     after that clear and before the read, and the run would vouch for those
     bytes. A host with no runtime has nothing to remove and is not an error.
+
+    ``oci_runner`` names the runtime the run starts its container in, or is None
+    for the usual order (``_OCI_RUNNER_CANDIDATES``). A caller that takes a build
+    engine asks :func:`run_engine_to_look_for` for it: a buildah run starts its
+    container in podman, not in the first runtime the usual order finds. That
+    matters because a leftover is removed only through the runtime that recorded it
+    (``container_leftovers``), so a sweep through another runtime leaves it standing,
+    and it can still write a declared output after the clear.
 
     The runtime is looked for only once there is a record to act on, so a host
     with none starts nothing and logs nothing. The whole step is best effort:
@@ -2126,9 +2166,14 @@ def _build_image(
     the container runner under the default build engine. What the layer cache and
     the base image handoff do is decided from its name. ``build_engine`` is the
     engine it belongs to: buildah builds with ``--layers``, because its layer cache
-    is off unless asked for and the daily ``BUILD_DATE_EPOCH`` assumes one, and has
-    no buildx, Actions cache or build context (the guards of the two helpers below
-    read its name).
+    is off unless asked for and the daily ``BUILD_DATE_EPOCH`` assumes one, and with
+    ``--pull=missing``, so the base image is asked of a registry only when the store
+    does not hold it. The pull policy is named because the default of
+    ``buildah build --pull`` differs between releases (older ones pull when the image
+    is missing or newer in the registry, current ones only when it is missing), and
+    the image a build starts from should not depend on the release. It has no
+    buildx, Actions cache or build context (the guards of the two helpers below read
+    its name).
 
     Raises:
         CalledProcessError: On non-zero exit from the build command.
@@ -2154,8 +2199,8 @@ def _build_image(
         ]
     else:
         build_cmd = [*oci_command_prefix, resolved_oci_runner, "build"]
-        if build_engine == _BUILDAH_ENGINE:
-            build_cmd.append("--layers")
+        if build_engine == BuildEngine.BUILDAH:
+            build_cmd.extend(["--layers", "--pull=missing"])
     build_cmd.extend(cache_args)
     build_cmd.extend(
         _ash_build_args(
@@ -2330,7 +2375,7 @@ def _build_custom_image(
         )
 
     custom_build_cmd = [*oci_command_prefix, resolved_oci_runner, "build"]
-    if build_engine == _BUILDAH_ENGINE:
+    if build_engine == BuildEngine.BUILDAH:
         custom_build_cmd.extend(["--layers", "--pull=missing"])
     custom_build_cmd.extend(
         [
@@ -3884,7 +3929,7 @@ def container_build_refusal(
     stage with a UID or GID of 0 (exit 3, see
     :func:`_non_root_stage_uid_refusal`), or the buildah build engine with a run
     engine other than podman named by ``oci_runner`` and a run asked for (exit 3,
-    :func:`_buildah_run_engine_refusal`). ``run_ash_container`` checks these before
+    :func:`named_run_engine_refusal`). ``run_ash_container`` checks these before
     anything else; ``run_ash_scan`` checks them before it clears the previous run's
     output, so a refused scan leaves that output as it was. None when the inputs
     can be used. The revision ASH derives from its own installation, when none is
@@ -3894,7 +3939,10 @@ def container_build_refusal(
     ``build_engine``, ``oci_runner`` and ``run`` default to no engine, no named
     runner and a run, which refuse nothing: a caller that does not pass them asks
     nothing of the engine. A value of ``build_engine`` that names no engine is not
-    refused here (:func:`build_engine_refusal`).
+    refused here (:func:`build_engine_refusal`). ``run_ash_scan`` does not pass them:
+    this function needs the host's user and group IDs, which it skips the build
+    inputs without when they cannot be read, and the run engine refusal needs none,
+    so the scan asks :func:`named_run_engine_refusal` itself, ahead of this.
     """
     for label, value in (("UID", container_uid), ("GID", container_gid)):
         # 0-9 only: str.isdigit also accepts digits such as "²" or "٠", which
@@ -3919,7 +3967,7 @@ def container_build_refusal(
         )
         if refusal is not None:
             return 3, refusal
-        engine_refusal = _named_run_engine_refusal(build_engine, oci_runner, run)
+        engine_refusal = named_run_engine_refusal(build_engine, oci_runner, run)
         if engine_refusal is not None:
             return engine_refusal
     return None
@@ -5729,13 +5777,14 @@ def run_ash_container(
         oci_runner: Use the specified OCI runner instead of docker to run the containerized tools
         build_engine: The program that builds the image. ``runner``, the default, is
             the OCI runner, which also runs the scan in the image. ``buildah`` builds
-            with ``buildah build --layers`` and runs nothing: the scan runs in podman
-            (tried first when no ``oci_runner`` is named), which is asked whether it
-            holds the image before the run, and a run engine other than podman is
-            refused with exit 3 before anything is built. buildah missing from PATH
-            is exit 1. With ``build=False`` the build engine is ignored. A value that
-            names no :class:`BuildEngine` is refused with exit 3, before any program
-            is looked up (:func:`build_engine_refusal`).
+            with ``buildah build --layers --pull=missing`` and runs nothing: the scan
+            runs in podman (tried first when no ``oci_runner`` is named), which is
+            asked whether it holds the image before the run, and a run engine other
+            than podman is refused with exit 3 before anything is built. buildah
+            missing from PATH is exit 1. With ``build=False`` the build engine is
+            ignored. A value that names no :class:`BuildEngine` is refused with exit
+            3, first of all and before any program is looked up
+            (:func:`build_engine_refusal`).
         build_target: The image stage to build and run. None means ``non-root``;
             CI environment variables do not change it (see _resolve_build_target).
         offline: Build ASH for offline execution
@@ -5789,6 +5838,20 @@ def run_ash_container(
         custom_build_arg = []
     if ash_plugin_modules is None:
         ash_plugin_modules = []
+
+    # A build engine that names none, or none with code to start it, is refused first
+    # of all, with the exit code the refusal carries, as run_ash_scan refuses it before
+    # it clears the previous run's output. It needs no host IDs and no program, so
+    # unreadable host IDs (exit 1 below) cannot give the same bad value another code.
+    engine_refusal = build_engine_refusal(build_engine)
+    if engine_refusal is not None:
+        code, message = engine_refusal
+        secho(message, fg=typer.colors.RED)
+        return _not_started(
+            create_completed_process(
+                args=[], returncode=code, stdout="", stderr=message
+            )
+        )
 
     # Before any build: a scan that cannot be given its config, or whose paths the
     # runner cannot mount, is not worth one. These are the inputs the run phase
@@ -5867,18 +5930,13 @@ def run_ash_container(
     # Resolve the programs this call starts: with the default build engine, the OCI
     # runner, which builds the image and runs the scan in it. Looked up here, after
     # every refusal above that needs no program, and once for the whole call.
+    #
+    # A build engine that names none was refused first of all (build_engine_refusal),
+    # so the ValueError _resolve_engines raises for one is an internal guard here and
+    # is not caught: a ValueError from anywhere else in the lookup must not be read as
+    # that refusal.
     try:
         engines = _resolve_engines(build_engine, oci_runner, build=build, run=run)
-    except ValueError as e:
-        # A build engine that names none, or none with code to start it, is refused
-        # like the inputs above, with exit 3, so that a caller that reaches this
-        # function directly gets a result rather than an exception.
-        # run_ash_scan refuses the same value earlier still, before it clears the
-        # previous run's output (build_engine_refusal).
-        secho(str(e), fg=typer.colors.RED)
-        return _not_started(
-            create_completed_process(args=[], returncode=3, stdout="", stderr=str(e))
-        )
     except RuntimeError as e:
         secho(str(e), fg=typer.colors.RED)
         return _not_started(
@@ -5888,7 +5946,7 @@ def run_ash_container(
     # A scan that buildah's image is handed to runs in podman only. A runner the
     # caller named was refused with the other inputs above; the one the usual order
     # found is known only now, and is refused here, before anything is built.
-    if build and run and engines.build_kind == _BUILDAH_ENGINE:
+    if build and run and engines.build_kind == BuildEngine.BUILDAH:
         engine_refusal = _buildah_run_engine_refusal(engines.run_program)
         if engine_refusal is not None:
             code, message = engine_refusal
@@ -6154,7 +6212,7 @@ def run_ash_container(
         # The one question that says podman can see it is asked now, before the run
         # starts, with the wrapper the build ran with, and the name the run will take:
         # the custom image when there is one.
-        if run and engines.build_kind == _BUILDAH_ENGINE:
+        if run and engines.build_kind == BuildEngine.BUILDAH:
             with subprocess_utils._spawn_values(build_hidden):
                 handoff_failure = _image_handoff_failure(
                     oci_command_prefix,

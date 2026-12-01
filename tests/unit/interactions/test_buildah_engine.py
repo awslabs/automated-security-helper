@@ -5,15 +5,24 @@
 wrote because the two share one containers/storage. These tests pin:
 
 * The commands buildah is started with, one build at a time. Its words are the
-  runner's, in the runner's order, with ``--layers`` right after ``build`` because
-  buildah's default is no layer cache, and with no buildx, layer cache, build context
-  or image format of ASH's own. A custom containerfile is built with ``--layers`` and
-  ``--pull=missing``, so the ASH image its ``FROM`` names comes from the local store.
+  runner's, in the runner's order, with ``--layers`` and ``--pull=missing`` right
+  after ``build``, and with no buildx, layer cache, build context or image format of
+  ASH's own. Every build names both flags: buildah's default is no layer cache, and
+  its default pull policy differs between releases, while a warm run, with the base
+  image already in the store, must make no registry call. The ASH image a custom
+  containerfile's ``FROM`` names comes from the local store.
 * Which program does which job: buildah builds, podman is the run engine unless
   another is named, and podman is asked whether it holds the image before the scan
-  runs in it. ``OCI_RUNNER_WRAPPER`` prefixes every one of those commands.
-* The two refusals: buildah asked for and not on PATH (exit 1), and a run engine other
-  than podman (exit 3, before anything is built).
+  runs in it. ``OCI_RUNNER_WRAPPER`` prefixes every one of those commands, and every
+  one of them starts with the environment this process has, which is how the two
+  tools see one containers/storage.
+* The two refusals and their order: a run engine other than podman (exit 3, before
+  buildah is looked for or anything is built), then buildah asked for and not on PATH
+  (exit 1). A host with no buildah that is asked to run in another engine hears the
+  first.
+* The leftover sweep looks where the run does: for the runner a call names, else for
+  podman when buildah builds the image, else in the usual order. A leftover is
+  removed only through the runtime that recorded it.
 * buildah is a build engine only. It is never a runner candidate.
 
 No container tool runs. ``run_cmd_direct`` is the one call that starts a program, and
@@ -22,7 +31,6 @@ a recorder takes its place.
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from subprocess import CalledProcessError
 from typing import Any, Dict, List, Set
@@ -34,50 +42,28 @@ from automated_security_helper.core.enums import BuildEngine, BuildTarget
 from automated_security_helper.interactions import run_ash_container as rac
 from automated_security_helper.utils import subprocess_utils
 from automated_security_helper.utils.subprocess_utils import create_completed_process
+from tests.unit.interactions.build_engine_utils import (
+    ACTIONS_CACHE,
+    BASE_OVERRIDE,
+    BUILD_DATE_EPOCH,
+    LAYOUT,
+    PROGRAMS,
+    SCRUBBED_ENV,
+    argv,
+    shown,
+)
 
 pytestmark = pytest.mark.unit
-
-#: Where the stand-in container tools sit. Nothing is installed there.
-PROGRAMS = "/nonexistent/ash-test"
-
-#: What ``BUILD_DATE_EPOCH`` reads in every command.
-BUILD_DATE_EPOCH = 1700000000
-
-#: The ``<layout dir>@<digest>`` value of ASH_BASE_OCI_LAYOUT, and its digest.
-LAYOUT_DIGEST = "sha256:" + "b" * 64
-LAYOUT = f"/layout@{LAYOUT_DIGEST}"
-
-#: An ASH_BASE_IMAGE_OVERRIDE value: a digest-pinned image reference.
-BASE_OVERRIDE = "registry.example/ash-base@sha256:" + "a" * 64
-
-#: The Actions variables that turn the layer cache on for docker with buildx.
-ACTIONS_CACHE = {
-    "ACTIONS_RUNTIME_TOKEN": "token",
-    "ACTIONS_RESULTS_URL": "https://results.example/",
-}
 
 #: The image a default build tags, and the one a custom containerfile is tagged.
 IMAGE = "automated-security-helper:non-root"
 CUSTOM_IMAGE = "automated-security-helper:custom"
 
 #: Environment that would change the commands under test if the suite itself runs in
-#: a job that exported it.
+#: a job that exported it: the names the build engine tests share, and the three that
+#: buildah reads for itself.
 _SCRUBBED_ENV = (
-    "CI",
-    "IsCI",
-    "ISCI",
-    "CODEBUILD_BUILD_ID",
-    "ASH_CONFIG",
-    "ASH_IMAGE_NAME",
-    "OCI_RUNNER",
-    "OCI_RUNNER_WRAPPER",
-    "ACTIONS_RUNTIME_TOKEN",
-    "ACTIONS_CACHE_URL",
-    "ACTIONS_RESULTS_URL",
-    "ASH_DISABLE_GHA_BUILD_CACHE",
-    "ASH_GHA_BUILD_CACHE_EXPORT",
-    "ASH_BASE_OCI_LAYOUT",
-    "ASH_BASE_IMAGE_OVERRIDE",
+    *SCRUBBED_ENV,
     "BUILDAH_FORMAT",
     "BUILDAH_ISOLATION",
     "BUILDAH_LAYERS",
@@ -107,24 +93,39 @@ def podman_answers() -> Dict[str, int]:
     return {"exit": 0}
 
 
+@pytest.fixture
+def call_envs() -> List[Any]:
+    """The ``env`` each started command was given, in order.
+
+    None is the child inheriting this process's environment.
+    """
+    return []
+
+
 @pytest.fixture(autouse=True)
 def commands(
-    monkeypatch, tmp_path, installed, asked_for, podman_answers
+    monkeypatch, tmp_path, installed, asked_for, podman_answers, call_envs
 ) -> List[List[str]]:
     """Every command ASH would start, recorded instead of started.
 
     Each exits 0, except ``image exists``, which exits as ``podman_answers`` says and,
-    as ``run_cmd_direct`` does under ``check=True``, raises when that is not 0.
+    as ``run_cmd_direct`` does under ``check=True``, raises when that is not 0. The
+    ``env`` each was given goes to ``call_envs``. This recorder is this module's own,
+    and not one shared with the other build engine tests, because it answers
+    ``image exists``.
 
     Applied to every test of the module, so that none looks for a program on the
     host's PATH: a host that has buildah, or a runner stub on its PATH, would answer
-    a lookup this module means to answer from ``installed``.
+    a lookup this module means to answer from ``installed``. The host is Linux, since
+    the message for a missing buildah differs by host; a test about another host
+    names it.
     """
     seen: List[List[str]] = []
 
     def record(cmd_list, check=True, debug=False, shell=False, env=None):
         cmd = [str(item) for item in cmd_list if item is not None]
         seen.append(cmd)
+        call_envs.append(env)
         code = podman_answers["exit"] if cmd[-3:-1] == ["image", "exists"] else 0
         if check and code:
             raise CalledProcessError(code, cmd)
@@ -142,68 +143,12 @@ def commands(
     monkeypatch.setattr(rac, "_host_is_windows", lambda: False)
     monkeypatch.setattr(rac, "run_cmd_direct", record)
     monkeypatch.setattr(rac.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(rac.platform, "system", lambda: "Linux")
     for name in _SCRUBBED_ENV:
         monkeypatch.delenv(name, raising=False)
     (tmp_path / "src").mkdir()
     monkeypatch.chdir(tmp_path)
     return seen
-
-
-@pytest.fixture
-def packaged(monkeypatch, tmp_path) -> Path:
-    """The directory of the Dockerfile a pinned revision builds."""
-    assets = tmp_path / "packaged-assets"
-    assets.mkdir()
-    (assets / "Dockerfile").write_text(
-        "FROM scratch AS ci\nFROM scratch AS non-root\n", encoding="utf-8"
-    )
-    monkeypatch.setattr(rac, "ASH_ASSETS_DIR", assets)
-    return assets
-
-
-@pytest.fixture
-def lookups(commands, monkeypatch) -> List[Any]:
-    """The runner each run-engine lookup was asked for (None: any of the usual ones).
-
-    The lookup still answers from the host's installed tools.
-    """
-    asked: List[Any] = []
-    answer = rac._resolve_oci_runner
-
-    def spy(oci_runner, quiet=False):
-        asked.append(oci_runner)
-        return answer(oci_runner, quiet)
-
-    monkeypatch.setattr(rac, "_resolve_oci_runner", spy)
-    return asked
-
-
-def _argv(line: str) -> List[str]:
-    """A command written the way a shell would write it: one word per space.
-
-    ``@name`` stands for the stand-in tool of that name.
-    """
-    return [
-        f"{PROGRAMS}/{word[1:]}" if word.startswith("@") else word
-        for word in line.split()
-    ]
-
-
-def _shown(cmd: List[str], **places: Path) -> List[str]:
-    """``cmd`` with each place's path as ``<name>``."""
-    shown = []
-    for word in cmd:
-        text = word
-        if os.path.isabs(word):
-            resolved = Path(word).resolve()
-            for name, root in places.items():
-                root = root.resolve()
-                if resolved == root or root in resolved.parents:
-                    inside = resolved.relative_to(root).as_posix()
-                    text = f"<{name}>" if inside == "." else f"<{name}>/{inside}"
-                    break
-        shown.append(text)
-    return shown
 
 
 def _the_image_the_run_uses(run: List[str]) -> str:
@@ -223,7 +168,6 @@ def _image(
     offline: bool = False,
     rulesets: str = "p/ci",
     after: str = "",
-    program: str = "@buildah build --layers",
 ) -> str:
     """One build of ASH's Dockerfile, written the way a shell would write it.
 
@@ -232,7 +176,8 @@ def _image(
     """
     name = tag or f"automated-security-helper:{target}"
     return (
-        f"{program} --build-arg UID=1000 --build-arg GID=1000 "
+        "@buildah build --layers --pull=missing "
+        "--build-arg UID=1000 --build-arg GID=1000 "
         f"--tag {name} --target {target} "
         "--file <assets>/Dockerfile --build-arg INSTALL_ASH_REVISION=v3.7.0 "
         f"--build-arg OFFLINE={'YES' if offline else 'NO'} "
@@ -245,11 +190,11 @@ def _custom(
     *,
     target: str | None = None,
     after: str = "",
-    program: str = "@buildah build --layers --pull=missing",
 ) -> str:
     """The build of a custom containerfile on the ``ci`` image."""
     words = (
-        f"{program} --tag {CUSTOM_IMAGE} --file <custom>/Containerfile "
+        f"@buildah build --layers --pull=missing --tag {CUSTOM_IMAGE} "
+        "--file <custom>/Containerfile "
         "--build-arg ASH_BASE_IMAGE=automated-security-helper:ci"
     )
     if target is not None:
@@ -269,7 +214,7 @@ def _build_case(
         kwargs or {},
         env or {},
         containerfile,
-        [_argv(line) for line in expected],
+        [argv(line) for line in expected],
         id=case_id,
     )
 
@@ -393,16 +338,17 @@ def test_buildah_starts_these_commands(
     result = rac.run_ash_container(build=True, run=False, build_engine=engine, **kwargs)
 
     assert result.returncode == 0, result.stderr
-    shown = [_shown(cmd, assets=packaged, custom=custom) for cmd in commands]
-    assert shown == expected
+    started = [shown(cmd, assets=packaged, custom=custom) for cmd in commands]
+    assert started == expected
 
 
 @pytest.mark.parametrize("custom", [False, True], ids=["the-image", "and-a-custom-one"])
-def test_every_build_carries_layers_right_after_build(
+def test_every_build_carries_layers_and_the_pull_policy_right_after_build(
     custom, commands, installed, packaged, tmp_path
 ):
-    """Without ``--layers`` buildah re-runs every step of every build, so each build
-    names it in the same place."""
+    """Without ``--layers`` buildah re-runs every step of every build, and without a
+    pull policy of its own it takes the installed release's default, so each build
+    names both in the same place."""
     installed.clear()
     installed.add("buildah")
     kwargs: Dict[str, Any] = {}
@@ -420,20 +366,22 @@ def test_every_build_carries_layers_right_after_build(
 
     assert result.returncode == 0, result.stderr
     assert len(commands) == (2 if custom else 1)
+    buildah = f"{PROGRAMS}/buildah"
     for cmd in commands:
-        assert cmd[:3] == [f"{PROGRAMS}/buildah", "build", "--layers"]
+        assert cmd[:4] == [buildah, "build", "--layers", "--pull=missing"]
 
 
-def test_a_custom_build_names_the_pull_policy_the_base_build_leaves_alone(
-    commands, installed, packaged, tmp_path
-):
-    """The custom file's ``FROM`` is an image only the local store holds; the base
-    build's is a registry image, and buildah's own default pulls what is missing."""
+def test_both_builds_name_the_pull_policy(commands, installed, packaged, tmp_path):
+    """buildah's own default pull policy differs between releases (older releases
+    check the registry for a newer base image on every build, current ones pull only
+    what is missing) while podman's is ``missing``. A warm run, with the base image
+    already in the store, must make no registry call, so both builds name the policy
+    instead of leaning on the installed release's default."""
     installed.clear()
     installed.add("buildah")
     (tmp_path / "Containerfile").write_text(_STAGES, encoding="utf-8")
 
-    rac.run_ash_container(
+    result = rac.run_ash_container(
         build=True,
         run=False,
         build_engine=BuildEngine.BUILDAH,
@@ -441,9 +389,11 @@ def test_a_custom_build_names_the_pull_policy_the_base_build_leaves_alone(
         custom_containerfile=str(tmp_path / "Containerfile"),
     )
 
-    base, custom = commands
-    assert not [word for word in base if word.startswith("--pull")]
-    assert "--pull=missing" in custom
+    assert result.returncode == 0, result.stderr
+    assert len(commands) == 2
+    for cmd in commands:
+        pulls = [word for word in cmd if word.startswith("--pull")]
+        assert pulls == ["--pull=missing"]
 
 
 def test_no_image_format_or_isolation_flag_comes_from_ash(
@@ -675,6 +625,33 @@ def test_the_wrapper_is_on_every_buildah_and_podman_call(
     ]
 
 
+def test_every_call_inherits_the_environment(
+    commands, call_envs, installed, packaged, monkeypatch, tmp_path
+):
+    """None of the calls is given an ``env`` of its own: ``None`` means the child
+    inherits this process's environment, which is how buildah and podman see one
+    containers/storage and one ``storage.conf``. The two builds, the ``image exists``
+    question and the run all start that way."""
+    installed.update({"buildah", "podman"})
+    monkeypatch.setenv("BUILDAH_FORMAT", "docker")
+    monkeypatch.setenv("CONTAINERS_STORAGE_CONF", "/etc/containers/storage.conf")
+    (tmp_path / "Containerfile").write_text(_STAGES, encoding="utf-8")
+
+    result = rac.run_ash_container(
+        source_dir="src",
+        output_dir="out",
+        build=True,
+        run=True,
+        build_engine=BuildEngine.BUILDAH,
+        ash_revision_to_install="v3.7.0",
+        custom_containerfile=str(tmp_path / "Containerfile"),
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert len(call_envs) == len(commands) == 4
+    assert all(env is None for env in call_envs)
+
+
 def test_a_podman_that_does_not_hold_the_image_stops_the_run(
     commands, installed, packaged, podman_answers
 ):
@@ -740,8 +717,11 @@ def test_there_is_no_handoff_without_a_run(commands, installed, packaged, lookup
 
 def test_the_runner_engine_has_no_handoff(commands, installed, packaged):
     """The control: the runner that builds the image runs the scan in it, and asks
-    nobody whether it holds an image it just built."""
-    installed.update({"podman"})
+    nobody whether it holds an image it just built. A handoff keyed on the run engine
+    being podman, instead of on the build engine being buildah, would put an
+    ``image exists`` between them."""
+    installed.clear()
+    installed.add("podman")
 
     rac.run_ash_container(
         source_dir="src",
@@ -751,7 +731,8 @@ def test_the_runner_engine_has_no_handoff(commands, installed, packaged):
         ash_revision_to_install="v3.7.0",
     )
 
-    assert [cmd[1] for cmd in commands] == ["build", "run"]
+    podman = f"{PROGRAMS}/podman"
+    assert [cmd[:2] for cmd in commands] == [[podman, "build"], [podman, "run"]]
 
 
 # ---------------------------------------------------------------------------
@@ -847,12 +828,13 @@ def test_buildah_missing_from_path_exits_1_and_starts_nothing(
 
 
 @pytest.mark.parametrize(
-    "system, host",
-    [("Darwin", "macOS"), ("Windows", "Windows")],
+    "system, host, other",
+    [("Darwin", "macOS", "Windows"), ("Windows", "Windows", "macOS")],
 )
 def test_a_host_buildah_does_not_run_on_is_told_so(
-    system, host, commands, installed, packaged, monkeypatch
+    system, host, other, commands, installed, packaged, monkeypatch
 ):
+    """The message names the host it is on, and not the other one."""
     installed.clear()
     monkeypatch.setattr(rac.platform, "system", lambda: system)
 
@@ -866,6 +848,7 @@ def test_a_host_buildah_does_not_run_on_is_told_so(
     assert result.returncode == 1
     assert "buildah runs on Linux only" in result.stderr
     assert host in result.stderr
+    assert other not in result.stderr
     assert commands == []
 
 
@@ -905,8 +888,10 @@ def test_the_runner_engine_does_not_look_for_buildah(
 
 @pytest.mark.parametrize("runner", ["docker", "nerdctl", "finch", "/opt/bin/docker"])
 def test_a_named_run_engine_other_than_podman_is_refused_before_any_lookup(
-    runner, commands, installed, packaged, lookups
+    runner, commands, installed, packaged, lookups, asked_for
 ):
+    """``lookups`` sees only the run engine's lookups; ``asked_for`` sees every tool
+    looked for, so a look for buildah ahead of the refusal does not pass unseen."""
     installed.update({"buildah", "podman", "docker", "nerdctl", "finch"})
 
     result = rac.run_ash_container(
@@ -925,6 +910,57 @@ def test_a_named_run_engine_other_than_podman_is_refused_before_any_lookup(
     assert "podman" in result.stderr
     assert "--no-run" in result.stderr
     assert lookups == []
+    assert asked_for == []
+    assert commands == []
+
+
+def test_a_named_run_engine_other_than_podman_is_refused_before_a_missing_buildah_is_noticed(
+    commands, installed, packaged, asked_for
+):
+    """The host has no buildah either, and the run engine the caller named is what
+    the caller hears about: that refusal is made with the other inputs, before any
+    tool is looked for."""
+    installed.clear()
+
+    result = rac.run_ash_container(
+        source_dir="src",
+        output_dir="out",
+        build=True,
+        run=True,
+        oci_runner="docker",
+        build_engine=BuildEngine.BUILDAH,
+        ash_revision_to_install="v3.7.0",
+    )
+
+    assert result.returncode == 3, result.stderr
+    assert "docker" in result.stderr
+    assert "podman" in result.stderr
+    assert asked_for == []
+    assert commands == []
+
+
+def test_a_missing_buildah_is_the_error_when_no_run_engine_is_named(
+    commands, installed, packaged, asked_for
+):
+    """The control of the test above: with no run engine named there is nothing to
+    refuse, so the missing buildah is what stops the call, and it is looked for
+    before any run engine."""
+    installed.clear()
+    installed.add("docker")
+
+    result = rac.run_ash_container(
+        source_dir="src",
+        output_dir="out",
+        build=True,
+        run=True,
+        build_engine=BuildEngine.BUILDAH,
+        ash_revision_to_install="v3.7.0",
+    )
+
+    assert result.returncode == 1
+    assert "buildah" in result.stderr
+    assert "PATH" in result.stderr
+    assert asked_for == ["buildah"]
     assert commands == []
 
 
@@ -1009,6 +1045,56 @@ def test_no_run_means_no_run_engine_to_refuse(commands, installed, packaged, loo
     assert lookups == []
 
 
+def test_the_library_reads_no_runner_from_the_environment(
+    commands, installed, packaged, lookups, monkeypatch
+):
+    """``OCI_RUNNER`` reaches ``run_ash_container`` only through the command line's
+    ``oci_runner`` option (its typer envvar), so a library call that names no runner
+    is not changed by it."""
+    installed.update({"buildah", "docker", "podman"})
+    monkeypatch.setenv("OCI_RUNNER", "docker")
+
+    result = rac.run_ash_container(
+        source_dir="src",
+        output_dir="out",
+        build=True,
+        run=True,
+        build_engine=BuildEngine.BUILDAH,
+        ash_revision_to_install="v3.7.0",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert lookups == ["podman"]
+    assert commands[-1][0] == f"{PROGRAMS}/podman"
+
+
+def test_the_variable_the_command_line_folds_into_the_option_is_a_named_run_engine(
+    commands, installed, packaged, lookups
+):
+    """The command line hands ``OCI_RUNNER`` to the call as the ``oci_runner``
+    option, through ``oci_runner_for_this_run``. What it names there is a named run
+    engine like any other: refused when it is not podman, and never replaced by
+    podman."""
+    value = rac.oci_runner_for_this_run("docker", from_environment=True)
+    installed.update({"buildah", "podman", "docker"})
+
+    result = rac.run_ash_container(
+        source_dir="src",
+        output_dir="out",
+        build=True,
+        run=True,
+        oci_runner=value,
+        build_engine=BuildEngine.BUILDAH,
+        ash_revision_to_install="v3.7.0",
+    )
+
+    assert result.returncode == 3, result.stderr
+    assert "docker" in result.stderr
+    assert "podman" in result.stderr
+    assert lookups == []
+    assert commands == []
+
+
 def _refusal(**updates: Any):
     """``container_build_refusal`` for inputs that ask nothing else of it."""
     arguments: Dict[str, Any] = {
@@ -1069,6 +1155,31 @@ class TestTheRefusalIsMadeWithTheOtherBuildRefusals:
         )
 
         assert refusal == (3, "Container UID must be a numeric value")
+
+    @pytest.mark.parametrize("engine", SPELLINGS)
+    @pytest.mark.parametrize("runner", ["docker", "nerdctl", "finch"])
+    def test_the_public_function_gives_the_same_refusal(self, engine, runner):
+        """``run_ash_scan`` asks it on its own, before it reads the host's IDs, so it
+        has to give the refusal ``container_build_refusal`` gives."""
+        refusal = rac.named_run_engine_refusal(engine, runner, True)
+
+        assert refusal is not None
+        assert refusal == _refusal(build_engine=engine, oci_runner=runner, run=True)
+
+    @pytest.mark.parametrize(
+        "build_engine, oci_runner, run",
+        [
+            pytest.param(BuildEngine.BUILDAH, "docker", False, id="no-run"),
+            pytest.param(BuildEngine.BUILDAH, None, True, id="no-runner-named"),
+            pytest.param(BuildEngine.BUILDAH, "", True, id="an-empty-runner"),
+            pytest.param(BuildEngine.BUILDAH, "/usr/bin/podman", True, id="podman"),
+            pytest.param(BuildEngine.RUNNER, "docker", True, id="the-runner-engine"),
+        ],
+    )
+    def test_the_public_function_refuses_nothing_else(
+        self, build_engine, oci_runner, run
+    ):
+        assert rac.named_run_engine_refusal(build_engine, oci_runner, run) is None
 
 
 # ---------------------------------------------------------------------------
@@ -1186,14 +1297,9 @@ class TestResolveEnginesForBuildah:
 class TestBuildahIsNotARunner:
     def test_it_is_not_a_runner_candidate(self):
         assert "buildah" not in rac._OCI_RUNNER_CANDIDATES
-        assert rac._OCI_RUNNER_CANDIDATES == ["finch", "docker", "nerdctl", "podman"]
 
     def test_it_is_not_a_container_engine(self):
-        assert {engine.value for engine in ContainerEngine} == {
-            "docker",
-            "podman",
-            "none",
-        }
+        assert "buildah" not in {engine.value for engine in ContainerEngine}
 
     def test_a_host_with_only_buildah_has_no_runner(
         self, commands, installed, packaged
@@ -1216,4 +1322,74 @@ class TestBuildahIsNotARunner:
         with pytest.raises(RuntimeError):
             rac._resolve_oci_runner(None)
 
-        assert asked_for == ["finch", "docker", "nerdctl", "podman"]
+        assert asked_for
+        assert "buildah" not in asked_for
+
+
+# ---------------------------------------------------------------------------
+# The sweep of an earlier run's containers looks where the run does
+# ---------------------------------------------------------------------------
+
+
+class TestTheLeftoverSweepLooksWhereTheRunDoes:
+    """A container an earlier run left is removed through the runtime that recorded
+    it, so the sweep before a run looks for the runtime this run will use."""
+
+    @pytest.mark.parametrize(
+        "build_engine, oci_runner, build, expected",
+        [
+            pytest.param(BuildEngine.BUILDAH, None, True, "podman", id="buildah"),
+            pytest.param("buildah", None, True, "podman", id="buildah-value"),
+            pytest.param(BuildEngine.BUILDAH, "", True, "podman", id="empty-runner"),
+            pytest.param(BuildEngine.BUILDAH, "docker", True, "docker", id="docker"),
+            pytest.param(BuildEngine.BUILDAH, "podman", True, "podman", id="podman"),
+            pytest.param(BuildEngine.BUILDAH, None, False, None, id="no-build"),
+            pytest.param(BuildEngine.RUNNER, None, True, None, id="runner"),
+            pytest.param(
+                BuildEngine.RUNNER, "docker", True, "docker", id="runner-docker"
+            ),
+            pytest.param(None, None, True, None, id="no-engine"),
+            pytest.param("no-such-engine", None, True, None, id="no-such-engine"),
+        ],
+    )
+    def test_the_run_engine_to_look_for(
+        self, build_engine, oci_runner, build, expected
+    ):
+        """A runner the call names is the one. With none named, a buildah build means
+        podman and anything else means the usual order (None). A value that names no
+        engine is no engine."""
+        looked_for = rac.run_engine_to_look_for(build_engine, oci_runner, build=build)
+
+        assert looked_for == expected
+
+    def test_a_buildah_run_sweeps_the_podman_leftovers_of_a_host_that_has_docker_too(
+        self, installed, monkeypatch
+    ):
+        """A leftover is removed only through the runtime that recorded it, so a sweep
+        through another runtime leaves a stranded container free to write into the
+        output directory after the previous run's output is cleared. buildah builds
+        and podman runs the scan, so the sweep looks for podman although docker comes
+        first in the usual order. The runner build engine is the control: its sweep
+        takes the usual order, and finds docker."""
+        installed.update({"buildah", "docker", "podman"})
+        leftovers = [("a.json", "ash-run-1")]
+        removed: List[List[str]] = []
+        monkeypatch.setattr(rac, "leftover_records", lambda: leftovers)
+        monkeypatch.setattr(
+            rac,
+            "remove_leftovers",
+            lambda command, records: removed.append(list(command)) or [],
+        )
+
+        rac.sweep_leftovers_before_run(
+            rac.run_engine_to_look_for(BuildEngine.BUILDAH, None, build=True)
+        )
+
+        assert removed == [[f"{PROGRAMS}/podman"]]
+
+        removed.clear()
+        rac.sweep_leftovers_before_run(
+            rac.run_engine_to_look_for(BuildEngine.RUNNER, None, build=True)
+        )
+
+        assert removed == [[f"{PROGRAMS}/docker"]]

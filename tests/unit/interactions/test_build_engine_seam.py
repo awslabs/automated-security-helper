@@ -19,7 +19,11 @@ runner), and ``_resolve_engines`` finds the programs a call needs. These tests p
   with it.
 * A build engine that names none, or none that can be started, is refused with exit 3.
   ``run_ash_container`` returns the refusal rather than raising, and a scan refuses it
-  before it clears the previous run's output.
+  before it clears the previous run's output. A scan that builds with buildah and runs
+  in a named engine other than podman is refused the same way, before it clears
+  anything. The sweep of containers an earlier run left behind looks where the run
+  runs: in podman for a buildah build, and otherwise in the runner the caller names or
+  the usual order.
 
 No container tool runs. ``run_cmd_direct`` is the one call that starts a program, and
 a recorder takes its place.
@@ -29,9 +33,7 @@ from __future__ import annotations
 
 import contextlib
 import inspect
-import os
 import re
-from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, Iterator, List
 from unittest.mock import MagicMock
@@ -44,50 +46,22 @@ from automated_security_helper.interactions import run_ash_container as rac
 from automated_security_helper.interactions import run_ash_scan as ras
 from automated_security_helper.utils import subprocess_utils
 from automated_security_helper.utils.subprocess_utils import create_completed_process
+from tests.unit.interactions.build_engine_utils import (
+    ACTIONS_CACHE,
+    BASE_OVERRIDE,
+    BUILD_DATE_EPOCH,
+    LAYOUT,
+    LAYOUT_DIGEST,
+    PROGRAMS,
+    SCRUBBED_ENV,
+    argv,
+    shown,
+)
 
 pytestmark = pytest.mark.unit
 
-#: Where the stand-in container tools sit. Nothing is installed there.
-PROGRAMS = "/nonexistent/ash-test"
-
-#: What ``BUILD_DATE_EPOCH`` reads in every command.
-BUILD_DATE_EPOCH = 1700000000
-
-#: The ``<layout dir>@<digest>`` value of ASH_BASE_OCI_LAYOUT, and its digest.
-LAYOUT_DIGEST = "sha256:" + "b" * 64
-LAYOUT = f"/layout@{LAYOUT_DIGEST}"
-
-#: An ASH_BASE_IMAGE_OVERRIDE value: a digest-pinned image reference.
-BASE_OVERRIDE = "registry.example/ash-base@sha256:" + "a" * 64
-
-#: The Actions variables that turn the layer cache on for docker with buildx.
-ACTIONS_CACHE = {
-    "ACTIONS_RUNTIME_TOKEN": "token",
-    "ACTIONS_RESULTS_URL": "https://results.example/",
-}
-
 #: The source tree this suite imports ASH from. A LOCAL revision builds its Dockerfile.
 ASH_SOURCE_ROOT = Path(rac.__file__).resolve().parents[2]
-
-#: Environment that would change the commands under test if the suite itself runs in
-#: a job that exported it.
-_SCRUBBED_ENV = (
-    "CI",
-    "IsCI",
-    "ISCI",
-    "CODEBUILD_BUILD_ID",
-    "ASH_CONFIG",
-    "ASH_IMAGE_NAME",
-    "OCI_RUNNER",
-    "OCI_RUNNER_WRAPPER",
-    "ACTIONS_RUNTIME_TOKEN",
-    "ACTIONS_CACHE_URL",
-    "ACTIONS_RESULTS_URL",
-    "ASH_DISABLE_GHA_BUILD_CACHE",
-    "ASH_GHA_BUILD_CACHE_EXPORT",
-    "ASH_BASE_OCI_LAYOUT",
-    "ASH_BASE_IMAGE_OVERRIDE",
-)
 
 
 # ---------------------------------------------------------------------------
@@ -122,68 +96,11 @@ def commands(monkeypatch, tmp_path, installed) -> List[List[str]]:
     monkeypatch.setattr(rac, "_host_is_windows", lambda: False)
     monkeypatch.setattr(rac, "run_cmd_direct", record)
     monkeypatch.setattr(rac.platform, "machine", lambda: "x86_64")
-    for name in _SCRUBBED_ENV:
+    for name in SCRUBBED_ENV:
         monkeypatch.delenv(name, raising=False)
     (tmp_path / "src").mkdir()
     monkeypatch.chdir(tmp_path)
     return seen
-
-
-@pytest.fixture
-def packaged(monkeypatch, tmp_path) -> Path:
-    """The directory of the Dockerfile a pinned revision builds."""
-    assets = tmp_path / "packaged-assets"
-    assets.mkdir()
-    (assets / "Dockerfile").write_text(
-        "FROM scratch AS ci\nFROM scratch AS non-root\n", encoding="utf-8"
-    )
-    monkeypatch.setattr(rac, "ASH_ASSETS_DIR", assets)
-    return assets
-
-
-@pytest.fixture
-def lookups(commands, monkeypatch) -> List[Any]:
-    """The runner each lookup was asked for (None: any of the usual ones), in order.
-
-    The lookup still answers from the host's installed tools.
-    """
-    asked: List[Any] = []
-    answer = rac._resolve_oci_runner
-
-    def spy(oci_runner, quiet=False):
-        asked.append(oci_runner)
-        return answer(oci_runner, quiet)
-
-    monkeypatch.setattr(rac, "_resolve_oci_runner", spy)
-    return asked
-
-
-def _argv(line: str) -> List[str]:
-    """A command written the way a shell would write it: one word per space.
-
-    ``@name`` stands for the stand-in tool of that name.
-    """
-    return [
-        f"{PROGRAMS}/{word[1:]}" if word.startswith("@") else word
-        for word in line.split()
-    ]
-
-
-def _shown(cmd: List[str], **places: Path) -> List[str]:
-    """``cmd`` with each place's path as ``<name>``, and a moving date as ``<now>``."""
-    shown = []
-    for word in cmd:
-        text = re.sub(r"^(ASH_CLONE_DATE_EPOCH=)\d+$", r"\1<now>", word)
-        if os.path.isabs(word):
-            resolved = Path(word).resolve()
-            for name, root in places.items():
-                root = root.resolve()
-                if resolved == root or root in resolved.parents:
-                    inside = resolved.relative_to(root).as_posix()
-                    text = f"<{name}>" if inside == "." else f"<{name}>/{inside}"
-                    break
-        shown.append(text)
-    return shown
 
 
 # ---------------------------------------------------------------------------
@@ -374,7 +291,7 @@ def _build_case(
         tools,
         buildx,
         containerfile,
-        [_argv(line) for line in expected],
+        [argv(line) for line in expected],
         id=case_id,
     )
 
@@ -563,11 +480,11 @@ def test_the_default_engine_starts_the_commands_container_mode_always_started(
     result = rac.run_ash_container(build=True, run=False, **kwargs, **spelling)
 
     assert result.returncode == 0, result.stderr
-    shown = [
-        _shown(cmd, assets=packaged, source=ASH_SOURCE_ROOT, custom=custom)
+    started = [
+        shown(cmd, assets=packaged, source=ASH_SOURCE_ROOT, custom=custom)
         for cmd in commands
     ]
-    assert shown == expected
+    assert started == expected
 
 
 @pytest.mark.parametrize("spelling", SPELLINGS)
@@ -851,7 +768,8 @@ class TestBuildEngineRefusal:
         code, message = refusal
         assert code == 3
         assert repr(named) in message
-        for engine in BuildEngine:
+        # The message lists the engines that have code to start them.
+        for engine in rac._ENGINE_RESOLVERS:
             assert engine.value in message
 
 
@@ -879,25 +797,21 @@ class TestEveryMemberIsResolvedOrRefusedByName:
 
 
 @pytest.fixture
-def an_engine_with_no_code(monkeypatch) -> Enum:
-    """A member ``BuildEngine`` might gain before the code that starts it exists.
+def an_engine_with_no_code(monkeypatch) -> BuildEngine:
+    """A member of ``BuildEngine`` that has no code to start it.
 
-    The module sees an enum with ``runner`` and ``other``; only ``runner`` has code.
+    buildah's entry is taken out of the table of engines the module can start. The
+    member stays in the enum, as one added ahead of its code would.
     """
-
-    class Engines(str, Enum):
-        RUNNER = "runner"
-        OTHER = "other"
-
-    monkeypatch.setattr(rac, "BuildEngine", Engines)
-    return Engines.OTHER
+    monkeypatch.delitem(rac._ENGINE_RESOLVERS, BuildEngine.BUILDAH)
+    return BuildEngine.BUILDAH
 
 
 class TestAMemberWithNoCode:
     def test_it_is_refused_by_name_and_no_program_is_looked_up(
         self, an_engine_with_no_code, lookups
     ):
-        with pytest.raises(ValueError, match="'other'"):
+        with pytest.raises(ValueError, match="'buildah'"):
             rac._resolve_engines(an_engine_with_no_code, None, build=True, run=True)
 
         assert lookups == []
@@ -908,7 +822,7 @@ class TestAMemberWithNoCode:
         assert refusal is not None
         code, message = refusal
         assert code == 3
-        assert "'other'" in message
+        assert "'buildah'" in message
 
     def test_a_call_that_takes_it_returns_the_refusal_and_starts_nothing(
         self, an_engine_with_no_code, lookups, commands, packaged
@@ -923,7 +837,7 @@ class TestAMemberWithNoCode:
         )
 
         assert result.returncode == 3, result.stderr
-        assert "'other'" in result.stderr
+        assert "'buildah'" in result.stderr
         assert not rac.container_was_started(result)
         assert lookups == []
         assert commands == []
@@ -937,10 +851,17 @@ class TestADirectCallWithAnEngineThatNamesNone:
             pytest.param(False, False, id="neither"),
         ],
     )
+    @pytest.mark.parametrize("host_ids", ["readable", "unreadable"])
     @pytest.mark.parametrize("named", NO_SUCH_ENGINES)
     def test_it_returns_the_refusal_and_starts_nothing(
-        self, named, build, run, lookups, commands, packaged
+        self, named, host_ids, build, run, lookups, commands, packaged, monkeypatch
     ):
+        # The refusal needs no host IDs, so a call returns the same code whether they
+        # can be read or not, as a scan does.
+        if host_ids == "unreadable":
+            unreadable = MagicMock(side_effect=OSError("id -u unavailable"))
+            monkeypatch.setattr(subprocess_utils, "get_host_uid", unreadable)
+
         result = rac.run_ash_container(
             source_dir="src",
             output_dir="out",
@@ -1131,12 +1052,12 @@ class TestAshBuildArgs:
         # The file is one word whatever the path holds: written with forward slashes
         # on every host, and not split at a space in the temporary directory.
         assert words == [
-            *_argv(
+            *argv(
                 "--build-arg UID=1000 --build-arg GID=1001 "
                 "--tag ash:test --target ci --file"
             ),
             dockerfile.as_posix(),
-            *_argv(
+            *argv(
                 "--build-arg INSTALL_ASH_REVISION=v3.7.0 --build-arg OFFLINE=YES "
                 "--build-arg OFFLINE_SEMGREP_RULESETS=p/ci "
                 "--build-arg BUILD_DATE_EPOCH=1700000000"
@@ -1322,6 +1243,51 @@ def _container_options(tmp_path: Path, **updates: Any) -> ras.ScanOptions:
     return options.model_copy(update=updates)
 
 
+class TestTheScanSweepsWhereTheRunRuns:
+    """The sweep of containers an earlier run left behind looks where the run runs.
+
+    A buildah run is in podman, whose leftover containers a sweep through the usual
+    order (docker first) would leave alone. A buildah run that names another runner is
+    refused before the sweep, so it has no row here.
+    """
+
+    @pytest.mark.parametrize(
+        "updates, expected",
+        [
+            pytest.param(
+                {"build_engine": "buildah"}, ["podman"], id="buildah-with-no-runner"
+            ),
+            pytest.param(
+                {"build_engine": "buildah", "oci_runner": "podman"},
+                ["podman"],
+                id="buildah-with-podman-named",
+            ),
+            pytest.param(
+                {"build_engine": "buildah", "build": False},
+                [None],
+                id="buildah-with-no-build",
+            ),
+            pytest.param({}, [None], id="the-default-engine"),
+            pytest.param(
+                {"oci_runner": "docker"}, ["docker"], id="a-runner-the-caller-names"
+            ),
+        ],
+    )
+    def test_the_sweep_is_asked_for_the_engine_the_run_uses(
+        self, updates, expected, handed_over, monkeypatch, tmp_path
+    ):
+        swept: List[Any] = []
+        monkeypatch.setattr(
+            ras, "sweep_leftovers_before_run", lambda runner: swept.append(runner) or []
+        )
+        options = _container_options(tmp_path, **updates)
+
+        with _stopped_by_the_hand_over():
+            ras._run_container_mode(options, MagicMock())
+
+        assert swept == expected
+
+
 class TestTheScanRefusesAnEngineThatNamesNoneBeforeClearingAnything:
     @pytest.fixture
     def shown(self, monkeypatch) -> List[str]:
@@ -1351,6 +1317,31 @@ class TestTheScanRefusesAnEngineThatNamesNoneBeforeClearingAnything:
         assert handed_over == {}
         _the_prior_run_is_kept(output)
 
+    @pytest.mark.parametrize("host_ids", ["readable", "unreadable"])
+    @pytest.mark.parametrize(
+        "runner", ["docker", "nerdctl", "finch", "/opt/bin/docker"]
+    )
+    def test_a_run_engine_other_than_podman_keeps_the_previous_run(
+        self, runner, host_ids, handed_over, shown, monkeypatch, tmp_path
+    ):
+        """buildah's image is read by podman only, so another run engine is refused."""
+        if host_ids == "unreadable":
+            unreadable = MagicMock(side_effect=OSError("id unavailable"))
+            monkeypatch.setattr(subprocess_utils, "get_host_uid", unreadable)
+        output = tmp_path / "out"
+        _prior_run(output)
+        options = _container_options(
+            tmp_path, build_engine="buildah", oci_runner=runner
+        )
+
+        with pytest.raises(SystemExit) as stopped:
+            ras._run_container_mode(options, MagicMock())
+
+        assert stopped.value.code == 3
+        assert any(Path(runner).name in line and "podman" in line for line in shown)
+        assert handed_over == {}
+        _the_prior_run_is_kept(output)
+
     def test_a_scan_with_an_engine_that_names_one_still_clears_the_previous_run(
         self, handed_over, tmp_path
     ):
@@ -1366,18 +1357,51 @@ class TestTheScanRefusesAnEngineThatNamesNoneBeforeClearingAnything:
         for name in PRIOR_RUN:
             assert not (output / name).exists()
 
+    def test_a_named_podman_still_clears_the_previous_run(self, handed_over, tmp_path):
+        """Control: podman is the run engine buildah's image is handed to."""
+        output = tmp_path / "out"
+        _prior_run(output)
+        options = _container_options(
+            tmp_path, build_engine="buildah", oci_runner="podman"
+        )
+
+        with _stopped_by_the_hand_over():
+            ras._run_container_mode(options, MagicMock())
+
+        assert handed_over["oci_runner"] == "podman"
+        for name in PRIOR_RUN:
+            assert not (output / name).exists()
+
+    def test_a_run_engine_other_than_podman_is_not_refused_when_nothing_is_built(
+        self, handed_over, tmp_path
+    ):
+        """Control: with no build there is no image of buildah's to hand over."""
+        output = tmp_path / "out"
+        _prior_run(output)
+        options = _container_options(
+            tmp_path, build=False, build_engine="buildah", oci_runner="docker"
+        )
+
+        with _stopped_by_the_hand_over():
+            ras._run_container_mode(options, MagicMock())
+
+        assert handed_over["oci_runner"] == "docker"
+        for name in PRIOR_RUN:
+            assert not (output / name).exists()
+
 
 # ---------------------------------------------------------------------------
 # The library entry point takes the option
 # ---------------------------------------------------------------------------
 
 #: How a library caller names the engine to ``run_ash_scan``: not at all, which means
-#: the default, and each engine as the member and as its value.
+#: the default, and each engine that has code to start it, as the member and as its
+#: value. A member with no code is refused by name and is not handed on.
 NAMED_TO_THE_SCAN = [
     pytest.param({}, BuildEngine.RUNNER, id="no-engine-given"),
     *[
         pytest.param({"build_engine": named}, engine, id=f"{engine.value}-{how}")
-        for engine in BuildEngine
+        for engine in rac._ENGINE_RESOLVERS
         for how, named in (("member", engine), ("value", engine.value))
     ],
 ]

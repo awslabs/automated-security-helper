@@ -129,8 +129,10 @@ from automated_security_helper.interactions.run_ash_container import (
     container_input_refusal,
     container_output_dir_refusal,
     container_was_started,
+    named_run_engine_refusal,
     oci_wrapper_refusal,
     run_ash_container,
+    run_engine_to_look_for,
     sweep_leftovers_before_run,
 )
 from automated_security_helper.interactions.run_ash_nix import (
@@ -4470,6 +4472,17 @@ def _run_container_mode(
         if engine_refusal is not None:
             secho(engine_refusal[1], fg=typer.colors.RED)
             sys.exit(engine_refusal[0])
+        # A run engine the image a build engine writes cannot be handed to (buildah's
+        # image is read by podman only) is refused here too, for the same reason and
+        # with no host IDs: it is not asked in container_build_refusal below, which is
+        # skipped when the IDs cannot be read and is not told the engine.
+        if opts.build:
+            run_engine_refusal = named_run_engine_refusal(
+                opts.build_engine, opts.oci_runner, opts.run
+            )
+            if run_engine_refusal is not None:
+                secho(run_engine_refusal[1], fg=typer.colors.RED)
+                sys.exit(run_engine_refusal[0])
         # The scan inputs were checked once, above, before anything else of this
         # function ran; nothing between there and here changes them. The build
         # inputs too: IDs that are not numbers, a revision the build cannot take,
@@ -4513,8 +4526,13 @@ def _run_container_mode(
         #
         # A container an earlier run left behind is removed first. It may still be
         # writing declared outputs, and one written after the clear below and before
-        # the read would be vouched for as this run's.
-        sweep_leftovers_before_run(opts.oci_runner)
+        # the read would be vouched for as this run's. It is removed through the
+        # runtime the run will start its container in: a leftover goes only through
+        # the runtime that recorded it, and a buildah run starts podman, which the
+        # usual order does not always find first.
+        sweep_leftovers_before_run(
+            run_engine_to_look_for(opts.build_engine, opts.oci_runner, build=opts.build)
+        )
         # The private directories a SIGKILLed run stranded go too, ahead of the clear.
         sweep_env_dirs()
         _discard_prior_run_artifacts(opts, logger)
