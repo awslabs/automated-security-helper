@@ -822,7 +822,9 @@ def test_every_markdown_page_of_the_repository_parses():
         pytest.param("scripts", "not a file", id="a-directory"),
     ],
 )
-def test_the_generator_check_flags_a_respelled_or_vanished_generator(generator, problem):
+def test_the_generator_check_flags_a_respelled_or_vanished_generator(
+    generator, problem
+):
     (block,) = gb.parse_blocks(page(begin(generator=generator), end()), FILE)
     found = generator_problem(REPO_ROOT, block)
     if problem is None:
@@ -1051,9 +1053,7 @@ def test_on_windows_a_page_another_process_wrote_during_the_refusal_is_not_cover
         # The first swap is refused because the other process has the page open. By
         # the time the pause is over it has written the page and closed it, so the
         # second swap would be allowed, and would put the bytes read earlier over it.
-        calls, pauses = stub_the_swap(
-            patch, "win32", 1, another_writer(path, newer)
-        )
+        calls, pauses = stub_the_swap(patch, "win32", 1, another_writer(path, newer))
         error = refused(
             lambda: gb.write_blocks(tmp_path, "page.md", {NAME: ROWS}, GENERATOR),
             reason="the page changed while it was being written",
