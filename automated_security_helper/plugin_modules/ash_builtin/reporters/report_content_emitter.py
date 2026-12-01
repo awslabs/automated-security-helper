@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum
 import json
 import re
-from typing import Dict, List, Any, TYPE_CHECKING
+from typing import Dict, List, Any, Sequence, TYPE_CHECKING
 
 import polars as pl
 
@@ -149,6 +149,17 @@ SUMMARY_SUPPRESSED = Disposition.SUPPRESSED.summary_key
 SUMMARY_BELOW_THRESHOLD = Disposition.BELOW_THRESHOLD.summary_key
 SUMMARY_POLICY_NOT_GATING = Disposition.POLICY_NOT_GATING.summary_key
 
+#: The most characters of a result's message that an Information row holds.
+INFORMATION_MESSAGE_CHARS = 200
+
+#: The sentence under the heading of the Information listing, in the Markdown,
+#: text and HTML reports: what the rows are, and that no total counts them.
+INFORMATION_NOTE = (
+    "Results that state no finding: a SARIF kind of pass, notApplicable or "
+    "informational, with no level or severity that reports a problem. They are "
+    "listed here and counted in no total."
+)
+
 
 class OutcomeTone(str, Enum):
     """How serious the scan outcome reads, and how each report draws it.
@@ -193,23 +204,6 @@ def _severity_level(severity: Any) -> str:
     lists give it, not an empty name.
     """
     return str(severity or "UNKNOWN").lower()
-
-
-def _count_severity(counts: Dict[str, int], severity: Any) -> None:
-    """Count one finding under its severity's bucket.
-
-    The buckets are ASH's five levels, and every flattened finding carries one
-    of them: a SARIF result's level is read by the gate's ladder, and an
-    additional report's own text (``moderate``, ``UNRATED``) is read the same
-    way by ``FlatVulnerability.from_additional_report`` and lands on MEDIUM, as
-    a result with no level does. So the count never meets a sixth name from the
-    model; a stand-in row that carries one gets a bucket of its own rather than
-    being dropped, which once read more actionable findings than active ones.
-    A row with no severity counts under ``unknown``, the name the grading and
-    the finding lists give it, not under an empty name.
-    """
-    level = _severity_level(severity)
-    counts[level] = counts.get(level, 0) + 1
 
 
 def _add_level_counts(counts: Dict[str, int], graded: pl.DataFrame) -> None:
@@ -370,6 +364,21 @@ class ReportContentEmitter:
                 notes[id(self.flat_vulns[position])] = note
         return [self.flat_vulns[position] for position, _ in kept], notes
 
+    def finding_rows(self) -> List[FlatVulnerability]:
+        """The rows that state a finding, in list order.
+
+        A result of SARIF kind pass, notApplicable or informational that reports
+        no problem by its level or declared severity states none:
+        :meth:`information_rows` lists it, and no figure, card or findings table
+        counts it. One of those kinds that does report a problem is a finding.
+        """
+        return [vuln for vuln in self.flat_vulns if vuln.is_finding]
+
+    def information_rows(self) -> List[FlatVulnerability]:
+        """The rows that state no finding, in list order: what
+        :meth:`finding_rows` leaves out."""
+        return [vuln for vuln in self.flat_vulns if not vuln.is_finding]
+
     def actionable_finding_count(self) -> int:
         """How many actionable rows the findings lists draw from.
 
@@ -401,7 +410,7 @@ class ReportContentEmitter:
         rendered the one this used to carry, and a dict nothing reads is a
         schema to keep for nobody.
         """
-        live = [v for v in self.flat_vulns if not v.is_suppressed]
+        live = [v for v in self.finding_rows() if not v.is_suppressed]
         active_rows, _ = self.fold_findings(live)
         actionable_rows, _ = self.fold_findings(
             [v for v in live if self.is_finding_actionable(v)]
@@ -613,7 +622,26 @@ class ReportContentEmitter:
         rows_failed = any(
             result["status"] == ScannerStatus.FAILED for result in results
         )
-        if is_workspace_scan(self.model):
+        workspace = is_workspace_scan(self.model)
+        # Every finding is graded once, into one frame the counts below read. A
+        # result that states no finding is not a finding row, so it is in no
+        # count. Whether a row's actionable grading is read depends on the
+        # branch: a workspace scan recounts every finding, a scan with no
+        # scanner rows counts every finding, and otherwise only the findings an
+        # additional report lists are counted beside the scanner rows. A row
+        # nobody reads is left ungraded (null), so no hook runs for it.
+        rows = self.finding_rows()
+        in_extras = [False] * len(rows)
+        if results:
+            extra_ids = {id(vuln) for vuln in self._additional_report_findings()}
+            in_extras = [id(vuln) in extra_ids for vuln in rows]
+        every = self._graded_frame(
+            rows,
+            grade_actionable=(
+                [True] * len(rows) if workspace or not results else in_extras
+            ),
+        )
+        if workspace:
             # The scanner rows grade each finding by the scanner resolver's
             # answer, which with the merged file's missing ash_config is ASH's
             # default for every project. The cards, the hotspots and the
@@ -621,9 +649,7 @@ class ReportContentEmitter:
             # (is_finding_actionable), so a headline summed from the rows could
             # name one count while the cards below it showed another. The
             # headline counts the findings as the cards do.
-            actionable = sum(
-                self.is_finding_actionable(vuln) for vuln in self.flat_vulns
-            )
+            actionable = flag_total(every, "actionable")
             # The rows' FAILED status is that same resolver grading, so it
             # cannot decide the title here either: a project whose recorded
             # gate is stricter than ASH's default (HIGH, with one MEDIUM
@@ -636,7 +662,6 @@ class ReportContentEmitter:
             # Imported SARIF can contain findings without execution metadata.
             # Count those findings while making no completion claim.
             counts = dict.fromkeys(counts, 0)
-            every = self._graded_frame(self.flat_vulns, actionable=True)
             _add_level_counts(counts, every)
             actionable = flag_total(every, "actionable")
             suppressed = flag_total(every, "is_suppressed")
@@ -645,13 +670,10 @@ class ReportContentEmitter:
             # report lists (a plugin's own list of finding dicts) reach the
             # cards and the hotspots, and a headline that left them out read
             # "No actionable findings" above cards marked Actionable.
-            extras = self._graded_frame(
-                self._additional_report_findings(),
-                actionable=not is_workspace_scan(self.model),
-            )
+            extras = every.filter(pl.Series(in_extras, dtype=pl.Boolean))
             _add_level_counts(counts, extras)
             suppressed += flag_total(extras, "is_suppressed")
-            if not is_workspace_scan(self.model):
+            if not workspace:
                 # A workspace scan counted every finding above, these included.
                 actionable += flag_total(extras, "actionable")
         completed = sum(ran(result) for result in results)
@@ -684,7 +706,7 @@ class ReportContentEmitter:
         active = sum(counts.values())
         # Policy-scanner findings the project's outcome left out are counted
         # apart: they are active, not actionable, and not below any threshold.
-        policy_not_gating = flag_total(self._graded_frame(self.flat_vulns), "left_out")
+        policy_not_gating = flag_total(every, "left_out")
         # A tool ASH could not stop fails the run whatever the gate says, and it
         # may still be writing into the output directory after this report is
         # rendered, so the report is not final. The exit code reads it from the
@@ -787,23 +809,33 @@ class ReportContentEmitter:
         return summary
 
     def _graded_frame(
-        self, vulns: List[FlatVulnerability], *, actionable: bool = False
+        self,
+        vulns: List[FlatVulnerability],
+        *,
+        grade_actionable: Sequence[bool] | None = None,
     ) -> pl.DataFrame:
         """The findings as a frame of severity bucket and yes/no gradings.
 
         Each finding's grading is one lookup against the model's recorded
         gates (:meth:`is_finding_actionable`, :meth:`is_policy_not_gating`),
         made here row by row; the counting over the result is the frame's.
-        ``actionable`` is asked for only by the callers that read it.
+        ``grade_actionable`` names, one flag per finding, the rows whose
+        actionable grading the caller reads: the others are left null, since
+        the threshold lookup costs a call per finding. Every grading enters the
+        frame through ``bool``, as the suppression flag does, because a hook
+        that answers 1 or 0 is not a Boolean cell to the frame.
         """
         return graded_frame(
             levels=[_severity_level(vuln.severity) for vuln in vulns],
             is_suppressed=[bool(vuln.is_suppressed) for vuln in vulns],
-            left_out=[self.is_policy_not_gating(vuln) for vuln in vulns],
+            left_out=[bool(self.is_policy_not_gating(vuln)) for vuln in vulns],
             actionable=(
-                [self.is_finding_actionable(vuln) for vuln in vulns]
-                if actionable
-                else None
+                None
+                if grade_actionable is None
+                else [
+                    bool(self.is_finding_actionable(vuln)) if grade else None
+                    for vuln, grade in zip(vulns, grade_actionable, strict=True)
+                ]
             ),
         )
 
@@ -845,6 +877,11 @@ class ReportContentEmitter:
 
     def is_finding_actionable(self, vuln: FlatVulnerability) -> bool:
         """Determine if a finding is actionable based on severity threshold."""
+        # A result that states no finding is never actionable: such a result has
+        # no level or severity that reports a problem
+        if not vuln.is_finding:
+            return False
+
         # If finding is suppressed, it's not actionable
         if vuln.is_suppressed:
             return False
@@ -877,9 +914,10 @@ class ReportContentEmitter:
         A report that filed it under "Below threshold" hid it from the default
         view and counted it with the low-severity findings the threshold exists
         to set aside, where the merged JUnit report gives it its own skip type.
-        The reports show it under its own status and count it apart.
+        The reports show it under its own status and count it apart. A result
+        that states no finding is not left out of the outcome: it was never in it.
         """
-        if vuln.is_suppressed:
+        if vuln.is_suppressed or not vuln.is_finding:
             return False
         return (
             vuln.workspace_project in self._policy_not_gating
@@ -889,10 +927,12 @@ class ReportContentEmitter:
     def disposition(self, vuln: FlatVulnerability) -> Disposition:
         """What the report does with *vuln*: the one answer the cards show.
 
-        In the order the gates are asked: suppressed first, then left out of
-        the project's outcome by where it came from, then actionable, and
-        what remains is below the threshold.
+        In the order the gates are asked: a result that states no finding
+        first, then suppressed, then left out of the project's outcome by where
+        it came from, then actionable, and what remains is below the threshold.
         """
+        if not vuln.is_finding:
+            return Disposition.INFORMATION
         if vuln.is_suppressed:
             return Disposition.SUPPRESSED
         if self.is_policy_not_gating(vuln):
@@ -988,18 +1028,54 @@ class ReportContentEmitter:
         )
 
     @classmethod
-    def _by_severity(cls, vulns: List[FlatVulnerability]) -> List[FlatVulnerability]:
-        """*vulns* most severe first; findings equal on every key keep their order."""
+    def by_severity(
+        cls,
+        vulns: List[FlatVulnerability],
+        *,
+        suppressed: Sequence[bool] | None = None,
+    ) -> List[FlatVulnerability]:
+        """*vulns* most severe first; findings equal on every key keep their order.
+
+        With *suppressed*, one flag per finding, the unsuppressed ones come
+        first (the HTML cards' order); each group is ordered as above. The line
+        in each key is ``line_start or 0``, always an int, which the frame
+        ordering needs.
+        """
         return [
             vulns[position]
-            for position in severity_order([cls._severity_sort_key(v) for v in vulns])
+            for position in severity_order(
+                [cls._severity_sort_key(v) for v in vulns], suppressed
+            )
         ]
 
     def get_findings_overview(self) -> List[Dict[str, Any]]:
-        """Get overview of all findings."""
-        shown, notes = self.fold_findings(self.flat_vulns)
+        """Get overview of all findings.
+
+        The rows that state a finding; the ones that state none are
+        :meth:`get_information_overview`'s.
+        """
+        shown, notes = self.fold_findings(self.finding_rows())
         return [
             self._with_note(self._overview_row(vuln), vuln, notes) for vuln in shown
+        ]
+
+    def get_information_overview(self) -> List[Dict[str, Any]]:
+        """The row of each result that states no finding, in list order.
+
+        Its scanner, rule, message, file and SARIF kind, and no severity: the
+        severity of such a result rates no finding. The message is the result's
+        own text, cut to ``INFORMATION_MESSAGE_CHARS`` characters; each report
+        shows it on one line. Never folded: the duplicate fold groups findings.
+        """
+        return [
+            {
+                "scanner": vuln.scanner or "Unknown",
+                "rule_id": vuln.rule_id or "N/A",
+                "message": (vuln.description or "")[:INFORMATION_MESSAGE_CHARS],
+                "file_path": vuln.file_path or "N/A",
+                "result_kind": vuln.result_kind,
+            }
+            for vuln in self.information_rows()
         ]
 
     @staticmethod
@@ -1028,7 +1104,7 @@ class ReportContentEmitter:
         actionable_findings, notes = self.fold_findings(actionable_findings)
 
         # Limit the number of detailed findings
-        actionable_findings = self._by_severity(actionable_findings)
+        actionable_findings = self.by_severity(actionable_findings)
         # A negative limit would slice from the end and drop the last findings
         # instead of none; the reporters refuse one, and a caller that passes
         # one anyway gets none.
@@ -1052,7 +1128,7 @@ class ReportContentEmitter:
         """
         left_out = [vuln for vuln in self.flat_vulns if self.is_policy_not_gating(vuln)]
         left_out, notes = self.fold_findings(left_out)
-        left_out = self._by_severity(left_out)
+        left_out = self.by_severity(left_out)
         return [
             self._with_note(self._overview_row(vuln), vuln, notes)
             for vuln in left_out[: max(max_findings, 0)]

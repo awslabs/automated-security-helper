@@ -158,6 +158,7 @@ from automated_security_helper.models.core import (
 from automated_security_helper.utils.log import ASH_LOGGER
 from automated_security_helper.utils.severity_ladder import (
     SEVERITIES,
+    result_states_no_finding,
     sarif_level_fails_threshold,
     stricter_of,
 )
@@ -322,6 +323,20 @@ def _refuse_unless_a_file(candidate: Path) -> None:
         raise _refuse(f"{label} is not a regular file")
 
 
+def _unreachable_name_schema() -> dict[str, Any]:
+    """The declared column of the frame :func:`ceiling_unreachable_counts` counts."""
+    import polars as pl
+
+    return {"name": pl.String}
+
+
+def _unreachable_name_frame(names: list[str | None]) -> Any:
+    """One row per unreachable finding: its wired scanner name."""
+    import polars as pl
+
+    return pl.DataFrame({"name": names}, schema=_unreachable_name_schema())
+
+
 def ceiling_unreachable_counts(
     results: Iterable[Mapping[str, Any]],
     declared_threshold: str | None,
@@ -349,7 +364,10 @@ def ceiling_unreachable_counts(
       IS reached, and so is not counted.
 
     Suppressed findings are skipped: they are not actionable at any threshold, so
-    the ceiling is irrelevant to them. So are the findings of a scanner in
+    the ceiling is irrelevant to them. So is a result that states no finding
+    (:func:`result_states_no_finding`): it is none of the project's findings --
+    every count of findings leaves it out -- so there is no verdict a tightening
+    could fail to change. So are the findings of a scanner in
     ``non_gating_scanners``: a policy scanner whose findings do not reach the
     project's exit code (``policy_scanners_gate`` off) is actionable at no
     threshold either, and counting its level-only findings told the operator the
@@ -376,11 +394,22 @@ def ceiling_unreachable_counts(
         return {}
 
     not_gating = {normalise_scanner_name(str(name)) for name in non_gating_scanners}
-    counts: dict[str, int] = {}
+    from automated_security_helper.utils.frame_ops import ordered_counts
+    from automated_security_helper.utils.frame_text import unwire, wire
+
+    names: list[str | None] = []
     for result in results:
         if not isinstance(result, Mapping):
             continue
         if result.get("suppressions"):
+            continue
+        if result_states_no_finding(result):
+            # Not a finding: a `pass`, `notApplicable` or `informational` result
+            # with nothing in it that reports a problem is in no count of the
+            # project's findings, so there is no verdict for a tightening to
+            # change. Without this skip, an explicit null level fell through to
+            # the grading below, was read as MEDIUM, and was disclosed as a
+            # finding beyond the ceiling's reach.
             continue
 
         properties = result.get("properties")
@@ -412,9 +441,13 @@ def ceiling_unreachable_counts(
         # "unattributed" matches the name the aggregator uses for a finding with
         # no scanner_name, so the two payloads agree on what to call it.
         name = str(scanner) if scanner else "unattributed"
-        counts[name] = counts.get(name, 0) + 1
+        names.append(wire(name))
 
-    return counts
+    if not names:
+        return {}
+
+    frame = _unreachable_name_frame(names)
+    return {unwire(name): n for name, n in ordered_counts(frame, "name").iter_rows()}
 
 
 def normalise_scanner_name(name: str) -> str:

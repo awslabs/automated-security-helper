@@ -22,8 +22,12 @@ scanner payloads and the whole resolved configuration, and fifty of them are a
 disk and privacy cost a trend never reads. A record holds one row per finding
 with what ``utils.finding_diff.match_findings`` needs to pair it with the same
 finding in the next run (its id, scanner, rule, severity, suppression state, place,
-and the identity ingredients ``fallback_key`` reads), plus the run's metadata and
-the coverage markers ``coverage_warnings`` compares. ``record_version`` is 1.
+and the identity ingredients ``fallback_key`` reads), the kind of its SARIF result,
+which the trend reads to leave out a row that states no finding, plus the run's
+metadata and the coverage markers ``coverage_warnings`` compares. ``record_version``
+is 1, and a row with no kind, from before it was stored, reads as a finding.
+``result_kind_recorded`` says that the rows name their kind, so a record with no
+rows still tells the trend it was not written before the kind was stored.
 
 Which scans are recorded
 ------------------------
@@ -32,11 +36,14 @@ workspace aggregate, an un-merged shard, a ``--changed-files-only`` run and a
 baseline-filtered run are left out, so a series never contains a point a trend
 would have to refuse. A scan with no usable ``report_id`` is left out too: the
 record is named by it, and the name is what orders the series and what pruning
-reads. ``ash merge`` does not record either: the merged results are rebuilt
-from shards after the scans ended, and recording them would need the history
-configuration and output directory of a scan it never ran. So a CI that only
-ever runs shards builds no history, which :func:`record_run` says at warning;
-record from an unsharded, unfiltered scan instead.
+reads. ``ash merge`` records the merged run the same way
+(``cli/merge._record_merge_history``): its history configuration is the merge's
+config of record (the shards' recorded configuration with ``--config-overrides``
+applied), its owning output directory is the merge's own ``--output-dir``, and
+the merged results are one run under their own ``report_id``, so a re-merge of
+the same shards replaces its record. A sharded CI's history therefore comes
+from the merge; a lone shard is still never recorded, which :func:`record_run`
+says at warning.
 
 Retention never deletes what is not ASH's to delete: a record git tracks, and
 the record a write just made, are kept (:func:`prune_history`), and every
@@ -170,6 +177,12 @@ def _finding_row(finding: "FlatVulnerability") -> dict[str, Any]:
         "identity_base": canonical(base) if base is not None else None,
         "identity_message": finding.identity_message,
         "source_report": finding.source_report,
+        # The trend leaves a row whose result states no finding out of its
+        # counts. ``is_finding`` is the verdict the whole result gave; a record
+        # written before it falls back to the row's kind and severity, and a record
+        # written before ``result_kind`` reads as a finding.
+        "result_kind": finding.result_kind,
+        "is_finding": finding.is_finding,
     }
 
 
@@ -202,6 +215,9 @@ def run_record_body(results: "AshAggregatedResults") -> dict[str, Any]:
     metadata = results.metadata
     return {
         "record_version": RECORD_VERSION,
+        # Every row names its result's kind. A record with no rows says so here,
+        # so the trend can tell it from one written before the kind was stored.
+        "result_kind_recorded": True,
         "report_id": metadata.report_id,
         "generated_at": metadata.generated_at,
         "project_name": metadata.project_name,
@@ -408,10 +424,11 @@ def record_run(
         # Warning, not info: the operator turned the history on, and a CI whose
         # every run is a shard or filtered builds no history at all in silence.
         ASH_LOGGER.warning(
-            "This scan is not recorded in the history: it is a shard, a workspace "
+            "This run is not recorded in the history: it is a shard, a workspace "
             "aggregate, or filtered by --changed-files-only or --baseline. "
-            "``ash merge`` does not record either, so a sharded CI builds no "
-            "history; record from an unsharded, unfiltered scan."
+            "``ash merge`` records the merged run under the same rules, so a "
+            "sharded CI's history comes from the merge; a filtered run is not "
+            "recorded, merged or not."
         )
     return path
 
@@ -463,6 +480,7 @@ def _valid_row(row: Any) -> bool:
             row.get("file_path"),
             row.get("identity_message"),
             row.get("source_report"),
+            row.get("result_kind"),
         )
     ):
         return False
@@ -470,6 +488,9 @@ def _valid_row(row: Any) -> bool:
         value is None or (isinstance(value, int) and not isinstance(value, bool))
         for value in (row.get("line_start"), row.get("line_end"))
     ):
+        return False
+    # The verdict is a flag, or absent in a record from before it was written.
+    if row.get("is_finding") is not None and not isinstance(row["is_finding"], bool):
         return False
     base = row.get("identity_base")
     if base is None:

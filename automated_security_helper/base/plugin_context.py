@@ -17,7 +17,7 @@ from pydantic.json_schema import SkipJsonSchema
 from typing import Annotated, Any, Dict, List, Optional, Set, TYPE_CHECKING
 
 from automated_security_helper.base.forward_refs import OnceOnlyResolver
-from automated_security_helper.core.asset import Asset
+from automated_security_helper.core.asset import Asset, AssetKind
 from automated_security_helper.core.constants import ASH_WORK_DIR_NAME
 from automated_security_helper.plugins.plugin_manager import AshPluginManager
 
@@ -115,6 +115,19 @@ def _raise_link_refusal(error: ValidationError) -> None:
         raise refused from error
 
 
+def scans_container_image(context: Any) -> bool:
+    """Whether *context*'s scan subject is a container image, by its asset's kind.
+
+    Here, beside the ``asset`` field, so the helpers in ``utils`` can ask: the
+    layer order keeps them from importing ``core``, where ``AssetKind`` lives
+    (tests/unit/test_layer_dag_boundaries.py). Any object with an ``asset``
+    attribute is read; one with no asset is a filesystem scan, as the field
+    documents.
+    """
+    asset = getattr(context, "asset", None)
+    return getattr(asset, "kind", None) == AssetKind.CONTAINER_IMAGE
+
+
 # One PluginContext is built per run and handed to every converter, scanner and
 # reporter, so an attribute assignment made by any one of them is seen by all the
 # others. Both shipped example plugins used to repoint work_dir in model_post_init,
@@ -154,12 +167,24 @@ class PluginContext(BaseModel):
     ]
     # work_dir and config declare a non-optional type and default to None, which
     # pydantic tolerates because defaults are not validated (see the note above
-    # on validate_assignment). The ignores below name that known gap; making the
-    # annotations honest is the wider change that note describes.
-    work_dir: Annotated[
-        Path, Field(description="Working directory for temporary files")
-    ] = None  # ty: ignore[invalid-assignment]
-    config: Annotated["AshConfig", Field(description="ASH configuration")] = None  # ty: ignore[invalid-assignment]
+    # on validate_assignment). The checker is given what they can hold: a work
+    # directory is None until _derive_work_dir derives one (a context built with
+    # model_construct can keep None), and the config is None for a context built
+    # without one. The runtime annotations stay as they are: Optional there would
+    # let an explicit None through validation and change the generated schemas,
+    # which is the wider change that note describes.
+    if TYPE_CHECKING:
+        work_dir: Annotated[
+            Optional[Path], Field(description="Working directory for temporary files")
+        ] = None
+        config: Annotated[
+            Optional["AshConfig"], Field(description="ASH configuration")
+        ] = None
+    else:
+        work_dir: Annotated[
+            Path, Field(description="Working directory for temporary files")
+        ] = None
+        config: Annotated["AshConfig", Field(description="ASH configuration")] = None
     ignore_suppressions: Annotated[
         bool, Field(description="Ignore all suppression rules")
     ] = False
@@ -289,6 +314,19 @@ class PluginContext(BaseModel):
 
     # Private, like _scan_id: per-run state no dump or schema carries.
     _warned_unmatched_engines: Set[str] = PrivateAttr(default_factory=set)
+    _warned_rule_less_suppressions: Set[int] = PrivateAttr(default_factory=set)
+
+    @property
+    def warned_rule_less_suppressions(self) -> Set[int]:
+        """This run's warn-once receipts for a rule-less suppression covering
+        npm-audit findings (``sarif_utils._apply_config_suppression``), keyed by
+        the entry's ``id()``; the entries live on this context's config, so the
+        ids are stable for the run. On the context for the same reason as
+        ``warned_unmatched_engines`` below: the context is the one object built
+        per run and shared with every phase, so one entry warns once per scan
+        (the docs' "once per entry per run"), not once per report pass.
+        """
+        return self._warned_rule_less_suppressions
 
     @property
     def warned_unmatched_engines(self) -> Set[str]:
@@ -413,6 +451,24 @@ class PluginContext(BaseModel):
         # Last, so the output and work directories are both settled.
         _record_derived_roots_on_config(self)
         return self
+
+
+def context_ash_config(context: PluginContext, owner: str) -> "AshConfig":
+    """The context's ASH configuration, or a ``ValueError`` naming ``owner``
+    when the context was built without one.
+
+    ``PluginContext.config`` defaults to None, and pydantic does not validate a
+    default, so a context built without a configuration keeps None rather than
+    the empty ``AshConfig`` its validator would build. A function rather than a
+    method so that a context double which sets only ``config`` still works. A
+    ``ValueError``, not ``ScannerError``: that lives in ``core``, and one more
+    import of ``core`` here would be one more edge against the layer order
+    (``tests/unit/test_layer_dag_boundaries.py``).
+    """
+    ash_config = context.config
+    if ash_config is None:
+        raise ValueError(f"{owner} has no ASH configuration")
+    return ash_config
 
 
 def _record_derived_roots_on_config(context: Any) -> None:

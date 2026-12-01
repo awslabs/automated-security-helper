@@ -544,9 +544,10 @@ class GrypeScanner(ScannerPluginBase[GrypeScannerConfig]):
             state=FacetState.UNCONFIRMED,
             reason="UNCONFIRMED: the survey reads SARIF rule properties.tags "
             "off the conformance tests' presenter shape (rule-level, which "
-            "the flat reader never takes as the tags column anyway); no grype "
-            "SARIF fixture from a real run is committed, so a `grype -o "
-            "sarif` capture settles whether results carry tags",
+            "the flat reader takes as the tags column only when the result "
+            "itself carries none); no grype SARIF fixture from a real run is "
+            "committed, so a `grype -o sarif` capture settles whether results "
+            "carry tags",
         ),
         extras=FacetDecl(
             state=FacetState.MAPPED,
@@ -564,7 +565,9 @@ class GrypeScanner(ScannerPluginBase[GrypeScannerConfig]):
             scanner_name="grype",
             network=opsf.NetworkFacet(
                 fetch_kind=opsf.FetchKind.CONTENT_FETCH,
-                fetches=(opsf.Fetched.VULN_DB,),
+                # IMAGE_DIGEST: the one-manifest registry read that keys this
+                # scanner's image finding ids (utils/image_digest_resolver).
+                fetches=(opsf.Fetched.VULN_DB, opsf.Fetched.IMAGE_DIGEST),
                 prefetch=(
                     opsf.Prefetch.CONTENT_DB_REFRESH,
                     opsf.Prefetch.CI_CACHE,
@@ -582,7 +585,11 @@ class GrypeScanner(ScannerPluginBase[GrypeScannerConfig]):
                 source=(
                     "grype_scanner.py offline_strategy and sandbox_requirements; "
                     "utils/content_databases.py grype-db; utils/content_db_refresh.py "
-                    "refreshes it outside the sandbox before an online scan"
+                    "refreshes it outside the sandbox before an online scan; "
+                    "IMAGE_DIGEST is the scan phase's read, not grype's: "
+                    "core/phases/scan_phase.py ScanPhase._execute_phase calls "
+                    "utils/image_digest_resolver.resolve_image_locator before any "
+                    "scanner is built, and its registry rung runs crane digest"
                 ),
             ),
             output=opsf.OutputFacet(
@@ -600,10 +607,10 @@ class GrypeScanner(ScannerPluginBase[GrypeScannerConfig]):
                 selection=(
                     "a dir: scan of the source tree, with a lockfile join for "
                     "locations; a container-image asset through a stereoscope "
-                    "target (_execute_image_scan: docker-archive:/oci-archive:/"
-                    "oci-dir: for a payload, docker:/podman:/registry: for a "
-                    "reference by the detected engine), with the ignore paths "
-                    "as --exclude globs"
+                    "target (_execute_image_scan: docker-archive:/oci-archive: "
+                    "by the tar's own format, oci-dir: for a layout, "
+                    "docker:/podman:/registry: for a reference by the detected "
+                    "engine), with the ignore paths as --exclude globs"
                 ),
                 covers_note=(
                     "the display string reads 'Packages and dependency files'; "
@@ -669,7 +676,11 @@ class GrypeScanner(ScannerPluginBase[GrypeScannerConfig]):
             ),
             prerequisites=opsf.PrerequisitesFacet(
                 kinds=(opsf.Prerequisite.NONE,),
-                note="a directory; no SBOM document input is wired",
+                note=(
+                    "a directory, or a container image (a reference needs an "
+                    "engine or the registry, a saved archive or OCI layout "
+                    "needs neither); no SBOM document input is wired"
+                ),
             ),
         )
     )
@@ -863,9 +874,10 @@ class GrypeScanner(ScannerPluginBase[GrypeScannerConfig]):
         # A blank value names no file: Path("") joined to the source directory is
         # the source directory itself, which exists, so grype would be handed
         # --config <source_dir> and fail. Blank reads as unset.
+        scanner_config = self._require_config()
         possible_config_paths = [
             item
-            for item in [self.config.options.config_file]
+            for item in [scanner_config.options.config_file]
             if item is not None and str(item).strip()
         ]
 
@@ -882,7 +894,7 @@ class GrypeScanner(ScannerPluginBase[GrypeScannerConfig]):
         # exited 1 in under 100ms with "invalid application config: file does not
         # exist: .ash/.grype.yaml", producing no SARIF -- so the scanner reported
         # EXECUTION FAILED with zero findings while grype itself was fine.
-        source_dir = Path(self.context.source_dir)
+        source_dir = Path(self._require_context().source_dir)
         # The config's environment values, each also as Path() spells it: the
         # lines below name the config through Path().
         environment_values = _with_path_spellings(self._environment_values())
@@ -916,7 +928,7 @@ class GrypeScanner(ScannerPluginBase[GrypeScannerConfig]):
 
         context_config = getattr(self.context, "config", None)
         for index, conf_path in enumerate(possible_config_paths):
-            configured = index == 0 and self.config.options.config_file is not None
+            configured = index == 0 and scanner_config.options.config_file is not None
             # As grype will read it: "~" expanded, a relative path taken from the
             # source directory, symlinks resolved (path_trust.resolved_path, the
             # resolution refused_derived_product checks). Joining the value as
@@ -1013,7 +1025,7 @@ class GrypeScanner(ScannerPluginBase[GrypeScannerConfig]):
                 ASH_LOGGER.warning(
                     text_without_values(
                         f"Configured grype config file does not exist: "
-                        f"{self.config.options.config_file}. Grype will run "
+                        f"{scanner_config.options.config_file}. Grype will run "
                         "with an empty config file that ASH writes; no config "
                         "file is discovered from the scanned tree in its place.",
                         environment_values,
@@ -1133,9 +1145,9 @@ class GrypeScanner(ScannerPluginBase[GrypeScannerConfig]):
         # output directory (``ash --output-dir out``) would put results_sarif.sarif
         # under the scanned tree, where the scan reads it as source and the
         # results file ASH then opens does not exist.
-        target_results_dir = Path(os.path.abspath(self.results_dir)).joinpath(
-            target_type
-        )
+        target_results_dir = Path(
+            os.path.abspath(self._require_results_dir())
+        ).joinpath(target_type)
         results_file = target_results_dir.joinpath("results_sarif.sarif")
         results_file.parent.mkdir(exist_ok=True, parents=True)
         # The target too: a relative one would be read from grype's working
@@ -1155,7 +1167,9 @@ class GrypeScanner(ScannerPluginBase[GrypeScannerConfig]):
                 *(
                     ToolExtraArg(key="--exclude", value=pattern)
                     for pattern in syft_excludes(
-                        target, self.context.source_dir, global_ignore_paths
+                        target,
+                        self._require_context().source_dir,
+                        global_ignore_paths,
                     )
                 ),
             ]
@@ -1190,7 +1204,7 @@ class GrypeScanner(ScannerPluginBase[GrypeScannerConfig]):
                 "grype",
                 cache,
                 offline=False,
-                source_dir=self.context.source_dir,
+                source_dir=self._require_context().source_dir,
                 results_dir=self.results_dir or results_file.parent,
                 config=getattr(self.context, "config", None),
                 scan_id=scan_id_for(self.context),
@@ -1210,16 +1224,31 @@ class GrypeScanner(ScannerPluginBase[GrypeScannerConfig]):
         else: the target is a stereoscope string built from the locator and
         the detected engine (utils/image_tool_targets.py: a payload needs no
         engine; a reference prefers the daemon's content store, else the
-        tool's own registry client), there are no ``--exclude`` patterns
-        because nothing of the source tree is scanned, and the empty config
-        and the database cache are exactly the dir: scan's, so the offline
-        database posture carries over unchanged.
+        tool's own registry client), the ``--exclude`` patterns are the
+        IMAGE's ignore paths (absolute in-image globs; nothing of the source
+        tree is scanned, so no source-tree exclude applies), and the empty
+        config and the database cache are exactly the dir: scan's, so the
+        offline database posture carries over unchanged.
         """
         from automated_security_helper.utils.image_tool_targets import (
+            stereoscope_sources,
             stereoscope_target,
         )
 
-        target_results_dir = Path(os.path.abspath(self.results_dir)).joinpath("image")
+        engine = self._image_engine
+        engine_socket = self._image_engine_socket
+        if engine is None:
+            # A direct call outside scan_image (a test driving this hook
+            # alone); the template detects once per target otherwise.
+            engine, engine_socket = self._detect_image_engine()
+        # Declared in the environment with no local socket: the schemeless
+        # target keeps a source fallback. Only read when the engine is docker
+        # or podman, so the always-socketless NONE case is unaffected.
+        remote_daemon = engine_socket is None
+
+        target_results_dir = Path(
+            os.path.abspath(self._require_results_dir())
+        ).joinpath("image")
         results_file = target_results_dir.joinpath("results_sarif.sarif")
         results_file.parent.mkdir(exist_ok=True, parents=True)
 
@@ -1240,8 +1269,19 @@ class GrypeScanner(ScannerPluginBase[GrypeScannerConfig]):
                 ToolExtraArg(key="--exclude", value=glob)
                 for glob in self._image_exclude_globs()
             )
+            # A schemeless target names its sources (the declared daemon, then
+            # the registry): left to itself grype reads a local path that
+            # spells the reference first (utils/image_tool_targets).
+            self.args.extra_args.extend(
+                ToolExtraArg(key="--from", value=source)
+                for source in stereoscope_sources(
+                    image, engine=engine, remote_daemon=remote_daemon
+                )
+            )
             final_args = self._resolve_arguments(
-                target=stereoscope_target(image),
+                target=stereoscope_target(
+                    image, engine=engine, remote_daemon=remote_daemon
+                ),
                 results_file=results_file,
             )
         finally:
@@ -1256,7 +1296,7 @@ class GrypeScanner(ScannerPluginBase[GrypeScannerConfig]):
                 "grype",
                 cache,
                 offline=False,
-                source_dir=self.context.source_dir,
+                source_dir=self._require_context().source_dir,
                 results_dir=self.results_dir or results_file.parent,
                 config=getattr(self.context, "config", None),
                 scan_id=scan_id_for(self.context),
@@ -1291,6 +1331,12 @@ class GrypeScanner(ScannerPluginBase[GrypeScannerConfig]):
             output_dir_exclude_globs,
         )
 
+        if self._image_scan_in_progress:
+            # An image target is a stereoscope string, not a dir: source, and
+            # nothing of the host tree is scanned: no output directory can be
+            # inside the image, so no --exclude patterns are built.
+            return super()._resolve_arguments(target=target, results_file=results_file)
+
         directory = str(target).removeprefix("dir:")
         original_extra_args = self.args.extra_args
         self.args.extra_args = [
@@ -1313,12 +1359,32 @@ class GrypeScanner(ScannerPluginBase[GrypeScannerConfig]):
         final_args: List[str],
         target: Path,
     ) -> SarifReport:
-        """Strip leading slashes from artifact URIs and attach package identity."""
-        lock_index = NpmLockIndex(target)
+        """Strip leading slashes from artifact URIs and attach package identity.
+
+        The HOST-TREE steps are skipped for an image scan: an in-image path
+        stays as grype wrote it (absolute; no host root may rebase it), and
+        joining image packages to the HOST's lockfiles would attribute a copy
+        the image does not hold. The package NAME and VERSION are not
+        host-tree work -- they come from grype's own result message, which has
+        the same shape for an image -- so they are attached for images too
+        (``correlation_id_for`` builds the ``dep/`` key from them, which is
+        how a grype image finding correlates with trivy's on the same CVE,
+        and package-scoped suppressions match on them). Only the lockfile
+        join, which yields ``package_path``, is skipped. ``fix_available`` is
+        read from the report itself and holds for images too.
+
+        The in-progress flag is read with a default: the facets corpus
+        harness replays captured reports through ``cls.__new__(cls)``
+        skeletons, which have no pydantic private state, and a skeleton is
+        never mid-image-scan.
+        """
+        in_image = bool(getattr(self, "_image_scan_in_progress", False))
+        lock_index = None if in_image else NpmLockIndex(target)
         for run in sarif_report.runs or []:
             fixes = _rule_fix_statements(run)
             for result in run.results or []:
-                self._normalize_result_uris(result, target)
+                if not in_image:
+                    self._normalize_result_uris(result, target)
                 self._attach_package_identity(result, lock_index)
                 self._attach_fix_available(result, run, fixes)
         return sarif_report
@@ -1368,7 +1434,7 @@ class GrypeScanner(ScannerPluginBase[GrypeScannerConfig]):
             setattr(result.properties, "fix_available", True)
 
     @staticmethod
-    def _attach_package_identity(result, lock_index: NpmLockIndex) -> None:
+    def _attach_package_identity(result, lock_index: Optional[NpmLockIndex]) -> None:
         """Record which package copy a grype result is about.
 
         grype's SARIF puts every dependency finding at line 1 of the manifest,
@@ -1381,7 +1447,9 @@ class GrypeScanner(ScannerPluginBase[GrypeScannerConfig]):
         For an npm lockfile the name and version are looked up among the
         lockfile's entries; exactly one match gives ``package_path``. Two or
         more (the same version installed at two places) give no path, because
-        grype's output does not say which copy it found.
+        grype's output does not say which copy it found. An image scan passes
+        ``lock_index=None``: the name and version still attach, and no host
+        lockfile is consulted for a path.
         """
         message = result.message.root.text if result.message else None
         match = _GRYPE_PACKAGE_MESSAGE.search(message or "")
@@ -1399,9 +1467,11 @@ class GrypeScanner(ScannerPluginBase[GrypeScannerConfig]):
         # followed by a backslashed relative path, "D:/a/r/r/\\deploy\\cdk\\...".
         # sanitize_sarif_paths fixes the location later, but package_path is
         # built here, so the lockfile is relativized here too. None (outside
-        # the scan root) claims no path.
-        lock_rel = lock_index.relative(uri) if uri else None
-        if lock_rel:
+        # the scan root, or an image scan with no lockfile index) claims no path.
+        lock_rel = (
+            lock_index.relative(uri) if (lock_index is not None and uri) else None
+        )
+        if lock_rel and lock_index is not None:
             entry = lock_index.unique_by_name_version(lock_rel, name, version)
             if entry is not None:
                 path = install_path(lock_rel, entry.key)

@@ -200,7 +200,10 @@
           'file_path': 'src/settings.py',
           'fix_available': None,
           'id': 'bandit-B105-d8e89f4bf133',
+          'image_digest': None,
+          'image_ref': None,
           'is_suppressed': False,
+          'layer_digest': None,
           'line_end': 7,
           'line_start': 7,
           'package_name': None,
@@ -211,6 +214,7 @@
           'references': None,
           'resource_id': None,
           'resource_type': None,
+          'result_kind': 'fail',
           'rule_id': 'B105',
           'scanner': 'bandit',
           'scanner_type': 'UNKNOWN',
@@ -233,7 +237,10 @@
           'file_path': 'tests/test_app.py',
           'fix_available': None,
           'id': 'bandit-B101-30eccaf87e25',
+          'image_digest': None,
+          'image_ref': None,
           'is_suppressed': True,
+          'layer_digest': None,
           'line_end': 4,
           'line_start': 4,
           'package_name': None,
@@ -244,6 +251,7 @@
           'references': None,
           'resource_id': None,
           'resource_type': None,
+          'result_kind': 'fail',
           'rule_id': 'B101',
           'scanner': 'bandit',
           'scanner_type': 'UNKNOWN',
@@ -264,7 +272,10 @@
           'file_path': 'config/settings.ini',
           'fix_available': None,
           'id': 'detect-secrets-SECRET-AWS-ACCESS-KEY-49559df70b2e',
+          'image_digest': None,
+          'image_ref': None,
           'is_suppressed': False,
+          'layer_digest': None,
           'line_end': 3,
           'line_start': 3,
           'package_name': None,
@@ -275,6 +286,7 @@
           'references': None,
           'resource_id': None,
           'resource_type': None,
+          'result_kind': 'fail',
           'rule_id': 'SECRET-AWS-ACCESS-KEY',
           'scanner': 'detect-secrets',
           'scanner_type': 'UNKNOWN',
@@ -320,6 +332,7 @@
           'description': 'Use of assert detected.',
           'references': list([
           ]),
+          'result_kind': 'fail',
           'scanner': 'bandit',
           'scanner_metadata': dict({
             'attachments': list([
@@ -404,6 +417,7 @@
           'description': 'subprocess call with shell=True identified, security issue.',
           'references': list([
           ]),
+          'result_kind': 'fail',
           'scanner': 'bandit',
           'scanner_metadata': dict({
             'attachments': list([
@@ -482,6 +496,7 @@
           'description': 'AWS Access Key detected in configuration file.',
           'references': list([
           ]),
+          'result_kind': 'fail',
           'scanner': 'detect-secrets',
           'scanner_metadata': dict({
             'attachments': list([
@@ -762,6 +777,10 @@
               '/scanners/gitleaks/options/baseline_path',
               '/scanners/trivy/options/scanners',
               '/scanners/trivy/options/ignore_unfixed',
+              '/scanners/mcp-config/options/forbid_privilege_escalation',
+              '/scanners/mcp-config/options/forbid_unpinned_runners',
+              '/scanners/mcp-config/options/forbid_auto_approval',
+              '/scanners/mcp-config/options/flag_env_secrets',
               '/scanners/*/options/offline',
               '/scanners/ferret-scan/options/max_live_bytes',
               '/scanners/gitleaks/options/max_target_megabytes',
@@ -1457,6 +1476,10 @@
               '/scanners/gitleaks/options/baseline_path',
               '/scanners/trivy/options/scanners',
               '/scanners/trivy/options/ignore_unfixed',
+              '/scanners/mcp-config/options/forbid_privilege_escalation',
+              '/scanners/mcp-config/options/forbid_unpinned_runners',
+              '/scanners/mcp-config/options/forbid_auto_approval',
+              '/scanners/mcp-config/options/flag_env_secrets',
               '/scanners/*/options/offline',
               '/scanners/ferret-scan/options/max_live_bytes',
               '/scanners/gitleaks/options/max_target_megabytes',

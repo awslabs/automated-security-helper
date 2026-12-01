@@ -176,6 +176,7 @@ from automated_security_helper.utils.severity_ladder import (
     result_fails_scanner_threshold,
     result_scanner_name,
     result_severity,
+    result_states_no_finding as result_states_no_finding,
 )
 from automated_security_helper.utils.workspace_paths import (
     drive_anchor,
@@ -250,7 +251,12 @@ _REPORT_ID_UNSAFE = re.compile(r"[^A-Za-z0-9_.-]+")
 # separate table from the severity ladder because this is the --min-severity
 # scale, which has no "info" and treats critical and high as equal -- SARIF
 # cannot distinguish them.
-_MIN_SEVERITY_RANK: Dict[MinSeverity, int] = {
+#
+# Keyed by the MinSeverity members and typed by the text a lookup passes (the
+# --min-severity value, a result's severity word): the members are str, so text
+# finds its rank. tests/unit/vocab/test_status_family_vocab.py holds this table
+# equal to run_ash_scan._SEVERITY_RANK and pins a text lookup there.
+_MIN_SEVERITY_RANK: Dict[str, int] = {
     MinSeverity.CRITICAL: 3,
     MinSeverity.HIGH: 3,
     MinSeverity.MEDIUM: 2,
@@ -885,9 +891,12 @@ def actionable_results_by_scanner(
     project-wide *threshold* governing a scanner that has no setting of its own
     and a finding that names no scanner; ``properties.issue_severity`` decides
     when it names a severity ASH knows, otherwise the SARIF ``level`` does; and a
-    suppressed finding never counts. Both arms go through Phase 0's severity
-    ladder, which was verified to gate identically to the inline tables in
-    ``_compute_exit_code`` for all five real threshold values.
+    suppressed finding never counts, nor does a result that states no finding
+    (kind ``pass``, ``notApplicable`` or ``informational``, and nothing in it
+    reports a problem). Both arms go
+    through Phase 0's severity ladder, which was verified to gate identically to
+    the inline tables in ``_compute_exit_code`` for all five real threshold
+    values.
 
     Every scanner that produced a result is a key, counted or not, so a caller
     can tell "no actionable findings" from "no findings".
@@ -997,6 +1006,14 @@ def has_finding_at_min_severity(
     LOW actionable: the same project exited 0 as ``ash --source-dir P`` and 2
     inside a workspace.
 
+    A result that states no finding (:func:`result_states_no_finding`: kind
+    ``pass``, ``notApplicable`` or ``informational``, and nothing in it reports a
+    problem) never qualifies. Its level is ``none``, which this scale reads as low,
+    so with no gate to turn it away a rule that was not evaluated met
+    ``--min-severity low``. The guard here covers the call that passes no
+    threshold; the gated call is already covered by
+    ``severity_ladder.result_fails_scanner_threshold``, which reads the same rule.
+
     Note that this scale is not the severity ladder's. It has no ``info``, and it
     treats ``critical`` and ``high`` as equal because SARIF's ``error`` covers
     both.
@@ -1005,7 +1022,7 @@ def has_finding_at_min_severity(
     # turned a mistyped --min-severity into the strictest gate short of "none".
     min_rank = _MIN_SEVERITY_RANK.get(min_severity.lower())
     if min_rank is None:
-        accepted = ", ".join(member.value for member in _MIN_SEVERITY_RANK)
+        accepted = ", ".join(member.value for member in MinSeverity)
         raise ValueError(
             f"min_severity must be one of {accepted}, not {min_severity!r}"
         )
@@ -1013,10 +1030,16 @@ def has_finding_at_min_severity(
         return True
     gated = threshold is not None or threshold_for is not None
     effective = effective_threshold_resolver(threshold, threshold_for)
+
     for result in results:
         if not isinstance(result, Mapping):
             continue
         if result_is_suppressed(result):
+            continue
+        # A result that states no finding carries level none, which the scale
+        # below reads as low, so it is turned away before the scale. One whose
+        # level or issue_severity reports a problem is graded by that instead.
+        if result_states_no_finding(result):
             continue
         # The resolver run_ash_scan._severity_filters_finding uses: the
         # declared issue_severity first, a missing level as
@@ -1334,6 +1357,22 @@ def _larger_code(first: Optional[int], second: Optional[int]) -> Optional[int]:
     return max(first, second)
 
 
+def _scanner_count_schema() -> Dict[str, Any]:
+    """The declared columns of the per-scanner frame ``WorkspaceAggregator.add`` counts."""
+    import polars as pl
+
+    return {"name": pl.String, "counted": pl.Boolean}
+
+
+def _scanner_count_frame(names: List[Optional[str]], counted: List[bool]) -> Any:
+    """One row per result: its wired scanner name and whether it counts."""
+    import polars as pl
+
+    return pl.DataFrame(
+        {"name": names, "counted": counted}, schema=_scanner_count_schema()
+    )
+
+
 def _workspace_report_id(workspace_file: str) -> str:
     """The unified report's id: ``ASH-WORKSPACE-<file name>-<time>-<random>``.
 
@@ -1438,7 +1477,26 @@ class WorkspaceAggregator:
 
         # Credit findings to the scanner that produced them, so the rollup sums
         # what the per-project files say rather than re-deriving it.
+        #
+        # The per-result readings (the scanner's folded name, whether the result
+        # is one of its findings) stay on the host, in row order; the per-scanner
+        # counts are one frame of (name, counted) and two ordered counts over it.
+        # A result is one of the scanner's findings when it is not suppressed and
+        # it does not state no finding, as in the project's own count
+        # (execution._reduce_project_scan), which this rollup sums. The partition
+        # of the results by scanner is read only by the fallback below, so it is
+        # built only when that branch is armed.
+        import polars as pl
+
+        from automated_security_helper.utils.frame_ops import ordered_counts
+        from automated_security_helper.utils.frame_text import unwire, wire
+
+        fallback = outcome.carried_scanner_actionable_counts is None and bool(
+            outcome.actionable_finding_count
+        )
         by_scanner: Dict[str, List[Mapping[str, Any]]] = {}
+        wired_names: List[Optional[str]] = []
+        counted_flags: List[bool] = []
         for result in rebased.get("results") or []:
             if not isinstance(result, Mapping):
                 continue
@@ -1448,11 +1506,26 @@ class WorkspaceAggregator:
             # scanner's findings and its actionable count sat under two rows.
             scanner = result_scanner_name(result)
             name = self._rollup_key(scanner or UNATTRIBUTED_SCANNER)
-            by_scanner.setdefault(name, []).append(result)
-            self._scanner_status.setdefault(name, None)
-            if result_is_suppressed(result):
-                continue
-            self._scanner_findings[name] = self._scanner_findings.get(name, 0) + 1
+            if fallback:
+                by_scanner.setdefault(name, []).append(result)
+            wired_names.append(wire(name))
+            counted_flags.append(
+                not result_is_suppressed(result)
+                and not result_states_no_finding(result)
+            )
+        if wired_names:
+            frame = _scanner_count_frame(wired_names, counted_flags)
+            for wired, _ in ordered_counts(frame, "name").iter_rows():
+                name = unwire(wired)
+                self._scanner_status.setdefault(name, None)
+                self._scanner_actionable.setdefault(name, 0)
+            for wired, found in ordered_counts(
+                frame.filter(pl.col("counted")), "name"
+            ).iter_rows():
+                name = unwire(wired)
+                self._scanner_findings[name] = (
+                    self._scanner_findings.get(name, 0) + found
+                )
 
         # Actionable counts, per scanner: the split the project's own verdict
         # carried, when it carried one. The verdict graded each finding against
@@ -1468,8 +1541,6 @@ class WorkspaceAggregator:
         # the carried split already is: that is how the --min-severity gate reaches
         # this layer, since it is a whole-scan switch in _compute_exit_code rather
         # than a per-finding filter.
-        for name in by_scanner:
-            self._scanner_actionable.setdefault(name, 0)
         carried = outcome.carried_scanner_actionable_counts
         if carried is not None:
             if outcome.actionable_finding_count:

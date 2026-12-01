@@ -135,6 +135,7 @@ from automated_security_helper.base.options import (
 )
 from automated_security_helper.base.plugin_context import PluginContext
 from automated_security_helper.base import scanner_operational_facets as opsf
+from automated_security_helper.base.uv_tool_mixin import _restore_uv_route
 from automated_security_helper.base.scanner_facets import (
     FacetDecl,
     FacetState,
@@ -754,7 +755,7 @@ class ZizmorScanner(ScannerPluginBase[ZizmorScannerConfig]):
     #: The facets register row (base/scanner_facets.py). Declaration only, zero
     #: behavior change; native fields are those of zizmor's own SARIF (fixture
     #: tests/test_data/scanners/zizmor/zizmor-1.30.1.sarif). Resource identity
-    #: is a LOCATOR-ONLY N/A (design D1 default, overturnable): zizmor's logical
+    #: is a LOCATOR-ONLY N/A: zizmor's logical
     #: locations carry ``properties.symbolic.route`` (``jobs/greet/steps/0``)
     #: and ``key.Local.verbatim_path``, a position inside one file's document
     #: and not a name with a lifecycle independent of the file. The route stays
@@ -791,7 +792,7 @@ class ZizmorScanner(ScannerPluginBase[ZizmorScannerConfig]):
             state=FacetState.NA,
             reason="locator-only: logicalLocations[].properties.symbolic.route "
             "(jobs/greet/steps/0) is a position inside one workflow file, not "
-            "a resource; locators never enter the key (design D1)",
+            "a resource; locators never enter the key",
         ),
         resource_type=FacetDecl(
             state=FacetState.NA,
@@ -895,7 +896,7 @@ class ZizmorScanner(ScannerPluginBase[ZizmorScannerConfig]):
                     "actionlint (IAC) and zizmor (SAST) scan the same workflow files; the "
                     "split is defensible (linting versus security analysis) and changing "
                     "either moves reporter-side type exclusions, so it is recorded here "
-                    "and changed in neither (design E3)"
+                    "and changed in neither"
                 ),
             ),
             runtime=opsf.RuntimeFacet(
@@ -1069,7 +1070,11 @@ class ZizmorScanner(ScannerPluginBase[ZizmorScannerConfig]):
         # The uv route is the one being asked about. An earlier check's PATH
         # success left use_uv_tool False, and resolve_deferred_tool_version drops
         # the owed probe unasked for a scanner that is off uv, which read the
-        # earlier check's stale version as the probe's answer.
+        # earlier check's stale version as the probe's answer. That check's PATH
+        # success also recorded that binary's version, and the binary was just
+        # rejected, so the version goes with the route and a probe that answers
+        # nothing leaves no stale number.
+        _restore_uv_route(self)
         self.use_uv_tool = True
         self.resolve_deferred_tool_version()
         # The constrained probe (uv tool run --from <requirement> zizmor

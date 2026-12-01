@@ -8,7 +8,7 @@ CLI subcommand for inspecting and analyzing ASH plugins.
 import json
 import logging
 from pathlib import Path
-from typing import Annotated, List, Optional
+from typing import Annotated, Dict, List, Optional
 import typer
 from automated_security_helper.core.enums import AshExitCode
 from automated_security_helper.utils.ui_theme import rich_theme
@@ -234,7 +234,8 @@ def list_plugins(
         # trusted modules do not load. Listing everything registered named
         # plugins, as Enabled, that no scan with the same configuration runs.
         admits = scan_plugin_filter(split_modules)
-        selected = {
+        # Keyed by plain str, as the registry and the filters below take it.
+        selected: Dict[str, List[type]] = {
             kind: list(ash_plugin_manager.plugin_modules(kind, admits))
             for kind, _title in _PLUGIN_TYPES
         }
@@ -258,7 +259,7 @@ def list_plugins(
         # would read the registry outside the scan's filter.
         refuse_unknown_plugin_options(ash_config, selected)
 
-        def _registered(plugin_type: str, declared: List) -> List:
+        def _registered(plugin_type: PluginKind, declared: List) -> List:
             registered = list(selected[plugin_type])
             order = {cls: index for index, cls in enumerate(declared)}
             return sorted(
@@ -443,6 +444,8 @@ def _print_tables(
                 try:
                     # ``plugin_type`` is the section key here (the table title).
                     kind = PluginKind.from_section(plugin_type)
+                    if kind is None:
+                        raise ValueError(f"{plugin_type!r} is not a plugin section")
                     if kind is PluginKind.REPORTER:
                         # The section a scan builds the reporter from: for a
                         # reporter that sends findings off the host, the
@@ -451,7 +454,8 @@ def _print_tables(
                         # as the report phase and ash report read it.
                         plugin_config = reporter_section(ash_config, plugin_class)
                     else:
-                        plugin_config = plugin_context.config.get_plugin_config(
+                        # The configuration the context was built with.
+                        plugin_config = ash_config.get_plugin_config(
                             plugin_type=kind,
                             plugin_name=plugin_config_key(plugin_class),
                         )
@@ -769,13 +773,17 @@ def verify_plugins(
                 )
             )
         except PluginLoadError as error:
-            load_errors.append((manifest.name, str(error)))
+            # error_text, not str(error): the text is redacted with the values the
+            # error carries, as this module's other error sites redact theirs. The
+            # print below shows it on one line; --json writes it as a JSON string.
+            load_errors.append((manifest.name, error_text(error)))
     if as_json:
         echo_raw(
             json.dumps(
                 [r.as_dict() for r in reports]
                 + [
-                    {"scanner": name, "error": message} for name, message in load_errors
+                    {PluginKind.SCANNER.value: name, "error": message}
+                    for name, message in load_errors
                 ],
                 indent=2,
             )
@@ -786,9 +794,14 @@ def verify_plugins(
             for row in report.rows:
                 echo(f"  {row.number}. [{row.status.value}] {row.name}")
                 for detail in row.details:
-                    echo(f"       - {detail}")
+                    # A detail quotes repository text (paths, transcript notes,
+                    # exception text); on one line, like every other site here, a
+                    # newline or control in it cannot forge a row of this output.
+                    echo(shown_on_one_line(f"       - {detail}"))
     for _name, message in load_errors:
-        secho(f"Error: {message}", err=True)
+        # The load error quotes the manifest's entry point and the import
+        # error's own text; shown on one line for the same reason.
+        secho(shown_on_one_line(f"Error: {message}"), err=True)
     codes = {r.exit_code for r in reports}
     # A red row outranks a load error (the help's exit-status contract): a run that
     # judged something red says so with 1, whoever else could not be imported.

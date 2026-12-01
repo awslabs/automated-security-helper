@@ -154,7 +154,7 @@ class SandboxNetwork(str, Enum):
 
 
 class NetworkFacet(_Frozen):
-    """One scanner's network row (design section A)."""
+    """One scanner's network row."""
 
     fetch_kind: FetchKind
     fetches: tuple[Fetched, ...]
@@ -255,7 +255,7 @@ class OutputFormat(str, Enum):
 
 
 class OutputFacet(_Frozen):
-    """The tool's output as ASH invokes it (design section B)."""
+    """The tool's output as ASH invokes it."""
 
     native_formats: tuple[OutputFormat, ...]
     #: Extra files the same run writes and ASH reads.
@@ -355,7 +355,7 @@ TOOL_TYPE_SERVED_BY: dict[ScannerToolType, frozenset[TargetKind]] = {
 
 
 class TargetsFacet(_Frozen):
-    """What the scanner scans (design section C)."""
+    """What the scanner scans."""
 
     kinds: tuple[TargetKind, ...]
     #: Mirror of the ``tool_type`` the scanner sets in ``model_post_init``.
@@ -406,7 +406,7 @@ class Invocations(str, Enum):
 
 
 class RuntimeFacet(_Frozen):
-    """The scanner's own runtime needs (design section F)."""
+    """The scanner's own runtime needs."""
 
     kind: RuntimeKind
     #: Programs the scanner needs on the host beyond its tool.
@@ -462,7 +462,7 @@ PLATFORMS_NO_WINDOWS_ARM64: tuple[str, ...] = PLATFORMS_ALL[:-1]
 
 
 class PlatformsFacet(_Frozen):
-    """Where ASH can provision the scanner's tool (design section G)."""
+    """Where ASH can provision the scanner's tool."""
 
     #: ``os/arch`` pairs ``tool_downloads.supported_platforms`` returns for
     #: the scanner's ``tool_versions_key``; empty for a tool ASH does not
@@ -1073,6 +1073,18 @@ def declared_runtime_compat(scanner_class: type) -> Optional[RuntimeCompatFacet]
     return None
 
 
+def serves_container_images(scanner_class: type) -> bool:
+    """Whether *scanner_class* declares container-image targets.
+
+    :func:`serves_asset_kind` for ``AssetKind.CONTAINER_IMAGE``, under a name
+    that needs no ``AssetKind``: the helpers in ``utils`` ask this, because the
+    layer order keeps them from importing ``core``, where ``AssetKind`` lives
+    (tests/unit/test_layer_dag_boundaries.py). No declaration means no claim.
+    """
+    facets = declared_operational_facets(scanner_class)
+    return facets is not None and TargetKind.CONTAINER_IMAGE in facets.targets.kinds
+
+
 def serves_asset_kind(scanner_class: type, kind: "AssetKind") -> bool:
     """Whether *scanner_class* declares that it scans assets of *kind*.
 
@@ -1089,9 +1101,9 @@ def serves_asset_kind(scanner_class: type, kind: "AssetKind") -> bool:
     """
     from automated_security_helper.core.asset import AssetKind
 
-    facets = declared_operational_facets(scanner_class)
     if kind == AssetKind.CONTAINER_IMAGE:
-        return facets is not None and TargetKind.CONTAINER_IMAGE in facets.targets.kinds
+        return serves_container_images(scanner_class)
+    facets = declared_operational_facets(scanner_class)
     if facets is None:
         return True
     return any(k in FILESYSTEM_SIDE_KINDS for k in facets.targets.kinds)

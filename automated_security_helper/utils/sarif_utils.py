@@ -35,10 +35,16 @@ from automated_security_helper.utils.log import (
     escape_markup,
 )
 from automated_security_helper.utils.severity_ladder import (
+    DEFAULT_RESULT_KIND as DEFAULT_RESULT_KIND,
+    FINDING_KINDS as FINDING_KINDS,
+    NON_FINDING_KINDS as NON_FINDING_KINDS,
     component_labels,
+    is_not_a_finding as is_not_a_finding,
     resolve_missing_levels,
+    result_kind as result_kind,
     result_scanner_labels,
     result_severity,
+    result_states_no_finding as result_states_no_finding,
 )
 from automated_security_helper.schemas.sarif_schema_model import (
     Result,
@@ -634,9 +640,12 @@ def normalize_sarif_result_severities(sarif_report: SarifReport) -> SarifReport:
 
     The rule is found among the driver's and the extensions' rules
     (:func:`_rule_for_result`); a merged report keeps every scanner's rules in
-    ``tool.extensions``. A result whose ``kind`` states no finding (``pass``,
-    ``notApplicable``, ``informational``; :func:`is_not_a_finding`) is left as it
-    is: a rule's severity written onto it turned a non-verdict into a graded one.
+    ``tool.extensions``. A result that states no finding (a ``kind`` of ``pass``,
+    ``notApplicable`` or ``informational`` with a level of none and nothing declared
+    above INFO; :func:`result_states_no_finding`) is left as it is: a rule's
+    severity written onto it turned a non-verdict into a graded one. A result of
+    such a kind that reports a problem by its level is a finding and is graded as a
+    ``fail`` is.
     ``open`` and ``review`` assert a finding that a reader still has to judge, so
     their results are graded as a ``fail`` is: skipped, a ``review`` result with a
     critical rule score fell to its SARIF level and a scan that failed a ``high``
@@ -663,7 +672,7 @@ def normalize_sarif_result_severities(sarif_report: SarifReport) -> SarifReport:
                 rules_by_id.setdefault(rule.id, rule)
 
         for result in run.results or []:
-            if is_not_a_finding(result):
+            if result_states_no_finding(result):
                 continue
             if result.properties:
                 current = getattr(result.properties, "issue_severity", None)
@@ -724,54 +733,11 @@ def _resolve_result_severity(result) -> str:
 # kinds that state no finding, one read ``ruleId`` alone, one read the scanner
 # name without the ``scanner_details.tool_name`` fallback the flattening uses,
 # and an id-only message was the bare id in one report and "No description" in
-# another. The definitions below are the one each reporter imports.
+# another. The definitions below, and the readings of a result's kind that
+# ``severity_ladder`` holds and this module re-exports (``NON_FINDING_KINDS``,
+# ``FINDING_KINDS``, ``DEFAULT_RESULT_KIND``, ``result_kind``, ``is_not_a_finding``
+# and ``result_states_no_finding``), are the one each reporter imports.
 # ---------------------------------------------------------------------------
-
-#: The SARIF 2.1.0 result kinds (3.27.9) that state NO finding: the rule was
-#: evaluated and passed, did not apply to the target, or produced information
-#: only. ``notApplicable`` belongs here: the rule was not evaluated, so there is
-#: nothing to grade; a copy without it graded a cdk-nag rule that was skipped,
-#: and a report that emitted such a result as a finding put a New vulnerability
-#: in a SIEM. The complement is :data:`FINDING_KINDS`.
-NON_FINDING_KINDS = frozenset({"pass", "notApplicable", "informational"})
-
-#: The kinds that assert a finding: ``fail``, and ``open`` and ``review``,
-#: whose results a reader still has to judge. The two sets together are the
-#: schema's ``Kind`` enum, which the tests check, so a kind the schema adds is
-#: caught there and not in a reporter at run time.
-FINDING_KINDS = frozenset({"fail", "open", "review"})
-
-#: SARIF 3.27.9: a result that states no ``kind`` is a failing one.
-DEFAULT_RESULT_KIND = "fail"
-
-
-def result_kind(result: Any) -> str:
-    """*result*'s SARIF ``kind`` as text; an absent or empty kind is ``fail``.
-
-    Reads the ``Kind`` enum's value, a plain string, or the ``kind`` key of a
-    mapping, so the same function serves a model, a stand-in and raw SARIF.
-    """
-    if isinstance(result, dict):
-        kind = result.get("kind")
-    else:
-        kind = getattr(result, "kind", None)
-    value = getattr(kind, "value", kind)
-    return str(value) if value else DEFAULT_RESULT_KIND
-
-
-def is_not_a_finding(
-    result: Any, non_finding_kinds: Iterable[str] = NON_FINDING_KINDS
-) -> bool:
-    """Whether *result*'s kind says no problem was found.
-
-    *non_finding_kinds* is the caller's set; the default is
-    :data:`NON_FINDING_KINDS`. A report whose consumer reads no ``kind`` (GitHub
-    code scanning documents none) keeps only failing results and passes the
-    kinds it leaves out; whether ``open`` and ``review`` belong among them is
-    that reporter's decision, not this function's.
-    """
-    return result_kind(result) in non_finding_kinds
-
 
 #: A SARIF 2.1.0 message placeholder (3.11.5): ``{N}``, or the escapes ``{{`` and
 #: ``}}`` for a literal brace.
@@ -1063,17 +1029,25 @@ def get_severity_metrics_from_sarif(
         tally_severities,
     )
 
-    kinds = [
-        SUPPRESSED
-        if is_result_suppressed(result)
-        # result_severity reads issue_severity first and the level after it,
-        # and a missing level as MISSING_SARIF_LEVEL, as every gate does. A
-        # result with an explicit null level was counted "info" here while the
-        # gate graded it MEDIUM, so the per-scanner row disagreed with the exit
-        # code.
-        else _resolve_result_severity(result)
-        for result in sarif_report.get_all_results()
-    ]
+    kinds: List[str] = []
+    for result in sarif_report.get_all_results():
+        # A result that states no finding (pass, notApplicable or informational,
+        # with nothing in it that reports a problem) is in no bucket, suppressed or
+        # not, as in the statistics calculator's per-scanner read: SARIF gives it
+        # level none, which grades INFO, and the row then said an INFO finding
+        # where the summary built from the same SARIF said none.
+        if result_states_no_finding(result):
+            continue
+        kinds.append(
+            SUPPRESSED
+            if is_result_suppressed(result)
+            # result_severity reads issue_severity first and the level after it,
+            # and a missing level as MISSING_SARIF_LEVEL, as every gate does. A
+            # result with an explicit null level was counted "info" here while
+            # the gate graded it MEDIUM, so the per-scanner row disagreed with
+            # the exit code.
+            else _resolve_result_severity(result)
+        )
     return tally_severities(severity_frame(kinds))
 
 
@@ -1995,9 +1969,13 @@ class _OutputDirExclusion:
 
         An image scan's URI is an in-image path and is never made relative to the
         source directory: it is put in the one matching spelling and returned.
+        The prefix handed on is EMPTY -- the host tree has no say over an
+        in-image path: the percent-decode disambiguation probe (which stats
+        host files under the scan root) never runs, and a backslash is a POSIX
+        name character, not a host-flavored separator.
         """
         if self.in_image:
-            return _matched_path_text(raw_uri, self.source_dir_prefix, decode)
+            return _matched_path_text(raw_uri, "", decode)
         return _normalize_sarif_uri(
             raw_uri,
             self.source_dir_prefix,
@@ -2284,18 +2262,22 @@ def _apply_suppressions_within_budget(
     # vulnerable dependency at node_modules/<pkg>/package.json, and that finding
     # is the point of running them. The code scanners skip these directories
     # themselves (bandit --exclude, checkov --skip-path).
-    ignore_paths = active_ignore_paths(
-        plugin_context.config.global_settings.ignore_paths
-    )
+    config = plugin_context.config
+    if config is None:
+        raise ValueError(
+            "The suppression pass has no configuration: its plugin context was "
+            "built without one"
+        )
+    ignore_paths = active_ignore_paths(config.global_settings.ignore_paths)
     # Rule+path exclusions (issue #894), filtered through the same
     # expiry/unknown-keys gate as ignore paths. The field is read with getattr
     # so a stand-in config (a test double) without it reads as none.
     exclusions = active_ignore_paths(
-        getattr(plugin_context.config.global_settings, "exclusions", None),
+        getattr(config.global_settings, "exclusions", None),
         where="global_settings.exclusions",
     )
 
-    suppressions = plugin_context.config.global_settings.suppressions or []
+    suppressions = config.global_settings.suppressions or []
     # The written form each used entry is recorded by (written_suppression_id),
     # built once per call and shared with the written reasons. The written ids
     # are kept as they are computed, once per matched suppression.
@@ -2305,8 +2287,15 @@ def _apply_suppressions_within_budget(
     )
     written_ids: Dict[int, str] = {}
     # Warn once per rule-less entry that covers an npm-audit finding (see
-    # _apply_config_suppression): per pass, like the written ids above.
-    warned_rule_less: set = set()
+    # _apply_config_suppression): once per RUN, the docs' "once per entry per
+    # run", so the set lives on the context like warned_unmatched_engines does
+    # and a second report pass of the same scan does not warn again. A stand-in
+    # context without the field (a test double) falls back to once per pass.
+    warned_rule_less: set | None = getattr(
+        plugin_context, "warned_rule_less_suppressions", None
+    )
+    if warned_rule_less is None:
+        warned_rule_less = set()
 
     # Exclusions a delivered config gave one scanner in its options, moved out of
     # them before the scan so the files were scanned. Each finding of that scanner
@@ -2376,6 +2365,26 @@ def _apply_suppressions_within_budget(
             # The finding is kept, suppressed and marked, rather than dropped, so the
             # results show what the client chose to hide.
             client_ignored: IgnorePathWithReason | None = None
+            # An image-stamped result's URI is an in-image path (the scanner
+            # executor stamped it): steps 2 and 3 read it as written and never
+            # open a host file for it. Honored only for a scanner whose
+            # register row serves container images, exactly as the flat
+            # extractor honors the attribution columns: a passed-through bag
+            # of a filesystem scanner must not flip this result's suppression
+            # semantics. An unknown scanner is left as read.
+            in_image = _string_property(result, IMAGE_REF_PROPERTY) is not None
+            if in_image:
+                from automated_security_helper.utils.scanner_tool_types import (
+                    scanner_serves_container_images,
+                )
+
+                if (
+                    scanner_serves_container_images(
+                        _suppression_scanner_identity(result, run, scanner_name)
+                    )
+                    is False
+                ):
+                    in_image = False
 
             # --- Step 1: ignore-path check ---
             # A result is dropped for its ignore paths when every location that
@@ -2551,6 +2560,10 @@ def _apply_suppressions_within_budget(
                     None,
                 )
                 uri_as_written = None
+                # No source directory contains an in-image path, so the
+                # host-tree prefix and basename strips must not touch it (a
+                # container mount such as /src can shadow an in-image prefix):
+                # a suppression matches it as the tool reported it.
                 if (
                     result.ruleId
                     and location is not None
@@ -2558,6 +2571,12 @@ def _apply_suppressions_within_budget(
                     and location.physicalLocation.root.artifactLocation is not None
                 ):
                     raw_uri = location.physicalLocation.root.artifactLocation.uri
+                    # An in-image path goes through the SAME one-spelling
+                    # reading the ignore step used (_matched_path_text with an
+                    # EMPTY prefix: the host tree has no say over it, so no
+                    # host file is statted and no host prefix is read), so the
+                    # two steps cannot read one location differently (decoded
+                    # there, raw here was exactly that).
                     uri = (
                         _normalize_sarif_uri(
                             raw_uri or "",
@@ -2566,16 +2585,18 @@ def _apply_suppressions_within_budget(
                             _source_dir_prefix_no_drive,
                             _source_dir_basename,
                         )
-                        if raw_uri
-                        else (raw_uri or "")
+                        if raw_uri and not in_image
+                        else _matched_path_text(raw_uri or "", "")
                     )
                     # The spelling the report records, escapes kept: a person who
                     # copies ``a%20b.py`` from the report (or saves the dialog's
                     # entry, written from it) into a suppression named a file the
                     # decoded match never met. Matched second, when the decoded
                     # spelling differs and misses, and never when a sibling file
-                    # literally so named exists (_second_match_spelling).
-                    if raw_uri and "%" in raw_uri:
+                    # literally so named exists (_second_match_spelling). An
+                    # in-image path took the one-spelling _matched_path_text
+                    # reading above, so no second spelling exists for it.
+                    if raw_uri and "%" in raw_uri and not in_image:
                         uri_as_written = _second_match_spelling(
                             raw_uri,
                             uri,
@@ -2609,7 +2630,11 @@ def _apply_suppressions_within_budget(
                     # same way the location URI is. The basename argument
                     # is None: that case exists for one scanner's location
                     # URIs and would strip a real leading directory here.
-                    if package_path:
+                    # Never for an in-image path: it is matched as the tool
+                    # wrote it, and a working directory such as /app -- a
+                    # common WORKDIR -- shadowing the host source prefix
+                    # would silently relativize an in-image package path.
+                    if package_path and not in_image:
                         package_path = _normalize_sarif_uri(
                             package_path,
                             _source_dir_prefix,
@@ -2645,9 +2670,19 @@ def _apply_suppressions_within_budget(
                         line_start=line_start,
                         line_end=line_end,
                         # An image finding's subject, for an ``image:``-scoped
-                        # suppression (stamped by the scanner executor).
-                        image_ref=_string_property(result, IMAGE_REF_PROPERTY),
-                        image_digest=_string_property(result, IMAGE_DIGEST_PROPERTY),
+                        # suppression (stamped by the scanner executor; the
+                        # register gate above already ruled a passed-through
+                        # bag out).
+                        image_ref=(
+                            _string_property(result, IMAGE_REF_PROPERTY)
+                            if in_image
+                            else None
+                        ),
+                        image_digest=(
+                            _string_property(result, IMAGE_DIGEST_PROPERTY)
+                            if in_image
+                            else None
+                        ),
                     )
 
                 if flat_finding:
@@ -2694,9 +2729,15 @@ def _apply_suppressions_within_budget(
 
             # --- Step 3: inline suppression ---
             # A result whose only suppression is rejected or under review is not
-            # suppressed, so the inline comment is still read for it.
-            if not ignore_suppressions and not suppressions_in_effect(
-                result.suppressions
+            # suppressed, so the inline comment is still read for it. Never for
+            # an image-stamped result: its path names a file inside the image,
+            # and reading source_dir/<in-image path> opens whatever host file
+            # happens to sit at that relative path, whose ash-ignore comment
+            # must not suppress an image finding.
+            if (
+                not ignore_suppressions
+                and not in_image
+                and not suppressions_in_effect(result.suppressions)
             ):
                 if result.ruleId and result.locations:
                     for location in result.locations:
