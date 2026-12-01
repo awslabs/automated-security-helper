@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """``_remove_tree`` reports a tree gone only when the stat says nothing is there.
 
 What the code does, by path

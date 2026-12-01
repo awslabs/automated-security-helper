@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """A test sees none of the caller's scan variables but ``OCI_RUNNER``.
 
 Every option of a scan can be set by an environment variable as well as on the command

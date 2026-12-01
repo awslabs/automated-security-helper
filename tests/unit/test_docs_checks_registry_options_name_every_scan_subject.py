@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The docs check reads the names a page gives ``ash scan <subject>``, for every subject.
 
 ``scripts/docs_checks.py`` holds the value of ``--scanners``, ``--exclude-scanners`` and

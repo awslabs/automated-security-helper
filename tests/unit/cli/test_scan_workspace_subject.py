@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """``ash scan workspace FILE`` scans the projects of a workspace file, and only that.
 
 What is pinned here:

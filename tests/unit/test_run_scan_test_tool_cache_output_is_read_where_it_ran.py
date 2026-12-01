@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """A step of run-scan-test reads the tool-cache restore's output where it can have run.
 
 Why this file exists

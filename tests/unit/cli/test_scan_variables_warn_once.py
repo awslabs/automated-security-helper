@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The variables that name what a scan subject scans are told once, when nothing else does.
 
 ``ASH_SOURCE_DIR`` names the directory of ``ash scan fs``, ``ASH_WORKSPACE`` the file

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """A description names the commands ASH 3.9 gives, not the ones it deprecates.
 
 A client is sent the description of every tool, resource and prompt, and an agent

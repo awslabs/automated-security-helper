@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Page claims about the scan subjects that the command line decides.
 
 Most tests follow the pattern of test_page_claims.py: ``assert_on_page`` checks that a

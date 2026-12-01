@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Every command that takes ``--output-formats`` has the note about its values.
 
 scripts/generate_cli_docs.py adds a note to the ``--output-formats`` row of the CLI

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The help of ``--changed-files-only`` names only options that its command takes.
 
 ``--changed-files-only`` is declared once, in the signature of the scan engine, and every

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The Windows path forms ``Invoke-ASH`` refuses, and how the Windows cases start.
 
 On Windows a path is absolute only when it starts with a drive letter, a colon and a

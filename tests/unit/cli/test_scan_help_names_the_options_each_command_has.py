@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The help of the subject and policy options names what its commands have.
 
 ``--image``, ``--image-archive``, ``--image-layout`` and ``--source-git`` are declared

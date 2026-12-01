@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The scan inside the container accepts what ``./ash`` hands it.
 
 ``./ash`` starts the scan in a container with an inner command line and a few ``-e``

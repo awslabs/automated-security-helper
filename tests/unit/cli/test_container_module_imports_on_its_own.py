@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """``automated_security_helper.cli.container`` imports first, and without the root CLI.
 
 ``ash container build`` is registered lazily: ``cli/main.py`` names the command's

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Help text that two command modules print, kept where neither imports the other.
 
 ``cli/main.py`` names the container build lazily, by module path, and needs its help

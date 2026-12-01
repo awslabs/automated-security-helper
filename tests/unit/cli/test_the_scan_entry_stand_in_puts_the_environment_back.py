@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The scan stand-in of test_legacy_spellings_warn_once.py puts the environment back.
 
 A scan the tests of that module run writes to the process environment before it reaches

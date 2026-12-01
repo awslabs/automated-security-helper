@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """``ash scan fs --archive FILE`` scans a zip of source code, and only ``fs`` takes it.
 
 What is pinned here:

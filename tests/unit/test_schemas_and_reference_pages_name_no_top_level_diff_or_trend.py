@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The schemas and generated pages name ``ash results diff`` and ``ash results trend``.
 
 ``diff`` and ``trend`` are commands of ``ash results``. They never had a top-level

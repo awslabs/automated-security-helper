@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Refusals that tell the reader what to type name the subjects of ``ash scan``.
 
 A refusal that ends "pass '--workspace <file>'" sends the reader to the form that now

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """A workspace scan given a shard is refused in every mode, before anything starts.
 
 ``ash scan workspace`` takes no shard option: the workspace subject leaves out the

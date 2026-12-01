@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """What a page, a template or a plugin names that ASH 3.8 does not read, and since when.
 
 Four tests hold the docs and the agent plugins to the command spellings of the release

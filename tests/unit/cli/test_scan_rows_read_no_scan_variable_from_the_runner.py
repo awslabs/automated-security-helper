@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Scan rows that read the runner's environment pass with a scan variable exported.
 
 Every option of a scan can be set by an environment variable as well as on the command

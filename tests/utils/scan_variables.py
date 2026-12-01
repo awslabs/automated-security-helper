@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The environment variables the scan commands read, from the CLI's own command tree.
 
 Every option of a scan can be set by an environment variable as well as on the command

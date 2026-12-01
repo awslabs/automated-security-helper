@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """What docs/content/contributing/releases.md says about the release sections of a
 template, held to the sentence that says it and to scripts/version_template_manager.py.
 
