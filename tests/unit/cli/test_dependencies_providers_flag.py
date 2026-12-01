@@ -540,32 +540,53 @@ def _opengrep_pinned_scene(tmp_path, monkeypatch, test_plugin_context):
     return scene, list(pinned.args)
 
 
-def test_nix_realizes_the_flake_for_opengreps_pinned_download(
+def test_nix_refuses_opengreps_pinned_download_and_names_mode_nix(
     tmp_path, monkeypatch, test_plugin_context
 ):
-    """The flake pins the release assets of opengrep's download, so nix serves it.
+    """nix alone installs nothing for opengrep's pinned download, and says why.
 
-    nix/opengrep.nix pins opengrep's four release assets at the digests and the
-    version ASH pins, so the ``nix develop`` of the pinned toolchain installs the same
-    build as the pinned download. With only nix listed, the download is served by it:
-    the one command run is that realization, no provider is told to list
-    release-download, and the run exits 0. Before the opengrep row of the
-    install-package facet said so, nix refused the download and the run exited 1.
+    nix installs a tool into the Nix store, which this install's own lookup never
+    reads, so serving the download there would leave opengrep absent after a build of
+    the whole toolchain. nix refuses it, nothing runs, and the run exits 1 with a
+    reason that names ``--mode nix``, which scans with the flake's build, and
+    ``list release-download``, which installs ASH's own copy. The scene's lookup finds
+    every tool, so the exit code here is the refusal's alone.
     """
-    from automated_security_helper.utils import install_providers as ip
-
     _with_nix_on_path(monkeypatch)
-    scene, argv = _opengrep_pinned_scene(tmp_path, monkeypatch, test_plugin_context)
+    scene, _argv = _opengrep_pinned_scene(tmp_path, monkeypatch, test_plugin_context)
 
     run_install(scene, monkeypatch, tmp_path, "--providers", "nix")
 
     text = " ".join(scene.text.split())
-    declared = ip.classify_install_command(argv, False, "opengrep")
-    assert declared.kind == ip.CommandKind.RELEASE_DOWNLOAD, declared
+    assert scene.calls == [], scene.calls
+    assert scene.result.exit_code == 1, scene.text
+    assert "--mode nix" in text, scene.text
+    assert "list release-download" in text, scene.text
+
+
+def test_nix_then_release_download_installs_opengreps_pinned_download(
+    tmp_path, monkeypatch, test_plugin_context
+):
+    """With release-download listed after nix, ASH's own opengrep is installed.
+
+    nix is skipped with the reason it gives, and release-download runs the pinned
+    download as declared: the one command run is that download, it holds no
+    ``develop``, and the run exits 0.
+    """
+    _with_nix_on_path(monkeypatch)
+    scene, argv = _opengrep_pinned_scene(tmp_path, monkeypatch, test_plugin_context)
+    monkeypatch.setattr(
+        dependencies_module, "pinned_install_already_satisfied", lambda *_a, **_k: None
+    )
+
+    run_install(scene, monkeypatch, tmp_path, "--providers", "nix,release-download")
+
+    text = " ".join(scene.text.split())
+    assert scene.argvs == [argv], scene.calls
+    assert "develop" not in scene.argvs[0], scene.calls
     assert scene.result.exit_code == 0, scene.text
-    assert len(scene.argvs) == 1, scene.calls
-    assert "develop" in scene.argvs[0], scene.calls
-    assert "list release-download" not in text, scene.text
+    assert "Skipped provider nix for opengrep:" in text, scene.text
+    assert "--mode nix" in text, scene.text
 
 
 def test_release_download_runs_the_refusal_of_a_tool_it_cannot_download_as_declared(
