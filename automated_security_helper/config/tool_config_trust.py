@@ -1323,11 +1323,14 @@ def refuse_relative_extend_path(
     a file on the drive of the scanned tree, where ASH would read it on its own.
     An empty path is skipped, as both tools skip it. Each file is read as a
     regular file of at most ``TOOL_CONFIG_MAX_BYTES``, and each absolute extended
-    file is followed to the tool's own depth limit. A UTF-8 byte order mark at the
-    start of the text, which some editors save, is refused in a config the tool
-    reads, naming the file or the variable: gitleaks and Betterleaks each stop at it.
-    In a config the tool does not read (``read_by_tool`` false), and in the files
-    it extends, the mark is skipped and the rest is checked.
+    file is followed to the tool's own depth limit (``EXTEND_DEPTH_LIMIT``). The
+    file at the limit is the last one the tool opens: it is read and parsed, and
+    its own ``[extend]`` is not checked, because the tool follows none. A UTF-8
+    byte order mark at the start of the text, which some editors save, is refused
+    in a config the tool reads, naming the file or the variable: gitleaks and
+    Betterleaks each stop at it. In a config the tool does not read
+    (``read_by_tool`` false), and in the files it extends, the mark is skipped and
+    the rest is checked.
 
     A file or text ASH cannot read or parse (missing, not a regular file, too
     large, not UTF-8, not TOML) is refused, not left to the tool, because ASH could
@@ -1384,6 +1387,10 @@ def refuse_relative_extend_path(
             f"{source}: {where} could not be parsed as TOML, so ASH cannot check "
             f"its [extend] path; {tool} is not run."
         ) from None
+    if _depth >= EXTEND_DEPTH_LIMIT:
+        # The tools open this file and parse it, and follow none of its [extend]. What
+        # it holds there opens nothing, so it is not read.
+        return
     values = _extend_path_values(tool, source, data)
     if not values:
         return
@@ -1404,12 +1411,11 @@ def refuse_relative_extend_path(
             "directory, the scanned tree, so the scanned repository would supply "
             f"that file. Use an absolute path to the file; {tool} is not run."
         )
-    if _depth < EXTEND_DEPTH_LIMIT:
-        # The tool opens the file a config extends only when it reads the config.
-        refuse_relative_extend_path(
-            tool,
-            extended,
-            path=Path(extended),
-            read_by_tool=read_by_tool,
-            _depth=_depth + 1,
-        )
+    # The tool opens the file a config extends only when it reads the config.
+    refuse_relative_extend_path(
+        tool,
+        extended,
+        path=Path(extended),
+        read_by_tool=read_by_tool,
+        _depth=_depth + 1,
+    )
