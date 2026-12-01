@@ -2262,6 +2262,33 @@ class TestThePowerShellConfigCarryAsText:
             "+ $envConfigGiven"
         ) in text
 
+    def test_a_drive_relative_name_is_refused_before_it_is_resolved(self):
+        """``C:cfg.yaml`` names a file in the current directory of drive C. PowerShell
+        keeps one such directory per drive for its location and the process keeps
+        another, so the checks, the file the runner mounts and the test for a link
+        would not all read the name against the same one, and which file is meant
+        cannot be told. It is refused with 3 before the name is made absolute,
+        resolved or compared with a scanned tree, and the refusal is thrown from a
+        variable after the code is set, as the others are. The old reading, that
+        ``Combine`` keeps the name as it is and it is read on its own drive, is gone."""
+        text = _flat(PS1.read_text(encoding="utf-8"))
+
+        guard = r"if ($onWindows -and $envConfigGiven -cmatch '\A[A-Za-z]:(?![\\/])') {"
+        at = text.index(guard)
+        absolute_at = text.index("$envConfigAbsolute = $null", at)
+        assert absolute_at < text.index("$envConfigReal = $null try {", at)
+        refusal = text[at:absolute_at]
+        code_then_throw = (
+            "$global:LASTEXITCODE = $refusalExitCode throw $envConfigRefusal"
+        )
+        assert code_then_throw in refusal, refusal
+        names_the_value = "ASH_CONFIG is the drive-relative path $(Format-AshShownValue"
+        assert names_the_value in refusal, refusal
+        # -cmatch, so the Kelvin sign U+212A is not taken as the drive letter K, and a
+        # pattern, which no value makes throw on Windows PowerShell 5.1.
+        assert "$envConfigGiven -match '\\A[A-Za-z]:" not in text
+        assert "Combine keeps it as it is" not in text
+
     def test_the_text_cell_goes_red_when_the_carry_waits_for_no_config(self):
         text = PS1.read_text(encoding="utf-8")
         mutant = text.replace(

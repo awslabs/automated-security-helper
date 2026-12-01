@@ -44,7 +44,12 @@ from tests.utils.config_link_layouts import (
     config_through_links,
 )
 from tests.utils.helpers import mark_git_checkout
-from tests.utils.pwsh_env import inherited_env, scratch_home
+from tests.utils.pwsh_env import (
+    WINDOWS_START,
+    inherited_env,
+    scratch_home,
+    windows_interpreter,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 HELPERS = REPO_ROOT / "utils" / "ash_helpers.ps1"
@@ -335,6 +340,36 @@ def test_the_check_sees_a_refusal_that_throws_before_the_code():
         assert _refusals_without_a_code(lines) == [last_throw], name
     for name, lines in set_before.items():
         assert _refusals_without_a_code(lines) == [], name
+
+
+@pytest.mark.unit
+def test_the_command_path_checks_are_written_once():
+    """OCI_RUNNER and the first word of OCI_RUNNER_WRAPPER are judged by one function,
+    ``Get-AshCommandPathRefusal``, so what one refuses the other refuses and the two
+    cannot drift apart. Each refusal's text is written once, there are two call sites,
+    one for each, and on Windows a drive letter and a colon count as a directory part,
+    read with -cmatch (a case-insensitive match reads the Kelvin sign as K)."""
+    text = HELPERS.read_text(encoding="utf-8")
+    code = "\n".join(_code_lines(text))
+
+    assert code.count("which a path cannot hold, so") == 1
+    assert code.count("which Invoke-ASH does not expand, so") == 1
+    assert code.count("which is resolved against $resolvedAgainst") == 1
+    runner = "Get-AshCommandPathRefusal -Value $OCIRunner -Variable $ociRunnerSource"
+    wrapper = (
+        "Get-AshCommandPathRefusal -Value $wrapperWord "
+        "-Variable 'OCI_RUNNER_WRAPPER' -FirstWord"
+    )
+    assert runner in code
+    assert wrapper in code
+    assert code.count("Get-AshCommandPathRefusal -Value") == 2
+    drive_test = "($onWindows -and $Value -cmatch '\\A[A-Za-z]:')"
+    assert drive_test in code
+    # Every drive-letter test is -cmatch and is made on Windows only.
+    assert not re.search(r"-match '\\A\[A-Za-z\]:", code)
+    drive_patterns = re.findall(r"\$\w+ -cmatch '\\A\[A-Za-z\]:", code)
+    guarded = re.findall(r"\$onWindows -and \$\w+ -cmatch '\\A\[A-Za-z\]:", code)
+    assert len(drive_patterns) == len(guarded) >= 3, drive_patterns
 
 
 @pytest.fixture
@@ -1074,23 +1109,6 @@ def test_a_relative_runner_wrapper_is_refused_and_nothing_runs(
     assert not log.exists(), log.read_text(encoding="utf-8")
 
 
-def _windows_interpreter(name: str, pwsh: str) -> str:
-    """The interpreter a Windows case runs under: pwsh, or Windows PowerShell 5.1,
-    whose runtime has no ``IsPathFullyQualified``, so Invoke-ASH reads a path's root
-    there with a pattern. A Windows runner without powershell.exe fails in CI, as one
-    without pwsh does."""
-    if name == "pwsh":
-        return pwsh
-    found = shutil.which("powershell.exe")
-    if found is None:
-        if _IN_CI:
-            pytest.fail(
-                "powershell.exe is not on PATH; Windows CI runners must run this test"
-            )
-        pytest.skip("powershell.exe is not on PATH (local run only; CI fails instead)")
-    return found
-
-
 @pytest.mark.integration
 @pytest.mark.skipif(
     os.name != "nt",
@@ -1111,7 +1129,7 @@ def _windows_interpreter(name: str, pwsh: str) -> str:
     ],
 )
 def test_a_relative_value_with_an_invalid_path_character_is_refused_not_thrown_on(
-    interpreter, variable, value, character, pwsh, tmp_path
+    interpreter, variable, value, character, in_ci, tmp_path
 ):
     """``bin/<docker`` and ``C:\\bin\\|docker`` hold a character no Windows path can
     hold. Invoke-ASH refuses each with exit 3 and a text that names the character,
@@ -1121,7 +1139,7 @@ def test_a_relative_value_with_an_invalid_path_character_is_refused_not_thrown_o
     value, which would end in a generic exception with no exit code, so it is not
     asked; the rooted path ``C:\\bin\\|docker`` is refused for the character, not as
     a relative path."""
-    program = _windows_interpreter(interpreter, pwsh)
+    program = windows_interpreter(interpreter, in_ci)
     (tmp_path / "src").mkdir()
     script = (
         f"$ErrorActionPreference = 'Stop'; . '{HELPERS.as_posix()}'; "
@@ -1142,7 +1160,7 @@ def test_a_relative_value_with_an_invalid_path_character_is_refused_not_thrown_o
     env[variable] = value
 
     result = subprocess.run(  # nosec B603 - fixed interpreter, script built here
-        [program, "-NoProfile", "-NonInteractive", "-Command", script],
+        [program, *WINDOWS_START, "-Command", script],
         cwd=tmp_path,
         env=env,
         capture_output=True,
@@ -1157,73 +1175,6 @@ def test_a_relative_value_with_an_invalid_path_character_is_refused_not_thrown_o
     assert f"{variable} holds the character '{character}'" in shown, shown
     assert "which a path cannot hold" in shown, shown
     assert not (tmp_path / "runner-calls.txt").exists()
-
-
-@pytest.mark.integration
-@pytest.mark.skipif(
-    os.name != "nt",
-    reason="a drive letter and a path relative to a drive are Windows path forms",
-)
-@pytest.mark.parametrize("interpreter", ["pwsh", "powershell.exe"])
-@pytest.mark.parametrize(
-    ("value", "refused"),
-    [
-        pytest.param("C:sub\\docker.exe", True, id="drive-relative"),
-        pytest.param("\\tools\\docker.exe", True, id="root-relative"),
-        pytest.param("C:\\tools\\docker.exe", False, id="drive-and-separator"),
-        pytest.param("\\\\server\\share\\docker.exe", False, id="two-separators"),
-    ],
-)
-def test_a_windows_oci_runner_is_rooted_only_by_a_drive_root_or_two_separators(
-    interpreter, value, refused, pwsh, tmp_path
-):
-    """On Windows a path is absolute only when it starts with a drive letter, a colon
-    and a separator, or with two separators. ``C:sub\\docker.exe`` is relative to
-    drive C's current directory and ``\\tools\\docker.exe`` to the root of the current
-    drive (``IsPathRooted`` calls both rooted), so the file either names depends on
-    where Invoke-ASH runs. Invoke-ASH refuses both, exit 3, with the relative-path
-    text, before anything is looked up. ``C:\\tools\\docker.exe``
-    and ``\\\\server\\share\\docker.exe`` are absolute and are looked up as written;
-    neither exists here, so the lookup ends in the not-found refusal, which names the
-    value. Run under pwsh, which reads the root with ``IsPathFullyQualified``, and
-    under Windows PowerShell 5.1, whose runtime has no such method."""
-    program = _windows_interpreter(interpreter, pwsh)
-    (tmp_path / "src").mkdir()
-    script = (
-        f"$ErrorActionPreference = 'Stop'; . '{HELPERS.as_posix()}'; "
-        "try { Invoke-ASH -NoBuild -NoRun -SourceDir src -OutputDir out } "
-        "catch { Write-Error -ErrorRecord $_ -ErrorAction Continue; "
-        "exit $(if ($LASTEXITCODE) { $LASTEXITCODE } else { 1 }) }; "
-        "exit [int]$LASTEXITCODE"
-    )
-    env = inherited_env(
-        "PATH", "ASH_CONFIG", "OCI_RUNNER", "ASH_OCI_RUNNER", "OCI_RUNNER_WRAPPER"
-    )
-    env["PATH"] = Path(program).resolve().parent.as_posix()
-    env.update(scratch_home(tmp_path))
-    env["OCI_RUNNER"] = value
-
-    result = subprocess.run(  # nosec B603 - fixed interpreter, script built here
-        [program, "-NoProfile", "-NonInteractive", "-Command", script],
-        cwd=tmp_path,
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=120,
-        check=False,
-    )
-
-    shown = " ".join((result.stdout + result.stderr).split())
-    assert result.returncode == 3, shown
-    if refused:
-        assert f"OCI_RUNNER is the relative path {value}," in shown, shown
-        assert "run as one command and takes no runner arguments" in shown, shown
-    else:
-        assert "relative path" not in shown, shown
-        assert f"Unable to resolve an OCI_RUNNER: '{value}' was not found" in shown, (
-            shown
-        )
 
 
 @pytest.mark.integration

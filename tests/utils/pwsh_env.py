@@ -30,6 +30,18 @@ GUARD_MESSAGE = "REAL-RUNNER-GUARD"
 RUNNER_VARIABLES = ("OCI_RUNNER", "ASH_OCI_RUNNER", "OCI_RUNNER_WRAPPER")
 SCRIPT_RUN = ("-NoProfile", "-NonInteractive", "-File")
 
+#: How a Windows case starts its interpreter, before ``-Command`` or ``-File``.
+#: Windows PowerShell 5.1 on a Windows client defaults to the Restricted execution
+#: policy, which refuses a script file and the dot-sourced helpers, so
+#: ``powershell.exe`` exits 1 before ``Invoke-ASH`` runs. pwsh and Windows Server
+#: default to RemoteSigned, which allows both from a local file.
+#: ``-ExecutionPolicy Bypass`` sets the policy for that one process, so the case runs
+#: wherever it is started. A policy that Group Policy sets still overrides the switch.
+WINDOWS_START = ("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass")
+#: ``WINDOWS_START`` and the switch that runs a script file, for ``pwsh()`` and
+#: ``run_script(launch=...)``.
+WINDOWS_SCRIPT_RUN = (*WINDOWS_START, "-File")
+
 
 def require_pwsh(in_ci: bool) -> None:
     """Fail in CI, skip on a developer machine, when ``pwsh`` is not on PATH."""
@@ -37,6 +49,28 @@ def require_pwsh(in_ci: bool) -> None:
         if in_ci:
             pytest.fail("pwsh is not on PATH; CI runners must run these tests")
         pytest.skip("pwsh is not on PATH (local run only; CI fails instead)")
+
+
+def windows_interpreter(name: str, in_ci: bool) -> str:
+    """The program a Windows case runs under: ``pwsh``, or ``powershell.exe``.
+
+    ``powershell.exe`` is Windows PowerShell 5.1, whose runtime has no
+    ``IsPathFullyQualified``, so Invoke-ASH reads a path's root there with a pattern.
+    Only the pwsh case needs ``pwsh``, so a Windows host without it still runs the 5.1
+    case. Either one missing fails in CI and skips on a developer machine.
+    """
+    if name == "pwsh":
+        require_pwsh(in_ci)
+        assert PWSH is not None
+        return PWSH
+    found = shutil.which("powershell.exe")
+    if found is None:
+        if in_ci:
+            pytest.fail(
+                "powershell.exe is not on PATH; Windows CI runners must run this test"
+            )
+        pytest.skip("powershell.exe is not on PATH (local run only; CI fails instead)")
+    return found
 
 
 #: Variables that make a shell read one of the developer's startup files. pwsh can

@@ -14,7 +14,9 @@ tests of what the wrapper does with the lists are in
 
 from __future__ import annotations
 
+import importlib.util
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -25,7 +27,9 @@ from tests.utils.helpers import declared_params
 
 pytestmark = pytest.mark.unit
 
-HELPERS = Path(__file__).resolve().parents[2] / "utils" / "ash_helpers.ps1"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+HELPERS = REPO_ROOT / "utils" / "ash_helpers.ps1"
+SCRIPT = REPO_ROOT / "scripts" / "generate_wrapper_tables.py"
 
 
 def _text() -> str:
@@ -200,24 +204,68 @@ def test_the_options_that_name_another_source_are_the_real_ones():
     assert other_source <= declared
 
 
+def _completion_block() -> str:
+    text = _text()
+    start = text.index("# BEGIN generated: ps1-completion")
+    return text[start : text.index("# END generated: ps1-completion", start)]
+
+
+def _words(block: str, name: str) -> list[str]:
+    """The words of ``$name = @(...)`` in a rendering of the completer."""
+    listed = re.search(rf"\${name} = @\(([^)]*)\)", block)
+    assert listed, f"${name} not found in the completer"
+    return re.findall(r"'([^']+)'", listed.group(1))
+
+
+def _refusals(text: str) -> tuple[set[str], set[str]]:
+    """The options and the subjects of ``scan`` that Invoke-ASH refuses with exit 3
+    instead of passing on, read from the refusals themselves: the workspace options,
+    the archive option of ``scan`` and the ``workspace`` subject."""
+    workspace_options = re.search(r"\$argWord -cin @\(([^)]*)\)", text)
+    archive_option = re.search(
+        r"\$word -ceq '(--[a-z-]+)' -or \$word -clike '\1=\*'", text
+    )
+    subject = re.search(r"if \(\$scanSubject -ceq '([a-z]+)'\) \{", text)
+    assert workspace_options, "the workspace option refusal was not found"
+    assert archive_option, "the archive option refusal was not found"
+    assert subject, "the workspace subject refusal was not found"
+    options = set(re.findall(r"'([^']+)'", workspace_options.group(1)))
+    return options | {archive_option.group(1)}, {subject.group(1)}
+
+
+@pytest.fixture(scope="module")
+def generator():
+    name = "generate_wrapper_tables_under_the_tables_test"
+    spec = importlib.util.spec_from_file_location(name, SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+        yield module
+    finally:
+        sys.modules.pop(name, None)
+
+
 def test_the_completer_offers_what_the_wrapper_parses():
     """The argument completer is generated from the parser's tables: it names every
     subcommand, every subject and the option that takes a value."""
-    text = _text()
-    start = text.index("# BEGIN generated: ps1-completion")
-    block = text[start : text.index("# END generated: ps1-completion", start)]
+    block = _completion_block()
     root = typer.main.get_command(app)
     for name in root.commands:
         assert f"'{name}'" in block, name
     for subject in root.commands["scan"].commands:
         assert f"'{subject}'" in block, subject
-    # The subjects are offered after `scan` and nothing else is: the words the
-    # completer offers there are the CLI's subjects, workspace among them.
-    assert "$subjects = @('fs', 'workspace')" in block
+    # The subjects are offered after `scan` and nothing else is, and Invoke-ASH takes
+    # one of the CLI's two: a workspace scan is refused, so the completer reads the
+    # subject (the loop that finds a scan's subject takes it from either list) and
+    # does not offer it.
+    assert "$subjects = @('fs')" in block
+    assert "$refusedSubjects = @('workspace')" in block
+    assert "$word -cin $subjects -or $word -cin $refusedSubjects" in block
     # The options that take a value are left to the shell: the word after one is a
     # value, not an option or a subject.
+    assert "'--cli-json-input'" in _words(block, "valueOptions")
     assert "'--cli-json-input'" in block
-    assert "'--archive'" in block
     assert (
         "Register-ArgumentCompleter -CommandName Invoke-ASH -ParameterName 'AshArgs'"
         in block
@@ -226,6 +274,49 @@ def test_the_completer_offers_what_the_wrapper_parses():
         "Register-ArgumentCompleter -CommandName Invoke-ASH -ParameterName 'RemainingAshArgs'"
         in block
     )
+
+
+def test_the_completer_offers_no_word_the_wrapper_refuses():
+    """A word the completer offers is one Invoke-ASH accepts. The workspace and archive
+    options and the ``workspace`` subject are refused with exit 3, so they are not
+    offered; they are still read, so the word after an option is its value, and
+    nothing else the CLI has went with them."""
+    from automated_security_helper.interactions.wrapper_contract import contract
+
+    block = _completion_block()
+    refused_options, refused_subjects = _refusals(_text())
+    options = set(_words(block, "options"))
+    value_options = set(_words(block, "valueOptions"))
+    assert refused_options == {"--archive", "--workspace", "--workspace-config"}
+    assert refused_subjects == {"workspace"}
+    assert not refused_options & options
+    assert refused_options <= value_options
+    assert set(_words(block, "refusedSubjects")) == refused_subjects
+    assert not refused_subjects & set(_words(block, "subjects"))
+    spec = contract()
+    subjects = set(_words(block, "subjects"))
+    assert options | refused_options == set(spec.root_options)
+    assert subjects | refused_subjects == set(spec.scan_subjects)
+
+
+def test_the_generator_renders_the_refused_words_as_read_and_not_offered(generator):
+    """The same, from the generator's own rendering, so it holds before the committed
+    block is refreshed and names what to change if the wrapper's refusals move."""
+    from automated_security_helper.interactions.wrapper_contract import contract
+
+    spec = contract()
+    rendered = "\n".join(generator.ps_completion(spec))
+    refused_options, refused_subjects = _refusals(_text())
+    assert set(generator.PS_REFUSED_OPTIONS) == refused_options
+    assert set(generator.PS_REFUSED_SCAN_SUBJECTS) == refused_subjects
+    offered_subjects = set(spec.scan_subjects) - refused_subjects
+    assert set(_words(rendered, "subjects")) == offered_subjects
+    assert set(_words(rendered, "refusedSubjects")) == refused_subjects
+    offered_options = set(spec.root_options) - refused_options
+    assert set(_words(rendered, "options")) == offered_options
+    value_options = set(_words(rendered, "valueOptions"))
+    assert value_options == {*spec.root_value_options, *spec.scan_subject_value_options}
+    assert refused_options <= value_options
 
 
 def test_the_group_tables_are_the_contracts():
