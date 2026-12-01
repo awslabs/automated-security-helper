@@ -112,7 +112,7 @@ def test_ash_harvests_the_polars_crate_tree_from_its_own_lock(
         harvest_root.joinpath(HARVEST_MANIFEST_NAME).read_text(encoding="utf-8")
     )
     assert manifest["parent_purl"] == f"pkg:pypi/polars-runtime-32@{polars.version}"
-    assert manifest["sdist_sha256"] == polars.sdist_sha256
+    assert manifest["sdist_sha256"] == f"sha256:{polars.sdist_sha256}"
 
     # The SBOM leg: the pinned syft reads the harvest the way the converted-tree
     # pass does, the harvest's provenance is stamped onto what it found, and the

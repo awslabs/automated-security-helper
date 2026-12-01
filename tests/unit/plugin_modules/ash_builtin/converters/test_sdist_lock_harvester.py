@@ -150,7 +150,10 @@ def test_harvest_materializes_lockfile_and_manifest(
     assert manifest["version"] == "0.1.0"
     assert manifest["parent_purl"] == "pkg:pypi/fixturepkg@0.1.0"
     assert manifest["sdist_url"] == SDIST_URL
-    assert len(manifest["sdist_sha256"]) == 64
+    # The digest names its algorithm, as uv.lock spells it: a bare quoted run of hex
+    # digits is what a secret scan of the output directory reports.
+    digest = hashlib.sha256(fixture_sdist_bytes()).hexdigest()
+    assert manifest["sdist_sha256"] == f"sha256:{digest}"
     assert manifest["lockfiles"] == ["Cargo.lock"]
     assert sorted(p.name for p in results) == ["Cargo.lock", HARVEST_MANIFEST_NAME]
     # One fetch for the one flagged package; the pure-Python entry fetched nothing.
@@ -158,9 +161,7 @@ def test_harvest_materializes_lockfile_and_manifest(
     # The verified harvest is cached at the user-level cache root, keyed by the
     # pin, beside the digest every later read re-verifies -- and never under the
     # scan's output directory, which the default layout puts in the scanned tree.
-    cache_entry = (
-        tmp_path / "xdg-cache" / "ash" / "sdist-harvest" / manifest["sdist_sha256"]
-    )
+    cache_entry = tmp_path / "xdg-cache" / "ash" / "sdist-harvest" / digest
     assert cache_entry.joinpath("Cargo.lock").is_file()
     index = json.loads(
         cache_entry.joinpath("cached-lockfiles.json").read_text(encoding="utf-8")
