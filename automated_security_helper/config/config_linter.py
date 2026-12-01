@@ -804,6 +804,26 @@ class ConfigLinter:
         if not unused_indices:
             return raw_content, [], report_timestamp
 
+        # An entry the report lists with no scope is the entry that sets none. When
+        # the file also holds a twin of it that sets one, and the report does not
+        # list that twin with its scope, the report may be the twin's, written
+        # without its scope (an earlier ASH version, a cached CI artifact, a file cut
+        # down by hand), and the entry in force would be commented out in its place.
+        # The report cannot prove which, so nothing is commented out.
+        doubtful = cls._entries_a_report_without_scope_cannot_tell_from_a_twin(
+            suppressions, written_suppressions, unused_ids, unused_indices
+        )
+        if doubtful:
+            places = ", ".join(f"global_settings.suppressions[{i}]" for i in doubtful)
+            raise UnusedSuppressionsNotEditable(
+                f"the unused suppressions report carries no scope for {places}, and "
+                "the file holds another entry with the same path and rule that sets "
+                "one. A report without scope cannot say which of the two is unused "
+                "(one an earlier ASH version wrote, or one cut down by hand, has "
+                "none), so nothing is commented out. Run a scan to write the report "
+                "again, then run --fix-unused again, or comment the entry out by hand."
+            )
+
         # Comment out the unused suppressions in the raw YAML
         today = datetime.now().strftime("%Y-%m-%d")
         fixed_content, commented = cls._comment_out_suppressions(
@@ -862,6 +882,62 @@ class ConfigLinter:
             return False
         resolved_id = cls._make_suppression_id(entry)
         return resolved_id in unused_ids and resolved_id not in written_ids
+
+    @staticmethod
+    def _id_without_scope(ident: str) -> Tuple[str, bool]:
+        """``ident`` without the scope part ``suppression_id`` ends it with, and
+        whether it had one."""
+        head, found, _ = ident.rpartition("|scope=")
+        return (head, True) if found else (ident, False)
+
+    @classmethod
+    def _entries_a_report_without_scope_cannot_tell_from_a_twin(
+        cls,
+        suppressions: List[Any],
+        written_suppressions: List[Any],
+        unused_ids: Set[str],
+        unused_indices: Set[int],
+    ) -> List[int]:
+        """The entries of ``unused_indices`` that set no scope while another entry
+        of the file is the same suppression with one that the report does not list.
+
+        An id ends with the entry's scope (``suppression_id``), so an unscoped
+        entry and its scoped twins are told apart only by the scope the report
+        lists. A report that lists none rebuilds the unscoped entry's id, which is
+        that entry's own and also what a twin's id is without its scope. A twin the
+        report lists with its scope is accounted for, and the entry without a scope
+        is then the unscoped one. For a twin the report does not list, nothing in
+        the report says which the entry was, so the unscoped entry is not proved
+        unused.
+        """
+        pairs = list(zip(suppressions, written_suppressions))
+        unlisted_twins: Set[str] = set()
+        for pair in pairs:
+            idents = [
+                cls._make_suppression_id(form)
+                for form in pair
+                if isinstance(form, dict)
+            ]
+            if any(ident in unused_ids for ident in idents):
+                continue
+            for ident in idents:
+                bare, had_scope = cls._id_without_scope(ident)
+                if had_scope:
+                    unlisted_twins.add(bare)
+        doubtful: List[int] = []
+        for index in sorted(unused_indices):
+            for form in pairs[index]:
+                if not isinstance(form, dict):
+                    continue
+                ident = cls._make_suppression_id(form)
+                if (
+                    ident in unused_ids
+                    and ident in unlisted_twins
+                    and not cls._id_without_scope(ident)[1]
+                ):
+                    doubtful.append(index)
+                    break
+        return doubtful
 
     @staticmethod
     def _scanners_not_run_of(report_data: Dict[str, Any]) -> List[str]:

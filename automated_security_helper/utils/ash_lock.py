@@ -88,10 +88,6 @@ LOCK_RELATIVE_PATH = ".ash.lock"
 #: v4.0, as the other renamed config paths are.
 LEGACY_LOCK_RELATIVE_PATH = ".ash/ash.lock"
 
-#: The legacy locations already warned about in this process, so a scan that loads
-#: the lock for each file it checks says it once.
-_LEGACY_WARNED: set[str] = set()
-
 #: The lock format version this module reads and writes.
 LOCK_VERSION = 1
 
@@ -156,12 +152,20 @@ class ScanReceipts:
 #: is told again if it comes back, so a warning is repeated and never lost.
 MAX_SCANS_REMEMBERED = 32
 
-#: The receipts of warnings made outside any scan scope: a command run by hand, the
-#: orchestrator loading the lock before the first pass of a scan. The next scan takes
+#: The receipts of warnings made outside any scan scope that name no scan root: a
+#: command run by hand, a reading of results after the passes. The next scan takes
 #: them over when its first pass begins, so what a scan's start said and what its
 #: passes would say are one warning for that scan, and the scan after it finds these
 #: empty and is told again.
 _PENDING = ScanReceipts()
+#: The receipts of warnings made outside any scan scope about one scan root: the
+#: orchestrator loading the lock before the first pass of a scan, a command run by
+#: hand. Only a scan of that root takes them over, when it first asks for the
+#: receipts of the root (``scan_receipts``). A scan of another tree, or one that
+#: returns after the receipts forgot it, leaves them where they are for the scan they
+#: belong to. A root that no scan comes to is kept until MAX_SCANS_REMEMBERED roots
+#: have been kept after it, and its warning is then said again, never lost.
+_PENDING_BY_ROOT: "OrderedDict[str, ScanReceipts]" = OrderedDict()
 _SCANS: "OrderedDict[str, ScanReceipts]" = OrderedDict()
 _SCANS_LOCK = threading.Lock()
 _ENTERED: "ContextVar[Optional[ScanReceipts]]" = ContextVar(
@@ -169,11 +173,32 @@ _ENTERED: "ContextVar[Optional[ScanReceipts]]" = ContextVar(
 )
 
 
-def scan_receipts() -> ScanReceipts:
+def scan_receipts(root: Optional[str] = None) -> ScanReceipts:
     """The receipts a warning made now is recorded in: those of the scan whose
-    scope is entered (``scan_scope``), else the pending ones."""
+    scope is entered (``scan_scope``), else the pending ones.
+
+    A warning about one scan root names it (``root``, the resolved path as text).
+    Outside a scope it is recorded in the pending receipts of that root, which
+    belong to the scan of that root. Inside one, the scan takes over what was said
+    about that root before the scan began, and about no other root: a warning made
+    for one tree is not another scan's to adopt. A warning that names no root is
+    recorded in the common pending receipts, which the next scan takes over.
+    """
     entered = _ENTERED.get()
-    return entered if entered is not None else _PENDING
+    if root is None:
+        return entered if entered is not None else _PENDING
+    with _SCANS_LOCK:
+        if entered is None:
+            pending = _PENDING_BY_ROOT.get(root)
+            if pending is None:
+                pending = _PENDING_BY_ROOT[root] = ScanReceipts()
+                while len(_PENDING_BY_ROOT) > MAX_SCANS_REMEMBERED:
+                    _PENDING_BY_ROOT.popitem(last=False)
+            return pending
+        said_before = _PENDING_BY_ROOT.pop(root, None)
+    if said_before is not None:
+        entered.take_over(said_before)
+    return entered
 
 
 @contextmanager
@@ -202,6 +227,8 @@ def _receipts_of_scan(scan_id: str) -> ScanReceipts:
             _SCANS.move_to_end(scan_id)
             return known
         receipts = ScanReceipts()
+        # The common pending receipts only: a warning about one root waits for
+        # the scan of that root (``scan_receipts``), whichever scan begins first.
         receipts.take_over(_PENDING)
         _SCANS[scan_id] = receipts
         while len(_SCANS) > MAX_SCANS_REMEMBERED:
@@ -214,6 +241,7 @@ def forget_scan_receipts() -> None:
     with _SCANS_LOCK:
         _SCANS.clear()
         _PENDING.clear()
+        _PENDING_BY_ROOT.clear()
 
 
 class AshLockError(ValueError):
@@ -321,7 +349,7 @@ class AshLock:
         """Read the lock of ``source_dir``; a missing file is an empty lock.
 
         ``.ash.lock`` wins. Only when it does not exist is the legacy
-        ``.ash/ash.lock`` read, with a deprecation warning (once per process).
+        ``.ash/ash.lock`` read, with a deprecation warning (once per scan).
 
         Raises:
             AshLockError: the file exists and cannot be used. A broken lock is
@@ -337,8 +365,9 @@ class AshLock:
             shown = LEGACY_LOCK_RELATIVE_PATH
             lock.from_legacy = True
             key = str(root.resolve())
-            if key not in _LEGACY_WARNED:
-                _LEGACY_WARNED.add(key)
+            # Said once for each scan and root: the passes of a scan load the lock
+            # again and again, and the next scan in the same process is told again.
+            if scan_receipts(key).first_time("legacy-lock", key):
                 # Advises the move alone. The old advice also offered the
                 # re-hashing command, and following it on a lock with stale
                 # entries re-approved every unreviewed change in one step,
@@ -562,7 +591,7 @@ def _warn_about_scopes_without_a_rule(lock: "AshLock", shown: str) -> None:
     file and symbol, so a later scan in the same process is told again.
     """
     root = str(Path(lock.source_dir).resolve())
-    receipts = scan_receipts()
+    receipts = scan_receipts(root)
     for key, entry in lock.entries.items():
         for scope in entry.scopes:
             if scope.rule_id:

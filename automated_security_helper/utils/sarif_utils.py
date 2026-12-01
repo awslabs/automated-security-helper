@@ -2314,10 +2314,6 @@ def _suppression_scanner_identity(result, run, scanner_name):
     return run.tool.driver.name if run.tool and run.tool.driver else "unknown"
 
 
-#: The roots whose broken ``.ash.lock`` was already warned about in this process.
-_BROKEN_LOCK_WARNED: set = set()
-
-
 def _symbol_resolver_for(
     source_dir: Any, suppressions: Iterable[Any]
 ) -> SymbolResolver | None:
@@ -2326,20 +2322,20 @@ def _symbol_resolver_for(
     It carries the scan root's ``.ash.lock``, so a symbol suppression whose
     file changed since it was locked (or was never locked) does not apply. A
     lock that cannot be read leaves every symbol suppression inert and says why
-    once: fail closed, as every other gap in a symbol check does.
+    once for the scan: fail closed, as every other gap in a symbol check does.
     """
     if not any(getattr(s, "symbol", None) for s in suppressions):
         return None
     try:
         lock = AshLock.load(source_dir)
     except AshLockError as e:
-        # Warned once per process and root: this factory runs once per
-        # suppression pass (each scanner's, then the merged one), and the
-        # resolver carries the error so its per-file notices do not claim the
-        # files "have no entry" in a lock that exists and is broken.
-        noticed = ("broken-lock", str(source_dir))
-        if noticed not in _BROKEN_LOCK_WARNED:
-            _BROKEN_LOCK_WARNED.add(noticed)
+        # Warned once per scan and root: this factory runs once per suppression
+        # pass (each scanner's, then the merged one), which share the scan's
+        # receipts, and the next scan in the same process, an MCP server's, is
+        # told again. The resolver carries the error so its per-file notices do
+        # not claim the files "have no entry" in a lock that exists and is broken.
+        root = str(Path(source_dir).resolve())
+        if scan_receipts(root).first_time("broken-lock", str(source_dir)):
             ASH_LOGGER.warning(
                 f"Symbol suppressions do not apply: {e}.", extra=NO_MARKUP
             )
