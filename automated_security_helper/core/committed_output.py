@@ -539,6 +539,7 @@ def committed_entries_in_a_workspace_output(
     *,
     root_files: Collection[str] = WORKSPACE_ROOT_FILES,
     every_results_path_at_the_root: bool = False,
+    not_on_disk: Collection[str] = (),
 ) -> List[Path]:
     """The committed entries a workspace scan into *output_dir* would touch.
 
@@ -549,13 +550,19 @@ def committed_entries_in_a_workspace_output(
     for the CLI and the MCP workspace tool, so that they refuse the same
     workspaces. When git could not answer, one :class:`UnverifiedOutputFilesError`
     names what is on disk in all of those places.
+
+    *not_on_disk* names root files that are then not counted, as
+    :func:`committed_entries_in_the_way` takes them: the log files of the host CLI
+    that started a workspace scan inside a Nix shell, which it opened in this
+    directory after it had counted them. It applies at the root only; a project's
+    own directory holds no log file of the host's.
     """
     failures = _GitFailures()
     if every_results_path_at_the_root:
-        root = _found_in_the_way(output_dir, None, None, (), failures)
+        root = _found_in_the_way(output_dir, None, None, not_on_disk, failures)
     else:
         root = _found_in_the_way(
-            output_dir, root_files, WORKSPACE_ROOT_DIRECTORIES, (), failures
+            output_dir, root_files, WORKSPACE_ROOT_DIRECTORIES, not_on_disk, failures
         )
     found = _combined(
         [

@@ -3396,7 +3396,8 @@ def _log_files_the_nix_host_opened() -> Tuple[str, ...]:
 
     Inside Nix mode (``ASH_IN_NIX``) this run is the inner scan, in the output
     directory the host CLI checked in full before its own logger opened the log
-    files there, so on disk they are that logger's and not a previous run's.
+    files there, so on disk they are that logger's and not a previous run's. That
+    holds for the scan of a workspace as for the scan of a directory.
     Committed log files are still refused whenever git answers.
     """
     if os.environ.get(ASH_IN_NIX_ENV_VAR, "NO").upper() in ("YES", "1", "TRUE"):
@@ -3450,6 +3451,8 @@ def _committed_entries_this_run_writes(opts: ScanOptions) -> List[Path]:
         _workspace_project_outputs(opts),
         root_files=(*WORKSPACE_ROOT_FILES, *LOG_FILE_NAMES),
         every_results_path_at_the_root=opts.mode in (RunMode.container, RunMode.nix),
+        # The inner scan a Nix shell runs for a workspace, as for a directory.
+        not_on_disk=_log_files_the_nix_host_opened(),
     )
 
 

@@ -753,7 +753,9 @@
   of committed files made before that clear covered a workspace's root only as far as a
   workspace scan run on the host writes it, so a committed file under `scanners/`,
   `analysis/` or `converted/` there was deleted. It now exits 3 naming the file, as
-  container mode does.
+  container mode does. When git cannot answer, the scan inside the shell does not count
+  the `ash.log` and `ash.log.jsonl` that the host's own logger opened there as leftovers,
+  as the scan of a directory does not.
 
 ## v3.8.0 (2026-11-12)
 
