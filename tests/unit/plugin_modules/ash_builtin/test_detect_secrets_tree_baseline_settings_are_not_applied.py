@@ -1433,27 +1433,6 @@ def test_a_baseline_read_from_an_enclosing_checkout_names_that_directory(
     assert REWRITE_RELATIVE_TO_THE_SCANNED_DIRECTORY in warning
 
 
-def test_a_pattern_copied_as_it_is_from_such_a_baseline_is_still_called_out(
-    tmp_path, monkeypatch, caplog
-):
-    """After an exact copy the filter runs as the baseline lists it, so nothing
-    differs, yet ``^service/tests/`` is tested against ``tests/fixture.py`` from
-    the scanned directory and matches nothing. The INFO line says where the
-    pattern was written from."""
-    checkout, service = _monorepo_service(tmp_path)
-    copied = DetectSecretsScanSettings(filters_used=[_monorepo_exclusion()])
-
-    with caplog.at_level(logging.INFO, logger=ASH_LOGGER.name):
-        _scanner(tmp_path, monkeypatch, scan_settings=copied, source_dir=service)
-
-    where = Path(os.path.realpath(checkout)).as_posix()
-    assert _not_applied_warnings(caplog) == []
-    (info,) = _not_applied_messages(caplog, logging.INFO)
-    assert SAME_AS_THE_RUN in info
-    assert f"{PATTERNS_WRITTEN_RELATIVE_TO}{where}" in info
-    assert REWRITE_RELATIVE_TO_THE_SCANNED_DIRECTORY in info
-
-
 @pytest.mark.parametrize(
     "home", [".", ".ash"], ids=["in-the-scanned-directory", "in-its-ash-directory"]
 )
@@ -1619,3 +1598,352 @@ def test_the_model_of_the_applied_settings_is_what_detect_secrets_applies(settin
 
     assert modeled_filters == library_filters
     assert modeled_plugins == library_plugins
+
+
+# ---------------------------------------------------------------------------
+# What the report reads from the filesystem
+# ---------------------------------------------------------------------------
+
+
+def _scanner_with_config_set_up(
+    tmp_path,
+    monkeypatch,
+    set_up,
+    *,
+    scan_settings: DetectSecretsScanSettings | None = None,
+    source_dir: Path | None = None,
+):
+    """Like ``_scanner``, with *set_up* called on the context's config before the
+    scanner is built: a record that resolving a configuration leaves on it, or
+    the file it was read from."""
+    monkeypatch.chdir(tmp_path)
+    context = PluginContext(
+        source_dir=source_dir or tmp_path,
+        output_dir=tmp_path / "out",
+        work_dir=tmp_path / "out" / "converted",
+        config=get_default_config(),
+    )
+    set_up(context.config)
+    values: dict = {}
+    if scan_settings is not None:
+        values["scan_settings"] = scan_settings
+    return DetectSecretsScanner(
+        context=context,
+        config=DetectSecretsScannerConfig(
+            options=DetectSecretsScannerConfigOptions(**values)
+        ),
+    )
+
+
+def test_a_tree_baselines_filters_are_compared_as_written_and_never_resolved(
+    tmp_path, monkeypatch
+):
+    """The repository chooses a tree baseline's entries, and the report that
+    compares them with what the scan runs is built in the scanner's constructor.
+    Resolving an entry's path there (``os.path.realpath``, through
+    ``resolved_path``) reads the filesystem at a place the repository named: a
+    network share, or one file for each of as many entries as the baseline
+    lists. An untrusted entry is refused before its ``file_name`` is read or
+    resolved, so the comparison must not do it either. ``.invalid`` is a
+    reserved name that never resolves."""
+    from automated_security_helper.config import path_trust
+
+    share_file = "//example.invalid/share/x.py"
+    entries = [
+        {"path": WORDLIST_FILTER, "file_name": r"\\example.invalid\share\words.txt"},
+        {"path": f"file://{share_file}::allow"},
+        *(
+            {"path": WORDLIST_FILTER, "file_name": name}
+            for name in [f"words-{i}.txt" for i in range(5000)]
+        ),
+    ]
+    _tree_baseline_listing(tmp_path, entries)
+    recorded: list[tuple] = []
+    resolve = path_trust.resolved_path
+
+    def recorder(*arguments, **keywords):
+        recorded.append((*arguments, *keywords.values()))
+        return resolve(*arguments, **keywords)
+
+    monkeypatch.setattr(path_trust, "resolved_path", recorder)
+    if hasattr(scanner_module, "resolved_path"):
+        monkeypatch.setattr(scanner_module, "resolved_path", recorder)
+
+    scanner = _scanner(tmp_path, monkeypatch)
+
+    assert isinstance(scanner, DetectSecretsScanner)
+    assert scanner._baseline_in_use()
+    # Control: the recorder is on the path the scanner calls, since the baseline
+    # file's own location is resolved through it.
+    assert recorded
+    seen = [str(argument) for call in recorded for argument in call]
+    assert not [text for text in seen if "example.invalid" in text]
+    assert not [text for text in seen if Path(text).name.startswith("words-")]
+
+
+# ---------------------------------------------------------------------------
+# A trusted baseline, and what the text says of the plugin list
+# ---------------------------------------------------------------------------
+
+
+def test_a_trusted_baseline_is_not_reported_when_the_options_are_processed_again(
+    tmp_path, tmp_path_factory, monkeypatch, caplog
+):
+    """The operator's own baseline loads its plugins and filters on the first
+    pass, so nothing is said of it. A second pass over the same settings meets
+    a plugin list that first pass filled and used to read it as the operator's
+    own, pinned list: the baseline it had just applied was reported as not
+    applied, at INFO when everything matched. Whether the operator pinned
+    plugins is decided from what the operator wrote, before anything fills the
+    list."""
+    named = tmp_path_factory.mktemp("operator") / "shared.baseline"
+    named.write_text(json.dumps(_baseline_document()), encoding="utf-8")
+
+    with caplog.at_level(logging.INFO, logger=ASH_LOGGER.name):
+        scanner = _scanner(tmp_path, monkeypatch, baseline_file=str(named))
+        scanner._process_config_options()
+
+    assert scanner._baseline_entries_trusted()
+    assert _plugin_names(scanner) == {"KeywordDetector", "Base64HighEntropyString"}
+    assert _not_applied_messages(caplog, logging.WARNING) == []
+    assert _not_applied_messages(caplog, logging.INFO) == []
+
+
+def test_the_text_does_not_call_a_plugin_list_the_operator_did_not_write_theirs(
+    tmp_path, tmp_path_factory, monkeypatch, caplog
+):
+    """A configuration read from the repository's own files can supply
+    ``plugins_used`` while the operator's own settings still name the baseline,
+    so the baseline stays the operator's. The text then blamed "the operator's
+    own plugin list" for a list the repository wrote. It says "the
+    configuration's plugin list" unless the operator wrote the plugins."""
+    from automated_security_helper.config import operator_only_options
+
+    named = tmp_path_factory.mktemp("operator") / "shared.baseline"
+    named.write_text(json.dumps(_baseline_document()), encoding="utf-8")
+    judged = operator_only_options.operator_wrote_value
+
+    def not_the_operators_plugins(
+        config, plugin_type, plugin_name, option_keys, value, **keywords
+    ):
+        if tuple(option_keys[:3]) == ("options", "scan_settings", "plugins_used"):
+            return False
+        return judged(config, plugin_type, plugin_name, option_keys, value, **keywords)
+
+    monkeypatch.setattr(
+        operator_only_options, "operator_wrote_value", not_the_operators_plugins
+    )
+    pinned = DetectSecretsScanSettings(
+        plugins_used=[DetectSecretsScanSettingsPluginsUsed(name="JwtTokenDetector")]
+    )
+
+    with caplog.at_level(logging.WARNING):
+        _scanner(tmp_path, monkeypatch, baseline_file=str(named), scan_settings=pinned)
+
+    (warning,) = _not_applied_warnings(caplog)
+    assert (
+        "its plugins and filters were not applied: the configuration's plugin "
+        "list (scan_settings.plugins_used) took precedence"
+    ) in warning
+    assert "the operator's own plugin list" not in warning
+
+
+# ---------------------------------------------------------------------------
+# The advice for a copied pattern follows where the copy is matched
+# ---------------------------------------------------------------------------
+
+# What the text says of a pattern that a configuration file in the repository lists.
+REPOSITORY_CONFIG_PATTERNS_ARE_MATCHED_AT = (
+    "A pattern that a configuration file in the repository lists is matched "
+    "relative to "
+)
+
+
+def _config_read_from_the_repository(config) -> None:
+    """The record ``resolve_config`` leaves on a configuration that was also read
+    from files the scanned repository controls."""
+    from automated_security_helper.config.secret_verification_trust import (
+        UntrustedDetectSecretsSettings,
+    )
+
+    config._untrusted_detect_secrets_settings = UntrustedDetectSecretsSettings(
+        reason="the configuration was read from the scanned repository"
+    )
+
+
+def test_a_pattern_rewritten_for_the_scanned_directory_is_no_difference(
+    tmp_path, monkeypatch, caplog
+):
+    """The operator's patterns are matched from the scanned directory, so the
+    copy of ``^service/tests/`` that works there is ``^tests/``. The comparison
+    read the baseline's pattern as written, so an operator who rewrote it as the
+    advice says got a warning on every scan that no rewrite could clear, while
+    the exact copy, which matches nothing, got an INFO line. The baseline's
+    patterns are compared as they read from the scanned directory."""
+    _, service = _monorepo_service(tmp_path)
+    rewritten = DetectSecretsScanSettings(
+        filters_used=[{"path": SHOULD_EXCLUDE_FILE_FILTER, "pattern": ["^tests/"]}]
+    )
+
+    with caplog.at_level(logging.INFO, logger=ASH_LOGGER.name):
+        _scanner(tmp_path, monkeypatch, scan_settings=rewritten, source_dir=service)
+
+    assert _not_applied_warnings(caplog) == []
+    (info,) = _not_applied_messages(caplog, logging.INFO)
+    assert SAME_AS_THE_RUN in info
+    assert REWRITE_RELATIVE_TO_THE_SCANNED_DIRECTORY not in info
+
+
+def test_a_pattern_copied_as_it_is_into_the_operators_settings_is_named(
+    tmp_path, monkeypatch, caplog
+):
+    """The other half of the same comparison: ``^service/tests/`` copied as it is
+    into the operator's own ``scan_settings.filters_used`` is tested against
+    ``tests/fixture.py`` and matches nothing, so the filter is named as one that
+    runs with other parameters, at WARNING, with the advice to rewrite it."""
+    checkout, service = _monorepo_service(tmp_path)
+    copied = DetectSecretsScanSettings(filters_used=[_monorepo_exclusion()])
+
+    with caplog.at_level(logging.WARNING):
+        _scanner(tmp_path, monkeypatch, scan_settings=copied, source_dir=service)
+
+    (warning,) = _not_applied_warnings(caplog)
+    where = Path(os.path.realpath(checkout)).as_posix()
+    assert _listed(warning, OTHER_FILTER_PARAMETERS) == [SHOULD_EXCLUDE_FILE_FILTER]
+    assert f"{PATTERNS_WRITTEN_RELATIVE_TO}{where}" in warning
+    assert REWRITE_RELATIVE_TO_THE_SCANNED_DIRECTORY in warning
+
+
+def test_a_pattern_the_repositorys_config_lists_as_the_baseline_does_is_no_difference(
+    tmp_path, monkeypatch, caplog
+):
+    """When the configuration was also read from the repository's files, a
+    pattern the operator's own configuration does not name is matched at the
+    baseline's directory, like the baseline's own (``_exclude_patterns_by_author``).
+    A team that copies the entry into the repository's ``.ash.yaml`` as it is
+    has a copy that works, and the text told it to rewrite the pattern."""
+    _, service = _monorepo_service(tmp_path)
+    listed = DetectSecretsScanSettings(filters_used=[_monorepo_exclusion()])
+
+    with caplog.at_level(logging.INFO, logger=ASH_LOGGER.name):
+        _scanner_with_config_set_up(
+            tmp_path,
+            monkeypatch,
+            _config_read_from_the_repository,
+            scan_settings=listed,
+            source_dir=service,
+        )
+
+    assert _not_applied_warnings(caplog) == []
+    (info,) = _not_applied_messages(caplog, logging.INFO)
+    assert SAME_AS_THE_RUN in info
+    assert REWRITE_RELATIVE_TO_THE_SCANNED_DIRECTORY not in info
+
+
+def test_a_pattern_rewritten_in_the_repositorys_config_is_named_with_its_rule(
+    tmp_path, monkeypatch, caplog
+):
+    """The same repository config with the pattern rewritten for the scanned
+    directory, as the advice for the operator's own settings says: matched at the
+    baseline's directory, ``^tests/`` matches nothing there. The filter is named,
+    and the text says where a pattern of the repository's configuration is
+    matched."""
+    checkout, service = _monorepo_service(tmp_path)
+    listed = DetectSecretsScanSettings(
+        filters_used=[{"path": SHOULD_EXCLUDE_FILE_FILTER, "pattern": ["^tests/"]}]
+    )
+
+    with caplog.at_level(logging.WARNING):
+        _scanner_with_config_set_up(
+            tmp_path,
+            monkeypatch,
+            _config_read_from_the_repository,
+            scan_settings=listed,
+            source_dir=service,
+        )
+
+    (warning,) = _not_applied_warnings(caplog)
+    where = Path(os.path.realpath(checkout)).as_posix()
+    assert _listed(warning, OTHER_FILTER_PARAMETERS) == [SHOULD_EXCLUDE_FILE_FILTER]
+    assert f"{REPOSITORY_CONFIG_PATTERNS_ARE_MATCHED_AT}{where}" in warning
+
+
+# ---------------------------------------------------------------------------
+# The advice for the operator's own baseline
+# ---------------------------------------------------------------------------
+
+# What the text says of the verification filter of the operator's own baseline when
+# the plugin list took precedence, so the filter was not loaded with the rest.
+VERIFICATION_NOT_LOADED_EITHER = (
+    "The baseline's verification filter was not loaded either"
+)
+HOW_TO_KEEP_VERIFICATION = (
+    "name the verification filter in scan_settings.filters_used of your own settings"
+)
+# What the text says of a word list the baseline names with a relative name.
+NAME_THE_WORD_LIST_BY_ITS_ABSOLUTE_PATH = (
+    "name the word list there by its absolute path, "
+)
+
+
+def test_the_pinned_operators_baseline_says_how_to_keep_its_verification_filter(
+    tmp_path, tmp_path_factory, monkeypatch, caplog
+):
+    """The baseline is the operator's own and sits outside the tree, and its
+    verification filter was left out only because the plugin list took
+    precedence. The sentence that said ASH never verifies from a repository's own
+    files told the wrong rule for it, and contradicted the message that
+    ``_apply_settings_trust`` gives for the same filter. The text says the filter
+    was not loaded either, and how to keep it."""
+    named = tmp_path_factory.mktemp("operator") / "shared.baseline"
+    named.write_text(json.dumps(_standard_baseline()), encoding="utf-8")
+    pinned = DetectSecretsScanSettings(
+        plugins_used=[DetectSecretsScanSettingsPluginsUsed(name="JwtTokenDetector")]
+    )
+
+    with caplog.at_level(logging.WARNING):
+        scanner = _scanner(
+            tmp_path, monkeypatch, baseline_file=str(named), scan_settings=pinned
+        )
+
+    assert scanner._baseline_entries_trusted()
+    (warning,) = _not_applied_warnings(caplog)
+    assert PLUGIN_LIST_TOOK_PRECEDENCE in warning
+    assert _listed(warning, NOT_APPLIED_FILTERS) == [VERIFICATION_FILTER]
+    assert VERIFICATION_NOT_LOADED_EITHER in warning
+    assert HOW_TO_KEEP_VERIFICATION in warning
+    assert NEVER_VERIFIES_FROM_REPOSITORY_FILES not in warning
+
+
+def test_a_word_list_copy_is_told_to_name_the_file_by_its_absolute_path(
+    tmp_path, tmp_path_factory, monkeypatch, caplog
+):
+    """A relative word list name is read from the directory of the file that
+    names it: the baseline's for the baseline's entry, the config file's for the
+    operator's copy. With the operator's config outside the checkout (which is
+    what makes it the operator's) a copy that keeps ``words.txt`` reads another
+    file, and the warning kept naming the filter and saying to copy the entries,
+    without saying the name has to be absolute."""
+    _word_list_package_is_installed(monkeypatch)
+    (tmp_path / "words.txt").write_text("EXAMPLEWORD\n", encoding="utf-8")
+    elsewhere = tmp_path_factory.mktemp("operator-config")
+    (elsewhere / "words.txt").write_text("OTHERWORD\n", encoding="utf-8")
+    entry = {"path": WORDLIST_FILTER, "file_name": "words.txt"}
+    _tree_baseline_listing(tmp_path, [entry])
+    copied = DetectSecretsScanSettings(filters_used=[entry])
+
+    def read_from_elsewhere(config) -> None:
+        config._loaded_from = elsewhere / "ash.yaml"
+
+    with caplog.at_level(logging.WARNING):
+        scanner = _scanner_with_config_set_up(
+            tmp_path, monkeypatch, read_from_elsewhere, scan_settings=copied
+        )
+
+    # The premise: the copy names the config directory's list, not the baseline's.
+    (kept,) = scanner.config.options.scan_settings.filters_used
+    assert kept.file_name == Path(os.path.realpath(elsewhere / "words.txt")).as_posix()
+    (warning,) = _not_applied_warnings(caplog)
+    assert _listed(warning, OTHER_FILTER_PARAMETERS) == [WORDLIST_FILTER]
+    absolute = (Path(os.path.realpath(tmp_path)) / "words.txt").as_posix()
+    assert f"{NAME_THE_WORD_LIST_BY_ITS_ABSOLUTE_PATH}{absolute}" in warning

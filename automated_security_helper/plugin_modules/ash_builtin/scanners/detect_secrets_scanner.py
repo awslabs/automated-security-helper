@@ -619,6 +619,23 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
     # does not repeat a line it already logged.
     _reported_baseline_settings: Set[str] = PrivateAttr(default_factory=set)
 
+    # Each ``filters_used`` entry of the configuration as it was written, by the
+    # ``id()`` of the entry, with the entry itself (kept so that its ``id()`` is
+    # not reused while the record stands). The rules below rewrite those entries
+    # in place (a ``file://`` path becomes the path it resolves to, a word
+    # list's name becomes absolute), and the report that compares a baseline's
+    # entries with them reads them as written, so that nothing the baseline lists
+    # is resolved on the filesystem (``_baseline_settings_differences``).
+    _filters_as_written: Dict[int, Tuple[Any, Dict[str, Any]]] = PrivateAttr(
+        default_factory=dict
+    )
+
+    # The ``plugins_used`` entries this scanner put in the settings itself, the
+    # baseline's or the default set (``_plugins_named_by_configuration``). The
+    # entries are kept, not their ``id()`` values, so that an id is not reused
+    # while the record stands.
+    _plugins_filled_here: List[Any] = PrivateAttr(default_factory=list)
+
     def model_post_init(self, context):
         if self.config is None:
             self.config = DetectSecretsScannerConfig()
@@ -1261,6 +1278,7 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         # option's documentation gives scan_settings precedence over the baseline.
         scan_settings = self._require_config().options.scan_settings
         config_filter_ids = {id(item) for item in scan_settings.filters_used}
+        self._record_filters_as_written(scan_settings.filters_used)
         loaded_from_baseline: set = set()
         # The settings as configured, put back whole if the baseline turns out
         # malformed partway through the load below: a baseline whose plugins
@@ -1311,9 +1329,17 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                 # itself may set follows the tier table in
                 # docs/content/concepts/trust-model.md, which this gate does
                 # not change.
+                #
+                # Whether plugins are named is judged on the plugins the
+                # configuration named, not on the list as it stands: a first
+                # pass over the operator's baseline fills the list with the
+                # baseline's plugins (or the default set), and a later pass over
+                # the same settings read that list as plugins the operator
+                # had named, and reported the baseline it had just applied as
+                # overridden (``_plugins_named_by_configuration``).
                 settings_trusted = self._baseline_settings_trusted()
                 plugins_pinned = (
-                    settings_trusted and len(scan_settings.plugins_used) > 0
+                    settings_trusted and self._plugins_named_by_configuration()
                 )
                 if not settings_trusted or plugins_pinned:
                     unapplied_baseline_data = baseline_data
@@ -1324,6 +1350,9 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                             DetectSecretsScanSettingsPluginsUsed(**plugin)
                             for plugin in baseline_data["plugins_used"]
                         ]
+                        self._plugins_filled_here = list(
+                            self.config.options.scan_settings.plugins_used
+                        )
                         loaded_from_baseline.add("plugins_used")
                     # Load filters from baseline (includes should_exclude_file, etc.)
                     # The operator's own filters_used stay, every entry: the
@@ -1435,6 +1464,7 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                 DetectSecretsScanSettingsPluginsUsed(name=plugin_type.__name__)
                 for plugin_type in secret_type_to_class().values()
             ]
+            self._plugins_filled_here = list(scan_settings.plugins_used)
             settings = scan_settings.model_dump(
                 exclude_defaults=True, exclude_none=True, exclude_unset=True
             )
@@ -1444,10 +1474,63 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
 
         if unapplied_baseline_data is not None:
             self._report_baseline_settings_not_applied(
-                unapplied_baseline_data, values, plugins_pinned=plugins_pinned
+                unapplied_baseline_data,
+                values,
+                plugins_pinned=plugins_pinned,
+                plugins_by_operator=(
+                    not plugins_pinned or self._plugins_written_by_operator()
+                ),
             )
 
         return super()._process_config_options()
+
+    def _plugins_named_by_configuration(self) -> bool:
+        """Whether ``scan_settings.plugins_used`` holds a plugin the configuration
+        named, as opposed to none, or only ones this scanner filled in itself.
+
+        A pass over the operator's own baseline fills the list with the
+        baseline's plugins, and a pass with no baseline fills it with the
+        default set (``_plugins_filled_here``). Read from the list as it stands,
+        a second pass over the same settings met those entries and took them for
+        plugins the operator had named, which kept the baseline it had applied
+        on the first pass out of use and reported it as overridden. The entries
+        this scanner made are not the configuration's; any other is.
+        """
+        filled = {id(item) for item in self._plugins_filled_here}
+        return any(
+            id(item) not in filled
+            for item in self.config.options.scan_settings.plugins_used
+        )
+
+    def _plugins_written_by_operator(self) -> bool:
+        """Whether the operator's own configuration names every plugin in
+        ``scan_settings.plugins_used``, as ``operator_wrote_value`` reads it for
+        the other options (the baseline file, a ``file://`` path).
+
+        When a configuration read from the repository's own files supplies the
+        list, the operator did not name those plugins, and the text must not
+        call the list theirs. A question that cannot be answered reads as the
+        operator's: it was their list before this was asked.
+        """
+        from automated_security_helper.config.operator_only_options import (
+            operator_wrote_value,
+        )
+
+        try:
+            return all(
+                operator_wrote_value(
+                    getattr(self.context, "config", None),
+                    "scanner",
+                    "detect-secrets",
+                    ("options", "scan_settings", "plugins_used", "name"),
+                    item.name,
+                    config_from_context=self._config_from_context,
+                )
+                for item in self.config.options.scan_settings.plugins_used
+                if isinstance(item.name, str)
+            )
+        except Exception:
+            return True
 
     def _baseline_settings_trusted(self) -> bool:
         """Whether the baseline in use may set the scan's plugins and filters.
@@ -1466,6 +1549,7 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         baseline_data: Any,
         values: Collection[str],
         plugins_pinned: bool = False,
+        plugins_by_operator: bool = True,
     ) -> None:
         """Say what the baseline in use lists that the scan does not run as listed.
 
@@ -1505,8 +1589,11 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         this fires for: a baseline that was not taken as the operator's, and,
         with ``plugins_pinned``, the operator's own baseline whose settings
         were not loaded because ``scan_settings.plugins_used`` names plugins.
-        That one opens by saying the operator's plugin list took precedence,
-        because "was not taken as the operator's" is false of it. What it
+        That one opens by saying the plugin list took precedence, because "was
+        not taken as the operator's" is false of it: the operator's own list
+        when the operator wrote the plugins (``plugins_by_operator``), and "the
+        configuration's" when a configuration read from the repository's files
+        supplied them. What it
         advises follows what differs (``_baseline_settings_advice``). It is
         logged as one line of text, because the names and paths in it are the
         baseline's, and once per scanner: the same text is not logged again
@@ -1527,10 +1614,15 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         needles = self._baseline_redaction_needles(values)
         baseline = Path(self._baseline_file_path()).as_posix()
         if plugins_pinned:
+            whose = (
+                "the operator's own plugin list"
+                if plugins_by_operator
+                else "the configuration's plugin list"
+            )
             lead = (
                 f"The detect-secrets baseline {baseline} is the operator's, but "
-                "its plugins and filters were not applied: the operator's own "
-                "plugin list (scan_settings.plugins_used) took precedence; "
+                f"its plugins and filters were not applied: {whose} "
+                "(scan_settings.plugins_used) took precedence; "
             )
         else:
             lead = (
@@ -1562,9 +1654,22 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         exclusions_differ = any(
             not is_verification_filter(path) for path in differing_filters
         )
-        verification_differs = any(
-            is_verification_filter(path) for path in differing_filters
+        # The verification filter the baseline lists and the scan does not apply.
+        # One the scan applies with another level is running, and has nothing to
+        # explain.
+        verification_not_applied = any(
+            is_verification_filter(path) for path in not_applied
         )
+        # The word list's name is given only for a list the scan reads: the
+        # operator's copy of the filter was kept by ``_check_wordlist_filter``,
+        # which refuses a list before reading it (``_wordlist_filter_refusal``
+        # does so first for an untrusted entry), and it runs with other
+        # parameters, so the filter is in ``other_filter_parameters``. A word
+        # list filter the scan does not apply at all (the operator has no copy,
+        # or the scan refused the copy) is in ``not_applied`` and is named as a
+        # filter, never as a list: the name is the repository's text, and it is
+        # not printed for a file nobody reads.
+        wordlist_copy_differs = WORDLIST_FILTER in other_filter_parameters
         if groups:
             message = (
                 f"{lead}{runs}, and the baseline still marks the candidates it "
@@ -1579,9 +1684,12 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         for sentence in self._baseline_settings_advice(
             filter_entries,
             plugins_pinned=plugins_pinned,
+            plugins_by_operator=plugins_by_operator,
             plugins_differ=plugins_differ,
             exclusions_differ=exclusions_differ,
-            verification_differs=verification_differs,
+            verification_not_applied=verification_not_applied,
+            file_patterns_differ=SHOULD_EXCLUDE_FILE_FILTER in differing_filters,
+            wordlist_copy_differs=wordlist_copy_differs,
         ):
             message += f" {sentence}"
         log = (
@@ -1604,9 +1712,12 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         filter_entries: List[Dict[str, Any]],
         *,
         plugins_pinned: bool,
+        plugins_by_operator: bool = True,
         plugins_differ: bool,
         exclusions_differ: bool,
-        verification_differs: bool,
+        verification_not_applied: bool,
+        file_patterns_differ: bool = False,
+        wordlist_copy_differs: bool = False,
     ) -> List[str]:
         """What to do about what the baseline lists that the scan does not run as
         listed: one sentence for each kind of difference that has an answer.
@@ -1617,12 +1728,26 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         and listing any filter there drops detect-secrets' default filters. The
         verification filter is not an exclusion, and copying it would turn
         verification on, which sends each candidate secret to the service that
-        issued it, so it gets the policy and never the advice to copy it.
+        issued it, so it gets the policy and never the advice to copy it. The
+        policy is the rule for a baseline that is not the operator's. For the
+        operator's own baseline whose plugin list took precedence
+        (``plugins_pinned``) the filter was left out only with the rest of the
+        baseline's settings, and the sentence says so and how to keep it, as
+        ``_apply_settings_trust`` would have kept it. A filter the scan applies
+        with another level is running, and gets neither. A word list the
+        baseline names with a relative name gets the absolute path to name it
+        by (``_wordlist_name_advice``) when the operator's copy of the word
+        list filter, which the scan reads, runs with other parameters
+        (``wordlist_copy_differs``). A word list filter the scan does not apply
+        at all is named as a filter and never as a list.
         The patterns of the file-exclusion filter are written relative to the
         directory the baseline was written from; when the scan reads the
         baseline from another directory than the scanned one
-        (``_baseline_patterns_directory``) the sentence says where, because a
-        pattern copied as it is would match nothing.
+        (``_baseline_patterns_directory``) and that filter is one that differs,
+        the sentence says where, and where a copy is matched: from the scanned
+        directory for the operator's own settings, so a pattern copied as it is
+        would match nothing there, and from the baseline's directory for a
+        configuration read from the repository's files, where it stays as it is.
         """
         advice: List[str] = []
         if plugins_differ or exclusions_differ:
@@ -1640,18 +1765,32 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                     "scan_settings.plugins_used is empty."
                 )
         if exclusions_differ:
-            keep = (
-                "the plugins you named and the baseline's exclusions"
-                if plugins_pinned
-                else "a baseline's exclusions without naming it"
-            )
+            if not plugins_pinned:
+                keep = "a baseline's exclusions without naming it"
+            elif plugins_by_operator:
+                keep = "the plugins you named and the baseline's exclusions"
+            else:
+                keep = "the configuration's plugins and the baseline's exclusions"
             advice.append(
                 f"To keep {keep}, copy the entries you rely on from its "
                 "filters_used into scan_settings.filters_used; once any filter "
                 "is listed there, detect-secrets' default filters no longer "
                 "apply unless you list them too."
             )
-        if verification_differs:
+        if verification_not_applied and plugins_pinned:
+            # The operator's own baseline: the rule that keeps a repository's
+            # file from turning verification on does not apply to it, and
+            # ``_apply_settings_trust`` would have kept the filter. It was left
+            # out with the rest of the baseline's settings, because the plugin
+            # list took precedence.
+            advice.append(
+                "The baseline's verification filter was not loaded either. To "
+                "verify candidates with the configured plugins, name the "
+                "verification filter in scan_settings.filters_used of your own "
+                "settings; verification runs only online, and it sends each "
+                "candidate secret to the service that issued it."
+            )
+        elif verification_not_applied:
             advice.append(
                 "ASH never verifies candidates from a repository's own files; "
                 "only the operator's own settings (their config file outside "
@@ -1659,20 +1798,80 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                 "the verification filter, and offline mode turns verification "
                 "off from every source."
             )
-        lists_file_patterns = any(
-            entry["path"] == SHOULD_EXCLUDE_FILE_FILTER for entry in filter_entries
+        if wordlist_copy_differs:
+            wordlist_advice = self._wordlist_name_advice(filter_entries)
+            if wordlist_advice is not None:
+                advice.append(wordlist_advice)
+        directory = (
+            self._baseline_patterns_directory() if file_patterns_differ else None
         )
-        directory = self._baseline_patterns_directory() if lists_file_patterns else None
         if directory is not None:
             where = directory.as_posix()
+            from_repository = self._repository_config_record() is not None
+            if from_repository:
+                whose = "your own scan_settings.filters_used"
+            else:
+                whose = "scan_settings.filters_used"
             advice.append(
                 f"The baseline sits in {where}, above the scanned directory, "
                 f"and its patterns are written relative to {where}, but the "
-                "patterns in scan_settings.filters_used are matched relative "
+                f"patterns in {whose} are matched relative "
                 "to the scanned directory: rewrite a pattern you copy so that "
                 "it is relative to the scanned directory."
             )
+            if from_repository:
+                advice.append(
+                    "A pattern that a configuration file in the repository "
+                    f"lists is matched relative to {where}, as the baseline's "
+                    "own are, so it stays as the baseline writes it there."
+                )
         return advice
+
+    def _wordlist_name_advice(
+        self, filter_entries: List[Dict[str, Any]]
+    ) -> Optional[str]:
+        """The sentence for a word list the baseline names with a relative name,
+        or None when there is nothing to say.
+
+        A relative name is read from the directory of the file that named it:
+        the baseline's for the baseline's entry, the config file's for the
+        operator's copy (``_wordlist_anchor``), so a copy that keeps the name
+        reads another file whenever the operator's config is not beside the
+        baseline, which is what makes it the operator's. The sentence gives the
+        absolute path to use. The entry that counts is the last one, as for
+        every filter. A name that is absolute, starts with ``~``, would be cut
+        for display or cannot be anchored is left out. Nothing is read from the
+        filesystem for the name.
+
+        Asked for only when the operator's copy of the word list filter was
+        kept by ``_check_wordlist_filter`` and runs with other parameters, so
+        the list is one the scan reads. For a baseline whose word list filter
+        does not apply at all the warning names the filter and not the list.
+        """
+        entries = [
+            entry for entry in filter_entries if entry["path"] == WORDLIST_FILTER
+        ]
+        file_name = entries[-1].get("file_name") if entries else None
+        if (
+            not isinstance(file_name, str)
+            or not file_name.strip()
+            or file_name.startswith("~")
+            or Path(file_name).is_absolute()
+            or self._cut_for_display(file_name) != file_name
+        ):
+            return None
+        try:
+            anchor = self._wordlist_anchor(True)
+        except Exception:
+            return None
+        return (
+            f"The baseline names its word list {file_name} relative to its own "
+            f"directory, {anchor.as_posix()}, but a relative file_name in "
+            "scan_settings.filters_used is read from the directory of the "
+            "config file that sets it (the scanned directory when the config "
+            "was not read from a file): name the word list there by its "
+            f"absolute path, {(anchor / file_name).as_posix()}."
+        )
 
     def _baseline_patterns_directory(self) -> Optional[Path]:
         """The directory the baseline's file patterns are written relative to, when
@@ -1683,10 +1882,14 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         that directory. A baseline the scan found in the tree that is a link into
         an enclosing checkout (a monorepo's) is read from that checkout's
         directory (``_baseline_anchor``), so its patterns are written like
-        ``^service/tests/``; the patterns of ``scan_settings.filters_used`` are
-        always matched from the scanned directory (``_exclude_patterns_by_author``).
-        Any other baseline (one in the scanned directory, below it, or the
-        operator's own) is read from the scanned directory, and this is None.
+        ``^service/tests/``. The patterns of the operator's own
+        ``scan_settings.filters_used`` are matched from the scanned directory;
+        a pattern of a configuration read from the repository's files that the
+        operator's own configuration does not name is read as the baseline's and
+        matched at the baseline's directory, with the baseline's own
+        (``_exclude_patterns_by_author``). Any other baseline (one in the
+        scanned directory, below it, or the operator's own) is read from the
+        scanned directory, and this is None.
         """
         source_dir = Path(self._require_context().source_dir)
         anchor = self._baseline_anchor(source_dir, TargetType.SOURCE)
@@ -1708,11 +1911,13 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         parameters other than the baseline lists. Parameters are compared as
         the plugin or filter runs with them. A plugin runs with its own
         defaults, then what the entry sets, so a baseline's ``limit: 4.5`` on a
-        plugin whose default is 4.5 is no difference. A filter runs as the scan
-        rewrites its entry (``_filter_as_run``), and the baseline's entry is
-        rewritten the same way, so an entry copied exactly into
-        ``scan_settings.filters_used`` is no difference either, whatever the
-        rewrite made of its word list or its ``file://`` path. A name or a path
+        plugin whose default is 4.5 is no difference. A filter is compared as it
+        is written: the baseline's entry as the baseline wrote it, the
+        operator's as it stood before the scan rewrote it (a ``file://`` path
+        to the path it resolves to, a word list's name to an absolute one), so
+        an entry copied exactly into ``scan_settings.filters_used`` is no
+        difference either, and nothing the baseline lists is read from the
+        filesystem (``_filter_as_run``). A name or a path
         listed twice counts as its last entry, as detect-secrets keeps it. The
         baseline's file-name filter (``IS_BASELINE_FILE_FILTER``) is never
         handed to the worker for any baseline, and the baseline file is
@@ -1740,25 +1945,126 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
             ):
                 other_parameters.append(name)
 
-        applied = self._applied_filters(settings.filters_used)
+        # Both sides as written: the baseline's entries as the baseline wrote
+        # them, the operator's as they stood before the rules rewrote them (the
+        # entries that survived the rules, ``_operator_filters_as_written``).
+        # Nothing the baseline lists is resolved here, because its entries are
+        # the repository's text and resolving a path or a name in one reads the
+        # filesystem at a place the repository chose (``_filter_as_run``).
+        baseline_anchor, operator_anchor = self._wordlist_anchors(filter_entries)
+        applied = self._applied_filter_entries(self._operator_filters_as_written())
+        if WORDLIST_FILTER in applied:
+            applied[WORDLIST_FILTER] = self._wordlist_as_compared(
+                applied[WORDLIST_FILTER], operator_anchor
+            )
         not_applied: List[str] = []
         other_filter_parameters: List[str] = []
-        # Met under the path the scan runs an entry under, which is where the
-        # operator's copy of a baseline entry is, and named by the path the
-        # baseline wrote. A later entry replaces an earlier one of the same
-        # path and keeps its place in the order.
+        # Met under the path the entry is written with, and named by it. A later
+        # entry replaces an earlier one of the same path and keeps its place in
+        # the order.
         listed: Dict[str, Tuple[str, Dict[str, Any]]] = {}
         for entry in filter_entries:
-            run_path, parameters = self._filter_as_run(entry)
+            run_path, parameters = self._filter_as_run(entry, baseline_anchor)
             listed[run_path] = (entry["path"], parameters)
+        # The baseline's file patterns are written relative to the directory it
+        # was written from, which is not the scanned one when the scan reads the
+        # baseline from an enclosing checkout (``_baseline_patterns_directory``).
+        directory = (
+            self._baseline_patterns_directory()
+            if SHOULD_EXCLUDE_FILE_FILTER in listed
+            else None
+        )
         for run_path, (path, parameters) in listed.items():
             if run_path == IS_BASELINE_FILE_FILTER:
                 continue
             if run_path not in applied:
                 not_applied.append(path)
+            elif run_path == SHOULD_EXCLUDE_FILE_FILTER and directory is not None:
+                if self._exclude_patterns_differ(
+                    parameters, applied[run_path], directory
+                ):
+                    other_filter_parameters.append(path)
             elif parameters != applied[run_path]:
                 other_filter_parameters.append(path)
         return not_run, other_parameters, not_applied, other_filter_parameters
+
+    def _exclude_patterns_differ(
+        self, baseline: Dict[str, Any], operator: Dict[str, Any], directory: Path
+    ) -> bool:
+        """Whether the operator's file-exclusion entry runs other patterns than the
+        baseline's, each pattern read where it is matched.
+
+        The baseline's patterns are written relative to *directory*. The
+        operator's own patterns are matched from the scanned directory, so a
+        baseline pattern is the same one there once it is rebased onto that
+        directory (``_rebased_pattern``). A pattern of a configuration read from
+        the repository's files that the operator's own configuration does not
+        name is matched at the baseline's directory, like the baseline's own
+        (``_exclude_filters_by_author``), and is the same pattern as written.
+        Compared in order, as the other parameters are; anything that is not a
+        list of strings is compared as written.
+        """
+        wanted = self._pattern_texts(baseline.get("pattern"))
+        held = self._pattern_texts(operator.get("pattern"))
+        others_of_baseline = {k: v for k, v in baseline.items() if k != "pattern"}
+        others_of_operator = {k: v for k, v in operator.items() if k != "pattern"}
+        if wanted is None or held is None or others_of_baseline != others_of_operator:
+            return baseline != operator
+        if len(wanted) != len(held):
+            return True
+        own, others = self._exclude_filters_by_author()
+        at_baseline = self._pattern_texts_of(others) - self._pattern_texts_of(own)
+        return any(
+            pattern
+            != (
+                written
+                if pattern in at_baseline
+                else self._rebased_pattern(written, directory)
+            )
+            for written, pattern in zip(wanted, held)
+        )
+
+    @staticmethod
+    def _pattern_texts(value: Any) -> Optional[List[str]]:
+        """The patterns of a ``pattern`` parameter as a list of strings, or None
+        when it is neither a string nor a list of strings."""
+        if isinstance(value, str):
+            return [value]
+        if isinstance(value, list) and all(isinstance(item, str) for item in value):
+            return list(value)
+        return None
+
+    @staticmethod
+    def _pattern_texts_of(entries: Iterable[Dict[str, Any]]) -> Set[str]:
+        """Every pattern the file-exclusion entries among *entries* list."""
+        return {
+            text
+            for entry in entries
+            if entry.get("path") == SHOULD_EXCLUDE_FILE_FILTER
+            for text in DetectSecretsScanner._pattern_texts(entry.get("pattern")) or []
+        }
+
+    def _rebased_pattern(self, pattern: str, directory: Path) -> str:
+        """*pattern*, written relative to *directory*, as it reads from the scanned
+        directory: a leading ``^`` and the scanned directory's place under
+        *directory* (``^service/tests/`` for the scanned directory ``service``) is
+        taken off. A pattern that does not start that way (an unanchored one,
+        or one for another part of the checkout) is returned as it is.
+        """
+        try:
+            prefix = (
+                Path(os.path.realpath(self.context.source_dir))
+                .relative_to(directory)
+                .as_posix()
+            )
+        except ValueError:
+            return pattern
+        if prefix == ".":
+            return pattern
+        for lead in (f"^{prefix}/", f"^{re.escape(prefix)}/"):
+            if pattern.startswith(lead):
+                return "^" + pattern[len(lead) :]
+        return pattern
 
     @staticmethod
     def _listed_entries(entries: Any, key: str) -> List[Dict[str, Any]]:
@@ -1858,48 +2164,122 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
             if key != "path" and value is not None
         }
 
-    def _filter_as_run(self, entry: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
-        """The path and the parameters a baseline's filter entry runs with once copied.
+    def _filter_as_run(
+        self, entry: Dict[str, Any], anchor: Optional[Path] = None
+    ) -> Tuple[str, Dict[str, Any]]:
+        """The path and the parameters a baseline's filter entry is compared under.
 
-        The scan rewrites an operator's ``filters_used`` entry before it runs it,
-        and the comparison reads the entry as rewritten: a ``file://`` path
-        becomes the path it resolves to (``_drop_in_tree_settings_paths``), and a
-        word list's ``file_name`` becomes the absolute path of the file, with the
-        ``min_length`` and ``file_hash`` that detect-secrets' own ``initialize``
-        defaults to filled in (``_wordlist_filter_refusal``). A baseline's entry
-        is written as ``detect-secrets scan`` writes it, so it is rewritten the
-        same way here, and an operator's exact copy of it is no difference. A
-        relative word list name is taken from the directory of the baseline file,
-        where the entry was written (``_wordlist_anchor``).
+        The entry is read as the baseline wrote it, and nothing is read from the
+        filesystem for it: no ``resolved_path``, ``os.path.realpath``, stat or
+        open. The entry is the repository's text. A ``file://`` path or a word
+        list's ``file_name`` in it names whatever place the repository chose (a
+        network share, say), and a baseline that lists thousands of them would
+        make the scanner's constructor visit each. An untrusted entry is refused
+        before its ``file_name`` is read or resolved
+        (``_wordlist_filter_refusal``), and the comparison holds to the same
+        line. So the operator's copy is read as the operator wrote it
+        (``_operator_filters_as_written``) and a ``file://`` path is compared as
+        text. A word list's entry is the one change: its ``file_name`` is
+        compared as a path value under ``anchor``, the directory of the file
+        that named it (``_wordlist_as_compared``), and its ``min_length`` and
+        ``file_hash`` are the ones detect-secrets' own ``initialize`` defaults
+        to, as they are for the operator's copy.
 
         Nothing is logged or refused here: whether an entry may run is judged on
         the operator's copy, where the scan makes it. An entry that cannot be
-        rewritten (a name the system refuses) is compared as the baseline wrote
-        it.
+        read this way is compared as the baseline wrote it. The report runs in
+        the scanner's constructor, which a raise would take the scanner out of
+        the run through, so any failure falls back to the entry as written.
         """
-        from automated_security_helper.config.path_trust import resolved_path
-
         path = entry["path"]
         parameters = self._filter_parameters(entry)
         try:
-            if path.startswith("file://"):
-                file_part, separator, function = path[len("file://") :].partition("::")
-                if Path(file_part).is_absolute():
-                    resolved = resolved_path(
-                        file_part, Path(self._require_context().source_dir)
-                    )
-                    path = f"file://{resolved.as_posix()}{separator}{function}"
-            elif path == WORDLIST_FILTER:
-                file_name = parameters.get("file_name")
-                if isinstance(file_name, str) and file_name.strip():
-                    anchor = self._wordlist_anchor(True)
-                    resolved = resolved_path(file_name, anchor)
-                    parameters["file_name"] = resolved.as_posix()
-                parameters.setdefault("min_length", WORDLIST_DEFAULT_MIN_LENGTH)
-                parameters.setdefault("file_hash", "")
-        except (OSError, ValueError):
+            if path == WORDLIST_FILTER:
+                parameters = self._wordlist_as_compared(parameters, anchor)
+        except Exception:
             return entry["path"], self._filter_parameters(entry)
         return path, parameters
+
+    @staticmethod
+    def _wordlist_as_compared(
+        parameters: Dict[str, Any], anchor: Optional[Path]
+    ) -> Dict[str, Any]:
+        """A word list entry's parameters as they are compared, read from nowhere.
+
+        The ``file_name`` becomes the path value it names: an absolute name as
+        it is, a relative one under ``anchor``, the directory of the file that
+        named the entry (``_wordlist_anchor``), so the baseline's ``words.txt``
+        and the operator's compare as one file only when the two directories
+        are one. A name that starts with ``~`` is left as written, because
+        expanding it reads the user database. ``min_length`` and ``file_hash``
+        are filled in as ``_wordlist_filter_refusal`` fills them in for the
+        operator's copy.
+        """
+        compared = dict(parameters)
+        file_name = compared.get("file_name")
+        if isinstance(file_name, str) and file_name.strip():
+            named = Path(file_name)
+            if (
+                anchor is not None
+                and not file_name.startswith("~")
+                and not named.is_absolute()
+            ):
+                named = anchor / named
+            compared["file_name"] = named.as_posix()
+        compared.setdefault("min_length", WORDLIST_DEFAULT_MIN_LENGTH)
+        compared.setdefault("file_hash", "")
+        return compared
+
+    def _wordlist_anchors(
+        self, filter_entries: List[Dict[str, Any]]
+    ) -> Tuple[Optional[Path], Optional[Path]]:
+        """The directories a relative word list name is taken from: the baseline's
+        for its own entry, the config file's for the operator's copy.
+
+        Asked for only when the baseline lists a word list. When they cannot be
+        told (``_wordlist_anchor`` raises for a path the system refuses), both
+        are None and a relative name is compared as written.
+        """
+        if not any(entry["path"] == WORDLIST_FILTER for entry in filter_entries):
+            return None, None
+        try:
+            return self._wordlist_anchor(True), self._wordlist_anchor(False)
+        except Exception:
+            return None, None
+
+    def _record_filters_as_written(self, filters: Iterable[Any]) -> None:
+        """Keep each entry of *filters* as it stands now, unless it was kept before.
+
+        The rules rewrite the operator's entries in place, so an entry kept on
+        an earlier pass is the same object and keeps what that pass saw: the
+        entry as written. An entry that cannot be dumped is left out, which
+        reads as an entry the scan does not run.
+        """
+        for item in filters:
+            if id(item) in self._filters_as_written:
+                continue
+            try:
+                self._filters_as_written[id(item)] = (
+                    item,
+                    item.model_dump(exclude_none=True),
+                )
+            except Exception:
+                continue
+
+    def _operator_filters_as_written(self) -> List[Dict[str, Any]]:
+        """The ``filters_used`` entries the scan keeps, each as it was written.
+
+        An entry the rules dropped (a relative ``file://`` path, a word list that
+        cannot run, the verification filter offline) is not among them: it is
+        not run, so a baseline entry it copies is not applied. An entry with no
+        record, one added after the settings were recorded, is left out too.
+        """
+        kept: List[Dict[str, Any]] = []
+        for item in self.config.options.scan_settings.filters_used:
+            recorded = self._filters_as_written.get(id(item))
+            if recorded is not None and recorded[0] is item:
+                kept.append(recorded[1])
+        return kept
 
     @staticmethod
     def _applied_filters(filters: Iterable[Any]) -> Dict[str, Dict[str, Any]]:
@@ -1922,12 +2302,22 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         sample settings through ``transient_settings``, as the worker does, and
         compares the outcome with this model.
         """
-        listed = {
-            item.path: DetectSecretsScanner._filter_parameters(
-                item.model_dump(exclude_none=True)
-            )
+        return DetectSecretsScanner._applied_filter_entries(
+            item.model_dump(exclude_none=True)
             for item in filters
             if isinstance(getattr(item, "path", None), str)
+        )
+
+    @staticmethod
+    def _applied_filter_entries(
+        entries: Iterable[Dict[str, Any]],
+    ) -> Dict[str, Dict[str, Any]]:
+        """``_applied_filters`` for entries that are already dumped, as the
+        report reads the operator's: each as it was written."""
+        listed = {
+            entry["path"]: DetectSecretsScanner._filter_parameters(entry)
+            for entry in entries
+            if isinstance(entry.get("path"), str)
         }
         try:
             from detect_secrets.settings import Settings
@@ -2638,6 +3028,23 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
         Returns:
             ``(operator_patterns, baseline_patterns)``.
         """
+        own, others = self._exclude_filters_by_author()
+        return (
+            self._get_baseline_exclude_patterns({"filters_used": own}, values),
+            self._get_baseline_exclude_patterns({"filters_used": others}, values),
+        )
+
+    def _exclude_filters_by_author(
+        self,
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """The ``filters_used`` entries as dumps, split by who wrote them.
+
+        The first list holds the operator's (matched against the scan root), the
+        second the baseline's, with an entry that holds patterns of both writers
+        split into one entry for each (``_exclude_patterns_by_author`` says how
+        they are told apart). The report of what a baseline lists reads the same
+        split to know where a copied pattern is matched.
+        """
         config = getattr(self.context, "config", None)
         from_repository = self._repository_config_record() is not None
         own: List[Dict[str, Any]] = []
@@ -2672,10 +3079,7 @@ class DetectSecretsScanner(ScannerPluginBase[DetectSecretsScannerConfig]):
                 if rest:
                     others.append({**dump, "pattern": rest})
 
-        return (
-            self._get_baseline_exclude_patterns({"filters_used": own}, values),
-            self._get_baseline_exclude_patterns({"filters_used": others}, values),
-        )
+        return own, others
 
     @staticmethod
     def _root_relative(path: str, root: Optional[Path]) -> str:
