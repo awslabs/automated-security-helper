@@ -493,7 +493,7 @@ class TestTheLockIsTheRootDotfile:
     def test_a_legacy_lock_is_still_read_with_a_deprecation_warning(
         self, tmp_path, caplog, monkeypatch
     ):
-        monkeypatch.setattr(ash_lock_module, "_LEGACY_WARNED", set())
+        ash_lock_module.forget_scan_receipts()
         root = _tree(tmp_path)
         _legacy_lock(root)
         with caplog.at_level(logging.WARNING, logger="ash"):
@@ -524,7 +524,7 @@ class TestTheLockIsTheRootDotfile:
     def test_the_root_lock_wins_and_the_legacy_one_is_not_even_warned_about(
         self, tmp_path, caplog, monkeypatch
     ):
-        monkeypatch.setattr(ash_lock_module, "_LEGACY_WARNED", set())
+        ash_lock_module.forget_scan_receipts()
         root = _tree(tmp_path)
         _legacy_lock(root)
         (root / "src" / "b.py").write_text("x = 1\n", encoding="utf-8")
