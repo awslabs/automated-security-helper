@@ -18,8 +18,10 @@ so it is refused instead of leaving a template and its page different, and bytes
 refused with a message that says to decode them. A write is all or nothing: one that
 fails or is cut off partway leaves the page as it was, with no temporary file beside
 it. On Windows, where a swap is refused while another process has the page open, it is
-tried again a few times and then raised naming the page; nowhere else is it tried
-again, and the tests fake the platform and the refusal, never a Windows call. And a
+tried again a few times and then raised naming the page, and a page that another
+process wrote during a refusal is refused as changed, never covered with the bytes read
+before; nowhere else is it tried again, and the tests fake the platform and the
+refusal, never a Windows call. And a
 block whose begin marker names the generator but that the call gives no body is drift
 in a check and a refusal in a write, unless the caller says it renders only some of
 its blocks.
@@ -35,7 +37,7 @@ import stat
 import sys
 import time
 from collections.abc import Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
@@ -499,13 +501,16 @@ NOT_SEQUENCES = [
 ]
 
 #: Sequences that hold something other than strings: the body, the number of the first
-#: bad line, and the type name the message names for it.
+#: bad line, the type name the message names for it, and whether the message also says
+#: to decode it (a bytes-like line is what ``bytes.splitlines`` and a subprocess give).
 BAD_MEMBERS = [
-    pytest.param([1, 2], 1, "int", id="ints"),
-    pytest.param(["a", None], 2, "NoneType", id="none-member"),
-    pytest.param([b"a"], 1, "bytes", id="bytes-member"),
-    pytest.param(("a", ["b"]), 2, "list", id="nested-list"),
-    pytest.param(range(2), 1, "int", id="range"),
+    pytest.param([1, 2], 1, "int", False, id="ints"),
+    pytest.param(["a", None], 2, "NoneType", False, id="none-member"),
+    pytest.param([b"a"], 1, "bytes", True, id="bytes-member"),
+    pytest.param([bytearray(b"a")], 1, "bytearray", True, id="bytearray-member"),
+    pytest.param([memoryview(b"a")], 1, "memoryview", True, id="memoryview-member"),
+    pytest.param(("a", ["b"]), 2, "list", False, id="nested-list"),
+    pytest.param(range(2), 1, "int", False, id="range"),
 ]
 
 #: The rows as bytes, which is how a subprocess or a file read in binary mode hands
@@ -532,15 +537,18 @@ def test_a_body_that_is_not_a_string_or_a_sequence_is_refused(operation, make, k
 
 
 @pytest.mark.parametrize("operation", OPERATIONS)
-@pytest.mark.parametrize(("body", "line", "kind"), BAD_MEMBERS)
+@pytest.mark.parametrize(("body", "line", "kind", "decode"), BAD_MEMBERS)
 def test_a_body_with_a_member_that_is_not_a_string_is_refused(
-    operation, body, line, kind
+    operation, body, line, kind, decode
 ):
     error = refused(
         lambda: operation(page(begin(), end()), FILE, {NAME: body}, GENERATOR),
         reason=f"body line {line} is not a string",
     )
     assert f"`{kind}`" in error.reason
+    # A list of bytes lines is told to decode them, as one bytes body is; a member of
+    # any other type is not told to decode what is not bytes.
+    assert ("decode it to a string" in error.reason) is decode, error.reason
 
 
 @pytest.mark.parametrize("operation", OPERATIONS)
@@ -753,11 +761,32 @@ def test_a_page_with_no_markers_has_no_blocks():
     assert gb.parse_blocks(page("just prose"), FILE) == []
 
 
+def generator_problem(root: Path, block) -> str | None:
+    """Why the generator a begin marker names is not a script of the tree, or None.
+
+    The library checks nothing about the name beyond its shape, and a block whose
+    marker names a script that was renamed, deleted or spelled another way is never
+    written again. It asks only that the name be a plain repository path of a file, so
+    it holds no list of generators, and a new generator needs no edit here.
+    """
+    plain = PurePosixPath(block.generator).as_posix()
+    if block.generator != plain:
+        return (
+            f"names its generator {block.generator!r}, which is not spelled as the "
+            f"plain path {plain!r}: no generator renders the block under that spelling"
+        )
+    if not (root / block.generator).is_file():
+        return f"names {block.generator!r}, which is not a file of the repository"
+    return None
+
+
 def test_every_markdown_page_of_the_repository_parses():
     """Real pages: prose, tables, HTML comments and fences of every kind.
 
     ``<!-- doctest ... -->`` lines start like a marker and must not be taken for one.
-    The floor is the denominator: a glob that found nothing would pass the loop.
+    The floor is the denominator: a glob that found nothing would pass the loop. Each
+    block's generator is a file of the repository, spelled as a plain path: nothing in
+    the library finds a block whose generator was renamed, deleted or respelled.
     """
     docs = REPO_ROOT / "docs" / "content"
     pages = [
@@ -767,8 +796,42 @@ def test_every_markdown_page_of_the_repository_parses():
         *sorted(docs.rglob("*.md.template")),
     ]
     assert len(pages) >= 50, len(pages)
+    blocks = 0
     for path in pages:
-        gb.parse_blocks(text_of(path), path.relative_to(REPO_ROOT).as_posix())
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        for block in gb.parse_blocks(text_of(path), rel):
+            blocks += 1
+            problem = generator_problem(REPO_ROOT, block)
+            assert problem is None, f"{rel}: block `{block.name}` {problem}"
+    # The blocks are the denominator of the generator check: a loop over pages that
+    # held none would pass it.
+    assert blocks >= 1, blocks
+
+
+@pytest.mark.parametrize(
+    ("generator", "problem"),
+    [
+        pytest.param("scripts/generate_support_matrices.py", None, id="real-generator"),
+        # A script that is not a generator but is a file of the tree is a well formed
+        # name: the check holds no list of generators.
+        pytest.param("scripts/_generated_blocks.py", None, id="any-script-file"),
+        pytest.param(
+            "./scripts/generate_support_matrices.py", "plain path", id="dot-slash"
+        ),
+        pytest.param(
+            "scripts//generate_support_matrices.py", "plain path", id="doubled-slash"
+        ),
+        pytest.param("scripts/generate_renamed_away.py", "not a file", id="renamed"),
+        pytest.param("scripts", "not a file", id="a-directory"),
+    ],
+)
+def test_the_generator_check_flags_a_respelled_or_vanished_generator(generator, problem):
+    (block,) = gb.parse_blocks(page(begin(generator=generator), end()), FILE)
+    found = generator_problem(REPO_ROOT, block)
+    if problem is None:
+        assert found is None, found
+    else:
+        assert found is not None and problem in found, found
 
 
 # --- rewriting a page -------------------------------------------------------------
@@ -956,9 +1019,138 @@ def test_on_windows_a_swap_that_is_always_refused_gives_up_and_names_the_page(
 
 def test_the_swap_retry_is_a_few_short_tries_and_not_a_long_wait():
     """The retry blocks the generator, or the hook that runs it, for as long as it
-    lasts, so the tries stay few and the pauses short."""
+    lasts, so the tries stay few and the pauses short.
+
+    The pause doubles before each try after the second, so the bounds on the count and
+    on the first pause do not bound the wait: 10 tries from 0.5 s would wait 255.5 s.
+    The whole wait is the geometric sum, and it is held under a second.
+    """
     assert 3 <= gb._REPLACE_ATTEMPTS <= 10
     assert 0 < gb._REPLACE_PAUSE <= 0.5
+    total = gb._REPLACE_PAUSE * (2 ** (gb._REPLACE_ATTEMPTS - 1) - 1)
+    assert total < 1, total
+
+
+def another_writer(path: Path, content: bytes):
+    """A refusal whose cause is another process: it writes the page, then lets go."""
+
+    def refusal():
+        path.write_bytes(content)
+        return held_open()
+
+    return refusal
+
+
+def test_on_windows_a_page_another_process_wrote_during_the_refusal_is_not_covered(
+    tmp_path, monkeypatch
+):
+    original = page(begin(), "stale", end()).encode("utf-8")
+    path = put(tmp_path, "page.md", original)
+    newer = original.replace(b"Closing prose.", b"Closing prose, edited meanwhile.")
+    assert newer != original
+    listing = sorted(os.listdir(tmp_path))
+
+    with monkeypatch.context() as patch:
+        # The first swap is refused because the other process has the page open. By
+        # the time the pause is over it has written the page and closed it, so the
+        # second swap would be allowed, and would put the bytes read earlier over it.
+        calls, pauses = stub_the_swap(
+            patch, "win32", 1, another_writer(path, newer)
+        )
+        error = refused(
+            lambda: gb.write_blocks(tmp_path, "page.md", {NAME: ROWS}, GENERATOR),
+            reason="the page changed while it was being written",
+            file="page.md",
+            block=None,
+        )
+
+    assert "run again" in error.reason, error.reason
+    # The swap that would have landed was never made, the other process's bytes stand,
+    # and no temporary file is left beside the page.
+    assert len(calls) == 1, calls
+    assert path.read_bytes() == newer
+    assert sorted(os.listdir(tmp_path)) == listing
+    # Run again, with nothing in the way, the page is written from what is there now.
+    results = gb.write_blocks(tmp_path, "page.md", {NAME: ROWS}, GENERATOR)
+    assert [(r.status, r.blocks) for r in results] == [(gb.WRITTEN, (NAME,))]
+    assert b"Closing prose, edited meanwhile." in path.read_bytes()
+
+
+def test_on_windows_a_page_rewritten_with_the_same_bytes_is_still_swapped(
+    tmp_path, monkeypatch
+):
+    original = page(begin(), "stale", end()).encode("utf-8")
+    path = put(tmp_path, "page.md", original)
+
+    with monkeypatch.context() as patch:
+        # The bytes are what is compared, not the modification time: a process that
+        # opened the page and wrote back what it read changed nothing.
+        calls, pauses = stub_the_swap(patch, "win32", 2, another_writer(path, original))
+        results = gb.write_blocks(tmp_path, "page.md", {NAME: ROWS}, GENERATOR)
+
+    assert [(r.status, r.blocks) for r in results] == [(gb.WRITTEN, (NAME,))]
+    assert text_of(path) == page(begin(), *ROWS, end())
+    assert len(calls) == 3
+    assert os.listdir(tmp_path) == ["page.md"]
+
+
+def test_on_windows_a_page_removed_during_the_refusal_is_not_made_again(
+    tmp_path, monkeypatch
+):
+    original = page(begin(), "stale", end()).encode("utf-8")
+    path = put(tmp_path, "page.md", original)
+
+    def another_writer_deletes_it():
+        path.unlink()
+        return held_open()
+
+    with monkeypatch.context() as patch:
+        calls, pauses = stub_the_swap(patch, "win32", 1, another_writer_deletes_it)
+        refused(
+            lambda: gb.write_blocks(tmp_path, "page.md", {NAME: ROWS}, GENERATOR),
+            reason="the page changed while it was being written",
+            file="page.md",
+            block=None,
+        )
+
+    assert len(calls) == 1, calls
+    assert not path.exists()
+    assert os.listdir(tmp_path) == []
+
+
+def test_on_windows_a_page_that_cannot_be_read_during_the_refusal_is_waited_for(
+    tmp_path, monkeypatch
+):
+    path = put(tmp_path, "page.md", page(begin(), "stale", end()))
+    target = Path(os.path.realpath(path))
+    real_read_bytes = Path.read_bytes
+    armed = []
+    refused_reads = []
+
+    def first_refusal():
+        armed.append(True)
+        return held_open()
+
+    def read_bytes(self):
+        # A process that holds the page without sharing read refuses the read too:
+        # once, on the first look after the first refused swap.
+        if armed and not refused_reads and self == target:
+            refused_reads.append(self)
+            raise PermissionError(errno.EACCES, "planted: the page is held open")
+        return real_read_bytes(self)
+
+    with monkeypatch.context() as patch:
+        calls, pauses = stub_the_swap(patch, "win32", 1, first_refusal)
+        patch.setattr(Path, "read_bytes", read_bytes)
+        gb.write_blocks(tmp_path, "page.md", {NAME: ROWS}, GENERATOR)
+
+    # The refused look counts as a refused try: a pause, and no swap while the page
+    # cannot be checked. The next look reads the page unchanged, and the swap lands.
+    assert len(refused_reads) == 1
+    assert len(calls) == 2, calls
+    assert len(pauses) == 2, pauses
+    assert text_of(path) == page(begin(), *ROWS, end())
+    assert os.listdir(tmp_path) == ["page.md"]
 
 
 def test_on_windows_a_swap_that_is_not_refused_waits_for_nothing(tmp_path, monkeypatch):

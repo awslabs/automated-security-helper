@@ -219,6 +219,60 @@ def test_every_fact_the_collector_cites_is_in_the_repository():
     assert facts, "the collector cites nothing"
     for where, fact in facts:
         s.check_cited(REPO_ROOT, fact, where)
+    s.check_all_cited(REPO_ROOT)
+
+
+@pytest.mark.unit
+def test_a_citation_names_the_kind_of_tree_it_is_read_from():
+    s, m = surf(), model()
+    assert s.Cited("a.md", "x").tree == s.CODE_TREE
+    assert s.Cited("a.md", "x", s.DOCS_TREE).tree == s.DOCS_TREE
+    with pytest.raises(m.ModelError, match="elsewhere"):
+        s.Cited("a.md", "x", "elsewhere")
+
+
+@pytest.mark.unit
+def test_only_the_pages_of_the_docs_are_cited_from_the_docs_tree():
+    s = surf()
+    cited = {fact.path: fact.tree for _, fact in s.all_cited_facts()}
+    docs = {path for path, tree in cited.items() if tree == s.DOCS_TREE}
+    assert docs, "no fact is cited from the docs tree"
+    assert all(path.startswith("docs/content/") for path in docs), docs
+    code = set(cited) - docs
+    assert not any(path.startswith("docs/content/") for path in code), code
+
+
+def copy_cited_docs(surfaces, target):
+    """Copy the pages of the docs the collector cites into ``target``, and nothing else."""
+    for _, fact in surfaces.all_cited_facts():
+        if fact.tree == surfaces.DOCS_TREE:
+            page = target / fact.path
+            page.parent.mkdir(parents=True, exist_ok=True)
+            page.write_text(
+                (REPO_ROOT / fact.path).read_text(encoding="utf-8"), encoding="utf-8"
+            )
+    return target
+
+
+@pytest.mark.unit
+def test_each_cited_fact_is_read_in_its_own_tree(tmp_path):
+    s, m = surf(), model()
+    docs = copy_cited_docs(s, tmp_path / "docs-only")
+    s.check_all_cited(REPO_ROOT, docs)
+    with pytest.raises(m.ModelError, match="mcp-server.md.template"):
+        s.check_all_cited(REPO_ROOT, tmp_path / "no-docs")
+    with pytest.raises(m.ModelError, match="cli/mcp/__init__.py"):
+        s.check_all_cited(tmp_path / "no-code", docs)
+
+
+@pytest.mark.unit
+def test_the_deployments_reader_takes_the_code_and_the_docs_from_two_trees(
+    tmp_path, commands
+):
+    s = surf()
+    docs = copy_cited_docs(s, tmp_path / "docs-only")
+    split = s.read_deployment_inputs(docs, code_root=REPO_ROOT)
+    assert split == s.read_deployment_inputs(REPO_ROOT)
 
 
 # ---------------------------------------------------------------------------
@@ -837,6 +891,74 @@ def test_a_planted_backend_in_the_registry_fails_the_real_display_table():
         s.platform_matrix(s.read_backend_inputs(registry=registry), s.AGENT_DISPLAY)
 
 
+@pytest.mark.unit
+def test_the_words_and_the_left_out_sections_are_every_section_the_builder_declares():
+    s = surf()
+    declared = s.read_section_names()
+    shown, hidden = set(s.SECTION_WORDS), set(s.NOT_SHOWN)
+    assert not shown & hidden, sorted(shown & hidden)
+    assert shown | hidden == declared, (
+        sorted(declared - shown - hidden),
+        sorted((shown | hidden) - declared),
+    )
+    assert all(reason.strip() for reason in s.NOT_SHOWN.values())
+
+
+@pytest.mark.unit
+def test_a_section_the_builder_gains_is_read_from_a_backend_and_refused_until_worded():
+    s, m = surf(), model()
+    registry = {"alpha": fake_backend_class("alpha", MCP=object(), NEWER=object())}
+    names = {*s.read_section_names(), "NEWER"}
+    inputs = s.read_backend_inputs(registry=registry, section_names=names)
+    assert inputs[0].sections == ("MCP", "NEWER")
+    with pytest.raises(m.ModelError, match="NEWER"):
+        s.platform_matrix(inputs, display(alpha="Alpha"))
+
+
+@pytest.mark.unit
+def test_the_sections_the_row_leaves_out_are_read_and_change_nothing_it_says():
+    s = surf()
+    inputs = s.read_backend_inputs()
+    carrying = [i for i in inputs if set(i.sections) & set(s.NOT_SHOWN)]
+    assert carrying, "no backend sets a section the row leaves out"
+    rows = rows_by_key(s.platform_matrix(inputs, s.AGENT_DISPLAY))
+    for backend_input in carrying:
+        words = [
+            s.SECTION_WORDS[name]
+            for name in backend_input.sections
+            if name in s.SECTION_WORDS
+        ]
+        assert rows[s.surface_key(backend_input.name)]["adds"] == ", ".join(words)
+
+
+@pytest.mark.unit
+def test_a_section_the_row_leaves_out_adds_no_word_and_alone_adds_nothing():
+    s, m = surf(), model()
+    matrix = s.platform_matrix(
+        [backend("alpha", sections=("MCP", "PLUGIN_MANIFEST"))], display(alpha="Alpha")
+    )
+    assert rows_by_key(matrix)["alpha"]["adds"] == "MCP server"
+    with pytest.raises(m.ModelError, match="alpha"):
+        s.platform_matrix(
+            [backend("alpha", sections=("PLUGIN_MANIFEST", "MARKETPLACE"))],
+            display(alpha="Alpha"),
+        )
+
+
+@pytest.mark.unit
+def test_the_amazon_q_note_names_its_script_and_the_roo_note_is_in_the_past_tense():
+    s = surf()
+    amazonq = s.AGENT_DISPLAY["amazonq"].note
+    assert "`install.sh`" in amazonq
+    assert "The script writes" not in amazonq
+    assert (
+        REPO_ROOT / "ash-agent-plugins/agentic-coding/plugins/amazonq/install.sh"
+    ).is_file()
+    roo = s.AGENT_DISPLAY["roo"].note
+    assert "announced that it would shut down on 2026-05-15" in roo
+    assert "announced its shutdown for" not in roo
+
+
 TRANSPILER = REPO_ROOT / "ash-agent-plugins" / "agentic-coding" / "transpiler"
 
 
@@ -989,10 +1111,32 @@ def test_a_format_row_says_whether_a_reporter_writes_it_and_its_file_extension()
         "aggregated": {"format": "aggregated", "reporter": "no", "extension": "none"},
         "aws-security-hub": {
             "format": "aws-security-hub",
-            "reporter": "loads only when its module is listed",
+            "reporter": "off by default; loads only when its module is listed",
             "extension": "none",
         },
     }
+
+
+@pytest.mark.unit
+def test_a_plugin_module_reporter_says_it_is_off_by_default_only_when_it_is():
+    # A user who lists the module of an off-by-default reporter and asks for its format
+    # gets no file, so its cell has to say both, and a reporter that is on once its
+    # module is listed has to read as that and nothing more.
+    s = surf()
+    on = format_inputs(
+        reporters=[
+            s.ReporterInput("sarif", "sarif", enabled=True, builtin=True),
+            s.ReporterInput("csv", "csv", enabled=False, builtin=True),
+            s.ReporterInput("aws-security-hub", None, enabled=True, builtin=False),
+        ]
+    )
+    assert (
+        rows_by_key(s.format_matrix(on))["aws-security-hub"]["reporter"]
+        == "loads only when its module is listed"
+    )
+    off = rows_by_key(s.format_matrix(format_inputs()))["aws-security-hub"]
+    assert off["reporter"] == "off by default; loads only when its module is listed"
+    assert model().state_problem(off["reporter"]) is None
 
 
 @pytest.mark.unit
@@ -1093,6 +1237,7 @@ def test_every_phrase_of_the_format_matrix_is_explained_in_its_notes():
         "off by default",
         "no",
         "loads only when its module is listed",
+        "off by default; loads only when its module is listed",
     ):
         assert any(f"`{phrase}`" in note for note in matrix.notes), (
             phrase,
@@ -1117,10 +1262,14 @@ def test_the_real_formats_follow_the_enum_and_the_reporter_registry():
     for member in FORMATS_NO_REPORTER_WRITES:
         assert rows[member.value]["reporter"] == "no", member
         assert rows[member.value]["extension"] == "none", member
+    reporters = {reporter.name: reporter for reporter in inputs.reporters}
     for member in AWS_PLUGIN_MODULE_FORMATS:
-        assert (
-            rows[member.value]["reporter"] == "loads only when its module is listed"
-        ), member
+        expected = (
+            "loads only when its module is listed"
+            if reporters[member.value].enabled
+            else "off by default; loads only when its module is listed"
+        )
+        assert rows[member.value]["reporter"] == expected, member
     assert rows["sarif"]["reporter"] in {"yes", "off by default"}
     assert rows["sarif"]["extension"] == "`.sarif`"
 
@@ -1188,6 +1337,7 @@ def deployment_inputs(**overrides):
     fields = {
         "mcp_command": "ash mcp",
         "transports": ("stdio", "streamable-http", "sse"),
+        "default_transport": "stdio",
         "deprecated": frozenset({"sse"}),
         "uvx": s.ScannerCells(*UVX_CELLS),
         "validated": frozenset({"stdio-installed"}),
@@ -1330,6 +1480,81 @@ def test_a_deprecated_transport_needs_no_deployment_row(commands):
 
 
 @pytest.mark.unit
+def test_the_default_transport_is_read_from_the_code_and_the_validated_row_uses_it(
+    commands,
+):
+    s = surf()
+    from automated_security_helper.core.enums import DEFAULT_TRANSPORT
+
+    inputs = s.read_deployment_inputs(REPO_ROOT)
+    assert inputs.default_transport == DEFAULT_TRANSPORT.value
+    rows = rows_by_key(s.deployment_matrix(inputs))
+    assert inputs.validated
+    for key in inputs.validated:
+        assert rows[key]["transport"] == f"`{DEFAULT_TRANSPORT.value}`", key
+
+
+@pytest.mark.unit
+def test_a_validated_deployment_that_does_not_use_the_default_transport_is_refused(
+    commands,
+):
+    s, m = surf(), model()
+    read_mcp(commands)
+    with pytest.raises(m.ModelError, match="stdio-installed") as excinfo:
+        s.deployment_matrix(deployment_inputs(default_transport="streamable-http"))
+    assert "no transport named" in str(excinfo.value)
+
+
+@pytest.mark.unit
+def test_the_spellings_of_the_transport_option_are_cited_at_their_definitions():
+    s = surf()
+    spellings = dict(s.TRANSPORT_OPTION_FACTS)
+    assert set(spellings) == {"--transport", "ASH_MCP_TRANSPORT"}
+    assert set(spellings.values()) <= {fact for _, fact in s.all_cited_facts()}
+    notes = " ".join(s.TRANSPORT_NOTES)
+    for spelling in spellings:
+        assert spelling in notes, spelling
+    # The default is read from the code, so no citation rests on how its line is written.
+    assert not any(
+        "DEFAULT_TRANSPORT" in fact.needle for _, fact in s.all_cited_facts()
+    )
+
+
+@pytest.mark.unit
+def test_a_deployment_with_no_entry_in_the_table_of_facts_is_refused(commands):
+    s, m = surf(), model()
+    read_mcp(commands)
+    fifth = s.Deployment("on-aws-gov", "streamable-http", s.STARTS_AWS, s.SCANNERS_AWS)
+    with pytest.raises(m.ModelError, match="on-aws-gov"):
+        s.deployment_matrix(deployment_inputs(), declared=(*s.DEPLOYMENTS, fifth))
+
+
+@pytest.mark.unit
+def test_facts_cited_for_a_deployment_that_is_gone_are_refused(commands):
+    s, m = surf(), model()
+    read_mcp(commands)
+    facts = {**s.DEPLOYMENT_FACTS, "gopher": s.DEPLOYMENT_FACTS["on-aws"]}
+    with pytest.raises(m.ModelError, match="gopher"):
+        s.deployment_matrix(deployment_inputs(), facts=facts)
+
+
+@pytest.mark.unit
+def test_a_deployment_that_cites_no_fact_is_refused(commands):
+    s, m = surf(), model()
+    read_mcp(commands)
+    facts = {**s.DEPLOYMENT_FACTS, "on-aws": ()}
+    with pytest.raises(m.ModelError, match="on-aws"):
+        s.deployment_matrix(deployment_inputs(), facts=facts)
+
+
+@pytest.mark.unit
+def test_the_shipped_deployments_and_their_facts_name_the_same_rows():
+    s = surf()
+    assert {deployment.key for deployment in s.DEPLOYMENTS} == set(s.DEPLOYMENT_FACTS)
+    assert all(s.DEPLOYMENT_FACTS.values())
+
+
+@pytest.mark.unit
 def test_ash_command_text_in_a_deployment_must_have_been_read_from_the_cli(commands):
     s, m = surf(), model()
     with pytest.raises(m.ModelError, match="not read from the CLI"):
@@ -1395,6 +1620,47 @@ def test_the_uvx_extras_are_the_ones_the_agent_plugin_entry_names():
     assert s.read_uvx_extras(REPO_ROOT) == s.uvx_extras(args)
 
 
+@pytest.mark.unit
+def test_the_uvx_entry_is_built_from_the_transpiler_directory_it_sits_in():
+    import ast
+
+    s = surf()
+    assert s.UVX_ENTRY == UVX_ENTRY
+    tree = ast.parse((SCRIPTS / "_matrix_surfaces.py").read_text(encoding="utf-8"))
+    values = {
+        ast.unparse(node.targets[0]): node.value
+        for node in tree.body
+        if isinstance(node, ast.Assign) and len(node.targets) == 1
+    }
+    value = values["UVX_ENTRY"]
+    assert not isinstance(value, ast.Constant), "UVX_ENTRY is spelled out"
+    assert "TRANSPILER_DIR" in ast.unparse(value)
+
+
+@pytest.mark.unit
+def test_the_extras_parameter_does_not_shadow_the_function_that_reads_them():
+    import inspect
+
+    parameters = inspect.signature(surf().read_deployment_inputs).parameters
+    assert "uvx_extras" not in parameters
+    assert "extras" in parameters
+
+
+@pytest.mark.unit
+def test_the_scripts_on_path_helper_is_one_function_the_collectors_share():
+    m, s, scan = model(), surf(), _script("_matrix_scan")
+    assert s.scripts_on_path is m.scripts_on_path
+    assert scan.scripts_on_path is m.scripts_on_path
+    assert not hasattr(s, "_scripts_on_path")
+    assert not hasattr(scan, "_scripts_on_path")
+
+
+@pytest.mark.unit
+def test_the_module_says_what_the_second_sources_that_share_a_list_cannot_catch():
+    text = " ".join((surf().__doc__ or "").split())
+    assert "cannot catch a member the enum or the registry itself lacks" in text
+
+
 def item_names(cell):
     """The scanner names a names cell lists: each name is the one code span of an item."""
     return re.findall(r"`([^`]+)`", cell)
@@ -1403,7 +1669,7 @@ def item_names(cell):
 @pytest.mark.unit
 def test_the_uvx_row_names_cdk_nag_as_missing_without_the_cdk_extra(commands):
     s = surf()
-    inputs = s.read_deployment_inputs(REPO_ROOT, uvx_extras=frozenset())
+    inputs = s.read_deployment_inputs(REPO_ROOT, extras=frozenset())
     row = rows_by_key(s.deployment_matrix(inputs))["stdio-uvx"]
     assert "`cdk-nag` (missing: " in row["builtin"], row["builtin"]
     assert "cdk" in row["builtin"].split("`cdk-nag` (missing: ", 1)[1].split(")", 1)[0]
@@ -1414,7 +1680,7 @@ def test_the_uvx_row_does_not_call_cdk_nag_missing_for_the_extra_when_it_is_inst
     commands,
 ):
     s = surf()
-    inputs = s.read_deployment_inputs(REPO_ROOT, uvx_extras=frozenset({"cdk"}))
+    inputs = s.read_deployment_inputs(REPO_ROOT, extras=frozenset({"cdk"}))
     row = rows_by_key(s.deployment_matrix(inputs))["stdio-uvx"]
     missing = row["builtin"].split("`cdk-nag` (missing: ", 1)
     assert len(missing) == 1 or "the cdk extra" not in missing[1].split(")", 1)[0]
@@ -1441,7 +1707,7 @@ def test_the_reader_refuses_a_tree_where_a_cited_file_is_missing(tmp_path, comma
     s, m = surf(), model()
     with pytest.raises(m.ModelError, match="not found"):
         s.read_deployment_inputs(
-            tmp_path, availability=lambda env: None, uvx_extras=frozenset()
+            tmp_path, availability=lambda env: None, extras=frozenset()
         )
 
 
