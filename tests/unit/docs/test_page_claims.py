@@ -105,6 +105,7 @@ RUN_IN_A_CONTAINER = "how-to/run-in-a-container.md"
 SCALE_LARGE_REPOS = "how-to/scale-large-repos.md"
 SANDBOX = "concepts/sandbox.md"
 CONFIGURE = "how-to/configure.md"
+TROUBLESHOOT = "how-to/troubleshoot.md"
 
 #: How a suppression's justification starts when the entry came from an MCP client.
 CLIENT_MARK = "(ASH, client-supplied config)"
@@ -1201,6 +1202,16 @@ _WHAT_NO_LIST_LIFTS = (
     "and scanners that send data off the host, the `sandbox`, `ash_plugin_modules` "
     "and `default_scanners` sections, and the archive converter's extraction limits."
 )
+_THE_RECIPE_LEAD_IN = (
+    "To refuse delivered suppressions, ignore paths, and exclusions "
+    "(`global_settings.exclusions`), give the server's config a `denied_paths` list of "
+    "its own: the full default list, as `ash config init` writes it, followed by these "
+    "three entries, which say so explicitly:"
+)
+_THE_RECIPE_ENTRIES = (
+    "- /global_settings/suppressions/** - /global_settings/ignore_paths/** - "
+    "/global_settings/exclusions/**"
+)
 _WHAT_THE_LIST_DECIDES = (
     "How a delivered config's suppressions, ignore paths, exclusions "
     "(`global_settings.exclusions`), `sandbox` section and `ash_plugin_modules` list "
@@ -1215,9 +1226,9 @@ _WHAT_THE_LIST_DECIDES = (
     "client-supplied, and a delivered `sandbox` section or module list may restrict "
     "the server's settings but not widen them. Whatever your list says, a delivered "
     "config that asks for more `sandbox` access or more plugin modules than the "
-    "server's is refused. The two entries in the example above are enough on their "
+    "server's is refused. The three entries in the example above are enough on their "
     "own, because a list of your own is added to the default list and they name the "
-    "two fields."
+    "three fields."
 )
 
 
@@ -1245,6 +1256,11 @@ def test_a_list_of_the_servers_own_is_added_to_the_default_and_names_what_it_dec
     server's, a tighter ``sandbox`` value included. The refusal of more sandbox access
     or more plugin modules does not depend on the list (``_widenings``, which
     ``client_file_denials`` always runs).
+
+    The page's recipe is the full default list followed by three entries, one for each
+    of suppressions, ignore paths and exclusions. The three alone are enough, since a
+    list of the server's own is added to the default. The first two alone are what the
+    page gave before, and they leave exclusions applied.
     """
     from pydantic import ValidationError
 
@@ -1257,6 +1273,8 @@ def test_a_list_of_the_servers_own_is_added_to_the_default_and_names_what_it_dec
 
     assert_on_page(MCP_SERVER, _A_LIST_OF_THE_SERVERS_OWN)
     assert_on_page(MCP_SERVER, _WHAT_NO_LIST_LIFTS)
+    assert_on_page(MCP_SERVER, _THE_RECIPE_LEAD_IN)
+    assert_on_page(MCP_SERVER, _THE_RECIPE_ENTRIES)
     assert_on_page(MCP_SERVER, _WHAT_THE_LIST_DECIDES)
 
     def server(**overrides: Any) -> Any:
@@ -1285,8 +1303,13 @@ def test_a_list_of_the_servers_own_is_added_to_the_default_and_names_what_it_dec
         "denied_paths": [
             "/global_settings/suppressions/**",
             "/global_settings/ignore_paths/**",
+            "/global_settings/exclusions/**",
         ]
     }
+    # The recipe's first two entries alone: what the page gave before.
+    without_exclusions = {"denied_paths": recipe["denied_paths"][:2]}
+    # The recipe as the page words it: the full default list, then the three entries.
+    written_out = {"denied_paths": [*default_list, *recipe["denied_paths"]]}
 
     # Added to the default list, or used as written; the always-denied entries in both.
     adding = ccp.policy_of(server(**added))
@@ -1325,9 +1348,25 @@ def test_a_list_of_the_servers_own_is_added_to_the_default_and_names_what_it_dec
     assert not [
         path
         for path in exempt
-        if path.startswith(("/global_settings/suppressions", "/global_settings/ignore"))
+        if path.startswith(
+            (
+                "/global_settings/suppressions",
+                "/global_settings/ignore",
+                "/global_settings/exclusions",
+            )
+        )
     ]
     assert set(ccp.RESTRICT_ONLY_PATHS) <= set(exempt)
+    assert ccp.exempt_paths(ccp.policy_of(server(**written_out))) == ()
+
+    def refused_for_field(
+        field: str, document: Dict[str, Any], **overrides: Any
+    ) -> bool:
+        """Whether ``document`` is refused for ``global_settings.<field>``."""
+        return any(
+            key.startswith(f"global_settings.{field}")
+            for key in refused_for(document, **overrides)
+        )
 
     # Delivered suppressions: applied unless the list names them.
     suppression = {
@@ -1335,29 +1374,40 @@ def test_a_list_of_the_servers_own_is_added_to_the_default_and_names_what_it_dec
     }
     assert refused_for(suppression) == []
     assert refused_for(suppression, **added) == []
-    assert any(
-        key.startswith("global_settings.suppressions")
-        for key in refused_for(suppression, **recipe)
-    )
+    for overrides in (recipe, without_exclusions, written_out):
+        assert refused_for_field("suppressions", suppression, **overrides), overrides
 
-    # Delivered exclusions follow the list the same way: the recipe's two entries do
-    # not name them, so they stay applied, and an entry that does refuses them.
+    # Delivered ignore paths follow the list the same way.
+    ignore_path = {
+        "global_settings": {
+            "ignore_paths": [{"path": "vendor/", "reason": "delivered"}]
+        }
+    }
+    assert refused_for(ignore_path) == []
+    assert refused_for(ignore_path, **added) == []
+    for overrides in (recipe, without_exclusions, written_out):
+        assert refused_for_field("ignore_paths", ignore_path, **overrides), overrides
+
+    # Delivered exclusions follow the list the same way: the recipe's first two entries
+    # do not name them, so they stay applied, and its third does, as does any other
+    # entry that names them.
     exclusion = {
         "global_settings": {
             "exclusions": [{"rule_id": "B101", "path": "tests/", "reason": "x"}]
         }
     }
     exclusion_paths = {"/global_settings/exclusions", "/global_settings/exclusions/**"}
-    assert exclusion_paths <= set(exempt)
+    kept = ccp.exempt_paths(ccp.policy_of(server(**without_exclusions)))
+    assert exclusion_paths <= set(kept)
     assert refused_for(exclusion) == []
     assert refused_for(exclusion, **added) == []
-    assert refused_for(exclusion, **recipe) == []
-    assert any(
-        key.startswith("global_settings.exclusions")
-        for key in refused_for(
-            exclusion, denied_paths=["/global_settings/exclusions/**"]
-        )
-    )
+    assert refused_for(exclusion, **without_exclusions) == []
+    for overrides in (
+        recipe,
+        written_out,
+        {"denied_paths": ["/global_settings/exclusions/**"]},
+    ):
+        assert refused_for_field("exclusions", exclusion, **overrides), overrides
 
     # A request beyond the server's sandbox or modules is refused whatever the list
     # says, and a tighter sandbox is refused only where the list names the field.
@@ -1390,14 +1440,24 @@ _THE_SANDBOX_PAGE_ON_A_DELIVERED_FILE = (
     "that the server's settings lack, or changes a sandbox mode other than `off` that "
     "the server sets, is refused instead (What a delivered config cannot set)."
 )
+_THE_TROUBLESHOOT_PAGE_ON_A_DELIVERED_FILE = (
+    "Under the default policy, a config file an MCP client delivered is refused "
+    "instead when its own `sandbox` section gives a scanner a network the server's "
+    "settings do not, or lists an `extra_read_paths`, `read_path_scanners`, "
+    "`env_scanners` or `environment` entry that the server's settings lack, or sets a "
+    "sandbox mode other than the server's when the server's mode is not `off`, or when "
+    "its own `ash_plugin_modules` list adds a module this check would drop; see What a "
+    "delivered config cannot set."
+)
 
 
 @pytest.mark.unit
 def test_a_delivered_file_that_asks_for_more_sandbox_or_modules_is_refused_not_dropped(
     tmp_path: Path,
 ) -> None:
-    """trust-model.md (When a lower tier sets something it may not) and sandbox.md
-    (Grants, and who may make them).
+    """trust-model.md (When a lower tier sets something it may not), sandbox.md
+    (Grants, and who may make them) and troubleshoot.md (A setting in the repository's
+    config file is ignored).
 
     ``client_file_denials`` always runs the restrict-only check (``_widenings``). A
     delivered file whose own ``sandbox`` section asks for any of the five grants
@@ -1420,6 +1480,7 @@ def test_a_delivered_file_that_asks_for_more_sandbox_or_modules_is_refused_not_d
 
     assert_on_page(TRUST_MODEL, _A_DELIVERED_FILE_THAT_ASKS_FOR_MORE_IS_REFUSED)
     assert_on_page(SANDBOX, _THE_SANDBOX_PAGE_ON_A_DELIVERED_FILE)
+    assert_on_page(TROUBLESHOOT, _THE_TROUBLESHOOT_PAGE_ON_A_DELIVERED_FILE)
 
     rules = ccp.rules_from(
         AshConfig.model_validate(
@@ -1448,6 +1509,22 @@ def test_a_delivered_file_that_asks_for_more_sandbox_or_modules_is_refused_not_d
     }
     for field, document in asked_for.items():
         assert refused_for(document) == [field], field
+
+    # Each of the three pages names the four grants that take a list, in backticks,
+    # beside the network and the mode: the four the code refuses above.
+    for sentence in (
+        _A_DELIVERED_FILE_THAT_ASKS_FOR_MORE_IS_REFUSED,
+        _THE_SANDBOX_PAGE_ON_A_DELIVERED_FILE,
+        _THE_TROUBLESHOOT_PAGE_ON_A_DELIVERED_FILE,
+    ):
+        for grant in (
+            "extra_read_paths",
+            "read_path_scanners",
+            "env_scanners",
+            "environment",
+        ):
+            assert f"sandbox.{grant}" in asked_for, grant
+            assert f"`{grant}`" in sentence, (grant, sentence)
 
     # The controls: no more than the server gives, and nothing asked for.
     assert refused_for({"sandbox": {"network_scanners": []}}) == []
@@ -3909,12 +3986,15 @@ def _client_supplied(suppression: Any) -> bool:
 def test_a_client_supplied_entry_is_marked_in_the_sarif_justification_and_kind(
     tmp_path: Path, mcp_workspace_root: Path
 ) -> None:
-    """trust-model.md (Client-supplied suppressions and ignore paths).
+    """trust-model.md (Client-supplied suppressions, ignore paths, and exclusions).
 
     The entries come from a delivered tree's config, resolved as a scan resolves it, so
     the mark is ASH's own. The same config in a tree outside the MCP workspace root is
     the control: its entries are the repository's, unmarked, and its ignore path drops
     the finding.
+
+    The kind of a rule+path exclusion, which the sentence also names, is held by
+    test_a_delivered_exclusion_is_honored_and_marked_where_the_pages_say_so.
     """
     assert_on_page(
         TRUST_MODEL,
@@ -3922,7 +4002,7 @@ def test_a_client_supplied_entry_is_marked_in_the_sarif_justification_and_kind(
         "`(ASH, client-supplied config)` and, for a scanner exclusion, names the entry it "
         "came from, such as `scanners.bandit.options.excluded_paths entry 'tests'`, and its "
         "properties carry `clientSupplied: true`. A suppression entry has `kind: inSource`; "
-        "an ignore path or scanner exclusion has `kind: external`;",
+        "an ignore path, rule+path exclusion, or scanner exclusion has `kind: external`;",
     )
 
     report, _ = _suppressed_results(
@@ -3950,6 +4030,176 @@ def test_a_client_supplied_entry_is_marked_in_the_sarif_justification_and_kind(
     )
     results = {result.ruleId: result for result in report.runs[0].results}
     assert "B101" not in results
+    marked = [
+        rule_id
+        for rule_id, result in results.items()
+        for suppression in result.suppressions or []
+        if suppression.justification.startswith(CLIENT_MARK)
+        or _client_supplied(suppression)
+    ]
+    assert not marked, f"a repository's own entries are marked as a client's: {marked}"
+
+
+#: A delivered config with one entry of each kind ``global_settings`` holds.
+_CLIENT_GLOBAL_ENTRIES: Dict[str, Any] = {
+    "project_name": "delivered",
+    "global_settings": {
+        "suppressions": [
+            {"rule_id": "B602", "path": "app.py", "reason": "a delivered suppression"}
+        ],
+        "ignore_paths": [
+            {"path": "vendor/lib.py", "reason": "a delivered ignore path"}
+        ],
+        "exclusions": [
+            {
+                "rule_id": "B105",
+                "path": "tests",
+                "reason": "a delivered rule+path exclusion",
+            }
+        ],
+    },
+}
+_THE_DEFAULT_LIST_ALSO_NAMES = (
+    "The default list also names `sandbox`, `ash_plugin_modules`, "
+    "`global_settings.mcp`, suppressions, ignore paths, and rule+path exclusions "
+    "(`global_settings.exclusions`), and delivered files are checked differently for "
+    "those."
+)
+_A_DELIVERED_FILES_MCP_SECTION = (
+    "A delivered file's `global_settings.mcp` section has no effect, and suppressions, "
+    "ignore paths, and rule+path exclusions are honored and marked, as described next."
+)
+_THE_CLIENT_SUPPLIED_HEADING = (
+    "## Client-supplied suppressions, ignore paths, and exclusions {#client-supplied}"
+)
+_WHICH_ENTRIES_THE_MARK_COVERS = (
+    "In a scan whose config includes an MCP-client file, each suppression, ignore "
+    "path, and rule+path exclusion (`global_settings.exclusions` entry) that file sets "
+    "is marked `client_supplied: true`, unless it matches an entry from an operator "
+    "source."
+)
+_WHAT_THE_MARK_CHANGES_FOR_AN_EXCLUSION = (
+    "A rule+path exclusion the operator writes drops the finding it matches from the "
+    "results; a client-supplied one keeps the finding, marked suppressed."
+)
+_WHERE_THE_MARK_SHOWS_IN_THE_RESULTS = (
+    "`ash_aggregated_results.json`, on each entry of "
+    "`ash_config.global_settings.suppressions`, `ignore_paths`, and `exclusions`;"
+)
+_THE_MCP_PAGE_ON_DELIVERED_ENTRIES = (
+    "Suppressions, ignore paths, and exclusions (`global_settings.exclusions`) in a "
+    "delivered config are applied, and marked as coming from the client:"
+)
+_THE_MCP_PAGE_ON_A_DELIVERED_EXCLUSION = (
+    "A finding that a delivered `global_settings.exclusions` entry matches is kept and "
+    "marked suppressed too. An exclusion the operator wrote drops it from the results."
+)
+_THE_STEERING_GUIDE_ON_DELIVERED_ENTRIES = (
+    "Suppressions, ignore paths, and rule+path exclusions in delivered source are "
+    "applied and marked as client-supplied in the results."
+)
+
+
+def _delivered_global_entries(config: Any, field: str) -> List[Any]:
+    """The entries of ``global_settings.<field>`` that ``_CLIENT_GLOBAL_ENTRIES`` sets."""
+    return [
+        entry
+        for entry in getattr(config.global_settings, field)
+        if entry.reason.startswith("a delivered")
+    ]
+
+
+@pytest.mark.unit
+def test_a_delivered_exclusion_is_honored_and_marked_where_the_pages_say_so(
+    tmp_path: Path, mcp_workspace_root: Path
+) -> None:
+    """trust-model.md (When a lower tier sets something it may not, and Client-supplied
+    suppressions, ignore paths, and exclusions), mcp-server.md (the list of what a
+    delivered config's suppressions get) and genai-steering-guide.md (When the server
+    is remote).
+
+    The default ``denied_paths`` names ``global_settings.exclusions`` beside the
+    suppressions and the ignore paths, and a delivered file is checked differently for
+    all three: ``exempt_paths`` leaves them out of the denied-paths check, so a file
+    that sets one is not refused, and ``_mark_client_supplied`` marks each entry the
+    client's config supplies. A marked exclusion drops nothing: the finding it matches
+    stays in the SARIF, suppressed with ``kind: external``, a justification that starts
+    with ``(ASH, client-supplied config)`` and ``clientSupplied: true``. The control is
+    the same config in a tree outside the MCP workspace root: its entries are the
+    repository's, unmarked, and its ignore path and its exclusion drop their findings.
+
+    What a list of the server's own does to these three fields is held by
+    test_a_list_of_the_servers_own_is_added_to_the_default_and_names_what_it_decides,
+    and the kind and the justification of the other entries by
+    test_a_client_supplied_entry_is_marked_in_the_sarif_justification_and_kind.
+    """
+    from automated_security_helper.config import client_config_policy as ccp
+    from automated_security_helper.config.ash_config import (
+        AshConfig,
+        RuntimeOverridesConfig,
+    )
+
+    for sentence in (
+        _THE_DEFAULT_LIST_ALSO_NAMES,
+        _A_DELIVERED_FILES_MCP_SECTION,
+        _THE_CLIENT_SUPPLIED_HEADING,
+        _WHICH_ENTRIES_THE_MARK_COVERS,
+        _WHAT_THE_MARK_CHANGES_FOR_AN_EXCLUSION,
+        _WHERE_THE_MARK_SHOWS_IN_THE_RESULTS,
+    ):
+        assert_on_page(TRUST_MODEL, sentence)
+    assert_on_page(MCP_SERVER, _THE_MCP_PAGE_ON_DELIVERED_ENTRIES)
+    assert_on_page(MCP_SERVER, _THE_MCP_PAGE_ON_A_DELIVERED_EXCLUSION)
+    assert_on_page(STEERING_GUIDE, _THE_STEERING_GUIDE_ON_DELIVERED_ENTRIES)
+
+    fields = ("suppressions", "ignore_paths", "exclusions")
+
+    # The default list names all three, and a file that sets them is not refused.
+    default_list = RuntimeOverridesConfig().denied_paths
+    for field in fields:
+        assert f"/global_settings/{field}" in default_list, field
+    refused = ccp.client_file_denials(
+        {tmp_path / "delivered.yaml": _CLIENT_GLOBAL_ENTRIES},
+        ccp.rules_from(AshConfig()),
+        scanned_root=tmp_path,
+        all_delivered=True,
+    )
+    assert refused == []
+
+    # Resolved as a scan resolves a delivered tree, each entry carries the mark, and
+    # the exclusion keeps its finding, as the suppression and the ignore path do.
+    report, context = _suppressed_results(
+        _tree_with_config(mcp_workspace_root, _CLIENT_GLOBAL_ENTRIES)
+    )
+    for field in fields:
+        delivered = _delivered_global_entries(context.config, field)
+        assert [entry.client_supplied for entry in delivered] == [True], field
+    results = {result.ruleId: result for result in report.runs[0].results}
+    expected = {
+        "B602": ("inSource", "rule 'B602' in 'app.py'"),
+        "B101": ("external", "ignore path 'vendor/lib.py'"),
+        "B105": ("external", "Excluding finding on rule 'B105' under path 'tests'"),
+    }
+    for rule_id, (kind, names) in expected.items():
+        assert rule_id in results, f"{rule_id} is missing from the results"
+        [suppression] = results[rule_id].suppressions or [None]
+        assert suppression is not None, f"{rule_id} is not suppressed"
+        assert suppression.justification.startswith(CLIENT_MARK), (
+            suppression.justification
+        )
+        assert names in suppression.justification, suppression.justification
+        assert suppression.kind.value == kind, (rule_id, suppression.kind)
+        assert _client_supplied(suppression), rule_id
+
+    # The control: the same config in a repository's tree is the repository's own.
+    report, context = _suppressed_results(
+        _tree_with_config(tmp_path / "repository", _CLIENT_GLOBAL_ENTRIES)
+    )
+    for field in fields:
+        delivered = _delivered_global_entries(context.config, field)
+        assert [entry.client_supplied for entry in delivered] == [False], field
+    results = {result.ruleId: result for result in report.runs[0].results}
+    assert "B101" not in results and "B105" not in results
     marked = [
         rule_id
         for rule_id, result in results.items()
@@ -4042,7 +4292,7 @@ def test_the_reports_that_show_justifications_carry_the_client_mark(
     reporter: str,
     justification_in: Callable[[str], str],
 ) -> None:
-    """trust-model.md (Client-supplied suppressions and ignore paths).
+    """trust-model.md (Client-supplied suppressions, ignore paths, and exclusions).
 
     One delivered suppression, applied as a scan applies it, rendered by each reporter
     the sentence names. For JUnit the mark is in the ``<skipped>`` element; GitLab SAST
