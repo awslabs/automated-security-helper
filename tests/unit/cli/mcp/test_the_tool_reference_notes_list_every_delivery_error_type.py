@@ -44,6 +44,7 @@ import inspect
 import io
 import re
 import textwrap
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -154,27 +155,45 @@ def _error_types_returned_by(wrapper) -> set[str]:
     return found
 
 
+#: What defines a function: an ``async def`` is one too, and a reader that skipped it
+#: would not see what it names or calls.
+_DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+
+
+def _spells_the_refusal_enum(node: ast.expr) -> bool:
+    """Whether ``node`` is ``SourceArchiveRefusal``, bare or through a module."""
+    if isinstance(node, ast.Name):
+        return node.id == "SourceArchiveRefusal"
+    return isinstance(node, ast.Attribute) and node.attr == "SourceArchiveRefusal"
+
+
 def _functions_naming(tree: ast.AST, members: set[str]) -> set[str]:
-    """The functions of ``tree`` that name ``SourceArchiveRefusal.<member>``."""
+    """The functions of ``tree`` that name ``SourceArchiveRefusal.<member>``.
+
+    The enum may be spelled bare or reached through a module.
+    """
     found: set[str] = set()
     for function in ast.walk(tree):
-        if not isinstance(function, ast.FunctionDef):
+        if not isinstance(function, _DEFINITIONS):
             continue
         for node in ast.walk(function):
             if (
                 isinstance(node, ast.Attribute)
                 and node.attr in members
-                and isinstance(node.value, ast.Name)
-                and node.value.id == "SourceArchiveRefusal"
+                and _spells_the_refusal_enum(node.value)
             ):
                 found.add(function.name)
     return found
 
 
 def _with_their_callers(tree: ast.AST, names: set[str]) -> set[str]:
-    """``names``, and every function of ``tree`` that calls one of them, however many
-    calls away."""
-    functions = [f for f in ast.walk(tree) if isinstance(f, ast.FunctionDef)]
+    """``names``, and every function of ``tree`` that refers to one of them, however
+    many references away.
+
+    A function refers to another by any name or attribute it mentions: a call, a call
+    through a module or an object, or the function passed on as a value.
+    """
+    functions = [f for f in ast.walk(tree) if isinstance(f, _DEFINITIONS)]
     found = set(names)
     grew = True
     while grew:
@@ -182,12 +201,13 @@ def _with_their_callers(tree: ast.AST, names: set[str]) -> set[str]:
         for function in functions:
             if function.name in found:
                 continue
-            called = {
-                node.func.id
-                for node in ast.walk(function)
-                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-            }
-            if called & found:
+            referred: set[str] = set()
+            for node in ast.walk(function):
+                if isinstance(node, ast.Name):
+                    referred.add(node.id)
+                elif isinstance(node, ast.Attribute):
+                    referred.add(node.attr)
+            if referred & found:
                 found.add(function.name)
                 grew = True
     return found
@@ -312,17 +332,25 @@ def _not_a_zip() -> SourceArchiveRefused:
     return refused.value
 
 
+def _a_bad_zip_file() -> zipfile.BadZipFile:
+    """A ``BadZipFile`` that no rule made, so it carries no kind: the wrapper catches
+    it beside the refusals."""
+    return zipfile.BadZipFile("File is not a zip file")
+
+
 @pytest.mark.parametrize(
     "refusal",
     [
         pytest.param(_unsupported_compression, id="unsupported-compression"),
         pytest.param(_not_a_zip, id="not-a-zip"),
+        pytest.param(_a_bad_zip_file, id="bad-zip-file"),
     ],
 )
 def test_a_refused_archive_is_answered_with_an_error_and_no_kind(monkeypatch, refusal):
     """The kind a refusal carries is not in the response: the note names the kinds as
     the rules' names, and says the response has no field for one. A refusal is
-    answered as the checksum mismatch is, with an ``error`` and no ``error_type``."""
+    answered as the checksum mismatch is, with an ``error`` and no ``error_type``, and
+    so is a ``BadZipFile`` that no rule made."""
     refused = refusal()
 
     def refuse(**_arguments):
@@ -338,7 +366,8 @@ def test_a_refused_archive_is_answered_with_an_error_and_no_kind(monkeypatch, re
     assert str(refused) in answer["error"]
     assert "error_type" not in answer
     assert "kind" not in answer
-    assert refused.kind.value not in answer.values()
+    kind = getattr(refused, "kind", None)
+    assert kind is None or kind.value not in answer.values()
 
 
 def test_the_finalize_note_names_every_rule_that_can_refuse_an_archive(tool_notes):
@@ -370,8 +399,9 @@ def test_the_finalize_note_says_the_rule_is_not_a_field_of_the_response(tool_not
 def test_the_two_refusals_left_out_are_made_only_by_the_archive_option():
     """Control for ``ARCHIVE_OPTION_ONLY``: the two kinds are named only in the helpers
     that open the file at a path, which only ``extract_source_archive`` reaches, and
-    the delivery module neither calls it nor reads a file by that route. A function that
-    comes to name one of them, or to call those helpers, changes this set and fails
+    neither the delivery module nor the finalize wrapper names them, their rules or
+    those helpers, so neither reads a file by that route. A function that comes to
+    name one of the kinds, or to refer to those helpers, changes this set and fails
     here, so the note is read again."""
     tree = ast.parse(inspect.getsource(source_archive))
     members = {kind.name for kind in ARCHIVE_OPTION_ONLY}
@@ -381,6 +411,13 @@ def test_the_two_refusals_left_out_are_made_only_by_the_archive_option():
 
     assert naming == {"_opened_regular_file", "_unreadable_path", "_not_a_file"}
     assert reaching == naming | {"_read_archive", "extract_source_archive"}
-    delivery = inspect.getsource(sd)
-    assert "extract_source_archive" not in delivery
-    assert "_read_archive" not in delivery
+    forbidden = reaching | members | {kind.value for kind in ARCHIVE_OPTION_ONLY}
+    wrapper = inspect.getsource(mcp_tools.mcp_set_source_zip_finalize)
+    for label, source in (
+        ("source_delivery", inspect.getsource(sd)),
+        ("the finalize wrapper", wrapper),
+    ):
+        assert sorted(name for name in forbidden if _names(source, name)) == [], label
+    # Control: the same reader finds each of them where they are defined.
+    defined = inspect.getsource(source_archive)
+    assert sorted(name for name in forbidden if not _names(defined, name)) == []

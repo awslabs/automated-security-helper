@@ -69,7 +69,10 @@ SCRIPT_PATH = REPO_ROOT / "scripts" / "version_template_manager.py"
 
 #: The pages that pin a release in two CI jobs and give every other command as what
 #: the reader runs with the ASH they have. For these the pin binds the fenced block it
-#: sits in, not the page. Each entry says why.
+#: sits in, not the page. Each entry says why. An entry is held to the control as
+#: CONTROL_PAGES are (control_problems): its page pins the release the repository is
+#: at, so the page has to be one of the ``[tool.commitizen] version_files`` the bump
+#: moves, and this test reads it exactly while that release is before 3.9.
 BY_BLOCK = {
     "docs/content/docs/plugins/alpha/trivy-plugin.md": (
         "a scanner reference: its commands run on any ASH that has the plugin; only the "

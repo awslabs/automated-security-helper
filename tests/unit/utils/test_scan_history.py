@@ -5,6 +5,7 @@ import json
 import logging
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -337,6 +338,23 @@ def test_nothing_is_recorded_unless_the_config_enables_it(tmp_path):
         AshHistoryConfig(enabled=True, keep_runs=2), run, tmp_path
     )
     assert path is not None and path.exists()
+
+
+@pytest.mark.parametrize(
+    ("history", "keep"),
+    [
+        (AshHistoryConfig(keep_runs=7), 7),
+        (AshHistoryConfig(), scan_history.DEFAULT_KEEP_RUNS),
+        (None, scan_history.DEFAULT_KEEP_RUNS),
+        (SimpleNamespace(), scan_history.DEFAULT_KEEP_RUNS),
+        (SimpleNamespace(keep_runs=0), scan_history.DEFAULT_KEEP_RUNS),
+        (SimpleNamespace(keep_runs=True), scan_history.DEFAULT_KEEP_RUNS),
+        (SimpleNamespace(keep_runs="3"), scan_history.DEFAULT_KEEP_RUNS),
+    ],
+    ids=["set", "unset", "none", "no-field", "below-one", "bool", "text"],
+)
+def test_history_keep_runs_is_a_whole_number_of_at_least_one(history, keep):
+    assert scan_history.history_keep_runs(history) == keep
 
 
 def test_history_config_defaults_are_off_and_fifty():

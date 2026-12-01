@@ -1000,6 +1000,69 @@ def test_a_merge_records_the_merged_run_in_its_own_output_directory(tmp_path):
     assert _names(output_dir) == [f"{report_id}.json"]
 
 
+def test_a_merge_does_not_let_the_shards_shorten_its_history(tmp_path, monkeypatch):
+    """The merge prunes to the larger of the shards' keep_runs and its own."""
+    assert_on_page(
+        PAGE,
+        "It prunes to the larger of the shards' `keep_runs` and its own, which is the "
+        "`keep_runs` that `--config` sets, or 50 when it sets none,",
+    )
+    assert_on_page(
+        PAGE,
+        "To keep fewer, pass `--config-overrides global_settings.history.keep_runs=10`: "
+        "an override that names `keep_runs` decides it alone.",
+    )
+    assert_on_page(
+        PAGE,
+        "A history setting in `--config` that the merge does not apply is named in a "
+        "warning, with the `--config-overrides` that applies it. A retention above the "
+        "one the shards recorded is named too, with the override that gives theirs.",
+    )
+    from automated_security_helper.utils.log import ASH_LOGGER
+    from tests.unit.cli.merge_shard_support import write_shards
+    from tests.unit.cli.test_merge_records_scan_history import (
+        _invoke,
+        _merge_args,
+        _operator_config,
+        _seed_older_records,
+        _shards_with_history,
+    )
+
+    monkeypatch.delenv("ASH_CONFIG", raising=False)
+    warned: list[str] = []
+    monkeypatch.setattr(
+        ASH_LOGGER,
+        "warning",
+        lambda message, *args, **kwargs: warned.append(str(message)),
+    )
+    shard_paths = write_shards(tmp_path / "artifacts", _shards_with_history(True, 1))
+
+    # The shards ask for one record and --config turns recording off. Neither applies:
+    # the earlier records stay, and each setting is named with the override that applies
+    # the other value.
+    kept = tmp_path / "kept"
+    seeded = _seed_older_records(kept)
+    operator = _operator_config(tmp_path, {"enabled": False})
+    first = _invoke([*_merge_args(shard_paths, kept), "--config", operator])
+    assert first.exit_code == 2, first.output
+    assert set(seeded) <= set(_names(kept))
+    named = " ".join(warned)
+    assert "--config-overrides global_settings.history.enabled=false" in named
+    assert "--config-overrides global_settings.history.keep_runs=1" in named
+
+    # An override that names keep_runs decides it alone.
+    decided = tmp_path / "decided"
+    _seed_older_records(decided)
+    args = [
+        *_merge_args(shard_paths, decided),
+        "--config-overrides",
+        "global_settings.history.keep_runs=1",
+    ]
+    second = _invoke(args)
+    assert second.exit_code == 2, second.output
+    assert len(_names(decided)) == 1
+
+
 @pytest.mark.skipif(os.name == "nt", reason="needs symlinks")
 def test_a_linked_history_directory_gets_no_record_and_nothing_pruned_through_it(
     tmp_path, caplog
