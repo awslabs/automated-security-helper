@@ -26,6 +26,7 @@ from automated_security_helper.plugin_modules.ash_builtin.scanners._trivy_scanne
     TRIVY_SARIF_FACETS,
     TrivyScannerBase,
     TerraformChecksOff,
+    misconfig_not_run_notification,
     reset_trivy_default_misconfig_scanners as reset_trivy_default_misconfig_scanners,
     trivy_default_misconfig_scanners,
     trivy_timeout,
@@ -65,7 +66,7 @@ _TERRAFORM_CHECKS_LEFT_OUT = TerraformChecksOff(
         "trivy's Terraform checks are left out: they download the source of every "
         "module a .tf file names, from the address the scanned repository chose, "
         f"and run only when the operator turns {_FETCH_TERRAFORM_MODULES} on. "
-        "checkov still checks Terraform."
+        "checkov still checks Terraform when it is in the run."
     ),
     kept_level=logging.INFO,
     alone=f"and those run only when the operator turns {_FETCH_TERRAFORM_MODULES} on.",
@@ -617,6 +618,10 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
         # one guarded read of the values hook, so the handler below re-raises it
         # as it is instead of building a second message from it.
         flagged_refusal: Optional[ScannerError] = None
+        # The text ASH logged when it took trivy's misconfiguration scanner out of
+        # this target's scan, if it did; the SARIF invocation below says it too, so
+        # a reader of the report does not need the log.
+        misconfig_left_out: Optional[str] = None
         try:
             target_results_dir = self.results_dir.joinpath(target_type)
             results_file = target_results_dir.joinpath("results_sarif.sarif")
@@ -679,10 +684,12 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
             fetch_allowed = self._terraform_module_fetch_allowed()
             if self._offline():
                 final_args = self._offline_misconfig_args(final_args)
+                misconfig_left_out = self._misconfig_left_out
             elif not fetch_allowed:
                 final_args = self._without_terraform_checks(
                     final_args, _TERRAFORM_CHECKS_LEFT_OUT
                 )
+                misconfig_left_out = self._misconfig_left_out
             subprocess_env = (
                 {**snapshot_environ(), **self.extra_env} if self.extra_env else None
             )
@@ -782,20 +789,23 @@ class TrivyRepoScanner(TrivyScannerBase[TrivyRepoScannerConfig]):
                     )
 
                     if sarif_report.runs:
-                        sarif_report.runs[0].invocations = [
-                            Invocation(
-                                commandLine=recorded_command_line,
-                                arguments=recorded_arguments,
-                                startTimeUtc=self.start_time,
-                                endTimeUtc=self.end_time,
-                                executionSuccessful=self._exit_code_accepted(),
-                                exitCode=self.exit_code,
-                                exitCodeDescription="\n".join(self.errors),
-                                workingDirectory=ArtifactLocation(
-                                    uri=get_shortest_name(input=target),
-                                ),
-                            )
-                        ]
+                        invocation = Invocation(
+                            commandLine=recorded_command_line,
+                            arguments=recorded_arguments,
+                            startTimeUtc=self.start_time,
+                            endTimeUtc=self.end_time,
+                            executionSuccessful=self._exit_code_accepted(),
+                            exitCode=self.exit_code,
+                            exitCodeDescription="\n".join(self.errors),
+                            workingDirectory=ArtifactLocation(
+                                uri=get_shortest_name(input=target),
+                            ),
+                        )
+                        if misconfig_left_out:
+                            invocation.toolExecutionNotifications = [
+                                misconfig_not_run_notification(misconfig_left_out)
+                            ]
+                        sarif_report.runs[0].invocations = [invocation]
                     return sarif_report
                 except Exception as e:
                     self._plugin_log(
