@@ -6,7 +6,10 @@
 The marking says a suppression, ignore path or scanner exclusion came from a
 config an MCP client delivered. ASH sets it while resolving
 (``config/client_config_policy.py``); a value written in a config file, of any
-tier, or set by an override is cleared first.
+tier, or set by an override is cleared first. A config ASH writes
+(``config/config_writer.py``) does not hold it on a suppression, an ignore path
+or a rule+path exclusion either: a file cannot set it, so a written mark would
+only repeat what the next load clears.
 """
 
 from __future__ import annotations
@@ -17,6 +20,11 @@ from typing import Any, List
 import pytest
 import yaml
 
+from automated_security_helper.config.ash_config import AshConfig
+from automated_security_helper.config.config_writer import (
+    render_config_file,
+    user_config_data,
+)
 from automated_security_helper.config.resolve_config import resolve_config
 
 pytestmark = pytest.mark.unit
@@ -89,3 +97,45 @@ def test_an_override_cannot_mark_an_entry(tmp_path: Path) -> None:
     )
     (entry,) = config.global_settings.ignore_paths
     assert entry.client_supplied is False
+
+
+def _config_whose_entries_are_all_marked() -> AshConfig:
+    """One entry of each kind in global_settings, each marked as ASH marks what a
+    delivered config supplied."""
+    return AshConfig(
+        project_name="demo",
+        global_settings={
+            "ignore_paths": [dict(_ENTRY)],
+            "suppressions": [dict(_ENTRY, rule_id="B101")],
+            "exclusions": [dict(_ENTRY, rule_id="B101")],
+        },
+    )
+
+
+def test_a_config_ash_writes_leaves_the_mark_off_every_entry(tmp_path: Path) -> None:
+    """The writer leaves ``client_supplied`` off a suppression, an ignore path and
+    a rule+path exclusion alike, in the data it builds and in the YAML it writes."""
+    config = _config_whose_entries_are_all_marked()
+    settings = config.global_settings
+    entries = [*settings.ignore_paths, *settings.suppressions, *settings.exclusions]
+    # The premise: every entry is marked, so a mark missing from what is written
+    # was left out by the writer.
+    assert [entry.client_supplied for entry in entries] == [True] * 3
+
+    data = user_config_data(config)
+    text = render_config_file(tmp_path / "ash.yaml", config, comments=[])
+    for form, written in (("data", data), ("YAML", yaml.safe_load(text))):
+        global_settings = written["global_settings"]
+        (ignore_path,) = global_settings["ignore_paths"]
+        (suppression,) = global_settings["suppressions"]
+        (exclusion,) = global_settings["exclusions"]
+        # The controls: each entry is read by its own fields, and the two kinds
+        # the writer already handled are written without the mark.
+        assert ignore_path["path"] == "vendor/**", form
+        assert suppression["rule_id"] == "B101", form
+        assert exclusion["rule_id"] == "B101", form
+        assert exclusion["path"] == "vendor/**", form
+        assert "client_supplied" not in ignore_path, form
+        assert "client_supplied" not in suppression, form
+        # ASH alone sets the mark, and a config file cannot set it.
+        assert "client_supplied" not in exclusion, form
