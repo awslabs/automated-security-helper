@@ -5176,7 +5176,10 @@ def _outside_module_problems(
             return None
         # The page's code runs here, so it gets a private HOME and none of the
         # caller's credentials or tokens: only what an import needs, and what a
-        # Windows Python needs to start (_CHILD_ENVIRONMENT_NAMES).
+        # Windows Python needs to start (_CHILD_ENVIRONMENT_NAMES). A Windows
+        # Python does not read HOME: ``expanduser("~")`` takes USERPROFILE, and
+        # ``Path.home()`` raises when none is set, so USERPROFILE names the same
+        # private directory, whatever the caller's own is.
         home = Path(scratch) / "home"
         home.mkdir()
         environment = {
@@ -5185,7 +5188,12 @@ def _outside_module_problems(
             if name in os.environ
         }
         environment.update(
-            {"HOME": str(home), "TMPDIR": str(home), "PYTHONDONTWRITEBYTECODE": "1"}
+            {
+                "HOME": str(home),
+                "USERPROFILE": str(home),
+                "TMPDIR": str(home),
+                "PYTHONDONTWRITEBYTECODE": "1",
+            }
         )
         request = {
             "checks": str(Path(__file__).resolve()),
