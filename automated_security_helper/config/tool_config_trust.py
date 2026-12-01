@@ -1134,10 +1134,21 @@ def empty_tool_config(name: str, content: str, *, context: Any) -> Path:
         content: What the file holds, which sets nothing for that tool.
         context: The scanner's PluginContext, whose scanned tree the file is
             kept out of.
-    """
-    from automated_security_helper.utils.tool_config_dir import write_tool_config
 
-    return write_tool_config(name, content, context=context)
+    Raises:
+        ScannerError: ``content`` has no UTF-8 form, as text read from the
+            environment can when a byte of it was not UTF-8. The message names the
+            file and quotes none of the text, and no file has been made.
+    """
+    from automated_security_helper.utils.tool_config_dir import (
+        ToolConfigTextNotUtf8Error,
+        write_tool_config,
+    )
+
+    try:
+        return write_tool_config(name, content, context=context)
+    except ToolConfigTextNotUtf8Error as refused:
+        raise ScannerError(str(refused)) from None
 
 
 def empty_tool_directory(name: str, *, context: Any) -> Path:

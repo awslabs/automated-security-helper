@@ -72,6 +72,14 @@ Failure modes and known limitations
   configs. Turning SIGTERM into ``SystemExit`` would not remove it promptly either:
   scanner runs are in worker threads, and the executor's pool waits for them, and
   for their tools, before the process could exit.
+* Text with no UTF-8 form is not written. A value read from the environment holds
+  each byte it cannot decode as a lone surrogate, and ``errors="surrogateescape"``
+  carries back only U+DC80 to U+DCFF. :func:`write_tool_config` refuses such text
+  with a :class:`ToolConfigTextNotUtf8Error` that names the file and quotes none of
+  the text, before the run's directory or the file is made.
+  ``config/tool_config_trust.empty_tool_config`` raises it again as the
+  ``ScannerError`` a scanner run fails with, as a config file that is not UTF-8 is
+  refused.
 """
 
 from __future__ import annotations
@@ -99,6 +107,16 @@ _CREATE_FLAGS = (
     | getattr(os, "O_NOFOLLOW", 0)
     | getattr(os, "O_BINARY", 0)
 )
+
+
+class ToolConfigTextNotUtf8Error(UnicodeError):
+    """The text for a config file has no UTF-8 form, so no file was made for it.
+
+    Raised by :func:`write_tool_config`. The message names the file and quotes none
+    of the text. ``config/tool_config_trust.empty_tool_config`` raises it again as
+    the ``ScannerError`` a scanner run fails with, because this module is below
+    ``core`` in the layer order and does not import its exceptions.
+    """
 
 
 class _ToolConfigDir:
@@ -413,7 +431,22 @@ def write_tool_config(
         errors: How ``content`` is encoded to UTF-8, as for ``open``.
             ``surrogateescape`` writes back the bytes of a file that was read
             with it (cfn-guard's copies of the operator's rules).
+
+    Raises:
+        ToolConfigTextNotUtf8Error: ``content`` has no UTF-8 form under ``errors``:
+            a lone surrogate that ``errors`` does not carry back, as a value read
+            from the environment holds each byte it cannot decode. The message
+            names the file and quotes none of the text, and no directory or file
+            has been made.
     """
+    try:
+        content.encode("utf-8", errors)
+    except UnicodeEncodeError:
+        raise ToolConfigTextNotUtf8Error(
+            f"The text for the config file {name!r} is not UTF-8 (it holds a byte "
+            "that could not be decoded where it was read), so ASH cannot write it "
+            "for the tool; the tool is not run."
+        ) from None
     directory = _run_directory(name, context)
     path = directory / name
     try:
