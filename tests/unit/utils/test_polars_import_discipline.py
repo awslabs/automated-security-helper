@@ -301,3 +301,33 @@ def test_the_config_layer_loads_polars_only_through_the_named_reporters():
     closure = import_closure(f"{PACKAGE}.config.ash_config")
     assert f"{PACKAGE}.models.core" in closure
     assert eager_polars_modules(closure) == CONFIG_CLOSURE_EAGER
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason=(
+        "the config layer loads polars today. config/ash_config.py builds its plugin "
+        "sections at import, resolve_ref imports plugin_modules/ash_builtin, whose "
+        "__init__ loads every builtin plugin, and reporters/__init__.py imports "
+        "gitlab_cyclonedx_reporter.py, which imports polars at module scope. The scan "
+        "command imports this layer first (cli/scan.py), so polars loads before the "
+        "start check prints its reason. The static walk above cannot see it, because "
+        "resolve_ref imports by name. When the reporters load polars lazily this "
+        "passes, the strict marker fails the run, and the marker comes off."
+    ),
+)
+def test_importing_the_config_layer_loads_no_polars_in_a_fresh_interpreter():
+    code = importing_this_checkout(
+        "import sys; import automated_security_helper.config.ash_config; "
+        "assert 'polars' not in sys.modules, 'polars loaded with config.ash_config'"
+    )
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", code],  # -c puts the cwd on sys.path
+        capture_output=True,
+        text=True,
+        cwd=PACKAGE_ROOT.parent,
+        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+        timeout=300,
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
