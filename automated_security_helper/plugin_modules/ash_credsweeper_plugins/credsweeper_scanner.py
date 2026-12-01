@@ -615,15 +615,33 @@ class CredSweeperScanner(ScannerPluginBase[CredSweeperScannerConfig]):
             "ash_credsweeper_plugins\"]' --tool credsweeper`"
         )
 
+    def _tool_requirement(self) -> str:
+        """The requirement the scan runs under: package, extras and version constraint.
+
+        ``build_requirement`` builds it, as ``UVToolRunner.run_tool`` builds ``--from``.
+        The remedy for a copy on PATH that does not satisfy it quotes this one, and
+        ``_install_command`` installs this one, so the two cannot name different
+        requirements.
+        """
+        from automated_security_helper.utils.pre_installed_tool import build_requirement
+
+        return build_requirement(
+            self._uv_package(),
+            self._get_tool_package_extras(),
+            self._get_tool_version_constraint(),
+        )
+
     def _install_command(self) -> str:
         """The ``uv tool install`` command for the credsweeper this scan accepts.
 
-        It carries the version constraint and the Python request the scan runs under.
-        The reason recorded for a missing credsweeper and the remedy given for a copy
-        on PATH that does not satisfy the requirement both give this command, so they
-        cannot name different installs.
+        It carries the requirement the scan runs under (``_tool_requirement``: the
+        package, its extras and the version constraint) and the Python request the
+        scan runs under. The reason recorded for a missing credsweeper and the remedy
+        given for a copy on PATH that does not satisfy the requirement both give this
+        command, so they cannot name different installs, and the remedy quotes the
+        same requirement.
         """
-        requirement = f"credsweeper{self._get_tool_version_constraint() or ''}"
+        requirement = self._tool_requirement()
         python_request = self._get_tool_python_request()
         python_option = f"--python '{python_request}' " if python_request else ""
         return f"uv tool install {python_option}'{requirement}'"
@@ -642,17 +660,25 @@ class CredSweeperScanner(ScannerPluginBase[CredSweeperScannerConfig]):
         alone resolves from PyPI for a scanner that is offline through
         ``options.offline``. A copy on PATH runs the scan only when it satisfies the
         scan's requirement (``_take_resolved_command``).
+
+        The route that reached the copy is passed on, and the remedy for a copy that
+        does not satisfy the requirement follows it: uv's install was tried and
+        failed, or no install was tried (ASH judged uv unavailable, or the uv route
+        was already off). A second look for uv decides nothing
+        (``_unsatisfied_copy_remedy``).
         """
         if self.dependency_unavailable_reason:
             return False
         self.resolve_deferred_tool_version()
         if not self._validate_uv_tool_availability():
+            # ASH judged uv unavailable, so no install is tried.
             command = self._resolve_command()
             if command is not None:
-                return self._take_resolved_command(command)
+                return self._take_resolved_command(command, install_failed=False)
             self._record_missing_reason()
             return False
 
+        install_failed = False
         if self.use_uv_tool:
             installation_info = self._get_tool_installation_info()
             if installation_info.get("available"):
@@ -668,10 +694,11 @@ class CredSweeperScanner(ScannerPluginBase[CredSweeperScannerConfig]):
                 "UV tool installation failed for credsweeper",
                 level=logging.WARNING,
             )
+            install_failed = True
 
         command = self._resolve_command()
         if command is not None:
-            return self._take_resolved_command(command)
+            return self._take_resolved_command(command, install_failed=install_failed)
         self._record_missing_reason()
         return False
 
@@ -688,7 +715,9 @@ class CredSweeperScanner(ScannerPluginBase[CredSweeperScannerConfig]):
             offline=self._is_offline_mode(),
         )
 
-    def _take_resolved_command(self, command: List[str]) -> bool:
+    def _take_resolved_command(
+        self, command: List[str], *, install_failed: bool
+    ) -> bool:
         """Decide the dependency, and the route of the scan, from the resolver's answer.
 
         An answer that starts uv keeps the uv route. An answer that names a copy on
@@ -696,20 +725,25 @@ class CredSweeperScanner(ScannerPluginBase[CredSweeperScannerConfig]):
         requirement is taken (``_direct_copy_satisfies``): ``tool_version`` decides
         which release uv installs and, where uv is there to check the copy against
         it, which copy on PATH ASH accepts (``config/tool_config_trust``).
+
+        ``install_failed`` is the route that reached this answer: uv's install of
+        credsweeper was tried and failed, or no install was tried. The remedy for a
+        copy that does not satisfy the requirement depends on it alone, so a caller
+        states it, and no default says that an install was never tried.
         """
         if Path(command[0]).name.lower().removesuffix(".exe") == "uv":
             # The resolver names uv bare, or by its path (uv.exe on Windows): the uv
             # route, which stays on.
             self.dependencies_satisfied = True
             return True
-        if not self._direct_copy_satisfies(command[0]):
+        if not self._direct_copy_satisfies(command[0], install_failed=install_failed):
             self.dependencies_satisfied = False
             return False
         self.use_uv_tool = False
         self.dependencies_satisfied = True
         return True
 
-    def _direct_copy_satisfies(self, executable: str) -> bool:
+    def _direct_copy_satisfies(self, executable: str, *, install_failed: bool) -> bool:
         """Whether the credsweeper the resolver found on PATH may run the scan.
 
         It is checked against the requirement the scan runs under, the version
@@ -722,9 +756,12 @@ class CredSweeperScanner(ScannerPluginBase[CredSweeperScannerConfig]):
         without uv MISSING. One whose records cannot be redacted (the plugin's values
         hook raised or gave no usable answer) is refused: that is the plugin's
         failure, not the host's, and a scan whose output cannot be hidden does not run.
+
+        ``install_failed`` is the route that reached the copy
+        (``_take_resolved_command``). The remedy for a copy that does not satisfy the
+        requirement follows it (``_unsatisfied_copy_remedy``).
         """
         from automated_security_helper.utils.pre_installed_tool import (
-            build_requirement,
             verify_pre_installed_tool,
         )
         from automated_security_helper.utils.uv_tool_runner import (
@@ -735,7 +772,8 @@ class CredSweeperScanner(ScannerPluginBase[CredSweeperScannerConfig]):
         package = self._uv_package()
         extras = self._get_tool_package_extras()
         constraint = self._get_tool_version_constraint()
-        requirement = build_requirement(package, extras, constraint)
+        # The one the install command names too (``_install_command``).
+        requirement = self._tool_requirement()
         # The values hook is overridable and is read once, guarded: a raising one must
         # not crash the dependency check, and the check's output is shown only with
         # the values it names hidden.
@@ -755,8 +793,8 @@ class CredSweeperScanner(ScannerPluginBase[CredSweeperScannerConfig]):
             )
             return False
         values: Tuple[str, ...] = read.values
-        # Read once: the check is given it, and the remedy below depends on whether
-        # there was one.
+        # Read once, for the check. The remedy below follows the route that reached
+        # the copy, not this answer.
         uv_executable = find_uv_or_none()
         answer = verify_pre_installed_tool(
             executable,
@@ -790,7 +828,7 @@ class CredSweeperScanner(ScannerPluginBase[CredSweeperScannerConfig]):
             return True
         if answer.status == "unsatisfied":
             remedy = self._unsatisfied_copy_remedy(
-                requirement, uv_found=uv_executable is not None
+                requirement, install_failed=install_failed
             )
             # The log keeps the copy's path and the answer's detail, which quotes the
             # tool's own output. The reason that reaches the results is the answer's
@@ -817,15 +855,23 @@ class CredSweeperScanner(ScannerPluginBase[CredSweeperScannerConfig]):
         _record_direct_route_version(self, getattr(answer, "version", None))
         return True
 
-    def _unsatisfied_copy_remedy(self, requirement: str, *, uv_found: bool) -> str:
+    def _unsatisfied_copy_remedy(
+        self, requirement: str, *, install_failed: bool
+    ) -> str:
         """What helps when the copy on PATH does not satisfy ``requirement``.
 
         The copy is the only one ASH can run here, so credsweeper is missing, and what
-        fixes that depends on whether ASH can install one. Offline it installs nothing,
-        with a uv or without one: a copy has to be installed before going offline, or
-        the scanner left disabled. Online with a uv, the uv route was tried first and
-        its install failed, so "install uv" is no advice, and the command that
-        installs a copy is. Online with no uv, a copy or uv is what ASH needs.
+        fixes that depends on whether ASH can install one. The route the dependency
+        check took says so (``install_failed``), and a second look for uv does not: a
+        uv found now says nothing of why no install was tried, and none found says
+        nothing of why one failed.
+
+        Offline it installs nothing, with a uv or without one: a copy has to be
+        installed before going offline, or the scanner left disabled. Online, when uv's
+        install was tried and failed, that failure is what to fix, so "install uv" is
+        no advice, and the command that installs a copy is the other way out. Online
+        with no install tried (ASH judged uv unavailable, or the uv route was already
+        off), a copy or uv is what ASH needs.
         """
         lead = f"It is the only copy ASH can run here, so {_COMMAND} is missing."
         if self._is_offline_mode():
@@ -835,9 +881,10 @@ class CredSweeperScanner(ScannerPluginBase[CredSweeperScannerConfig]):
                 f"(`{self._install_command()}`), or leave the {_COMMAND} scanner "
                 "disabled."
             )
-        if uv_found:
+        if install_failed:
             return (
-                f"{lead} Install a copy that satisfies {requirement!r} "
+                f"{lead} uv's install of it failed (the scanner log has uv's error); "
+                f"fix that, or install a copy that satisfies {requirement!r} "
                 f"(`{self._install_command()}`)."
             )
         return (

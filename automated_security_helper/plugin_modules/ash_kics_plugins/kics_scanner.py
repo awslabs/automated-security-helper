@@ -916,11 +916,11 @@ def _restore_paths(document: Dict[str, Any], copy: _Copy) -> None:
     start of a longer name: the as-made spelling can be a part of the resolved one
     (``/var/...`` in ``/private/var/...`` on macOS), and a string that names the
     resolved copy then names the target, with nothing of the resolved spelling left
-    before it. A period after the spelling starts a longer name only when a name
-    character follows it (``<copy>.tf``, ``<copy>.old``); a period with none after
-    it ends a sentence, as in a message that ends on the path, and the path is the
-    copy's own. The converted target's locations are then made absolute under its
-    directory, as ASH reads them.
+    before it. A run of periods after the spelling starts a longer name only when a
+    name character follows it (``<copy>.tf``, ``<copy>.old``, ``<copy>..old``);
+    periods with none after them end a sentence, as in a message that ends on the
+    path or on an ellipsis, and the path is the copy's own. The converted target's
+    locations are then made absolute under its directory, as ASH reads them.
     """
     real = copy.real.as_posix()
     spellings = tuple(
@@ -930,11 +930,11 @@ def _restore_paths(document: Dict[str, Any], copy: _Copy) -> None:
     )
     # A spelling names the copy only as a whole path: the character before it is not
     # one a name holds (else it is the tail of a longer path), and what comes after it
-    # does not go on with a name. That is a name character, or a period and then one
-    # (``<copy>.tf`` is a file name). A period with no name character after it ends a
-    # sentence, as in a message that ends on the path, so the path before it is the
-    # copy's own. The longer spelling is tried first, so one that holds the other is
-    # read whole.
+    # does not go on with a name. That is a name character, or a run of periods and
+    # then one (``<copy>.tf`` and ``<copy>..old`` are file names). Periods with no
+    # name character after them end a sentence, as in a message that ends on the path
+    # or on an ellipsis, so the path before them is the copy's own. The longer
+    # spelling is tried first, so one that holds the other is read whole.
     name_character = r"[\w.~+@%-]"
     goes_on_with_a_name = r"[\w~+@%-]"
     alternatives = "|".join(
@@ -942,7 +942,7 @@ def _restore_paths(document: Dict[str, Any], copy: _Copy) -> None:
     )
     names_the_copy = re.compile(
         f"(?<!{name_character})(?:{alternatives})"
-        rf"(?!{goes_on_with_a_name}|\.{goes_on_with_a_name})"
+        rf"(?!{goes_on_with_a_name}|\.+{goes_on_with_a_name})"
     )
 
     def name_the_target(text: str) -> str:

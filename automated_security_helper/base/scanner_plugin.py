@@ -2383,15 +2383,39 @@ class ScannerPluginBase(PluginBase, Generic[T]):
         a backslash is a character of a file's name, and reading it as a
         separator let a file named like ``out\\x`` read as a path under the
         output directory, and its findings were dropped.
+
+        A scanner that has to say where the results it dropped were calls
+        ``_drop_results_naming_dirs``, which removes the same results and answers
+        with the directories. This method returns nothing, as the copies of it that
+        some scanners keep do.
+        """
+        self._drop_results_naming_dirs(sarif_report, target)
+
+    def _drop_results_naming_dirs(
+        self, sarif_report: SarifReport, target: "Path"
+    ) -> List["Path"]:
+        """Remove what ``_drop_results_under_output_dir`` does, and name where it was.
+
+        The answer is the directories, relative to ``target``, under which a removed
+        result was located: the entries of ``_output_dirs_inside_target`` that hold the
+        file of a removed result, each once, in that list's order. A result under a
+        directory nested in another that the list also names counts for both. Empty
+        when nothing was removed, which is also the answer when the output directory
+        is outside ``target`` and there is nothing to remove from.
+
+        A scanner that refuses a scan whose results were all dropped says which
+        directories held them (gosec), and whether this run's own output directory
+        was one of them.
         """
         if self.context is None:
-            return
+            return []
         outputs_inside = self._output_dirs_inside_target(target)
         if not outputs_inside:
-            return
+            return []
         target_abs = Path(target).absolute()
         output_roots = [Path(os.path.normpath(target_abs / o)) for o in outputs_inside]
         committed = self._committed_file_test()
+        held: Set[int] = set()
 
         def under_output_dir(result: Any) -> bool:
             for location in result.locations or []:
@@ -2403,9 +2427,13 @@ class ScannerPluginBase(PluginBase, Generic[T]):
                 if os.sep == "\\":
                     uri = uri.replace("\\", "/")
                 path = Path(os.path.normpath(target_abs / uri))
-                if any(path.is_relative_to(root) for root in output_roots) and (
-                    not committed(path)
-                ):
+                under = [
+                    index
+                    for index, root in enumerate(output_roots)
+                    if path.is_relative_to(root)
+                ]
+                if under and not committed(path):
+                    held.update(under)
                     return True
             return False
 
@@ -2423,6 +2451,7 @@ class ScannerPluginBase(PluginBase, Generic[T]):
                 "reports, or files ASH wrote.",
                 level=logging.DEBUG,
             )
+        return [outputs_inside[index] for index in sorted(held)]
 
     def _operator_gated(self, key: str, wanted: Any, default: Any, refusal: str) -> Any:
         """``wanted`` when the operator set it, else ``default`` with a warning once.
