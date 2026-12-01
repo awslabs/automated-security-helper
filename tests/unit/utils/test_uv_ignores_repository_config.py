@@ -26,7 +26,14 @@ wheel. The wheel's console script writes a marker file, so a run of it cannot go
 unnoticed. Each check that something is ignored has a control showing the same
 settings take effect where uv is allowed to read them.
 
-The rest needs no uv: it records the argv of every uv command ASH builds.
+Most of the rest needs no uv: it records the argv, the working directory and the
+environment of every uv command ASH builds, and pins what each route gives uv. That
+covers the files a tree names (``UV_ENV_FILE``, ``UV_CONFIG_FILE``, the
+``--no-env-file`` flag and ``.python-version``), the other uv variables that take a
+path or a URL, ``UV_PYTHON``, the warning that names a variable left out, the
+commands started at a filesystem root, and the spellings of a path that name the
+tree. Three more tests run the real uv, each beside its control: the env file a tree
+names, an env file the runner passes on, and the tree's ``.python-version``.
 """
 
 from __future__ import annotations
@@ -853,6 +860,18 @@ def test_declared_install_commands(monkeypatch):
     assert installs[:4] == ["uv", "pip", "install", UV_NO_CONFIG], installs
 
 
+def _stub_run_command(monkeypatch, on_start) -> None:
+    """Replace ``subprocess_utils.run_command``, which ``ash dependencies install``
+    starts each declared command through, with one that starts nothing: it reports the
+    command to ``on_start(args, kwargs)`` and answers with success."""
+
+    def run_cmd(args, **kwargs):
+        on_start(args, kwargs)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(subprocess_utils, "run_command", run_cmd)
+
+
 @pytest.mark.parametrize(
     "declared, ran, no_config",
     [
@@ -1048,11 +1067,10 @@ def test_run_command_sets_uv_no_config_unless_the_command_is_uv_tool(
 
     started = []
 
-    def run_cmd(args, **kwargs):
+    def keep(args, kwargs):
         started.append((list(args), kwargs.get("env")))
-        return subprocess.CompletedProcess(args, 0, "", "")
 
-    monkeypatch.setattr(subprocess_utils, "run_command", run_cmd)
+    _stub_run_command(monkeypatch, keep)
     monkeypatch.setattr(uv_tool_runner, "find_uv_or_none", lambda: "/opt/uv")
     monkeypatch.setenv("UV_INDEX_URL", "https://mirror.invalid/simple")
     assert dependencies.run_command(declared) == 0
@@ -1088,6 +1106,18 @@ def test_run_command_sets_uv_no_config_unless_the_command_is_uv_tool(
 NO_ENV_FILE = "--no-env-file"
 
 
+def _a_tool_run(command) -> bool:
+    return command[1:3] == ["tool", "run"]
+
+
+def _a_tool_install(command) -> bool:
+    return command[1:3] == ["tool", "install"]
+
+
+def _a_tool_listing(command) -> bool:
+    return command[1:3] == ["tool", "list"]
+
+
 class _Spawns:
     """Every uv command the runner starts, with the cwd and environment it got."""
 
@@ -1098,7 +1128,7 @@ class _Spawns:
         self.runs.append({"command": list(command), "cwd": cwd, "env": env})
 
     def tool_runs(self) -> List[dict]:
-        return [run for run in self.runs if run["command"][1:3] == ["tool", "run"]]
+        return [run for run in self.runs if _a_tool_run(run["command"])]
 
 
 def _effective(env):
@@ -1183,7 +1213,7 @@ def _plugin_context(src: Path, tmp_path: Path):
     from automated_security_helper.config.ash_config import AshConfig
 
     output = tmp_path / "output"
-    (output / "converted").mkdir(parents=True)
+    (output / "converted").mkdir(parents=True, exist_ok=True)
     return PluginContext(
         source_dir=src,
         output_dir=output,
@@ -1221,17 +1251,29 @@ def _scanner_cases():
     ]
 
 
-def _run_scanner(scanner_class, config_class, src: Path, tmp_path: Path):
+def _scanner(scanner_class, config_class, src: Path, tmp_path: Path):
+    """A scanner that runs its tool through ``uv tool run``."""
     scanner = scanner_class(
         context=_plugin_context(src, tmp_path), config=config_class()
     )
     scanner.use_uv_tool = True
+    return scanner
+
+
+def _start_the_scanners_tool(scanner, tmp_path: Path) -> None:
+    """One run of the scanner's tool, which asks for its version."""
     scanner._run_subprocess(
         [scanner.command, "--version"],
         results_dir=tmp_path / "results",
         stdout_preference="return",
         stderr_preference="return",
         timeout=30,
+    )
+
+
+def _run_scanner(scanner_class, config_class, src: Path, tmp_path: Path):
+    _start_the_scanners_tool(
+        _scanner(scanner_class, config_class, src, tmp_path), tmp_path
     )
 
 
@@ -1249,9 +1291,7 @@ def test_a_uv_config_file_inside_the_tree_by_its_absolute_path_is_dropped(
     tree, tmp_path, spawns, monkeypatch
 ):
     monkeypatch.setenv("UV_CONFIG_FILE", str(tree / "uv.toml"))
-    [(_, scanner_class, config_class, tool)] = [
-        (None, *case.values) for case in _scanner_cases()[:1]
-    ]
+    scanner_class, config_class, tool = _scanner_cases()[0].values
     _run_scanner(scanner_class, config_class, tree, tmp_path)
     runs = [r for r in spawns.tool_runs() if tool in r["command"]]
     assert runs
@@ -1269,9 +1309,7 @@ def test_an_absolute_uv_config_file_outside_the_tree_is_kept(
     outside.parent.mkdir()
     outside.write_text("")
     monkeypatch.setenv("UV_CONFIG_FILE", str(outside))
-    [(_, scanner_class, config_class, tool)] = [
-        (None, *case.values) for case in _scanner_cases()[:1]
-    ]
+    scanner_class, config_class, tool = _scanner_cases()[0].values
     _run_scanner(scanner_class, config_class, tree, tmp_path)
     runs = [r for r in spawns.tool_runs() if tool in r["command"]]
     assert runs
@@ -1384,7 +1422,7 @@ def test_the_real_uv_reads_no_env_file_on_a_runners_run(isolated_uv, monkeypatch
     assert result.returncode == 0, result.stderr
     assert "planted 9.9.9" in result.stdout, result.stdout
     assert not marker.exists(), "uv tool run loaded the env file"
-    runs = [run for run in given if run["command"][1:3] == ["tool", "run"]]
+    runs = [run for run in given if _a_tool_run(run["command"])]
     assert runs, given
     for run in runs:
         assert NO_ENV_FILE in run["command"], run["command"]
@@ -1426,7 +1464,7 @@ def test_the_guarddog_bootstrap_is_guarded_and_drops_the_working_directory(
     scanner.use_uv_tool = True
     prefix, failure = scanner._prepare_hit_limit()
     assert failure is None, failure
-    assert prefix[1:3] == ["tool", "run"], prefix
+    assert _a_tool_run(prefix), prefix
     assert NO_ENV_FILE in prefix[: prefix.index("python")], prefix
     # Nothing of the working directory is importable ahead of the bootstrap's own
     # imports.
@@ -1511,28 +1549,19 @@ def _bandit(src: Path, tmp_path: Path):
         bandit_scanner,
     )
 
-    scanner = bandit_scanner.BanditScanner(
-        context=_plugin_context(src, tmp_path),
-        config=bandit_scanner.BanditScannerConfig(),
+    return _scanner(
+        bandit_scanner.BanditScanner, bandit_scanner.BanditScannerConfig, src, tmp_path
     )
-    scanner.use_uv_tool = True
-    return scanner
 
 
 def _tool_runs_of_one_run(scanner, spawns: _Spawns, tmp_path: Path) -> List[dict]:
     """The ``uv tool run`` of the scanner's tool that one of its runs started."""
     before = len(spawns.runs)
-    scanner._run_subprocess(
-        [scanner.command, "--version"],
-        results_dir=tmp_path / "results",
-        stdout_preference="return",
-        stderr_preference="return",
-        timeout=30,
-    )
+    _start_the_scanners_tool(scanner, tmp_path)
     return [
         run
         for run in spawns.runs[before:]
-        if run["command"][1:3] == ["tool", "run"] and scanner.command in run["command"]
+        if _a_tool_run(run["command"]) and scanner.command in run["command"]
     ]
 
 
@@ -1634,10 +1663,8 @@ def test_uv_tool_install_and_list_started_in_the_checkout_get_no_uv_path_the_tre
     runner = UVToolRunner(uv_executable="/opt/uv")
     with subprocess_utils.scanning_tree(tree):
         assert runner.install_tool_with_version("bandit") is True
-    installs = [
-        run for run in spawns.runs if run["command"][1:3] == ["tool", "install"]
-    ]
-    listings = [run for run in spawns.runs if run["command"][1:3] == ["tool", "list"]]
+    installs = [run for run in spawns.runs if _a_tool_install(run["command"])]
+    listings = [run for run in spawns.runs if _a_tool_listing(run["command"])]
     assert installs and listings, spawns.runs
     for run in [*installs, *listings]:
         env = _effective(run["env"])
@@ -1976,11 +2003,10 @@ def test_ash_dependencies_install_drops_a_uv_path_inside_the_source_tree(
 
     started = []
 
-    def run_cmd(args, **kwargs):
+    def keep(args, kwargs):
         started.append(kwargs.get("env"))
-        return subprocess.CompletedProcess(args, 0, "", "")
 
-    monkeypatch.setattr(subprocess_utils, "run_command", run_cmd)
+    _stub_run_command(monkeypatch, keep)
     monkeypatch.setattr(uv_tool_runner, "find_uv_or_none", lambda: "/opt/uv")
     monkeypatch.chdir(tree)
     monkeypatch.setenv("UV_CONFIG_FILE", str(tree / "uv.toml"))
@@ -2019,11 +2045,10 @@ def test_every_command_ash_dependencies_install_runs_drops_a_uv_path_in_the_tree
 
     started = []
 
-    def run_cmd(args, **kwargs):
+    def keep(args, kwargs):
         started.append(kwargs.get("env"))
-        return subprocess.CompletedProcess(args, 0, "", "")
 
-    monkeypatch.setattr(subprocess_utils, "run_command", run_cmd)
+    _stub_run_command(monkeypatch, keep)
     monkeypatch.chdir(tree)
     monkeypatch.setenv("UV_CONFIG_FILE", str(tree / "uv.toml"))
     monkeypatch.setenv("UV_FIND_LINKS", str(tree / "wheels"))
@@ -2163,18 +2188,6 @@ def _uv_python_seen(spawns: _Spawns, monkeypatch, value: str, start, read) -> se
     return {_effective(run["env"]).get("UV_PYTHON") for run in runs}
 
 
-def _a_tool_run(command) -> bool:
-    return command[1:3] == ["tool", "run"]
-
-
-def _a_tool_install(command) -> bool:
-    return command[1:3] == ["tool", "install"]
-
-
-def _a_tool_listing(command) -> bool:
-    return command[1:3] == ["tool", "list"]
-
-
 def _version_probe(tree, tmp_path, spawns, monkeypatch):
     return lambda: UVToolRunner(uv_executable="/opt/uv").get_tool_version("bandit")
 
@@ -2214,11 +2227,10 @@ def _dependencies_install_command(spawns, monkeypatch, argv):
     subprocess_utils.run_command, recorded here."""
     from automated_security_helper.cli import dependencies
 
-    def run_cmd(args, **kwargs):
+    def record(args, kwargs):
         spawns.record(args, kwargs.get("cwd"), kwargs.get("env"))
-        return subprocess.CompletedProcess(args, 0, "", "")
 
-    monkeypatch.setattr(subprocess_utils, "run_command", run_cmd)
+    _stub_run_command(monkeypatch, record)
     return lambda: dependencies.run_command(list(argv))
 
 
@@ -2832,11 +2844,11 @@ def test_where_the_volume_folds_case_a_path_spelled_another_way_is_the_trees(
         # The same name decomposed: an e followed by a combining accent.
         other = tmp_path / ("Src-Cafe" + unicodedata.lookup("COMBINING ACUTE ACCENT"))
     supplied = {"UV_CONFIG_FILE": str(other / "uv.toml")}
-    monkeypatch.setattr(uv_tool_runner, "_folds_case", lambda: True, raising=False)
+    monkeypatch.setattr(uv_tool_runner, "_folds_case", lambda: True)
     assert "UV_CONFIG_FILE" not in _judged(supplied, (src,))
     # Control: where the volume keeps case and form, the spelling names another
     # directory, and the file stays.
-    monkeypatch.setattr(uv_tool_runner, "_folds_case", lambda: False, raising=False)
+    monkeypatch.setattr(uv_tool_runner, "_folds_case", lambda: False)
     assert _judged(supplied, (src,)) == supplied
 
 
