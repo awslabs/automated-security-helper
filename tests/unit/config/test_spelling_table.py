@@ -56,7 +56,7 @@ RIGHT_TO_LEFT_OVERRIDE = chr(0x202E)
 
 
 def _expires_row() -> spellings.SpellingRow:
-    (row,) = [r for r in spellings.ROWS if r.canonical == "expires"]
+    (row,) = [r for r in spelling_table.ROWS if r.canonical == "expires"]
     return row
 
 
@@ -83,9 +83,7 @@ def _with_row(monkeypatch, **fields: Any) -> spellings.SpellingRow:
         note="a row added by a test",
         **fields,
     )
-    rows = (*spelling_table.ROWS, row)
-    monkeypatch.setattr(spelling_table, "ROWS", rows)
-    monkeypatch.setattr(spellings, "ROWS", rows)
+    monkeypatch.setattr(spelling_table, "ROWS", (*spelling_table.ROWS, row))
     return row
 
 
@@ -104,7 +102,24 @@ def test_the_shipped_row_renames_the_entry_expiry() -> None:
     assert row.removed_in == "4.0"
 
 
-@pytest.mark.parametrize("row", spellings.ROWS, ids=lambda r: r.canonical)
+def test_the_table_has_one_binding_a_patch_can_reach(monkeypatch) -> None:
+    """Every reader reads ``spelling_table.ROWS``, and ``spellings`` holds no
+    second binding of the table. A patch of that name fails where it is made: a
+    copy of the binding would take the patch and answer the readers nothing, since
+    they never read it."""
+    with pytest.raises(AttributeError):
+        monkeypatch.setattr(spellings, "ROWS", ())
+
+
+@pytest.mark.parametrize("name", ["_alias_strings", "_import_model", "_without"])
+def test_the_private_helpers_of_the_table_are_not_reexported(name: str) -> None:
+    """A private helper of the models package is read through its own module, so
+    the private surface of ``spellings`` is not widened by a name no reader of it
+    imports."""
+    assert not hasattr(spellings, name)
+
+
+@pytest.mark.parametrize("row", spelling_table.ROWS, ids=lambda r: r.canonical)
 def test_every_row_names_a_field_of_its_model(row: spellings.SpellingRow) -> None:
     model = spellings.row_model(row)
 
@@ -119,7 +134,7 @@ def test_every_row_names_a_field_of_its_model(row: spellings.SpellingRow) -> Non
     assert row.canonical not in row.old
 
 
-@pytest.mark.parametrize("row", spellings.ROWS, ids=lambda r: r.canonical)
+@pytest.mark.parametrize("row", spelling_table.ROWS, ids=lambda r: r.canonical)
 def test_every_rows_field_is_declared_through_the_table(
     row: spellings.SpellingRow,
 ) -> None:
@@ -196,7 +211,7 @@ def test_every_field_read_under_several_spellings_has_a_row(
     assert missing == []
 
 
-@pytest.mark.parametrize("row", spellings.ROWS, ids=lambda r: r.canonical)
+@pytest.mark.parametrize("row", spelling_table.ROWS, ids=lambda r: r.canonical)
 def test_every_rows_model_sits_in_the_configuration(
     row: spellings.SpellingRow,
 ) -> None:
