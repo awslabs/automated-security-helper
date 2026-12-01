@@ -572,9 +572,16 @@ def test_the_refusal_does_not_move_with_the_platform_the_process_reports(monkeyp
 
     The accessor reads declared rows, so a process that believes it runs on Windows
     or on macOS, by the platform module or by the host reader, answers as one on Linux.
+
+    The plant is checked, not assumed. In each pass the register's own read of the live
+    host (``platform_skip_reason`` with no platform named) follows the planted reading:
+    it gives the Windows refusal under the Windows reading and None under the others.
+    A plant that missed the entry point the register consults would leave the equality
+    below true for want of anything to move it.
     """
     import platform
 
+    from automated_security_helper.base import scanner_operational_facets as facets
     from automated_security_helper.utils import host_facts
 
     m = model()
@@ -605,6 +612,15 @@ def test_the_refusal_does_not_move_with_the_platform_the_process_reports(monkeyp
         monkeypatch.setattr(
             host_facts, "read_host_facts", lambda *a, reading=reading, **k: reading
         )
+        # The control: a read of the live host moves with the plant.
+        assert platform.system() == host
+        assert host_facts.read_host_facts().os == host.lower()
+        assert {
+            name: facets.platform_skip_reason(name) for name in WINDOWS_REFUSAL
+        } == {
+            name: WINDOWS_REFUSAL[name] if host == "Windows" else None
+            for name in WINDOWS_REFUSAL
+        }
         assert {
             (name, os_name): m.platform_refusal(name, os_name)
             for name in WINDOWS_REFUSAL
@@ -790,6 +806,22 @@ def test_the_override_check_follows_an_alias_and_a_name_imported_from_a_module()
     assert m.override_platform_reads(_ReadsOsName) == ["os.name"]
     assert m.override_platform_reads(_ReadsABareImport) == ["sys.platform"]
     assert m.override_platform_reads(_ReadsPlatformSystem) == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "script", ["_matrix_scan.py", "_support_model.py", "generate_support_matrices.py"]
+)
+def test_the_matrices_scripts_read_the_host_only_through_the_register(script):
+    """A script that read ``sys.platform`` or ``os.name`` would write a page that moves
+    with the host that renders it, whatever the accessor does."""
+    source = (SCRIPTS / script).read_text(encoding="utf-8")
+    assert model().platform_reads(source) == []
+    # The control: the same reader finds one read of the host added to this source.
+    planted = (
+        source + "\nimport sys as _planted_sys\n\n_PLANTED = _planted_sys.platform\n"
+    )
+    assert model().platform_reads(planted) == ["sys.platform"]
 
 
 def overrides_the_refusal(cls):
@@ -2196,12 +2228,16 @@ def test_the_second_source_of_the_scanners_collector_lists_every_scanner():
 
 #: A process that believes it runs on ``system``, by the platform module and by the
 #: host reader the scanners' platform question reads. It imports ASH from the checkout
-#: first (``importing_this_checkout``), since the script's own directory is not it.
+#: first (``importing_this_checkout``), since the script's own directory is not it. It
+#: reads the plant back before it runs the script: the register's own read of the live
+#: host must give what the planted reading says, or the page below would be the same
+#: for want of anything that moved it.
 PLATFORM_DRIVER = """
 import platform
 import runpy
 import sys
 
+from automated_security_helper.base import scanner_operational_facets as facets
 from automated_security_helper.utils import host_facts
 
 system, script, output = sys.argv[1:4]
@@ -2223,6 +2259,10 @@ reading = host_facts.HostReading(
     express_available="yes",
 )
 host_facts.read_host_facts = lambda *args, **kwargs: reading
+live = facets.platform_skip_reason("semgrep")
+named = facets.platform_skip_reason("semgrep", token)
+if live != named or (live is not None) != (token == "windows"):
+    sys.exit(f"the planted reading did not move the register: {system} read {live!r}")
 sys.argv = [script, "--output", output]
 runpy.run_path(script, run_name="__main__")
 """
