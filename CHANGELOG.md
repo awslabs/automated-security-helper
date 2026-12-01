@@ -323,9 +323,9 @@
   `tests/unit/test_generated_blocks.py` pins each change.
 - `scripts/_ci_matrix.py` now reads a reusable workflow's required runner input from
   every call of that workflow. A `runs-on` that reads a required input with no default
-  is accepted when the workflow has a call and every call passes the input in its
-  `with:`. A call that leaves it out is refused, naming the workflow, the input and the
-  first such call, and so is a workflow that no call reaches. `call_sites` lists the
+  is accepted, in a workflow that runs only when it is called, when every call passes
+  the input in its `with:`. A call that leaves it out is refused, naming the workflow,
+  the input and the first such call. `call_sites` lists the
   `./` calls each workflow of a repository receives. A reusable workflow read on its own
   takes the required input as the caller's, and an `exclude` entry with no key, which
   matched every leg and so dropped them all, is refused with `UnsupportedMatrix`. The
@@ -1024,6 +1024,48 @@
   family. `tests/unit/utils/test_install_providers.py` and
   `tests/unit/cli/test_dependencies_apt_install_is_retried.py` cover it, with the two
   help snapshots of `ash dependencies install`.
+- `scripts/_ci_matrix.py` takes the runner label that a `runs-on` reads from an input of
+  a reusable workflow from the calls only in a workflow that runs when it is called. A
+  workflow that also runs on `workflow_dispatch`, `push`, `pull_request` or `schedule`
+  has runs with no caller. In such a run `inputs.<name>` is a dispatch input or empty, so
+  neither the label the calls pass nor the default of the `workflow_call` input is what
+  the run reads. The reader took the label the calls pass for a `runs-on` that reads a
+  required input, and the `workflow_call` default for one that has a default, in any
+  workflow that declares `workflow_call`, so a job that can start with no runner label
+  was accepted once every call passed the input. The reader now takes the input as the
+  callers' only when `workflow_call` is the workflow's one event, and refuses a
+  `runs-on` that reads an input of a workflow with another event, under a refusal of its
+  own that names the cause: a runs-on input in a workflow with an event besides
+  `workflow_call`. A workflow whose one event is `workflow_call` and that no call in the
+  repository reaches is accepted with no label instead of refused. The repository
+  publishes such a workflow for other repositories to call, GitHub refuses a call there
+  that leaves a required input out, and the label is the caller's. A call in this
+  repository that leaves the input out is still refused, naming the workflow, the input
+  and the first such call, and a literal `runs-on` is read in a workflow with other
+  events as it was. `tests/unit/test_ci_matrix_reader.py` covers each change.
+- The storyboard loader in `scripts/_cast.py` admits only four short flags for an `ls`
+  command, `-1`, `-a`, `-A` and `-F`, and refuses every other short flag, alone, in a
+  bundle such as `-aD` or with a value attached such as `-Ilog`. A listing can print the
+  owner and group of each file, and the scrub scan cannot recognize a user or group name
+  in that column. The loader refused the four flags `-l`, `-g`, `-o` and `-n` and let
+  every other flag through, and that list was wrong both ways: GNU coreutils 9.4 made
+  `-D` imply the long format, so `-D` printed owners and groups past the check, and a
+  flag that takes a value hides letters that are not flags, so `-Ilog`, which ignores
+  the names that match `log`, was refused for printing them. The refusal names the first
+  flag outside the list and the admitted flags, and says only that some other flags and
+  long options print owners and groups, so it no longer claims that the refused flag
+  does. A long option keeps its one refusal, which now names the admitted flags too, and
+  `cat` is unchanged. `tests/unit/docs/test_cast_core.py` covers it with a check over
+  every character a short flag can be written with, in both directions, and a check
+  that loads each committed storyboard through the command check.
+- The test that checks each scene of the recorded journeys has the time to type its
+  line, in `tests/unit/docs/test_journey_pages.py`, now asks the retimer's own window
+  function, `_window_ms` in `scripts/_cast.py`, instead of repeating its arithmetic. The
+  test added the lead-in, the typing, the output window and the hold and compared the
+  sum with the length of the scene. The retimer asks one thing more: a scene that has
+  output and sets no output window must be left time to show it. A scene whose line
+  filled all of its length passed the test and was then refused when the recording was
+  made. Nothing ASH ships changes.
 
 ### Deprecations
 
